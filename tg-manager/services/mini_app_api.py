@@ -11816,6 +11816,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_leads.setup_routes(app, pool)
     from services import mini_app_lead_actions
     mini_app_lead_actions.setup_routes(app, pool)
+    # CRM: сводка, книга продаж, паспорт, архив, QR для кассы, сайт — раньше только в боте.
+    from services import mini_app_crm_tools
+    mini_app_crm_tools.setup_routes(app, pool)
+    # Пульт продаж: «Взять диалог» / «Вернуть боту» и ответ клиенту — раньше только в боте.
+    from services import mini_app_sales_desk
+    mini_app_sales_desk.setup_routes(app, pool)
     from services import mini_app_crm_inbound
     crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
     # Путь ЛИТЕРАЛОМ в одной строке (как и у mini_app_operation_timing):

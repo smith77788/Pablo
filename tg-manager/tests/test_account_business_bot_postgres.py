@@ -43,6 +43,9 @@ async def _clean(pool):
                        [OWNER, OTHER])
     await pool.execute("DELETE FROM business_connections WHERE connection_id LIKE 'fixture-business-bot%'")
     await pool.execute("DELETE FROM platform_users WHERE user_id=$1", FLEET_UID)
+    await pool.execute(
+        "DELETE FROM business_bot_identities WHERE tg_user_id BETWEEN $1 AND $2",
+        FLEET_UID, FLEET_UID + 1000)
 
 
 def test_new_account_schedules_once(monkeypatch):
@@ -211,6 +214,182 @@ def test_bulk_summary_counts_only_what_the_button_will_connect():
                 "SELECT status FROM account_business_bot WHERE account_id=$1", ids[4]) == bb.ERROR
             assert await pool.fetchval(
                 "SELECT status FROM account_business_bot WHERE account_id=$1", ids[2]) == bb.CONNECTED
+        finally:
+            await _clean(pool)
+            await pool.close()
+
+    asyncio.run(go())
+
+
+def test_self_heal_reschedules_and_gives_up_after_the_limit():
+    from services import account_business_bot as bb
+
+    class _Bot:
+        async def get_me(self):
+            return N(id=1, username="infragram_bot", can_connect_to_business=True)
+
+    async def go():
+        pool = await _pool()
+        try:
+            await _clean(pool)
+            a, b = [await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, tg_user_id) "
+                "VALUES ($1, $2, 'x', $3) RETURNING id", OWNER, ph, uid)
+                for ph, uid in (("+79990531201", FLEET_UID + 201),
+                                ("+79990531202", FLEET_UID + 202))]
+            await bb.set_status(pool, a, bb.FLOOD, "пауза", flood_wait=30)
+            row = await pool.fetchrow(
+                "SELECT attempts, retry_at > now() AS later FROM account_business_bot "
+                "WHERE account_id=$1", a)
+            assert row["attempts"] == 1 and row["later"], "пауза не запланировала повтор"
+            await bb.set_status(pool, b, bb.BOT_NOT_BUSINESS, None)
+            # Время повтора пришло.
+            await pool.execute(
+                "UPDATE account_business_bot SET retry_at=now()-interval '1 minute' "
+                "WHERE account_id=$1", a)
+            n = await bb.sweep_once(pool, _Bot())
+            assert n == 2, f"сторож поставил {n} вместо 2 (повтор и бизнес-режим включён)"
+            sts = {r["account_id"]: r["status"] for r in await pool.fetch(
+                "SELECT account_id, status FROM account_business_bot WHERE account_id=ANY($1)",
+                [a, b])}
+            assert sts == {a: bb.PENDING, b: bb.PENDING}
+            assert await pool.fetchval(
+                "SELECT count(*) FROM operation_queue WHERE owner_id=$1 "
+                "AND op_type='business_bot_connect'", OWNER) == 2
+            # Попытки кончились — сам больше не повторяет, ждёт человека.
+            for _ in range(bb.MAX_AUTO_ATTEMPTS):
+                await bb.set_status(pool, a, bb.ERROR, "сбой")
+            assert await pool.fetchval(
+                "SELECT retry_at FROM account_business_bot WHERE account_id=$1", a) is None
+            # Подключился — счётчик обнулён.
+            await bb.set_status(pool, a, bb.CONNECTED, "")
+            assert await pool.fetchval(
+                "SELECT attempts FROM account_business_bot WHERE account_id=$1", a) == 0
+        finally:
+            await _clean(pool)
+            await pool.close()
+
+    asyncio.run(go())
+
+
+def test_reimport_connects_only_an_account_without_the_bot():
+    from services import account_business_bot as bb
+
+    async def go():
+        pool = await _pool()
+        try:
+            await _clean(pool)
+            a = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, tg_user_id) "
+                "VALUES ($1, '+79990531301', 'x', $2) RETURNING id", OWNER, FLEET_UID + 301)
+            assert await bb.schedule_if_not_connected(pool, OWNER, a), (
+                "аккаунт без статуса (добавлен до бизнес-бота) не подключён при переимпорте")
+            await bb.set_status(pool, a, bb.CONNECTED, "")
+            assert await bb.schedule_if_not_connected(pool, OWNER, a) is None
+            await bb.set_status(pool, a, bb.DISABLED, None)
+            assert await bb.schedule_if_not_connected(pool, OWNER, a) is None, (
+                "бота, снятого на аккаунте руками, переимпорт поставил заново")
+        finally:
+            await _clean(pool)
+            await pool.close()
+
+    asyncio.run(go())
+
+
+def test_account_removed_from_infragram_does_not_become_a_vault():
+    """Удалили аккаунт из Infragram — бот на самом аккаунте остался. Его
+    переписка не должна стать Хранилищем под id аккаунта."""
+    from bot.handlers import business_vault as handler
+    from services import vault_service as vault
+
+    uid = FLEET_UID + 401
+    conn = "fixture-business-bot-orphan"
+
+    async def go():
+        pool = await _pool()
+        try:
+            await _clean(pool)
+            await pool.execute(
+                "DELETE FROM business_connections WHERE connection_id=$1", conn)
+            acc = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, tg_user_id) "
+                "VALUES ($1, '+79990531401', 'x', $2) RETURNING id", OWNER, uid)
+            bot = N(send_message=AsyncMock(),
+                    get_business_connection=AsyncMock(return_value=N(
+                        user=N(id=uid), user_chat_id=uid, is_enabled=True,
+                        rights=N(can_reply=True, model_dump=lambda **k: {}))))
+            await handler.on_business_connection(_event(uid, conn=conn), bot, pool)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1", acc)
+            # Сообщение после удаления: Хранилище его не принимает.
+            assert await vault.recover_connection(pool, bot, conn) is False
+            async with vault.admit_business_event(pool, conn, bot) as (_db, owner):
+                assert owner is None
+            # И повторный business_connection (бот переподключён) — тоже нет.
+            await handler.on_business_connection(_event(uid, conn=conn), bot, pool)
+            assert not await pool.fetchval(
+                "SELECT 1 FROM business_connections WHERE connection_id=$1", conn)
+            bot.send_message.assert_not_called()
+        finally:
+            await pool.execute(
+                "DELETE FROM business_connections WHERE connection_id=$1", conn)
+            await _clean(pool)
+            await pool.close()
+
+    asyncio.run(go())
+
+
+def test_executor_writes_the_journal_and_statuses_on_a_real_base(monkeypatch):
+    """Весь путь исполнителя на настоящей базе: строка журнала по каждому
+    аккаунту, статус в карточке, итог операции и личность флота."""
+    from services import account_business_bot as bb
+    from services import op_worker as ow
+    from services.op_drivers import business_bot as drv
+
+    async def _fake_connect(session, acc, username):
+        if acc["phone"].endswith("1"):
+            return {"status": bb.CONNECTED, "reason": "", "flood_wait": 0}
+        return {"status": bb.FLOOD, "reason": "Telegram попросил паузу 30 с.",
+                "flood_wait": 30}
+
+    async def _no_pause():
+        return None
+
+    async def _no_flood(*a, **k):
+        return None
+    monkeypatch.setattr(bb, "connect", _fake_connect)
+    monkeypatch.setattr(drv, "_business_bot_pause", _no_pause)
+    from services import flood_engine
+    monkeypatch.setattr(flood_engine, "record_flood", _no_flood)
+
+    class _Bot:
+        async def get_me(self):
+            return N(id=1, username="infragram_bot", can_connect_to_business=True)
+
+    async def go():
+        pool = await _pool()
+        try:
+            await _clean(pool)
+            a = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, tg_user_id) "
+                "VALUES ($1, '+79990531501', 'x', $2) RETURNING id", OWNER, FLEET_UID + 501)
+            b = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, tg_user_id) "
+                "VALUES ($1, '+79990531502', 'x', $2) RETURNING id", OWNER, FLEET_UID + 502)
+            op_id = await bb.schedule(pool, OWNER, [a, b])
+            assert op_id
+            res = await ow._exec_business_bot_connect(
+                pool, _Bot(), op_id, OWNER, {"account_ids": [a, b]})
+            assert res["status"] == "partial" and res["ok"] == 1, res
+            logs = {r["target"]: r["status"] for r in await pool.fetch(
+                "SELECT target, status FROM operation_log WHERE op_id=$1", op_id)}
+            assert logs == {f"account:{a}": "ok", f"account:{b}": "error"}, logs
+            sts = {r["account_id"]: (r["status"], r["retry"]) for r in await pool.fetch(
+                "SELECT account_id, status, retry_at IS NOT NULL AS retry "
+                "FROM account_business_bot WHERE account_id=ANY($1)", [a, b])}
+            assert sts[a] == (bb.CONNECTED, False)
+            assert sts[b] == (bb.FLOOD, True), "пауза Telegram не поставила повтор"
+            assert await pool.fetchval(
+                "SELECT 1 FROM business_bot_identities WHERE tg_user_id=$1", FLEET_UID + 501)
         finally:
             await _clean(pool)
             await pool.close()

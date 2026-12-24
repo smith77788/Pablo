@@ -10,7 +10,7 @@ def test_разметка_для_telegram():
 
 def test_промпт_просит_ответ_по_сути_и_честность():
     sp = bsp.build_system_prompt({"name": "Ника"}, [])
-    assert "Сначала отвечай на сам вопрос" in sp
+    assert "Сначала ответь на тот вопрос, который задал клиент" in sp
     assert "ответь честно, что ты ИИ-помощник" in sp
     assert "РЕАЛЬНЫЙ живой человек" not in sp and "Ошибайся" not in sp
     assert "«• »" in sp

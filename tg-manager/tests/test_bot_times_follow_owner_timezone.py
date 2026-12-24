@@ -112,3 +112,60 @@ def test_owner_facing_handlers_do_not_speak_utc(rel):
              if not ln.lstrip().startswith("#")]
     bad = [ln.strip() for ln in lines if _UTC_FOR_OWNER.search(ln)]
     assert not bad, f"{rel} показывает владельцу время в UTC: {bad[:3]}"
+
+
+# ── Время в сообщениях бота — в поясе владельца текущего апдейта ──────────────
+
+def test_when_uses_the_owner_zone_of_the_update_and_utc_outside_it():
+    stored = datetime(2026, 12, 25, 13, 30, tzinfo=timezone.utc)
+    assert owner_time.when(stored) == "25.12 13:30"          # вне апдейта — как было
+    token = owner_time.set_zone(KYIV)
+    try:
+        assert owner_time.when(stored) == "25.12 15:30"
+        assert owner_time.when_y(stored) == "25.12.2026 15:30"
+        assert owner_time.when(None) == "—"
+    finally:
+        owner_time.reset_zone(token)
+    assert owner_time.when(stored) == "25.12 13:30"
+
+
+async def test_middleware_sets_the_owner_zone_for_the_handler():
+    from types import SimpleNamespace
+
+    from bot.middlewares.owner_zone import OwnerZoneMiddleware
+
+    seen = []
+
+    async def handler(event, data):
+        seen.append(owner_time.when(datetime(2026, 12, 25, 13, 30, tzinfo=timezone.utc)))
+
+    await OwnerZoneMiddleware()(handler, object(), {
+        "event_from_user": SimpleNamespace(id=7), "pool": _TzPool("Europe/Kyiv")})
+    assert seen == ["25.12 15:30"]
+    assert owner_time.when(datetime(2026, 12, 25, 13, 30, tzinfo=timezone.utc)) == "25.12 13:30"
+
+
+def test_middleware_is_registered_for_messages_and_buttons():
+    main = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "dp.message.middleware(OwnerZoneMiddleware())" in main
+    assert "dp.callback_query.middleware(OwnerZoneMiddleware())" in main
+
+
+# Где время в боте ещё пишется мимо пояса владельца: только экраны админа
+# платформы (там время подписано как UTC) и чистая функция заглушки нуджа,
+# которой пояс передают явно.
+_DIRECT_TIME_ALLOWED = {"bot/handlers/admin.py": 7, "bot/handlers/organism_nudge.py": 1}
+_DIRECT_TIME = re.compile(r"strftime\(['\"][^'\"]*%H:%M|\{[^{}]*:%[^{}]*%H:%M\}")
+
+
+def test_bot_messages_do_not_format_times_past_the_owner_zone():
+    found = {}
+    for p in sorted((ROOT / "bot" / "handlers").glob("*.py")):
+        rel = f"bot/handlers/{p.name}"
+        n = sum(1 for ln in p.read_text(encoding="utf-8").splitlines()
+                if _DIRECT_TIME.search(ln) and "%Y-%m-%d" not in ln)
+        if n:
+            found[rel] = n
+    extra = {k: v for k, v in found.items() if v > _DIRECT_TIME_ALLOWED.get(k, 0)}
+    assert not extra, (
+        f"время в сообщении бота мимо пояса владельца, пишите owner_time.when(): {extra}")
