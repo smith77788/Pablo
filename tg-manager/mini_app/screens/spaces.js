@@ -159,7 +159,7 @@ function openSpaces(what, arg) {
     try { d = await get(P('') + br()); }
     catch (e) { if (n === S.seq) box.innerHTML = errHtml(errRu(e), "openSpaces('project')"); return; }
     if (n !== S.seq) return;              // пока ждали, открыли другой проект
-    S.d = d; S.adv = S.hist = null; S.txt = null;
+    S.d = d; S.adv = S.hist = S.life = null; S.txt = null;
     draw();
   }
 
@@ -220,6 +220,7 @@ function openSpaces(what, arg) {
       return block('', `<div class="spc-card ${s.reached === s.goals ? 'good' : 'bad'}"><b>${s.reached} из ${s.goals} целей достижимы</b>` +
           hint(`Среднее число действий: ${s.steps ?? '—'}. Спам остановлен: ${s.stopped} из ${s.attacks}.`) + hint(t.note) + '</div>')
         + block('Что исправить', S.d.findings.map((f, i) => finding(f, i)).join('') || UI.ok('Проблем не найдено'))
+        + (S.d.truth.community ? block('Замысел против жизни', lifeHtml()) : '')
         + block('Как роли проходят свой путь', Object.entries(by).map(([who, rs]) => `<div class="spc-card"><b>${esc(who)}</b>` +
           rs.map(([r, i]) => `<details><summary class="spc-li">${r.ok ? '🟢' : '🔴'} ${esc(r.goal)}${r.ok ? ` · ${r.trace.length} действ.` : ''}</summary>` +
             `<div class="spc-hint">${r.trace.map(esc).join(' → ')}${r.ok ? '' : ' → ⛔ ' + esc(r.why)}</div>` +
@@ -263,9 +264,7 @@ function openSpaces(what, arg) {
       if (!t.community) {
         const used = new Set((S.list || {projects: []}).projects.map(p => p.community_id));
         const free = ((S.list || {}).communities || []).filter(x => !used.has(x.id));
-        return block('', `<div class="spc-card"><b>Новая группа</b>${hint('Проект станет вашим шаблоном, а группу создаст «Конструктор сообществ» после вашего подтверждения.')}` +
-            `<div class="spc-acts">${btn('Продолжить в Конструкторе', 'template', '', 'btn-p')}</div></div>`)
-          + (free.length ? block('Или записать в сообщество', free.map(x => row('🏛 ' + x.title, 'его разделы и тексты заменит проект', 'apply', x.id)).join('')) : '');
+        return newGroup(t.creating) + (free.length ? block('Или записать в сообщество', free.map(x => row('🏛 ' + x.title, 'его разделы и тексты заменит проект', 'apply', x.id)).join('')) : '');
       }
       const st = {idea: '💡 только в проекте', saved: '📝 записано, в группе ещё нет', stuck: '⛔ прервано'};
       return (t.drift ? block('', `<div class="spc-card bad"><b>Сообщество меняли мимо проекта</b>${hint('Заберите эти правки, иначе запись проекта их бы затёрла.')}` +
@@ -281,6 +280,35 @@ function openSpaces(what, arg) {
           (t.items.length >= 120 ? hint('Показаны первые 120, полный список — в «Развёртывании».') : '')) : '');
     },
   };
+
+  // Группа рождается прямо отсюда: одно подтверждение, дальше виден ход, а
+  // готовое сообщество сервер сам привяжет к проекту.
+  function newGroup(run) {
+    clearTimeout(S.poll);
+    if (run && run.active) {
+      const n = S.seq;
+      S.poll = setTimeout(() => { if (n === S.seq && S.tab === 'ship' && $('s-space').classList.contains('show') && !$('spcSheet')) load(); }, 5000);
+      return block('Новая группа', `<div class="spc-card warn"><b>⏳ Группа создаётся</b>${hint('Обычно до пары минут. Экран обновится сам, проект свяжется с группой без ваших действий.')}</div>`);
+    }
+    const last = run ? `<div class="spc-card ${run.status === 'done' ? 'good' : 'bad'}"><b>Прошлая попытка</b>${hint(run.note || 'Завершилась без пояснения')}</div>` : '';
+    if (!S.cb) { loadPart('cb', api('/api/miniapp/cb/overview')); return block('Новая группа', last + spin); }
+    const accs = S.cb.accounts || [];
+    return block('Новая группа', last + `<div class="spc-card">` + (accs.length
+      ? hint('Ваш аккаунт создаст группу с темами, бот станет администратором и развернёт разделы проекта.') +
+        `<label class="spc-lbl">Каким аккаунтом<select class="inp" id="spcAcc"><option value="">Любым подходящим</option>${accs.map(a => `<option value="${esc(a.id)}">${esc(a.label)}</option>`).join('')}</select></label>`
+      : hint('Чтобы создать группу отсюда, нужен подключённый аккаунт Telegram. Или создайте группу сами и привяжите её.')) +
+      `<div class="spc-acts">${accs.length ? btn('🚀 Создать группу', 'birth', '', 'btn-p') : ''}${btn('Группа уже есть', 'template', '')}</div></div>`);
+  }
+
+  function lifeHtml() {
+    if (!S.life) { loadPart('life', get(P('/life')).catch(e => ({err: errRu(e)}))); return spin; }
+    if (S.life.err) return `<div class="spc-card bad"><b>Не удалось посчитать активность</b>${hint(S.life.err)}<div class="spc-acts">${btn('Повторить', 'lifeAgain', '')}</div></div>`;
+    const L = S.life, st = {silent: '⚪️ тихо', reference: '📌 для чтения', absent: '📝 ещё не в группе'};
+    return `<div class="spc-card ${L.enough && !L.findings.length ? 'good' : ''}"><b>${L.enough ? (L.findings.length ? 'Есть что поправить' : 'Разделы живут') : 'Данных пока мало'}</b>` +
+      hint(L.need || `Сообщений за ${L.days} дн.: ${L.total}. Считаем только количество, тексты не читаем.`) +
+      (L.rows.length ? `<details><summary class="spc-li">По разделам · ${L.rows.length}</summary>${L.rows.map(r => `<div class="spc-li">${esc(r.title)}: ${st[r.state] || '🟢 ' + Number(r.messages)}</div>`).join('')}</details>` : '') + '</div>' +
+      (S.branch === 'main' ? L.findings.map((f, i) => finding(f, 'L' + i)).join('') : '');
+  }
 
   // Вкладка с отдельным запросом: ответ рисуем, только если её ещё смотрят.
   function loadPart(key, promise) {
@@ -489,13 +517,17 @@ function openSpaces(what, arg) {
       return load();
     },
     new(kind) {
+      const said = S.said || '';
+      S.said = '';
       S.make = {kind};
       const wb = kind === 'workbench';
       sheet(wb ? 'Моё рабочее место' : 'Опишите сообщество', hint(wb ? 'По строке на страницу: название, двоеточие и нужные модули.'
           : 'Для кого оно, что люди там делают, чего быть не должно. Можно указать предел: «до 6 разделов».') +
         `<textarea class="inp" id="spcGoal" rows="5" maxlength="4000" style="margin-top:8px" aria-label="Описание" placeholder="${wb ? 'Утро: Входящие, CRM&#10;Рассылки: Рассылки, Шаблоны, Запланировано' : 'Клуб предпринимателей: знакомства, вакансии, предложения услуг. Без рекламы, до 7 разделов'}"></textarea>` +
         `<div class="spc-acts">${btn('Собрать проект', 'compile', '', 'btn-p')}${wb ? '' : btn('✨ Собрать с ИИ', 'compile', 'ai')}</div><div id="spcDraft" style="margin-top:12px"></div>`);
-      $('spcGoal').focus();
+      if (!said) { $('spcGoal').focus(); return null; }
+      $('spcGoal').value = said;
+      return act.compile('');
     },
     async compile(ai) {
       const t = $('spcGoal').value.trim(), box = $('spcDraft'), body = {kind: S.make.kind, text: t, ai: !!ai};
@@ -566,7 +598,8 @@ function openSpaces(what, arg) {
       if (!t) { toast('⚠️ Модуль недоступен'); return null; }
       return t.click();
     },
-    fix(v) { const [i, k] = v.split('|').map(Number), f = S.d.findings[i]; return change({ops: f.fixes[k].ops}, f.fixes[k].label); },
+    fix(v) { const [i, k] = v.split('|'), f = i[0] === 'L' ? S.life.findings[i.slice(1)] : S.d.findings[i]; return change({ops: f.fixes[k].ops}, f.fixes[k].label); },
+    lifeAgain() { S.life = null; pane(); },
     takeAdvice(i) { return advise(i, false); },
     draftAdvice(i) { return advise(i, true); },
     async rejectAdvice(i) { await post(P('/reject'), {id: S.adv.options[Number(i)].id}); S.adv = null; pane(); },
@@ -590,7 +623,12 @@ function openSpaces(what, arg) {
       return done({}, '✅ Черновик принят');
     },
     async undo(v) { return done(await post(P('/undo'), {branch: S.branch, head: S.d.head, version: Number(v)}), '✅ Решение отменено, остальное сохранено'); },
-    async restore(v) { return done(await post(P('/restore'), {branch: S.branch, head: S.d.head, version: Number(v)}), '✅ Версия возвращена'); },
+    async restore(v) {
+      const p = await post(P('/preview'), {branch: S.branch, version: Number(v)});
+      if (!p.changes.length) { toast('Эта версия не отличается от нынешней'); return; }
+      sheet('Вернуть эту версию?', effects(p) + `<div class="spc-acts">${btn('Вернуть', 'restoreOk', v, 'btn-p')}${btn('Оставить как есть', 'close', '')}</div>`);
+    },
+    async restoreOk(v) { return done(await post(P('/restore'), {branch: S.branch, head: S.d.head, version: Number(v)}), '✅ Версия возвращена'); },
     async revive(v) {
       const i = v.indexOf('|');
       return done(await post(P('/restore'), {branch: S.branch, head: S.d.head, version: Number(v.slice(0, i)), node: v.slice(i + 1)}), '✅ Возвращено');
@@ -623,7 +661,7 @@ function openSpaces(what, arg) {
       sheet('История: ' + k, d.fact_log.map(x => `<div class="spc-li">${a[x.action] || ''} ${esc(x.value || '')}<span class="spc-hint">${esc(String(x.created_at).slice(0, 10))}${x.ref ? ' · ' + esc(x.ref) : ''}</span></div>`).join(''));
     },
     async apply(v) {
-      const c = S.list.communities.find(x => x.id === Number(v)), first = !S.d.truth.community;
+      const c = S.d.truth.community || S.list.communities.find(x => x.id === Number(v)), first = !S.d.truth.community;
       if (!await askConfirm(`Записать проект в сообщество «${c ? c.title : ''}»?` + (first ? ' Его разделы и тексты будут заменены проектом.' : '') + ' Группа в Telegram изменится только после развёртывания.')) return null;
       await post(P('/apply'), {head: S.d.head, community_id: Number(v)});
       return done({}, '✅ Записано. Осталось развернуть');
@@ -635,6 +673,13 @@ function openSpaces(what, arg) {
       return done({}, `⚠️ Есть спорные места — решите их в черновике «${r.branch}»`);
     },
     deploy(v) { return openCbCommunity(Number(v), 'deploy'); },
+    async birth() {
+      const acc = $('spcAcc').value;
+      if (!await askConfirm('Создать новую группу в Telegram вашим аккаунтом и развернуть в ней этот проект? Создание группы нельзя отменить.')) return null;
+      const t = await post(P('/template'));
+      await api('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({template_key: t.key, lang: t.lang, account_id: acc || null})});
+      return done({}, '🚀 Создаём группу');
+    },
     async template() {
       const t = await post(P('/template'));
       await openCommunityBuilder();
@@ -651,7 +696,11 @@ function openSpaces(what, arg) {
     css();
     screen('s-spaces', '🧬 Проекты сообществ');
     push('s-spaces');
-    return loadList();
+    if (w !== 'new') return loadList();
+    // Описание уже написали на предыдущем экране — сразу показываем, что вышло.
+    loadList();
+    S.said = String(a || '').trim();
+    return act.new('community');
   };
   return SPROJ(what, arg);
 }

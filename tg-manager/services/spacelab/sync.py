@@ -10,6 +10,7 @@ from typing import Any
 
 from services import community_builder as cb
 from services import community_templates as ct
+from services.op_status import is_in_flight
 from services.spacelab import bridge, review
 from services.spacelab import model as md
 from services.spacelab.store import (
@@ -17,23 +18,91 @@ from services.spacelab.store import (
 )
 
 
+def template_key(pid: int) -> str:
+    return f"space_{pid}"
+
+
+def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Одинаковы ли сообщества. Паспорт шаблона (ключ, название, вид) у группы,
+    созданной из проекта, свой — это не правка владельца."""
+    skip = {"key", "title", "kind", "description", "builtin"}
+    return {k: v for k, v in a.items() if k not in skip} == {k: v for k, v in b.items() if k not in skip}
+
+
+async def adopt(conn: Any, owner: int) -> None:
+    """Группа, созданная из проекта, становится его сообществом.
+
+    Создание идёт отдельной операцией и занимает минуты, поэтому связь ставится
+    по ключу шаблона, когда сообщество уже появилось. Привязка к давно
+    существующей группе настроек не меняет — её за свою не принимаем."""
+    await conn.execute(
+        """UPDATE sp_projects p SET community_id=c.id, updated_at=now()
+           FROM (SELECT DISTINCT ON (template_key) id, template_key, created_at FROM cb_communities
+                 WHERE owner_id=$1 AND status<>'archived' AND starts_with(template_key, 'space_')
+                 ORDER BY template_key, created_at DESC) c
+           WHERE p.owner_id=$1 AND p.status='active' AND p.kind='community' AND p.community_id IS NULL
+             AND p.synced_config IS NOT NULL AND c.template_key='space_' || p.id AND c.created_at >= p.synced_at
+             AND NOT EXISTS (SELECT 1 FROM sp_projects o WHERE o.owner_id=$1 AND o.status='active' AND o.community_id=c.id)""",
+        owner)
+
+
+async def _creating(conn: Any, owner: int, pid: int) -> dict[str, Any] | None:
+    """Ход создания группы из этого проекта: последняя операция и её итог."""
+    r = await conn.fetchrow(
+        """SELECT id, status, error_msg, result FROM operation_queue
+           WHERE owner_id=$1 AND op_type='community_create_group' AND params->>'template_key'=$2
+             AND created_at > now() - interval '7 days' ORDER BY id DESC LIMIT 1""", owner, template_key(pid))
+    if not r:
+        return None
+    res = _js(r["result"]) if r["result"] else {}
+    return {"op": r["id"], "active": is_in_flight(r["status"]), "status": r["status"],
+            "note": str((res or {}).get("summary") or r["error_msg"] or "")[:300]}
+
+
+async def export(pool: Any, owner: int, pid: int) -> dict[str, Any]:
+    """Проект → шаблон, из которого Конструктор сообществ создаст новую группу.
+
+    Запоминаем ровно ту версию, что ушла в шаблон: с ней сверится новая группа."""
+    async with pool.acquire() as conn, conn.transaction():
+        await adopt(conn, owner)
+        p = await _project(conn, owner, pid, lock=True)
+        if p["kind"] != "community":
+            raise md.SpaceError("Группу создают только из проекта сообщества")
+        if p["community_id"]:
+            raise md.SpaceError("У проекта уже есть сообщество")
+        run = await _creating(conn, owner, pid)
+        if run and run["active"]:
+            raise md.SpaceError("Группа из этого проекта уже создаётся — дождитесь итога")
+        head = await _head(conn, pid, MAIN)
+        facts, today = await _facts(conn, pid), await _today(conn)
+        bad = review.errors(head["model"], facts, today)
+        if bad:
+            raise md.SpaceError("Сначала исправьте: " + "; ".join(f["title"] for f in bad[:3]))
+        cfg = bridge.to_config(head["model"], facts)
+        t = await cb.save_template(conn, owner, cfg, key=template_key(pid), title=head["model"]["meta"]["title"])
+        await conn.execute("UPDATE sp_projects SET synced_version=$2, synced_config=$3::jsonb, synced_at=now() WHERE id=$1",
+                           pid, head["id"], json.dumps(cfg, ensure_ascii=False))
+    return {**t, "title": cfg["group"]["title"], "lang": head["model"]["meta"]["lang"]}
+
+
 async def truth(conn: Any, owner: int, p: dict[str, Any], space: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
     """Замысел → записано в сообщество → подтверждено Telegram. По журналу
     развёртывания, а не по предположению: нет строки журнала — не подтверждено."""
     out: dict[str, Any] = {"community": None, "items": [], "counts": {}, "drift": False, "changed": True}
     if not p["community_id"]:
+        out["creating"] = await _creating(conn, owner, p["id"])
         return out
     com = await cb.get_community(conn, owner, p["community_id"])
     if not com or com["status"] == "archived":
         return out
     out["community"] = {"id": com["id"], "title": com["title"], "status": com["status"]}
     live = ct.validate_config(com["config"])
-    out["drift"] = p["synced_config"] is not None and live != ct.validate_config(p["synced_config"])
+    out["drift"] = p["synced_config"] is not None and not _same(live, ct.validate_config(p["synced_config"]))
     try:
         want = bridge.to_config(space, facts)
     except md.SpaceError as e:
         return {**out, "error": str(e)}
-    out["changed"] = want != live
+    out["changed"] = not _same(want, live)
     ledger = await cb.deploy_items(conn, com["id"])
     saved = {i.key: i.hash for i in cb.build_items(live)}
     hashes = {i.key: i.hash for i in cb.build_items(want)}
@@ -85,7 +154,7 @@ async def apply(pool: Any, owner: int, pid: int, head_id: int, community_id: int
             raise md.SpaceError("У этого сообщества уже есть свой проект")
         await _no_open_pull(conn, p, head["id"])
         live = ct.validate_config(_js(r["config"]))
-        if p["synced_config"] is not None and p["community_id"] and live != ct.validate_config(p["synced_config"]):
+        if p["synced_config"] is not None and p["community_id"] and not _same(live, ct.validate_config(p["synced_config"])):
             raise md.SpaceError("В сообществе есть правки мимо проекта — сначала заберите их, иначе они пропадут")
         cfg = bridge.to_config(head["model"], facts)
         await conn.execute("UPDATE cb_communities SET config=$3::jsonb, title=$4, updated_at=now() WHERE id=$1 AND owner_id=$2",
