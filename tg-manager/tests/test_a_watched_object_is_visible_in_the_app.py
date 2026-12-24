@@ -75,21 +75,21 @@ def test_the_watch_list_pages_and_counts():
 
 
 def test_a_watch_is_only_for_what_the_product_has_seen():
-    body = api_function("follows_add")
+    body = api_function("follow_add")
     # Журнал проверок ВЛАДЕЛЬЦА (`reg_check_views`, schema_v428). Раньше здесь
     # читался общий кэш по колонке `checked_by`, а её перезаписывает последний
     # проверявший: кнопка отказывала ровно тому, кто объект проверял.
     assert "reg_check_views" in body, (
         "наблюдение ставится по произвольному id — кнопка обещала бы слежение"
         " за объектом, которого продукт не видел")
-    assert "owner_id=$1 AND entity_id=$2" in body, (
+    assert "v.owner_id=$1 AND v.entity_id=$2" in body, (
         "тип объекта берётся из чужих проверок")
-    assert "_FOLLOW_TYPES" in body, (
+    assert "TYPES" in body, (
         "тип не сверяется со списком — CHECK таблицы отбил бы вставку целиком")
 
 
 def test_a_second_tap_is_not_an_error():
-    body = api_function("follows_add")
+    body = api_function("follow_add")
     assert re.search(r'"added":\s*bool\(added\)', body), (
         "повторное «Следить» выглядело бы отказом")
     assert '"following": True' in body
@@ -100,7 +100,7 @@ def test_a_second_tap_is_not_an_error():
 
 def test_change_labels_are_russian_and_come_from_the_server():
     body = api_function("follows_changes")
-    assert "_FOLLOW_CHANGE_RU" in body, (
+    assert "CHANGE_RU" in body, (
         "подпись изменения собирается экраном — на новом типе бот и мини-апп"
         " сказали бы разное")
     assert '"change_label"' in body
@@ -116,7 +116,7 @@ def test_removing_a_watch_asks_first():
         "снятие с наблюдения идёт без вопроса, а журнал уходит вместе с ним")
     assert "журнал" in body, (
         "вопрос не говорит, что исчезнут и замеченные изменения")
-    server = api_function("follows_remove")
+    server = api_function("follow_remove")
     assert "404" in server, (
         "снятие того, что не стояло, отвечало бы «готово»")
 

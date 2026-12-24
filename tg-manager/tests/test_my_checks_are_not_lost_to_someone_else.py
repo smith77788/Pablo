@@ -64,7 +64,10 @@ def test_my_checks_are_read_from_my_own_journal():
 
 
 def test_the_follow_button_trusts_my_own_journal():
-    fn = py_function("services/mini_app_api.py", "follows_add")
+    # Дверь наблюдения живёт одна — в services/mini_app_entity_follows.py:
+    # две ветки продукта завели её одновременно, и два набора маршрутов на
+    # один путь были бы «последний побеждает».
+    fn = py_function("services/mini_app_entity_follows.py", "follow_add")
     assert "FROM reg_check_views" in fn
-    assert "owner_id=$1 AND entity_id=$2" in fn
+    assert "v.owner_id=$1 AND v.entity_id=$2" in fn
     assert "reg_check_cache" not in fn

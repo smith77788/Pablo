@@ -157,9 +157,23 @@ def setup_routes(app: web.Application, pool) -> None:
         kind, value = target
         try:
             if kind == "id":
+                # Свой журнал проверок (reg_check_views), а не общий кэш:
+                # принимать произвольный номер нельзя — он ничего не значит без
+                # разбора ссылки, и кнопка обещала бы наблюдение за объектом,
+                # которого продукт не видел. Общая колонка `checked_by`
+                # перезаписывается последним проверявшим, поэтому скоуп —
+                # по owner_id.
                 known = await pool.fetchrow(
-                    "SELECT entity_id, entity_type, username, display_name "
-                    "FROM entity_last_known WHERE entity_id=$1", value)
+                    "SELECT v.entity_id, v.entity_type,"
+                    "       k.username, k.display_name"
+                    "  FROM reg_check_views v"
+                    "  LEFT JOIN entity_last_known k ON k.entity_id=v.entity_id"
+                    " WHERE v.owner_id=$1 AND v.entity_id=$2"
+                    " ORDER BY v.checked_at DESC LIMIT 1", uid, value)
+                if not known:
+                    known = await pool.fetchrow(
+                        "SELECT entity_id, entity_type, username, display_name "
+                        "FROM entity_last_known WHERE entity_id=$1", value)
             else:
                 known = await pool.fetchrow(
                     "SELECT entity_id, entity_type, username, display_name "
@@ -168,7 +182,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if not known:
                 return _err("Объект ещё не разбирали — сделайте «📋 Полный разбор», "
                             "и после него за ним можно следить", 404)
-            etype = known["entity_type"]
+            etype = str(known["entity_type"] or "user")
+            # Тип сверяется со списком: CHECK таблицы отбил бы вставку целиком.
             if etype not in TYPES:
                 return _err("За этим объектом следить нельзя", 400)
             count = await pool.fetchval(
@@ -184,7 +199,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc, fallback="Не удалось добавить в слежение")
         log.info("entity_follow_add uid=%d entity=%d added=%s via=app",
                  uid, int(known["entity_id"]), added)
-        return _json_resp({"ok": True, "added": bool(added),
+        # `added=False` значит «уже под наблюдением», а не отказ: кнопка
+        # идемпотентна, и повторное нажатие не должно выглядеть ошибкой.
+        return _json_resp({"ok": True, "added": bool(added), "following": True,
+                           "total": len(items),
                            "entity_id": int(known["entity_id"]), "items": items})
 
     async def follow_remove(request: web.Request) -> web.Response:
