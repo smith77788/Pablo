@@ -606,7 +606,9 @@ function _spRenderForm(persona, products) {
     '<button class="btn btn-p" style="width:100%" onclick="spSave()">💾 Сохранить</button></div>';
 }
 
+let _spProds = [];
 function _spRenderProducts(products) {
+  _spProds = products || [];
   if (!products || !products.length) {
     return '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 2px">Товаров пока нет</div>';
   }
@@ -622,7 +624,7 @@ function _spRenderProducts(products) {
     let vs = pr.variants;
     if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
     const vNote = (Array.isArray(vs) && vs.length) ? ' · вариантов: ' + vs.length : '';
-    return '<div class="row"><div class="row-body"><div class="row-name">' + esc(pr.name) +
+    return '<div class="row"><div class="row-body" onclick="spProduct(' + pr.id + ')"><div class="row-name">' + esc(pr.name) +
       '</div><div class="row-val">' + price + (pr.in_stock ? '' : ' · нет в наличии') +
       minNote + stockNote + vNote + '</div></div><button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelProduct(' + pr.id + ')">✕</button></div>';
@@ -1041,6 +1043,49 @@ async function spAddProduct() {
     });
     if (document.getElementById('np_min_qty')) document.getElementById('np_min_qty').value = '1';
     if (document.getElementById('np_unit')) document.getElementById('np_unit').value = 'шт';
+  } catch (e) { toast(errRu(e, 'Ошибка')); }
+}
+
+// Карточка товара в одном окне: цена, описание, остаток, варианты и «с этим берут».
+function spProduct(prid) {
+  const pr = _spProds.find(x => x.id === prid);
+  if (!pr) return;
+  let vs = pr.variants;
+  if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
+  const vtxt = (Array.isArray(vs) ? vs : []).map(v => v.name + ':' + ((v.price_cents || 0) / 100)).join(', ');
+  const rel = (pr.related_skus || '').split(',').map(x => x.trim()).filter(Boolean);
+  const f = (id, label, val, type) => '<div class="field"><label>' + label + '</label><input class="inp" id="' + id +
+    '" type="' + (type || 'text') + '" value="' + esc(String(val == null ? '' : val)) + '"></div>';
+  const chips = _spProds.filter(x => x.id !== prid).map(x => '<label style="display:block;padding:3px 0"><input type="checkbox" class="pc_rel" value="' +
+    esc(x.name) + '"' + (rel.includes(x.name) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('');
+  _spScreen('s-salesprod', '📦 ' + pr.name, '');
+  push('s-salesprod');
+  document.getElementById('s-salesprod-body').innerHTML =
+    f('pc_name', 'Название', pr.name) + f('pc_price', 'Цена', ((pr.price_cents || 0) / 100).toFixed(2), 'number') +
+    '<div class="field"><label>Описание</label><textarea class="inp" id="pc_desc" rows="3">' + esc(pr.description || '') + '</textarea></div>' +
+    f('pc_stock', 'Остаток (пусто — без учёта)', pr.stock_qty, 'number') +
+    f('pc_var', 'Варианты: название:цена через запятую', vtxt) +
+    '<div class="field"><label><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
+    (chips ? '<div class="sec">С этим берут</div>' + chips : '') +
+    '<button class="btn" style="width:100%;margin-top:10px" onclick="spSaveProduct(' + prid + ')">Сохранить</button>';
+}
+
+async function spSaveProduct(prid) {
+  const v = id => (document.getElementById(id).value || '').trim();
+  const variants = v('pc_var') ? v('pc_var').split(',').map(x => {
+    const [nm, pc] = x.split(':');
+    return (nm || '').trim() ? { name: nm.trim(), price_cents: Math.round(parseFloat(pc || '0') * 100) || 0 } : null;
+  }).filter(Boolean) : [];
+  const related = [...document.querySelectorAll('.pc_rel:checked')].map(x => x.value).join(', ');
+  try {
+    await api('/api/miniapp/sales/product/' + prid, { method: 'PATCH', body: JSON.stringify({
+      name: v('pc_name'), price: v('pc_price') || '0', description: v('pc_desc'), stock_qty: v('pc_stock'),
+      variants: variants, related_skus: related, in_stock: document.getElementById('pc_in').checked }) });
+    toast('Сохранено');
+    back();
+    const d = await api('/api/miniapp/sales/persona/' + _spCurrent.id);
+    const el = document.getElementById('spProducts');
+    if (el) el.innerHTML = _spRenderProducts(d.products || []);
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
