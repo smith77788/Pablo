@@ -10,6 +10,7 @@ async function openMailboxes() {
     const mailboxes = Array.isArray(data.mailboxes) ? data.mailboxes : [];
     const oauthButtons = document.getElementById('mailboxOAuthButtons');
     oauthButtons.replaceChildren();
+    oauthButtons.classList.add('sb-pass');   // кнопки входа с кантом экрана, а не от края
     for (const provider of data.oauth || []) {
       const container = document.createElement('div');
       oauthButtons.appendChild(container);

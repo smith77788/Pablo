@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import json as _json
+
 import asyncpg
 from aiohttp import web
 
@@ -36,8 +38,9 @@ _DNA_FIELD_RU = {
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты сетей и экосистем на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, bad_body_response,
         log,
     )
@@ -68,9 +71,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    ORDER BY cluster, bot_role, bot_id""",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("network_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Group by cluster
         clusters: dict = {}
         for r in bots:
@@ -156,9 +159,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "ecosystems": [dict(r) for r in rows],
                 "page": _page_meta(offset, limit, len(rows), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystems_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _eco_member_names(uid: int, members: list) -> None:
         """Дописать каждому участнику человеческое имя (поле name).
@@ -225,16 +228,24 @@ def setup_routes(app: web.Application, pool) -> None:
                 )
             except Exception:
                 events = []
+            _meta = eco["meta"] if "meta" in eco.keys() else None
+            if isinstance(_meta, str):
+                try:
+                    _meta = _json.loads(_meta)
+                except ValueError:
+                    _meta = None
             return _json_resp({
                 "eco": dict(eco),
+                # Авто-управление (в боте «🤖 Автоуправление»): флаг в meta.
+                "auto_manage": isinstance(_meta, dict) and _meta.get("auto_manage") is True,
                 "members": members,
                 "members_total": int(members_total or len(members)),
                 "events": [dict(ev) for ev in events],
                 **_page_meta(_off, _lim, len(members), members_total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_detail uid=%d eco=%d", uid, eco_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Подписи видов дрейфа — НА СЕРВЕРЕ: в боте такой же список лежит в
     # обработчике, и экран мини-аппа, собери он подписи у себя, разошёлся бы с
@@ -275,9 +286,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import ecosystem_brain as _eb
         try:
             drifts = await _eb.detect_drift(pool, eco_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_drift uid=%d eco=%d", uid, eco_id)
-            return _err("Не удалось разобрать экосистему", 500)
+            return _owner_reason.response(exc, fallback="Не удалось разобрать экосистему")
         items = [{
             "drift_type": d.drift_type,
             "label": _DRIFT_RU.get(d.drift_type, "⚠️ Отклонение"),
@@ -360,12 +371,41 @@ def setup_routes(app: web.Application, pool) -> None:
             added = await ecosystem_brain.auto_discover_members(pool, eco_id, uid)
             total = sum(int(v) for v in (added or {}).values())
             return _json_resp({"ok": True, "added": added or {}, "total": total})
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_auto_discover uid=%d eco=%d", uid, eco_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     _MEMBER_TYPE_RU = {"account": "аккаунт", "proxy": "прокси", "channel": "канал",
                        "group": "группа", "bot": "бот"}
+
+    async def ecosystem_auto_manage(request: web.Request) -> web.Response:
+        """Включить или выключить авто-управление экосистемой (как в боте).
+
+        Раз в 6 часов фоновый цикл добавляет в экосистему новые каналы
+        владельца и убирает каналы, которые давно не постят. body: {enabled}.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        eco_id = validate_integer(request.match_info.get("eco_id"))
+        if not eco_id:
+            return _err("Экосистема не найдена", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        enabled = body.get("enabled") if isinstance(body, dict) else None
+        if not isinstance(enabled, bool):
+            return _err("Укажите, включить или выключить", 400)
+        from services import ecosystem_brain as _eb
+        try:
+            ok = await _eb.set_auto_manage(pool, int(eco_id), uid, enabled)
+        except Exception:
+            log.exception("ecosystem_auto_manage uid=%d eco=%s", uid, eco_id)
+            return _err("Не удалось переключить авто-управление", 500)
+        if not ok:
+            return _err("Экосистема не найдена", 404)
+        return _json_resp({"ok": True, "auto_manage": enabled})
 
     async def ecosystem_resync(request: web.Request) -> web.Response:
         """Пересчитать метрики экосистемы и сверить её состав с реальностью.
@@ -412,9 +452,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 res = await ecosystem_brain.sync_ecosystem_scores(pool, eco_id, uid)
             else:
                 res = await ecosystem_brain.sync_ecosystem_members(pool, eco_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_resync uid=%d eco=%d mode=%s", uid, eco_id, mode)
-            return _err("Пересчёт не удался — попробуйте позже", 500)
+            return _owner_reason.response(exc, fallback="Пересчёт не удался — попробуйте позже")
         if mode == "scores":
             health = res.get("health")
             risk = res.get("risk_level") or "—"
@@ -463,9 +503,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid, name, description or None, ecosystem_type, region or None,
             )
             return _json_resp({"ok": True, "id": row["id"]})
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ecosystem_update(request: web.Request) -> web.Response:
         """Переименовать экосистему и сменить описание.
@@ -503,9 +543,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not done:
                 return _err("Экосистема не найдена", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_update uid=%d eco=%d", uid, eco_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ecosystem_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -538,9 +578,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True})
         except GeoDestinationBusy as exc:
             return _err(str(exc), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_delete uid=%d eco=%d", uid, eco_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ecosystem_overlaps(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -592,9 +632,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                    "total_subscribers": 0, "unique_subscribers": 0})
             return _json_resp({"pairs": [], "channels": 0,
                                "total_subscribers": 0, "unique_subscribers": 0})
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_overlaps")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_project_overview(request: web.Request) -> web.Response:
         from services import network_builder as nb
@@ -609,9 +649,9 @@ def setup_routes(app: web.Application, pool) -> None:
         limit = _list_limit(request, 5, 20)
         try:
             projects = await nb.project_overview(pool, uid, limit=limit)
-        except (asyncpg.PostgresError, TimeoutError):
+        except (asyncpg.PostgresError, TimeoutError) as exc:
             log.exception("network_project_overview uid=%s", uid)
-            return _err("Не удалось загрузить проекты", 500)
+            return _owner_reason.response(exc, fallback="Не удалось загрузить проекты")
         total = projects[0]["total"] if projects else 0
         for project in projects:
             project.pop("total")
@@ -633,9 +673,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid)
             return _json_resp({"networks": [dict(r) for r in (rows or [])],
                                "resource_menu": True})
-        except Exception:
+        except Exception as exc:
             log.exception("networks_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_create_plural(request: web.Request) -> web.Response:
         """Создать сетку. body: {name, template?, description?}."""
@@ -670,9 +710,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     async with conn.transaction():
                         nid = await conn.fetchval(insert, uid, name, description)
                         data = await _nb.apply_template(conn, nid, topology)
-        except Exception:
+        except Exception as exc:
             log.exception("network_create uid=%s template=%s", uid, template)
-            return _err("Не удалось создать сеть. Повторите позже.", 500)
+            return _owner_reason.response(exc, fallback="Не удалось создать сеть. Повторите позже.")
         return _json_resp({"ok": True, "id": nid, **data})
 
     async def network_detail_plural(request: web.Request) -> web.Response:
@@ -787,9 +827,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    ORDER BY q.created_at DESC LIMIT 1""",
                 uid, nid, str(nid), str(account_id) if account_id is not None else None, digest,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("network_deploy_receipt uid=%s project=%s", uid, nid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not receipt:
             # The original POST could still be running. A miss is not rejection.
             return _err("Пока не удалось подтвердить запуск", 404)
@@ -886,9 +926,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "create": plan["create"], "wire": plan["wire"]})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("network_deploy uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def crosspost_links_list(request: web.Request) -> web.Response:
         """Правила кросспостинга владельца (связки 2c)."""
@@ -942,9 +982,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("crosspost_run uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_catalog(request: web.Request) -> web.Response:
         from services import network_builder as nb
@@ -1057,9 +1097,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.network_builder import get_templates
             templates = await get_templates(pool, uid)
             return _json_resp({'templates': templates})
-        except Exception:
+        except Exception as exc:
             log.exception("network_templates")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_template_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1080,7 +1120,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("network_template_create")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_template_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1094,9 +1134,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.network_builder import delete_template
             result = await delete_template(pool, uid, template_id)
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
             log.exception("network_template_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_instances(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1105,9 +1145,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.network_builder import get_instances
             instances = await get_instances(pool, uid)
             return _json_resp({'instances': instances})
-        except Exception:
+        except Exception as exc:
             log.exception("network_instances")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_instance_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1126,7 +1166,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("network_instance_create")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_instance_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1141,9 +1181,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not detail:
                 return _err("Не найдено", 404)
             return _json_resp(detail)
-        except Exception:
+        except Exception as exc:
             log.exception("network_instance_detail")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def network_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1152,9 +1192,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.network_builder import get_network_stats
             stats = await get_network_stats(pool, uid)
             return _json_resp(stats)
-        except Exception:
+        except Exception as exc:
             log.exception("network_stats")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     # ── ДНК экосистемы: снять слепок, применить, клонировать ────────────────
@@ -1219,9 +1259,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             # Движок так сообщает «не ваша или нет такой»: это 404, а не 500.
             return _err("Экосистема не найдена", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_dna_capture uid=%s eco=%s", uid, eco_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "dna_id": int(dna_id),
                            "message": f"Слепок «{name}» снят"})
 
@@ -1255,9 +1295,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, int(dna_id), eco_id, uid)
         except ValueError:
             return _err("Слепок не найден", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_dna_apply uid=%s eco=%s dna=%s", uid, eco_id, dna_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Подписи полей — по-русски и НА СЕРВЕРЕ: экран печатал бы имена
         # столбцов (ecosystem_type, region), как это уже было с историей правок.
         # `dna_id` движок возвращает служебно — это не изменённое поле, и в
@@ -1296,9 +1336,9 @@ def setup_routes(app: web.Application, pool) -> None:
             new_id = await ecosystem_brain.clone_ecosystem(pool, eco_id, uid, name)
         except ValueError:
             return _err("Экосистема не найдена", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_clone uid=%s eco=%s", uid, eco_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "eco_id": int(new_id),
                            "message": f"Копия «{name}» создана"})
 
@@ -1338,9 +1378,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import ecosystem_copilot as _ec
         try:
             exp = await _ec.snooze_until(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_snooze_get uid=%s", uid)
-            return _err("Не удалось прочитать настройку оповещений", 500)
+            return _owner_reason.response(exc, fallback="Не удалось прочитать настройку оповещений")
         import datetime as _dt
         return _json_resp({
             "snoozed": bool(exp),
@@ -1381,9 +1421,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if hours not in _ECO_SNOOZE_HOURS:
                 return _err("Такого срока нет", 400)
             await _ec.snooze_ecosystem_alerts_db(pool, uid, hours)
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_snooze_set uid=%s", uid)
-            return _err("Не удалось изменить настройку оповещений", 500)
+            return _owner_reason.response(exc, fallback="Не удалось изменить настройку оповещений")
         return _json_resp({
             "ok": True, "snoozed": True,
             "message": f"Оповещения по экосистемам отложены на {_snooze_label(hours)}",
@@ -1398,6 +1438,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_discover", ecosystem_auto_discover)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/resync", ecosystem_resync)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_manage", ecosystem_auto_manage)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/member/drop", ecosystem_member_drop)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}/drift", ecosystem_drift)
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)

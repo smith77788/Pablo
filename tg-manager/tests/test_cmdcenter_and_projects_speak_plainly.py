@@ -33,7 +33,7 @@ def test_no_status_shows_up_in_english():
 
 
 def test_gauge_center_is_russian():
-    assert "String(avg), 'доверие')" in CC
+    assert "String(avg), 'здоровье')" in CC
     assert "'trust')" not in CC
 
 

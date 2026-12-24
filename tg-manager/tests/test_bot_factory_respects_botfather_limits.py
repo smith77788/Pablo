@@ -22,8 +22,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from services import account_manager
+
 from tests.test_bot_factory_spreads_and_caps import _FakePool, _patch_common, _run_multi
 
 
@@ -197,9 +199,11 @@ def test_made_by_acc_is_read_from_the_journal(monkeypatch):
 def test_success_journal_line_names_the_account():
     # Без метки повтор не восстановит потолок — это и проверяет тест выше.
     import inspect
+
     from services import op_worker
     src = inspect.getsource(op_worker._exec_bot_factory_multi)
-    assert src.count("{_BF_ACC_MARK}{int(candidate['id'])}") >= 2
+    # Исполнитель живёт в драйвере и берёт метку ядра как _w._BF_ACC_MARK (R7).
+    assert len(re.findall(r"\{(?:_w\.)?_BF_ACC_MARK\}\{int\(candidate\['id'\]\)\}", src)) >= 2
 
 
 # ── распознавание предела 20 ботов в диалоге ─────────────────────────────────

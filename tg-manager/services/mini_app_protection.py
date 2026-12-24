@@ -103,8 +103,9 @@ def strike_why(m: dict) -> str:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты жалоб, фиксации нарушений и флуд-меток."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
+        _BAD_BODY, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _page_meta, _safe_count,
         _safe_fetch, _safe_fetchrow, log,
         alive_accounts,
@@ -292,9 +293,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES ($1,$2,$3,$4, now(), now() + ($5 || ' hours')::interval, now())
                    RETURNING id""",
                 uid, channel.lstrip("@"), msg_id, advertiser, str(hours))
-        except Exception:
+        except Exception as exc:
             log.exception("notary_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "id": wid})
 
     async def notary_detail(request: web.Request) -> web.Response:
@@ -385,9 +386,9 @@ def setup_routes(app: web.Application, pool) -> None:
             state = await _no.observe(pool, dict(row))
         except PermissionError as exc:
             return _err(str(exc) or "Недоступно на вашем тарифе", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("notary_check_now uid=%s watch=%s", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "state": state})
 
     async def notary_cancel(request: web.Request) -> web.Response:
@@ -512,9 +513,9 @@ def setup_routes(app: web.Application, pool) -> None:
                             GROUP BY target
                          ) AS per_target""",
                     uid, like)
-        except Exception:
+        except Exception as exc:
             log.exception("strike_history uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
         import datetime as _dt
         _now = _dt.datetime.now(_dt.timezone.utc)
@@ -664,9 +665,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "fleet_count": len(fleet),
                 "mailboxes": mailboxes,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("strike_status uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def strike_takedown_kit(request: web.Request) -> web.Response:
         """Готовый «пакет жалобы» по цели: App Store/Google Play/DMCA/NCMEC + текст.
@@ -686,9 +687,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.strike_engine import build_takedown_kit
             kit = build_takedown_kit(target, reason)
             return _json_resp(kit)
-        except Exception:
+        except Exception as exc:
             log.exception("strike_takedown_kit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def strike_launch(request: web.Request) -> web.Response:
         """Создаёт Strike операцию и ставит её в очередь."""
@@ -851,7 +852,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("strike_launch uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _fg_owns(uid, bot_id):
         return bool(await _safe_count(
@@ -897,9 +898,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 rbu_enabled=(None if _rbu_en is None else bool(_rbu_en)),
                 rbu_blank_description=(None if _rbu_blank is None else bool(_rbu_blank)))
             return _json_resp({"ok": True, "config": cfg})
-        except Exception:
+        except Exception as exc:
             log.exception("fg_set uid=%s bot=%s", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def fg_flag_recent(request):
         uid = _get_uid(request)
@@ -1064,63 +1065,56 @@ def setup_routes(app: web.Application, pool) -> None:
             else:
                 # Гейт давления инфраструктуры — как у mass_report (самая
                 # баноопасная ветка). Fail-open: сбой проверки не блокирует.
-                blocked_reason = None
+                # Высокое давление — отложенный запуск, а не отказ.
+                from services import infra_orchestrator
+                _when, _why = await infra_orchestrator.start_time_for_op(
+                    pool, uid, "mass_report")
                 try:
-                    from services import infra_orchestrator
-                    ready, reason_txt = await infra_orchestrator.is_ready_for_op(
-                        pool, uid, "mass_report")
-                    if not ready:
-                        blocked_reason = reason_txt
-                except Exception:
-                    log.warning("complaint_submit: pressure check failed", exc_info=True)
-                if blocked_reason:
-                    in_app = {"error": f"Инфраструктура перегружена: {blocked_reason}"}
-                else:
+                    op_id = await _obus.submit(
+                        pool, uid, "mass_report",
+                        {"mode": mode, "target": target, "reason": tg_reason,
+                         "report_text": report_text, "msg_ids": msg_ids,
+                         "account_ids": usable_ids, "force": force_all},
+                        total_items=len(usable_ids), scheduled_for=_when,
+                        label=f"Жалоба: {target} [{category}] × {len(usable_ids)} акк.",
+                    )
+                    # Честно: сколько выбрано, сколько реально пойдёт и почему
+                    # остальные выпали — чтобы «1 из 10» не было загадкой.
+                    in_app = {"op_id": op_id, "accounts": len(usable_ids),
+                              "selected": len(account_ids),
+                              "dropped": dropped_counts,
+                              "dropped_note": dropped_note,
+                              "api_status": "queued",
+                              "status_label": _rc.ui_status(_rc.SUBMITTED),
+                              **infra_orchestrator.deferred_fields(_when, _why)}
                     try:
-                        op_id = await _obus.submit(
-                            pool, uid, "mass_report",
-                            {"mode": mode, "target": target, "reason": tg_reason,
-                             "report_text": report_text, "msg_ids": msg_ids,
-                             "account_ids": usable_ids, "force": force_all},
-                            total_items=len(usable_ids),
-                            label=f"Жалоба: {target} [{category}] × {len(usable_ids)} акк.",
-                        )
-                        # Честно: сколько выбрано, сколько реально пойдёт и почему
-                        # остальные выпали — чтобы «1 из 10» не было загадкой.
-                        in_app = {"op_id": op_id, "accounts": len(usable_ids),
-                                  "selected": len(account_ids),
-                                  "dropped": dropped_counts,
-                                  "dropped_note": dropped_note,
-                                  "api_status": "queued",
-                                  "status_label": _rc.ui_status(_rc.SUBMITTED)}
-                        try:
-                            from datetime import datetime as _dt, timezone as _tz
-                            _confirmed_at = (
-                                _dt.now(_tz.utc) if data.get("user_confirmed") else None)
-                            await abuse_report._store(
-                                pool, uid,
-                                {"target": target, "category": category,
-                                 "evidence": list(ev_check.refs),
-                                 "context": report_text},
-                                "AR-" + f"{op_id:08x}".upper()[-8:],
-                                status=_rc.SUBMITTED, recipient="Telegram MTProto",
-                                sent_at=None, channel="mtproto",
-                                api_status="queued", user_confirmed_at=_confirmed_at,
-                                op_id=int(op_id))
-                        except Exception:
-                            log.debug("complaint_submit case store failed", exc_info=True)
-                    except PermissionError as exc:
-                        # Отказ по тарифу (operation_bus.PlanRequiredError) — НЕ
-                        # ошибка сервера. Если in-app — единственный вектор,
-                        # отдаём честный 403 с причиной; если выбрана и почта,
-                        # причину кладём в in_app.error, а письмо всё равно уйдёт.
-                        _reason = str(exc) or "Требуется подписка"
-                        if not mailbox_ids:
-                            return _err(_reason, 403)
-                        in_app = {"error": _reason}
+                        from datetime import datetime as _dt, timezone as _tz
+                        _confirmed_at = (
+                            _dt.now(_tz.utc) if data.get("user_confirmed") else None)
+                        await abuse_report._store(
+                            pool, uid,
+                            {"target": target, "category": category,
+                             "evidence": list(ev_check.refs),
+                             "context": report_text},
+                            "AR-" + f"{op_id:08x}".upper()[-8:],
+                            status=_rc.SUBMITTED, recipient="Telegram MTProto",
+                            sent_at=None, channel="mtproto",
+                            api_status="queued", user_confirmed_at=_confirmed_at,
+                            op_id=int(op_id))
                     except Exception:
-                        log.exception("complaint_submit mass_report uid=%d", uid)
-                        in_app = {"error": "Не удалось поставить in-app жалобу"}
+                        log.debug("complaint_submit case store failed", exc_info=True)
+                except PermissionError as exc:
+                    # Отказ по тарифу (operation_bus.PlanRequiredError) — НЕ
+                    # ошибка сервера. Если in-app — единственный вектор,
+                    # отдаём честный 403 с причиной; если выбрана и почта,
+                    # причину кладём в in_app.error, а письмо всё равно уйдёт.
+                    _reason = str(exc) or "Требуется подписка"
+                    if not mailbox_ids:
+                        return _err(_reason, 403)
+                    in_app = {"error": _reason}
+                except Exception:
+                    log.exception("complaint_submit mass_report uid=%d", uid)
+                    in_app = {"error": "Не удалось поставить in-app жалобу"}
 
         # ── Ветка 2: письмо в компетентные органы с выбранных ящиков ──────────
         if mailbox_ids:

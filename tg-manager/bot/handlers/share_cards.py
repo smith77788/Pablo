@@ -1,4 +1,5 @@
 """Public, editorial Telegram inline cards. A user chooses whether to send one."""
+from services.app_links import app_route
 import asyncio
 import logging
 import os
@@ -192,6 +193,20 @@ async def ensure_public_inline(bot: Bot) -> None:
         log.warning("Infragram inline activation deferred: %s", type(exc).__name__)
 
 
+def _crm_help_button() -> InlineQueryResultsButton:
+    from services.crm_inline import HELP_START
+    return InlineQueryResultsButton(text="Как пользоваться: 4 примера", start_parameter=HELP_START)
+
+
+def _crm_app_button() -> InlineQueryResultsButton | None:
+    """В своём чате с ботом — кнопка над результатами сразу в мини-апп (CRM → «Сегодня»)."""
+    from aiogram.types import WebAppInfo
+    from bot.handlers.start import _app_entry_url
+    from config import MINI_APP_URL
+    url = _app_entry_url(MINI_APP_URL)
+    return InlineQueryResultsButton(text="📱 Открыть CRM", web_app=WebAppInfo(url=app_route(url, "obj:crm.today"))) if url else None
+
+
 @router.inline_query()
 async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
     # The dispatcher is shared by mirrors. Brand cards belong to the main bot only.
@@ -212,6 +227,17 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
         ))
         return
     explicitly_sharing = query.query.casefold().startswith("id:")
+    crm_results = []
+    if not explicitly_sharing and pool is not None:
+        # CRM прямо в переписке (services/crm_inline): договорённость, товар,
+        # адрес — первыми; в своём чате с ботом — поиск клиентов.
+        from bot.handlers import inline_crm
+        try:
+            crm_results = await inline_crm.build_results(pool, query.from_user.id, query.query,
+                                                         query.chat_type, me.username or BOT_USERNAME)
+        except Exception as exc:
+            log.warning("inline crm results unavailable: %s", type(exc).__name__)
+            crm_results = []
     if not explicitly_sharing and pool is not None:
         # Операционный пульт: живой список своих операций, флота и действий
         # флотом. Не собрался (база, таймаут) — прежний ответ ниже, без пульта.
@@ -223,9 +249,18 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
             log.warning("inline panel results unavailable: %s", type(exc).__name__)
             results = None
         if results is not None:
-            await query.answer(results, cache_time=0, is_personal=True,
-                               button=inline_panel.results_button(query.query))
+            merged = (crm_results + list(results))[:50]
+            button = inline_panel.results_button(query.query)
+            if crm_results:
+                button = (_crm_help_button() if query.chat_type != "sender"
+                          else (_crm_app_button() or button))
+            await query.answer(merged, cache_time=0, is_personal=True, button=button)
             return
+    if crm_results:
+        await query.answer(crm_results[:50], cache_time=0, is_personal=True,
+                           button=(_crm_help_button() if query.chat_type != "sender"
+                                   else (_crm_app_button() or _crm_help_button())))
+        return
     await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
         text=("Предпросмотр карточки" if explicitly_sharing
               else ("Открыть рабочий стол" if find_cards(query.query) or not query.query.strip()

@@ -40,8 +40,9 @@ from services import operation_bus as _obus
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты звёзд, подарков и продвижения."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, int_field, log,
     )
     from services.security import validate_string
@@ -122,9 +123,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     for i in items
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("gift_inventory uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def gift_scan_submit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -139,9 +140,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("gift_scan_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _gift_recipient(body: dict) -> tuple[str, str]:
         """@username получателя из тела запроса. Возвращает (username, ошибка).
@@ -223,9 +224,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "recipient_error": uerr,
                 "payment_source": (body.get("payment_source") or "auto"),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("gift_transfer_preview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def gift_transfer_submit(request: web.Request) -> web.Response:
         """Поставить передачу подарков в очередь операций."""
@@ -277,9 +278,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                    "warnings": check.get("warnings") or []})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("gift_transfer_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def gift_recipients(request: web.Request) -> web.Response:
         """Сохранённые получатели владельца: в базе и в боте были, в приложении нет."""
@@ -298,9 +299,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"recipients": [dict(r) for r in (rows or [])],
                                "total": total,
                                "page": _page_meta(offset, limit, len(rows or []), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("gift_recipients uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def gift_recipient_add(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -321,9 +322,28 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SET username=EXCLUDED.username, updated_at=now() RETURNING id",
                 uid, name, uname)
             return _json_resp({"ok": True, "id": rid, "name": name, "username": uname})
-        except Exception:
+        except Exception as exc:
             log.exception("gift_recipient_add uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+
+    async def gift_recipient_delete(request: web.Request) -> web.Response:
+        """Удалить сохранённого получателя подарков (в боте: «🗑» в списке)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            rid = int(request.match_info["recipient_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор получателя", 400)
+        try:
+            gone = await pool.fetchval(
+                "DELETE FROM gift_recipients WHERE id=$1 AND owner_id=$2 RETURNING id", rid, uid)
+        except Exception as exc:
+            log.exception("gift_recipient_delete uid=%d rid=%d", uid, rid)
+            return _owner_reason.response(exc)
+        if not gone:
+            return _err("Получатель не найден", 404)
+        return _json_resp({"ok": True})
 
     async def stars_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -368,9 +388,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     for e in exps
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("stars_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _own_stars_exp(uid: int, exp_id: int):
         return await _safe_fetchrow(pool,
@@ -418,9 +438,9 @@ def setup_routes(app: web.Application, pool) -> None:
                             "min_impressions": verdict.get("need_per_arm")},
                 "recommendations": recs,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("stars_experiment_detail uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def stars_experiment_evaluate(request: web.Request) -> web.Response:
         """Подвести итог: та же оценка, что у фонового движка, но по кнопке."""
@@ -437,9 +457,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import stars_optimizer as _so
             res = await _so.evaluate_experiment(pool, exp_id)
             return _json_resp(res)
-        except Exception:
+        except Exception as exc:
             log.exception("stars_experiment_evaluate uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def stars_experiment_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -456,9 +476,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not gone:
                 return _err("Тест не найден", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("stars_experiment_delete uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def stars_experiment_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -497,9 +517,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 int(bot_id), uid, name, content_type, price_a, price_b,
             )
             return _json_resp({"id": eid, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("stars_experiment_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def stars_experiment_toggle(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -520,9 +540,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "UPDATE stars_experiments SET status=$1 WHERE id=$2 AND owner_id=$3", new_status, eid, uid
             )
             return _json_resp({"status": new_status})
-        except Exception:
+        except Exception as exc:
             log.exception("stars_experiment_toggle uid=%d exp=%d", uid, eid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def promo_overview(request: web.Request) -> web.Response:
         """Продвижение: заказы, склад ботов и SMM-панели.
@@ -570,9 +590,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT id, name, api_url, is_active FROM smm_panels WHERE owner_id=$1 ORDER BY created_at DESC",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("promo_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         orders_total = await _safe_count(
             pool, "SELECT COUNT(*) FROM promo_orders WHERE owner_id=$1", uid)
         # Активные считает запрос, а не фильтр по показанной странице.
@@ -633,9 +653,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if res == "UPDATE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("promo_cancel_order uid=%d order=%d", uid, order_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def promo_create_order_api(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -682,9 +702,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 panel_id_val,
                 int(target_subs) if target_subs else None,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("promo_create_order uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "order_id": order_id})
 
     async def promo_order_boost(request: web.Request) -> web.Response:
@@ -788,9 +808,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES($1,$2,'aging',$3,$4) RETURNING id""",
                 uid, bot_username, now, ready_at,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("promo_add_warehouse_bot uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "bot_id": bot_id, "ready_at": ready_at.isoformat()})
 
     app.router.add_get("/api/miniapp/promo", promo_overview)
@@ -804,6 +824,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/gifts/transfer", gift_transfer_submit)
     app.router.add_get("/api/miniapp/gifts/recipients", gift_recipients)
     app.router.add_post("/api/miniapp/gifts/recipients", gift_recipient_add)
+    app.router.add_delete("/api/miniapp/gifts/recipients/{recipient_id}", gift_recipient_delete)
     app.router.add_get("/api/miniapp/stars", stars_overview)
     app.router.add_post("/api/miniapp/stars/experiment", stars_experiment_create)
     app.router.add_put("/api/miniapp/stars/experiment/{exp_id}/toggle", stars_experiment_toggle)

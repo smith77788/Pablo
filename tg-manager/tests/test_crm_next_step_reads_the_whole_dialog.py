@@ -144,8 +144,8 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
     async def empty(*a, **k):
         return []
 
-    async def thread(pool, owner_id, peer, limit=200):
-        assert limit >= 60
+    async def thread(pool, owner_id, peer, limit=200, sources=None):
+        assert limit >= 60 or sources == ("fleet",)
         fleet = {"at": T0.isoformat(), "direction": "in", "text": "ответ аккаунту флота",
                  "source": "fleet"}
         return {"messages": [fleet] + _dialog()}
@@ -174,12 +174,18 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
     monkeypatch.setattr(crm_repeat, "for_contact", none)
     monkeypatch.setattr(crm_aftercare, "for_contact", none)
     monkeypatch.setattr(unified_inbox, "get_thread", thread)
-    monkeypatch.setattr(ai_gateway, "complete", model)
+    async def chat(messages, **kw):          # шлюз: system + user → AiReply
+        text = await model(messages[-1]["content"], system=messages[0]["content"], **kw)
+        return ai_gateway.AiReply(text=text, providers=["test"])
+
+    monkeypatch.setattr(ai_gateway, "chat", chat)
 
     out = asyncio.run(ns.suggest(Pool(), 7, "00000000-0000-0000-0000-000000000001", now=NOW))
     assert out["by"] == "model"
     assert "Сколько выйдет на мой объём?" in seen["user"], "до модели дошла не вся переписка"
-    assert "ответ аккаунту флота" not in seen["user"]
+    # Чат флота тоже читается (владелец 20.12), с пометкой аккаунта.
+    assert "Клиент [аккаунт флота]: ответ аккаунту флота" in seen["user"]
+    assert "Мы [основной аккаунт]: Да, будет не 26, а 52)" in seen["user"]
     assert "Попрощались по-хорошему" in seen["user"]
     assert not any("Нет информации о ценах" in b for b in out["brief"])
     assert any("52" in b for b in out["brief"])

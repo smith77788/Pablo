@@ -211,7 +211,23 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded, re
                             if q["status"]=="pending" and q["scheduled_for"]:
                                 return q["scheduled_for"]
                             await asyncio.sleep(.025)
-                        raise AssertionError("Private batch did not persist its wait")
+                        # Падение без подробностей разбирать нечем: кто взял
+                        # операцию (claimed_by — этот процесс или чужой), чем она
+                        # кончилась и сколько аккаунтов теста было занято.
+                        row = await pool.fetchrow(
+                            "SELECT status, claimed_by, result::text AS result, "
+                            "       COALESCE(error_msg, last_error) AS err "
+                            "  FROM operation_queue WHERE id=$1", op)
+                        held = await pool.fetch(
+                            "SELECT id, op_lease_owner FROM tg_accounts "
+                            " WHERE id = ANY($1::bigint[]) AND op_lease_owner IS NOT NULL",
+                            roster)
+                        raise AssertionError(
+                            "Private batch did not persist its wait: "
+                            f"status={row['status']!r} claimed_by={row['claimed_by']!r} "
+                            f"(this worker {worker._WORKER_ID!r}) err={row['err']!r} "
+                            f"result={(row['result'] or '')[:300]!r} "
+                            f"held={[(r['id'], r['op_lease_owner']) for r in held]!r}")
                     deadline=await read_wait()
                     assert not calls
                     if restart:

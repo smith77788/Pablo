@@ -615,92 +615,11 @@ async def create_pool() -> asyncpg.Pool:
     return pool
 
 
-# Канарейка хранилища: строка, зашифрованная тем же ключом, что и секреты.
-_VAULT_CANARY_PLAIN = "infragram-vault-canary-v1"
-
-
-async def verify_vault_key(conn, *, strict: bool = False) -> str:
-    """Проверить на старте, что ключ шифрования тот же, что и раньше.
-
-    Все секреты — строки сессий, прокси, токены ботов, ключи SMM-панелей —
-    лежат зашифрованными одним ключом. Если ключ сменился, расшифровка падает
-    не на старте, а при первом обращении к каждой строке: аккаунты по одному
-    перестают подключаться, прокси «не работают», и в логе видно только
-    троттленное предупреждение из token_vault. Весь флот тихо умирает, а
-    причина выглядит как отказ Telegram.
-
-    Сменить ключ незаметно особенно легко, когда TOKEN_ENCRYPTION_KEY не задан:
-    тогда ключ выводится из токена бота, и обычная ротация токена бота —
-    операция, к шифрованию отношения не имеющая, — обесценивает всё хранилище.
-
-    Поэтому при первом старте рядом с секретами сохраняется канарейка,
-    зашифрованная тем же ключом, а каждый следующий старт её расшифровывает.
-    Возвращает 'ok', 'initialized', 'changed' или 'skipped'.
-    """
-    from services.token_vault import decrypt_token, encrypt_token
-
-    # Таблицу заводит schema_v219_vault_key_check.sql. Здесь её не создаём:
-    # таблица, появляющаяся при первом обращении, не оставляет следа в схеме —
-    # перестали звать создателя, и раздел молча исчез.
-    try:
-        row = await conn.fetchrow("SELECT canary FROM vault_key_check WHERE id=1")
-    except Exception:
-        # Таблицы нет или база недоступна — это не повод не стартовать.
-        log.warning("vault_key_check: проверка ключа шифрования не выполнена", exc_info=True)
-        return "skipped"
-
-    # Дальше работает шифрование. Самопроверка старта не имеет права ронять
-    # процесс собственной поломкой — отсутствием библиотеки, отказом записи, —
-    # поэтому всё, что не является самим несовпадением ключа, лишь помечается.
-    try:
-        if row is None:
-            await conn.execute(
-                "INSERT INTO vault_key_check(id, canary) VALUES(1, $1) "
-                "ON CONFLICT (id) DO NOTHING",
-                encrypt_token(_VAULT_CANARY_PLAIN),
-            )
-            log.info("vault_key_check: канарейка ключа шифрования сохранена")
-            return "initialized"
-        matches = decrypt_token(row["canary"]) == _VAULT_CANARY_PLAIN
-    except Exception:
-        log.warning("vault_key_check: проверка ключа шифрования не выполнена", exc_info=True)
-        return "skipped"
-
-    if matches:
-        # Канарейка открылась ПРЕЖНИМ ключом из TOKEN_ENCRYPTION_KEYS_PREVIOUS:
-        # идёт ротация. Переписываем её текущим ключом, чтобы следующий старт
-        # без прежнего ключа не принял законченную ротацию за смену ключа.
-        try:
-            from services.token_vault import needs_reencrypt, reencrypt_token
-            if needs_reencrypt(row["canary"]):
-                await conn.execute(
-                    "UPDATE vault_key_check SET canary=$1 WHERE id=1",
-                    reencrypt_token(row["canary"]))
-                log.warning(
-                    "vault_key_check: канарейка была зашифрована прежним ключом — "
-                    "идёт ротация ключа. Перешифруйте остальные секреты: "
-                    "deploy/scripts/rotate_vault_key.py --apply")
-        except Exception:
-            log.warning("vault_key_check: не удалось обновить канарейку", exc_info=True)
-        return "ok"
-
-    log.error(
-        "КЛЮЧ ШИФРОВАНИЯ ИЗМЕНИЛСЯ. Всё, что было зашифровано прежним ключом, "
-        "сейчас нечитаемо: строки сессий (tg_accounts, booster_sessions), "
-        "прокси (user_proxies), токены ботов (bot_warehouse), ключи SMM-панелей "
-        "(smm_panels). Аккаунты будут по одному переставать подключаться, и "
-        "выглядеть это будет как отказ Telegram. Верните прежний "
-        "TOKEN_ENCRYPTION_KEY — данные при этом не теряются, они просто "
-        "зашифрованы старым ключом. Если ключ сменён намеренно, положите прежний "
-        "в TOKEN_ENCRYPTION_KEYS_PREVIOUS и перешифруйте секреты: "
-        "deploy/scripts/rotate_vault_key.py --apply. "
-        "Частая причина: TOKEN_ENCRYPTION_KEY не задан, ключ выводится из "
-        "токена бота, и токен бота ротировали."
-    )
-    if strict:
-        raise SchemaMigrationError(
-            "ключ шифрования не совпадает с тем, которым зашифрованы секреты")
-    return "changed"
+# Проверка ключа шифрования на старте вынесена в database/repos/vault_key_check.py.
+from database.repos.vault_key_check import (  # noqa: E402,F401  реэкспорт: публичный контракт db.*
+    _VAULT_CANARY_PLAIN,
+    verify_vault_key,
+)
 
 
 # ── Performance Helpers ────────────────────────────────────────────────────
@@ -1776,62 +1695,10 @@ async def get_audience_full(pool: asyncpg.Pool, bot_id: int) -> list[asyncpg.Rec
 # ── Message templates ─────────────────────────────────────────────────────
 
 
-async def save_template(
-    pool: asyncpg.Pool, owner_id: int, name: str, text: str
-) -> bool:
-    try:
-        await pool.execute(
-            "INSERT INTO message_templates (owner_id, name, text) VALUES ($1,$2,$3)",
-            owner_id,
-            name,
-            text,
-        )
-        return True
-    except asyncpg.UniqueViolationError:
-        return False
-
-
-async def get_templates(pool: asyncpg.Pool, owner_id: int) -> list[asyncpg.Record]:
-    return await pool.fetch(
-        "SELECT * FROM message_templates WHERE owner_id=$1 ORDER BY created_at DESC",
-        owner_id,
-    )
-
-
-async def get_template(
-    pool: asyncpg.Pool, template_id: int, owner_id: int
-) -> asyncpg.Record | None:
-    return await pool.fetchrow(
-        "SELECT * FROM message_templates WHERE id=$1 AND owner_id=$2",
-        template_id,
-        owner_id,
-    )
-
-
-async def delete_template(pool: asyncpg.Pool, template_id: int, owner_id: int) -> bool:
-    result = await pool.execute(
-        "DELETE FROM message_templates WHERE id=$1 AND owner_id=$2",
-        template_id,
-        owner_id,
-    )
-    return result == "DELETE 1"
-
-
-async def update_template(
-    pool: asyncpg.Pool, template_id: int, owner_id: int, name: str, text: str
-) -> bool:
-    """Update existing template name and text. Returns True on success."""
-    try:
-        result = await pool.execute(
-            "UPDATE message_templates SET name=$1, text=$2 WHERE id=$3 AND owner_id=$4",
-            name,
-            text,
-            template_id,
-            owner_id,
-        )
-        return result == "UPDATE 1"
-    except asyncpg.UniqueViolationError:
-        return False
+# Шаблоны — в database/repos/templates.py (одна таблица с мини-аппом).
+from database.repos.templates import (  # noqa: E402,F401  реэкспорт: публичный контракт db.*
+    delete_template, get_template, get_templates, save_template, update_template,
+)
 
 
 # ── Scheduled broadcasts ──────────────────────────────────────────────────
@@ -3744,7 +3611,12 @@ async def clone_bot_settings(pool: asyncpg.Pool, src_id: int, dst_id: int) -> di
 async def get_weighted_routing_target(
     pool: asyncpg.Pool, cluster: str, exclude_bot_id: int
 ) -> dict | None:
-    """Weighted random selection of routing target bot."""
+    """Взвешенный выбор бота, куда перевести пользователя из бота exclude_bot_id.
+
+    Только среди ботов того же владельца: кластер — свободное имя, у всех
+    по умолчанию 'default', и без этого условия вход одного владельца
+    отправлял его пользователей в ботов чужого.
+    """
     import random as _random
 
     raw_candidates = await pool.fetch(
@@ -3756,7 +3628,9 @@ async def get_weighted_routing_target(
            LEFT JOIN bot_routing_weights rw ON rw.bot_id=m.bot_id
            WHERE m.swarm_enabled=TRUE AND m.is_active=TRUE
              AND m.bot_role IN ('conversion','retention','general')
-             AND m.cluster=$1 AND m.bot_id!=$2""",
+             AND m.cluster=$1 AND m.bot_id!=$2
+             AND m.added_by = (SELECT src.added_by FROM managed_bots src
+                                WHERE src.bot_id=$2)""",
         cluster,
         exclude_bot_id,
     )
@@ -4757,6 +4631,7 @@ async def notify_if_enabled(
     live_key: str | None = None,
     defer_operation_start: bool = False,
     miniapp_feed_only: bool = False,
+    project: dict | None = None,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -4790,7 +4665,15 @@ async def notify_if_enabled(
     `miniapp_feed_only` сохраняет событие только в ленте по тем же настройкам
     и правилам анти-повтора. Оно не попадает ни в Telegram, ни в сводку
     тихих часов или очередь доставки; запись в ленту остаётся best effort.
+
+    Темы уведомлений (services/notify_topics.py): если владелец их включил,
+    сообщение уходит в тему своего вида, а с `project` (или по `link` на
+    операцию/аккаунт) — в ветку магазина/проекта. `project` — подсказка:
+    {"account_id": N}, {"op_id": N}, {"bot_id": N}, {"network_id": N} или
+    готовый {"key", "title"}. Темы выключены — всё как раньше.
     """
+    from services import notify_topics as _topics
+
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
     now = time.monotonic()
@@ -4856,11 +4739,14 @@ async def notify_if_enabled(
         # Живое уведомление: правим то же сообщение. Не вышло (сообщение
         # удалено владельцем, слишком старое, текст не изменился) — ниже
         # обычная отправка, и новый id запоминается.
+        _target = await _topics.target_for(pool, bot, user_id, pref, project=project, link=link)
         if live_key and _live_row and _live_row.get("tg_message_id"):
             try:
                 await bot.edit_message_text(
-                    chat_id=user_id, message_id=int(_live_row["tg_message_id"]),
-                    text=text, parse_mode="HTML", reply_markup=reply_markup)
+                    chat_id=_target.chat_id, message_id=int(_live_row["tg_message_id"]),
+                    text=_topics.body(_target, text), parse_mode="HTML",
+                    reply_markup=(_topics.group_safe_markup(reply_markup)
+                                  if _target.mode == "group" else reply_markup))
                 return True
             except Exception as exc:
                 if "not modified" in str(exc).lower():
@@ -4868,9 +4754,10 @@ async def notify_if_enabled(
                 log.debug("notify live edit op=%s: %s", live_key, str(exc)[:120])
         for _attempt in range(1 + len(_NOTIFY_RETRY_DELAYS)):
             try:
-                _msg = await bot.send_message(
-                    user_id, text, parse_mode="HTML", reply_markup=reply_markup
-                )
+                _msg = await _topics.send(
+                    pool, bot, user_id, pref, text, parse_mode="HTML",
+                    reply_markup=reply_markup, project=project, link=link,
+                    target=_target)
                 if live_key and _live_row:
                     await _feed_remember_message(
                         pool, _live_row.get("id"), getattr(_msg, "message_id", None))
@@ -4884,8 +4771,10 @@ async def notify_if_enabled(
                         _plain = _html_to_plain(text)
                         if len(_plain) > _TG_MESSAGE_LIMIT:
                             _plain = _plain[:_TG_MESSAGE_LIMIT - 1].rstrip() + "…"
-                        await bot.send_message(
-                            user_id, _plain, parse_mode=None, reply_markup=reply_markup)
+                        await _topics.send(
+                            pool, bot, user_id, pref, _plain, parse_mode=None,
+                            reply_markup=reply_markup, project=project, link=link,
+                            target=_target)
                         return True
                     except Exception as exc2:
                         # Простой текст тоже не ушёл — дальше по общей логике.
@@ -4946,7 +4835,8 @@ async def notify_if_enabled(
 
                 if await _outbox.enqueue(
                         pool, user_id, pref, text, reply_markup,
-                        error=str(exc), delay_s=_outbox_delay):
+                        error=str(exc), delay_s=_outbox_delay,
+                        project=await _topics.outbox_project(pool, user_id, project, link)):
                     log.warning(
                         "notify_if_enabled: доставка отложена в очередь user=%s "
                         "pref=%s: %s", user_id, pref, str(exc)[:200])

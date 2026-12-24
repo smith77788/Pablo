@@ -71,7 +71,8 @@ def test_both_resume_buttons_mean_the_same_thing():
 
 def test_hurrying_an_operation_is_still_possible_explicitly():
     """Способ поторопить операцию не исчез — он просто стал отдельным действием."""
-    body = _handler_body("run_now_operation")
+    assert "request_run_now(pool, op_id, uid)" in _handler_body("run_now_operation")
+    body = inspect.getsource(op_owner_controls.request_run_now)
     assert "scheduled_for=NULL" in body, (
         "«Запустить сейчас» перестало снимать время — поторопить операцию нечем"
     )

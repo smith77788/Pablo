@@ -11,7 +11,8 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     from services import bot_sales_persona as _bsp
     from services import sales_setup as _ss
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
 
     async def _owned(request):
         """(uid, persona, body) или web.Response с ошибкой."""
@@ -38,7 +39,7 @@ def setup_routes(app: web.Application, pool) -> None:
         rows, bad = _ss.parse_price_list(str(d.get("text") or ""))
         diff = _ss.price_diff(rows, await _bsp.list_products(pool, p["id"]))
         return _json_resp({"rows": len(rows), "diff": diff, "skipped": bad[:50],
-                           "currency": p.get("currency") or "USD"})
+                           "currency": _bsp.catalog_currency(p)})
 
     async def price_apply(request):
         got = await _owned(request)
@@ -50,9 +51,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                         hide_missing=bool(d.get("hide_missing")))
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sales price_apply uid=%s pid=%s", uid, p["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res, "skipped": res["skipped"][:50]})
 
     async def clone(request):
@@ -72,9 +73,9 @@ def setup_routes(app: web.Application, pool) -> None:
             new = await _ss.clone_persona(pool, uid, p["id"], str(d.get("name") or ""), bot_id)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sales clone uid=%s pid=%s", uid, p["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not new:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True, "persona": new})
@@ -86,9 +87,9 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, p, _ = got
         try:
             items = await _ss.readiness(pool, p)
-        except Exception:
+        except Exception as exc:
             log.exception("sales readiness uid=%s pid=%s", uid, p["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"items": items,
                            "ready": all(i["ok"] is not False for i in items)})
 
@@ -97,13 +98,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if isinstance(got, web.Response):
             return got
         uid, p, d = got
+        text = str(d.get("text") or "")
         try:
-            out = await _ss.autofill(uid, str(d.get("text") or ""))
+            out = await _ss.autofill(uid, text)
+        except _ss.AutofillError as e:
+            # Это слова самого владельца: не разобранные ИИ, они всё равно
+            # описывают бизнес. Сохраняем их как есть и говорим почему.
+            out = _ss.keep_own_words(text, e)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sales autofill uid=%s pid=%s", uid, p["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **out})
 
     async def autofill_apply(request):
@@ -124,12 +130,63 @@ def setup_routes(app: web.Application, pool) -> None:
                     added += 1
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sales autofill_apply uid=%s pid=%s", uid, p["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "fields": len(fields), "faq": added})
 
+    async def learn(request):
+        """Ссылка на свой ресурс или конкурента → поля менеджера и кандидаты Куратору."""
+        from services import sales_source as _src
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, d = got
+        try:
+            url = _src.normalize(str(d.get("url") or ""))
+            text = await _src.fetch(url)
+            out = await _src.learn(pool, uid, p["id"], text, rival=bool(d.get("rival")))
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
+            log.exception("sales learn uid=%s pid=%s", uid, p["id"])
+            return _owner_reason.response(exc)
+        return _json_resp({"ok": True, **out})
+
+    async def learn_file(request):
+        """Файл владельца: выгрузка переписки Telegram или текст о бизнесе."""
+        from services import sales_source as _src
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, d = got
+        try:
+            out = await _src.learn_file(pool, uid, p["id"], str(d.get("name") or ""),
+                                        str(d.get("content") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
+            log.exception("sales learn file uid=%s pid=%s", uid, p["id"])
+            return _owner_reason.response(exc)
+        return _json_resp({"ok": True, **out})
+
+    async def crash(request):
+        """Краш-тест: экзамен менеджера на покупателях-тестировщиках."""
+        from services import sales_crash as _crash
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, _d = got
+        try:
+            return _json_resp(await _crash.run(pool, p))
+        except Exception as exc:
+            log.exception("sales crash uid=%s pid=%s", uid, p["id"])
+            return _owner_reason.response(exc)
+
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/preview", price_preview)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/crash", crash)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/learn", learn)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/learn/file", learn_file)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/apply", price_apply)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/clone", clone)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/readiness", readiness)

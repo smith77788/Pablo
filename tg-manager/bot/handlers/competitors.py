@@ -1,7 +1,6 @@
 """Мониторинг конкурирующих каналов."""
 
 import html as _html
-import re
 import logging
 import asyncpg
 from aiogram import Router, F
@@ -123,24 +122,16 @@ async def comp_cancel_fsm(cb: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(AddCompetitorFSM.waiting_username, F.text)
 async def comp_got_username(message: Message, state: FSMContext) -> None:
-    raw = (message.text or "").strip().lstrip("@").strip()
-
-    # Валидация: непустой, только допустимые символы Telegram username
-    if not raw or len(raw) < 3:
+    # @name, name, t.me/name и https://t.me/s/name — одно и то же
+    # (services/tg_ref.py), переписывать ввод не нужно.
+    from services.tg_ref import public_username
+    raw = public_username(message.text)
+    if not raw:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=CompCb(action="cancel_fsm"))
         await message.answer(
-            "⚠️ Юзернейм слишком короткий (минимум 3 символа). Попробуйте ещё раз:",
-            reply_markup=kb.as_markup(),
-        )
-        return
-
-    if len(raw) > 32 or not re.match(r"^[a-zA-Z0-9_]+$", raw):
-        kb = InlineKeyboardBuilder()
-        kb.button(text="❌ Отмена", callback_data=CompCb(action="cancel_fsm"))
-        await message.answer(
-            "⚠️ Недопустимый юзернейм. Используйте только буквы, цифры и _\n"
-            "Длина: 3–32 символа. Попробуйте ещё раз:",
+            "⚠️ Не нашёл здесь публичного юзернейма. Пришлите @username или "
+            "ссылку t.me:",
             reply_markup=kb.as_markup(),
         )
         return

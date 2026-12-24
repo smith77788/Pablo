@@ -1,6 +1,6 @@
 // ── Экран "Командный центр" (screens/cmdcenter.js) ─────────────────────────
 // Визуальный дашборд оператора: аккаунты по статусам (кольцо), здоровье
-// прокси-пула (бары), health-гейдж (trust_score), поток операций за 7 дней
+// прокси-пула (бары), гейдж здоровья (единый пульс), поток операций за 7 дней
 // (спарклайн). Данные — один запрос /api/miniapp/dashboard/visual.
 //
 // Зависит от глобальных хелперов основного <script> index.html (push, api,
@@ -46,7 +46,7 @@ function _ccEnsureScreen() {
       '<div class="hdr-title">📊 Командный центр</div>' +
       '<button class="hdr-burger" type="button" onclick="openCmdCenter()" aria-label="Обновить" title="Обновить">⟳</button>' +
     '</div>' +
-    '<div class="sb"><div id="ccBody" style="padding:4px 0">' +
+    '<div class="sb"><div id="ccBody" style="padding:4px 16px">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
     '</div></div>';
   // Тот же родитель, что и у остальных экранов — наследуем раскладку/позицию.
@@ -129,7 +129,7 @@ async function _ccTick() {
 
 function _ccCard(title, inner) {
   return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
-    'padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
+    'padding:12px;margin-bottom:10px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
     '<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px;color:var(--fg)">' +
     esc(title) + '</div>' + inner + '</div>';
 }
@@ -242,19 +242,19 @@ function _ccRender(d) {
     '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Всего прокси: ' +
     `<b>${pt}</b> · нажмите на строку, чтобы открыть пул</div>`);
 
-  // ── Health-гейдж (trust_score 0–100) ──
+  // ── Здоровье: единый пульс аккаунтов, как на главной ──
   const avg = hl.avg || 0;
   const hTotal = (hl.good || 0) + (hl.warn || 0) + (hl.bad || 0);
   const gcol = avg >= 70 ? '#3bb6a6' : avg >= 40 ? '#f59e0b' : '#ef4444';
   const gauge = _ccDonut([{ value: avg, color: gcol }, { value: 100 - avg, color: 'rgba(0,0,0,0)' }],
-                         String(avg), 'доверие');
+                         String(avg), 'здоровье');
   const healthCard = _ccCard('❤️ Здоровье сетки',
     '<div style="display:flex;align-items:center;gap:12px">' +
     '<div onclick="openHealth()" role="button" tabindex="0" style="cursor:pointer">' + gauge + '</div>' +
     '<div style="flex:1">' +
-    _ccBar('Здоровы (≥70)', hl.good || 0, hTotal, '#3bb6a6', 'openHealth()') +
-    _ccBar('Внимание (40–69)', hl.warn || 0, hTotal, '#f59e0b', 'openHealth()') +
-    _ccBar('Риск (<40)', hl.bad || 0, hTotal, '#ef4444', 'openHealth()') +
+    _ccBar('Здоровы', hl.good || 0, hTotal, '#3bb6a6', 'openHealth()') +
+    _ccBar('Под риском', hl.warn || 0, hTotal, '#f59e0b', 'openHealth()') +
+    _ccBar('Карантин', hl.bad || 0, hTotal, '#ef4444', 'openHealth()') +
     '</div></div>');
 
   // ── Операции за 7 дней (спарклайн-бары) ──

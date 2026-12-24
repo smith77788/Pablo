@@ -37,6 +37,14 @@
 /* Поля ввода и выбора. */
 .inp,.sel{padding:8px 10px;min-height:36px}
 .field{margin-bottom:10px}
+/* Поля внутри .field — та же высота, что у .inp: раньше 10/12 px паддинга
+   и подпись с отступом 5 px растягивали форму вдвое против остальных экранов. */
+.field input:not([type=checkbox]):not([type=radio]),.field select,.field textarea{padding:8px 10px;min-height:36px}
+.field label{margin-bottom:4px}
+/* Строка-галочка внутри поля. `.field label{display:block}` сильнее
+   `.chk-row{display:flex}`, и галочка прилипала к концу подписи, а строка
+   теряла высоту 40 px («Называть цены клиенту☑», «Печать…☑»). */
+.field label.chk-row{display:flex;align-items:center;gap:8px;margin-bottom:0;color:var(--text);font-weight:500;letter-spacing:0}
 
 /* Чипы фильтров. */
 .chip,.lf-chip{min-height:32px;padding:5px 11px}
@@ -67,3 +75,67 @@
 
 /* Нижние вкладки. */
 .tab-ico{font-size:20px;padding:4px 14px}
+
+/* «Настройка менеджера» (screens/sales_manager.js): вкладки одной строкой с
+   прокруткой вместо двух рядов, короткие поля парой, «Пока пусто» — строкой
+   подсказки, а не крупным блоком по центру. */
+.sp-tab{flex:0 0 auto;white-space:nowrap}
+.sb-pass > .field.sp-half{display:inline-block;width:50%;vertical-align:top;box-sizing:border-box}
+.sb-pass > .field.sp-hl{padding-right:4px}
+.sb-pass > .field.sp-hr{padding-left:4px}
+.sp-pane .empty-inline{padding:2px 16px 6px;text-align:left;font-size:var(--fs-sm)}
+
+/* Партия 2 (23.12.2026). Голое поле — <select>/<input> без класса в разметке
+   экрана («Лента ресурсов», «Кошелёк TON», поиск по аккаунтам) — рисовалось
+   браузером: серый квадрат высотой 18 px. :where() даёт нулевую
+   специфичность, поэтому любой класс, id или инлайн сильнее этой основы. */
+:where(.screen,.mbg,dialog) :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button]),select,textarea){background-color:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);color:var(--text);font-size:var(--fs-base);padding:8px 10px;min-height:36px;box-sizing:border-box;max-width:100%}
+:where(.screen) .card > :is(p,h3){margin:0 0 8px;line-height:1.45}
+:where(.screen) .card > p:not([class]){font-size:var(--fs-md)}
+:where(.screen) .card > h3{font-size:var(--fs-lg)}
+/* Карточка простой разметкой — <p>, <h3>, <label> с полем внутри («Лента
+   ресурсов», «Кошелёк TON», «ИИ-агенты», «Мои входы»): шрифт браузера 16 px,
+   подписи без отступов, кнопки вплотную. */
+:where(.screen) .card > label:not([class]),:where(.screen) .card > form > label:not([class]){display:block;margin:8px 0 4px;font-size:var(--fs-sm);font-weight:600;color:var(--hint)}
+:where(.screen) .card :is(label:not([class]) > select,label:not([class]) > input:not([type=checkbox],[type=radio])){display:block;width:100%;margin-top:4px}
+:where(.screen) .card > .btn,:where(.screen) .card > form > .btn{margin-top:6px}
+#ecoSnooze > .lst,#referralPayout > .lst{margin-left:0;margin-right:0}
+
+/* Пустое состояние: значок 44 px вместо 56, отступы 16 вместо 24/20 и
+   кнопка обычной высоты. Пустой блок занимал до 230 px, а на «Сообщениях» их
+   три подряд — первый экран телефона был одними заглушками. */
+.empty{padding:16px}
+.empty-ico{font-size:28px;margin-bottom:4px}
+.empty-ico.has-svg{width:44px;height:44px;margin-bottom:8px}
+.empty-ico.has-svg svg{width:22px;height:22px}
+.empty-txt{font-size:var(--fs-base)}
+.empty .btn{margin-top:10px !important;padding:7px 16px !important;font-size:var(--fs-md) !important}
+
+/* Плитки-счётчики. .cards со значком: значок слева от числа, а не над ним —
+   плитка 52 px вместо 95. ui-stats: три числа — в один ряд, число 18 px,
+   пустая подпись не держит строку. */
+.cards > .card{min-height:0}
+.cards > .card:has(> .card-ico){display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;align-items:center;padding:8px 10px}
+.cards > .card > .card-ico{grid-row:span 2;margin:0}
+.cards .card-val{font-size:19px}
+.ui-stat{padding:6px 10px}
+.ui-stat-val{font-size:18px;margin-top:2px}
+.ui-stat-sub:empty{display:none}
+.ui-stats:has(> :nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+/* Обёртка с id, которую наполняет JS («Перехват ключей», «Схемы и
+   экземпляры»), канта не имеет: счётчики шли от края до края экрана. */
+:is(.sb,.sub-sb) > div[id]:not([class]) > .ui-stats{margin:0 16px 8px}
+/* Заголовок раздела внутри безымянной обёртки: обёртка уже отступает на
+   16 px (правило в index.html), а свой паддинг .sec давал второй — заголовки
+   «Экспорта», «Умных тегов», «Пульс-отчёта» стояли на 32 px, текст под ними на 16. */
+:is(.sb,.sub-sb) > div:not([class]):not([id]) > .sec{padding-left:0;padding-right:0}
+/* То же с карточкой и списком в такой обёртке: «Мои входы», «Экосистемы»,
+   «Реферальная программа» — карточка на 32 px от края, соседние на 16. */
+:is(.sb,.sub-sb) > div:not([class]):not([id]) > :is(.card,.lst){margin-left:0;margin-right:0}
+/* Сегмент-переключатель резал слово посреди («Очеред|ь» в «Авторег»). */
+.seg-opt{overflow-wrap:normal;gap:4px}
+#adm-bc-who,#cwAiStatus{padding:0 16px}
+#s-segments .sub-sb > div:not([class]):not([id]):has(> #segAiText){padding:10px !important;margin:6px 16px 12px !important}
+/* «Клон и адаптация»: пояснение под шапкой без [data-section] не имело стиля
+   вовсе — текст 15 px от края экрана. */
+.sec-desc{font-size:var(--fs-sm);line-height:1.4;color:var(--hint);margin:-2px 0 8px;padding:0 16px}

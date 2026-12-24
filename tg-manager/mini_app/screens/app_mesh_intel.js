@@ -170,7 +170,7 @@ function _vlRulesHtml(d) {
     <div class="row"><div class="row-body"><div class="row-name">Показывать тех, кто остынет в ближайшие</div><div class="row-val">стандарт: ${def.cooling_window_hours} ч</div></div>
     <input class="vl-in" type="number" inputmode="numeric" min="1" max="168" id="vlCoolWin" value="${r.cooling_window_hours}" style="flex:0 0 90px;width:90px"> <span style="font-size:var(--fs-sm);color:var(--hint);margin-left:4px">ч</span></div></div>`;
   h += `<div style="padding:12px 0 4px"><button class="btn btn-p" data-main style="width:100%" onclick="vlRulesSave()">💾 Сохранить правила</button></div>
-    <div style="padding:4px 0"><button class="btn btn-s" style="width:100%" onclick="vlRulesReset()">↺ Вернуть стандартные</button></div>
+    <div style="padding:4px 16px"><button class="btn btn-s" style="width:100%" onclick="vlRulesReset()">↺ Вернуть стандартные</button></div>
     <div style="height:16px"></div>`;
   return h;
 }
@@ -1480,11 +1480,28 @@ async function openRelaySession(sessionId, name, keep) {
         <div style="background:${isOut?'var(--bubble-out)':'var(--bubble-in)'};color:var(--text);border-radius:12px;padding:8px 12px;max-width:85%;font-size:var(--fs-base);word-break:break-word">${esc(m.text)}</div>
         <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${isOut?'↑ Отправлено':'↓ Получено'} ${ago(m.created_at)}</div>
       </div>`;
-    }).join('') + moreBtn(msgs.length, relTotal, 'openRelaySessionMore()');
+    }).join('') + moreBtn(msgs.length, relTotal, 'openRelaySessionMore()')
+      + `<button class="btn btn-d" style="width:100%;margin-top:12px" onclick="closeRelaySession(${Number(sessionId)})">🗑 Закрыть диалог</button>`;
     // Scroll to bottom
     const el = document.getElementById('relayMsgBody');
     el.scrollTop = el.scrollHeight;
   } catch(e) { txt('relayMsgBody', errHtml(errRu(e), 'retryRelaySession()')); }
+}
+
+// «Закрыть диалог», как в боте: диалог удаляется вместе с перепиской, новое
+// сообщение того же человека откроет новый.
+async function closeRelaySession(sessionId) {
+  if (!await askConfirm('Закрыть диалог? Переписка удалится. Если человек напишет снова, откроется новый диалог.')) return;
+  try {
+    await api('/api/miniapp/relay/session/'+sessionId, {method:'DELETE'});
+    toast('🗑 Диалог закрыт');
+    if (!_RELAY_ARGS || _RELAY_ARGS[0] !== sessionId || STACK.at(-1) !== 's-relaymsgs') return;
+    back();
+    RELAYS_ROWS = RELAYS_ROWS.filter(r => r.id !== sessionId);
+    document.querySelectorAll('#relayList .row').forEach(r => {
+      if ((r.getAttribute('onclick')||'').startsWith('openRelaySession('+sessionId+',')) r.remove();
+    });
+  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось закрыть диалог')); }
 }
 
 // ── API Keys ────────────────────────────────────────────────────

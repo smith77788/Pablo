@@ -89,9 +89,41 @@ def _mutated_in_functions(tree: ast.Module, toplevel: set[str]) -> set[str]:
     return found
 
 
+def _mutated_through_core(tree: ast.Module, core_toplevel: set[str]) -> set[str]:
+    """Глобалы ядра op_worker, которые драйвер мутирует как `_w.X` (R7).
+
+    Драйвер services/op_drivers/* — это часть воркера, вынесенная в свой файл;
+    состояние остаётся в ядре, и драйвер трогает его через `_w`. Без этого
+    шага такая мутация выпадала бы из переписи, а запись реестра о глобале
+    ядра выглядела бы устаревшей.
+    """
+    def core_name(v: ast.AST) -> str | None:
+        if (isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name)
+                and v.value.id == "_w" and v.attr in core_toplevel):
+            return v.attr
+        return None
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _MUTATORS):
+            name = core_name(node.func.value)
+            if name:
+                found.add(name)
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript):
+                    name = core_name(t.value)
+                    if name:
+                        found.add(name)
+    return found
+
+
 def detect() -> set[str]:
     """{'services/файл.py:имя'} — все мутируемые глобалы в services/."""
     out: set[str] = set()
+    core = os.path.join(SERVICES, "op_worker.py")
+    core_toplevel = _module_globals(ast.parse(open(core, encoding="utf-8").read()))
     for dirpath, _dirs, files in os.walk(SERVICES):
         for fname in files:
             if not fname.endswith(".py"):
@@ -106,6 +138,9 @@ def detect() -> set[str]:
             toplevel = _module_globals(tree)
             for name in _mutated_in_functions(tree, toplevel):
                 out.add(f"{rel}:{name}")
+            if rel.startswith("services/op_drivers/"):
+                for name in _mutated_through_core(tree, core_toplevel):
+                    out.add(f"services/op_worker.py:{name}")
     return out
 
 
@@ -113,6 +148,26 @@ def detect() -> set[str]:
 
 # Делить нечего: объекты привязаны к процессу/циклу событий по своей природе.
 PROCESS_LOCAL: dict[str, str] = {
+    "services/notify_topics.py:_topic_locks": (
+        "asyncio-замки создания темы уведомлений внутри процесса; между процессами "
+        "дубль ловит ON CONFLICT в notification_topic_threads (худшее — пустая лишняя тема)"),
+    "services/mini_app_api.py:_DEGRADED": (
+        "счётчик проглоченных чтений одного HTTP-запроса (contextvar на время "
+        "запроса, degraded_middleware); между запросами и процессами не делится"),
+    "services/account_sales.py:_locks": (
+        "очередь ответов менеджера по (аккаунт, чат); отвечает только процесс, "
+        "держащий клиента слушателя аккаунта"),
+    "services/account_sales.py:_tasks": "сильные ссылки на задачи ответа менеджера",
+    "services/account_sales.py:_sent": (
+        "отправки менеджера за час по аккаунту; слать может только процесс с клиентом "
+        "слушателя (audience_listener._listening), после рестарта окно пустое — потолок "
+        "мягче на один час, FloodWait при этом пишется в БД через flood_engine"),
+    "services/account_sales.py:_paused_until": (
+        "пауза менеджера после FloodWait/PeerFlood; сама пауза аккаунта лежит в БД "
+        "(flood_engine.note_flood), здесь — только чтобы этот процесс не долбил"),
+    "services/account_sales.py:_our_sends": (
+        "когда менеджер сам писал в чат — отличить своё эхо от ответа владельца; "
+        "эхо приходит тому же клиенту, что отправлял"),
     "services/ai_watch.py:_state": (
         "Неудачи ИИ подряд в ответах клиентам, которые видел ЭТОТ процесс: "
         "каждая реплика считает свои вызовы. Повтор тревоги админам гасит "
@@ -125,6 +180,9 @@ PROCESS_LOCAL: dict[str, str] = {
         "Темп живого агента на пользователя в ЭТОМ процессе: когда он "
         "последний раз отвечал этому пользователю. Процессный намеренно, "
         "расхождение между репликами — максимум пара лишних ответов."),
+    "services/chat_warmup.py:_TURN": (
+        "contextvar записей одного хода прогрева (play_turn): живёт в контексте "
+        "одной задачи asyncio на время хода, между процессами не делится"),
     "services/community_live.py:_hour_hits": (
         "Часовой лимит ответов живого агента в ЭТОМ процессе по чатам. "
         "У каждой реплики свой; общим быть не обязан — потолок перестраховочный."),
@@ -400,6 +458,17 @@ PROCESS_LOCAL: dict[str, str] = {
 # Производное состояние: расхождение стоит лишней работы или устаревшего
 # показания на экране, но не корректности и не доступа.
 CACHE: dict[str, str] = {
+    "services/notify_topics.py:_settings_cache": (
+        "настройки тем уведомлений на 60 с; истина — notification_topic_settings, "
+        "другой процесс увидит смену режима не позже минуты"),
+    "services/notify_topics.py:_create_failed_until": (
+        "пауза 10 мин на повтор создания темы после отказа Telegram; в другом процессе "
+        "одна лишняя попытка, уведомление при отказе всё равно уходит в личку"),
+    "services/mini_app_notify_topics.py:_dm_cache": (
+        "флаг getMe.has_topics_enabled главного бота на 5 мин; расхождение — подпись "
+        "на экране; если флаг устарел, темы не создадутся и уведомления уйдут в личку"),
+    "services/account_sales.py:_scope_cache": (
+        "персона аккаунта на 20 с; ответ перечитывает её из БД (fresh=True)"),
     "services/crm_next_step.py:_cache": (
         "ответ ИИ «Что сделать дальше» по отпечатку контекста на 6 часов; в другом "
         "процессе промах — лишний вызов ИИ, не неверный шаг"),
@@ -532,6 +601,10 @@ CACHE: dict[str, str] = {
     "services/audience_listener.py:_listening": "acc_id->TelegramClient подключённых слушателей, "
         "process-local; корректность держит op_worker.try_claim_account/release_accounts (в БД), "
         "не этот словарь — при рестарте переустановится со следующего tick()",
+    "services/audience_listener.py:_last_state": (
+        "последнее записанное в tg_accounts состояние приёма, только чтобы не писать "
+        "одно и то же раз в минуту; правда — в БД (schema_v502), после рестарта первая "
+        "запись повторится, вреда нет"),
     "services/invite_engine.py:_link_cache": "инвайт-ссылки, перевыпускаются",
     "services/mini_app_api.py:_bot_username_cache": "имя бота, неизменно",
     "services/mini_app_api.py:_cache": "ответы API с TTL",
@@ -593,6 +666,8 @@ DB_BACKED: dict[str, str] = {
         "восстанавливается по последнему действию окна не точнее интервала"),
     "services/pace_guard.py:_UNSAVED": "очередь записи в account_pace_events (pacing_store)",
     "services/pace_guard.py:_POLICIES": "account_pace_policy, перечитывается раз в 30 с",
+    "services/platform_switches.py:_OVERRIDE": "platform_settings, перечитывается раз в 30 с",
+    "services/platform_switches.py:_STATE": "пул и время последнего перечитывания platform_settings",
     "services/pace_guard.py:_LIMITS_CACHE": "производное от _POLICIES",
     "services/pace_guard.py:_hydrated": "отметка «окна уже дочитаны из базы за сутки» этим процессом",
     "services/pace_guard.py:_last_seen_id": "до какой строки account_pace_events дочитаны чужие действия",

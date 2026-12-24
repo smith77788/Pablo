@@ -1,6 +1,7 @@
 // Новые пользователи и виртуальный менеджер: кто пришёл к ботам и в каналы,
 // кто ответил менеджеру, сводка за неделю и свои шаблоны первого сообщения.
-// Действия над человеком (написать, CRM, стадия) — в уведомлении о нём.
+// Нажатие на человека открывает действия (CRM, стадия, заметка, напоминание,
+// ⭐) — ES-модуль lead_actions.js; «Назначить» выбирает аккаунт-менеджера.
 //
 // Сервер: /api/miniapp/leads (services/mini_app_leads.py).
 
@@ -79,13 +80,13 @@ function _ldRender(d) {
   const m = d.manager;
   const mgr = m
     ? `👩‍💼 Менеджер: <b>${esc(m.label)}</b> — ${m.listening ? 'принимает ответы' : 'подключается…'}`
-    : '👩‍💼 Менеджер не назначен. Нажмите «От менеджера» в уведомлении о новом пользователе — бот предложит выбрать аккаунт.';
+    : '👩‍💼 Менеджер не назначен.';
   const stats = `За 7 дней: пришло <b>${st.total || 0}</b> (запустили бота ${st.starts || 0}, вступили ${st.joins || 0}, заявок ${st.requests || 0}), в CRM ${st.in_crm || 0}, ответов менеджеру <b>${st.replies || 0}</b>.`;
   const leads = (d.leads || []).map(l => {
     const who = l.username ? '@' + l.username : (l.name || 'ID ' + l.tg_user_id);
     const tail = [l.source + (l.source_title ? ' · ' + l.source_title : ''), l.status,
       l.replies ? `ответов: ${l.replies}` : '', l.in_crm ? 'в CRM' : ''].filter(Boolean).join(' · ');
-    return `<div style="padding:8px 0;border-top:1px solid var(--sep)">
+    return `<div class="tap" role="button" tabindex="0" onclick="_ldLead(${Number(l.id)})" style="padding:8px 0;border-top:1px solid var(--sep)">
       <div style="font-size:var(--fs-base)">${esc(who)} <span style="color:var(--hint);font-size:var(--fs-sm)">${esc(_ldWhen(l.last_at))}</span></div>
       <div class="li-sub" style="white-space:normal">${esc(tail)}</div></div>`;
   }).join('') || '<div class="li-sub" style="padding:8px 0">Пока никого. Новые люди появятся здесь после первого уведомления.</div>';
@@ -94,7 +95,7 @@ function _ldRender(d) {
       <div class="li-sub" style="white-space:pre-wrap">${esc(t.body)}</div></div>
       ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
   _ldModal(`<div class="modal-title">👥 Новые пользователи</div>
-    <p class="li-sub" style="white-space:normal">${mgr}</p>
+    <p class="li-sub" style="white-space:normal">${mgr} <a href="#" onclick="_ldx('openLeadManager');return false">${m ? 'Сменить' : 'Назначить'}</a></p>
     <p class="li-sub" style="white-space:normal">${stats}</p>
     <div style="font-weight:600;margin-top:10px">Шаблоны сообщений</div>
     ${tpls}
@@ -106,6 +107,13 @@ function _ldRender(d) {
     <div style="font-weight:600;margin-top:10px">Последние люди</div>
     ${leads}`);
 }
+
+// Карточка человека и выбор менеджера — ES-модуль lead_actions.js (S3).
+async function _ldx(fn, arg) {
+  try { const m = await import('/miniapp/lead_actions.js'); arg ? m[fn](arg, () => _ldLoad()) : m[fn](() => _ldLoad()); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Раздел не загрузился')); }
+}
+function _ldLead(id) { const l = (_ldView?.data?.leads || []).find(x => Number(x.id) === id); if (l) _ldx('openLeadCard', l); }
 
 async function _ldAddTpl() {
   const view = _ldView;

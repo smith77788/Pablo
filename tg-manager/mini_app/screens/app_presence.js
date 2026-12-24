@@ -717,7 +717,7 @@ async function submitMassReport() {
       target, reason, report_text: reportText, account_ids: accIds, mode,
       msg_ids: mode === 'msg' ? msgIds : [],
     })});
-    toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`);
+    toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, 'Массовая жалоба');
     document.getElementById('mrTarget').value = '';
     openMassOps();
@@ -831,6 +831,7 @@ async function chMoreActions() {
     {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
     {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
     {value: 'cat_imp', label: '📥 Импорт каталога', sub: 'Подтянуть каналы и группы из аккаунтов в каталог'},
+    {value: 'export', label: '📤 Экспорт своих каналов', sub: 'Файл или список ссылок на каналы, где вы владелец или админ'},
     {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
   if (v === 'imp_ch') return importAllResources('channels');
@@ -840,7 +841,41 @@ async function chMoreActions() {
   if (v === 'problems') return openRestrictionCleanup(0);
   if (v === 'removed') return openRemovedChannels();
   if (v === 'cat_imp') return chooseChannelCatalogImport();
+  if (v === 'export') return exportMyChannels();
   if (v === 'plan') return openChannelDescriptionPlan();
+}
+
+// Экспорт своих каналов и ссылок на них. Собирает СЕРВЕР
+// (/api/miniapp/channels/export) по всей базе, а не по загруженной странице
+// списка: у кого каналов больше страницы, файл с экрана был бы неполным.
+async function exportMyChannels() {
+  const v = await askChoice('Экспорт своих каналов', [
+    {value: 'csv', label: '📄 Файл CSV — каналы', sub: 'Название, ссылка, роль, участники. Открывается в Excel и Google Таблицах'},
+    {value: 'csv_all', label: '📄 Файл CSV — каналы и группы', sub: 'То же, вместе с группами, где вы владелец или админ'},
+    {value: 'copy', label: '📋 Скопировать ссылки', sub: 'Список ссылок на каналы — по одной в строке'},
+  ]);
+  if (v === 'csv') return exportCSV('/api/miniapp/channels/export?kind=channel');
+  if (v === 'csv_all') return exportCSV('/api/miniapp/channels/export?kind=all');
+  if (v !== 'copy') return;
+  let r;
+  try { r = await api('/api/miniapp/channels/export?kind=channel&format=json'); }
+  catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось собрать список')); return; }
+  const items = (r && r.items) || [];
+  const links = items.map(it => it.link).filter(Boolean);
+  if (!links.length) {
+    toast(items.length ? '⚠️ У ваших каналов нет сохранённых ссылок' : '⚠️ Своих каналов пока нет');
+    return;
+  }
+  const text = items.filter(it => it.link)
+    .map(it => (it.title ? it.title + ' — ' : '') + it.link).join('\n');
+  const skipped = items.length - links.length;
+  const msg = `📋 Скопировано ссылок: ${links.length}` + (skipped ? ` · без ссылки: ${skipped}` : '')
+    + (r.truncated ? ' · список неполный' : '');
+  // Буфер обмена Telegram пускает только в ответ на касание, а список пришёл
+  // запросом — касание могло «остыть». Тогда спрашиваем: «Да» — новое касание.
+  if (await copyToClipboard(text, msg)) return;
+  if (await askConfirm(`Список готов: ${links.length} ${plural(links.length,'ссылка','ссылки','ссылок')}. Скопировать?`))
+    await copyToClipboard(text, msg);
 }
 
 async function reclassifyChannels() {
@@ -893,7 +928,7 @@ async function submitMassMembership(kind) {
       method:'POST',
       body: JSON.stringify({ targets, account_ids: accIds, delay_mode: delay }),
     });
-    toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`);
+    toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, isJoin ? 'Массовое вступление' : 'Массовый выход');
     document.getElementById('mjTargets').value = '';
     openMassOps();
@@ -1101,6 +1136,10 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
+      <div class="lst" style="margin:12px 16px 0"><div class="row"><div class="row-body">
+        <div class="row-name">🤖 Авто-управление: ${d.auto_manage?'включено':'выключено'}</div>
+        <div class="row-val">Раз в 6 часов добавляет ваши новые каналы и убирает из экосистемы те, что не постят больше 30 дней (сами каналы не удаляются)</div></div>
+        <button class="btn btn-s" onclick="ecoAutoManage(${!d.auto_manage})">${d.auto_manage?'Выключить':'Включить'}</button></div></div>
       <div class="sec" style="margin-top:8px">Участники${total?' ('+num(total)+')':''}</div>
       <div class="lst" style="margin:0 16px">`;
     if (!members.length) {
@@ -1180,6 +1219,15 @@ async function openEcoDetail(ecoId, ecoName, more) {
 // мини-аппе показывала именно те числа, которые они обновляют: здоровье
 // старело до того дня, когда владелец зайдёт в бота, и карточка уверенно
 // показывала здоровье экосистемы, половина аккаунтов которой уже забанена.
+async function ecoAutoManage(on) {
+  if (!CUR_ECO_ID) return;
+  try {
+    await api('/api/miniapp/ecosystem/' + CUR_ECO_ID + '/auto_manage', {method: 'POST', body: JSON.stringify({enabled: on})});
+    toast(on ? '🤖 Авто-управление включено' : 'Авто-управление выключено');
+    await openEcoDetail(CUR_ECO_ID);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить')); }
+}
+
 async function ecoResync(mode) {
   if (!CUR_ECO_ID) return;
   if (mode === 'members' && !await askConfirm('Сверить состав экосистемы?\n\nОбъекты, которых в базе больше нет, выпадут из экосистемы. Сами аккаунты, каналы и прокси не удаляются — только их связь с этой экосистемой.')) return;

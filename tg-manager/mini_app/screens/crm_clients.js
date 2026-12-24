@@ -257,6 +257,7 @@ function crmAct(op, a, b) {
       if (!live()) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
+        pacts: d.pacts || [], pactSend: !!d.pact_send, pactWord: d.pact_word || '', profile: d.shared_profile || null,
         fromChat: d.from_chat || null};
     } catch (e) {
       if (!live()) return;
@@ -342,6 +343,8 @@ function crmAct(op, a, b) {
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
     return `${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
+      ${profileHtml(deal.profile)}
+      ${pactsHtml(deal.pacts || [], deal.pactSend, deal.pactWord)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
@@ -359,6 +362,46 @@ function crmAct(op, a, b) {
       ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(new Date(x.created_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
+  }
+
+  // Договорённости (services/deal_pacts): фраза из чата → условия с цитатой.
+  // «Зафиксировать» делает из неё обещания с напоминаниями; «Отправить
+  // клиенту» — кнопки «Верно / Не так» от бота, только если включено.
+  // Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+  function profileHtml(pr) {
+    if (!pr || !(pr.fields || []).length) return '';
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Профиль клиента</h3>
+      <div class="hint" style="margin:0 0 6px">Клиент открыл его вам сам и может закрыть в любой момент.</div>` +
+      pr.fields.map(f => `<div><span class="hint">${esc(f.label)}:</span> ${esc(f.value)}</div>`).join('');
+  }
+
+  function pactsHtml(list, canSend, word) {
+    // Подтверждённая обеими сторонами уже стоит в обещаниях ниже — без дубля.
+    list = list.filter(p => p.status !== 'agreed');
+    if (!list.length) return word ? `<div class="hint" style="margin:14px 0 0">🤝 ${esc(word)}</div>` : '';
+    const ST = {proposed: 'Похоже, договорились', confirmed: 'Зафиксировано', sent: 'Ждёт подтверждения клиента',
+      agreed: 'Подтверждено обеими сторонами', declined: 'Клиент пишет, что не так'};
+    const TONE = {agreed: 'b-gr', declined: 'b-rd', sent: 'b-or', confirmed: 'b-bl', proposed: 'b-gy'};
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Договорённости</h3>` +
+      (word ? `<div class="hint" style="margin:0 0 8px">🤝 ${esc(word)}</div>` : '') + list.map(p => `
+      <div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:8px">
+        <span class="badge ${TONE[p.status] || 'b-gy'}">${esc(ST[p.status] || p.status)}</span>
+        <div style="font-weight:700;margin:6px 0 2px">${esc(p.summary || 'Условия не распознаны')}</div>
+        <div style="padding:4px 8px;border-left:3px solid var(--border);color:var(--hint);font-size:var(--fs-sm)">«${esc(p.quote || '')}»</div>
+        ${p.status === 'proposed' ? `<div class="crm-client-actions" style="margin:8px 0 0">
+          <button type="button" class="btn btn-p" onclick="crmAct('pact','${Number(p.id)}:confirm',this)">Зафиксировать</button>
+          <button type="button" class="btn btn-s" onclick="crmAct('pact','${Number(p.id)}:dismiss',this)">Не то</button></div>` : ''}
+        ${p.status === 'confirmed' && canSend ? `<div class="crm-client-actions" style="margin:8px 0 0">
+          <button type="button" class="btn btn-s" onclick="crmAct('pact','${Number(p.id)}:send',this)">Отправить клиенту на подтверждение</button></div>` : ''}
+      </div>`).join('');
+  }
+
+  async function pact(arg, btn) {
+    const [id, action] = String(arg || '').split(':');
+    if (!/^\d+$/.test(id) || !['confirm', 'dismiss', 'send'].includes(action)) return;
+    if (action === 'send' && !(await askConfirm('Отправить клиенту условия с кнопками «Верно» и «Не так»?'))) return;
+    const done = {confirm: 'Зафиксировано, напоминания поставлены', dismiss: 'Убрано', send: 'Отправлено клиенту'}[action];
+    return send('/crm/pacts/' + id, {action}, btn, done);
   }
 
   // «Из переписки» (services/crm_evidence): что следует для сделки и факты,
@@ -621,6 +664,16 @@ function crmAct(op, a, b) {
   const nextActive = (state, scope, nav) => visible(state) && nav===STACK_REV &&
     STACK.at(-1)==='s-crm-client' && accepted(scope);
 
+  // Что подсказка прочитала, по источникам: основной аккаунт (Хранилище),
+  // аккаунты флота (с «Столом лидов») и боты. Ноль — честно сказать, что
+  // судили только по карточке.
+  function nextReadLine(r) {
+    const main = Number(r.vault || 0), fleet = Number(r.fleet || 0) + Number(r.desk || 0),
+      bots = Number(r.bot || 0) + Number(r.relay || 0);
+    if (!main && !fleet && !bots) return 'Переписки с клиентом не нашёл: подсказка только по карточке. Проверьте, что Хранилище подключено.';
+    return 'Прочитано сообщений: основной аккаунт — ' + num(main) + ', флот — ' + num(fleet) + ', боты — ' + num(bots);
+  }
+
   async function next(btn, fresh) {
     const state = crmClient, scope = _editorAuth(), nav = STACK_REV;
     const box = crmEl('crmNextStep');
@@ -640,6 +693,7 @@ function crmAct(op, a, b) {
         <div style="font-size:var(--fs-xs);color:var(--hint)">Следующий шаг${s.by === 'model' ? ' · подсказка ИИ' : s.by === 'template' ? ' · ваш шаблон' : ''}</div> <div style="font-weight:700;margin:2px 0">${esc(s.action || '')}</div>
         ${s.why ? `<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(s.why)}</div>` : ''}
         ${s.note ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(s.note)}</div>` : ''}
+        ${s.read ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(nextReadLine(s.read))}</div>` : ''}
         ${s.message ? `<textarea id="crmNextText" class="inp" rows="3" style="margin-top:8px">${esc(s.message)}</textarea>` : ''}
         <div class="crm-client-actions" style="margin:8px 0 0">
           ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy',this)">Скопировать</button>` : ''}
@@ -720,7 +774,7 @@ function crmAct(op, a, b) {
   function tools() {
     const box = crmEl('crmTools');
     if (box && !crmEl('crmStageBar')) {
-      box.innerHTML = `<div id="crmSummary" style="padding:4px 16px 0"></div> <div id="crmStageBar" role="group" aria-label="Этап воронки" style="display:flex;gap:6px;padding:4px 16px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div> <div style="display:flex;align-items:center;gap:8px;padding:4px 16px"> <label for="crmSort" style="font-size:var(--fs-sm);color:var(--hint);white-space:nowrap">Порядок</label> <select id="crmSort" class="inp" style="flex:1;min-width:0" onchange="crmAct('sort',this.value)"> <option value="new">Сначала новые</option> <option value="reminder">Ближайшее напоминание</option> <option value="touched">Последнее касание</option> </select> <button type="button" class="btn btn-s" style="white-space:nowrap" aria-label="Ещё: выгрузка и настройки CRM" onclick="crmAct('more')">⋯</button> </div>`;
+      box.innerHTML = `<div id="crmSummary" style="padding:4px 16px 0"></div> <div id="crmStageBar" role="group" aria-label="Этап воронки" style="display:flex;gap:6px;padding:4px 16px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div> <div style="display:flex;align-items:center;gap:8px;padding:4px 16px"> <label for="crmSort" style="font-size:var(--fs-sm);color:var(--hint);white-space:nowrap">Порядок</label> <select id="crmSort" class="inp" style="flex:1;min-width:0" onchange="crmAct('sort',this.value)"> <option value="new">Сначала новые</option> <option value="reminder">Ближайшее напоминание</option> <option value="touched">Последнее касание</option> </select> <button type="button" class="btn btn-s" style="white-space:nowrap" onclick="openInbox()">📥 Входящие</button> <button type="button" class="btn btn-s" style="white-space:nowrap" aria-label="Ещё: выгрузка и настройки CRM" onclick="crmAct('more')">⋯</button> </div>`;
     }
     const sort = crmEl('crmSort');
     if (sort) sort.value = st.sort;
@@ -912,7 +966,7 @@ function crmAct(op, a, b) {
 
   return {
     row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy: btn => copyNext(btn, false), nextChat: btn => copyNext(btn, true), nextRemind,
-    promise, promiseAdd, promiseScan, wish, applyChat,
+    promise, promiseAdd, promiseScan, wish, pact, applyChat,
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
       const v = parseFloat(crmEl('crmCardValue')?.value);

@@ -1867,8 +1867,7 @@ async def cb_set_cooldown_confirm(
         callback,
         f"✅ <b>Кулдаун установлен</b>\n\n"
         f"Аккаунт <b>{html.escape(name)}</b>\n"
-        f"Кулдаун до: <b>{cd_until.strftime('%d.%m.%Y %H:%M')} UTC</b>\n"
-        f"(через 24 часа)\n\n"
+        "Кулдаун: <b>на 24 часа</b>\n\n"
         "<i>Аккаунт не будет использоваться в операциях до снятия кулдауна.</i>",
         reply_markup=kb.as_markup(),
     )

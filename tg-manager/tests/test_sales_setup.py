@@ -72,11 +72,12 @@ def test_маршруты_и_экран():
     js = open(os.path.join(root, "mini_app", "screens", "sales_manager.js"),
               encoding="utf-8").read()
     for tail in ("/price/preview", "/price/apply", "/clone", "/readiness", "/autofill",
-                 "/autofill/apply"):
+                 "/autofill/apply", "/learn", "/learn/file"):
         assert tail in js, tail
     src = open(os.path.join(root, "services", "mini_app_sales_setup.py"),
                encoding="utf-8").read()
-    assert src.count("await _owned(request)") == 6, "каждая ручка проверяет владельца"
+    assert src.count("await _owned(request)") == src.count("app.router.add_"), (
+        "каждая ручка проверяет владельца")
     assert "TASK_BACKGROUND" in open(os.path.join(root, "services", "sales_setup.py"),
                                      encoding="utf-8").read(), "дешёвая модель"
 

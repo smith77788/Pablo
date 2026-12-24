@@ -601,6 +601,51 @@ async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
         return []
 
 
+async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: int) -> None:
+    """Клиент согласился на условия в рамках правил владельца — представитель
+    сам присылает договорённость на подтверждение (services/deal_pacts).
+    За двумя рубильниками; сбой — без сообщения."""
+    try:
+        from services import bot_sales_persona as _bsp
+        from services import deal_pacts as _dp
+        if not _dp.send_enabled():
+            return
+        await _dp.offer_from_persona(pool, http, token, bot_id, owner_id, chat_id,
+                                     await _bsp.get_persona_for_bot(pool, bot_id))
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: договорённость от представителя bot={bot_id}")
+
+
+async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str) -> bool:
+    """/start profile — карточка профиля клиента; /start bp-<товар> — тайная цена;
+    /start q-<токен> — сделка ИИ-помощника клиента (services/deal_mediator).
+    True — ответили, дальше /start не обрабатываем."""
+    owner = (bot_row or {}).get("added_by")
+    if not owner:
+        return False
+    try:
+        if param == "profile":
+            from services import client_profile as _cprof
+            if _cprof.enabled() and await _cprof.bot_allows(pool, bot_id):
+                await _cprof._show(pool, http, token, int(owner), int(chat_id))
+                return True
+            return False
+        if param.startswith("q-"):
+            # Сделка ИИ-помощника через посредника: человек сам подтвердил.
+            from services import deal_mediator as _dm
+            return await _dm.claim(pool, http, token, bot_id, int(chat_id), param,
+                                   bot_row=bot_row)
+        if param.startswith("bp-") and param[3:].isdigit():
+            from services import blind_price as _bp
+            reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
+            if reply:
+                await bot_api.send_message(http, token, chat_id, reply)
+                return True
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: ссылка из меню @бот bot={bot_id}")
+    return False
+
+
 def _channel_kb(channels) -> dict | None:
     """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
     rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
@@ -628,7 +673,8 @@ async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) ->
             pass
         rkb = reply_markup if i == len(chunks) - 1 else None
         try:
-            ok, _ = await bot_api.send_message(http, token, chat_id, chunk, reply_markup=rkb)
+            ok, _ = await bot_api.send_message(http, token, chat_id, _bsp.to_telegram_html(chunk),
+                                               reply_markup=rkb)
             ok_any = ok_any or ok
         except Exception:
             log_exc_swallow(log, f"auto_responder: sales deliver bot chat={chat_id}")
@@ -1188,6 +1234,25 @@ async def _process_bot(
                                                int(_cbchat), cbq)
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: кнопка сценария bot={bot_id}")
+                # «Верно / Не так» под договорённостью (services/deal_pacts).
+                if (cbq.get("data") or "").startswith("dp:") and _cbchat:
+                    try:
+                        from services import deal_pacts as _dp
+                        await _dp.on_client_button(pool, http, token, bot_id, int(_cbchat),
+                                                   cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: договорённость bot={bot_id}")
+                # Карточка профиля клиента (services/client_profile): клиент
+                # действует только за себя — берём id того, кто нажал.
+                if (cbq.get("data") or "").startswith("cp:") and (bot_row or {}).get("added_by"):
+                    try:
+                        from services import client_profile as _cprof
+                        _cp_uid = (cbq.get("from") or {}).get("id")
+                        if _cp_uid and _cbchat and int(_cbchat) == int(_cp_uid):
+                            await _cprof.on_button(pool, http, token, bot_id, int(bot_row["added_by"]),
+                                                   int(_cp_uid), cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: профиль клиента bot={bot_id}")
                 # «Назвать свою цену тайно» (services/blind_price).
                 if (cbq.get("data") or "").startswith("bp:") and _cbchat:
                     try:
@@ -1499,6 +1564,10 @@ async def _process_bot(
                     link_id = await db.record_deep_link_visit(
                         pool, bot_id, param, chat_id
                     )
+                    # Ссылки из меню @бот (services/crm_inline): клиент пришёл
+                    # сохранить данные или назвать свою цену. Сбой — обычный /start.
+                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param):
+                        continue
                     if param.startswith("ref") and param[3:].isdigit():
                         referrer_id = int(param[3:])
                         if referrer_id != chat_id:
@@ -1638,6 +1707,18 @@ async def _process_bot(
                     await bot_api.send_message(http, token, chat_id, ack)
                 continue
 
+            # Профиль клиента (services/client_profile): /profile и его заполнение.
+            # Только личный чат: профиль — того, кто пишет. Сбой — дальше как обычно.
+            if not is_start and (bot_row or {}).get("added_by") \
+                    and int(chat_id) == int(from_user.get("id") or 0):
+                try:
+                    from services import client_profile as _cprof
+                    if _cprof.enabled() and await _cprof.on_message(
+                            pool, http, token, bot_id, int(bot_row["added_by"]), chat_id, text):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: профиль клиента bot={bot_id}")
+
             # ── Сущность-менеджер: назначенная боту sales-персона ведёт диалог ──
             # Персона = живой продавец: приоритетнее шаблонных правил. Не для /start
             # (там welcome/воронка) и не в relay-режиме (выше уже continue). Fail-open:
@@ -1686,6 +1767,8 @@ async def _process_bot(
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                    if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
+                        await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
                     if _res.get("handoff") and _res.get("operator"):
                         await _notify_handoff(pool, http, token, _res, int(_owner), chat_id, from_user, text)
                     if _res.get("order_confirmed") and _res.get("order_operator"):
@@ -1709,6 +1792,12 @@ async def _process_bot(
                                 pool, http, token, bot_id, chat_id, int(_res["order_id"]))
                         except Exception:
                             log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
+                        # Один раз: «Сохранить мои данные» (services/client_profile).
+                        try:
+                            from services import client_profile as _cprof
+                            await _cprof.offer_after_deal(pool, http, token, bot_id, chat_id)
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: предложение профиля bot={bot_id}")
                     try:
                         await pool.execute(
                             "INSERT INTO auto_reply_log(bot_id, chat_id, rule_type, "

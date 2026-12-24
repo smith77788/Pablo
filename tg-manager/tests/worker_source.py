@@ -59,3 +59,37 @@ def _flatten(path: pathlib.Path) -> str:
 def worker_source() -> str:
     """Ядро и все драйверы одним текстом, как если бы это был один модуль."""
     return "\n\n".join(_flatten(p) for p in worker_files())
+
+
+@functools.lru_cache(maxsize=None)
+def worker_file_of(name: str) -> str:
+    """Файл воркера (`services/...`), где определена функция или класс `name`.
+
+    Для тестов, которые вырезают из файла одну функцию по имени: после переноса
+    исполнителя в драйвер его надо искать уже там, а не в op_worker.py.
+    Не найдено — op_worker.py, чтобы тест упал на своей же проверке «не найдена».
+    """
+    import ast
+
+    for path in worker_files():
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if getattr(node, "name", None) == name:
+                return str(path.relative_to(ROOT))
+    return str(CORE.relative_to(ROOT))
+
+
+def top_level_end(text: str, name: str) -> int:
+    """Смещение в `text`, где кончается верхнеуровневое определение `name`.
+
+    Тесты брали тело функции срезом «от её заголовка до заголовка следующей»
+    по имени соседа. R7 переносит соседей в драйверы, и срез по имени ломается;
+    граница по AST от соседей не зависит. Отсутствие `name` — ValueError, как
+    у str.index.
+    """
+    import ast
+
+    for node in ast.parse(text).body:
+        if getattr(node, "name", None) == name:
+            lines = text.splitlines(keepends=True)
+            return sum(len(ln) for ln in lines[:node.end_lineno])
+    raise ValueError(f"{name} не найдена")

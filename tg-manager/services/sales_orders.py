@@ -115,9 +115,20 @@ def take_answer(contact: dict, text: str) -> bool:
         return False
     if len(t) > ANSWER_MAX or t.endswith("?") or len(t) < 2:
         return False
+    if field_key(label) == "address":
+        from services import sales_contact
+        if not sales_contact.plausible_address(t):
+            return False
     contact[field_key(label)] = t
     contact.pop(AWAIT_KEY, None)
     return True
+
+
+def _named_address(actions: dict) -> bool:
+    """Модель передала адрес, но проверка его не приняла. ЧИСТАЯ."""
+    raw = (actions or {}).get("данные")
+    return isinstance(raw, dict) and any(field_key(str(k)) == "address" and str(v or "").strip()
+                                         for k, v in raw.items())
 
 
 def from_model(actions: dict, fields: list[str]) -> dict:
@@ -133,6 +144,10 @@ def from_model(actions: dict, fields: list[str]) -> dict:
     for label, val in raw.items():
         k = field_key(str(label))
         v = str(val or "").strip()
+        if k == "address":
+            from services import sales_contact
+            if not sales_contact.plausible_address(v):
+                continue
         if k in wanted and v:
             out[k] = v[:200]
     return out
@@ -155,6 +170,41 @@ def summary(items: list[dict], total_cents: int, currency: str, contact: dict,
         if k not in ("phone", "name", "address") and not k.startswith("_") and v:
             out += f"\n{k.capitalize()}: {v}"
     return out
+
+
+def handoff_summary(items: list[dict], total_cents: int, currency: str, contact: dict,
+                    fmt) -> str:
+    """Что уже в заказе — в карточку «клиент просит человека». ЧИСТАЯ.
+
+    Человек подхватывает разговор и сразу видит, о чём он: товары, сумму и
+    данные, которые клиент успел назвать. Пустой заказ — пустая строка."""
+    lines = [f"{it.get('name')} ×{it.get('qty')}" for it in items or [] if it.get("name")]
+    if not lines and not any(v for k, v in (contact or {}).items() if not k.startswith("_")):
+        return ""
+    out = "🛒 В заказе: " + ("; ".join(lines) if lines else "состав ещё не выбран")
+    if total_cents:
+        out += f" — {fmt(total_cents, currency)}"
+    labels = {"phone": "Телефон", "name": "Имя", "address": "Адрес"}
+    for k, v in (contact or {}).items():
+        if v and not k.startswith("_"):
+            out += f"\n{labels.get(k, k.capitalize())}: {v}"
+    return out
+
+
+async def open_order_summary(pool, persona: dict | None, owner_id: int, bot_id: int,
+                             chat_id: int) -> str:
+    """handoff_summary по открытому заказу этого чата или пустая строка."""
+    row = await _open_new(pool, bot_id, chat_id, owner_id)
+    if not row:
+        return ""
+    from services.bot_sales_persona import catalog_currency, format_price, get_persona_for_bot
+    if persona is None:
+        persona = await get_persona_for_bot(pool, int(bot_id)) or {}
+    items = row["items"]
+    if isinstance(items, str):
+        items = json.loads(items or "[]")
+    return handoff_summary(items or [], int(row["total_cents"] or 0),
+                           catalog_currency(persona or {}), _contact(row), format_price)
 
 
 def status_message(status: str, order_id: int) -> str | None:
@@ -271,6 +321,9 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
         if miss:
             contact[AWAIT_KEY] = miss[0]
             out["note"] = "" if already_asks(reply, miss) else ask_text(miss)
+            if field_key(miss[0]) == "address" and _named_address(model_actions):
+                from services import sales_contact
+                out["note"] = sales_contact.BAD_ADDRESS_NOTE
         else:
             contact.pop(AWAIT_KEY, None)
             status = "confirmed"
@@ -279,7 +332,7 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
             "UPDATE bot_sales_orders SET contact=$2::jsonb, status=COALESCE($3, status), "
             "updated_at=now() WHERE id=$1", oid, json.dumps(contact), status)
     if status:
-        from services.bot_sales_persona import format_price
+        from services.bot_sales_persona import catalog_currency, format_price
         items = row["items"]
         if isinstance(items, str):
             items = json.loads(items or "[]")
@@ -289,7 +342,7 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
         out.update(confirmed=True,
                    note=persona.get("order_confirm_message") or "Заказ принят ✅",
                    summary=summary(items or [], int(row["total_cents"] or 0),
-                                   persona.get("currency") or "USD", contact,
+                                   catalog_currency(persona), contact,
                                    tg_name, format_price))
     return out
 

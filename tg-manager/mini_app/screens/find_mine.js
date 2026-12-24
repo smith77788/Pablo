@@ -42,12 +42,14 @@ function _fmReady(box) {
 // кликается (см. _fmOpen), а не молчит при нажатии.
 const _FM_OPEN = {
   contacts:   id => openContactDetail(id),
+  crm:        id => (id === 'today' ? openAutopilot() : openCrmClient(id)),
   deals:      id => _fmOpenDeal(Number(id)),
   bots:       id => openBot(id),
   accounts:   id => openAccount(Number(id)),
   channels:   id => openChannel(id),
   personas:   id => openPersonaEditor(Number(id)),
   operations: id => openOpDetail(Number(id)),
+  mp:         id => mpOpenLink(id),
 };
 const _FM_MORE = {
   contacts: 'openContacts()', deals: 'openDeals()', bots: "goTab('bots')", accounts: "goTab('accounts')",

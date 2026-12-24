@@ -139,6 +139,10 @@ const SP_FORM = [
   { k: 'followup_delay_min', label: 'Через сколько минут писать', type: 'number', ph: '60' },
   { k: 'followup_message', label: 'Текст дожима', type: 'textarea',
     ph: 'Всё ещё актуально? Помочь с выбором? 🙂' },
+  { k: 'repeat_enabled', label: 'Напоминать о повторном заказе (тем, кто уже покупал)', type: 'bool' },
+  { k: 'repeat_after_days', label: 'Через сколько дней после выполненного заказа', type: 'number', ph: '14' },
+  { k: 'repeat_message', label: 'Текст напоминания ({имя} — имя клиента)', type: 'textarea',
+    ph: 'Здравствуйте, {имя}! Пора повторить заказ? Соберу всё как в прошлый раз.' },
 
   { sec: '🛡 Безопасность' },
   { k: 'rate_limit_per_min', label: 'Лимит сообщений в минуту от клиента (0 = выкл)', type: 'number', ph: '20' },
@@ -168,6 +172,7 @@ const SP_FORM = [
 ];
 
 let _spBots = [];         // боты пользователя (для привязки)
+let _spAccounts = null;   // подключённые аккаунты (для привязки); null — ещё не загружены
 let _spCurrent = null;    // редактируемая персона
 let _spPreselectBot = null; // бот для предвыбора при создании (вход из карточки бота)
 
@@ -187,6 +192,8 @@ function _spScreen(id,title,refresh) {
 // botId (необязательно): вход из карточки бота — сразу открыть/создать менеджера
 // именно для этого бота.
 async function openSalesManager(botId) {
+  // Без бота — главный экран продаж (spHome); с ботом — сразу его менеджер.
+  if (!botId) return spHome();
   _spScreen('s-sales', '🧑‍💼 Менеджеры продаж', ()=>openSalesManager());
   push('s-sales');
   const body = document.getElementById('s-sales-body');
@@ -201,6 +208,7 @@ async function openSalesManager(botId) {
       api('/api/miniapp/bots').catch(() => ({ bots: [] })),
     ]);
     _spBots = bots.bots || [];
+    _spAccounts = pers.accounts || [];
     const list = pers.personas || [];
     // Вход из карточки бота: если у бота уже есть менеджер — открыть его, иначе
     // создать нового с предвыбранным ботом.
@@ -211,7 +219,7 @@ async function openSalesManager(botId) {
       openPersonaEditor(0); return;
     }
     let h = '<div style="padding:0 4px 10px;font-size:var(--fs-sm);color:var(--hint)">' +
-      'Живой ИИ-менеджер для бота: консультирует, называет цены из вашего прайса, ' +
+      'Живой ИИ-менеджер для бота или подключённого аккаунта: консультирует, называет цены из вашего прайса, ' +
       'принимает заказы, переводит на оператора и делится каналами.</div>' +
       '<button class="btn btn-p" style="width:100%;margin-bottom:12px" ' +
       'onclick="openPersonaEditor(0)">➕ Создать менеджера</button>' +
@@ -224,9 +232,12 @@ async function openSalesManager(botId) {
     } else {
       h += list.map(p => {
         const bot = _spBots.find(b => String(b.bot_id) === String(p.bot_id));
-        const assigned = p.bot_id
-          ? '🤖 @' + esc((bot && bot.username) || String(p.bot_id))
-          : '<span style="color:var(--hint)">не назначен боту</span>';
+        const acc = (_spAccounts || []).find(a => String(a.id) === String(p.account_id));
+        const parts = [];
+        if (p.bot_id) parts.push('🤖 @' + esc((bot && bot.username) || String(p.bot_id)));
+        if (p.account_id) parts.push('👤 ' + esc((acc && acc.label) || ('аккаунт ' + p.account_id)));
+        const assigned = parts.length ? parts.join(' · ')
+          : '<span style="color:var(--hint)">не назначен</span>';
         return '<div class="row tap" onclick="openPersonaEditor(' + p.id + ')">' +
           '<div class="row-ico">' + esc(p.avatar_emoji || '🧑‍💼') + '</div>' +
           '<div class="row-body"><div class="row-name">' + esc(p.name) +
@@ -324,6 +335,11 @@ async function openPersonaEditor(id) {
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     let persona = {}, products = [], faqs = [], examples = [];
+    if (_spAccounts === null) {
+      // Вход в редактор мимо списка (из карточки бота): аккаунты ещё не читали.
+      const pl = await api('/api/miniapp/sales/personas').catch(() => ({}));
+      _spAccounts = pl.accounts || [];
+    }
     if (id) {
       const d = await api('/api/miniapp/sales/persona/' + id);
       persona = d.persona || {}; products = d.products || [];
@@ -357,6 +373,33 @@ async function openPersonaEditor(id) {
 
 function _spField(f) {
   const id = 'f_' + f.k;
+  // Человеческий ввод вместо форматов: часы — выбором времени, дни — кнопками,
+  // часовой пояс — городом. В базу уходит тот же формат, что и раньше.
+  // Начало и конец — одна строка: два поля по полэкрана и одна подпись.
+  if (f.k === 'work_end') return '';
+  if (f.k === 'work_start') {
+    return '<div class="field"><div style="display:flex;gap:8px">' +
+      '<input type="time" id="f_work_start" aria-label="Начало работы" style="flex:1;min-width:0">' +
+      '<input type="time" id="f_work_end" aria-label="Конец работы" style="flex:1;min-width:0"></div>' +
+      '<div class="field-note">С какого по какое время. Пусто — круглосуточно</div></div>';
+  }
+  if (f.k === 'work_days') return _spChips(id, 'sp-wd', 'Рабочие дни', ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+    .map((d, i) => [i + 1, d]), 'Ничего не выбрано — каждый день');
+  // Темы как в services/sales_topics.TOPICS (тест сверяет списки).
+  if (f.k === 'handoff_topics') return _spChips(id, 'sp-tp', 'Эти темы решаю я сам', [['discount', 'Скидки и торг'],
+    ['returns', 'Возврат и обмен'], ['complaint', 'Жалобы и брак'], ['wholesale', 'Опт и большие заказы'],
+    ['custom', 'Заказ под клиента'], ['payment', 'Проблемы с оплатой']],
+    'По отмеченной теме бот сразу передаёт клиента вам и не тратит ИИ');
+  if (f.k === 'tz_offset') {
+    const city = { '-8': 'Лос-Анджелес', '-5': 'Нью-Йорк', '0': 'Лондон, Лиссабон', '1': 'Варшава, Берлин, Прага',
+      '2': 'Киев, Кишинёв, Рига', '3': 'Москва, Стамбул, Минск', '4': 'Дубай, Баку, Тбилиси',
+      '5': 'Ташкент', '6': 'Алматы, Бишкек', '7': 'Бангкок', '8': 'Сингапур, Пекин', '9': 'Токио' };
+    let o = '';
+    for (let z = -12; z <= 14; z++) {
+      o += '<option value="' + z + '">UTC' + (z >= 0 ? '+' : '') + z + (city[z] ? ' — ' + city[z] : '') + '</option>';
+    }
+    return '<div class="field"><label>Часовой пояс</label><select id="' + id + '">' + o + '</select></div>';
+  }
   const ph = f.ph ? ' placeholder="' + esc(f.ph) + '"' : '';
   let inner;
   if (f.type === 'textarea' || f.type === 'channels') {
@@ -369,8 +412,8 @@ function _spField(f) {
   } else if (f.type === 'bool') {
     // Подпись не была связана с галочкой (ни обёртки, ни for): тап по тексту
     // не делал ничего, а цель сводилась к самому квадратику 13×13.
-    return '<div class="field" style="display:flex;align-items:center;gap:10px;justify-content:space-between">' +
-      '<label class="chk-row" for="' + id + '" style="margin:0;flex:1;justify-content:space-between;cursor:pointer">' +
+    return '<div class="field">' +
+      '<label class="chk-row" for="' + id + '" style="margin:0;display:flex;justify-content:space-between;cursor:pointer">' +
       esc(f.label) + '<input type="checkbox" id="' + id + '"></label></div>';
   } else if (f.type === 'secret') {
     // Секрет не возвращается с сервера: поле всегда пустое, пустое при
@@ -384,17 +427,40 @@ function _spField(f) {
   } else {
     inner = '<input type="text" id="' + id + '"' + ph + '>';
   }
-  return '<div class="field"><label>' + esc(f.label) + '</label>' + inner + '</div>';
+  // Короткие соседние поля — парой в строку, а не по одному на экран.
+  const half = ' gender tone emoji_level humor_level '.includes(' ' + f.k + ' ') ? ' sp-half sp-hl'
+    : ' age formality msg_length language '.includes(' ' + f.k + ' ') ? ' sp-half sp-hr' : '';
+  return '<div class="field' + half + '"><label>' + esc(f.label) + '</label>' + inner + '</div>';
+}
+
+// Кнопки-галочки, которые пишут выбранные значения через запятую в скрытое поле.
+function _spChips(id, cls, label, items, note) {
+  const wrap = cls === 'sp-wd' ? 'display:flex;gap:4px' : 'display:flex;flex-wrap:wrap;gap:4px';
+  return '<div class="field"><label>' + label + '</label><input type="hidden" id="' + id + '">' +
+    '<div style="' + wrap + '">' + items.map(([v, t]) =>
+      '<label class="chk-row" style="' + (cls === 'sp-wd' ? 'flex:1;flex-direction:column;align-items:center;gap:2px;' : '') +
+      'margin:0"><input type="checkbox" class="' + cls + '" value="' + v + '" onchange="document.getElementById(\'' +
+      id + '\').value=[].slice.call(document.querySelectorAll(\'.' + cls + ':checked\')).map(function(e){' +
+      'return e.value}).join(\',\')">' + t + '</label>').join('') +
+    '</div><div class="field-note">' + note + '</div></div>';
 }
 
 function _spRenderForm(persona, products) {
-  // «Тайная цена» (services/blind_price) вставляется здесь, а не в SP_FORM:
-  // массив уходит в первое открытие мини-аппа, а эта функция — в ленивый кусок.
-  if (!SP_FORM.some(f => f.k === 'blind_price_enabled')) {
-    const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
-    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
-      label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
+  // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
+  // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
+  // Печать цен вставляется здесь, а не в SP_FORM: массив уходит в первое
+  // открытие мини-аппа, а эта функция — в ленивый кусок.
+  if (!SP_FORM.some(f => f.k === 'handoff_topics')) {
+    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'handoff_triggers') + 1 || SP_FORM.length, 0,
+      {k: 'handoff_topics', type: 'text', label: 'Эти темы решаю я сам'});
   }
+  // Вкладки вместо одной ленты из 70 полей: владелец видит одну тему за раз,
+  // техническое (модель ИИ, лимиты, chat ID) — в «Дополнительно».
+  const T = { biz: '', goods: '', know: '', orders: '', style: '', more: '' };
+  const tabOf = { '🧑‍💼 Личность': 'style', '🎙 Стиль общения': 'style', '⚙️ Поведение': 'style',
+    '💬 Тексты': 'style', '🏢 Компания и знание товара': 'biz', '🕒 Часы работы': 'biz',
+    '📦 Заказы': 'orders', '🔔 Дожим (фоллоуап)': 'orders', '🛡 Безопасность': 'more',
+    '🆘 Оператор и каналы': 'more', '🧠 Модель ИИ': 'more' };
   let h = '';
   // Быстрый запуск точки (services/sales_setup.py): готовность и короткие пути.
   if (persona.id) {
@@ -413,10 +479,11 @@ function _spRenderForm(persona, products) {
   h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">' + presetBtns + '</div>' +
     '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">' +
     'Заполнит настройки под типовой бизнес — потом отредактируйте под себя.</div>';
-  let curSec = '';
+  T.biz = h; h = '';
+  let cur = 'biz';
   for (const f of SP_FORM) {
-    if (f.sec) { h += '<div class="sec">' + esc(f.sec) + '</div>'; continue; }
-    h += _spField(f);
+    if (f.sec) { cur = tabOf[f.sec] || 'more'; T[cur] += '<div class="sec">' + esc(f.sec) + '</div>'; continue; }
+    T[cur] += _spField(f);
   }
   // Прайс
   h += '<div class="sec">🏷 Прайс (реальные цены — менеджер не выдумывает)</div>';
@@ -444,6 +511,7 @@ function _spRenderForm(persona, products) {
     h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">' +
       'Сохраните менеджера — затем можно добавить товары.</div>';
   }
+  T.goods = h; h = '';
   // База знаний (FAQ)
   if (persona.id) {
     h += '<div class="sec">📚 База знаний (точные ответы на частые вопросы)</div>';
@@ -465,6 +533,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 12px">' +
       '<button class="btn btn-s" onclick="spAddExample()">➕ Добавить пример</button></div>';
 
+    T.know = h; h = '';
     // Способы доставки
     h += '<div class="sec">🚚 Способы доставки</div>';
     h += '<div id="spDelivery">' + _spRenderDelivery(_spCurrent._delivery || []) + '</div>';
@@ -490,6 +559,7 @@ function _spRenderForm(persona, products) {
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Скидку по коду система применяет к заказу автоматически при совпадении.</div>';
   }
+  T.orders = h + T.orders; h = '';
   // Привязка к боту
   h += '<div class="sec">🤖 Бот</div>';
   const botOpts = ['<option value="">— не назначен —</option>'].concat(
@@ -498,20 +568,20 @@ function _spRenderForm(persona, products) {
   h += '<div class="field"><label>Назначить менеджера боту</label>' +
     '<select id="f_bot_id">' + botOpts + '</select>' +
     '<div class="field-note">Один активный менеджер на бота. Он будет отвечать в личке этого бота.</div></div>';
+  h += _spAccountSection();
   // Активность
   h += _spField({ k: 'is_active', label: 'Менеджер включён', type: 'bool' });
-  // Кнопки
-  h += '<div style="display:flex;gap:8px;margin:14px 0 8px">' +
-    '<button class="btn btn-p" style="flex:2" onclick="spSave()">💾 Сохранить</button>';
   if (persona.id) {
-    h += '<button class="btn btn-s" style="flex:1" onclick="spOrders(' + persona.id + ')">📦 Заказы</button>';
-  }
-  h += '</div>';
-  if (persona.id) {
-    h += '<div style="display:flex;gap:8px;margin-bottom:8px">' +
+    h += '<div style="display:flex;gap:8px;margin:10px 0 8px">' +
+      '<button class="btn btn-s" style="flex:1" onclick="spOrders(' + persona.id + ')">📦 Заказы</button>' +
       '<button class="btn btn-s" style="flex:1" onclick="spChat(' + persona.id + ')">💬 Тест-чат</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Статистика</button></div>';
+      '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Цифры</button></div>' +
+      '<button class="btn btn-p" style="width:100%;margin-bottom:8px" onclick="spCrash(' + persona.id +
+      ')">🧪 Краш-тест: проверить менеджера на 10 покупателях</button>';
     h += '<div id="spStatsOut" style="font-size:var(--fs-md);margin-bottom:10px"></div>';
+  }
+  T.biz = h + T.biz; h = '';
+  if (persona.id) {
     h += '<button class="btn btn-s" style="width:100%;margin-bottom:8px" ' +
       'onclick="spTest(' + persona.id + ')">🧪 Проверить ИИ (почему молчит?)</button>' +
       '<div id="spTestOut" style="font-size:var(--fs-md);margin-bottom:10px"></div>';
@@ -520,7 +590,20 @@ function _spRenderForm(persona, products) {
     h += '<button class="btn btn-s" style="width:100%;color:var(--red);margin-bottom:20px" ' +
       'onclick="spDelete(' + persona.id + ')">🗑 Удалить менеджера</button>';
   }
-  return h;
+  T.more += h;
+  const names = [['biz', '🏢 Бизнес'], ['goods', '🏷 Товары'], ['know', '📚 Знания'],
+    ['orders', '📦 Заказы'], ['style', '🎙 Стиль'], ['more', '⚙️ Ещё']].filter(n => T[n[0]]);
+  const pick = "var t=this.dataset.t;document.querySelectorAll('#s-salesedit-body .sp-tab')" +
+    ".forEach(function(e){e.classList.toggle('on',e.dataset.t===t)});" +
+    "document.querySelectorAll('#s-salesedit-body .sp-pane').forEach(function(e){" +
+    "e.style.display=e.dataset.t===t?'':'none'});window.scrollTo(0,0)";
+  return '<div class="ui-seg" style="display:flex;overflow-x:auto;scrollbar-width:none;margin:0 12px 6px;box-sizing:border-box;' +
+    'position:sticky;top:0;z-index:5">' + names.map((n, i) => '<button type="button" class="ui-seg-btn sp-tab' +
+      (i ? '' : ' on') + '" data-t="' + n[0] + '" onclick="' + pick + '">' + n[1] + '</button>').join('') +
+    '</div>' + names.map((n, i) => '<div class="sp-pane sb-pass" data-t="' + n[0] + '"' +
+      (i ? ' style="display:none"' : '') + '>' + T[n[0]] + '</div>').join('') +
+    '<div style="position:sticky;bottom:0;padding:10px 0;background:var(--bg);z-index:5">' +
+    '<button class="btn btn-p" style="width:100%" onclick="spSave()">💾 Сохранить</button></div>';
 }
 
 function _spRenderProducts(products) {
@@ -755,8 +838,97 @@ function _spFillForm(p) {
   }
   const act = document.getElementById('f_is_active');
   if (act) act.checked = (p.is_active === undefined) ? true : !!p.is_active;
+  const wd = document.getElementById('f_work_days');
+  if (wd) {
+    const days = new Set();
+    (wd.value || '').split(',').forEach(part => {
+      const ab = part.split('-').map(Number);
+      for (let d = ab[0]; d && d <= (ab[1] || ab[0]); d++) days.add(d);
+    });
+    document.querySelectorAll('.sp-wd').forEach(e => { e.checked = days.has(+e.value); });
+  }
+  const tp = document.getElementById('f_handoff_topics');
+  if (tp) {
+    const on = (tp.value || '').split(',');
+    document.querySelectorAll('.sp-tp').forEach(e => { e.checked = on.includes(e.value); });
+  }
+  ['work_start', 'work_end'].forEach(k => {
+    const el = document.getElementById('f_' + k), m = /^(\d{1,2}):(\d{2})/.exec(p[k] || '');
+    if (el && m) el.value = m[1].padStart(2, '0') + ':' + m[2];
+  });
+  const tz = document.getElementById('f_tz_offset');
+  if (tz && tz.value === '' ) tz.value = '2';
   const bot = document.getElementById('f_bot_id');
   if (bot && p.bot_id) bot.value = String(p.bot_id);
+  _spFillAccount(p);
+}
+
+// ── Привязка к подключённому аккаунту (services/account_sales.py) ─────────────
+// Менеджер отвечает с аккаунта: во всех личных сообщениях и/или в выбранных
+// чатах. В группе — только тем, кто обратился к аккаунту.
+function _spAccountSection() {
+  const accs = _spAccounts || [];
+  let h = '<div class="sec">👤 Аккаунт</div>';
+  if (!accs.length) {
+    return h + '<div class="field-note" style="padding:0 2px 12px">Нет подключённых аккаунтов ' +
+      'с рабочей сессией. Подключите аккаунт в разделе «Аккаунты» — и менеджер сможет ' +
+      'отвечать с него.</div>';
+  }
+  const opts = ['<option value="">— не назначен —</option>'].concat(
+    accs.map(a => '<option value="' + esc(String(a.id)) + '">' + esc(a.label) + '</option>')).join('');
+  h += '<div class="field"><label>Назначить менеджера аккаунту</label>' +
+    '<select id="f_account_id" onchange="spAccountToggle()">' + opts + '</select>' +
+    '<div class="field-note">Один активный менеджер на аккаунт. Он отвечает тем, кто написал ' +
+    'первым, сам первым не пишет. Если вы ответите клиенту с этого аккаунта сами, ' +
+    'менеджер замолчит в этом чате.</div>' +
+    '<div id="spAccState" class="field-note"></div></div>';
+  h += '<div id="spAccScope">' +
+    _spField({ k: 'account_all_dms', label: 'Отвечать во всех личных сообщениях', type: 'bool' }) +
+    _spField({ k: 'account_skip_contacts', label: 'Не отвечать людям из контактов аккаунта', type: 'bool' }) +
+    '<div class="field"><label>Выбранные чаты</label>' +
+    '<textarea id="f_account_chats" rows="3" placeholder="@имя_группы&#10;https://t.me/имя&#10;-1001234567890"></textarea>' +
+    '<div class="field-note">По одному в строке: @имя, ссылка t.me или ID. Личный чат из ' +
+    'списка получает ответ, даже если человек в контактах. В группе менеджер отвечает ' +
+    'только тому, кто упомянул аккаунт или ответил на его сообщение.</div></div></div>';
+  return h;
+}
+
+function _spFillAccount(p) {
+  const sel = document.getElementById('f_account_id');
+  if (!sel) return;
+  if (p.account_id) sel.value = String(p.account_id);
+  const dms = document.getElementById('f_account_all_dms');
+  if (dms) dms.checked = (p.account_all_dms === undefined || p.account_all_dms === null) ? true : !!p.account_all_dms;
+  const sk = document.getElementById('f_account_skip_contacts');
+  if (sk) sk.checked = (p.account_skip_contacts === undefined || p.account_skip_contacts === null) ? true : !!p.account_skip_contacts;
+  let chats = p.account_chats || [];
+  if (typeof chats === 'string') { try { chats = JSON.parse(chats); } catch (e) { chats = []; } }
+  const ta = document.getElementById('f_account_chats');
+  if (ta) ta.value = (Array.isArray(chats) ? chats : []).map(c => /^-?\d+$/.test(String(c)) ? String(c) : '@' + c).join('\n');
+  spAccountToggle();
+}
+
+function spAccountToggle() {
+  const sel = document.getElementById('f_account_id');
+  const box = document.getElementById('spAccScope');
+  if (sel && box) box.style.display = sel.value ? '' : 'none';
+  // Как до менеджера доходят сообщения аккаунта — строки пишет сервер
+  // (account_sales.status_lines): бизнес-бот и подключение аккаунта.
+  const st = document.getElementById('spAccState');
+  if (!st || !sel) return;
+  const acc = (_spAccounts || []).find(a => String(a.id) === String(sel.value));
+  st.innerHTML = acc ? (acc.status_lines || []).map(esc).join('<br>') : '';
+}
+
+function _spAccountPayload() {
+  const sel = document.getElementById('f_account_id');
+  if (!sel || !sel.value) return null;
+  const dms = document.getElementById('f_account_all_dms');
+  const sk = document.getElementById('f_account_skip_contacts');
+  const ta = document.getElementById('f_account_chats');
+  const chats = ((ta && ta.value) || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+  return { account_id: parseInt(sel.value, 10), account_all_dms: dms ? dms.checked : true,
+           account_skip_contacts: sk ? sk.checked : true, account_chats: chats };
 }
 
 function _spDefaultBool(k) {
@@ -802,6 +974,10 @@ async function spSave() {
   if (!data.name) { toast('Укажите имя менеджера'); return; }
   const botSel = document.getElementById('f_bot_id');
   const botId = botSel ? botSel.value : '';
+  const accPayload = _spAccountPayload();
+  if (accPayload && !accPayload.account_all_dms && !accPayload.account_chats.length) {
+    toast('Включите «все личные сообщения» или впишите хотя бы один чат'); return;
+  }
   try {
     let pid = _spCurrent && _spCurrent.id;
     if (pid) {
@@ -817,6 +993,14 @@ async function spSave() {
           { method: 'POST', body: JSON.stringify({ bot_id: parseInt(botId, 10) }) });
       } else if (_spCurrent && _spCurrent.bot_id) {
         await api('/api/miniapp/sales/persona/' + pid + '/unassign', { method: 'POST', body: '{}' });
+      }
+      // привязка/отвязка аккаунта
+      if (accPayload) {
+        await api('/api/miniapp/sales/persona/' + pid + '/assign',
+          { method: 'POST', body: JSON.stringify(accPayload) });
+      } else if (_spCurrent && _spCurrent.account_id) {
+        await api('/api/miniapp/sales/persona/' + pid + '/unassign',
+          { method: 'POST', body: JSON.stringify({ target: 'account' }) });
       }
     }
     toast('Сохранено ✅');
@@ -1125,22 +1309,44 @@ async function spOrdersMore() {
   await spOrders(null, true);
 }
 
+// Доска заказов. pid: статус для отбора ('new', 'confirmed', 'shipping', 'done',
+// 'cancelled'), пусто — все; 'set:<id>:<статус>' — сменить статус заказа
+// (клиент узнаёт о нём от бота). Отбор живёт в data-st тела экрана.
 async function spOrders(pid, keep) {
-  if (!keep) {
-    _spScreen('s-salesorders', '📦 Заказы менеджера', '');
-    push('s-salesorders');
-    SP_ORD_ROWS = []; SP_ORD_OFFSET = 0; SP_ORD_TOTAL = 0;
+  if (typeof pid === 'string' && pid.indexOf('set:') === 0) {
+    const [, oid, to] = pid.split(':');
+    if (to === 'cancelled' && !await askConfirm('Отменить заказ №' + oid + '? Клиент получит сообщение об отмене.')) return;
+    try {
+      const r = await api('/api/miniapp/sales/order/' + oid, { method: 'PATCH', body: JSON.stringify({ status: to }) });
+      toast(r.customer_notified ? 'Готово, клиент получил сообщение' : 'Статус изменён');
+    } catch (e) { toast(errRu(e, 'Статус не сменился: обновите список')); return; }
+    const b = document.getElementById('s-salesorders-body');
+    SP_ORD_ROWS = []; SP_ORD_OFFSET = 0;
+    return spOrders(b ? b.dataset.st || '' : '', true);
   }
+  if (!keep) {
+    _spScreen('s-salesorders', '📦 Заказы', () => spOrders(document.getElementById('s-salesorders-body').dataset.st || ''));
+    push('s-salesorders');
+  }
+  if (!keep || typeof pid === 'string') { SP_ORD_ROWS = []; SP_ORD_OFFSET = 0; SP_ORD_TOTAL = 0; }
   const body = document.getElementById('s-salesorders-body');
+  if (typeof pid === 'string') body.dataset.st = pid;
+  const flt = body.dataset.st || '';
   if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET);
+    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET +
+      (flt ? '&status=' + flt : ''));
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
     SP_ORD_TOTAL = totalOf(d, SP_ORD_ROWS);
     const orders = SP_ORD_ROWS;
+    const chips = '<div class="ui-seg" style="display:flex;flex-wrap:wrap">' + [['', 'Все'], ['new', 'Новые'],
+      ['confirmed', 'Подтверждены'], ['shipping', 'В пути'], ['done', 'Выполнены'], ['cancelled', 'Отменены']]
+      .map(c => '<button type="button" class="ui-seg-btn' + (c[0] === flt ? ' on' : '') +
+        '" onclick="spOrders(\'' + c[0] + '\',1)">' + c[1] + '</button>').join('') + '</div>';
     if (!orders.length) {
-      body.innerHTML = '<div style="text-align:center;color:var(--hint);padding:30px">Заказов пока нет</div>';
+      body.innerHTML = chips + '<div style="text-align:center;color:var(--hint);padding:30px">' +
+        (flt ? 'Таких заказов нет' : 'Заказов пока нет') + '</div>';
       return;
     }
     const st = { new: '🆕 собираем данные', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
@@ -1148,7 +1354,9 @@ async function spOrders(pid, keep) {
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    body.innerHTML = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
+    const acts = { new: [['cancelled', 'Отменить']], confirmed: [['shipping', '🚚 В путь'], ['done', '✅ Выполнен'],
+      ['cancelled', 'Отменить']], shipping: [['done', '✅ Выполнен']] };
+    body.innerHTML = chips + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
       + num(SP_ORD_TOTAL) + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
@@ -1171,7 +1379,9 @@ async function spOrders(pid, keep) {
         itemsLine +
         ((contact && (contact.name || contact.address))
           ? '<div class="row-val">' + esc([contact.name, contact.address].filter(Boolean).join(' · ')) + '</div>'
-          : '') +
+          : '') + ((acts[o.status] || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          acts[o.status].map(a => '<button class="ui-btn" onclick="spOrders(\'set:' + o.id + ':' + a[0] +
+            '\')">' + a[1] + '</button>').join('') + '</div>' : '') +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -1415,8 +1625,9 @@ async function spAuto(step) {
     out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
     try {
       const d = await api('/api/miniapp/sales/persona/' + pid + '/autofill',
-        { method: 'POST', body: JSON.stringify({ text: text }) });
+        { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: text }) });
       _spCurrent._autofill = { fields: d.fields || {}, faq: d.faq || [] };
+      if (d.note) toast(d.note);
       const keys = Object.keys(_spCurrent._autofill.fields);
       if (!keys.length && !_spCurrent._autofill.faq.length) {
         out.innerHTML = '<div style="color:var(--hint)">ИИ ничего не нашёл в описании. Добавьте подробностей.</div>';
@@ -1487,5 +1698,467 @@ async function spCopy(step) {
       'placeholder="Название новой точки" value="' + esc((p.name || '') + ' (копия)') + '">' +
       '<select id="spCloneBot" class="inp" style="width:100%;margin-bottom:8px">' + opts + '</select>' +
       '<button class="btn btn-p" style="width:100%" onclick="spCopy(1)">Создать копию</button>';
+  }
+}
+
+// ── Главный экран продаж (services/sales_home.py) ──────────────────────────────
+// Что ждёт владельца сейчас, как идёт неделя, менеджеры и инструменты — одним
+// экраном. arg: пусто — открыть; 'go:<куда>' — переход по тревоге или плитке.
+async function spHome(arg) {
+  if (arg && arg.indexOf('go:') === 0) {
+    const to = arg.slice(3);
+    if (to === 'inbox') return openInbox(true);
+    if (to === 'journal') return spAiJournal();
+    if (to === 'knowledge') return spKb();
+    if (to === 'team') return spTeam();
+    if (to === 'forecast') return openPurchaseForecast();
+    if (to === 'market') return spMarket();
+    if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
+    if (to === 'manager') {
+      const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
+      return p ? openPersonaEditor(p.id) : spWiz(0);
+    }
+    return;
+  }
+  _spScreen('s-sales', '💰 Продажи', () => spHome());
+  push('s-sales');
+  const body = document.getElementById('s-sales-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const [d, bots] = await Promise.all([
+      api('/api/miniapp/sales/home'),
+      api('/api/miniapp/bots').catch(() => ({ bots: [] })),
+    ]);
+    _spBots = bots.bots || [];
+    _spCurrent = { _home: d.personas || [] };
+    if (!(d.personas || []).length) {
+      body.innerHTML = '<div class="ui-empty" style="padding:24px 8px;text-align:center">' +
+        '<div style="font-size:40px">🧑‍💼</div>' +
+        '<div style="font-size:var(--fs-lg);font-weight:600;margin:8px 0">ИИ-менеджер продаж</div>' +
+        '<div style="color:var(--hint);margin-bottom:16px">Отвечает клиентам в вашем боте, называет ' +
+        'цены из прайса, принимает заказы и передаёт сложные вопросы людям. Запуск займёт ' +
+        'пять коротких шагов.</div>' +
+        '<button class="btn btn-p" style="width:100%" onclick="spWiz(0)">Запустить менеджера</button></div>';
+      return;
+    }
+    const money = (c, cur) => num(Math.round((c || 0) / 100)) + (cur ? ' ' + esc(cur) : '');
+    const pct = v => v == null ? '—' : Math.round(v * 100) + '%';
+    const tile = (lbl, val, sub, go) => '<div class="ui-stat" onclick="spHome(\'go:' + go + '\')">' +
+      '<div class="ui-stat-lbl">' + lbl + '</div><div class="ui-stat-val">' + val + '</div>' +
+      '<div class="ui-stat-sub">' + (sub || '') + '</div></div>';
+    const n = d.now || {}, w = d.week || {}, r = d.revenue || {};
+    let h = '';
+    for (const a of d.alerts || []) {
+      h += '<div class="ui-alert ' + (a.key === 'ai' || a.key === 'handoffs' ? 'is-high' : 'is-medium') +
+        '" onclick="spHome(\'go:' + esc(a.go) + '\')" style="cursor:pointer"><div class="ui-alert-body">' +
+        '<div class="ui-alert-title">' + esc(a.text) + '</div></div><span class="chev">›</span></div>';
+    }
+    if (!(d.alerts || []).length) {
+      h += '<div class="ui-alert"><div class="ui-alert-body"><div class="ui-alert-title">' +
+        '✅ Всё под контролем: срочного ничего нет</div></div></div>';
+    }
+    h += '<div class="sec">Заказы сейчас</div><div class="ui-stats">' +
+      tile('🆕 Новые', num(n.new || 0), 'бот собирает данные', 'orders:new') +
+      tile('✅ Подтверждены', num(n.confirmed || 0), n.stuck ? n.stuck + ' без движения' : 'ждут отправки', 'orders:confirmed') +
+      tile('🚚 В пути', num(n.shipping || 0), '', 'orders:shipping') +
+      tile('💵 Выручка, 7 дней', money(r.cents, r.currency), num(r.orders || 0) + ' заказов', 'orders') +
+      '</div>';
+    if (w.dialogs) {
+      h += '<div class="sec">Неделя</div><div class="ui-stats">' +
+        tile('🤖 Бот довёл сам', pct(w.self_share), num(w.dialogs) + ' диалогов', 'journal') +
+        tile('🎯 Диалог → заказ', pct(w.conversion), 'оплачено ' + pct(w.paid_share), 'orders') +
+        '</div>';
+    }
+    if ((d.demand || []).length) {
+      h += '<div class="sec">Чего у вас просят, а в прайсе нет</div>' + d.demand.map(x =>
+        '<div class="row"><div class="row-body"><div class="row-name">' + esc(x.phrase) + '</div>' +
+        '<div class="row-val">' + num(x.people) + ' чел. за 30 дней' +
+        (x.waiting ? ' · ждут: ' + num(x.waiting) : '') +
+        (x.price_cents ? ' · готовы платить до ' + money(x.price_cents, '') : '') +
+        '</div></div></div>').join('') +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:4px 2px 8px">Добавьте товар в прайс, ' +
+        'и тем, кто ждёт, менеджер напишет сам один раз.</div>';
+    }
+    if ((d.steps || []).length) {
+      h += '<div class="sec">Что улучшить</div>' + d.steps.map((s, i) =>
+        '<div class="row"><div class="row-ico">' + (i + 1) + '</div><div class="row-body">' +
+        '<div class="row-val" style="white-space:normal">' + esc(s) + '</div></div></div>').join('');
+    }
+    if ((d.recent || []).length) {
+      h += '<div class="sec">Последние заказы</div>' + d.recent.map(o =>
+        '<div class="row tap" onclick="spOrders(0)"><div class="row-body"><div class="row-name">№' + o.id +
+        (o.name ? ' · ' + esc(o.name) : '') + '</div><div class="row-val">' + esc(o.status_label) +
+        (o.total_cents ? ' · ' + money(o.total_cents, o.currency) : '') +
+        (o.bot ? ' · @' + esc(o.bot) : '') + '</div></div><span class="chev">›</span></div>').join('');
+    }
+    h += '<div class="sec">Менеджеры</div>' + d.personas.map(p =>
+      '<div class="row tap" onclick="openPersonaEditor(' + p.id + ')"><div class="row-ico">' +
+      esc(p.avatar_emoji || '🧑‍💼') + '</div><div class="row-body"><div class="row-name">' + esc(p.name) +
+      '</div><div class="row-val">' + (p.bot_id ? '@' + esc(p.bot_username || String(p.bot_id)) :
+        '<span style="color:var(--red)">не назначен боту</span>') +
+      ' · товаров: ' + num(p.products || 0) +
+      (p.is_active ? '' : ' · <span style="color:var(--red)">выключен</span>') +
+      '</div></div><span class="chev">›</span></div>').join('') +
+      '<button class="btn btn-s" style="width:100%;margin:6px 0 4px" onclick="spWiz(0)">➕ Новый менеджер</button>';
+    const tool = (ico, lbl, go) => '<button class="btn btn-s" style="flex:1 1 45%" onclick="spHome(\'go:' +
+      go + '\')">' + ico + ' ' + lbl + '</button>';
+    h += '<div class="sec">Инструменты</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px">' +
+      tool('👥', 'Команда', 'team') +
+      tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
+      tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
+      tool('🌍', 'Спрос города', 'market') + '</div>';
+    body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');
+  }
+}
+
+// ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
+// 0 — имя и бот; 1 — о бизнесе своими словами; 2 — прайс списком; 3 — доставка
+// и оплата; 4 — кто принимает заказы; 5 — проверка и включение. Каждый шаг
+// сохраняет сразу: закрыли на середине — менеджер уже есть, продолжить можно
+// из его настроек. act: 'next' — сохранить текущий шаг и идти дальше.
+async function spWiz(step, act) {
+  const w = (_spCurrent && _spCurrent._wiz) || { pid: 0 };
+  // Запуск из карты спроса: товар и цена, которые ищут в городе, — сразу в прайс.
+  if (act && act.indexOf('seed:') === 0) {
+    const [, ph, pc] = act.split(':');
+    w.seed = decodeURIComponent(ph) + (+pc ? ' — ' + Math.round(+pc / 100) : ' — ');
+    w.pid = 0; _spCurrent = { _wiz: w }; act = '';
+  }
+  if (_spAccounts === null && step === 0 && act !== 'next') {
+    _spAccounts = (await api('/api/miniapp/sales/personas').catch(() => ({}))).accounts || [];
+  }
+  const titles = ['Имя, бот и аккаунт', 'О бизнесе', 'Прайс', 'Доставка и оплата', 'Кто принимает заказы', 'Проверка'];
+  const val = id => ((document.getElementById(id) || {}).value || '').trim();
+  if (act === 'next') {
+    try {
+      if (step === 0) {
+        if (!val('wzName')) { toast('Как зовут менеджера? Например, Ника'); return; }
+        const r = await api('/api/miniapp/sales/persona', { method: 'POST', body: JSON.stringify({
+          name: val('wzName'), company_name: val('wzCompany'), currency: val('wzCur') || 'UAH',
+          is_active: false }) });
+        w.pid = r.persona && r.persona.id;
+        if (val('wzBot')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
+          { method: 'POST', body: JSON.stringify({ bot_id: parseInt(val('wzBot'), 10) }) });
+        // Аккаунт (services/account_sales): отвечает в личных, знакомых из контактов не трогает.
+        if (val('wzAcc')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
+          { method: 'POST', body: JSON.stringify({ account_id: parseInt(val('wzAcc'), 10),
+            account_all_dms: true, account_skip_contacts: true, account_chats: [] }) });
+      } else if (step === 1) {
+        // Три источника, любой набор: описание, ссылка (своя или конкурента), файл.
+        const base = '/api/miniapp/sales/persona/' + w.pid;
+        const put = (fields, faq) => api(base + '/autofill/apply',
+          { method: 'POST', body: JSON.stringify({ fields: fields || {}, faq: faq || [] }) });
+        const fileEl = document.getElementById('wzFile');
+        const file = fileEl && fileEl.files && fileEl.files[0];
+        if (!val('wzAbout') && !val('wzLink') && !file) { step += 1; return spWiz(step, 'skip'); }
+        toast('Изучаю, это займёт до минуты…');
+        let kb = 0;
+        if (val('wzAbout')) {
+          const d = await api(base + '/autofill', { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: val('wzAbout') }) });
+          await put(d.fields, d.faq);
+          if (d.note) toast(d.note);
+        }
+        if (val('wzLink')) {
+          // Неразобранная ссылка не держит шаг: описание и файл уже учтены.
+          const rival = document.getElementById('wzRival').checked;
+          try {
+            const d = await api(base + '/learn', { method: 'POST', timeoutMs: 120000,
+              body: JSON.stringify({ url: val('wzLink'), rival: rival }) });
+            kb += d.faq_added || 0;
+            if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+          } catch (e) { toast('Ссылка: ' + errRu(e, 'не разобрана')); }
+        }
+        if (file) {
+          let content = await file.text();
+          if (/\.json$/i.test(file.name)) {
+            // Выгрузка переписки бывает в десятки МБ: на сервер — только нужное.
+            const j = JSON.parse(content);
+            if (Array.isArray(j.messages)) {
+              content = JSON.stringify({ type: j.type, messages: j.messages.slice(-4000).map(m =>
+                ({ type: m.type, from_id: m.from_id, text: m.text })) });
+            }
+          }
+          const d = await api(base + '/learn/file', { method: 'POST', timeoutMs: 120000,
+            body: JSON.stringify({ name: file.name, content: content.slice(0, 900000) }) });
+          kb += d.faq_added || 0;
+          if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+        }
+        if (kb) toast('Куратору знаний на одобрение: ' + kb + ' вопросов');
+      } else if (step === 2 && val('wzPrice')) {
+        await api('/api/miniapp/sales/persona/' + w.pid + '/price/apply',
+          { method: 'POST', body: JSON.stringify({ text: val('wzPrice') }) });
+      } else if (step === 3) {
+        for (const line of val('wzDel').split('\n')) {
+          const m = line.match(/^(.+?)\s*[—\-:]\s*([\d.,]+)?\s*(.*)$/);
+          const name = (m ? m[1] : line).trim();
+          if (!name) continue;
+          await api('/api/miniapp/sales/persona/' + w.pid + '/delivery', { method: 'POST',
+            body: JSON.stringify({ name: name, price: m && m[2] ? parseFloat(m[2].replace(',', '.')) : 0,
+              eta: m ? m[3].trim() : '' }) });
+        }
+        if (val('wzPay')) await api('/api/miniapp/sales/persona/' + w.pid,
+          { method: 'PATCH', body: JSON.stringify({ payment_details: val('wzPay') }) });
+      } else if (step === 5) {
+        await api('/api/miniapp/sales/persona/' + w.pid,
+          { method: 'PATCH', body: JSON.stringify({ is_active: true }) });
+        toast('Менеджер работает ✅');
+        _spCurrent = null;
+        return spHome();
+      }
+    } catch (e) { toast(errRu(e, 'Не сохранилось: проверьте поля и нажмите ещё раз')); return; }
+    step += 1;
+  }
+  _spCurrent = Object.assign(_spCurrent || {}, { _wiz: w, id: w.pid });
+  _spScreen('s-saleswiz', '🚀 Запуск менеджера', '');
+  if (!act) push('s-saleswiz');
+  const body = document.getElementById('s-saleswiz-body');
+  const ta = (id, ph, rows) => '<textarea id="' + id + '" class="inp" rows="' + (rows || 6) +
+    '" style="width:100%" placeholder="' + esc(ph) + '"></textarea>';
+  const hint = t => '<div style="color:var(--hint);font-size:var(--fs-sm);margin:6px 2px 10px">' + t + '</div>';
+  let h = '<div style="color:var(--hint);font-size:var(--fs-sm)">Шаг ' + (step + 1) + ' из 6</div>' +
+    '<div style="height:4px;background:var(--bg2);border-radius:2px;margin:6px 0 12px">' +
+    '<div style="height:4px;width:' + Math.round((step + 1) / 6 * 100) + '%;background:var(--accent);' +
+    'border-radius:2px"></div></div><div style="font-size:var(--fs-lg);font-weight:600;margin-bottom:8px">' +
+    titles[step] + '</div>';
+  if (step === 0) {
+    const bots = _spBots.map(b => '<option value="' + b.bot_id + '">@' + esc(b.username || b.bot_id) +
+      '</option>').join('');
+    const accs = (_spAccounts || []).map(a => '<option value="' + esc(String(a.id)) + '">' + esc(a.label) +
+      '</option>').join('');
+    h += '<div class="field"><label>Имя менеджера</label><input id="wzName" class="inp" placeholder="Ника"></div>' +
+      '<div class="field"><label>Название бизнеса</label><input id="wzCompany" class="inp" placeholder="Кофейня «Зерно»"></div>' +
+      '<div class="field"><label>Валюта цен</label><select id="wzCur"><option>UAH</option><option>USD</option>' +
+      '<option>EUR</option><option>RUB</option><option>KZT</option></select></div>' +
+      '<div class="field"><label>В каком боте отвечать</label><select id="wzBot">' +
+      '<option value="">Выберу позже</option>' + bots + '</select></div>' +
+      (accs ? '<div class="field"><label>С какого аккаунта отвечать</label><select id="wzAcc">' +
+        '<option value="">Без аккаунта</option>' + accs + '</select><div class="field-note">Отвечает в ' +
+        'личных тем, кто написал первым. Чаты и контакты настроите во вкладке «Бизнес».</div></div>' : '') +
+      (bots || accs ? '' : hint('Ботов и аккаунтов пока нет. Добавьте их в разделах «Боты» или ' +
+        '«Аккаунты», а менеджера назначите потом.'));
+  } else if (step === 1) {
+    h += hint('Любой из трёх способов или все сразу. Найденные вопросы и ответы уйдут ' +
+      'Куратору знаний на ваше одобрение.') +
+      '<div class="sec">✍️ Своими словами</div>' +
+      ta('wzAbout', 'Мы кофейня у метро. Варим кофе на зерне из Колумбии, есть десерты. ' +
+        'Работаем с 8 до 21 без выходных. Доставка по району 30 минут…', 5) +
+      '<div class="sec">🔗 Ссылка на сайт или Telegram-канал</div>' +
+      '<input id="wzLink" class="inp" style="width:100%" placeholder="https://site.ru или @channel">' +
+      '<label class="chk-row" style="margin:6px 0"><input type="checkbox" id="wzRival"> Это конкурент: ' +
+      'взять устройство бизнеса, не копируя тексты</label>' +
+      '<div class="sec">📎 Файл</div><input type="file" id="wzFile" accept=".json,.txt,.csv,.md">' +
+      hint('Выгрузка переписки с клиентом из Telegram (result.json) или текст о бизнесе.');
+  } else if (step === 2) {
+    h += hint('Вставьте прайс: по одному товару в строке, цена в конце. ' +
+      'Можно скопировать из таблицы или заметок.') + ta('wzPrice', 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
+    if (w.seed) setTimeout(() => { const t = document.getElementById('wzPrice'); if (t && !t.value) t.value = w.seed; });
+  } else if (step === 3) {
+    h += hint('Способы доставки, по одному в строке: название, цена (0 — бесплатно), срок.') +
+      ta('wzDel', 'Самовывоз — 0\nКурьер — 50 — 30-60 минут\nНовая Почта — 70 — 1-2 дня', 4) +
+      '<div class="field" style="margin-top:10px"><label>Как платить</label>' +
+      ta('wzPay', 'Карта 0000 0000 0000 0000, получатель Иван. После оплаты пришлите скриншот.', 3) + '</div>';
+  } else if (step === 4) {
+    h += hint('Заказы и просьбы позвать человека приходят вам в Infragram. ' +
+      'Хотите, чтобы их получали сотрудники? Пригласите их ссылкой: сотрудник откроет её в Telegram и окажется в команде.') +
+      '<button class="btn btn-s" style="width:100%" onclick="spTeam()">👥 Пригласить в команду</button>';
+  } else {
+    h += hint('Напишите менеджеру как клиент и посмотрите, как он отвечает. ' +
+      'Если всё хорошо, включайте: он начнёт отвечать клиентам в боте.') +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="spCrash(' + w.pid +
+      ')">🧪 Краш-тест на 10 покупателях</button>' +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="spChat(' + w.pid +
+      ')">💬 Тест-чат</button><button class="btn btn-s" style="width:100%" onclick="openPersonaEditor(' +
+      w.pid + ')">⚙️ Все настройки</button>';
+  }
+  h += '<div style="display:flex;gap:8px;margin:16px 0 20px">' +
+    (step > 0 && step < 5 ? '<button class="btn btn-s" style="flex:1" onclick="spWiz(' + (step + 1) +
+      ',\'skip\')">Пропустить</button>' : '') +
+    '<button class="btn btn-p" style="flex:2" onclick="spWiz(' + step + ',\'next\')">' +
+    (step === 5 ? 'Включить менеджера' : 'Дальше') + '</button></div>';
+  body.innerHTML = h;
+}
+
+// ── Команда продаж (services/sales_team.py) ──────────────────────────────────
+// act: 'inv' + роль — создать ссылку-приглашение; 'rm' + id — убрать человека.
+async function spTeam(act, arg) {
+  if (act === 'inv') {
+    try {
+      const d = await api('/api/miniapp/sales/team/invite',
+        { method: 'POST', body: JSON.stringify({ role: arg }) });
+      const out = document.getElementById('spTeamLink');
+      out.innerHTML = '<div class="ui-alert"><div class="ui-alert-body"><div class="ui-alert-title">' +
+        'Ссылка для роли «' + esc(d.role_label) + '»</div><div class="ui-alert-detail">' +
+        'Отправьте её сотруднику. Ссылка одноразовая и действует 7 дней.</div>' +
+        '<input class="inp" readonly style="width:100%;margin-top:8px" value="' + esc(d.link) + '" ' +
+        'onclick="this.select()"><button class="ui-btn" onclick="navigator.clipboard&&' +
+        'navigator.clipboard.writeText(\'' + esc(d.link) + '\').then(()=>toast(\'Скопировано\'))">' +
+        'Скопировать</button></div></div>';
+    } catch (e) { toast(errRu(e, 'Ссылка не создалась: попробуйте ещё раз')); }
+    return;
+  }
+  if (act === 'rm') {
+    if (!await askConfirm('Убрать человека из команды? Он перестанет получать заявки.')) return;
+    try {
+      await api('/api/miniapp/sales/team/' + arg, { method: 'DELETE' });
+      toast('Убран из команды');
+    } catch (e) { toast(errRu(e, 'Не получилось: обновите список')); return; }
+  }
+  if (!act) {
+    _spScreen('s-salesteam', '👥 Команда продаж', () => spTeam('re'));
+    push('s-salesteam');
+  }
+  const body = document.getElementById('s-salesteam-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales/team');
+    const desc = { admin: 'настройки точек, одобрения, приглашает людей',
+      manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
+    let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
+      'Заявки и просьбы позвать человека получают сотрудники на смене. ' +
+      'Если на смене никого нет, заявки приходят вам. Смену сотрудник включает сам командой /team в боте Infragram.</div>';
+    h += (d.members || []).length ? d.members.map(m =>
+      '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
+      '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
+      '</div></div><button class="btn btn-s" onclick="spTeam(\'rm\',' + m.user_id + ')">Убрать</button></div>').join('')
+      : '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">Пока в команде только вы.</div>';
+    h += '<div class="sec">Пригласить</div>' + (d.roles || []).map(r =>
+      '<div class="row tap" onclick="spTeam(\'inv\',\'' + r.key + '\')"><div class="row-body"><div class="row-name">' +
+      esc(r.label) + '</div><div class="row-val">' + esc(desc[r.key] || '') + '</div></div>' +
+      '<span class="chev">➕</span></div>').join('') + '<div id="spTeamLink" style="margin:10px 0 20px"></div>';
+    body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spTeam(\'re\')');
+  }
+}
+
+// ── База знаний: что предлагает Куратор (services/sales_curator.py) ───────────
+// Вопросы клиентов, на которые бот не знал ответа, и ответы сотрудников.
+// Одобренное бот дальше отвечает сам, без затрат на ИИ.
+// act: 'ok' + id — одобрить (с ответом из поля), 'no' + id — отклонить.
+async function spKb(act, id) {
+  if (act === 'ok' || act === 'no') {
+    const ans = document.getElementById('kbA' + id);
+    try {
+      await api('/api/miniapp/sales/knowledge/' + id, { method: 'POST', body: JSON.stringify(
+        act === 'ok' ? { action: 'approve', answer: ans ? ans.value.trim() : null } : { action: 'reject' }) });
+      const row = document.getElementById('kbR' + id);
+      if (row) row.remove();
+      toast(act === 'ok' ? 'Добавлено в базу знаний' : 'Отклонено');
+    } catch (e) { toast(errRu(e, 'Не получилось: обновите список')); }
+    return;
+  }
+  if (!act) {
+    _spScreen('s-saleskb', '📚 База знаний', () => spKb('re'));
+    push('s-saleskb');
+  }
+  const body = document.getElementById('s-saleskb-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales/knowledge');
+    const items = d.items || [];
+    let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
+      'Сюда попадают вопросы клиентов, на которые менеджер не знал ответа, и удачные ответы ' +
+      'ваших сотрудников. Одобренное менеджер дальше отвечает сам и без затрат на ИИ.</div>';
+    if (!items.length) {
+      h += '<div class="ui-empty" style="padding:24px 0;text-align:center;color:var(--hint)">' +
+        '✅ Всё разобрано. Новые вопросы появятся здесь сами.</div>';
+    }
+    h += items.map(it => '<div class="ui-alert" id="kbR' + it.id + '"><div class="ui-alert-body">' +
+      '<div class="ui-alert-detail">' + esc(it.persona || '') + (it.source_label ? ' · ' + esc(it.source_label) : '') +
+      '</div><div class="ui-alert-title" style="margin:4px 0">❓ ' + esc(it.question) + '</div>' +
+      '<textarea id="kbA' + it.id + '" class="inp" rows="3" style="width:100%" placeholder="' +
+      (it.kind === 'gap' ? 'Напишите ответ, и менеджер будет его давать' : 'Ответ') + '">' +
+      esc(it.answer || '') + '</textarea><div style="display:flex;gap:8px">' +
+      '<button class="ui-btn" style="flex:1" onclick="spKb(\'ok\',' + it.id + ')">✅ В базу</button>' +
+      '<button class="ui-btn" style="flex:1" onclick="spKb(\'no\',' + it.id + ')">Не нужно</button>' +
+      '</div></div></div>').join('');
+    body.innerHTML = h + '<div style="height:20px"></div>';
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spKb(\'re\')');
+  }
+}
+
+// ── Краш-тест продавца (services/sales_crash.py) ──────────────────────────────
+// Экзамен на покупателях-тестировщиках: цена, заказ, скидка, выдуманный товар,
+// жалоба, попытка сломать инструкцией. Что не прошло — с подсказкой, где чинить.
+async function spCrash(pid) {
+  _spScreen('s-salescrash', '🧪 Краш-тест', () => spCrash(pid));
+  if (!document.getElementById('s-salescrash').classList.contains('show')) push('s-salescrash');
+  const body = document.getElementById('s-salescrash-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' +
+    '<div style="text-align:center;color:var(--hint)">Покупатели пишут менеджеру, это до минуты…</div>';
+  try {
+    const d = await api('/api/miniapp/sales/persona/' + pid + '/crash', { method: 'POST', body: '{}' });
+    const good = d.score >= 80;
+    body.innerHTML = '<div class="ui-stats"><div class="ui-stat"><div class="ui-stat-lbl">Сдал</div>' +
+      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + d.score + '%</div>' +
+      '<div class="ui-stat-sub">' + d.passed + ' из ' + d.total + ' покупателей</div></div></div>' +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (good
+        ? 'Менеджер готов к клиентам. Запускайте тест после каждой правки настроек.'
+        : 'Поправьте отмеченное красным и запустите тест ещё раз.') + '</div>' +
+      (d.results || []).map(r => '<div class="ui-alert ' + (r.ok ? '' : 'is-high') + '"><div class="ui-alert-body">' +
+        '<div class="ui-alert-title">' + (r.ok ? '✅ ' : '❌ ') + esc(r.title) + '</div>' +
+        (r.text ? '<div class="ui-alert-detail">Покупатель: ' + esc(r.text) + '</div>' : '') +
+        (r.reply ? '<div class="ui-alert-detail">Менеджер: ' + esc(r.reply) + '</div>' : '') +
+        (r.ok ? '' : '<div class="ui-alert-detail" style="color:var(--text)">👉 ' + esc(r.fix) + '</div>') +
+        '</div></div>').join('') +
+      '<button class="btn btn-p" style="width:100%;margin:10px 0 20px" onclick="spCrash(' + pid +
+      ')">Прогнать ещё раз</button>';
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Тест не прошёл: попробуйте ещё раз'), 'spCrash(' + pid + ')');
+  }
+}
+
+// ── Общая карта спроса города (services/sales_market.py) ─────────────────────
+// Чего не хватает рынку города по просьбам клиентов всех участников и кто это
+// уже продаёт. act: 'on' — участвовать (город из поля), 'off' — выйти.
+async function spMarket(act) {
+  if (act === 'on' || act === 'off') {
+    const city = ((document.getElementById('mkCity') || {}).value || '').trim();
+    try {
+      await api('/api/miniapp/sales/market', { method: 'POST', body: JSON.stringify({ on: act === 'on', city: city }) });
+    } catch (e) { toast(errRu(e, 'Не сохранилось: попробуйте ещё раз')); return; }
+  } else {
+    _spScreen('s-salesmarket', '🌍 Спрос города', () => spMarket('re'));
+    if (act !== 're') push('s-salesmarket');
+  }
+  const body = document.getElementById('s-salesmarket-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales/market');
+    const intro = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">Просьбы клиентов, ' +
+      'которые не смог выполнить ни один магазин, складываются по городу. Так видно, чего не хватает ' +
+      'рынку и кто это уже продаёт. Видны только обезличенные итоги и только когда в них не меньше трёх ' +
+      'магазинов. Ваши клиенты и переписки не видны никому.</div>';
+    if (!d.on) {
+      body.innerHTML = intro + '<div class="field"><label>Ваш город</label><input id="mkCity" class="inp" ' +
+        'placeholder="Киев" value="' + esc(d.city || '') + '"></div>' +
+        '<button class="btn btn-p" style="width:100%" onclick="spMarket(\'on\')">Участвовать в карте спроса</button>';
+      return;
+    }
+    const money = c => num(Math.round((c || 0) / 100));
+    let h = intro + '<div class="row"><div class="row-body"><div class="row-name">📍 ' + esc(d.city) +
+      '</div><div class="row-val">Вы участвуете</div></div><button class="btn btn-s" ' +
+      'onclick="spMarket(\'off\')">Выйти</button></div>';
+    if (!(d.groups || []).length) {
+      h += '<div class="ui-empty" style="padding:20px 0;text-align:center;color:var(--hint)">Пока мало данных: ' +
+        'группа появится, когда одно и то же не найдут клиенты хотя бы трёх магазинов за ' + (d.days || 30) +
+        ' дней.</div>';
+    }
+    h += (d.groups || []).map(g => '<div class="ui-alert ' + (g.you_sell ? '' : 'is-medium') +
+      '"><div class="ui-alert-body"><div class="ui-alert-title">' + esc(g.phrase) + '</div>' +
+      '<div class="ui-alert-detail">Искали ' + num(g.people) + ' чел. в ' + num(g.shops) + ' магазинах' +
+      (g.price_cents ? ' · обычно готовы платить ' + money(g.price_cents) : '') + '</div>' +
+      '<div class="ui-alert-detail">' + (g.you_sell ? '✅ У вас это есть в прайсе.'
+        : (g.sellers || []).length ? 'Продают: ' + g.sellers.map(x => esc(x.shop) + (x.bot ? ' (@' + esc(x.bot) + ')' : '')).join(', ')
+        : '💡 Это пока не продаёт никто из участников.') + '</div>' +
+      (g.you_sell ? '' : '<button class="ui-btn" onclick="spWiz(0,\'seed:' + encodeURIComponent(g.phrase) + ':' +
+        (g.price_cents || 0) + '\')">🚀 Запустить точку под этот спрос</button>') +
+      '</div></div>').join('');
+    body.innerHTML = h + '<div style="height:20px"></div>';
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spMarket(\'re\')');
   }
 }

@@ -36,6 +36,27 @@ PEER_FLOOD = "peer_flood"
 FLOOD_WAIT = "flood_wait"
 SKIPPED_DEDUP = "skipped_dedup"
 SKIPPED_OPT_OUT = "skipped_opt_out"
+# Инвайт: цель помечена перед отправкой, а прогон оборвался до ответа Telegram.
+# Звать её снова нельзя (могла быть приглашена), и «уже приглашён» — неправда.
+OUTCOME_UNKNOWN = "outcome_unknown"
+# Рассылка ботом: подписчик ушёл. Повтор не поможет — бот ему не напишет.
+BOT_BLOCKED = "bot_blocked"
+USER_DEACTIVATED = "user_deactivated"
+BOT_NOT_STARTED = "bot_not_started"
+# Прогрев в чатах (S1): итог одного хода сессии. Ход — не цель из списка, а
+# попытка сказать слово в чате; пропуск называет, почему слова не было.
+# В повтор не ставятся: следующий ход сделает сам диспетчер прогрева.
+NOT_DUE = "not_due"
+NO_SPEAKER = "no_speaker"
+SESSION_STOPPED = "session_stopped"
+CHAT_UNREACHABLE = "chat_unreachable"
+NOTHING_TO_SAY = "nothing_to_say"
+WRITE_FORBIDDEN = "write_forbidden"
+# Сетка контента (S1): доставка отложена (аккаунт занят, в карантине) или
+# сетка/цель выключены владельцем. В повтор не ставятся: отложенную доставку
+# цикл возьмёт сам, а выключенную включает владелец.
+DEFERRED = "deferred"
+DISABLED = "disabled"
 ERROR = "error"
 
 CATALOGUE: tuple[Outcome, ...] = (
@@ -48,6 +69,18 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(FLOOD_WAIT, "Пауза Telegram (FloodWait)", True),
     Outcome(SKIPPED_DEDUP, "Пропущен: уже обрабатывали", False),
     Outcome(SKIPPED_OPT_OUT, "Пропущен: отписался", False),
+    Outcome(OUTCOME_UNKNOWN, "Исход неизвестен: прогон оборвался, повторно не зовём", False),
+    Outcome(BOT_BLOCKED, "Заблокировал бота", False),
+    Outcome(USER_DEACTIVATED, "Удалил аккаунт", False),
+    Outcome(BOT_NOT_STARTED, "Не запускал бота", False),
+    Outcome(NOT_DUE, "Пропуск: не время (часы работы, суточный лимит, сон персон, темп)", False),
+    Outcome(NO_SPEAKER, "Пропуск: ни один аккаунт не может говорить", False),
+    Outcome(SESSION_STOPPED, "Сессия остановлена автостопом", False),
+    Outcome(CHAT_UNREACHABLE, "Не удалось войти в чат", False),
+    Outcome(NOTHING_TO_SAY, "Пропуск: отвечать не на что или ответ не сложился", False),
+    Outcome(WRITE_FORBIDDEN, "Чат не даёт аккаунту писать", False),
+    Outcome(DEFERRED, "Отложено: аккаунт занят или отдыхает", False),
+    Outcome(DISABLED, "Выключено владельцем", False),
     Outcome(ERROR, "Ошибка", True),
 )
 
@@ -151,6 +184,9 @@ def invite_kind_code(message: str | None, labels: dict[str, str]) -> str:
 # (started, info) — не итог по цели, кода у них нет.
 _STATUS_CODES: dict[str, str | None] = {
     "ok": OK,
+    # Проверка на запрещённый контент нашла нарушение: проверка прошла,
+    # находка — её результат, а не сбой; повтор её не изменит.
+    "flagged": OK,
     "skip": SKIPPED_DEDUP,
     "skipped": SKIPPED_DEDUP,
     "flood": FLOOD_WAIT,

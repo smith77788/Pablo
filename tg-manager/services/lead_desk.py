@@ -631,8 +631,12 @@ async def set_manager(pool, owner_id: int, account_id: int) -> bool:
         "UPDATE tg_accounts SET listener_enabled = TRUE WHERE id = $1 AND owner_id = $2",
         int(account_id), int(owner_id))
     if prev and int(prev) != int(account_id):
+        # Прежний аккаунт может вести менеджер продаж (services/account_sales):
+        # ему приём сообщений нужен по-прежнему.
         await pool.execute(
-            "UPDATE tg_accounts SET listener_enabled = FALSE WHERE id = $1 AND owner_id = $2",
+            "UPDATE tg_accounts SET listener_enabled = FALSE WHERE id = $1 AND owner_id = $2 "
+            "AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p WHERE p.account_id = $1 "
+            "AND p.owner_id = $2)",
             int(prev), int(owner_id))
     return True
 
@@ -803,7 +807,8 @@ async def on_manager_inbound(pool, bot, owner_id: int, acc_id: int, peer: dict,
         return True
     await db.notify_if_enabled(pool, bot, int(owner_id), "lead_reply", msg,
                                reply_markup=ben.reply_buttons(lead),
-                               dedup_key=f"lead_reply:{lead['id']}:{lead['replies']}")
+                               dedup_key=f"lead_reply:{lead['id']}:{lead['replies']}",
+                               project={"account_id": int(acc_id)})
     return True
 
 

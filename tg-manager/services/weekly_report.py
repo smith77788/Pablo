@@ -280,8 +280,9 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
         return False
     try:
         text, held_id = await _with_held(pool, owner_id, await build_daily(pool, owner_id), now)
-        await bot.send_message(owner_id, text, parse_mode="HTML", reply_markup=_kb(True),
-                               disable_web_page_preview=True)
+        from services import notify_topics  # тема «Статистика», если владелец включил темы
+        await notify_topics.send(pool, bot, owner_id, "reports", text, parse_mode="HTML",
+                                 reply_markup=_kb(True), disable_web_page_preview=True)
     except Exception:
         log.warning("weekly_report: сводка за день не отправлена owner=%s", owner_id,
                     exc_info=True)
@@ -316,10 +317,13 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
         report = await digest.build(pool, owner_id, state_key=_STATE_KEY)
         text = format_report(report, await sales_week(pool, owner_id),
                              await scenarios_week(pool, owner_id))
+        from services import sales_director  # цифры продавца и шаги роста, без ИИ
+        text += await sales_director.section(pool, owner_id)
         text, held_id = await _with_held(pool, owner_id, text, now)
-        await bot.send_message(owner_id, text, parse_mode="HTML",
-                               reply_markup=_kb(await daily_enabled(pool, owner_id)),
-                               disable_web_page_preview=True)
+        from services import notify_topics  # тема «Статистика», если владелец включил темы
+        await notify_topics.send(pool, bot, owner_id, "reports", text, parse_mode="HTML",
+                                 reply_markup=_kb(await daily_enabled(pool, owner_id)),
+                                 disable_web_page_preview=True)
     except Exception:
         log.warning("weekly_report: не отправлен owner=%s", owner_id, exc_info=True)
         # Отметку недели снимаем: следующий такт в том же окне попробует снова.

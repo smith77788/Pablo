@@ -10,9 +10,10 @@ import os
 import re
 
 import pytest
-
 from services import content_memory as cm
+
 from tests.test_executors import FakePool
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -126,7 +127,7 @@ def test_mass_publish_records_into_content_memory():
     в _exec_mass_publish. Если wiring уберут — тест падёт, и «источник recent_texts»
     снова станет фикцией.
     """
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     idx = src.find("async def _exec_mass_publish(")
     assert idx > 0, "_exec_mass_publish не найдена"
     body = src[idx:]

@@ -117,6 +117,7 @@ function _resetOpsTiming() {
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = '';
+  import('/miniapp/operation_health_view.js').then(m => m.mount(section, '/api/miniapp/operations/health')).catch(() => {});
 }
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 // Обработчики висят на разметке (onchange/onclick), а не вешаются при старте:
@@ -278,6 +279,16 @@ function opDetShowTargets(filter) {
 
 // Живая карточка операции (перенесена из index.html). Строка «нет
 // подтверждения в журнале» не кликается: отобрать такие цели журнал не может.
+function _opLivePaint(host, snapshot) {
+  if (!host) return;
+  const active = document.activeElement;
+  const key = host.contains(active) ? active.dataset?.opFocus : null;
+  host.innerHTML = _opDetLiveHtml(snapshot);
+  if (!key) return;
+  const match = Array.from(host.querySelectorAll('[data-op-focus]')).find(el => el.dataset.opFocus === key);
+  match?.focus({preventScroll:true});
+}
+
 function _opDetLiveHtml(o) {
   // Проверка каталога считает попытки по аккаунтам, а не итоги по каналам.
   const scan = o.op_type === 'reclassify_channels';
@@ -332,7 +343,7 @@ function _opDetLiveHtml(o) {
                    unlogged:'⚪'}[x.key] || '';
       const missing = x.key === 'unlogged';
       const label = missing ? 'Нет подтверждения в журнале' : x.label;
-      const act = !missing && x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
+      const act = !missing && x.filter ? ` role="button" tabindex="0" data-op-focus="${esc(JSON.stringify([x.key,x.filter]))}" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
       return `<span class="lf-chip"${act} title="${esc(label)}">${dot} ${esc(label)} ${_opLogNum(x.n)}</span>`;
     }).join('') + `</div>`;
   }
@@ -342,26 +353,40 @@ function _opDetLiveHtml(o) {
 // Действие с экрана операции: экран остаётся открытым и перечитывается,
 // чтобы человек сразу увидел, что изменилось («Приостанавливается»,
 // «Остановка запрошена»), а не возвращался в список гадать.
-async function opDetAct(kind, id) {
+async function opDetAct(kind, id, run) {
   // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
   const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
   if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
-  else if (kind === 'run_now') await runNowOp(id);
+  else if (kind === 'run_now') return runNowOp(id, run);
   if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
 }
 
 async function opDetStopAccounts(opId) {
-  const ids = Array.from(document.querySelectorAll('#opdetExec .opdet-ex:checked')).map(x => Number(x.value)).filter(Boolean);
+  const panel = document.getElementById('opdetExec'), scope = OPDET_SCREEN?.stopScope;
+  const run = OPDET_RUN, rev = STACK_REV;
+  const current = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
+    && rev === STACK_REV && _opDetailCurrent(run) && String(OPLOG_ID) === String(opId)
+    && panel?.isConnected && !panel.closest('[hidden]') && !document.hidden;
+  if (!current() || panel.dataset.stopPending) return;
+  const selected = () => Array.from(panel.querySelectorAll('.opdet-ex:checked'),
+    input => Number(input.value)).filter(id => Number.isSafeInteger(id) && id > 0);
+  const ids = selected();
   if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
-  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.'))) return;
+  const active = () => current() && selected().join() === ids.join();
+  panel.dataset.stopPending = '1';
   try {
+    if (!(await askConfirm('Снять аккаунты ('+ids.length+')? Если снять всех, операция остановится.')) || !active()) return;
     const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts',
-                        {method:'POST', body: JSON.stringify({account_ids: ids})});
-    toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
-  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
+      {method:'POST', body: JSON.stringify({account_ids:ids}), editorScope:scope, editorActive:active, noAuthReplay:true});
+    if (!active()) return;
+    if (d?.ok !== true) { toast('Снятие аккаунтов не подтверждено. Обновите карточку.'); return; }
+    toast(d.message || 'Аккаунты сняты с операции');
+    try { await openOpDetail(opId); } catch(_) {}
+  } catch(e) {
+    if (active()) toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты'));
+  } finally { delete panel.dataset.stopPending; }
 }
 
 // ── Лог операции: кто именно и почему ───────────────────────────
@@ -526,13 +551,6 @@ async function resumeOp(id) {
     const d = await api('/api/miniapp/operation/'+id+'/resume', {method:'POST'});
     toast(d && d.message ? ('▶ '+d.message) : '▶ Операция возвращена в очередь');
     loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
-}
-
-async function runNowOp(id) {
-  try {
-    await api('/api/miniapp/operation/'+id+'/run_now', {method:'POST'});
-    toast('▶ Запущена — воркер подхватит в ближайшие секунды'); loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
@@ -799,7 +817,7 @@ function buildFunnelDetail(d) {
             ${isLast?'':'<div class="ffstep-tail"></div>'}
           </div>
           <div class="ffstep-body">
-            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}</div>
+            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}${i>0?` <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:32px" onclick="moveFunnelStep(${s.id},'up')">⬆️</span>`:''}${isLast?'':` <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:32px" onclick="moveFunnelStep(${s.id},'down')">⬇️</span>`}</div>
             ${statLine}
             <div class="ffstep-text">${esc((s.message_text||'').substring(0,120))}${(s.message_text||'').length>120?'…':''}</div>
             ${s.button_text?`<div style="margin-top:6px"><span class="badge b-bl">🔗 ${esc(s.button_text)}</span></div>`:''}
@@ -851,7 +869,7 @@ function buildFunnelDetail(d) {
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
     ${stepsHtml}
     ${addStepForm}
-    <div style="margin:12px 16px 0"><button class="btn btn-s" style="width:100%" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button></div>
+    <div style="margin:12px 16px 0;display:grid;gap:8px"><button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel(this)">🗑 Удалить воронку</button></div>
     <div style="height:16px"></div>`;
 }
 
@@ -1680,16 +1698,6 @@ async function changeFunnelStatus(id,scope,active,retained,paint,disable,checkFi
       disable(false);
     }
   }
-}
-
-function paintBotFunnelSwitch(el,on) {
-  if(!el)return;
-  const known=typeof on==='boolean';
-  el.className=known?'toggle '+(on?'on':'off'):'btn btn-s';
-  el.textContent=known?'':'Проверить статус';
-  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
-  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
-  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
 }
 
 async function filterOpLog(status) {

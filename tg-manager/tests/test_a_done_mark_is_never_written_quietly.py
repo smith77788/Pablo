@@ -28,7 +28,8 @@ import os
 import re
 
 import pytest
-from tests.worker_source import worker_paths
+
+from tests.worker_source import worker_paths, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -40,8 +41,7 @@ _WRITER_BODIES = ("_journal_write", "_journal_writemany", "_journal_done")
 
 
 def _src() -> str:
-    with open(SRC, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def quiet_journal_writes(src: str) -> list[tuple[int, str]]:
@@ -253,6 +253,35 @@ _OWN_JOURNAL = {
     # записи «цель взята без вердикта» не бывает.
     os.path.join("services", "account_health_verdict.py"):
         "отметка в одной CTE с вердиктом аккаунта; сбой валит persist",
+    # Рассылка ботом: строки по подписчикам — отчёт для карточки и отчёта о
+    # сбоях. Дверь от второй отправки — broadcast_delivery_log (пишется после
+    # каждой доставки, громко), а у run_broadcast нет повтора по целям журнала.
+    os.path.join("services", "broadcaster.py"):
+        "журнал — отчёт; дубль держит broadcast_delivery_log, повтора по целям нет",
+    # Ход прогрева в чатах (S1): одна строка на ход, громко через
+    # op_worker._journal_write. Повтора у хода нет (max_retries 0), поэтому
+    # журнал не служит дверью от второй реплики.
+    os.path.join("services", "chat_warmup_turn.py"):
+        "строка на ход, громкий писатель; повтора у хода нет",
+    # День активности в своих ресурсах (S1): строка на действие, громко через
+    # op_worker._journal_write; повтора у дня нет (max_retries 0).
+    os.path.join("services", "activity_turn.py"):
+        "строка на действие, громкий писатель; повтора у дня нет",
+    # Доставки сетки контента (S1): строка на доставку, громко через
+    # op_worker._journal_write; дверь от второй публикации — статус в
+    # mesh_queue, повтора у операции нет.
+    # Автопостинг в отложенные (S1): строка на канал, громко через
+    # op_worker._journal_write; дверь от второго поста — слот в
+    # channel_scheduled_posts, занятый до отправки.
+    os.path.join("services", "scheduled_fill.py"):
+        "строка на канал, громкий писатель; дверь — channel_scheduled_posts",
+    os.path.join("services", "content_mesh_turn.py"):
+        "строка на доставку, громкий писатель; дверь — mesh_queue",
+    # Посты фермы (S1): строка на пост ресурса из такта farm_tend, громко
+    # через op_worker._journal_write; дверь от второго поста — слот в
+    # farm_post_log, занятый до отправки.
+    os.path.join("services", "resource_farm_ops.py"):
+        "строка на пост ресурса, громкий писатель; дверь — farm_post_log",
 }
 
 

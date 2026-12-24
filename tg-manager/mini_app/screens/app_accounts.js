@@ -267,6 +267,22 @@ async function saveAccEditor(kind, body, update, message) {
   }
 }
 
+// Проект аккаунта — подпись, по которой владелец делит аккаунты по задачам
+// (в боте: Аккаунт → CRM → Проект). Пустое значение снимает проект.
+async function setAccProject(id) {
+  const session = _editorAuth(), cur = window._accDetail;
+  const same = () => String(window._accDetail?.id) === String(id) && session === _editorAuth();
+  const v = await askPrompt('Проект аккаунта', {value: (same() && cur.project) || '', placeholder: 'Например: магазин; пусто — без проекта'});
+  if (v === null || !same()) return;
+  try {
+    const r = await api('/api/miniapp/account/'+id+'/project', {method:'POST', body:JSON.stringify({project:v}), editorScope:session});
+    if (!same()) return;
+    window._accDetail.project = r.project || null;
+    toast(r.project ? '✅ Проект: '+r.project : '✅ Проект снят');
+    if (STACK.at(-1) === 's-accdetail') openAccount(id);
+  } catch(e) { if (same()) toast('⚠️ '+errRu(e, 'Не удалось сохранить проект')); }
+}
+
 function openAccNote(id, item = window._accDetail) {
   document.getElementById('antText').value=item?.account_notes||'';
   showAccEditor('note',id,'ant');
@@ -609,7 +625,7 @@ async function resetAccCooldown(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-function renderChPreview(list, total) {
+function renderChPreview(list, total, active) {
   const el = document.getElementById('chPreview');
   if (!el) return;
   if (!list.length) { el.innerHTML=empty('📡','Нет каналов','Создайте сеть каналов или импортируйте существующие',
@@ -620,7 +636,7 @@ function renderChPreview(list, total) {
   el.innerHTML = preview.map(c=>{
     const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
     const type = c.type==='supergroup'?'💬':c.type==='channel'?'📡':'💬';
-    return `<div class="li tap" onclick="openChannel(${c.channel_id})">
+    return `<div class="li tap" role="button" tabindex="0" data-chpreview>
       <div class="ava ava-purple">${type}</div>
       <div class="li-body">
         <div class="li-name">${esc(name)}</div>
@@ -629,8 +645,22 @@ function renderChPreview(list, total) {
       <span class="chev">›</span>
     </div>`;
   }).join('') + (more>0
-    ? `<div class="li tap" onclick="openChannels()"><div class="ava ava-purple">+${more}</div><div class="li-body"><div class="li-name">Показать все ${totalN} каналов</div></div><span class="chev">›</span></div>`
+    ? `<div class="li tap" role="button" tabindex="0" data-chpreview><div class="ava ava-purple">+${more}</div><div class="li-body"><div class="li-name">Показать все ${totalN} каналов</div></div><span class="chev">›</span></div>`
     : '');
+  el.querySelectorAll('[data-chpreview]').forEach((node,i)=>{
+    const open=()=>{
+      if(!active()) return;
+      if(i===preview.length) return openChannels();
+      const id=catalogResourceId(preview[i],'channel');
+      if(id) openChannel(id);
+    };
+    node.onclick=open;
+    node.onkeydown=e=>{
+      if(e.key!=='Enter'&&e.key!==' ') return;
+      e.preventDefault();
+      open();
+    };
+  });
 }
 
 function isOnCooldown(a) {
@@ -1186,6 +1216,15 @@ function accClearanceHtml(c) {
   </div>`;
 }
 
+// Чат консоли аккаунта: жив ли открытый композер и путь к его диалогу. Нужны
+// только этому модулю, поэтому живут здесь, а не в монолите index.html.
+function accountChatActive(target) {
+  return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
+}
+function accountChatPath(target) {
+  return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
+}
+
 function buildAccDetail(d) {
   const a = d.account||{};
   const caps = d.capabilities||{};
@@ -1401,9 +1440,11 @@ function buildAccDetail(d) {
       <div class="profile-name">${esc(name)}</div>
       ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent);min-height:32px;display:flex;align-items:center" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
       <div class="profile-badges">${statusBadge}</div>
+      ${a.project?`<div class="profile-sub">📁 ${esc(a.project)}</div>`:''}
     </div>
     ${healthBanner}
     ${accClearanceHtml(d.clearance)}
+    ${accBusinessBotHtml(d.business_bot, a.id)}
     ${transportRow}
 
     <div class="ui-resource-actions" role="group" aria-label="Основные действия аккаунта">
@@ -1429,10 +1470,13 @@ function buildAccDetail(d) {
         <button class="btn btn-s" onclick="appealSpamblock(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🛡 Снять спамблок</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'read_all','Пометить все диалоги прочитанными?')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📖 Прочитать всё</button>
         <button class="btn btn-s" onclick="postStory(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📸 История</button>
+        <button class="btn btn-s" onclick="accExtras('openAccountStories',${a.id})">📖 Сторис</button>
         <button class="btn btn-s" onclick="openAccProxy(${a.id}, ${a.proxy_id||'null'})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🌐 Прокси</button>
         <button class="btn btn-s" onclick="unbindAccProxy(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🔌 Снять прокси</button>
         <button class="btn btn-s" onclick="openAccNote(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📝 Заметка</button>
         <button class="btn btn-s" onclick="openAccMeta(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🏷 Кластер/метка</button>
+        <button class="btn btn-s" onclick="accExtras('openAccountMarks',${a.id})">⚠️ Пометки</button>
+        <button class="btn btn-s" onclick="setAccProject(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📁 Проект</button>
         <button type="button" class="btn btn-s" onclick="toggleAccount(${a.id})">${a.is_active?'⏸ Выключить':'▶ Включить'}</button>
       </div>`)}
     ${UI.resourceFold('Особые действия', 'Авторизация, сеанс и очистка', `
@@ -1475,6 +1519,31 @@ function buildAccDetail(d) {
     ${UI.resourceFold('Активность аккаунта', 'Последние операции и статус прогрева', `
       ${warmupHtml}${recentOpsHtml}`)}
     <div style="height:16px"></div>`;
+}
+
+// Бот Infragram — бизнес-бот аккаунта (services/account_business_bot): через
+// него менеджер продаж ведёт переписку с клиентами. Статус и причина отказа
+// (отказ Telegram, у бота не включён бизнес-режим, пауза) — с сервера.
+function accBusinessBotHtml(b, id) {
+  if (!b) return '';
+  const color = b.connected ? 'var(--green)' : 'var(--orange)';
+  return `<div class="acc-clearance" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
+    <b>🤖 Бизнес-бот Infragram</b> · <span style="color:${color}">${esc(b.title||'')}</span>
+    ${b.reason?`<br>${esc(b.reason)}`:''}
+    ${b.can_retry?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="retryAccBusinessBot(${Number(id)},this)">🔁 Подключить ещё раз</button>`:''}
+  </div>`;
+}
+
+async function retryAccBusinessBot(id, button) {
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot`, {method:'POST'});
+    toast(`🤖 Подключение поставлено в очередь (#${r.op_id}).`);
+    if (r.op_id) pollOpResult(r.op_id, 'Подключение бизнес-бота');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось поставить подключение'));
+    button.disabled = false;
+  }
 }
 
 function closeAccProxy() {

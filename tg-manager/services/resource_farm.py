@@ -882,10 +882,10 @@ def spin(text: str, rng: random.Random | None = None) -> str:
 
 def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None = None) -> str:
     rng = rng or random
+    if ai_share <= 0:
+        return "template" if have_templates else "none"
     if not have_templates:
         return "ai"
-    if ai_share <= 0:
-        return "template"
     return "ai" if rng.random() * 100 < ai_share else "template"
 
 

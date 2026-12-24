@@ -3913,13 +3913,7 @@ def _gate_text(gate_on: bool, channels: list) -> str:
 
 
 # ── AI-ключи провайдеров (настройка из UI вместо env) ────────────────────────
-_AI_PROVIDERS = [
-    ("openai", "OpenAI (ChatGPT)", "ai_openai_key", "OPENAI_API_KEY"),
-    ("anthropic", "Anthropic (Claude)", "ai_anthropic_key", "ANTHROPIC_API_KEY"),
-    ("openrouter", "OpenRouter", "ai_openrouter_key", "OPENROUTER_API_KEY"),
-    ("groq", "Groq", "ai_groq_key", "GROQ_API_KEY"),
-    ("gemini", "Google Gemini", "ai_gemini_key", "GEMINI_API_KEY"),
-]
+from services.ai_keys import PROVIDERS as _AI_PROVIDERS  # одна таблица с мини-аппом
 
 
 async def _ai_keys_menu(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
@@ -4075,9 +4069,8 @@ async def cb_adm_ai_del(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         await callback.answer("⚠️ Кнопка устарела. Откройте раздел заново.", show_alert=True)
         return
     try:
-        await db.set_platform_setting(pool, meta[2], "")
-        from services.ai_providers import set_ai_keys
-        set_ai_keys({meta[3]: ""})
+        from services import ai_keys
+        await ai_keys.delete_key(pool, pid)
     except Exception:
         log_exc_swallow(log, "adm ai_del")
     await callback.answer(f"{meta[1]} удалён", show_alert=True)
@@ -4103,10 +4096,9 @@ async def msg_ai_key(message: Message, state: FSMContext, pool: asyncpg.Pool) ->
         await message.answer("⚠️ Ключ не задан.", reply_markup=_back_kb().as_markup())
         return
     try:
-        from services.token_vault import encrypt_token
-        from services.ai_providers import set_ai_keys, configured_providers
-        await db.set_platform_setting(pool, meta[2], encrypt_token(key))
-        set_ai_keys({meta[3]: key})
+        from services import ai_keys
+        from services.ai_providers import configured_providers
+        await ai_keys.save_key(pool, pid, key)  # шифрует и снимает паузы провайдера
         n = len(configured_providers())
     except Exception as exc:
         log.warning("msg_ai_key save failed: %s", exc)

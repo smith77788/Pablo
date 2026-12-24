@@ -877,7 +877,7 @@ class OnbCb(CallbackData, prefix="onb"):
 class SalesOrderCb(CallbackData, prefix="sord"):
     """Статус заказа продавца из уведомления (bot/handlers/sales_desk.py)."""
 
-    action: str      # st — сменить статус
+    action: str      # st — сменить статус; inv — счёт файлом
     o: int = 0       # id заказа (bot_sales_orders)
     s: str = ""      # shipping | done | cancelled
 
@@ -885,8 +885,9 @@ class SalesOrderCb(CallbackData, prefix="sord"):
 class SalesDeskCb(CallbackData, prefix="sdsk"):
     """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
 
-    action: str      # ret — вернуть диалог боту; take — забрать диалог себе
-    b: int = 0       # bot_id точки
+    action: str      # ret — вернуть диалог боту; take — забрать диалог себе;
+    #                  to — ответить клиенту из главного бота
+    b: int = 0       # bot_id точки; у менеджера на аккаунте — минус id аккаунта
     u: int = 0       # Telegram-id клиента
 
 
