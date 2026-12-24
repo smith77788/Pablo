@@ -206,10 +206,10 @@ async def design(owner_id: int, description: str, *, base_key: str = "",
               + description[:MAX_DESCRIPTION] + "\n>>>")
     if source:
         prompt += _SOURCE_TASK + source[:MAX_SOURCE].replace("<<<", "«").replace(">>>", "»") + "\n>>>"
-    text = await ai_gateway.complete(prompt, system=system, task=ai_gateway.TASK_ASSISTANT,
+    text = await ai_gateway.complete(prompt, system=system, local_only=True, task=ai_gateway.TASK_ASSISTANT,
                                      owner_id=owner_id, max_tokens=6000, temperature=0.4, timeout=120)
     if not text:
-        raise ct.ConfigError("ИИ не ответил: проверьте ключи моделей или дневной лимит")
+        raise ct.ConfigError("ИИ не ответил: локальная модель недоступна или не дала ответ; внешняя передача запрещена")
     raw = _extract_json(text)
     if raw is None:
         log.info("community_designer: ответ не JSON, owner=%s, %d знаков", owner_id, len(text))
