@@ -15,6 +15,8 @@ import html
 import json
 import logging
 import re
+import time
+from collections import deque
 
 log = logging.getLogger(__name__)
 
@@ -770,8 +772,10 @@ def build_system_prompt(persona: dict, products: list[dict],
     # Оператор: живой человек есть всегда — владелец получает передачу в
     # главного бота (services/sales_desk), даже если оператор не настроен.
     L.append("Если вопрос вне твоей компетенции, клиент просит живого человека, "
-             "жалуется или речь о возврате/спорной ситуации — скажи, что "
-             "подключаешь специалиста, и не выдумывай ответ.")
+             "жалуется или речь о возврате/спорной ситуации — скажи «передаю "
+             "специалисту», и не выдумывай ответ. Других слов про человека не "
+             "говори: не пиши, что оператор уже идёт, спешит или сейчас ответит. "
+             "Если клиент пишет тебе, значит, отвечаешь ты: ответь по делу.")
 
     # Гардрейлы честности
     L.append("Правила честности: не обещай того, чего не знаешь; не выдумывай "
@@ -2009,6 +2013,39 @@ async def _apply_model_order(pool, persona: dict, owner_id: int, bot_id: int,
         return order_id
 
 
+# Сообщения клиента за последнюю минуту: (бот, чат) → времена (time.monotonic).
+_client_msgs: dict[tuple[int, int], deque] = {}
+
+
+def flooding(bot_id: int, chat_id: int, per_min: int, now: float | None = None) -> bool:
+    """Клиент прислал больше per_min сообщений за минуту (это сообщение — сверх).
+    Считаются только сообщения клиента, не наши ответы."""
+    now = time.monotonic() if now is None else now
+    dq = _client_msgs.setdefault((int(bot_id), int(chat_id)), deque())
+    while dq and now - dq[0] > 60:
+        dq.popleft()
+    dq.append(now)
+    if len(_client_msgs) > 5000:
+        for k in [k for k, v in _client_msgs.items() if not v or now - v[-1] > 60]:
+            _client_msgs.pop(k, None)
+    return len(dq) > max(1, int(per_min))
+
+
+def asked_for_phone(dialog: dict | None) -> bool:
+    """Последняя реплика продавца просила телефон. ЧИСТАЯ."""
+    hist = (dialog or {}).get("history") or []
+    if isinstance(hist, str):
+        try:
+            hist = json.loads(hist or "[]")
+        except ValueError:
+            hist = []
+    for turn in reversed(hist if isinstance(hist, list) else []):
+        if isinstance(turn, dict) and turn.get("role") == "assistant":
+            low = str(turn.get("content") or "").lower()
+            return "телефон" in low or "номер" in low
+    return False
+
+
 async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                           text: str, *, username: str = "", name: str = "",
                           persona: dict | None = None) -> dict | None:
@@ -2062,18 +2099,18 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         rlpm = int(persona.get("rate_limit_per_min") or 0)
     except (TypeError, ValueError):
         rlpm = 0
-    if rlpm > 0 and int(dialog.get("msg_count") or 0) > 0 and dialog.get("last_at"):
-        import datetime as _dt
-        now = _dt.datetime.now(_dt.timezone.utc)
-        last = dialog["last_at"]
+    # Живая проверка 24.12.2026: раньше интервал считался от last_at диалога, а
+    # его ставит и НАШ ответ — клиент, ответивший сразу после продавца, попадал
+    # под лимит, и его сообщение молча пропадало. Теперь считаются только
+    # сообщения клиента за минуту, а придержанное ложится в историю.
+    if rlpm > 0 and flooding(bot_id, chat_id, rlpm):
         try:
-            elapsed = (now - last).total_seconds()
-        except (TypeError, ValueError):
-            elapsed = 999
-        if elapsed < (60.0 / rlpm):
-            return {"reply": None, "silent": True, "throttled": True,
-                    "handoff": False, "operator": None, "order_id": None,
-                    "channels": [], "persona_id": pid}
+            await record_customer_message(pool, dialog["id"], text)
+        except Exception:
+            log.warning("bsp handle_incoming: придержанное сообщение не записано")
+        return {"reply": None, "silent": True, "throttled": True,
+                "handoff": False, "operator": None, "order_id": None,
+                "channels": [], "persona_id": pid}
 
     # Подтверждение 18+: если требуется и клиент явно подтвердил возраст — запомним.
     if persona.get("require_age_confirm") and not dialog.get("age_confirmed") \
@@ -2112,6 +2149,12 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                 "order_id": None, "channels": [], "persona_id": pid}
 
     actions = detect_actions(text, persona)
+    from services import sales_contact
+    if (not actions["phone"] and not actions["phone_bad"]
+            and sales_contact.looks_like_number(text) and asked_for_phone(dialog)):
+        # «911» в ответ на «уточните телефон»: короче семи цифр find_phone его
+        # не считает номером, и продавец замолкал. Переспрашиваем.
+        actions["phone_bad"] = True
 
     # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
     try:
@@ -2258,6 +2301,10 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     cheap = sales_cheap.answer_without_model(
         persona, text, faqs or [],
         prefix=dialog.get("greet_hint") or "", order_open=bool(order_id))
+    if actions.get("phone_bad") and persona.get("can_take_orders", True):
+        # Номер с ошибкой — вежливо переспросить, без модели: ей тут нечего
+        # добавить, а лишняя реплика только путает.
+        cheap = (sales_contact.BAD_PHONE_NOTE, "template")
     if cheap:
         dialog["_ai_meta"] = {"provider": cheap[1], "model": None, "guard": None,
                               "guard_detail": None, "latency_ms": 0}
@@ -2343,7 +2390,6 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         reply = f"{reply}\n\n{order_note}"
     # Служебную строку о сверке цены клиенту не шлём (strip_legacy_seal выше).
     reply = strip_legacy_seal(reply)
-    from services import sales_contact
     if (actions.get("phone_bad") and persona.get("can_take_orders", True)
             and sales_contact.BAD_PHONE_NOTE not in reply):
         reply = f"{reply}\n\n{sales_contact.BAD_PHONE_NOTE}"
