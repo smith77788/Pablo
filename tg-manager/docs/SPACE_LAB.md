@@ -1,7 +1,7 @@
 # Проекты сообществ: конструктор, который проверяет сам себя
 
 Код: `services/spacelab/`, маршруты `services/mini_app_spaces.py`, экран
-`mini_app/screens/spaces.js`, таблицы `schema_v560_space_projects.sql`.
+`mini_app/screens/spaces.js`, таблицы `schema_v570_space_projects.sql`.
 Вход: «Разделы» → «Конструктор сообществ» → «🧬 Спроектировать словами».
 
 Числа ниже получены `python deploy/scripts/space_lab_experiments.py` 24.12.2026 на
