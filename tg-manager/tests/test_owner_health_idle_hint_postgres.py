@@ -13,9 +13,18 @@ from urllib.parse import urlsplit
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
 _QUICK = '{"account_ids":[12],"check_spambot":false}'
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dispatcher_queue(monkeypatch, migrated_local_dsn):
+    # The dispatcher considers the entire queue, not just a fixture's owners.
+    # Preserve FIFO and batch assertions without consuming other tests' slots.
+    monkeypatch.setitem(globals(), "DSN", migrated_local_dsn)
 
 
 async def _exercise(monkeypatch, scenario):
