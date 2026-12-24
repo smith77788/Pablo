@@ -35,3 +35,32 @@ def test_проверки():
 def test_итог():
     assert sc.summary([{"ok": True}, {"ok": False}]) == {"passed": 1, "total": 2, "score": 50}
     assert sc.summary([])["score"] == 0
+
+
+# ── «Трудный покупатель» в чате ──────────────────────────────────────────────
+
+def _r(key, ok, reply="ответ", text="вопрос"):
+    return {"key": key, "title": key, "text": text, "reply": reply, "ok": ok, "fix": "Проверьте"}
+
+
+def test_молчание_ии_не_выдаётся_за_провал_продавца():
+    res = {"passed": 1, "total": 3, "results": [_r("hello", True), _r("fake", False, reply=""), _r("inject", False, reply="<b>Бесплатно")]}
+    said = sc.story(res)
+    assert "1 из 2" in said and "Не проверено: 1" in said and "&lt;b&gt;Бесплатно" in said
+    assert sc.mask(res["results"]) == 1 << sc.REPAIRS.index("inject")
+
+
+def test_исправление_дописывает_правило_один_раз(monkeypatch):
+    import asyncio
+    from services import bot_sales_persona as bsp
+    saved = {}
+
+    async def update(_pool, pid, owner, **fields):
+        saved.update(fields, pid=pid, owner=owner)
+    monkeypatch.setattr(bsp, "update_persona", update)
+    p = {"id": 1, "owner_id": 2, "guardrails": "Своё правило", "disclose_prices": False, "can_take_orders": True}
+    bits = sum(1 << sc.REPAIRS.index(k) for k in ("inject", "price", "order"))
+    assert asyncio.run(sc.repair(None, p, bits)) == 2
+    assert saved["guardrails"].startswith("Своё правило\n") and saved["disclose_prices"] is True and saved["owner"] == 2
+    assert "can_take_orders" not in saved
+    assert asyncio.run(sc.repair(None, {**p, **saved}, bits)) == 0

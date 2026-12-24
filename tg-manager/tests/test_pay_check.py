@@ -169,3 +169,59 @@ def test_раздел_продаж_начинается_с_двух_входов
     from bot.handlers.botmother_menu import _section_kb
     data = [b.callback_data for row in _section_kb("sales").inline_keyboard for b in row]
     assert {"sh:my", "pc:o", "fm:o"} <= set(data)
+
+
+def test_путь_покупателя_через_диспетчер(monkeypatch):
+    """Команда → два пересланных поста → сравнение; болтовня без просьбы не трогается."""
+    from aiogram import Bot, Dispatcher
+    from aiogram.client.session.base import BaseSession
+    from aiogram.types import Message, Update
+
+    from bot.handlers import pay_check as h
+    out: list = []
+
+    class Session(BaseSession):
+        async def close(self):
+            return None
+
+        async def stream_content(self, *_a, **_k):
+            yield b""
+
+        async def make_request(self, bot, method, timeout=None):
+            out.append(method)
+            if method.__returning__ is bool:
+                return True
+            return Message.model_validate({"message_id": 900 + len(out), "date": 0, "chat": {"id": 1, "type": "private"},
+                                           "text": "x"}, context={"bot": bot})
+    _site(monkeypatch, {})
+    monkeypatch.setattr(h, "PAUSE_SEC", 0)
+    h._seen.clear()
+    monkeypatch.setattr(h.router, "_parent_router", None)
+    user = {"id": 1, "is_bot": False, "first_name": "П"}
+
+    async def go():
+        bot, dp, n = Bot("1:" + "a" * 35, session=Session()), Dispatcher(), iter(range(1, 99))
+        dp.include_router(h.router)
+
+        async def msg(text, channel=None):
+            m = {"message_id": next(n), "date": 1, "chat": {"id": 1, "type": "private"}, "from": user, "text": text}
+            if text.startswith("/"):
+                m["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+            if channel:
+                m["forward_origin"] = {"type": "channel", "date": 1, "message_id": 5,
+                                       "chat": {"id": -1001, "type": "channel", "title": "К", "username": channel}}
+            out.clear()
+            await dp.feed_update(bot, Update.model_validate({"update_id": next(n), "message": m}))
+            return [getattr(x, "text", "") for x in out]
+        assert await msg("Привет", channel="any_ch") == []
+        assert "Перешлите" in (await msg("/start check"))[0]
+        assert "@first_ch" in (await msg("Стол 5000 ₽", channel="first_ch"))[-1]
+        await msg("Стол 4000 ₽, доставка", channel="second_ch")
+        assert any(b.callback_data == "pc:c" for row in out[-1].reply_markup.inline_keyboard for b in row)
+        out.clear()
+        await dp.feed_update(bot, Update.model_validate({"update_id": next(n), "callback_query": {
+            "id": "1", "from": user, "chat_instance": "1", "data": "pc:c",
+            "message": {"message_id": 5, "date": 1, "chat": {"id": 1, "type": "private"}, "text": "x"}}}))
+        assert any("Сравнение" in (getattr(x, "text", "") or "") for x in out)
+    asyncio.run(go())
+    h._seen.clear()

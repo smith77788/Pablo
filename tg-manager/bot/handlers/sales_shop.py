@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 
 TALK_SEC = 12 * 3600
 OWNER_TALK_SEC = 15 * 60      # хозяин смотрит свою витрину: дальше бот снова его
+_exams: set[str] = set()      # чей экзамен идёт: второе нажатие не тратит модель ещё раз
 NOT_COMMAND = ~F.text.startswith("/")
 ASK_SOURCE = (
     "🏪 <b>Магазин за минуту</b>\n\nПришлите одно из трёх:\n"
@@ -238,6 +239,38 @@ async def cb_list(callback: CallbackQuery, pool=None) -> None:
         await callback.message.edit_text(text, reply_markup=_kb(rows))
     else:
         await callback.message.answer(text, reply_markup=_kb(rows))
+
+
+@router.callback_query(F.data == "sh:quiet")
+async def cb_quiet(callback: CallbackQuery, pool=None) -> None:
+    from services import sales_evening
+    await sales_evening.mute(pool, callback.from_user.id)
+    await callback.answer("Больше не присылаю. Цифры всегда есть в /shop", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("sh:t:"))
+async def cb_hard_buyer(callback: CallbackQuery, pool=None) -> None:
+    """Экзамен продавца: sh:t:<token>[:<что исправить>] (services/sales_crash)."""
+    from services import sales_crash
+    _, _, token, *rest = callback.data.split(":")
+    shop = await _own(callback, pool, token)
+    if not shop:
+        return
+    if shop["token"] in _exams:
+        await callback.answer("Проверка уже идёт")
+        return
+    await callback.answer()
+    _exams.add(shop["token"])
+    try:
+        fixed = await sales_crash.repair(pool, shop["persona"], int(rest[0])) if rest and rest[0].isdigit() and len(rest[0]) < 4 else 0
+        wait = await callback.message.answer((f"Исправлено: {fixed}. " if fixed else "") + "Играю придирчивого покупателя, до минуты…")
+        res = await sales_crash.run(pool, (await shop_svc.by_token(pool, token))["persona"])
+        bits = sales_crash.mask(res["results"])
+        rows = [[{"text": "🛠 Исправить и проверить снова", "callback": f"sh:t:{token}:{bits}"}]] if bits and not fixed else []
+        await wait.edit_text(sales_crash.story(res), parse_mode="HTML",
+                             reply_markup=_kb(rows + [[{"text": "← К магазину", "callback": f"sh:m:{token}"}]]))
+    finally:
+        _exams.discard(shop["token"])
 
 
 # ── Покупатель ───────────────────────────────────────────────────────────────

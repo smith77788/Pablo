@@ -504,6 +504,7 @@ def owner_buttons(shop: dict) -> list[list[dict]]:
     return [[{"text": "📢 Выложить в канал или чат", "share": f"{INLINE_PREFIX}{tok}"}],
             [{"text": "💸 Кто спрашивал и не получил ответа", "callback": "fm:o"}],
             [{"text": "👀 Посмотреть как покупатель", "callback": f"sh:f:{tok}:0"}],
+            [{"text": "🎭 Проверить трудным покупателем", "callback": f"sh:t:{tok}"}],
             [{"text": "✏️ Поправить цены, добавить товар", "callback": f"sh:e:{tok}"}],
             [{"text": "🗑 Убрать лишнее", "callback": f"sh:l:{tok}:0"}]]
 
