@@ -926,7 +926,7 @@ async def _business_photos(bot, account_id: int, conn_id: str, chat_id: int, pho
         try:
             await asyncio.wait_for(bot.send_photo(
                 chat_id=chat_id, photo=ph["url"], business_connection_id=conn_id,
-                caption=html.escape(ph.get("caption") or "")[:1000]), timeout=SEND_TIMEOUT_S)
+                caption=html.escape((ph.get("caption") or "")[:900])), timeout=SEND_TIMEOUT_S)
         except Exception:
             log.info("account_sales: фото товара не ушло acc=%s", account_id)
 

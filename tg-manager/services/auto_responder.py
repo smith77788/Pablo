@@ -687,7 +687,7 @@ async def _send_product_photos(http, token, chat_id, photos) -> None:
     for ph in (photos or [])[:2]:
         try:
             await bot_api._call(http, token, "sendPhoto", chat_id=chat_id, photo=ph["url"],
-                                caption=_html.escape(ph.get("caption") or "")[:1000],
+                                caption=_html.escape((ph.get("caption") or "")[:900]),
                                 parse_mode="HTML")
         except Exception:
             log_exc_swallow(log, f"auto_responder: фото товара не ушло chat={chat_id}")
