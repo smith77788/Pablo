@@ -3220,9 +3220,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services.account_reset import cooled_account_ids
         try:
             cooled = await cooled_account_ids(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_cooled_preview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать остывающие аккаунты")
         return _json_resp({"ok": True, "cooled": len(cooled)})
 
     async def accounts_reset_cooled(request: web.Request) -> web.Response:

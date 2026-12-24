@@ -656,9 +656,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "             WHERE bu.bot_id=ut.bot_id AND bu.user_id=ut.user_id"
                     "               AND bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) + ")",
                     bot_id, slice_tag, like_or_all(bare), bare, active, tag)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_subscribers_tag_all uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось проставить тег срезу подписчиков")
         # Честный счётчик: сколько строк изменилось, а не сколько человек в
         # срезе. Повторное нажатие даёт ноль — и это правда, а не поломка.
         try:
@@ -742,9 +742,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 bot_id, old, new)
             await pool.execute(
                 "DELETE FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, old)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_tag_rename uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось переименовать тег")
         try:
             moved = int(str(res).rsplit(" ", 1)[-1])
         except (TypeError, ValueError):
@@ -770,9 +770,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             res = await pool.execute(
                 "DELETE FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, tag)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_tag_delete uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось снять тег")
         try:
             removed = int(str(res).rsplit(" ", 1)[-1])
         except (TypeError, ValueError):
@@ -828,9 +828,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 await pool.execute(
                     "DELETE FROM user_tags WHERE bot_id=$1 AND user_id=$2 AND tag=$3",
                     bot_id, user_id, tag)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_subscriber_tag uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось изменить теги подписчика")
         rows = await _safe_fetch(pool,
             "SELECT tag FROM user_tags WHERE bot_id=$1 AND user_id=$2 ORDER BY tag",
             bot_id, user_id)
@@ -2433,9 +2433,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "cleanup_checked": int(cleanup_checked or 0),
                 "cleanup_paused": int(cleanup_paused or 0),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("bots_mass_preview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать, скольких затронет действие")
 
     async def bots_cleanup_dead(request: web.Request) -> web.Response:
         """Скрыть ботов с подтверждённо отозванным токеном, сохранив данные."""

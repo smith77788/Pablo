@@ -444,9 +444,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "delivery": r})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_delivery_update uid=%s did=%s", uid, did)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить доставку")
 
     async def sp_delivery_delete(request):
         uid = _get_uid(request)
@@ -510,9 +510,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "promo": r})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_promo_update uid=%s prid=%s", uid, prid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить акцию")
 
     async def sp_promo_delete(request):
         uid = _get_uid(request)

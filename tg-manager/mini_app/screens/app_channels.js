@@ -667,6 +667,16 @@ function openBcastPick() {
   { const _tb=document.getElementById('bcastTextB'); if(_tb) _tb.value=''; }
   if (typeof updateBcastAb === 'function') updateBcastAb();
   { const _sg=document.getElementById('bcastSegment'); if(_sg) _sg.value='all'; }
+  // Теги — свои у каждого бота, поэтому пункты пересобираются и при СМЕНЕ
+  // бота, а не только при открытии окна. Обработчик вешается отсюда, а не
+  // при загрузке страницы: имя модульной функции в коде старта означало бы
+  // обращение к ней до загрузки модуля
+  // (tests/test_miniapp_app_modules_load_order.py).
+  const _bsel = document.getElementById('bcastBot');
+  if (_bsel && !_bsel.dataset.tagHook) {
+    _bsel.dataset.tagHook = '1';
+    _bsel.addEventListener('change', () => loadBcastTagOptions());
+  }
   loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
