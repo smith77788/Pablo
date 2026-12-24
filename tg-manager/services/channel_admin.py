@@ -3202,7 +3202,7 @@ async def check_last_publish(pool, bot, admin: dict) -> None:
     if failed:
         reason = (row["error_msg"] or res.get("summary") or "публикация не прошла")
         # Следующий пост — по расписанию; _fail сдвинет не раньше чем через час.
-        if row["status"] != "cancelled":
+        if not _ost.stop_requested(row):
             # Одобренный владельцем пост не вышел — возвращаем его на решение, а не
             # теряем. Отменённую владельцем публикацию не возвращаем.
             await pool.execute(
