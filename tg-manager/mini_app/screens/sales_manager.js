@@ -1056,7 +1056,7 @@ function spProduct(prid) {
   const rel = (pr.related_skus || '').split(',').map(x => x.trim()).filter(Boolean);
   const f = (id, label, val, type) => '<div class="field"><label>' + label + '</label><input class="inp" id="' + id +
     '" type="' + (type || 'text') + '" value="' + esc(String(val == null ? '' : val)) + '"></div>';
-  const chips = _spProds.filter(x => x.id !== prid).map(x => '<label style="display:block;padding:3px 0"><input type="checkbox" class="pc_rel" value="' +
+  const chips = _spProds.filter(x => x.id !== prid).map(x => '<label class="chk-row"><input type="checkbox" class="pc_rel" value="' +
     esc(x.name) + '"' + (rel.includes(x.name) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('');
   _spScreen('s-salesprod', '📦 ' + pr.name, '');
   push('s-salesprod');
@@ -1065,7 +1065,7 @@ function spProduct(prid) {
     '<div class="field"><label>Описание</label><textarea class="inp" id="pc_desc" rows="3">' + esc(pr.description || '') + '</textarea></div>' +
     f('pc_stock', 'Остаток (пусто — без учёта)', pr.stock_qty, 'number') +
     f('pc_var', 'Варианты: название:цена через запятую', vtxt) +
-    '<div class="field"><label><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
+    '<div class="field"><label class="chk-row"><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
     (chips ? '<div class="sec">С этим берут</div>' + chips : '') +
     '<button class="btn" style="width:100%;margin-top:10px" onclick="spSaveProduct(' + prid + ')">Сохранить</button>';
 }
