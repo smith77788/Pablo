@@ -306,11 +306,18 @@ async function loadAccBizBot() {
   if (!box) return;
   try {
     const d = await api('/api/miniapp/accounts/business_bot');
-    const n = Number(d.to_connect) || 0;
+    const n = Number(d.to_connect) || 0, all = Number(d.active) || n;
+    const noMode = Number(d.bot_not_business) || 0, failed = Number(d.failed) || 0;
     box.hidden = !n;
     if (!n) return;
+    // Бизнес-режим бота выключен — ни один аккаунт не подключится, пока его не
+    // включат в BotFather: это говорим первым, со шагами, а не «не подключён».
+    const head = noMode
+      ? `У бота Infragram не включён бизнес-режим — аккаунты не подключатся. @BotFather → /mybots → бот → Bot Settings → Business Mode → Turn on`
+      : `Бизнес-бот Infragram не подключён на ${n} из ${all} ${plural(all, 'аккаунта', 'аккаунтов', 'аккаунтов')}`;
+    const tail = !noMode && failed ? ` · не вышло: ${failed}, повторим сами` : '';
     box.innerHTML = `<span class="badge-src-ico" aria-hidden="true">🤖</span>
-      <span class="badge-src-body"><b>Бизнес-бот Infragram не подключён на ${n} из ${Number(d.active) || n} ${plural(Number(d.active) || n, 'аккаунта', 'аккаунтов', 'аккаунтов')}</b></span>
+      <span class="badge-src-body"><b>${esc(head)}</b>${esc(tail)}</span>
       <button type="button" class="btn btn-s badge-src-btn" onclick="connectAccBizBotAll(${n}, this)">Подключить</button>`;
   } catch (e) {
     box.hidden = true;
