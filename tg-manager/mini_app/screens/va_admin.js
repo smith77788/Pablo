@@ -967,6 +967,9 @@ function _vaChannelHtml(d) {
           '<div class="field-note">Одна на строку, доля 1–10. Администратор сам подстраивает доли по просмотрам.</div></div>' +
         '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);margin:4px 0 12px">' +
           '<input type="checkbox" id="vaTune"' + (s.auto_tune ? ' checked' : '') + '> Подстраивать рубрики по статистике</label>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);margin:4px 0 4px">' +
+          '<input type="checkbox" id="vaCross"' + (s.cross_promote ? ' checked' : '') + '> Советовать другие мои каналы</label>' +
+        '<div class="field-note" style="margin:0 0 12px">Примерно раз в 12 постов администратор рекомендует другой ваш канал, который он тоже ведёт.</div>' +
       '</div>' +
     '</details>' +
     '<div class="field-err" id="vaErr"></div>' +
@@ -1065,6 +1068,7 @@ async function vaSave() {
         posts_per_day: Number(_vaVal('vaPpd')), tz_offset: Number(_vaVal('vaTz')),
         window_start: Number(_vaVal('vaWs')), window_end: Number(_vaVal('vaWe')),
         publish_mode: _vaVal('vaMode'), auto_tune: !!document.getElementById('vaTune').checked,
+        cross_promote: !!document.getElementById('vaCross').checked,
         lang: _vaVal('vaLang') || '',
       }),
     }, {button:'vaSaveBtn', submitted, success:'Настройки сохранены'});
