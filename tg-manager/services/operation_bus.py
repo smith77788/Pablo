@@ -3165,14 +3165,26 @@ async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bo
 
 
 async def has_restore_review_hold(pool, owner_id: int, hours: int) -> bool:
-    """Explain an existing hold without making the restored work eligible."""
-    return bool(await pool.fetchval(
-        """SELECT EXISTS (
-            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
-              AND created_at > now() - ($2 * INTERVAL '1 hour')
-              AND starts_with(COALESCE(error_msg, ''), $3::text)
-        )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
-    ))
+    """Объяснить уже стоящий замок, не делая восстановленное пригодным.
+
+    Фейлится ЗАКРЫТО (False) ровно по той же причине, что соседняя подсказка
+    `has_pending_dead_letter_receipt`: её спрашивают, когда повторять УЖЕ
+    нечего, и блип базы здесь ронял весь `resubmit_unfinished` — владелец
+    получал «не удалось повторить» там, где верный ответ «нечего повторять».
+    Наоборот (объявить замок на сбое) хуже: это запрещает повтор, которого
+    никто не запрещал.
+    """
+    try:
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+                  AND created_at > now() - ($2 * INTERVAL '1 hour')
+                  AND starts_with(COALESCE(error_msg, ''), $3::text)
+            )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
+        ))
+    except Exception as exc:
+        log.warning("has_restore_review_hold owner=%s: %s", owner_id, exc)
+        return False
 
 
 async def resubmit_unfinished(

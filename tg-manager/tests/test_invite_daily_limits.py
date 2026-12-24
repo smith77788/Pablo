@@ -334,7 +334,12 @@ def test_health_check_persists_profile_facts():
     from pathlib import Path as _P
 
     root = _P(__file__).resolve().parents[1]
-    worker = (root / "services" / "op_worker.py").read_text(encoding="utf-8")
+    # 24.12.2026: исполнитель переехал в services/op_drivers/fleet_checks.py,
+    # а op_worker.py только переэкспортирует имя — читаем оба слоя.
+    worker = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [root / "services" / "op_worker.py",
+                  *sorted((root / "services" / "op_drivers").glob("*.py"))])
     start = worker.index("async def _exec_check_accounts_health")
     body = worker[start: worker.index("\nasync def ", start + 10)]
     assert "profile=_prof if isinstance(_prof, dict) else None" in body, (

@@ -24,7 +24,7 @@ import os
 import pathlib
 import sys
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_html, miniapp_everything
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -73,7 +73,7 @@ def test_a_strange_field_name_is_ignored():
 
 
 def test_the_screen_says_where_the_values_come_from():
-    html = miniapp_html()
+    html = miniapp_everything()
     assert "{{CITY}}" in html and "{{SOURCE}}" in html, (
         "экран не говорит, что можно подставить своё поле подписчика")
     assert "место останется пустым" in html, (
@@ -81,7 +81,7 @@ def test_the_screen_says_where_the_values_come_from():
 
 
 def test_the_confirm_lists_the_unknown_placeholders():
-    html = miniapp_html()
+    html = miniapp_everything()
     assert "_ownTok" in html, (
         "предпросмотр массовой отправки обязан называть подстановки, которые "
         "возьмутся из полей подписчика")

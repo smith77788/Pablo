@@ -1570,7 +1570,8 @@ async function loadAudSegment(limit) {
   txt('audsegBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/audience_analytics/segment?key='
-      + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap);
+      + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap
+      + (_AUDSEG.bot ? '&bot_id=' + Number(_AUDSEG.bot) : ''));
     _AUDSEG_ROWS = d.items||[];
     _AUDSEG_TOTAL = Number(d.total||_AUDSEG_ROWS.length);
     if (!_AUDSEG_ROWS.length) {
@@ -1583,7 +1584,7 @@ async function loadAudSegment(limit) {
     if (_AUDSEG_TOTAL > _AUDSEG_ROWS.length) {
       note += cap < 500
         ? `<button class="btn btn-s" style="width:100%;margin:0 0 8px" onclick="loadAudSegment(500)">⬇️ Догрузить до 500</button>`
-        : `<div class="lst-more-note">Больше 500 человек за раз экран не отдаёт. Сузьте сегмент по боту или берите номера рассылкой по сегменту.</div>`;
+        : `<div class="lst-more-note">Больше 500 человек за раз экран не отдаёт. ${_AUDSEG.bot ? 'Это уже срез одного бота — берите номера рассылкой по сегменту.' : 'Сузьте сегмент по боту (раздел «Аудитория бота») или берите номера рассылкой по сегменту.'}</div>`;
     }
     txt('audsegBody', note +
       `<div class="lst">` + _AUDSEG_ROWS.map(r=>{

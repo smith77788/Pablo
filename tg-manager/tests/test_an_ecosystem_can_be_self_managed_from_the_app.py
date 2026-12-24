@@ -14,7 +14,7 @@
 """
 import re
 
-from tests.miniapp_source import api_routes, js_function, miniapp_html
+from tests.miniapp_source import api_routes, js_function, miniapp_html, miniapp_everything
 
 _NET = "services/mini_app_networks.py"
 
@@ -51,7 +51,7 @@ def test_the_handler_is_scoped_and_answers_404_for_a_stranger():
 
 
 def test_the_screen_shows_the_switch_and_says_what_it_does():
-    html = miniapp_html()
+    html = miniapp_everything()
     assert 'id="ecoAutoManage"' in html
     assert "ecoSetAutoManage(this)" in html
     assert "d.auto_manage ? 'checked' : ''" in html

@@ -79,7 +79,14 @@ def test_closing_foreign_sessions_names_them_and_hides_when_there_are_none():
     build = js_function("buildAccSessions")
     assert "ACC_SESS_FOREIGN" in build, "число чужих сеансов нигде не запоминается"
     assert "canClose && foreign" in build, "кнопка «все чужие» показывается без чужих сеансов"
-    close = js_function("accSessCloseAll")
-    assert "ACC_SESS_FOREIGN" in close and "plural(" in close, (
+    # 24.12.2026: действие уехало в общую дверь `_accSessAct`, и число чужих
+    # сеансов она считает по ТОМУ ЖЕ снимку списка, по которому пойдёт запрос,
+    # а не по глобалу — так подтверждение не может назвать одно, а сервер
+    # сделать другое. `accSessCloseAll` теперь тонкая обёртка над ней.
+    assert "_accSessAct(" in js_function("accSessCloseAll")
+    close = js_function("_accSessAct")
+    assert "foreignN" in close and "plural(" in close, (
         "вопрос не называет, сколько сеансов закроется")
-    assert "r.closed" in close, "итог берётся не из ответа сервера"
+    assert "!foreignN" in close, (
+        "подтверждение спрашивалось бы и там, где чужих сеансов нет")
+    assert "answer.closed" in close, "итог берётся не из ответа сервера"

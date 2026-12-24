@@ -21,13 +21,15 @@
 """
 import re
 
-from tests.miniapp_source import js_function, miniapp_html, py_function
+from tests.miniapp_source import js_function, miniapp_html, py_function, miniapp_everything
 
 
 def test_the_count_of_personal_contacts_is_counted():
     fn = py_function("services/contacts_hub/repository.py", "get_contact_stats")
     assert "excluded=TRUE" in fn
-    assert "'excluded': excluded" in fn
+    # 24.12.2026: сводка считается ОДНИМ проходом (`fetchrow`), и счёт личных
+    # приезжает его колонкой — не отдельной переменной, как было.
+    assert "'excluded': r.get('excluded')" in fn
 
 
 def test_the_screen_opens_that_slice():
@@ -70,4 +72,4 @@ def test_the_measurer_sees_a_known_healthy_axis():
     # Пробник: ось, которая доезжала до действия и раньше.
     assert "f.gender" in js_function("_currentSegmentFilters") or \
         "gender" in js_function("contactFilterParams")
-    assert "excluded_only" in miniapp_html()
+    assert "excluded_only" in miniapp_everything()

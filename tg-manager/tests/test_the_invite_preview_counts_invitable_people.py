@@ -13,7 +13,7 @@
 Падает без фикса: `addressable_invite` во фронте не встречается, предпросмотр
 не различает модалы, подтверждение числа не называет.
 """
-from tests.miniapp_source import js_function, miniapp_html
+from tests.miniapp_source import js_function, miniapp_html, miniapp_everything
 
 
 def test_the_preview_knows_which_action_it_serves():
@@ -50,6 +50,6 @@ def test_the_counters_are_reset_when_the_modal_opens():
 
 
 def test_both_modals_still_ask_for_a_preview():
-    html = miniapp_html()
+    html = miniapp_everything()
     assert "_loadSegmentPreview('cciPreview')" in html
     assert "_loadSegmentPreview('ccwPreview')" in html

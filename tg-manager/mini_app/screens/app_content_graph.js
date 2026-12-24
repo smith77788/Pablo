@@ -1068,7 +1068,7 @@ async function openNarrativeDetail(cid, topic) {
           : `<button class="btn btn-o" onclick="pauseNarrative(${c.id})">⏸ Пауза</button>`}
         <button class="btn btn-d" onclick="cancelNarrative(${c.id}, ${Math.max(0, Number(c.posts_total||0) - Number(c.posts_published||0))})">✕ Отменить кампанию</button>
       </div>`:''}
-      <div class="sec" style="margin-top:8px">Посты (${num(Number(_NARRD_PAGE && _NARRD_PAGE.total != null ? _NARRD_PAGE.total : posts.length) || 0)})</div>
+      <div class="sec" style="margin-top:8px">Посты (${num(totalOf(_NARRD_PAGE, posts))})</div>
       <div id="narrPosts"></div>
     `;
     txt('narr-body', html);
@@ -1320,6 +1320,7 @@ function openSelfPromoCreateModal() {
   document.getElementById('spContent').value = '';
   document.getElementById('spCtaText').value = '';
   document.getElementById('spCtaUrl').value = '';
+  document.getElementById('spAddRef').checked = true;
   document.getElementById('spCreateErr').textContent = '';
   showModal('mo-self-promo');
 }
@@ -1337,7 +1338,13 @@ async function submitSelfPromoCreate() {
   if (!content) { errEl.textContent = 'Введите текст сообщения'; return; }
   btn.disabled = true; btn.textContent = 'Сохраняем...';
   try {
-    await api('/api/miniapp/self_promo/template', {method:'POST', body:JSON.stringify({style, title, content, cta_text, cta_url})});
+    // Реферальная ссылка — выбор владельца, а не умолчание исполнителя.
+    // Экран не слал этот флаг вовсе, поэтому мини-апп записывал шаблону
+    // `add_referral=false`, а исполнитель всё равно подставлял ссылку: столбец
+    // существовал, его уважал только бот, и выбор, сделанный в боте, в
+    // мини-аппе молча переворачивался.
+    const add_referral = !!document.getElementById('spAddRef')?.checked;
+    await api('/api/miniapp/self_promo/template', {method:'POST', body:JSON.stringify({style, title, content, cta_text, cta_url, add_referral})});
     toast('✅ Шаблон создан');
     closeModal('mo-self-promo');
     openSelfPromo();

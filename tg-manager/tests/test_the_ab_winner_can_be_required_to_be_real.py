@@ -17,9 +17,10 @@
 """
 import re
 
-from tests.miniapp_source import js_function, miniapp_html
+from tests.miniapp_source import js_function, miniapp_html, miniapp_everything
 
-HTML = miniapp_html()
+# Экран уехал в screens/app_bot_tools.js: читаем весь исходник приложения.
+HTML = miniapp_everything()
 
 
 def test_the_screen_offers_the_strict_mode():

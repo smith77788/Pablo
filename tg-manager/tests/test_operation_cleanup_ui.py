@@ -127,7 +127,6 @@ const chanName = (c, id) => oneOf(c && c.title, atName(c && c.username),
 // что функция что-то написала в ящик.
 const errHtml = () => { throw new Error('стенд ушёл в ветку ошибки'); };
 const errRu = e => String((e && e.message) || e);
-const retryCall = () => '';
 const api = path => new Promise(resolve => pending.push({path, resolve}));
 (async () => {
   const first = openRemovedChannels();

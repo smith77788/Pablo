@@ -67,7 +67,9 @@ def test_the_total_follows_the_same_slice():
 
 
 def test_the_screen_asks_the_server():
-    fn = _js("onBotSearch")
+    # 24.12.2026: тело уехало в `handleBotSearch`, а `onBotSearch` — тонкая
+    # обёртка над ним. Читаем ту функцию, которая делает работу.
+    fn = _js("handleBotSearch")
     assert "'/api/miniapp/bots?limit=200&q='" in fn, "экран не ищет на сервере"
     assert "setTimeout" in fn, "каждая буква уходила бы запросом"
     assert "needle.length < 2" in fn, (
@@ -77,7 +79,7 @@ def test_the_screen_asks_the_server():
 
 
 def test_the_found_bots_are_added_not_substituted():
-    fn = _js("onBotSearch")
+    fn = _js("handleBotSearch")
     assert "BOTS.push(b)" in fn, (
         "замена общего набора сузила бы выбор бота на других экранах и "
         "рассылку по сети ботов")

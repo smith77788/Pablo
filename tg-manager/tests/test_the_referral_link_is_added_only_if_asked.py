@@ -22,7 +22,12 @@ import re
 from tests.miniapp_source import js_function, miniapp_html, py_function
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
-WORKER = (_ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+# Исполнители разъехались по services/op_drivers/*.py (самопродвижение — в
+# promo.py), а op_worker.py только переэкспортирует имена: читаем оба слоя.
+WORKER = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in [_ROOT / "services" / "op_worker.py",
+              *sorted((_ROOT / "services" / "op_drivers").glob("*.py"))])
 
 
 def _blast() -> str:

@@ -1548,6 +1548,7 @@ async function openAbResults() {
     if (champ) {
       h += `<div style="margin-top:12px;padding:10px;background:var(--bg2);border-radius:10px">
         <div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.5;margin-bottom:8px">Дослать текст «<b>${esc(champ)}</b>» получателям проигравших вариантов (они получили худшую копию). Победителей не трогаем.</div>
+        <label class="chk-row" style="font-size:var(--fs-sm);color:var(--hint);cursor:pointer;display:block;margin-bottom:8px"><input type="checkbox" id="abFollowupStrict" ${d.winner?'':'checked'} style="vertical-align:middle"> Только при статзначимом победителе</label>
         <button class="btn btn-p" id="abFollowupBtn" onclick="runAbFollowup(${d.batch})" style="width:100%">📨 Дослать победителем${d.winner?'':' (по лидеру)'}</button>
         <div id="abFollowupMsg" style="font-size:var(--fs-sm);margin-top:8px"></div>
       </div>`;
@@ -1571,7 +1572,14 @@ async function runAbFollowup(batch){
   if(btn){ btn.disabled=true; btn.textContent='⏳ Запускаю…'; }
   if(msg) msg.textContent='';
   try{
-    const r=await api('/api/miniapp/ab/followup',{method:'POST',body:JSON.stringify({batch})});
+    // Строгость — ОСОЗНАННЫЙ выбор владельца, а не умолчание сервера. Дослать
+    // «победителя» на двадцати отправках значит разослать живым людям текст,
+    // выигравший случайно: follow-up идёт тем же bulk_dm_adhoc, то есть это
+    // массовая ЛС. Без этой галочки ручка всегда работала по лидеру, хотя
+    // умеет требовать статзначимость (require_confident).
+    const strict = !!document.getElementById('abFollowupStrict')?.checked;
+    const r=await api('/api/miniapp/ab/followup',{method:'POST',
+      body:JSON.stringify({batch, require_confident: strict})});
     if(r&&r.ok){
       tg.HapticFeedback?.notificationOccurred?.('success');
       if(msg){ msg.style.color='var(--green)';
@@ -1658,10 +1666,28 @@ async function applySeo(chanId, btn) {
 
 // Массовое применение SEO по всей сетке (в очередь — результат в боте/операциях)
 async function applySeoAll() {
-  if (!await askConfirm('Обновить SEO-описания всех каналов с готовыми предложениями? Названия и username не изменятся.')) return;
+  // «Всех каналов» без числа читается как «всей сетки»: предложений может быть
+  // три из двухсот каналов. И ноль предложений — это не повод подтверждать
+  // операцию, которая ничего не сделает.
+  if (!SEO_APPLY_N) {
+    toast(SEO_SUG_N
+      ? 'Предложения есть, но ни у одного канала нет управляющего аккаунта'
+      : 'Готовых SEO-предложений нет — запустите SEO-анализ в боте');
+    return;
+  }
+  if (!await askConfirm('Обновить описания у ' + num(SEO_APPLY_N) + ' '
+      + plural(SEO_APPLY_N, 'канала', 'каналов', 'каналов')
+      + ' с готовыми предложениями? Названия и username не изменятся.')) return;
   try {
     const r = await api('/api/miniapp/seo/apply_all', {method:'POST'});
-    toast(`✅ Поставлено в очередь: ${r.count||0} каналов. Результат — в операциях/боте.`);
+    const n = Number(r.count || 0);
+    // Если сервер взял другое число каналов, чем обещало подтверждение, это
+    // надо СКАЗАТЬ: иначе владелец запомнит своё число, а операция пойдёт по
+    // другому, и расхождение всплывёт только в журнале.
+    toast('✅ Поставлено в очередь: ' + num(n) + ' '
+      + plural(n, 'канал', 'канала', 'каналов')
+      + (n !== SEO_APPLY_N ? ' (не ' + num(SEO_APPLY_N) + ' — список изменился)' : '')
+      + '. Результат — в операциях/боте.');
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   }

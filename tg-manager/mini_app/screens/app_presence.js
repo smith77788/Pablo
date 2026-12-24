@@ -499,9 +499,25 @@ async function gpRetryVa(planId) {
 async function gpBulkApply(planId, action) {
   const label = GP_BULK_LABELS[action] || action;
   if (!await askConfirm(`Применить ${label} ко всем созданным объектам проекта?`)) return;
+  // Свой шаблон описания. Ручка принимала `about_template` с самого начала
+  // (исполнитель раскрывает в нём {{CITY_NAME}} и прочие плейсхолдеры по
+  // каждому объекту), но спросить его было негде: «📝 Описания» всегда
+  // ставили АВТОМАТИЧЕСКОЕ описание, и переписать сеть своими словами
+  // владелец не мог вовсе. Пустой ответ = прежнее поведение.
+  let about = '';
+  if (action === 'about' || action === 'both') {
+    const raw = await askPrompt('Своё описание (необязательно)', {
+      multiline: true,
+      placeholder: 'Например: Новости {{CITY_NAME}} — главное за день. Пусто — описание соберётся автоматически.',
+    });
+    if (raw === null) return;
+    about = String(raw).trim().slice(0, 500);
+  }
   try {
+    const body = {action};
+    if (about) body.about_template = about;
     const r = await api(`/api/miniapp/global_presence/${planId}/bulk_apply`,
-                        {method:'POST', body: JSON.stringify({action})});
+                        {method:'POST', body: JSON.stringify(body)});
     toast(`🧰 Операция #${r.op_id}: ${label} для ${r.targets} объектов`);
     openGpDetail(planId);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -1489,8 +1505,12 @@ async function loadChannelRanks(offset=0,focus=false) {
     if(offset && !rows.length) return loadChannelRanks();
     txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
     const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
-    const crTotal=Number.isFinite(Number(p.total))?num(Number(p.total)):null;
-    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`+(crTotal?` из ${crTotal}`:'')
+    // «из ${p.total}» печатало «из undefined»: общий конверт страницы
+    // (`_page_meta`) НАМЕРЕННО не кладёт total, когда счёт по всей выборке
+    // дорог, и это законная форма ответа. Неизвестный итог не выдумываем и
+    // не превращаем в ноль — просто не обещаем его. Найдено рендером.
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`
+      +(p && p.total!=null ? ` из ${num(p.total)}` : '')
       +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
     if(focus) document.getElementById('crPage').focus();
   } catch(e) {
