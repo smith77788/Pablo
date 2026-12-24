@@ -34,6 +34,7 @@ DELETE /api/miniapp/editorial/policy
 DELETE /api/miniapp/experiment/{exp_id}
 DELETE /api/miniapp/farm/profiles/{pid}
 DELETE /api/miniapp/flows/{fid}
+DELETE /api/miniapp/follows/{entity_id}
 DELETE /api/miniapp/funnel/step/{step_id}
 DELETE /api/miniapp/funnel/{funnel_id}
 DELETE /api/miniapp/geo_os/{project_id}
@@ -317,6 +318,7 @@ GET /api/miniapp/flows
 GET /api/miniapp/flows/catalog
 GET /api/miniapp/flows/{fid}
 GET /api/miniapp/flows/{fid}/runs
+GET /api/miniapp/follows
 GET /api/miniapp/funnel/{funnel_id}/people
 GET /api/miniapp/funnel/{funnel_id}/steps
 GET /api/miniapp/funnels
@@ -878,6 +880,7 @@ HEAD /api/miniapp/flows
 HEAD /api/miniapp/flows/catalog
 HEAD /api/miniapp/flows/{fid}
 HEAD /api/miniapp/flows/{fid}/runs
+HEAD /api/miniapp/follows
 HEAD /api/miniapp/funnel/{funnel_id}/people
 HEAD /api/miniapp/funnel/{funnel_id}/steps
 HEAD /api/miniapp/funnels
@@ -1492,6 +1495,7 @@ POST /api/miniapp/flow_runs/{rid}/cancel
 POST /api/miniapp/flows
 POST /api/miniapp/flows/{fid}/active
 POST /api/miniapp/flows/{fid}/run
+POST /api/miniapp/follows
 POST /api/miniapp/funnel/step/{step_id}/move
 POST /api/miniapp/funnel/{funnel_id}/copy
 POST /api/miniapp/funnel/{funnel_id}/step
@@ -1508,6 +1512,7 @@ POST /api/miniapp/geo_os/{project_id}/resource
 POST /api/miniapp/geo_os/{project_id}/restore/{version_no}
 POST /api/miniapp/geo_os/{project_id}/simulate
 POST /api/miniapp/geo_os/{project_id}/unbind
+POST /api/miniapp/geo_os/{project_id}/verify
 POST /api/miniapp/geo_os/{project_id}/view
 POST /api/miniapp/ghost
 POST /api/miniapp/ghost/bulk
