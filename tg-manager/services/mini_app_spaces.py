@@ -24,7 +24,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
 
     def door(fn: Handler) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
         """Общая калитка: вход, номер проекта, тело, причина отказа по-русски."""
-        async def space_route(request: web.Request) -> web.StreamResponse:
+        async def _space_route(request: web.Request) -> web.StreamResponse:
             uid = _get_uid(request)
             if not uid:
                 return _err("Unauthorized", 401)
@@ -49,7 +49,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
             except Exception:
                 log.exception("spaces %s uid=%s", fn.__name__, uid)
                 return _err(_INTERNAL_ERROR, 500)
-        return space_route
+        return _space_route
 
     def _num(v: Any, what: str) -> int:
         try:
