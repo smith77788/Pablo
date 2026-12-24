@@ -24,6 +24,7 @@ from aiogram.types import (
 )
 
 from bot.utils.op_helpers import cancel_kb
+from bot.utils.owner_error import owner_error
 from services import sales_shop as shop_svc
 
 router = Router(name="sales_shop")
@@ -82,7 +83,7 @@ async def _staff_note(message: Message, pool=None) -> Any:
 async def on_staff_reply(message: Message, bot: Bot, note: dict, pool=None) -> None:
     from services import sales_desk
     if not await sales_desk.can_act(pool, message.from_user.id, note["bot_id"]):
-        await message.reply("Этот магазин больше не ваш, поэтому ответ не отправлен.")
+        await message.reply("Этот магазин больше не ваш, поэтому ответ не отправлен.", reply_markup=cancel_kb())
         return
     async with aiohttp.ClientSession() as http:
         why = await sales_desk.deliver_staff_text(pool, http, bot, note["owner_id"], note["bot_id"],
@@ -138,7 +139,7 @@ async def on_source(message: Message, bot: Bot, state: FSMContext, pool=None) ->
         else:
             shop = await shop_svc.from_text(pool, uid, text, title)
     except shop_svc.ShopError as e:
-        await wait.edit_text(f"⚠️ {html.escape(str(e))}", reply_markup=cancel_kb())
+        await wait.edit_text(f"⚠️ {owner_error(e)}", reply_markup=cancel_kb())
         return
     except Exception:
         log.exception("sales_shop: магазин не открыт uid=%s", uid)
@@ -194,7 +195,7 @@ async def on_edit(message: Message, state: FSMContext, pool=None) -> None:
     try:
         res = await shop_svc.add_goods(pool, shop, message.text)
     except ValueError as e:
-        await message.answer(f"⚠️ {html.escape(str(e))}", reply_markup=cancel_kb())
+        await message.answer(f"⚠️ {owner_error(e)}", reply_markup=cancel_kb())
         return
     await state.clear()
     await message.answer(f"✅ Добавлено: {res['added']}, новая цена: {res['updated']}.",

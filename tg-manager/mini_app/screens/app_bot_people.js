@@ -323,6 +323,14 @@ function refShare() {
   try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(REF_LINK, 'Ссылка скопирована'); }
 }
 
+// Магазин открывается в чате с ботом: туда проще прислать ссылку на канал или фото прайса.
+function openShopInBot() {
+  const u = (window._botUsername||'').replace(/^@/,'');
+  if (!u) { toast('Откройте чат с ботом и отправьте /shop'); return; }
+  const url = `https://t.me/${u}?start=sell`;
+  try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(url, 'Ссылка скопирована'); }
+}
+
 function refRenderList() {
   // Три состояния, а показывали два: ждали 'paid', который сервер не отдавал
   // никогда, и оплативший реферал выглядел как просто зарегистрированный.

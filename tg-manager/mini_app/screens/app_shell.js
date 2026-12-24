@@ -458,6 +458,13 @@ function onboardStep(kind, param) {
   return true;
 }
 
+// Первое действие: короткий выбор вместо одного инвайта — инвайту нужна
+// собранная аудитория и своя группа, у новичка их нет.
+const _ONBOARD_FIRST = [
+  {value:'openWarmup',     label:'🔥 Прогреть аккаунт',    sub:'Безопасный старт: аккаунт ведёт себя как живой, первый день — сегодня'},
+  {value:'openParser',     label:'🎯 Собрать аудиторию',   sub:'Участники группы или канала конкурента — база для инвайта и рассылки'},
+  {value:'openMassInvite', label:'📨 Пригласить в группу', sub:'Если аудитория уже собрана'},
+];
 async function onboardFirstAction() {
   const fname = await askChoice('С чего начать?', _ONBOARD_FIRST);
   if (!fname) return;

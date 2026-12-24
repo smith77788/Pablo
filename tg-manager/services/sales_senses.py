@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 from typing import Optional
 
@@ -33,6 +32,7 @@ STT_MODELS = {"groq": ("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
 
 async def transcribe(data: bytes, filename: str, owner_id: int, *, timeout: float = 40.0) -> Optional[str]:
     """Речь → текст. None — некому распознать, лимит тарифа или сбой."""
+    from config import env_text
     from services import ai_gateway, ai_providers
     if not data:
         return None
@@ -48,7 +48,7 @@ async def transcribe(data: bytes, filename: str, owner_id: int, *, timeout: floa
         env, default = STT_MODELS[p.name]
         try:
             client = AsyncOpenAI(api_key=p.api_key, base_url=p.base_url, timeout=timeout, max_retries=0)
-            r = await client.audio.transcriptions.create(model=os.getenv(env, "").strip() or default,
+            r = await client.audio.transcriptions.create(model=env_text(env).strip() or default,
                                                          file=(filename, data))
             text = " ".join(str(getattr(r, "text", "") or "").split())[:TEXT_MAX]
         except Exception as exc:  # noqa: BLE001 - следующий провайдер, иначе прежний путь

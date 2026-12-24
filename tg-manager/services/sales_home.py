@@ -50,6 +50,7 @@ SELECT o.id, o.status, o.total_cents, o.currency, o.created_at, o.contact,
 
 _PERSONAS_SQL = """
 SELECT p.id, p.name, p.avatar_emoji, p.is_active, p.bot_id, mb.username AS bot_username,
+       EXISTS (SELECT 1 FROM sales_shops s WHERE s.persona_id = p.id) AS shop,
        (SELECT count(*) FROM bot_sales_products pr
          WHERE pr.persona_id = p.id AND pr.is_active) AS products
   FROM bot_sales_personas p LEFT JOIN managed_bots mb ON mb.bot_id = p.bot_id
@@ -79,7 +80,7 @@ def alerts(now: dict, *, ai_down: bool, personas: list[dict]) -> list[dict]:
         out.append({"key": "kb",
                     "text": f"Вопросов ждут ответа для базы знаний: {now['kb_pending']}",
                     "go": "knowledge"})
-    if personas and not any(p.get("is_active") and p.get("bot_id") for p in personas):
+    if personas and not any(p.get("is_active") and (p.get("bot_id") or p.get("shop")) for p in personas):
         out.append({"key": "off", "text": "Ни один менеджер не работает: включите его и "
                                           "назначьте боту", "go": "manager"})
     return out

@@ -502,6 +502,7 @@ def ready_text(shop: dict, items: list[dict]) -> str:
 def owner_buttons(shop: dict) -> list[list[dict]]:
     tok = shop["token"]
     return [[{"text": "📢 Выложить в канал или чат", "share": f"{INLINE_PREFIX}{tok}"}],
+            [{"text": "💸 Кто спрашивал и не получил ответа", "callback": "fm:o"}],
             [{"text": "👀 Посмотреть как покупатель", "callback": f"sh:f:{tok}:0"}],
             [{"text": "✏️ Поправить цены, добавить товар", "callback": f"sh:e:{tok}"}],
             [{"text": "🗑 Убрать лишнее", "callback": f"sh:l:{tok}:0"}]]
@@ -557,5 +558,7 @@ async def run_sweep(pool, http) -> int:
                     "Предупреждение с витрины снято."))
         except Exception:
             log.warning("sales_shop: канал не прочитан shop=%s", r["persona_id"], exc_info=True)
+    from services import sales_forgotten
+    await sales_forgotten.cleanup(pool)
     await pool.execute("DELETE FROM sales_shop_notes WHERE created_at < now() - INTERVAL '30 days'")
     return n

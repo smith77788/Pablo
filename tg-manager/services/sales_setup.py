@@ -187,11 +187,12 @@ async def clone_persona(pool, owner_id: int, persona_id: int, name: str,
 # ── Готовность точки ─────────────────────────────────────────────────────────
 
 def checklist(persona: dict, *, products: int, faqs: int, ai_ok: bool,
-              ai_reason: str, team_on_shift: int, pending_knowledge: int) -> list[dict]:
+              ai_reason: str, team_on_shift: int, pending_knowledge: int, shop: bool = False) -> list[dict]:
     """Что готово и что нет. ЧИСТАЯ. {key, ok, text}; ok=None — совет, не помеха."""
     out = [
-        {"key": "bot", "ok": bool(persona.get("bot_id")),
+        {"key": "bot", "ok": bool(persona.get("bot_id")) or shop,
          "text": "Бот назначен" if persona.get("bot_id")
+         else "Магазин открыт внутри Infragram, свой бот не нужен" if shop
          else "Назначьте бота: без него клиенты не смогут написать"},
         {"key": "price", "ok": products > 0,
          "text": f"Прайс: товаров {products}" if products
@@ -230,7 +231,8 @@ async def readiness(pool, persona: dict) -> list[dict]:
               else "не задан ни один ключ ИИ")
     return checklist(persona, products=int(products or 0), faqs=int(faqs or 0),
                      ai_ok=ai_ok, ai_reason=reason, team_on_shift=int(team or 0),
-                     pending_knowledge=int(pending or 0))
+                     pending_knowledge=int(pending or 0),
+                     shop=bool(await pool.fetchval("SELECT 1 FROM sales_shops WHERE persona_id=$1", pid)))
 
 
 # ── «О бизнесе» своими словами ───────────────────────────────────────────────
