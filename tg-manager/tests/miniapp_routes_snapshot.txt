@@ -423,6 +423,7 @@ GET /api/miniapp/narrative/{campaign_id}
 GET /api/miniapp/network
 GET /api/miniapp/network/instance/{instance_id}
 GET /api/miniapp/network/instances
+GET /api/miniapp/network/routing
 GET /api/miniapp/network/stats
 GET /api/miniapp/network/templates
 GET /api/miniapp/networks
@@ -541,6 +542,7 @@ GET /api/miniapp/spaces/{pid}
 GET /api/miniapp/spaces/{pid}/advice
 GET /api/miniapp/spaces/{pid}/fact/history
 GET /api/miniapp/spaces/{pid}/history
+GET /api/miniapp/spaces/{pid}/life
 GET /api/miniapp/spaces/{pid}/script
 GET /api/miniapp/stars
 GET /api/miniapp/stars/experiment/{exp_id}
@@ -976,6 +978,7 @@ HEAD /api/miniapp/narrative/{campaign_id}
 HEAD /api/miniapp/network
 HEAD /api/miniapp/network/instance/{instance_id}
 HEAD /api/miniapp/network/instances
+HEAD /api/miniapp/network/routing
 HEAD /api/miniapp/network/stats
 HEAD /api/miniapp/network/templates
 HEAD /api/miniapp/networks
@@ -1092,6 +1095,7 @@ HEAD /api/miniapp/spaces/{pid}
 HEAD /api/miniapp/spaces/{pid}/advice
 HEAD /api/miniapp/spaces/{pid}/fact/history
 HEAD /api/miniapp/spaces/{pid}/history
+HEAD /api/miniapp/spaces/{pid}/life
 HEAD /api/miniapp/spaces/{pid}/script
 HEAD /api/miniapp/stars
 HEAD /api/miniapp/stars/experiment/{exp_id}
@@ -1619,6 +1623,8 @@ POST /api/miniapp/narrative
 POST /api/miniapp/narrative/{campaign_id}/pause
 POST /api/miniapp/narrative/{campaign_id}/resume
 POST /api/miniapp/network/instance
+POST /api/miniapp/network/routing/reset
+POST /api/miniapp/network/routing/{bot_id}
 POST /api/miniapp/network/template
 POST /api/miniapp/network_broadcast
 POST /api/miniapp/networks
