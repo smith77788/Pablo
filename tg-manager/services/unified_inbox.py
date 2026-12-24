@@ -290,11 +290,22 @@ async def _safe(pool, q, *a):
         return []
 
 
+class InboxUnavailable(RuntimeError):
+    """The complete inbox list could not be read."""
+
+
+async def _list_read(pool, q, *a):
+    try:
+        return [dict(r) for r in await pool.fetch(q, *a)]
+    except Exception:
+        raise InboxUnavailable("Inbox sources unavailable") from None
+
+
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
-    fleet_q = _safe(pool,
+    fleet_q = _list_read(pool,
         """SELECT DISTINCT ON (peer_user_id, account_id)
                   peer_user_id, account_id, peer_name, peer_username,
                   msg_date AS last_at, text_enc,
@@ -309,7 +320,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # десятки микросекунд на строку, и на 30 000 разговоров Хранилища экран
     # «Входящие» открывался ~5 с только из-за неё. Шифр едет через слияние и
     # раскрывается у тех, кого покажем.
-    vault_q = _safe(pool,
+    vault_q = _list_read(pool,
         """SELECT DISTINCT ON (chat_id)
                   chat_id AS peer_user_id, peer_name, peer_username,
                   COALESCE(msg_date, created_at) AS last_at, text_enc,
@@ -318,7 +329,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
              FROM vault_messages
             WHERE owner_id=$1 AND chat_id > 0 AND NOT is_deleted
             ORDER BY chat_id, COALESCE(msg_date, created_at) DESC""", uid)
-    bots_q = _safe(pool,
+    bots_q = _list_read(pool,
         """SELECT d.customer_chat_id AS peer_user_id, d.bot_id, b.username AS bot_username,
                   d.last_at, d.history, d.handed_off, d.msg_count AS total,
                   bu.first_name AS peer_name, bu.username AS peer_username
@@ -327,7 +338,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
              LEFT JOIN bot_users bu ON bu.bot_id = d.bot_id AND bu.user_id = d.customer_chat_id
             WHERE d.owner_id=$1
             ORDER BY d.last_at DESC LIMIT 500""", uid)
-    relay_q = _safe(pool,
+    relay_q = _list_read(pool,
         """SELECT DISTINCT ON (s.id)
                   s.id AS session_id, s.user_id AS peer_user_id, s.bot_id,
                   b.username AS bot_username, s.first_name AS peer_name,
@@ -355,7 +366,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                    if r.get("peer_user_id")})
     contacts = {}
     if pids:
-        rows = await _safe(pool,
+        rows = await _list_read(pool,
             "SELECT telegram_user_id, id FROM unified_contacts "
             "WHERE owner_id=$1 AND telegram_user_id = ANY($2::bigint[])", uid, pids)
         contacts = {r["telegram_user_id"]: str(r["id"]) for r in rows}
