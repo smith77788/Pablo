@@ -137,4 +137,4 @@ def test_chat_warmup_does_not_call_groq_without_a_share(pool, monkeypatch):
             raise AssertionError("Groq не должен вызываться")
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(AsyncOpenAI=Boom))
     text, why = _run(chat_warmup._groq_complete_detailed("s", "u"))
-    assert text is None and why == llm_share.REFUSED
+    assert text is None and why == chat_warmup.privacy_reason()

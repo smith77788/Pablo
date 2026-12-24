@@ -1601,7 +1601,7 @@ async def ai_answer(owner_id: int, step: dict, contact: dict, fields: dict,
         # человек ждал ответа минутами, а прогон переживал свою аренду.
         reply = await asyncio.wait_for(
             ai_gateway.chat(ai_messages(step, contact, fields, run_vars),
-                            task=ai_gateway.TASK_CUSTOMER, owner_id=owner_id,
+                            task=ai_gateway.TASK_CUSTOMER, owner_id=owner_id, local_only=True,
                             max_tokens=400, timeout=_AI_TIMEOUT),
             timeout=_AI_STEP_DEADLINE)
     except asyncio.TimeoutError:
