@@ -103,7 +103,7 @@ async function cbLoadOverview() {
   o.communities = o.communities || []; o.templates = o.templates || [];
   const tile = document.getElementById('m-cb-val');
   if (tile) tile.textContent = o.communities.length ? `${o.communities.length} ${plural(o.communities.length, 'сообщество', 'сообщества', 'сообществ')}` : '';
-  let h = _cbCard(
+  let h = cbFromLinkCard() + _cbCard(
     '<div style="font-weight:600;margin-bottom:6px">Community Builder</div>' +
     _cbHint('Выберите свою группу, примените шаблон — например, Infragram Society — настройте разделы и запустите развёртывание. ' +
             'Бот создаст темы, иконки, описания, стартовые материалы, правила, навигацию, закрепы, приветствие и модерацию. ' +
@@ -1533,12 +1533,7 @@ async function cbPaneAutomation() {
     `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-fc" ${s.fact_check ? 'checked' : ''}> проверять факты по источникам</label>` +
     `Приоритетные темы (через запятую)<input id="cba-focus" class="inp" value="${esc((s.focus_topics || []).join(', '))}">` +
     `Запрещено<input id="cba-forb" class="inp" value="${esc(s.forbidden)}">` + _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
-  h += _cbCard('<div style="font-weight:600">🤖 Живой агент в чате</div>' +
-    _cbHint('Отвечает участникам в группе на вопросы по базе знаний — без команд. Если в базе ответа нет, молчит. Отвечает не чаще раза в ~25 секунд на чат, со ссылками на источники.') +
-    `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-live" ${s.live_answers ? 'checked' : ''}> включить живого агента</label>` +
-    `Когда отвечать<select id="cba-livemode" class="inp">${[['mentions', 'только когда обратились к боту (@упоминание или реплай)'], ['questions', 'на любой вопрос в чате']].map(([v, l]) => `<option value="${v}"${s.live_mode === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>` +
-    _cbHint('Агент отвечает только по одобренной базе знаний. Чтобы ему было что отвечать, наполните её во вкладке «Знания» (импорт архива) и «Контент-студия».') +
-    _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
+  h += cbLiveAgentCard(s);
   h += '<div class="sec">Источники новостей (RSS/Atom)</div>' + _cbCard(
     ((ai.sources || []).length ? ai.sources.map(x => `<div>• ${esc(x.title || x.url)} <span style="color:var(--hint)">${x.last_error ? '⚠️ ' + esc(x.last_error) : x.last_fetch_at ? 'ок, ' + _cbDate(x.last_fetch_at) : 'ещё не читался'}</span> ${UI.button('🗑', 'cbSourceDel', x.id)}</div>`).join('') : _cbHint('Источников нет.')) +
     'Ссылка на ленту<input id="cba-src-url" class="inp" placeholder="https://…/rss">Название<input id="cba-src-title" class="inp">' + _cbBtn('➕ Добавить источник', 'cbSourceAdd()', 'sec'));
@@ -1553,6 +1548,7 @@ async function cbAiSettingsSave() {
     digest_section: _cbVal('cba-sec'), tone: _cbVal('cba-tone'), audience: _cbVal('cba-aud'), length: _cbVal('cba-len'),
     emoji: _cbChk('cba-emoji'), fact_check: _cbChk('cba-fc'), forbidden: _cbVal('cba-forb'),
     live_answers: _cbChk('cba-live'), live_mode: _cbVal('cba-livemode'),
+    live_relay: _cbChk('cba-relay'), relay_share: _cbChk('cba-share'),
     focus_topics: _cbVal('cba-focus').split(',').map(x => x.trim()).filter(Boolean)};
   try { await api(_cbPath('/ai/settings'), {method: 'PUT', body: JSON.stringify(body)}); toast('✅ Настройки сохранены'); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
@@ -1862,7 +1858,7 @@ async function cbPaneAgents() {
     {ico: '📥', label: 'Ждут решения', value: open},
     {ico: '✅', label: 'Применено', value: d.agents.reduce((n, a) => n + a.applied, 0)},
   ]);
-  h += _cbCard(_cbHint('Каждый агент читает реальные данные сообщества и предлагает действия с объяснением. Публикация и письма людям — только после вашего решения. «Авто» применяет само лишь безопасное: черновики и сводки, которые всё равно проходят согласование.'));
+  h += _cbCard(_cbHint('Каждый агент читает реальные данные сообщества и предлагает действия с объяснением. Публикация и письма людям — только после вашего решения. «Авто» применяет само лишь безопасное: черновики и сводки, которые всё равно проходят согласование. Куратор знаний решает сам: что принять в базу, что отклонить и что устарело. Причина каждого решения остаётся в журнале.'));
   h += '<div class="sec">Команда</div><div class="lst">';
   d.agents.forEach((a, i) => {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(a.emoji + ' ' + a.title)}${a.proposed ? ' · 📥 ' + a.proposed : ''}</div>` +
@@ -2066,6 +2062,7 @@ async function cbPaneBrain() {
     {ico: '⏳', label: 'Устарело', value: st.kb_stale},
   ]);
   h += cbBrainImportHtml(d);
+  h += '<div id="cb-questions"></div>';
   h += _cbCard('<div style="font-weight:600">Где собирать знания</div>' +
     _cbHint(`Коллективный разум сохраняет сообщения ТОЛЬКО из отмеченных разделов и только на ${st.retention_days} дней — чтобы куратор знаний извлёк из них материалы со ссылкой на источник. Остальная переписка не сохраняется. Сообщите участникам об этом в правилах раздела.`) +
     _cbSections().filter(x => x.enabled !== false).map(x => `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" class="cb-brain-sec" value="${esc(x.key)}"${on.has(x.key) ? ' checked' : ''}> ${esc((x.emoji || '') + ' ' + x.title)}</label>`).join('') +
@@ -2080,6 +2077,7 @@ async function cbPaneBrain() {
   }
   h += _cbCard(_cbHint('Извлечение знаний, обновление устаревшего и поиск противоречий делает агент «Куратор знаний» — во вкладке «Администрация».') + _cbBtn('🧑‍💼 Открыть администрацию', "cbTab('agents')", 'sec'));
   _cbPane(h);
+  cbLoadQuestions();
 }
 async function cbBrainSave() {
   const keys = Array.from(document.querySelectorAll('.cb-brain-sec')).filter(x => x.checked).map(x => x.value);
@@ -2111,7 +2109,7 @@ function cbBrainImportHtml(d) {
     '<input id="cb-brain-files" type="file" multiple accept=".json,application/json" aria-label="Архивы переписки Telegram" style="width:100%;max-width:100%;min-width:0;margin:8px 0">' +
     _cbBtn('📥 Загрузить архив', 'cbBrainUploadArchive(this)') +
     '<div id="cb-brain-import-result" role="status" aria-live="polite"></div>' +
-    _cbHint('После загрузки архив ждёт отдельного разрешения на разбор ИИ. Знания станут доступны участникам после одобрения материалов в «Администрации».'));
+    _cbHint('После загрузки архив ждёт отдельного разрешения на разбор ИИ. Что войдёт в базу, решает куратор знаний; его решения с причинами видны в «Администрации».'));
   if (sources.length) {
     h += '<div class="lst">' + sources.map((s,i) =>
       '<div class="row"><div class="row-body" style="min-width:0;overflow-wrap:anywhere"><div class="row-title">' + esc(s.title) +
@@ -2171,7 +2169,7 @@ async function cbBrainScheduleArchive(button) {
   const context = cbBrainArchiveContext();
   if (!context.active() || CB.brainWrite?.scope === context.scope) return;
   const calls = (CB.brainSources || []).reduce((n,s) => n + Number(s.calls_left || 0), 0);
-  if (!await askConfirm('Разрешить передачу архива подключённой ИИ-модели и ежечасный разбор куратором? Оценка — до ' + calls + ' вызовов для оставшихся фрагментов. Материалы сначала попадут вам на проверку.')) return;
+  if (!await askConfirm('Разрешить передачу архива подключённой ИИ-модели и ежечасный разбор куратором? Оценка — до ' + calls + ' вызовов для оставшихся фрагментов. Что войдёт в базу, куратор решит сам.')) return;
   if (!context.active() || CB.brainWrite?.scope === context.scope) return;
   const task = {scope:context.scope}; CB.brainWrite = task;
   button.disabled = true;
