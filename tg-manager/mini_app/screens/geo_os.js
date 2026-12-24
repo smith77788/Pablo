@@ -25,7 +25,7 @@ let _go = null, _goRefs = [], _goTimer = 0;
 SCREEN_MODULES.geo.tabs.push({key: 'project', label: '🧭 Проект сети', sid: 's-geoos', open: () => openGeoOs()});
 
 // Адреса ресурсов приходят из данных и в обработчик попадают только номером.
-function goRef(value) {
+function goId(value) {
   const at = _goRefs.indexOf(value);
   return at >= 0 ? at : _goRefs.push(value) - 1;
 }
@@ -37,6 +37,11 @@ function goCount(n, one, few, many) { return `${UI.num(n)} ${plural(n, one, few,
 
 function _goScreen(sid, title, bar) {
   if (document.getElementById(sid)) return;
+  if (!document.getElementById('goCss')) {
+    const css = document.createElement('link');
+    Object.assign(css, {id: 'goCss', rel: 'stylesheet', href: 'geo_os.css'});
+    document.head.append(css);
+  }
   const el = document.createElement('div');
   el.className = 'screen go-screen';
   el.id = sid;
@@ -330,7 +335,7 @@ function _goMap() {
     (p.trouble.get(p.focus) ? `<button type="button" class="go-state is-missing${p.filter === 'trouble' ? ' on' : ''}" aria-pressed="${p.filter === 'trouble'}" onclick="${UI.call('goFilter', 'trouble')}">
       <i aria-hidden="true">!</i>Нужно решить <b>${UI.num(p.trouble.get(p.focus))}</b></button>` : '');
   const crumbs = _goPath(p.focus).map((n, i, all) => i === all.length - 1 ? `<b aria-current="page">${UI.esc(n.title)}</b>`
-    : goBtn(UI.esc(n.title), 'go-crumb', 'goFocus', goRef(n.address))).join('<span aria-hidden="true">›</span>');
+    : goBtn(UI.esc(n.title), 'go-crumb', 'goFocus', goId(n.address))).join('<span aria-hidden="true">›</span>');
   const shown = kids.slice(p.page * GO_PAGE, (p.page + 1) * GO_PAGE), pages = Math.ceil(kids.length / GO_PAGE);
   let list;
   if (p.filter) {
@@ -343,10 +348,10 @@ function _goMap() {
   return `<div class="go-crumbs">${crumbs}</div>
     <div class="go-states">${legend}</div>
     ${_goGraph(node, shown)}
-    ${pages > 1 ? `<div class="go-pager">${p.page ? goBtn('←', 'btn btn-s', 'goFocus', goRef(p.focus), p.page - 1) : '<span></span>'}
+    ${pages > 1 ? `<div class="go-pager">${p.page ? goBtn('←', 'btn btn-s', 'goFocus', goId(p.focus), p.page - 1) : '<span></span>'}
       <span class="go-dim">${p.page * GO_PAGE + 1}–${p.page * GO_PAGE + shown.length} из ${UI.num(kids.length)}</span>
-      ${p.page + 1 < pages ? goBtn('→', 'btn btn-s', 'goFocus', goRef(p.focus), p.page + 1) : '<span></span>'}</div>` : ''}
-    <div class="go-actions">${goBtn(`Настроить «${UI.esc(node.title)}»`, 'btn btn-s', 'goLayerSheet', goRef(p.focus))}</div>
+      ${p.page + 1 < pages ? goBtn('→', 'btn btn-s', 'goFocus', goId(p.focus), p.page + 1) : '<span></span>'}</div>` : ''}
+    <div class="go-actions">${goBtn(`Настроить «${UI.esc(node.title)}»`, 'btn btn-s', 'goLayerSheet', goId(p.focus))}</div>
     ${list}
     ${d.twin.orphans.length ? `<div class="sec">Созданы раньше, в проекте их больше нет: ${UI.num(d.twin.orphans.length)}</div>
       <div class="go-list">${d.twin.orphans.map(o => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(o.title)}</b>
@@ -366,11 +371,11 @@ function _goChip(state) {
 
 function _goRow(n) {
   const bad = _go.trouble.get(n.address), c = _go.changes.get(n.address);
-  if (n.level === 'resource') return `<button type="button" class="go-row" onclick="${UI.call('goNode', goRef(n.address))}">
+  if (n.level === 'resource') return `<button type="button" class="go-row" onclick="${UI.call('goNode', goId(n.address))}">
     <span class="go-row-ico" aria-hidden="true">${GO_KINDS[n.kind]}</span><span class="go-row-main"><b>${UI.esc(n.title)}</b>
     <span class="go-dim">${UI.esc(c?.conflicts[0]?.text || n.evidence.reason)}</span></span>${_goChip(n.evidence.state)}</button>`;
   const total = goTotal(n);
-  return `<button type="button" class="go-row" onclick="${UI.call('goFocus', goRef(n.address))}">
+  return `<button type="button" class="go-row" onclick="${UI.call('goFocus', goId(n.address))}">
     <span class="go-row-main"><b>${UI.esc(n.title)}</b>${_goMix(n.counts, total)}
     <span class="go-dim">Подтверждено ${UI.num(n.counts.confirmed)} из ${UI.num(total)}</span></span>
     ${bad ? `<span class="go-tag is-bad">${UI.num(bad)}</span>` : ''}<span class="chev">›</span></button>`;
@@ -420,14 +425,14 @@ function _goGraph(node, kids) {
   const dots = at.map(({n, x, y, r}) => {
     const resource = n.level === 'resource', bad = _go.trouble.get(n.address), total = goTotal(n);
     const say = `${n.title}: ` + (resource ? GO_STATES[n.evidence.state].title : `подтверждено ${n.counts.confirmed} из ${total}`) + (bad ? `, нужно решить ${bad}` : '');
-    const go = UI.call(resource ? 'goNode' : 'goFocus', goRef(n.address));
+    const go = UI.call(resource ? 'goNode' : 'goFocus', goId(n.address));
     return `<g transform="translate(${x} ${y})"><g class="go-node" role="button" tabindex="0" aria-label="${UI.esc(say)}" onclick="${go}" onkeydown="if(event.key==='Enter')${go}">
       <circle class="go-hit" r="30"/><circle class="go-disc" r="${r}"/>${_goRing(r, goCounts(n), total)}
       <text class="go-num" dy="5">${resource ? GO_KINDS[n.kind] : UI.num(total)}</text>
       ${bad ? `<circle class="go-badge" cx="${r - 2}" cy="${2 - r}" r="8"/><text class="go-badge-t" x="${r - 2}" y="${5.5 - r}">!</text>` : ''}
       <text class="go-label" y="${r + 15}">${_goCut(resource ? n.component_title : n.title, w < 340 ? 11 : 13)}</text></g></g>`;
   }).join('');
-  const total = goTotal(node), me = UI.call('goLayerSheet', goRef(node.address));
+  const total = goTotal(node), me = UI.call('goLayerSheet', goId(node.address));
   return `<svg class="go-graph${_go.anim ? ' is-enter' : ''}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="group" aria-label="Карта: ${UI.esc(node.title)}">
     <defs><marker id="goArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="go-arrow" d="M0 0L8 4L0 8z"/></marker></defs>
     ${edges}${needs}${dots}

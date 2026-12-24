@@ -143,16 +143,20 @@ def setup_routes(app: web.Application, pool) -> None:
         draft = await compute(model.normalize, body["design"]) if body.get("design") is not None else None
         return await store.snapshot(pool, uid, project, draft)
 
+    @guard
     async def projects(request, uid, _project, _body):
         return {"projects": await store.list_projects(pool, uid)}
 
+    @guard
     async def create(request, uid, _project, body):
         design = await compute(model.normalize, body.get("design") or {})
         return {"id": await store.create_project(pool, uid, _line(body.get("name"), "Название", 120), design, _key(body))}
 
+    @guard
     async def import_plan(request, uid, _project, body):
         return {"id": await store.import_plan(pool, uid, _number(body.get("plan_id"), "план"), _key(body))}
 
+    @guard
     async def places(request, uid, _project, body):
         preset, text = body.get("preset") or "", body.get("text") or ""
         if not isinstance(preset, str) or not isinstance(text, str) or len(text) > 60_000:
@@ -162,8 +166,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as exc:
             raise BadRequest(str(exc)) from None
 
+    @guard
     async def objects(request, uid, _project, _body):
-        kind, query = request.query.get("kind", ""), request.query.get("q", "").strip().removeprefix("@")[:100]
+        kind, query = request.query.get("kind") or "", (request.query.get("q") or "").strip().removeprefix("@")[:100]
         if kind not in model.KINDS:
             raise BadRequest("Неизвестный тип ресурса")
         limit, offset = _list_limit(request, 50, 200), _list_offset(request)
@@ -182,56 +187,68 @@ def setup_routes(app: web.Application, pool) -> None:
         return {"total": rows[0]["total"] if rows else offset,
                 "objects": [{k: r[k] for k in ("id", "title", "username")} for r in rows]}
 
+    @guard
     async def view(request, uid, project, body):
         # Черновик с экрана считается тем же кодом, что сохранённая версия, и не сохраняется.
         data = await snapshot(uid, project, body)
         return {"project": data["project"], "approval": data["approval"],
                 **await compute(_view, data["design"], data["facts"], data["head"])}
 
+    @guard
     async def resource(request, uid, project, body):
         address = _line(body.get("address"), "Ресурс", 200)
         data = await snapshot(uid, project, body)
         return {**await compute(_resource, data["design"], data["facts"], address),
                 "events": await store.journal(pool, uid, project, 10, address=address)}
 
+    @guard
     async def save(request, uid, project, body):
         design = await compute(model.normalize, body.get("design"))
         note = _line(body.get("note") or "", "Пометка", 200, required=False)
         return await store.save_version(pool, uid, project, _number(body.get("base_no"), "версия"), design, note)
 
+    @guard
     async def archive(request, uid, project, _body):
         await store.archive_project(pool, uid, project)
         return {"ok": True}
 
+    @guard
     async def advice(request, uid, project, body):
         data = await snapshot(uid, project, body)
         return await compute(copilot.advise, data["design"], data["facts"])
 
+    @guard
     async def simulate(request, uid, project, body):
         data = await snapshot(uid, project, body)
         return {"scenarios": await compute(simulator.run_all, data["design"], data["facts"])}
 
+    @guard
     async def ask(request, uid, project, body):
         question = _line(body.get("question"), "Вопрос", 1000)
         data = await snapshot(uid, project, {})
         events = await store.journal(pool, uid, project, 30)
         return await copilot.ask(uid, question, data["design"], data["facts"], events)
 
+    @guard
     async def versions(request, uid, project, _body):
         return await store.list_versions(pool, uid, project, _list_limit(request, 30, 100), _list_offset(request))
 
+    @guard
     async def compare(request, uid, project, _body):
         return await store.compare(pool, uid, project, _number(request.query.get("from"), "версия"),
                                    _number(request.query.get("to"), "версия"))
 
+    @guard
     async def restore_preview(request, uid, project, _body):
         return await store.restore_preview(pool, uid, project, _number(request.match_info["version_no"], "версия"))
 
+    @guard
     async def restore(request, uid, project, body):
         return {"version_no": await store.restore(
             pool, uid, project, _number(request.match_info["version_no"], "версия"),
             _number(body.get("base_no"), "версия"))}
 
+    @guard
     async def approve(request, uid, project, body):
         digest, addresses = body.get("digest"), body.get("addresses")
         if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
@@ -241,15 +258,19 @@ def setup_routes(app: web.Application, pool) -> None:
             raise BadRequest("Не выбрано ни одного изменения")
         return {"approval": await store.approve(pool, uid, project, digest, addresses)}
 
+    @guard
     async def approval(request, uid, project, _body):
         return await store.reproduce(pool, uid, project, _number(request.match_info["approval_id"], "подтверждение", 2**63))
 
+    @guard
     async def launch(request, uid, project, body):
         return await store.launch(pool, uid, project, _number(body.get("approval_id"), "подтверждение", 2**63))
 
+    @guard
     async def observe(request, uid, project, _body):
         return {"changed": await store.observe(pool, uid, project)}
 
+    @guard
     async def journal(request, uid, project, _body):
         before = request.query.get("before")
         limit = _list_limit(request, 50, 200)
@@ -257,35 +278,37 @@ def setup_routes(app: web.Application, pool) -> None:
                                      request.query.get("address") or None)
         return {"events": events, "has_more": len(events) == limit}
 
+    @guard
     async def bind(request, uid, project, body):
         await store.bind(pool, uid, project, _line(body.get("address"), "Ресурс", 200),
                          _number(body.get("managed_id"), "объект"))
         return {"ok": True}
 
+    @guard
     async def unbind(request, uid, project, body):
         await store.unbind(pool, uid, project, _line(body.get("address"), "Ресурс", 200))
         return {"ok": True}
 
-    app.router.add_get("/api/miniapp/geo_os/projects", guard(projects))
-    app.router.add_post("/api/miniapp/geo_os/projects", guard(create))
-    app.router.add_post("/api/miniapp/geo_os/import", guard(import_plan))
-    app.router.add_post("/api/miniapp/geo_os/places", guard(places))
-    app.router.add_get("/api/miniapp/geo_os/objects", guard(objects))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/view", guard(view))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/resource", guard(resource))
-    app.router.add_put(r"/api/miniapp/geo_os/{project_id:\d+}", guard(save))
-    app.router.add_delete(r"/api/miniapp/geo_os/{project_id:\d+}", guard(archive))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/advice", guard(advice))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/simulate", guard(simulate))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/ask", guard(ask))
-    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/versions", guard(versions))
-    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/compare", guard(compare))
-    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/restore/{version_no:\d+}", guard(restore_preview))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/restore/{version_no:\d+}", guard(restore))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/approve", guard(approve))
-    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/approvals/{approval_id:\d+}", guard(approval))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/launch", guard(launch))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/observe", guard(observe))
-    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/journal", guard(journal))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/bind", guard(bind))
-    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/unbind", guard(unbind))
+    app.router.add_get("/api/miniapp/geo_os/projects", projects)
+    app.router.add_post("/api/miniapp/geo_os/projects", create)
+    app.router.add_post("/api/miniapp/geo_os/import", import_plan)
+    app.router.add_post("/api/miniapp/geo_os/places", places)
+    app.router.add_get("/api/miniapp/geo_os/objects", objects)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/view", view)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/resource", resource)
+    app.router.add_put("/api/miniapp/geo_os/{project_id}", save)
+    app.router.add_delete("/api/miniapp/geo_os/{project_id}", archive)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/advice", advice)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/simulate", simulate)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/ask", ask)
+    app.router.add_get("/api/miniapp/geo_os/{project_id}/versions", versions)
+    app.router.add_get("/api/miniapp/geo_os/{project_id}/compare", compare)
+    app.router.add_get("/api/miniapp/geo_os/{project_id}/restore/{version_no}", restore_preview)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/restore/{version_no}", restore)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/approve", approve)
+    app.router.add_get("/api/miniapp/geo_os/{project_id}/approvals/{approval_id}", approval)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/launch", launch)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/observe", observe)
+    app.router.add_get("/api/miniapp/geo_os/{project_id}/journal", journal)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/bind", bind)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/unbind", unbind)

@@ -60,7 +60,7 @@ function goBuilder() {
 
 function _goCities(net, countries) {
   return `${[...countries].map(([name, n]) => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(name)}</b><span class="go-dim">${goCount(n, 'город', 'города', 'городов')}</span></span>
-      ${goBtn('Убрать', 'btn btn-s', 'goDropCountry', goRef(name))}</div>`).join('')}
+      ${goBtn('Убрать', 'btn btn-s', 'goDropCountry', goId(name))}</div>`).join('')}
     <div class="go-actions">${goBtn('+ Из каталога', 'btn btn-p', 'goCatalog')}${goBtn('+ Списком', 'btn btn-s', 'goCityText')}</div>
     ${net.places.length ? '<p class="go-dim">Один город убирается из его карточки на карте.</p>' : ''}`;
 }
@@ -122,11 +122,11 @@ async function _goCatalogLoad() {
   const cat = _goCat, seq = ++cat.seq;
   txt('goCat', goWait());
   try {
-    const d = await api(`/api/miniapp/geo_presets?cities=${encodeURIComponent(cat.key)}&limit=100&q=${encodeURIComponent(cat.q)}`);
+    const d = await api('/api/miniapp/geo_presets?' + new URLSearchParams({cities: cat.key, limit: '100', q: cat.q}));
     if (cat !== _goCat || seq !== cat.seq) return;
     cat.rows = d.cities;
     txt('goTop', cat.q ? '' : [5, 10, 25, 50].filter(n => n <= d.cities.length).map(n => goBtn(`${n} крупнейших`, 'chip', 'goCatalogTop', n)).join(''));
-    txt('goCat', d.cities.map((c, i) => `<label class="go-row"><input type="checkbox" ${cat.picked.has(c.city_id) ? 'checked' : ''} onchange="goCatalogPick(${i},this.checked)">
+    txt('goCat', d.cities.map((c, i) => `<label class="chk-row go-row"><input type="checkbox" ${cat.picked.has(c.city_id) ? 'checked' : ''} onchange="goCatalogPick(${i},this.checked)">
       <span class="go-row-main"><b>${UI.esc(c.city_native || c.city)}</b><span class="go-dim">${UI.esc(c.region_native || c.region || '')}</span></span>
       <span class="go-dim">${c.population ? UI.num(c.population) : ''}</span></label>`).join('') + UI.more({shown: d.cities.length, total: d.filtered_total}) || UI.empty('Город не нашёлся.'));
     _goPickedNote();
@@ -215,9 +215,9 @@ function goDragStart(ev, index) {
 }
 
 function goPartSheet(index) {
-  const net = _go.view.design, c = net.components[index], ref = goRef('component:' + c.key);
+  const net = _go.view.design, c = net.components[index], ref = goId('component:' + c.key);
   goSheet(c.title, `${_goSettingRows(ref, c.settings, ['name', 'username', 'about', 'first_post', 'role', 'right'])}
-    ${net.components.length > 1 ? `<div class="sec">Создавать после</div>${net.components.filter(x => x !== c).map(x => `<label class="go-row"><input type="checkbox" ${c.needs.includes(x.key) ? 'checked' : ''}
+    ${net.components.length > 1 ? `<div class="sec">Создавать после</div>${net.components.filter(x => x !== c).map(x => `<label class="chk-row go-row"><input type="checkbox" ${c.needs.includes(x.key) ? 'checked' : ''}
       onchange="goNeeds(${index},${net.components.indexOf(x)},this)"><span class="go-row-main"><b>${UI.esc(x.title)}</b></span></label>`).join('')}` : ''}
     <div class="go-actions">${goBtn('Переименовать', 'btn btn-s', 'goPartName', index)}${goBtn('Убрать компонент', 'btn btn-s', 'goPartDrop', index)}</div>`);
 }
@@ -301,7 +301,7 @@ function _goOverrides(net) {
   return (rows.slice(0, 60).map(([a, o]) => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(goWhere(a))}</b>
       <span class="go-dim">${o.skip === true ? 'исключено из сети' : o.skip === false ? 'возвращено в сеть' : ''}
       ${Object.entries(o.settings || {}).map(([k, v]) => `${GO_FIELDS[k].title}: ${UI.esc(goValue(k, v))}`).join('; ')}</span></span>
-      ${goBtn('✕', 'go-x', 'goOverrideDrop', goRef(a))}</div>`).join('') || '<p class="go-dim">Откройте страну, город или ресурс на карте и нажмите «Настроить».</p>') +
+      ${goBtn('✕', 'go-x', 'goOverrideDrop', goId(a))}</div>`).join('') || '<p class="go-dim">Откройте страну, город или ресурс на карте и нажмите «Настроить».</p>') +
     (rows.length > 60 ? UI.more({shown: 60, total: rows.length}) : '');
 }
 function goOverrideDrop(ref) {
@@ -326,8 +326,8 @@ function _goSettingRows(ref, own, keys) {
 function goLayerSheet(ref) {
   const p = _go, address = _goRefs[ref], net = p.view.design, [place, only] = address.split('#');
   const level = place.split(':')[0], geo = ['country', 'region', 'city'].includes(level), o = net.overrides[address] || {};
-  const scopes = geo && net.components.length > 1 ? `<div class="go-states">${goBtn('Все компоненты', 'chip' + (only ? '' : ' on'), 'goLayerSheet', goRef(place))}${net.components.map(c =>
-    goBtn(UI.esc(c.title), 'chip' + (only === c.key ? ' on' : ''), 'goLayerSheet', goRef(place + '#' + c.key))).join('')}</div>` : '';
+  const scopes = geo && net.components.length > 1 ? `<div class="go-states">${goBtn('Все компоненты', 'chip' + (only ? '' : ' on'), 'goLayerSheet', goId(place))}${net.components.map(c =>
+    goBtn(UI.esc(c.title), 'chip' + (only === c.key ? ' on' : ''), 'goLayerSheet', goId(place + '#' + c.key))).join('')}</div>` : '';
   goSheet(place === 'project' ? 'Настройки всей сети' : p.nodes.get(place)?.title || goWhere(place), `
     <p class="go-dim">${place === 'project' ? 'Действуют везде, где не задано своё.' : 'Действуют только здесь и сильнее общих.'}</p>${scopes}
     ${_goSettingRows(ref, _goLayer(net, address), Object.keys(GO_FIELDS))}
@@ -360,7 +360,7 @@ function goSetting(ref, key) {
     : f.long ? `<textarea class="inp" id="goValue" rows="5" aria-label="${f.title}">${UI.esc(value)}</textarea>`
       : `<input class="inp" id="goValue" value="${UI.esc(value)}" aria-label="${f.title}" autocapitalize="off" autocomplete="off">`;
   goSheet(f.title, `<p class="go-dim">Где действует: ${UI.esc(goWhere(address))}</p>${field}
-    ${f.tokens ? `<div class="go-states">${Object.entries(GO_TOKENS).map(([t, label]) => goBtn('+ ' + label, 'chip', 'goToken', goRef(t))).join('')}</div>` : ''}
+    ${f.tokens ? `<div class="go-states">${Object.entries(GO_TOKENS).map(([t, label]) => goBtn('+ ' + label, 'chip', 'goToken', goId(t))).join('')}</div>` : ''}
     ${f.hint ? `<p class="go-dim">${f.hint}</p>` : ''}
     <div class="go-actions">${goBtn('Применить', 'btn btn-p', 'goSettingSave', ref, key)}
       ${key in own ? goBtn('Как у общего', 'btn btn-s', 'goSettingSave', ref, key, 1) : ''}${node?.level === 'resource' ? goBtn('Назад', 'btn btn-s', 'goNode', ref) : ''}</div>`);

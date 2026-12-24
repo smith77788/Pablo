@@ -170,7 +170,7 @@ async def list_versions(pool, owner_id: int, project_id: int, limit: int, offset
                   (SELECT count(*) FROM geo_project_plans g
                     WHERE g.project_id=v.project_id AND g.version_no=v.version_no AND g.status='launched') AS launches
              FROM geo_project_versions v JOIN geo_projects p ON p.id=v.project_id
-            WHERE v.project_id=$1 AND p.owner_id=$2 ORDER BY v.version_no DESC LIMIT $3 OFFSET $4""",
+            WHERE v.project_id=$1 AND p.owner_id=$2 ORDER BY v.version_no DESC, v.project_id LIMIT $3 OFFSET $4""",
         project_id, owner_id, limit, offset)
     return {"total": rows[0]["total"] if rows else 0,
             "versions": [{**{k: r[k] for k in ("version_no", "source", "note", "restored_from", "launches")},
@@ -232,7 +232,7 @@ async def load_accounts(conn, owner_id: int, wanted: set[int]) -> dict:
 
     rows = await conn.fetch(
         """SELECT a.id, a.username, a.first_name, a.phone, a.is_active, a.acc_status, a.proxy_id,
-                  (a.session_str IS NOT NULL AND a.session_str<>'') AS has_session,
+                  (a.session_str IS NOT NULL AND a.session_str IS DISTINCT FROM '') AS has_session,
                   x.geo_country
              FROM tg_accounts a LEFT JOIN user_proxies x ON x.id=a.proxy_id AND x.owner_id=a.owner_id
             WHERE a.owner_id=$1 AND (a.id=ANY($2::int[]) OR a.id IN (
