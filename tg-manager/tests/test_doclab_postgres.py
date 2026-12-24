@@ -140,7 +140,7 @@ def test_a_new_version_rebuilds_only_what_changed_and_keeps_the_past():
         assert {k for k in now if now[k] != stamp.get(k)} == {"а-2", "а-9"}
         rec = await call("POST", f"/{pid}/record", {"key": "а-2"})
         assert rec["fields"]["цена"]["kind"] == "version" and "3\u00a0200" in rec["fields"]["цена"]["why"]
-        assert rec["log"][0]["fields"]["цена"]["text"].startswith("3\u00a0200")
+        assert rec["past"][0]["fields"]["цена"]["text"].startswith("3\u00a0200")
         # Доказательство неизменной записи указывает на новую строку новой версии и сходится.
         rec = await call("POST", f"/{pid}/record", {"key": "а-1"})
         s = rec["sources"][0]
@@ -239,7 +239,7 @@ def test_revoked_permission_leaves_no_trace_of_the_material():
         secret = _csv([("С-77", "Секретный шкаф", 77123, 3), *ROWS[:5]])
         mid = (await call("POST", f"/{pid}/material", {"text": secret, "origin": "given", "name": "Чужой"}))["material"]
         await call("POST", f"/{pid}/material", {"text": secret.replace("77123", "77321").replace("231369", "231963"), "material": mid})
-        assert (await call("POST", f"/{pid}/record", {"key": "с-77"}))["log"]
+        assert (await call("POST", f"/{pid}/record", {"key": "с-77"}))["past"]
         await call("POST", f"/{pid}/revoke", {"material": mid})
         for t in ("dl_versions", "dl_rows", "dl_results", "dl_entities", "dl_entity_log", "dl_schemas"):
             left = await pool.fetchval(f"SELECT COUNT(*) FROM {t} t WHERE lower(t::text) LIKE '%77123%' OR lower(t::text) LIKE '%77321%' OR lower(t::text) LIKE '%секретный%'")

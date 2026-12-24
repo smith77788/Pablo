@@ -550,7 +550,7 @@ async def record(pool: Any, owner: int, pid: int, key: str) -> dict[str, Any]:
     return {"key": key, "fields": _show(sc["body"], _js(e["body"])), "independent": len(heads),
             "sources": [{"material": r["material_id"], "title": r["title"], "n": r["n"], "old": r["age"] > 1, "version": r["version_id"], "i": r["i"],
                          "copy": str(r["material_id"]) in fam, "fields": show_row(sc["body"], _js(r["body"]))} for r in rows],
-            "log": [{"at": x["created_at"].isoformat(), "fields": _show(sc["body"], _js(x["body"]))} for x in log]}
+            "past": [{"at": x["created_at"].isoformat(), "fields": _show(sc["body"], _js(x["body"]))} for x in log]}
 
 
 async def _evidence(conn: Any, owner: int, pid: int, version: int) -> dict[str, Any]:

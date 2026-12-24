@@ -37,7 +37,7 @@ function openDocLab(what, arg) {
   const sw = (id, text, on) => `<label class="dl-lbl sw"><input type="checkbox" id="${id}"${on ? ' checked' : ''}> <span>${esc(text)}</span></label>`;
   const day = s => new Date(s).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 
-  function css() {
+  function dlCss() {
     if ($('dlCss')) return;
     const st = document.createElement('style');
     st.id = 'dlCss';
@@ -73,33 +73,33 @@ function openDocLab(what, arg) {
     document.head.appendChild(st);
   }
 
-  function screen(id, title) {
+  function dlScreen(id, title) {
     if ($(id)) return;
     const el = document.createElement('div');
     el.className = 'screen';
     el.id = id;
     el.innerHTML = `<div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
       <div class="hdr-title" id="${id}-t">${esc(title)}</div></div><div class="sub-sb"><div id="${id}-b">${spin}</div></div>`;
-    el.addEventListener('click', click);
+    el.addEventListener('click', dlClick);
     el.addEventListener('change', e => { if (e.target.id === 'dlFind') { S.q = e.target.value.trim(); records(); } });
     document.body.appendChild(el);
   }
 
-  function sheet(title, html) {
-    closeSheet();
+  function dlSheet(title, html) {
+    dlCloseSheet();
     const el = document.createElement('div');
     el.className = 'dl-sh';
     el.id = 'dlSheet';
     el.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="dl-top" style="margin-bottom:8px">
       <h3>${esc(title)}</h3>${ib('✕', 'close', '', 'Закрыть')}</div>${html}</div>`;
-    el.addEventListener('click', e => { if (e.target === el) act.close(); else click(e); });
+    el.addEventListener('click', e => { if (e.target === el) act.close(); else dlClick(e); });
     el.addEventListener('input', () => { S.dirty = true; });
     document.body.appendChild(el);
   }
-  function closeSheet() { const el = $('dlSheet'); if (el) el.remove(); S.dirty = false; }
+  function dlCloseSheet() { const el = $('dlSheet'); if (el) el.remove(); S.dirty = false; }
 
   // Одно нажатие — одно действие: пока ответа нет, кнопка заперта.
-  async function click(e) {
+  async function dlClick(e) {
     const el = e.target.closest('[data-a]');
     if (!el || el.disabled || !act[el.dataset.a]) return;
     el.disabled = true;
@@ -115,7 +115,7 @@ function openDocLab(what, arg) {
   const name = f => (S.d.fields.find(x => x.id === f) || {title: f}).title;
 
   // ── Список ────────────────────────────────────────────────────────────────
-  async function loadList() {
+  async function dlLoadList() {
     const box = $('s-doclab-b');
     let d;
     try { d = await get(''); }
@@ -134,29 +134,29 @@ function openDocLab(what, arg) {
   const live = () => S.d.materials.filter(m => !m.revoked);
   const asks = () => live().flatMap(m => m.result ? m.result.questions.map(q => ({...q, m})) : []);
 
-  async function load() {
+  async function dlLoad() {
     const n = ++S.seq, box = $('s-doclabp-b');
     let d, ref;
     try { [d, ref] = await Promise.all([get(P('')), S.ref || get('')]); }
     catch (e) { if (n === S.seq) box.innerHTML = errHtml(errRu(e), "openDocLab('project')"); return; }
     if (n !== S.seq) return;
     S.d = d; S.ref = ref;
-    draw();
+    dlDraw();
   }
 
-  function draw() {
+  function dlDraw() {
     const d = S.d, q = asks().length;
     $('s-doclabp-t').textContent = '📑 ' + d.title;
     const tabs = [['build', '🧱 Сборка'], ...(d.status === 'draft' ? [] : [['data', '📋 Результат'], ['ask', '❓ Вопросы' + (q ? ' ' + q : '')]]),
       ['files', '📎 Материалы'], ['lab', '🧪 Надёжность']];
     if (!tabs.some(t => t[0] === S.tab)) S.tab = 'build';
     $('s-doclabp-b').innerHTML = chips(tabs, S.tab, 'tab') + '<div id="dlPane"></div><div style="height:24px"></div>';
-    ({build, data, ask, files, lab})[S.tab]();
+    ({build: dlBuild, data, ask, files, lab})[S.tab]();
   }
   const pane = html => { const p = $('dlPane'); if (p) p.innerHTML = html; };
 
   // Сборка: цепочка блоков, у каждого — предпросмотр и состояние.
-  function build() {
+  function dlBuild() {
     const d = S.d, ms = live();
     const draft = d.status === 'draft' ? block('', card(`<b>Проверьте правила</b>${hint('Пока вы не нажали «Запустить», ничего не извлекается.')}`
       + [...d.missing.map(t => `В материале не нашлось: ${t}`), ...d.unclear.map(t => `Не понял: ${t}`)].map(t => `<div class="dl-hint">⚠️ ${esc(t)}</div>`).join('')
@@ -223,7 +223,8 @@ function openDocLab(what, arg) {
         + `<div class="dl-vals">${fs.filter(f => f !== head).map(cell).join('')}</div>`
         + (d.mode === 'rows' ? '' : `<div class="dl-acts">${btn(r.open ? `Разобрать расхождения (${r.open})` : 'Источники и история', 'rec', i)}</div>`), r.open ? 'warn' : '');
     };
-    box.innerHTML = block(`Записей: ${d.total}`, S.items.length ? S.items.map(one).join('') : UI.empty(S.q || S.open ? 'Ничего не нашлось.' : 'Записей нет.'))
+    const title = 'Записей: ' + d.total;
+    box.innerHTML = block(title, S.items.length ? S.items.map(one).join('') : UI.empty(S.q || S.open ? 'Ничего не нашлось.' : 'Записей нет.'))
       + (S.items.length < d.total ? `<div class="dl-acts" style="padding:0 16px">${btn(`Показать ещё (${S.items.length} из ${d.total})`, 'more')}</div>` : '');
   }
 
@@ -273,9 +274,9 @@ function openDocLab(what, arg) {
     const s = await get(P('/schema'));
     if (change(s) === false) return;
     await post(P('/schema'), {base: s.schema_id, schema: s.schema, chain: s.chain, reason});
-    closeSheet();
+    dlCloseSheet();
     S.twin = null;
-    await load();
+    await dlLoad();
   }
 
   const fileForm = first => (first ? lbl('Что извлечь', `<textarea class="inp" id="dlGoal" rows="3" maxlength="1000" placeholder="Название, цена, количество, сумма и дата поставки">${esc(S.said || '')}</textarea>`) : '')
@@ -293,29 +294,30 @@ function openDocLab(what, arg) {
   }
 
   const act = {
-    async close() { if (S.dirty && !await askConfirm('Закрыть без сохранения?')) return; closeSheet(); },
-    tab(v) { S.tab = v; draw(); },
+    async close() { if (S.dirty && !await askConfirm('Закрыть без сохранения?')) return; dlCloseSheet(); },
+    tab(v) { S.tab = v; dlDraw(); },
     async open(v) {
       Object.assign(S, {pid: v, tab: 'build', q: '', open: false, twin: null, d: null});
-      screen('s-doclabp', '📑 Разбор');
+      dlScreen('s-doclabp', '📑 Разбор');
       $('s-doclabp-b').innerHTML = spin;
       push('s-doclabp');
-      await load();
+      await dlLoad();
     },
-    new() { sheet('Новый разбор', fileForm(true) + originSel() + `<div class="dl-acts">${btn('Собрать правила', 'create', '', 'btn-p')}</div>`); },
+    new() { dlSheet('Новый разбор', fileForm(true) + originSel() + `<div class="dl-acts">${btn('Собрать правила', 'create', '', 'btn-p')}</div>`); },
     async create() {
       const r = await post('', form({goal: val('dlGoal').trim()}));
-      closeSheet();
-      loadList();
+      dlCloseSheet();
+      dlLoadList();
       await act.open(r.id);
     },
-    async start() { await post(P('/start')); S.tab = 'data'; await load(); if (asks().length) toast('Есть вопросы: ' + asks().length); },
-    goal() { sheet('Описать иначе', lbl('Что извлечь', `<textarea class="inp" id="dlGoal" rows="3" maxlength="1000">${esc(S.d.goal)}</textarea>`)
+    async start() { await post(P('/start')); S.tab = 'data'; await dlLoad(); if (asks().length) toast('Есть вопросы: ' + asks().length); },
+    goal() { dlSheet('Описать иначе', lbl('Что извлечь', `<textarea class="inp" id="dlGoal" rows="3" maxlength="1000">${esc(S.d.goal)}</textarea>`)
       + `<div class="dl-acts">${btn('Показать правила', 'compile', '', 'btn-p')}</div><div id="dlNew"></div>`); },
     async compile() {
       const r = await post(P('/compile'), {goal: val('dlGoal')});
       S.next = r.schema;
-      $('dlNew').innerHTML = r.schema.fields.map(f => hint(`${f.key ? '🔑 ' : ''}${f.title}: ${S.ref.types[f.type]}. ${f.why}`)).join('')
+      const rules = r.schema.fields.map(f => hint((f.key ? '🔑 ' : '') + f.title + ': ' + S.ref.types[f.type] + '. ' + f.why)).join('');
+      $('dlNew').innerHTML = rules
         + [...r.missing.map(t => 'Не нашлось: ' + t), ...r.unclear.map(t => 'Не понял: ' + t)].map(t => hint('⚠️ ' + t)).join('')
         + `<div class="dl-acts">${btn('Заменить схему', 'swap', '', 'btn-p')}</div>`;
     },
@@ -329,7 +331,7 @@ function openDocLab(what, arg) {
     },
     field(id) {
       const f = S.d.fields.find(x => x.id === id) || {title: '', type: 'text'};
-      sheet(id ? 'Поле «' + f.title + '»' : 'Новое поле', lbl('Название', `<input class="inp" id="dlName" maxlength="60" value="${esc(f.title)}">`)
+      dlSheet(id ? 'Поле «' + f.title + '»' : 'Новое поле', lbl('Название', `<input class="inp" id="dlName" maxlength="60" value="${esc(f.title)}">`)
         + lbl('Тип', `<select class="sel" id="dlType">${opts(S.ref.types, f.type)}</select>`)
         + lbl('Как ещё называется в источниках, через запятую', `<input class="inp" id="dlHints" value="${esc((f.hints || []).map(h => h.replace(/,/g, ' ')).join(', '))}">`)
         + sw('dlKey', 'Ключ: по этому полю узнавать одну и ту же запись', f.key) + sw('dlReq', 'Обязательное', f.required) + hint(f.why)
@@ -352,7 +354,7 @@ function openDocLab(what, arg) {
     norm() {
       const fs = S.d.fields.filter(f => ['text', 'code'].includes(f.type));
       if (!fs.length) return toast('Текстовых полей нет: числа, деньги и даты уже приведены к одному виду');
-      sheet('Нормализация', lbl('Поле', `<select class="sel" id="dlF">${fs.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select>`)
+      dlSheet('Нормализация', lbl('Поле', `<select class="sel" id="dlF">${fs.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select>`)
         + lbl('Что сделать', `<select class="sel" id="dlHow">${opts(S.ref.norms)}</select>`)
         + lbl('Словарь замен, если выбран: по строке «было = стало»', '<textarea class="inp" id="dlMap" rows="3"></textarea>')
         + `<div class="dl-acts">${btn('Добавить блок', 'normSave', '', 'btn-p')}</div>`);
@@ -369,7 +371,7 @@ function openDocLab(what, arg) {
     move: v => edit(s => { const [i, k] = v.split(':').map(Number); [s.chain[i], s.chain[i + k]] = [s.chain[i + k], s.chain[i]]; }, 'Порядок блоков'),
     rules(i) {
       const b = S.d.chain[i];
-      sheet('Правила проверки', b.rules.map((r, k) => `<div class="dl-top"><b>${esc(name(r.field))} ${esc(S.ref.rules[r.rule])} ${esc([].concat(r.value || '').join(', '))}</b>${ib('✕', 'ruleDel', i + ':' + k, 'Удалить правило')}</div>`).join('')
+      dlSheet('Правила проверки', b.rules.map((r, k) => `<div class="dl-top"><b>${esc(name(r.field))} ${esc(S.ref.rules[r.rule])} ${esc([].concat(r.value || '').join(', '))}</b>${ib('✕', 'ruleDel', i + ':' + k, 'Удалить правило')}</div>`).join('')
         + lbl('Поле', `<select class="sel" id="dlF">${S.d.fields.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select>`)
         + lbl('Условие', `<select class="sel" id="dlRule">${opts(S.ref.rules)}</select>`)
         + lbl('Значение: число или список через запятую', '<input class="inp" id="dlVal">')
@@ -379,7 +381,7 @@ function openDocLab(what, arg) {
     ruleDel: v => edit(s => { const [i, k] = v.split(':').map(Number); s.chain[i].rules.splice(k, 1); }, 'Правило проверки'),
     exp(i) {
       const b = S.d.chain[i];
-      sheet('Экспорт', lbl('Формат', `<select class="sel" id="dlFmt">${opts(S.ref.formats, b.format)}</select>`)
+      dlSheet('Экспорт', lbl('Формат', `<select class="sel" id="dlFmt">${opts(S.ref.formats, b.format)}</select>`)
         + (S.d.personal.length ? sw('dlPers', 'Включить личные данные: ' + S.d.personal.map(name).join(', '), b.personal) : '')
         + hint('Спорные значения выгружаются пустыми, причина — в колонке «Замечания».') + `<div class="dl-acts">${btn('Сохранить', 'expSave', i, 'btn-p')}</div>`);
     },
@@ -387,41 +389,41 @@ function openDocLab(what, arg) {
     save: v => openTicketLink(`${B}${P('/export')}?format=${encodeURIComponent(v)}`),
     async history() {
       const d = await get(P('/history'));
-      sheet('Версии схемы', d.versions.map(v => row(`${v.reason}${v.now ? ' · действует' : ''}`, `${day(v.created_at)} · полей ${v.fields}, блоков ${v.blocks}`, v.now ? 'close' : 'restore', v.id)).join(''));
+      dlSheet('Версии схемы', d.versions.map(v => row(`${v.reason}${v.now ? ' · действует' : ''}`, `${day(v.created_at)} · полей ${v.fields}, блоков ${v.blocks}`, v.now ? 'close' : 'restore', v.id)).join(''));
     },
     async restore(v) {
       if (!await askConfirm('Вернуть эту версию схемы? Текущая останется в истории.')) return;
       await post(P('/schema'), {base: S.d.schema_id, restore: Number(v)});
-      closeSheet();
-      await load();
+      dlCloseSheet();
+      await dlLoad();
     },
     async del() {
       if (!await askConfirm('Удалить разбор вместе с материалами и результатом? Вернуть будет нельзя.')) return;
       await api(B + P(''), {method: 'DELETE'});
       back();
-      await loadList();
+      await dlLoadList();
     },
 
     // Материалы и ответы
-    file(mid) { sheet(mid ? 'Новая версия материала' : 'Добавить материал', fileForm(false) + (mid ? '' : originSel())
+    file(mid) { dlSheet(mid ? 'Новая версия материала' : 'Добавить материал', fileForm(false) + (mid ? '' : originSel())
       + `<div class="dl-acts">${btn(mid ? 'Обновить' : 'Добавить', 'fileSave', mid, 'btn-p')}</div>`); },
     async fileSave(mid) {
       const r = await post(P('/material'), form({material: mid}));
-      closeSheet();
+      dlCloseSheet();
       if (S.d.status !== 'draft') toast(`Обновлено записей: ${r.done.entities + r.done.dropped}`);
-      await load();
+      await dlLoad();
     },
     async revoke(mid) {
       if (!await askConfirm('Отозвать разрешение? Содержимое материала, выводы из него и их история будут удалены без возврата.')) return;
       await post(P('/revoke'), {material: Number(mid)});
-      await load();
+      await dlLoad();
     },
     async answer(i, k) {
       const q = S.qs[i];
       await post(P('/answer'), {material: q.m.id, field: q.field, kind: q.kind, value: q.options[k].v});
-      await load();
+      await dlLoad();
     },
-    async forget(mid) { await post(P('/answer'), {material: Number(mid), field: S.d.fields[0].id, kind: 'reset'}); await load(); },
+    async forget(mid) { await post(P('/answer'), {material: Number(mid), field: S.d.fields[0].id, kind: 'reset'}); await dlLoad(); },
     async twin() { S.twin = await post(P('/twin')); if (S.tab === 'lab') lab(); },
 
     // Результат
@@ -430,19 +432,19 @@ function openDocLab(what, arg) {
     async rec(i) {
       const r = await post(P('/record'), {key: S.items[i].key});
       const fs = S.d.fields;
-      sheet((r.fields[(fs.find(f => f.key) || fs[0]).id] || {}).text || 'Запись',
+      dlSheet((r.fields[(fs.find(f => f.key) || fs[0]).id] || {}).text || 'Запись',
         fs.filter(f => (r.fields[f.id] || {}).why).map(f => card(`<b>${esc(f.title)}: ${esc(r.fields[f.id].kind_text)}</b>${hint(r.fields[f.id].why)}`, r.fields[f.id].open ? 'warn' : '')).join('')
         + (r.sources.filter(s => !s.old).length > 1 ? hint(`Независимых источников: ${r.independent}`) : '')
         + r.sources.map(s => card(`<b>${esc(s.title)}</b>${hint((s.old ? 'прежняя версия ' : 'версия ') + s.n + (s.copy ? ' · повторяет другой источник' : ''))}<div class="dl-vals">`
           + fs.map(f => cell(f, s.fields[f.id], s.version, s.i)).join('') + '</div>')).join('')
-        + (r.log.length ? `<details><summary class="dl-hint">Прежние состояния: ${r.log.length}</summary>${r.log.map(l => card(hint(day(l.at))
+        + (r.past.length ? `<details><summary class="dl-hint">Прежние состояния: ${r.past.length}</summary>${r.past.map(l => card(hint(day(l.at))
           + fs.map(f => l.fields[f.id] && l.fields[f.id].text ? hint(f.title + ': ' + l.fields[f.id].text) : '').join(''))).join('')}</details>` : ''));
     },
     async proof(v, fid) {
       const [version, i] = v.split(':').map(Number);
       const r = await post(P('/proof'), {version, i, field: fid}), c = r.cell, g = r.fragment, p = r.proof;
       const li = (k, t) => t ? hint(`${k}: ${t}`) : '';
-      sheet(name(fid) + (r.value ? ': ' + r.value : ''),
+      dlSheet(name(fid) + (r.value ? ': ' + r.value : ''),
         (c.s !== 'ok' ? card(`<b>${esc(c.note || 'нет значения')}</b>${li('Возможно', (c.alts || []).join(' или '))}${li('В источнике', c.was)}${li('Похоже на', c.fix)}`
           + r.links.map(t => hint('Не сходится ' + t)).join(''), 'warn') : '')
         + (!g ? hint('В этом материале такого поля нет.') : '<div class="dl-frag">' + (g.kind === 'text'
@@ -462,13 +464,13 @@ function openDocLab(what, arg) {
       + `${esc(x.text || (bad ? '⚠️ ' : '') + (x.note || '—'))}${x.checked ? ' ✓' : ''}</button>`; };
 
   DLAB = (w, a) => {
-    if (w === 'reload') return loadList();
-    if (w === 'project') return a ? act.open(a) : load();
+    if (w === 'reload') return dlLoadList();
+    if (w === 'project') return a ? act.open(a) : dlLoad();
     if (w === 'data') return records();
-    css();
-    screen('s-doclab', '📑 Парсер материалов');
+    dlCss();
+    dlScreen('s-doclab', '📑 Парсер материалов');
     push('s-doclab');
-    return loadList();
+    return dlLoadList();
   };
   return DLAB(what, arg);
 }
