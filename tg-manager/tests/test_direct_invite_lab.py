@@ -130,7 +130,7 @@ async def bot(case: Case):
             r = await account_manager.invite_users_to_channel(
                 case.acc.session, "@lab_chat", ["@target"], _acc={"id": 0})
             done = bool(r["invited_list"] or r.get("unconfirmed"))
-            status = "confirmed" if r["invited_list"] else "unknown" if r.get("unconfirmed") else "not_applied" if r["untried"] else "refused"
+            status = "confirmed" if r["invited"] else "present" if r["already_in"] else "unknown" if r.get("unconfirmed") else "not_applied" if r["untried"] else "refused"
             yield status
         case.human_acts()
         case.now += timedelta(seconds=200)
@@ -184,8 +184,8 @@ async def test_direct_door_never_lies_where_the_others_do():
     assert results["прямое приглашение"] == {
         "сценариев": 45, "ложный успех": 0, "ложный отказ": 0, "позвали ушедшего": 0, "неизвестно в конце": 0}
     # Дверь бота не вправе называть приглашённым того, кого Telegram вернул в missing_invitees.
-    assert results["бот"]["ложный успех"] == 9
-    # Массовый инвайт больше не приписывает себе тех, кто уже состоял в чате (было 14).
+    assert results["бот"]["ложный успех"] == 0
+    # Обе двери больше не приписывают себе тех, кто уже состоял в чате (было 9 и 14).
     # Ложные отказы остаются: повтор после потерянного ответа — решение владельца.
     assert (results["массовый инвайт"]["ложный успех"], results["массовый инвайт"]["ложный отказ"]) == (0, 3)
 
@@ -241,7 +241,8 @@ async def test_the_bot_door_does_not_call_it_a_success(person, wire, field):
 def test_the_bot_report_names_people_without_an_answer():
     """Потерянный ответ — отдельная строка отчёта, а не «приглашён» и не «ошибка»."""
     from services.invite_dedup import unfinished_note
-    assert unfinished_note(0, []) == ""
-    note = unfinished_note(2, ["@a<b"])
+    assert unfinished_note(0, [{"invited": 3}]) == ""
+    note = unfinished_note(1, [{"untried": ["@c"], "unconfirmed": ["@a<b"], "already_in": 4, "unproven": 5}])
     assert "Не дошла очередь: <b>2</b>" in note
     assert "Ответ Telegram не получен: <b>1</b>" in note and "@a&lt;b" in note
+    assert "Уже были в чате: <b>4</b>" in note and "показать не смог: <b>5</b>" in note

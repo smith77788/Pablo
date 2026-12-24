@@ -177,15 +177,27 @@ async def settle(pool, owner_id: int, keys: list[str], account_id, res: dict) ->
         from services.op_worker import bump_daily_stats
 
         ok = int(res.get("invited") or 0)
+        # Состоявший в чате — не наш успех, но запрос на него потрачен: в лимит идёт и он.
+        spent = ok + int(res.get("already_in") or 0)
         await bump_daily_stats(
             pool, int(account_id), ok=ok, fail=len(res.get("failed") or []),
-            invites=ok, floods=1 if (res.get("flood_wait") or res.get("peer_flood")) else 0)
+            invites=spent, floods=1 if (res.get("flood_wait") or res.get("peer_flood")) else 0)
 
 
-def unfinished_note(waiting: int, unconfirmed: list[str]) -> str:
-    """Строки отчёта бота о тех, про кого нельзя сказать ни «приглашён», ни «отказ»."""
+def unfinished_note(skipped: int, results: list[dict]) -> str:
+    """Строки отчёта бота о тех, про кого нельзя сказать ни «приглашён», ни «отказ».
+
+    results — ответы двери по аккаунтам, skipped — кому не хватило лимитов."""
+    waiting = skipped + sum(len(r.get("untried") or []) for r in results)
+    unconfirmed = [u for r in results for u in r.get("unconfirmed") or []]
+    already, unproven = (sum(int(r.get(k) or 0) for r in results) for k in ("already_in", "unproven"))
     note = (f"\n⏸ Не дошла очередь: <b>{waiting}</b> — лимиты аккаунтов на сегодня или пауза Telegram. "
             "Запустите ещё раз позже: уже приглашённым повторно не придёт.") if waiting else ""
+    if already:
+        note += f"\n👥 Уже были в чате: <b>{already}</b>, в приглашённых их нет"
+    if unproven:
+        note += (f"\n❔ Telegram принял, но дату вступления показать не смог: <b>{unproven}</b>. "
+                 "Эти люди могли состоять в чате и раньше")
     if unconfirmed:
         note += (f"\n❔ Ответ Telegram не получен: <b>{len(unconfirmed)}</b>. Проверьте этих людей в канале, "
                  f"повторно их не зовём: {html.escape(', '.join(unconfirmed[:10]))}")
