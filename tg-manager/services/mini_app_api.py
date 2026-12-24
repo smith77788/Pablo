@@ -2143,7 +2143,10 @@ def _list_limit(request: web.Request, default: int, maximum: int,
     получателей): с общим `limit` нажатие «показать ещё» у одного списка
     раздувало бы и второй, а страницы разъезжались бы.
     """
-    raw = request.rel_url.query.get(key)
+    # `request.query` — это и есть `rel_url.query` у aiohttp, но его отдают и
+    # лёгкие подделки запроса в тестах; через rel_url помощник падал на них
+    # AttributeError, то есть общая дверь была недоступна соседним модулям.
+    raw = request.query.get(key)
     if raw is None:
         return default
     return min(validate_integer(raw, min_val=1, max_val=maximum) or default, maximum)
@@ -2282,7 +2285,7 @@ def _list_offset(request: web.Request, maximum: int = 10_000_000,
     `key` — имя параметра в адресе, для ручки с двумя независимыми списками
     (см. `_list_limit`).
     """
-    raw = request.rel_url.query.get(key)
+    raw = request.query.get(key)
     if raw is None:
         return 0
     return validate_integer(raw, min_val=0, max_val=maximum) or 0
@@ -7650,158 +7653,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("reg_check_history uid=%d", uid)
             return _owner_reason.response(exc)
 
-    # ── Наблюдение за объектами ───────────────────────────────────────────
-    #
-    # Слежение за объектом (смена юзернейма или имени у конкурента, канала,
-    # бота) было построено целиком: таблицы `entity_follows` и
-    # `entity_follow_events`, фоновый сторож `services/follow_checker.py`,
-    # кнопка и список в боте. В мини-аппе этого не было вовсе — ни списка, ни
-    # способа поставить объект под наблюдение, ни истории замеченных
-    # изменений. Больше того, само изменение существовало ровно один раз:
-    # сторож отправлял уведомление в бот, помечал событие `notified=TRUE`, и
-    # дальше увидеть его было нельзя нигде.
-    _FOLLOW_TYPES = ("user", "bot", "channel", "group", "supergroup")
-
-    _FOLLOW_CHANGE_RU = {
-        "username_changed": "Сменил юзернейм",
-        "name_changed": "Сменил имя",
-        "both_changed": "Сменил имя и юзернейм",
-    }
-
-    async def follows_list(request: web.Request) -> web.Response:
-        """Объекты под наблюдением — страницами и с честным итогом."""
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        from database import db as _db
-
-        lim = _list_limit(request, 50, 200)
-        off = _list_offset(request)
-        rows = await _db.get_follows(pool, uid, lim, off)
-        total = await _db.count_follows(pool, uid)
-        items = []
-        for r in rows:
-            items.append({
-                "id": int(r["id"]),
-                "entity_id": int(r["entity_id"]),
-                "entity_type": r["entity_type"],
-                "type_label": _REG_TYPE_RU.get(r["entity_type"], "Объект"),
-                "label": r["label"],
-                "username": r["username"],
-                "display_name": r["display_name"],
-                "created_at": (r["created_at"].isoformat()
-                               if r["created_at"] else None),
-                "last_checked_at": (r["last_checked_at"].isoformat()
-                                    if r["last_checked_at"] else None),
-            })
-        return _json_resp({
-            "follows": items,
-            "total": int(total),
-            **_page_meta(off, lim, len(items), int(total)),
-        })
-
-    async def follows_changes(request: web.Request) -> web.Response:
-        """Что изменилось у объектов под наблюдением — весь журнал, не только
-        непрочитанное: уведомление приходит один раз, а решение по нему
-        владелец принимает позже."""
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        from database import db as _db
-
-        lim = _list_limit(request, 50, 200)
-        off = _list_offset(request)
-        rows = await _db.get_follow_changes(pool, uid, lim, off)
-        total = await _db.count_follow_changes(pool, uid)
-        items = []
-        for r in rows:
-            items.append({
-                "id": int(r["id"]),
-                "entity_id": int(r["entity_id"]),
-                "entity_type": r["entity_type"],
-                "type_label": _REG_TYPE_RU.get(r["entity_type"], "Объект"),
-                "label": r["label"],
-                "change": r["change_type"],
-                # Подпись изменения — по-русски и НА СЕРВЕРЕ: те же события
-                # печатает бот, и собери их экран сам, на новом типе два
-                # интерфейса продукта сказали бы разное.
-                "change_label": _FOLLOW_CHANGE_RU.get(
-                    r["change_type"], "Изменился"),
-                "old_username": r["old_username"],
-                "new_username": r["new_username"],
-                "old_name": r["old_name"],
-                "new_name": r["new_name"],
-                "detected_at": (r["detected_at"].isoformat()
-                                if r["detected_at"] else None),
-            })
-        return _json_resp({
-            "changes": items,
-            "total": int(total),
-            **_page_meta(off, lim, len(items), int(total)),
-        })
-
-    async def follows_add(request: web.Request) -> web.Response:
-        """Поставить объект под наблюдение.
-
-        Объект берётся из того, что владелец уже проверял: его собственный
-        журнал проверок (`reg_check_views`; раньше читалась перезаписываемая
-        колонка общего кэша). Принимать произвольный id нельзя — он ничего не
-        значит без разбора ссылки, который живёт в движке проверки, и кнопка
-        обещала бы наблюдение за объектом, которого продукт не видел.
-        """
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Не удалось разобрать запрос", 400)
-        try:
-            entity_id = int(body.get("entity_id"))
-        except (TypeError, ValueError):
-            return _err("Неверный идентификатор объекта", 400)
-        # Свой журнал проверок, а НЕ `checked_by` общего кэша: ту колонку
-        # перезаписывает последний проверявший, и кнопка отвечала «Сначала
-        # проверьте этот объект» ровно тому, кто его проверял.
-        known = await _safe_fetchrow(pool,
-            "SELECT entity_type FROM reg_check_views"
-            " WHERE owner_id=$1 AND entity_id=$2"
-            " ORDER BY checked_at DESC LIMIT 1", uid, entity_id)
-        if not known:
-            return _err("Сначала проверьте этот объект — наблюдать можно за "
-                        "тем, что продукт уже видел", 404)
-        entity_type = str(known["entity_type"] or "user")
-        if entity_type not in _FOLLOW_TYPES:
-            return _err("За объектом такого типа наблюдение не ведётся", 400)
-        label = validate_string(body.get("label"), max_len=64, required=False)
-        from database import db as _db
-
-        added = await _db.follow_entity(pool, uid, entity_id, entity_type,
-                                        label)
-        total = await _db.count_follows(pool, uid)
-        # `added=False` значит «уже под наблюдением», а не отказ: кнопка
-        # идемпотентна, и повторное нажатие не должно выглядеть ошибкой.
-        return _json_resp({"ok": True, "added": bool(added),
-                           "following": True, "total": int(total)})
-
-    async def follows_remove(request: web.Request) -> web.Response:
-        """Снять объект с наблюдения."""
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            entity_id = int(request.match_info["entity_id"])
-        except (KeyError, ValueError):
-            return _err("Неверный идентификатор объекта", 400)
-        from database import db as _db
-
-        removed = await _db.unfollow_entity(pool, uid, entity_id)
-        if not removed:
-            return _err("Этот объект под наблюдением не стоял", 404)
-        total = await _db.count_follows(pool, uid)
-        return _json_resp({"ok": True, "following": False,
-                           "total": int(total)})
-
     async def reg_check_submit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -12402,11 +12253,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Bot Webhook
     # Reg Checker
     app.router.add_get("/api/miniapp/reg_check/history", reg_check_history)
-    # Наблюдение за объектами: литеральные маршруты — ДО шаблонных.
-    app.router.add_get("/api/miniapp/follows", follows_list)
-    app.router.add_get("/api/miniapp/follows/changes", follows_changes)
-    app.router.add_post("/api/miniapp/follows", follows_add)
-    app.router.add_delete("/api/miniapp/follows/{entity_id}", follows_remove)
+    # Наблюдение за объектами живёт одной дверью в
+    # services/mini_app_entity_follows.py: ветка продукта и эта ветка завели
+    # одни и те же маршруты независимо, а два набора на один путь — это
+    # «последний побеждает», то есть молчаливая поломка одного из экранов.
     app.router.add_post("/api/miniapp/reg_check", reg_check_submit)
     app.router.add_post("/api/miniapp/entity_analysis", entity_analysis_submit)
     # Asset Templates
