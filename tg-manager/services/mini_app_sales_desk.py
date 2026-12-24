@@ -34,7 +34,7 @@ SELECT d.bot_id, d.customer_chat_id, d.handed_off_at, d.last_at, d.assigned_user
        mb.username AS bot_username, mb.first_name AS bot_first_name,
        bu.username, bu.first_name, bu.last_name
   FROM bot_sales_dialogs d
-  JOIN managed_bots mb ON mb.bot_id = d.bot_id
+  JOIN managed_bots mb ON mb.bot_id = d.bot_id AND mb.deleted_at IS NULL
   LEFT JOIN bot_users bu ON bu.bot_id = d.bot_id AND bu.user_id = d.customer_chat_id
  WHERE d.handed_off
    AND (mb.added_by = $1 OR EXISTS (SELECT 1 FROM sales_team t
@@ -149,7 +149,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(error, 400)
         try:
             owner = await pool.fetchval(
-                "SELECT mb.added_by FROM managed_bots mb WHERE mb.bot_id = $2 AND "
+                "SELECT mb.added_by FROM managed_bots mb WHERE mb.bot_id = $2 AND mb.deleted_at IS NULL AND "
                 "(mb.added_by = $1 OR EXISTS (SELECT 1 FROM sales_team t "
                 " WHERE t.owner_id = mb.added_by AND t.user_id = $1))", int(uid), bot_id)
             if not owner:
