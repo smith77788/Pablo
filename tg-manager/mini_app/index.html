@@ -4882,13 +4882,12 @@ textarea.ff-control{resize:vertical}
     </select></div>
     <div class="field"><label>Распределить за (часов)</label><input id="nc-hours" type="number" min="1" max="168" value="4" class="inp"></div>
     <div class="sec" style="margin-top:4px">Каналы кампании</div>
-    <div style="color:var(--hint);font-size:var(--fs-sm);padding:2px 0 6px">Каждый выбранный канал получит уникальный пост со своим углом подачи.</div>
-    <div class="lst" id="nc-channels" style="max-height:200px;overflow-y:auto"><div class="spin-wrap"><div class="spin"></div></div></div>
-    <div style="padding:6px 0;color:var(--purple-light);font-size:var(--fs-md)" id="nc-selcount">Выбрано: 0 каналов</div>
+    <div style="color:var(--hint);font-size:var(--fs-sm);padding:2px 0 6px">Автогенерация недоступна.</div>
+    <div class="lst" id="nc-channels">Недоступно</div>
     <div class="field-err" id="nc-err"></div>
     <div style="display:flex;gap:8px">
       <button class="btn btn-d" onclick="closeModal('mo-narrative')" style="flex:1 1 auto">Отмена</button>
-      <button class="btn btn-p" onclick="submitNarrativeCreate()" style="flex:2">Создать</button>
+      <button class="btn btn-p" onclick="submitNarrativeCreate()" style="flex:2" disabled>Недоступно</button>
     </div>
   </div>
 </div>
@@ -19111,8 +19110,6 @@ let MT_MESH_ID = null;
 // Страницы по СМЕЩЕНИЮ — см. комментарий у openNewUsers.
 let NARR_ROWS = [], NARR_OFFSET = 0;
 let _NARRD_POSTS = [], _NARRD_PAGE = null, _NARRD_CID = 0;   // посты одной нарратив-кампании
-
-let NC_CHANNELS_SELECTED = new Set();
 
 // ── Self Promo ─────────────────────────────────────────
 let _SP_ROWS = [];

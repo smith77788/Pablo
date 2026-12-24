@@ -28,9 +28,9 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
     ['s-inbox','openInbox',true,'/api/miniapp/inbox?waiting=1',/Входящие/],
     ['s-moneyfunnel','openMoneyFunnel',90,'/api/miniapp/money_funnel?days=90',/CRM/],
     ['s-integrations','openIntegrations',null,'/api/miniapp/integrations',/Интеграции/],
-    ['s-sales','openSalesManager',null,'/api/miniapp/sales/personas',/Менеджеры продаж/],
+    ['s-sales','openSalesManager',null,'/api/miniapp/sales/home',/Продажи/],
     ['s-floodguard','openFloodGuard',770,'/api/miniapp/flood/770',/Защита от накрутки/],
-  ];
+  ].filter(e=> !process.env.INBOX_ONLY || e[0]==='s-inbox');
   const pending=[],writes=[],readMarkers=[],errs=[];
   p.on('pageerror',error=>{
     // The synthetic context denies service workers, including the sandboxed
@@ -38,7 +38,7 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
     if(error.message!=="Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.")errs.push(error.message);
   });
   const next=async()=>{
-    for(let i=0;i<200&&!pending.length;i++)await new Promise(r=>setTimeout(r,10));
+    for(let i=0;i<500&&!pending.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(pending.length,'expected a screen request');return pending.shift();
   };
   await p.route('**/*',async r=>{
@@ -52,8 +52,8 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
     }
     if(entries.some(e=>e[3].split('?')[0]===route)||route==='/api/miniapp/inbox/770'){
       assert.equal(req.method(),'GET');
-      await new Promise(resolve=>pending.push({route:route+u.search,reply:async status=>{
-        await r.fulfill({status,json:status===200?{ok:true,rows:[],items:[],channels:2,pairs:[],campaigns:[],threads:route==='/api/miniapp/inbox'?[{peer_user_id:770,name:'Тестовый клиент',waiting:true,channels:[]}]:[],messages:[]}:{detail:'Ошибка чтения для теста'}});
+      await new Promise(resolve=>pending.push({route:route+u.search,reply:async (status,payload)=>{
+        await r.fulfill({status,json:payload??(status===200?{ok:true,rows:[],items:[],channels:2,pairs:[],campaigns:[],personas:[],threads:route==='/api/miniapp/inbox'?[{peer_user_id:770,name:'Тестовый клиент',waiting:true,channels:[]}]:[],messages:[],total:1,waiting:1,unread:0}:{detail:'Ошибка чтения для теста'})});
         resolve();
       }}));return;
     }
@@ -92,8 +92,48 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
       const tablist=screen.getByRole('tablist',{name:'Вкладки модуля «CRM»'});
       assert.ok(await tablist.getByRole('tab',{selected:true}).count());
     }
-    await first.reply(200);
+    if(id==='s-inbox'){
+      await first.reply(200,{threads:[],total:0,waiting:0,unread:0});
+      await body.getByText('Все ответили',{exact:true}).waitFor();
+      for(const [status,payload] of [[503,{error:'Недоступно'}],[200,{threads:[]}],[200,{threads:[],total:5,waiting:2,unread:1}],[200,{threads:[null],total:1,waiting:1,unread:1}],[200,{threads:[{peer_user_id:770,channels:[null]}],total:1,waiting:1,unread:1}]]){
+        await screen.getByRole('button',{name:'Обновить',exact:true}).first().click();
+        const failed=await next();assert.equal(failed.route,expected);await failed.reply(status,payload);
+        if(status===503) for(let k=0;k<2;k++){const retry=await next();assert.equal(retry.route,expected);await retry.reply(status,payload);}
+        await body.locator('.err-retry').waitFor();
+        assert.equal(await body.getByText('Все ответили',{exact:true}).count(),0);
+        assert.equal(await body.getByText('Ждут ответа · 0',{exact:false}).count(),0);
+        assert.equal(await p.locator('#m-inbox-cnt').textContent(),'Недоступно');
+        assert.equal(await p.evaluate(()=>_ibRows.length),0);
+        const before=readMarkers.length;
+        await p.evaluate(async()=>{await inboxReadAll();await openInboxThread(0)});
+        assert.equal(readMarkers.length,before);
+      }
+      await screen.getByRole('button',{name:'Обновить',exact:true}).first().click();
+      const recovered=await next();assert.equal(recovered.route,expected);await recovered.reply(200);
+    }else await first.reply(200);
     await body.locator('.spin').waitFor({state:'detached'});
+    if(id==='s-sales'){
+      await body.getByText('ИИ-менеджер продаж',{exact:true}).waitFor();
+      await body.getByText('Доступность ИИ не подтверждена',{exact:true}).waitFor();
+      assert.equal(await body.getByRole('button',{name:'Настроить менеджера'}).count(),1);
+      for(const payload of [{inference_available:false,personas:[]},
+        {inference_available:false,personas:[{id:7,name:'Сохранённый менеджер',is_active:true,bot_id:9}],
+         now:{new:2},week:{dialogs:4},demand:[{phrase:'fixture',people:1}],steps:['Недостоверная подсказка']}]){
+        await screen.getByRole('button',{name:'Обновить',exact:true}).first().click();
+        const read=await next();assert.equal(read.route,expected);await read.reply(200,payload);
+        await body.getByText('ИИ недоступен',{exact:true}).waitFor();
+        assert.equal(await body.getByText('Всё под контролем',{exact:false}).count(),0);
+        assert.equal(await body.getByText('менеджер напишет сам',{exact:false}).count(),0);
+        assert.equal(await body.getByText('Недостоверная подсказка',{exact:true}).count(),0);
+        if(payload.personas.length){
+          await body.getByText('Сохранённый менеджер',{exact:true}).waitFor();
+          assert.match(await body.innerText(),/включён в настройках/);
+          assert.match(await body.innerText(),/Заказы сейчас/);
+        }else{
+          assert.equal(await body.getByRole('button',{name:'Настроить менеджера'}).count(),1);
+        }
+      }
+    }
     const refresh=screen.getByRole('button',{name:'Обновить',exact:true}).first();
     await refresh.focus();await p.keyboard.press('Enter');
     const update=await next();assert.equal(update.route,expected);await update.reply(400);
@@ -104,6 +144,7 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
     const retry=await next();assert.equal(retry.route,expected);await retry.reply(200);
     await body.locator('.spin').waitFor({state:'detached'});
     assert.equal(await screen.count(),1);
+    if(id==='s-sales')await body.getByText('ИИ-менеджер продаж',{exact:true}).waitFor();
     if(id==='s-inbox'){
       await screen.getByText('Тестовый клиент',{exact:false}).first().tap();
       const thread=await next();assert.equal(thread.route,'/api/miniapp/inbox/770');
