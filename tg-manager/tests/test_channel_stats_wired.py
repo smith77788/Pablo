@@ -7,6 +7,7 @@ import os
 from services import channel_service
 
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -37,7 +38,7 @@ def test_channel_detail_returns_posts_published():
 
 
 def test_frontend_shows_posts_published():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "d.posts_published" in html
     assert "Публикаций через нас" in html
 

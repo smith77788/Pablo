@@ -109,6 +109,105 @@ async def test_proven_cache_short_circuits():
     assert (BOT, USER) not in rbu._proven_cache
 
 
+# ── Обнуление описания: переходы на фейковом пуле и заглушке Bot API ──────────
+class _FakePool:
+    """Минимальный пул: get_config читает fetchrow, reconcile — fetchval/execute."""
+
+    def __init__(self, cfg_row: dict, saved_desc: str = "", blanked: bool = False):
+        self.cfg_row = cfg_row
+        self.saved_desc = saved_desc
+        self.blanked = blanked
+        self.executed: list[tuple] = []
+
+    async def fetchrow(self, q, *a):
+        return dict(self.cfg_row)
+
+    async def fetchval(self, q, *a):
+        if "rbu_description_blanked" in q:
+            return self.blanked
+        if "rbu_saved_description" in q:
+            return self.saved_desc
+        return None
+
+    async def execute(self, q, *a):
+        self.executed.append((q, a))
+        return "OK"
+
+
+def _stub_bot_api(monkeypatch, *, current_desc="Старое описание", ok=True):
+    calls: list[tuple] = []
+
+    async def _call(session, token, method, **params):
+        calls.append((method, params))
+        if method == "getMyDescription":
+            return {"ok": True, "result": {"description": current_desc}}
+        return {"ok": ok}
+
+    from services import bot_api
+    monkeypatch.setattr(bot_api, "_call", _call)
+    return calls
+
+
+async def test_reconcile_blanks_on_surge(monkeypatch):
+    BOT = 781000
+    fg._config_cache.pop(BOT, None)
+    fg.reset_window(BOT)
+    rbu.forget_desc_state(BOT)
+    for _ in range(20):
+        fg.record_new_user(BOT)  # всплеск
+    pool = _FakePool({"mode": "off", "threshold_per_min": 10,
+                      "rbu_enabled": True, "rbu_blank_description": True})
+    calls = _stub_bot_api(monkeypatch, current_desc="Магазин у дома")
+    action = await rbu.reconcile_description(None, pool, BOT, "tok")
+    assert action == "blanked"
+    methods = [m for m, _ in calls]
+    assert "getMyDescription" in methods and "setMyDescription" in methods
+    # оригинал сохранён в БД, флаг выставлен
+    assert any("rbu_saved_description" in q and "Магазин у дома" in a
+               for q, a in pool.executed)
+    # повторный вызов в том же всплеске ничего не делает (состояние не сменилось)
+    calls.clear()
+    assert await rbu.reconcile_description(None, pool, BOT, "tok") is None
+    assert calls == []
+    fg.reset_window(BOT)
+    rbu.forget_desc_state(BOT)
+
+
+async def test_reconcile_restores_after_surge(monkeypatch):
+    BOT = 782000
+    fg._config_cache.pop(BOT, None)
+    fg.reset_window(BOT)  # всплеска нет
+    rbu.forget_desc_state(BOT)
+    pool = _FakePool({"mode": "off", "threshold_per_min": 10,
+                      "rbu_enabled": True, "rbu_blank_description": True},
+                     saved_desc="Вернуть это", blanked=True)
+    calls = _stub_bot_api(monkeypatch)
+    action = await rbu.reconcile_description(None, pool, BOT, "tok")
+    assert action == "restored"
+    # восстановили именно сохранённый текст
+    assert any(m == "setMyDescription" and p.get("description") == "Вернуть это"
+               for m, p in calls)
+    assert any("rbu_description_blanked=FALSE" in q for q, _ in pool.executed)
+    rbu.forget_desc_state(BOT)
+
+
+async def test_reconcile_noop_when_feature_off(monkeypatch):
+    BOT = 783000
+    fg._config_cache.pop(BOT, None)
+    fg.reset_window(BOT)
+    rbu.forget_desc_state(BOT)
+    for _ in range(20):
+        fg.record_new_user(BOT)
+    # RBU включён, но обнуление описания выключено → описание не трогаем
+    pool = _FakePool({"mode": "off", "threshold_per_min": 10,
+                      "rbu_enabled": True, "rbu_blank_description": False})
+    calls = _stub_bot_api(monkeypatch)
+    assert await rbu.reconcile_description(None, pool, BOT, "tok") is None
+    assert calls == []
+    fg.reset_window(BOT)
+    rbu.forget_desc_state(BOT)
+
+
 # ── Живой Postgres: отметка и gate поверх всплеска ────────────────────────────
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 
@@ -134,8 +233,9 @@ def test_rbu_gate_full_postgres():
         try:
             await _cl()
             await pool.execute(
-                "INSERT INTO managed_bots(bot_id, added_by, is_active) "
-                "VALUES($1,$2,TRUE) ON CONFLICT DO NOTHING", BOT, OWN)
+                "INSERT INTO managed_bots(bot_id, added_by, is_active, token) "
+                "VALUES($1,$2,TRUE,$3) ON CONFLICT DO NOTHING", BOT, OWN,
+                f"{BOT}:fixture-rbu-token")
             for uid in (FAKE, HUMAN):
                 await pool.execute(
                     "INSERT INTO bot_users(bot_id, user_id) VALUES($1,$2) "

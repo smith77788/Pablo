@@ -33,6 +33,7 @@ from bot.utils.op_helpers import (
     _progress_text as _progress_text_base,
 )
 from services.logger import log_exc_swallow
+from services import owner_time
 from bot.utils.op_helpers import safe_answer
 from bot.utils.template_validator import (
     auto_fillable_placeholders,
@@ -44,6 +45,7 @@ log = logging.getLogger(__name__)
 from bot.utils.owner_error import owner_error  # noqa: E402
 from bot.utils.op_helpers import no_accounts_kb
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -576,9 +578,10 @@ async def cb_mpub_schedule_start(
     """Отложенный запуск публикации — запрашиваем дату/время (паритет с mini-app)."""
     await safe_answer(callback)
     await state.set_state(MassPublishFSM2.waiting_schedule)
+    zone = await owner_time.owner_zone(pool, callback.from_user.id)
     await callback.message.edit_text(
         "🕐 <b>Отложенная публикация</b>\n\n"
-        "Введите дату и время запуска (UTC):\n"
+        f"Введите дату и время запуска {owner_time.zone_hint(zone)}:\n"
         "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>  например <code>25.12.2026 18:30</code>",
         parse_mode="HTML",
         reply_markup=_back_menu_kb().as_markup(),
@@ -592,23 +595,15 @@ async def msg_mpub_schedule_datetime(
     from datetime import datetime, timezone
 
     raw = (message.text or "").strip()
-    execute_at: datetime | None = None
-    for fmt in ("%d.%m.%Y %H:%M", "%d.%m %H:%M"):
-        try:
-            dt = datetime.strptime(raw, fmt)
-            if fmt == "%d.%m %H:%M":
-                dt = dt.replace(year=datetime.now(timezone.utc).year)
-            execute_at = dt
-            break
-        except ValueError:
-            continue
+    zone = await owner_time.owner_zone(pool, message.from_user.id)
+    execute_at = owner_time.parse_local(raw, zone)
     if not execute_at:
         await message.answer(
             "❌ Неверный формат. Пример: <code>25.12.2026 18:30</code>",
             parse_mode="HTML", reply_markup=_back_menu_kb().as_markup(),
         )
         return
-    if execute_at <= datetime.now(timezone.utc).replace(tzinfo=None):
+    if execute_at <= datetime.now(timezone.utc):
         await message.answer(
             "❌ Время запуска должно быть в будущем. Введите снова:",
             reply_markup=_back_menu_kb().as_markup(),
@@ -624,7 +619,7 @@ async def msg_mpub_schedule_datetime(
         media_note = f"\nМедиа: 🖼 {media_type}" if media_file_id and media_type else ""
         await message.answer(
             f"🕐 <b>Публикация запланирована</b>\n\n"
-            f"Запуск: <b>{execute_at.strftime('%d.%m.%Y %H:%M')} UTC</b>\n"
+            f"Запуск: <b>{owner_time.fmt_local(execute_at, zone)}</b>\n"
             f"Каналов: <b>{total_channels}</b>{media_note}\n"
             f"ID операции: <code>#{op_id}</code>",
             parse_mode="HTML",
@@ -876,7 +871,7 @@ async def cb_mpub_history(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         icon = _status_icon.get(r["status"], "❓")
         done = r["done_items"] or 0
         total = r["total_items"] or 0
-        created = r["created_at"].strftime("%d.%m %H:%M") if r["created_at"] else "—"
+        created = _at(r["created_at"]) if r["created_at"] else "—"
         err_hint = (
             f" — {html.escape(r['error_msg'][:40])}" if r.get("error_msg") else ""
         )

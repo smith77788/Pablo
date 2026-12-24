@@ -14,8 +14,9 @@ import asyncio
 import os
 
 import pytest
-
 import services.op_worker as ow
+
+from tests.worker_source import worker_file_of, worker_paths, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,9 +41,14 @@ def _isolate():
     saved_pool = ow._db_pool
     saved_in_use = set(ow._accounts_in_use)
     saved_locks = dict(ow._operation_account_locks)
+    # Доли совместной работы тоже часть арбитра: оставленная чужим тестом доля
+    # на аккаунте делает его «операционным», и фоновый захват перестаёт его
+    # защищать (в CI так упал test_ghost_claim_blocks_operation_claim_same_account).
+    saved_shares = dict(ow._op_shares)
     ow._db_pool = None  # без БД — чистая in-memory проверка арбитра
     ow._accounts_in_use.clear()
     ow._operation_account_locks.clear()
+    ow._op_shares.clear()
     try:
         yield
     finally:
@@ -51,6 +57,8 @@ def _isolate():
         ow._accounts_in_use.update(saved_in_use)
         ow._operation_account_locks.clear()
         ow._operation_account_locks.update(saved_locks)
+        ow._op_shares.clear()
+        ow._op_shares.update(saved_shares)
 
 
 def test_try_claim_account_true_when_free_false_when_held():
@@ -138,7 +146,7 @@ def test_background_connectors_claim_atomically_and_release():
 # без INFRAGRAM_TEST_DSN.
 
 def test_both_claim_paths_go_through_db_arbiter():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     # Отказной захват живёт в _try_claim_accounts_now; try_claim_accounts
     # над ним только ждёт, пока фоновый прогрев уступит сессию операции.
     for fn in ("_try_claim_accounts_now", "_claim_available_accounts"):
@@ -200,7 +208,7 @@ def test_unconditional_mark_is_gone_for_good():
     assert not hasattr(ow, "mark_accounts_in_use"), (
         "mark_accounts_in_use воскрешён — это безусловный захват без арбитража"
     )
-    for rel in ("services/op_worker.py", "bot/handlers/strike.py"):
+    for rel in (*worker_paths(), "bot/handlers/strike.py"):  # ядро и драйверы (R7)
         src = open(os.path.join(ROOT, rel), encoding="utf-8").read()
         calls = [ln for ln in src.split("\n")
                  if "mark_accounts_in_use(" in ln and not ln.strip().startswith("#")]
@@ -231,10 +239,9 @@ def _calls(body: str, needle: str) -> list[str]:
 
 def test_every_executor_claim_is_refusable():
     """Исполнители, берущие флот, обязаны УМЕТЬ ОТКАЗАТЬ, а не помечать вслепую."""
-    path = os.path.join(ROOT, "services", "op_worker.py")
     for fn in ("_exec_bulk_create_channels_multi", "_exec_bot_factory_multi",
                "_exec_bulk_chan_exec"):
-        body = _func_source(path, fn)
+        body = _func_source(os.path.join(ROOT, worker_file_of(fn)), fn)
         assert _calls(body, "try_claim_accounts("), f"{fn}: захват без арбитража"
         assert "claimed_ids" in body, f"{fn}: не сузился до захваченных аккаунтов"
         assert _calls(body, "release_accounts(claimed_ids)"), (
@@ -261,8 +268,7 @@ def test_every_direct_session_executor_claims():
     Новый исполнитель не должен уметь повторить это молча.
     """
     import ast
-    path = os.path.join(ROOT, "services", "op_worker.py")
-    src = open(path, encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     lines = src.split("\n")
     claim_markers = ("try_claim_account", "_claim_available_accounts",
@@ -299,7 +305,7 @@ def test_single_account_prologue_is_shared_not_copied():
     Он был скопирован в каждый, и во ВСЕХ копиях не хватало захвата: правка в
     одном месте не чинила остальные. Теперь общий _claim_single_account.
     """
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     assert "async def _claim_single_account(" in src
     # старый скопированный пролог «достать аккаунт и сразу открыть клиента» —
     # больше не повторяется по файлу
@@ -335,8 +341,7 @@ def test_all_session_executors_claim_no_exceptions():
     так 14 дыр пережили первую волну правок.
     """
     import ast
-    path = os.path.join(ROOT, "services", "op_worker.py")
-    src = open(path, encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     lines = src.split("\n")
     claim_markers = ("try_claim_account", "try_claim_accounts",

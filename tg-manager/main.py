@@ -2,6 +2,7 @@
 """TG Manager — Telegram bot management platform."""
 
 import asyncio
+import sys
 import logging
 import os
 import aiohttp
@@ -26,6 +27,7 @@ from bot.middlewares.flood_guard import FloodGuardMiddleware
 from bot.middlewares.secret_input import SecretInputMiddleware
 from bot.middlewares.ban_guard import BanGuardMiddleware
 from bot.middlewares.stale_update import StaleUpdateMiddleware
+from bot.middlewares.automation_guard import AutomationBotGuard
 from bot.utils.button_styles import install_button_style_patch
 from bot.utils.outgoing_redaction import install_outgoing_secret_redaction
 
@@ -56,6 +58,9 @@ from bot.handlers import funnels as funnels_handler
 from bot.handlers import notes as notes_handler
 from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
+from bot.handlers import crm_plan as crm_plan_handler
+from bot.handlers import crm_presend as crm_presend_handler
+from bot.handlers import crm_zero as crm_zero_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -96,6 +101,7 @@ from bot.handlers import picker_cap_notice as picker_cap_notice_handler
 from bot.handlers import chat_guard as chat_guard_handler
 from bot.handlers import organism_nudge as organism_nudge_handler
 from bot.handlers import managed_bots as managed_bots_handler
+from bot.handlers import agent_address as agent_address_handler
 from bot.handlers import account_warmup as account_warmup_handler
 from bot.handlers import infra_analytics as infra_analytics_handler
 from bot.handlers import boost as boost_handler
@@ -129,6 +135,7 @@ from bot.handlers import ai_commenting as ai_commenting_handler
 from bot.handlers import compliance_scan as compliance_scan_handler
 from bot.handlers import contacts_hub as contacts_hub_handler
 from bot.handlers import business_vault as business_vault_handler
+from bot.handlers import fleet_business as fleet_business_handler
 from bot.handlers import ghost_hub as ghost_hub_handler
 from bot.handlers import content_mesh_hub as content_mesh_handler
 from bot.handlers import clone_adapt_hub as clone_adapt_handler
@@ -274,6 +281,14 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
 
     Возвращает число задач, успевших свернуться (для лога и тестов).
     """
+    def notice(emit, message: str, *args) -> None:
+        try:
+            emit(message, *args)
+        except Exception:
+            # Не отдаём сбою логгера результат остановки и не бросаем
+            # вторичное исключение в следующий этап закрытия.
+            pass
+
     tasks = [t for t in list(_BG_TASKS) if not t.done()]
     if not tasks:
         return 0
@@ -281,11 +296,12 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
         t.cancel()
     try:
         await asyncio.wait(tasks, timeout=max(0.0, float(timeout)))
-    except Exception:
-        log.warning("Остановка фоновых циклов не завершилась штатно", exc_info=True)
+    except Exception as exc:
+        notice(log.warning, "Ожидание остановки фоновых циклов не завершилось штатно (%s)",
+               type(exc).__name__)
     stopped = sum(1 for t in tasks if t.done())
-    log.info("Фоновые циклы остановлены: %d из %d успели свернуться",
-             stopped, len(tasks))
+    notice(log.info, "Фоновые циклы остановлены: %d из %d успели свернуться",
+           stopped, len(tasks))
     return stopped
 
 def _spawn(coro, name: str | None = None) -> "asyncio.Task":
@@ -485,6 +501,17 @@ _POOL_ATTEMPTS = 6
 _POOL_BACKOFF = (2, 5, 10, 20, 30)      # паузы между попытками, сек
 
 
+def _check_migration_manifest() -> None:
+    """Сборка с изменёнными или невписанными миграциями не стартует.
+
+    До подключения к базе и без повторов подключения: ждать тут нечего,
+    ошибка в самой сборке (database/migration_manifest.py).
+    """
+    from config import SCHEMA_CHECKSUMS_CHECK
+    from database.migration_manifest import check_shipped_migrations
+    check_shipped_migrations(mode=SCHEMA_CHECKSUMS_CHECK)
+
+
 async def _create_pool_resilient():
     """Подключиться к БД, переживая КОРОТКУЮ её недоступность.
 
@@ -499,6 +526,7 @@ async def _create_pool_resilient():
     вернулась и за это время — падаем честно: обслуживать запросы всё равно
     нечем, и перезапуск процесса уместен.
     """
+    _check_migration_manifest()  # ошибка сборки: отказ сразу, без повторов
     last: Exception | None = None
     for attempt in range(1, _POOL_ATTEMPTS + 1):
         try:
@@ -561,15 +589,40 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.message.outer_middleware(gate_middleware)
     dp.callback_query.outer_middleware(gate_middleware)
     dp.message.outer_middleware(activity_log_middleware)
+    # Кнопки «Автоматизация» не трогают чужого бота (bot_id из кнопки).
+    crm_handler.router.callback_query.outer_middleware(AutomationBotGuard())
+    # Учёт участников и активности разделов сообществ Community Builder.
+    from bot.handlers.community_society import CommunityActivityMiddleware
+    dp.message.outer_middleware(CommunityActivityMiddleware())
     dp.callback_query.outer_middleware(activity_log_middleware)
     dp.message.middleware(latency_middleware)
     dp.callback_query.middleware(latency_middleware)
+    from bot.middlewares.owner_zone import OwnerZoneMiddleware
+    dp.message.middleware(OwnerZoneMiddleware())
+    dp.callback_query.middleware(OwnerZoneMiddleware())
 
     dp.include_router(notify_channel_handler.router)
+    # Темы уведомлений: /topics и ссылка «добавить бота» в группу. Рано: /start
+    # с параметром topics в группе должен дойти сюда раньше общего /start.
+    from bot.handlers import notify_topics_setup as notify_topics_handler
+    dp.include_router(notify_topics_handler.router)
     # Быстрые действия по новому пользователю из уведомления. Рано: ввод текста
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
     dp.include_router(lead_actions_handler.router)
+    # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
+    # FSM ввода имени, цен и ответа посетителю.
+    dp.include_router(agent_address_handler.router)
+    # Магазин «Услуги и поставщики»: pre_checkout и оплата звёздами заказов (payload mp:…).
+    from bot.handlers import mp_shop_pay as mp_shop_pay_handler
+    dp.include_router(mp_shop_pay_handler.router)
+    # CRM через @бот: нажатие «Верно / Не так» и ссылки /start crmhelp, /start crm-<id>.
+    # Рано: deep-link /start должен дойти сюда раньше общего /start.
+    from bot.handlers import inline_crm as inline_crm_handler
+    dp.include_router(inline_crm_handler.router)
+    # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
+    from bot.handlers import sales_knowledge as sales_knowledge_handler
+    dp.include_router(sales_knowledge_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -587,6 +640,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(abuse_report_handler.router)
     dp.include_router(competitors_handler.router)
     dp.include_router(sub_handler.router)
+    # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
+    from bot.handlers import sales_team as sales_team_handler
+    dp.include_router(sales_team_handler.router)
     dp.include_router(start.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
@@ -605,6 +661,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(notes_handler.router)
     dp.include_router(swarm_handler.router)
     dp.include_router(crm_handler.router)
+    dp.include_router(crm_plan_handler.router)
+    dp.include_router(crm_presend_handler.router)
+    dp.include_router(crm_zero_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
@@ -635,6 +694,12 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # чтобы системные сообщения/команды модерации обрабатывались первыми; когда
     # чат не под охраной, хендлер поднимает SkipHandler и апдейт идёт дальше.
     dp.include_router(chat_guard_handler.router)
+    # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
+    # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
+    from bot.handlers import community_society as community_society_handler
+    dp.include_router(community_society_handler.router)
+    from bot.handlers import community_live_handler
+    dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
     from bot.handlers import join_requests as join_requests_handler
@@ -672,6 +737,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(ai_commenting_handler.router)
     dp.include_router(compliance_scan_handler.router)
     dp.include_router(contacts_hub_handler.router)
+    # Личка аккаунтов флота через бизнес-бота — их менеджеру продаж; остальное
+    # уходит дальше, в «Хранилище». Порядок важен: этот роутер — первым.
+    dp.include_router(fleet_business_handler.router)
     dp.include_router(business_vault_handler.router)  # «Хранилище» — business-апдейты
     dp.include_router(ghost_hub_handler.router)
     dp.include_router(content_mesh_handler.router)
@@ -699,6 +767,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # «В сделку» у пересланного сообщения клиента — кнопка, не reply.
     from bot.handlers import deal_from_message as deal_msg_handler
     dp.include_router(deal_msg_handler.router)
+    # Пульт продаж: «Вернуть боту» / «Взять диалог» у уведомления о заявке.
+    from bot.handlers import sales_desk as sales_desk_handler
+    dp.include_router(sales_desk_handler.router)
     dp.include_router(relay_handler.router)  # relay last — catches F.reply_to_message
     # admin message handler AFTER relay so FSM handlers take priority
     # Журнал действий админов: каждая кнопка и команда двух админ-роутеров
@@ -714,6 +785,32 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.error.register(_global_error_handler)
     install_error_monitoring(dp)
     return dp
+
+
+def _shutdown_warning(message, *args) -> None:
+    """A broken diagnostic sink must not interrupt teardown."""
+    try:
+        log.warning(message, *args)
+    except Exception:
+        pass
+
+
+async def _close_runtime_resources(pool, http, bot) -> None:
+    """Attempt all final closes; preserve cancellation or the first failure."""
+    failure = None
+    for name, resource in (("pool", pool), ("http", http), ("bot-session", bot.session)):
+        try:
+            await resource.close()
+        except (Exception, asyncio.CancelledError) as exc:
+            if failure is None:
+                failure = name, exc
+            elif isinstance(exc, asyncio.CancelledError) and not isinstance(failure[1], asyncio.CancelledError):
+                _shutdown_warning("Ошибка закрытия %s (%s)", failure[0], type(failure[1]).__name__)
+                failure = name, exc
+            else:
+                _shutdown_warning("Дополнительная ошибка закрытия %s (%s)", name, type(exc).__name__)
+    if failure is not None:
+        raise failure[1]
 
 
 async def main() -> None:
@@ -819,6 +916,13 @@ async def main() -> None:
                  "ON" if _gate_val == "true" else "OFF", len(_gate_chs))
     except Exception:
         log.warning("failed to load subscription gate settings", exc_info=True)
+
+    # Рубильники функций, которые пишут клиентам (переключаются в мини-аппе).
+    try:
+        from services import platform_switches
+        await platform_switches.load(pool)
+    except Exception:
+        log.warning("failed to load platform switches", exc_info=True)
 
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
@@ -1012,13 +1116,6 @@ async def main() -> None:
         "max_rechecks INTEGER NOT NULL DEFAULT 8, rest_hours INTEGER NOT NULL DEFAULT 24, "
         "notify_freed BOOLEAN NOT NULL DEFAULT TRUE, notify_stuck BOOLEAN NOT NULL DEFAULT TRUE, "
         "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        # Починка CHECK плана подписки (schema_v189): код перешёл на тариф 'paid',
-        # а базовая схема разрешала только старые 'starter'/'pro'/'enterprise' —
-        # из-за чего ВСЯ выдача 'paid' (мини-апп, billing, восстановление подписок)
-        # падала с CheckViolationError. Разрешаем free/paid + старые имена.
-        "ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_plan_check",
-        "ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_plan_check "
-        "CHECK (plan = ANY (ARRAY['free', 'paid', 'starter', 'pro', 'enterprise']))",
         # Профильные факты для риск-движка инвайтинга (schema_v160). Их читает
         # flood_engine.account_risk_factors в КАЖДОМ расчёте суточного лимита —
         # при лаге миграции запрос падал бы на каждом батче инвайта.
@@ -1162,9 +1259,10 @@ async def main() -> None:
         "CREATE INDEX IF NOT EXISTS idx_tg_cloud_storekeepers_owner ON tg_cloud_storekeepers(owner_id)",
     )
     try:
-        from database.startup_repairs import apply_startup_repairs
+        from database.startup_repairs import apply_startup_repairs, repair_subscription_plan_constraint
 
         await apply_startup_repairs(pool, startup_ddl, log)
+        await repair_subscription_plan_constraint(pool, log)
     except Exception:
         log.warning("startup: column repair pass did not finish", exc_info=True)
 
@@ -1256,7 +1354,7 @@ async def main() -> None:
     # Падение фонового сервиса уходит админу сообщением, а не только в лог (D27).
     _svc_alert = platform_alert.make_alerter(pool, bot)
 
-    async def _resilient(name: str, fn, *args):
+    async def _resilient(name: str, fn, *args, updates: bool = False):
         """Wrap a background service factory with auto-restart on crash.
         fn(*args) is called fresh each restart so the coroutine is never reused.
         Stagger startup so all services don't hit DB simultaneously.
@@ -1269,8 +1367,13 @@ async def main() -> None:
             web    — только HTTP и бот, без фоновых циклов;
             worker — только фоновые циклы, без обслуживания Telegram-апдейтов.
         Гейт стоит ЗДЕСЬ, в одной точке, а не в 49 местах создания задач.
+
+        `updates=True` — сервис сам обслуживает Telegram-апдейты (боты-зеркала):
+        ему место там, где принимают апдейты (web, all), а не в исполнителе.
+        В роль worker такие сервисы не попадают ветками ниже: воркер не
+        доходит ни до вебхука, ни до поллинга (ROADMAP R2).
         """
-        if _ROLE == "web":
+        if _ROLE == "web" and not updates:
             log.debug("ROLE=web: фоновый сервис %s не запускается", name)
             return
         nonlocal _svc_stagger_index
@@ -1341,12 +1444,11 @@ async def main() -> None:
         # HTTP server starts FIRST — must bind to PORT immediately for Railway web services.
         # Если задан WEBHOOK_URL — передаём dp чтобы Telegram webhook работал на том же порту.
         # Это предотвращает конфликт двух серверов на одном PORT.
-        if _webhook_url:
-            _spawn(_web_resilient(
-                "payment_webhook", payment_webhook.run, pool, bot, dp, _webhook_path, http
-            ))
-        else:
-            _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
+        # Роль уходит в сервер: воркер отдаёт только здоровье (ROADMAP R2).
+        _spawn(_web_resilient(
+            "payment_webhook", payment_webhook.run, pool, bot,
+            dp if _webhook_url else None, _webhook_path, http, _ROLE,
+        ))
 
         _spawn(_register_bot_commands(), name="register_bot_commands")
         _spawn(share_cards.ensure_public_inline(bot), name="infragram_inline_settings")
@@ -1375,6 +1477,10 @@ async def main() -> None:
         # (метрики) и, если цикл встал, снимает стек того, кто его держит.
         from services import loop_lag as _loop_lag
         _spawn(_web_resilient("loop_lag", _loop_lag.run))
+        # Тяжёлые ленивые импорты (SDK ИИ) — заранее и в потоке: первый запрос
+        # к ИИ иначе грузил их в цикле событий и ставил процесс на 2 с.
+        from services import import_warmup as _import_warmup
+        _spawn(_import_warmup.warm(), name="import_warmup")
         # Пульс внешнему монитору (MONITOR_HEARTBEAT_URL) — во ВСЕХ ролях: он
         # единственный сигнал, который ловит смерть процесса целиком. Без
         # переменной не запускается (services/observability.py).
@@ -1401,14 +1507,25 @@ async def main() -> None:
         # по событиям шины automation_events.
         from services import workflow_runtime as _wf_runtime
         _spawn(_resilient("workflow_runtime", _wf_runtime.run, pool, http, bot))
+        # Исполнитель цепочек «🧩 Конструктора» (схемы из узлов, как в n8n).
+        from services import flow_runtime as _flow_runtime
+        _spawn(_resilient("flow_runtime", _flow_runtime.run, pool, http, bot))
         _spawn(_resilient("keyword_watcher", keyword_watcher.run, pool, bot))
         # Сметатель капчи «Модератора чатов»: кикает новичков, не прошедших
         # проверку «Я не бот» к дедлайну.
         _spawn(_resilient("chat_guard_runner", chat_guard_runner.run, pool, bot))
+        # Расписание ИИ-менеджера сообществ: дайджесты из данных сообщества.
+        from services import community_ai
+        _spawn(_resilient("community_ai", community_ai.run_loop, pool))
         # Сторож «Хранилища»: замечает, что бизнес-подключение тихо отвалилось,
         # и один раз предупреждает владельца в ЛС (иначе узнаёт, только зайдя в архив).
         from services import vault_watchdog
         _spawn(_resilient("vault_watchdog", vault_watchdog.run, pool, bot))
+        # Бизнес-бот аккаунтов флота заживает сам: повтор после паузы Telegram,
+        # карантина и сбоя, и после включения бизнес-режима у бота
+        # (services/account_business_bot.run).
+        from services import account_business_bot
+        _spawn(_resilient("business_bot_sweep", account_business_bot.run, pool, bot))
         # Напоминания новичку «подключите Хранилище диалогов» — ровно два, на
         # второй и седьмой день, пока не подключено (services/vault_nudge.py).
         from services import vault_nudge
@@ -1435,6 +1552,11 @@ async def main() -> None:
         # ресурсов (services/resource_farm_runner) — в Telegram не ходит.
         from services import resource_farm_runner
         _spawn(_resilient("resource_farm_runner", resource_farm_runner.run, pool, bot))
+        # Автономный разработчик: сам выбирает, что улучшить, пишет правку и
+        # открывает черновой PR (services/autodev.py). Без AUTODEV_ENABLED=1
+        # и токена GitHub только спит; в прод-ветку не пишет никогда.
+        from services import autodev
+        _spawn(_resilient("autodev", autodev.run, pool, bot))
         _spawn(
             _resilient("payment_checker", payment_checker.run, pool, http, bot)
         )
@@ -1459,6 +1581,31 @@ async def main() -> None:
         _spawn(_resilient("notify_outbox", _notify_outbox.run, pool, bot))
         from services import crm_inbound_worker as _crm_inbound_worker
         _spawn(_resilient("crm_inbound_alerts", _crm_inbound_worker.run_owner_alerts, pool, bot))
+        # Напоминания CRM из карточки клиента — сообщением владельцу в срок.
+        from services import crm_reminders as _crm_reminders
+        _spawn(_resilient("crm_reminders", _crm_reminders.run, pool, bot))
+        # Реестр обещаний CRM: разбор свежих диалогов бота и наши просроченные
+        # обещания владельцу (services/crm_promises).
+        from services import crm_promises as _crm_promises
+        _spawn(_resilient("crm_promises", _crm_promises.run, pool, bot))
+        # Утренний план CRM в 9 утра по поясу владельца (services/crm_morning_plan).
+        from services import crm_morning_plan as _crm_morning_plan
+        _spawn(_resilient("crm_morning_plan", _crm_morning_plan.run, pool, bot))
+        # Гарантия ответа: клиент ждёт дольше срока → напоминание (services/crm_reply_timer).
+        from services import crm_reply_timer as _crm_reply_timer
+        _spawn(_resilient("crm_reply_timer", _crm_reply_timer.run, pool, bot))
+        # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
+        from services import crm_weekly as _crm_weekly
+        _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
+        # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
+        from services import crm_aftercare as _crm_aftercare
+        _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
+        # Жизненные поводы: даты, которые клиент назвал сам (services/crm_life_events).
+        from services import crm_life_events as _crm_life
+        _spawn(_resilient("crm_life_events", _crm_life.run, pool, bot))
+        # Книга продаж за месяц, черновик для бухгалтера (services/crm_sales_book).
+        from services import crm_sales_book as _crm_book
+        _spawn(_resilient("crm_sales_book", _crm_book.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
@@ -1635,7 +1782,16 @@ async def main() -> None:
         freeze_startup_heap()
 
         # ── Webhook or long-polling ───────────────────────────────────────────
-        if _webhook_url:
+        if _ROLE == "worker":
+            # Воркер НЕ забирает апдейты: два процесса на одном getUpdates
+            # отбирали бы их друг у друга (Telegram отдаёт апдейт ровно одному),
+            # и бот отвечал бы через раз. Держим процесс живым — работу делают
+            # фоновые циклы. Вебхук воркер тоже не ставит: апдейты принимает
+            # веб, и боты-зеркала живут там же (ROADMAP R2).
+            log.info("ROLE=worker: поллинг не запускаю, работают фоновые циклы")
+            while True:
+                await asyncio.sleep(3600)
+        elif _webhook_url:
             # Webhook handler уже зарегистрирован на payment_webhook сервере (выше).
             # Просто подключаемся к Telegram и ждём — никакого отдельного сервера.
             await bot.set_webhook(
@@ -1653,20 +1809,12 @@ async def main() -> None:
             # полностью идентичный бот, а не только кнопка «открыть панель».
             from services import mirror_runtime as _mirror_rt
             _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                              pool, dp, http, bot, _allowed_updates))
+                              pool, dp, http, bot, _allowed_updates, updates=True))
             # Вебхук на остановке НЕ снимаем. Деплой поднимает новый контейнер
             # раньше, чем гасит старый, и новый уже поставил вебхук на себя.
             # delete_webhook из старого снимал ЕГО — и бот глох до следующего
             # деплоя: апдейты копились у Telegram, забирать их было некому.
             await asyncio.Event().wait()
-        elif _ROLE == "worker":
-            # Воркер НЕ забирает апдейты: два процесса на одном getUpdates
-            # отбирали бы их друг у друга (Telegram отдаёт апдейт ровно одному),
-            # и бот отвечал бы через раз. Держим процесс живым — работу делают
-            # фоновые циклы.
-            log.info("ROLE=worker: поллинг не запускаю, работают фоновые циклы")
-            while True:
-                await asyncio.sleep(3600)
         else:
             # ПОЛЛИНГ ПЕРЕЗАПУСКАЕМ, А НЕ ПАДАЕМ ВМЕСТЕ С НИМ.
             #
@@ -1687,7 +1835,8 @@ async def main() -> None:
             async def _poll_owned_replica():
                 # Mirrors share the lifetime of the main polling lease.
                 mirror_task = _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                                               pool, dp, http, bot, _allowed_updates))
+                                               pool, dp, http, bot, _allowed_updates,
+                                               updates=True))
                 try:
                     await dp.start_polling(
                         bot,
@@ -1722,6 +1871,10 @@ async def main() -> None:
                     )
                     await asyncio.sleep(_delay)
     finally:
+        # Cancellation of one awaited phase must not silently skip the others.
+        # Do not restart the interrupted phase or report it as drained.
+        entering = sys.exception()
+        interrupted = entering if isinstance(entering, asyncio.CancelledError) else None
         # Сначала — корректно свернуть воркер операций, и только потом закрывать
         # пул. Обратный порядок означал бы, что уборка (возврат операций в
         # очередь и снятие аренды аккаунтов) идёт по уже закрытому пулу, то есть
@@ -1730,16 +1883,24 @@ async def main() -> None:
         try:
             # bot — чтобы последние защитные тревоги успели уехать владельцу
             await op_worker.shutdown(pool, bot=bot)
-        except Exception:
-            log.warning("Корректная остановка воркера операций не удалась", exc_info=True)
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Сворачивание воркера прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Корректная остановка воркера операций не удалась (%s)", type(exc).__name__)
         # Затем — фоновые циклы: их уборка на отмене (финальная запись памяти
         # аккаунтов, последний обмен темпом) обязана пройти ПО ЖИВОМУ пулу.
         # Без этого шага их гасил только `asyncio.run` в самом конце, когда
         # пул уже закрыт, и записи падали молча. См. _stop_background_loops.
         try:
             await _stop_background_loops()
-        except Exception:
-            log.warning("Остановка фоновых циклов не удалась", exc_info=True)
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Остановка фоновых циклов прервана отменой")
+        except Exception as exc:
+            _shutdown_warning("Остановка фоновых циклов не удалась (%s)", type(exc).__name__)
         # Затем — фоновые записи, запущенные через spawn (телеметрия физики,
         # журнал соответствия, конверсии). Удержание ссылки спасает их от
         # сборщика мусора, но не от конца процесса: без ожидания они умирали
@@ -1747,30 +1908,33 @@ async def main() -> None:
         # поверх них пул ронял их запросы. Ждём коротко и до pool.close().
         try:
             await bg_tasks.drain(5.0)
-        except Exception:
-            log.warning("Сворачивание фоновых записей не удалось", exc_info=True)
-        await pool.close()
-        await http.close()
-        await bot.session.close()
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Сворачивание фоновых записей прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Сворачивание фоновых записей не удалось (%s)", type(exc).__name__)
+        try:
+            await _close_runtime_resources(pool, http, bot)
+        except asyncio.CancelledError:
+            if interrupted is None:
+                raise
+        except Exception as exc:
+            if interrupted is None:
+                raise
+            _shutdown_warning("Ошибка закрытия ресурсов после отмены (%s)", type(exc).__name__)
+        if interrupted is not None:
+            raise interrupted
 
 
 if __name__ == "__main__":
-    import signal
+    from core.runtime import shutdown
 
-    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM. По
-    # умолчанию Python завершает процесс без раскрутки стека — блок finally в
-    # main() (закрытие пула БД, снятие webhook, корректное завершение op_worker)
-    # НЕ выполняется. Превращаем SIGTERM в KeyboardInterrupt, чтобы asyncio.run
-    # отменил главную задачу и отработал graceful-shutdown, как при Ctrl+C.
-    def _graceful_sigterm(_signum, _frame):
-        raise KeyboardInterrupt
-
-    try:
-        signal.signal(signal.SIGTERM, _graceful_sigterm)
-    except (ValueError, OSError):
-        pass  # не главный поток / платформа без SIGTERM — не критично
-
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        logging.getLogger(__name__).info("Получен сигнал остановки — завершаемся штатно")
+    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM.
+    # Сигнал обрабатывает цикл событий и отменяет ТОЛЬКО главную задачу: её
+    # finally сворачивает воркер операций (op_worker.shutdown даёт текущим
+    # шагам доработать grace_s), фоновые циклы и пул по порядку. Прежний
+    # KeyboardInterrupt из обработчика сигнала заставлял asyncio.run отменить
+    # все задачи разом ещё до уборки — см. core/runtime/shutdown.py.
+    if shutdown.run(main):
+        logging.getLogger(__name__).info("Получен сигнал остановки — завершились штатно")

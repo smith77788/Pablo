@@ -37,6 +37,7 @@ import re
 import pytest
 
 from tests import op_journal_probe
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -79,7 +80,7 @@ def _fn(src: str, name: str) -> str:
 
 @pytest.fixture(scope="module")
 def ow() -> str:
-    return _read("services/op_worker.py")
+    return worker_source()
 
 
 # ── Пропуск сделанного ───────────────────────────────────────────────────────

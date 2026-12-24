@@ -7,6 +7,7 @@ import os
 
 import pytest
 from services import proxy_watchdog as W
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
@@ -55,7 +56,7 @@ def test_setting_is_off_by_default_and_reads_json():
 
 
 def test_setting_is_wired_into_settings_screen():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="set-proxy-autofailover"' in html
     assert "setChk('set-proxy-autofailover', backend.proxy_auto_failover, false)" in html
     assert "proxy_auto_failover: !!document.getElementById('set-proxy-autofailover')" in html

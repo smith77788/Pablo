@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -46,6 +48,7 @@ def test_at_most_two_rows_of_buttons_above_the_list():
     ("problems", "openRestrictionCleanup:0"),
     ("removed", "openRemovedChannels"),
     ("cat_imp", "chooseChannelCatalogImport"),
+    ("export", "exportMyChannels"),
     ("plan", "openChannelDescriptionPlan"),
     (None, None),
 ])
@@ -61,6 +64,7 @@ function openRestrictionCleanup(id) {{ called.push('openRestrictionCleanup:' + i
 function openRemovedChannels() {{ called.push('openRemovedChannels'); }}
 function chooseChannelCatalogImport() {{ called.push('chooseChannelCatalogImport'); }}
 function openChannelDescriptionPlan() {{ called.push('openChannelDescriptionPlan'); }}
+function exportMyChannels() {{ called.push('exportMyChannels'); }}
 {js_function("chMoreActions")}
 (async () => {{ await chMoreActions(); console.log(JSON.stringify({{called, offered}})); }})();
 """
@@ -69,9 +73,22 @@ function openChannelDescriptionPlan() {{ called.push('openChannelDescriptionPlan
     res = json.loads(out.stdout.strip().splitlines()[-1])
     assert res["called"] == ([expected] if expected else []), res
     assert res["offered"] == ["imp_ch", "imp_gr", "refresh", "mine", "problems",
-                              "removed", "cat_imp", "plan"]
+                              "removed", "cat_imp", "export", "plan"]
 
 
 def test_choice_rows_put_the_hint_under_the_label():
     # У .btn строка-flex: без display:block подпись вставала сбоку от названия.
     assert "display:block;width:100%" in js_function("askChoice")
+
+
+def test_direct_catalogue_actions_preserve_route_and_require_current_choice():
+    if not os.getenv("CI") and (not NODE or not os.getenv("CHROME_BIN")):
+        pytest.skip("нужен Chromium")
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        ["node", "--test", "--test-reporter=tap", "--test-name-pattern=catalogue refresh",
+         "deploy/scripts/check_channel_catalog_race_dom.mjs"],
+        cwd=root, text=True, capture_output=True, check=False, timeout=50,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "# pass 2" in run.stdout, run.stdout

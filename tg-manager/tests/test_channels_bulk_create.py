@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = ROOT / "mini_app" / "index.html"
 
@@ -26,7 +27,7 @@ def _handler() -> str:
 
 
 def _fn(name: str) -> str:
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     m = re.search(r"(?:async\s+)?function " + re.escape(name) + r"\s*\([^)]*\)\s*\{", html)
     assert m, f"{name} не найдена"
     i, depth = m.end() - 1, 0
@@ -103,7 +104,7 @@ def test_frontend_submits_multi_account_bulk():
 def test_ui_exposes_multi_account_and_params():
     """Экран даёт мультивыбор аккаунтов, количество на аккаунт, режим имени и
     выбор канал/группа."""
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     for el in ('id="cfAccts"', 'id="cfCount"', 'id="cfNameMode"', 'id="cfIsGroup"'):
         assert el in html, f"нет элемента {el}"
 

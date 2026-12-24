@@ -49,6 +49,8 @@ import time
 import weakref
 from typing import Any, Awaitable, Callable
 
+from services.bg_tasks import spawn
+
 log = logging.getLogger(__name__)
 
 
@@ -202,6 +204,13 @@ def write_gap_s() -> float:
     return _env_float("FLEET_SHARED_WRITE_GAP_SEC", 2.5, 0.0, 120.0)
 
 
+def stall_s() -> float:
+    """Сколько запрос может ждать ответа, прежде чем его обрыв (таймаут
+    вызывающего, отмена) считается признаком мёртвого подключения — при
+    условии, что за это же время не ответил ни один другой запрос."""
+    return _env_float("FLEET_SHARED_STALL_SEC", 12.0, 5.0, 300.0)
+
+
 # ── Метрики ──────────────────────────────────────────────────────────────────
 
 def _metric(name: str, value: float = 1.0, **labels) -> None:
@@ -259,7 +268,7 @@ _POISON_ERRORS = frozenset({
 class _Entry:
     __slots__ = ("key", "account_id", "client", "refs", "lock", "idle_handle",
                  "poisoned", "pace_lock", "last_read", "last_write", "loop",
-                 "created", "__weakref__")
+                 "created", "last_rx", "__weakref__")
 
     def __init__(self, key: str, account_id: "int | None", loop) -> None:
         self.key = key
@@ -274,6 +283,10 @@ class _Entry:
         self.last_write = 0.0
         self.loop = loop
         self.created = time.monotonic()
+        # Когда подключение последний раз получило ответ на запрос. По нему
+        # повисший запрос отличается от медленного: если молчит ВСЁ
+        # подключение, мёртв сокет, а не запрос.
+        self.last_rx = 0.0
 
 
 # (id цикла событий, ключ сессии) → запись. Ключ с циклом: тесты и
@@ -322,12 +335,17 @@ def _install_pacer(entry: _Entry, client) -> None:
     if orig is None or getattr(client, "_infragram_shared_pacer", False):
         return
     ref = weakref.ref(entry)
+    try:
+        cref = weakref.ref(client)
+    except TypeError:  # pragma: no cover - у клиента Telethon слабые ссылки есть
+        cref = lambda: client  # noqa: E731
 
     async def _call(sender, request, *a, **k):
         ent = ref()
         items = request if isinstance(request, (list, tuple)) else [request]
         names = [type(r).__name__ for r in items if r is not None]
         kind = classify(names)
+        started = time.monotonic()
         if ent is not None and ent.refs > 1 and kind != "exempt":
             async with ent.pace_lock:
                 now = time.monotonic()
@@ -349,17 +367,84 @@ def _install_pacer(entry: _Entry, client) -> None:
                 if kind == "write":
                     ent.last_write = now
         try:
-            return await orig(sender, request, *a, **k)
+            res = await orig(sender, request, *a, **k)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            # Таймаут вызывающего (`asyncio.wait_for` снаружи отменяет запрос)
+            # или отмена. Если за это время подключение не получило ни одного
+            # ответа, сокет полуоткрыт: Telethon считает себя подключённым
+            # (`is_connected()` = «пользователь не звал disconnect»), и без
+            # этой проверки КАЖДАЯ операция на аккаунте получала то же самое
+            # мёртвое подключение и падала тем же TimeoutError.
+            _c = cref()
+            if (ent is not None and _c is not None and kind != "exempt"
+                    and sender is getattr(_c, "_sender", sender)
+                    and time.monotonic() - started >= stall_s()
+                    and ent.last_rx < started):
+                _mark_stalled(ent, _c, names, time.monotonic() - started)
+            raise
         except Exception as e:
             if ent is not None and type(e).__name__ in _POISON_ERRORS:
                 ent.poisoned = True
             raise
+        if ent is not None:
+            ent.last_rx = time.monotonic()
+        return res
 
     try:
         client._call = _call
         client._infragram_shared_pacer = True
     except Exception:
         log.debug("shared_sessions: клиент не принял темп", exc_info=True)
+
+
+def _mark_stalled(entry: _Entry, client, names: list[str], waited: float) -> None:
+    """Подключение зависло: больше никому его не отдаём и закрываем сразу.
+
+    Ждать, пока отпустят все держатели, нельзя: они висят на том же сокете,
+    каждый до своего таймаута, а новые операции всё это время получали бы его
+    же. Поэтому запись снимается с хаба (следующий держатель построит новое
+    подключение штатным `connect_client`, со всеми повторами), а висящие
+    запросы получают ConnectionError — честную ошибку связи, а не ожидание
+    до таймаута.
+    """
+    if entry.poisoned and _entries.get((id(entry.loop), entry.key)) is not entry:
+        return  # уже снято
+    entry.poisoned = True
+    try:
+        from services.account_manager import link_label
+        where = link_label(client, {"id": entry.account_id}, None)
+    except Exception:
+        where = f"acc={entry.account_id}"
+    log.warning(
+        "Связь с Telegram: %s — общее подключение не отвечает %.0fс (запрос %s, "
+        "держателей %d) — закрываем, следующий держатель получит новое",
+        where, waited, ",".join(names[:3]) or "?", entry.refs)
+    _metric("infragram_shared_session_stalls_total", 1)
+    if _entries.get((id(entry.loop), entry.key)) is entry:
+        _entries.pop((id(entry.loop), entry.key), None)
+    try:
+        entry.loop.call_soon(lambda: asyncio.ensure_future(_abort_stalled(client)))
+    except RuntimeError:
+        pass  # цикл закрыт — закрывать нечего
+
+
+async def _abort_stalled(client) -> None:
+    """Закрыть зависшее подключение так, чтобы висящие на нём запросы
+    получили ConnectionError, а не отмену: отмена (CancelledError) читается
+    вызывающим как «операцию остановили», а это не так."""
+    sender = getattr(client, "_sender", None)
+    abort = getattr(sender, "_disconnect", None)
+    if abort is not None:
+        try:
+            res = abort(error=ConnectionError(
+                "Telegram не отвечает: общее подключение аккаунта зависло, "
+                "переподключаемся"))
+            if inspect.isawaitable(res):
+                await asyncio.wait_for(res, timeout=10.0)
+        except Exception:
+            log.debug("shared_sessions: прерывание зависшего подключения", exc_info=True)
+    _metric("infragram_shared_session_closes_total", 1, reason="stalled")
+    await _close_client(client)
 
 
 def _schedule_idle_close(entry: _Entry) -> None:
@@ -371,12 +456,12 @@ def _schedule_idle_close(entry: _Entry) -> None:
         entry.idle_handle = None
         if entry.refs > 0:
             return
-        asyncio.ensure_future(_close_entry(entry, "idle"))
+        spawn(_close_entry(entry, "idle"), name="shared_session_idle_close")
 
     try:
         entry.idle_handle = entry.loop.call_later(idle_close_s(), _fire)
     except Exception:
-        asyncio.ensure_future(_close_entry(entry, "idle"))
+        spawn(_close_entry(entry, "idle"), name="shared_session_idle_close")
 
 
 async def _close_entry(entry: _Entry, reason: str) -> None:
@@ -384,7 +469,10 @@ async def _close_entry(entry: _Entry, reason: str) -> None:
         if entry.refs > 0 or entry.client is None:
             return
         client, entry.client = entry.client, None
-        _entries.pop((id(entry.loop), entry.key), None)
+        # Снимаем с хаба только СВОЮ запись: зависшую снимают сразу
+        # (_mark_stalled), и под тем же ключом уже может жить новое подключение.
+        if _entries.get((id(entry.loop), entry.key)) is entry:
+            _entries.pop((id(entry.loop), entry.key), None)
     _metric("infragram_shared_session_closes_total", 1, reason=reason)
     await _close_client(client)
 
@@ -550,7 +638,8 @@ class SharedClient:
             return (await r) if inspect.isawaitable(r) else r
         cur = object.__getattribute__(self, "_sc_entry")
         if cur is not None:
-            if cur.client is not None and _client_connected(cur.client):
+            if (cur.client is not None and not cur.poisoned
+                    and _client_connected(cur.client)):
                 return None
             # Подключение под держателем умерло (сеть, прокси) — повторный
             # connect() вызывающего означает «переподключись»: отпускаем

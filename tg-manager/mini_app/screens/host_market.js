@@ -157,19 +157,19 @@ async function hmBuy() {
       toast('⚠️ Приём оплаты не настроен — напишите в поддержку');
       return;
     }
-    txt('hmBody', `<div class="card u-m-12-16" style="padding:14px">
-      <div class="u-mb-8" style="font-weight:600">💳 Счёт на подключение</div>
-      <div class="u-c-hint u-lh-1_6 u-text-md">
+    txt('hmBody', `<div class="card" style="margin:12px 16px;padding:14px">
+      <div style="font-weight:600;margin-bottom:8px">💳 Счёт на подключение</div>
+      <div style="font-size:var(--fs-md);color:var(--hint);line-height:1.6">
         Переведите <b>ровно</b> ${esc(String(r.amount_usdt))} USDT (TRC-20) на адрес ниже.
         Сумма с копейками закреплена за вашим счётом — по ней платёж и узнаётся,
         поэтому не округляйте её.
       </div>
-      <div class="u-ai-center u-gap-8 u-mt-10" style="display:flex">
-        <code class="u-f-1 u-text-sm u-wb-break-all">${esc(String(r.wallet))}</code>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
+        <code style="word-break:break-all;font-size:var(--fs-sm);flex:1">${esc(String(r.wallet))}</code>
         <button class="btn btn-s" style="flex:0 0 auto" onclick="hmCopyWallet('${escJs(String(r.wallet))}')">Копировать</button>
       </div>
-      <div class="u-c-hint u-mt-10 u-text-sm">Доступ включится сам, когда перевод подтвердится в сети. Счёт: ${esc(String(r.reference || ''))}</div>
-      <button class="btn btn-s u-mt-12 u-w-100p" onclick="loadHostMarket()">Проверить доступ</button>
+      <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">Доступ включится сам, когда перевод подтвердится в сети. Счёт: ${esc(String(r.reference || ''))}</div>
+      <button class="btn btn-s" style="width:100%;margin-top:12px" onclick="loadHostMarket()">Проверить доступ</button>
     </div>`);
   } catch (e) {
     toast('⚠️ ' + errRu(e, 'Не удалось оформить покупку'));
@@ -262,15 +262,15 @@ function _hmRender() {
 }
 
 function _hmLocked(st) {
-  return `<div class="card u-m-12-16 u-ta-center" style="padding:16px">
+  return `<div class="card" style="margin:12px 16px;padding:16px;text-align:center">
     <div style="font-size:34px">🖥</div>
-    <div class="u-m-6-0-4" style="font-weight:600">Серверы и прокси</div>
-    <div class="u-c-hint u-lh-1_6 u-text-md">
+    <div style="font-weight:600;margin:6px 0 4px">Серверы и прокси</div>
+    <div style="font-size:var(--fs-md);color:var(--hint);line-height:1.6">
       Отдельный модуль: берите в аренду сервер или прокси у других владельцев —
       или сдавайте свои и получайте за это оплату. Плата за модуль разовая.
     </div>
     <div style="font-weight:600;margin:12px 0 2px">${esc(hmPrice(st.price_usd))}</div>
-    <div class="u-c-hint u-text-sm">один раз, без подписки</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint)">один раз, без подписки</div>
     <button class="btn btn-p" id="hmBuyBtn" style="margin-top:12px" onclick="hmBuy()">Подключить модуль</button>
   </div>`;
 }
@@ -291,15 +291,15 @@ function _hmOfferRow(o, mine) {
     ? `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmToggleOffering(${Number(o.id)},${o.is_active ? 'false' : 'true'})">${o.is_active ? 'Снять' : 'Показать'}</button>`
     : `<button class="btn btn-p" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentWithUnits(${Number(o.id)},'${escJs(String(o.title || ''))}',1)">Арендовать</button>`;
   return `<div class="li" style="display:block;padding:11px 14px">
-    <div class="u-ai-center u-gap-10" style="display:flex">
+    <div style="display:flex;align-items:center;gap:10px">
       <div class="ava">${esc(hmKindRu(o.kind).slice(0, 2))}</div>
       <div class="li-body">
-        <div class="li-name">${esc(String(o.title || 'Без названия'))}${mine && !o.is_active ? ' <span class="u-c-hint u-text-sm">(снято)</span>' : ''}</div>
+        <div class="li-name">${esc(String(o.title || 'Без названия'))}${mine && !o.is_active ? ' <span style="color:var(--hint);font-size:var(--fs-sm)">(снято)</span>' : ''}</div>
         <div class="li-sub">${esc(sub)}</div>
       </div>
       ${act}
     </div>
-    ${o.description ? `<div class="u-c-hint u-mt-6 u-text-sm">${esc(String(o.description))}</div>` : ''}
+    ${o.description ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">${esc(String(o.description))}</div>` : ''}
   </div>`;
 }
 
@@ -319,7 +319,7 @@ function _hmMarket() {
       : '<div class="ui-more-note">Показано предложений: ' + num(shown) + '</div>';
   return `<div class="sec">🛒 Витрина — ${num(total ?? shown)}</div>` +
     '<div class="lst">' + HM_MARKET.map(o => _hmOfferRow(o, false)).join('') + '</div>' +
-    '<div class="u-m-10-16">' + pager + (HM_PAGE_ERROR ?
+    '<div style="margin:10px 16px">' + pager + (HM_PAGE_ERROR ?
       '<div role="status" class="li-sub">' + esc(HM_PAGE_ERROR) + '</div>' : '') + '</div>';
 }
 
@@ -341,14 +341,14 @@ function _hmRentalRow(r, asProvider) {
     acts = `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentalStatus(${Number(r.id)},'cancelled',false)">Отменить</button>`;
   }
   return `<div class="li" style="display:block;padding:11px 14px">
-    <div class="u-ai-center u-gap-10" style="display:flex">
+    <div style="display:flex;align-items:center;gap:10px">
       <div class="ava">${esc(hmKindRu(r.kind).slice(0, 2))}</div>
       <div class="li-body">
         <div class="li-name">${esc(String(r.title || ('Аренда #' + r.id)))}</div>
         <div class="li-sub">${esc(sub)}</div>
       </div>
     </div>
-    ${acts ? `<div class="u-gap-8 u-mt-8" style="display:flex">${acts}</div>` : ''}
+    ${acts ? `<div style="display:flex;gap:8px;margin-top:8px">${acts}</div>` : ''}
   </div>`;
 }
 
@@ -376,16 +376,16 @@ function _hmNewForm(st) {
   const periods = Array.isArray(st.periods) ? st.periods : Object.keys(HM_PERIOD_RU);
   return `<details id="hmNewForm" class="card" style="margin:12px 16px;padding:12px">
     <summary style="font-weight:600;cursor:pointer">➕ Выставить своё предложение</summary>
-    <div class="u-fd-column u-gap-8 u-mt-10" style="display:flex">
+    <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
       <input id="hmNewTitle" class="inp" placeholder="Название: «Сервер 4 ядра, Германия»" maxlength="120">
       <select id="hmNewKind" class="inp">${kinds.map(k => `<option value="${esc(k)}">${esc(hmKindRu(k))}</option>`).join('')}</select>
-      <div class="u-gap-8" style="display:flex">
+      <div style="display:flex;gap:8px">
         <input id="hmNewPrice" class="inp" type="number" min="0.01" step="0.01" placeholder="Цена, $" style="flex:1">
         <select id="hmNewPeriod" class="inp" style="flex:1">${periods.map(p => `<option value="${esc(p)}">за ${esc(hmPeriodRu(p))}</option>`).join('')}</select>
       </div>
       <input id="hmNewRegion" class="inp" placeholder="Регион: Германия, Москва…" maxlength="60">
       <textarea id="hmNewDesc" class="inp" rows="2" placeholder="Что входит: диски, трафик, доступ" maxlength="600"></textarea>
-      ${st.device_exec_enabled ? `<label class="chk-row u-ai-center u-gap-8 u-text-md" style="display:flex"><input type="checkbox" id="hmNewCompute"> Разрешить вычисления на моём устройстве</label>` : ''}
+      ${st.device_exec_enabled ? `<label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md)"><input type="checkbox" id="hmNewCompute"> Разрешить вычисления на моём устройстве</label>` : ''}
       <button class="btn btn-p" onclick="hmCreateOffering()">Выставить на витрину</button>
     </div>
   </details>`;
@@ -393,12 +393,12 @@ function _hmNewForm(st) {
 
 function _hmAdmin(st) {
   if (!st.is_admin) return '';
-  return `<div class="card u-m-12-16" style="padding:12px">
-    <div class="u-mb-8" style="font-weight:600">⚙️ Цена модуля</div>
-    <div class="u-gap-8" style="display:flex">
+  return `<div class="card" style="margin:12px 16px;padding:12px">
+    <div style="font-weight:600;margin-bottom:8px">⚙️ Цена модуля</div>
+    <div style="display:flex;gap:8px">
       <input id="hmPriceInp" class="inp" type="number" min="1" step="1" value="${esc(String(st.price_usd || ''))}" style="flex:1">
       <button class="btn btn-s" onclick="hmSetPrice()">Сохранить</button>
     </div>
-    <div class="u-c-hint u-mt-6 u-text-sm">Цена в USD, разовая плата за доступ к модулю.</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">Цена в USD, разовая плата за доступ к модулю.</div>
   </div>`;
 }

@@ -2,9 +2,10 @@
 среди загруженных: поиск и срез давно делает сервер (test_channels_search_is_
 server_side), и CH_TOTAL — число найденных по всем каналам."""
 import re
-from pathlib import Path
 
-SRC = (Path(__file__).resolve().parents[1] / "mini_app/index.html").read_text(encoding="utf-8")
+from tests.miniapp_source import miniapp_source
+
+SRC = miniapp_source()
 
 
 def _fn(name):

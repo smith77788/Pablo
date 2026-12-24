@@ -7,6 +7,7 @@ import re
 
 from services import onboarding
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -146,7 +147,7 @@ def test_endpoint_and_route_wired():
 
 
 def _html():
-    return open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    return miniapp_source()
 
 
 def test_frontend_card_wired():
@@ -189,7 +190,7 @@ def test_bot_deeplinks_are_handled_in_frontend():
     html = _html()
     assert "k==='onboarding'" in html and "k==='accounts_add'" in html
     src = open(os.path.join(ROOT, "bot", "handlers", "start.py"), encoding="utf-8").read()
-    assert "#onboarding" in src
+    assert 'app_route(url, "onboarding")' in src
     assert "_onboarding_message" in src
 
 

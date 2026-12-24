@@ -33,8 +33,8 @@ function _vcBody(st) {
     '</div>';
   if (connected) {
     return status + perks +
-      '<button class="btn btn-p u-mt-12 u-w-100p" onclick="vcOpenArchive()">🗄 Открыть Хранилище</button>' +
-      '<button class="btn btn-s u-mt-8 u-w-100p" onclick="closeVaultConnect()">Готово</button>';
+      '<button class="btn btn-p" style="width:100%;margin-top:12px" onclick="vcOpenArchive()">🗄 Открыть Хранилище</button>' +
+      '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="closeVaultConnect()">Готово</button>';
   }
   return status + perks +
     '<div class="vc-steps">' +
@@ -42,9 +42,9 @@ function _vcBody(st) {
       '<div><span class="vc-n">2</span> Настройки Telegram → <b>Telegram для бизнеса</b> → <b>Чат-боты</b></div>' +
       '<div><span class="vc-n">3</span> Вставьте <b>' + esc(bot) + '</b> и разрешите доступ к чатам</div>' +
     '</div>' +
-    (_VC_BOT ? '<button class="btn btn-p u-mt-12 u-w-100p" onclick="vcCopyBot()">📋 Скопировать ' + esc(bot) + '</button>' : '') +
+    (_VC_BOT ? '<button class="btn btn-p" style="width:100%;margin-top:12px" onclick="vcCopyBot()">📋 Скопировать ' + esc(bot) + '</button>' : '') +
     '<button class="btn btn-s" id="vcCheckBtn" style="width:100%;margin-top:8px" onclick="vcCheck(true)">🔄 Я подключил — проверить</button>' +
-    '<button class="btn btn-d u-mt-8 u-w-100p" onclick="closeVaultConnect()">Позже</button>' +
+    '<button class="btn btn-d" style="width:100%;margin-top:8px" onclick="closeVaultConnect()">Позже</button>' +
     '<div class="vc-hint">Вернитесь сюда после подключения — статус обновится сам.</div>';
 }
 
@@ -69,7 +69,7 @@ function _vcEl() {
     '</style>' +
     '<div class="modal">' +
       '<div class="modal-title">🗄 Хранилище диалогов</div>' +
-      '<div class="u-c-hint u-mt-2 u-text-sm">Ваша переписка не пропадёт — даже если её удалят.</div>' +
+      '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Ваша переписка не пропадёт — даже если её удалят.</div>' +
       '<div id="vcBody"><div class="spin-wrap"><div class="spin"></div></div></div>' +
     '</div>';
   bg.onclick = e => { if (e.target === bg) closeVaultConnect(); };

@@ -18,7 +18,9 @@ from services.infra_memory import (
     is_account_quarantined,
     quarantined_accounts,
 )
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -193,7 +195,7 @@ def test_pulse_folds_all_five_signals():
 
 def test_reflex_wired_into_op_worker():
     """Рефлекс подключён в горячие пути массовых операций (bulk_join + bulk_leave)."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "is_account_quarantined" in ow
     # именно fail-open вызов через уже импортированный алиас _infra_mem
     assert "_infra_mem.is_account_quarantined(pool" in ow

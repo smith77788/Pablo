@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import os
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -70,8 +71,7 @@ def _classify(tree) -> tuple[list[str], list[str]]:
 
 
 def _tree():
-    with open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8") as f:
-        return ast.parse(f.read())
+    return ast.parse(worker_source())  # ядро и драйверы (R7)
 
 
 def test_every_working_loop_can_be_stopped():

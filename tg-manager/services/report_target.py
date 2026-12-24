@@ -66,8 +66,12 @@ async def resolve_invite_entity(
 
     # 1) Пытаемся вступить — ответ ImportChatInvite несёт сам чат с access_hash.
     try:
-        res = await asyncio.wait_for(
-            client(ImportChatInviteRequest(hash=invite_hash)), timeout=timeout)
+        _join = ImportChatInviteRequest(hash=invite_hash)
+        # Очередь темпа (вступление — раз в 30 с) выжидаем ДО таймаута: иначе
+        # ожидание съедало 12 с и ссылка «не открывалась» по TimeoutError.
+        from services.account_manager import pace_turn
+        await pace_turn(client, _join)
+        res = await asyncio.wait_for(client(_join), timeout=timeout)
         chats = getattr(res, "chats", None)
         if chats:
             entity = chats[0]

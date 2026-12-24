@@ -177,23 +177,35 @@ async def _poll_source(pool: asyncpg.Pool, mesh: asyncpg.Record) -> None:
 # ─── Queue processing ─────────────────────────────────────────────────────────
 
 
-async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
-    """Send one queued message to its target."""
+async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> dict:
+    """Send one queued message to its target.
+
+    Возвращает итог доставки (S1): status ok / skip / error, code из
+    services/outcome_codes, reason, account_id, target — его пишет в журнал
+    операции исполнитель сетки (services/content_mesh_turn.py)."""
+    from services import outcome_codes as _oc
+    out = {"account_id": None, "target": f"цель #{item['target_id']}"}
+
+    def _res(status: str, code: str, reason: str = "") -> dict:
+        return {**out, "status": status, "code": code, "reason": reason[:300]}
+
     mesh = await pool.fetchrow(
         "SELECT * FROM content_meshes WHERE id=$1", item["mesh_id"]
     )
     if not mesh or not mesh["enabled"]:
         await pool.execute("UPDATE mesh_queue SET status='error', error_msg='mesh_disabled' WHERE id=$1", item["id"])
-        return
+        return _res("skip", _oc.DISABLED, "Сетка выключена")
 
     target = await pool.fetchrow(
         "SELECT * FROM mesh_targets WHERE id=$1 AND enabled=TRUE", item["target_id"]
     )
     if not target:
         await pool.execute("UPDATE mesh_queue SET status='error', error_msg='target_disabled' WHERE id=$1", item["id"])
-        return
+        return _res("skip", _oc.DISABLED, "Цель сетки выключена")
+    out["target"] = str(target["target_channel"])
 
     account_id = mesh["source_account_id"]
+    out["account_id"] = int(account_id) if account_id else None
     acc = await pool.fetchrow(
         """SELECT a.id, a.session_str, a.cooldown_until,
                   a.device_model, a.system_version, a.app_version,
@@ -206,12 +218,12 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
     )
     if not acc:
         await pool.execute("UPDATE mesh_queue SET status='error', error_msg='no_account' WHERE id=$1", item["id"])
-        return
+        return _res("error", _oc.ERROR, "Аккаунт сетки не найден или неживой")
 
     session = acc["session_str"]
     if not session:
         await pool.execute("UPDATE mesh_queue SET status='error', error_msg='no_session' WHERE id=$1", item["id"])
-        return
+        return _res("error", _oc.ERROR, "У аккаунта сетки нет сессии")
     # Anti-detection (#7): не репостим через аккаунт в карантине (недавний
     # флуд/блок/ограничение). acc_status выше ловит только banned/deactivated —
     # единый пульс здоровья ловит ещё и флуд/cooldown. Откладываем доставку
@@ -228,7 +240,7 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
                 "content_mesh: acc %d в карантине — доставка item %d отложена на 15м",
                 account_id, item["id"],
             )
-            return
+            return _res("skip", _oc.DEFERRED, "Аккаунт в карантине — доставка отложена на 15 минут")
     except Exception as _qe:
         log.debug("content_mesh: quarantine check failed (fail-open): %s", _qe)
 
@@ -247,7 +259,7 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
         await pool.execute(
             "UPDATE mesh_queue SET scheduled_at = NOW() + INTERVAL '5 minutes' WHERE id=$1",
             item["id"])
-        return
+        return _res("skip", _oc.DEFERRED, "Аккаунт занят операцией — доставка отложена на 5 минут")
 
     try:
         acc_dict = dict(acc)
@@ -265,7 +277,7 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
                     "UPDATE mesh_queue SET status='error', error_msg='source_msg_not_found', sent_at=NOW() WHERE id=$1",
                     item["id"],
                 )
-                return
+                return _res("error", _oc.NOT_FOUND, "Пост источника не найден")
 
             msg = source_msgs if not isinstance(source_msgs, list) else source_msgs[0]
             if not msg:
@@ -273,7 +285,7 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
                     "UPDATE mesh_queue SET status='error', error_msg='source_msg_none', sent_at=NOW() WHERE id=$1",
                     item["id"],
                 )
-                return
+                return _res("error", _oc.NOT_FOUND, "Пост источника пуст")
 
             target_entity = await asyncio.wait_for(client.get_entity(target["target_channel"]), timeout=_TG_TIMEOUT)
 
@@ -297,6 +309,12 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
         await pool.execute(
             "UPDATE mesh_queue SET status='sent', sent_at=NOW() WHERE id=$1", item["id"]
         )
+        # Публикация в суточный бюджет аккаунта (аудит 22.12.2026): сетка
+        # контента шла мимо operation_audit, и filter_within_budget её не видел.
+        from services import account_budget
+        await account_budget.record_actions(
+            pool, int(mesh["owner_id"]), int(account_id), "post")
+        return _res("ok", _oc.OK)
 
     except FloodWaitError as e:
         # Перенести доставку мало: пауза касается АККАУНТА, а не только этой
@@ -310,6 +328,7 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
             "UPDATE mesh_queue SET scheduled_at=$1 WHERE id=$2",
             new_time, item["id"],
         )
+        return _res("skip", _oc.FLOOD_WAIT, f"Пауза Telegram {e.seconds} с — доставка отложена")
     except (ChatWriteForbiddenError, ChannelPrivateError) as e:
         await pool.execute(
             "UPDATE mesh_queue SET status='error', error_msg=$1, sent_at=NOW() WHERE id=$2",
@@ -318,17 +337,20 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
         await pool.execute(
             "UPDATE mesh_targets SET enabled=FALSE WHERE id=$1", item["target_id"]
         )
+        return _res("error", _oc.WRITE_FORBIDDEN, str(e))
     except (UserDeactivatedBanError, AuthKeyError):
         await pool.execute(
             "UPDATE mesh_queue SET status='error', error_msg='account_banned', sent_at=NOW() WHERE id=$1",
             item["id"],
         )
         await pool.execute("UPDATE content_meshes SET enabled=FALSE WHERE id=$1", item["mesh_id"])
+        return _res("error", _oc.ERROR, "Аккаунт сетки заблокирован — сетка выключена")
     except Exception as e:
         await pool.execute(
             "UPDATE mesh_queue SET status='error', error_msg=$1, sent_at=NOW() WHERE id=$2",
             str(e)[:200], item["id"],
         )
+        return _res("error", _oc.classify_message(str(e)), str(e))
     finally:
         if _opw and _cm_leased:
             try:
@@ -338,6 +360,33 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
 
 
 # ─── Main loop ────────────────────────────────────────────────────────────────
+
+
+def via_queue() -> bool:
+    """Доставки сетки идут через очередь операций (S1)? Рубильник
+    MESH_VIA_QUEUE, по умолчанию включён (23.12: чистые прогоны список
+    операций прячет, #966); «0», «false», «no» или «off» возвращают старый
+    цикл доставок."""
+    from config import env_text
+    return env_text("MESH_VIA_QUEUE", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+async def enqueue_deliveries(pool: asyncpg.Pool, mesh_id: int, owner_id: int) -> int | None:
+    """Поставить созревшие доставки сетки одной операцией: одна живая на сетку,
+    плановая (без уведомлений владельцу, как такт фермы)."""
+    from services import op_status, operation_bus
+    if await pool.fetchval(
+            "SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='content_mesh' "
+            "AND status = ANY($2::text[]) AND params->>'mesh_id' = $3 LIMIT 1",
+            int(owner_id), sorted(op_status.IN_FLIGHT), str(int(mesh_id))):
+        return None
+    try:
+        return await operation_bus.submit(
+            pool, int(owner_id), "content_mesh", {"mesh_id": int(mesh_id), "scheduled": True},
+            label=f"Сетка контента #{int(mesh_id)}: доставки")
+    except Exception as e:
+        log.warning("content_mesh: доставки сетки %s не поставлены в очередь: %s", mesh_id, e)
+        return None
 
 
 async def run(pool: asyncpg.Pool, bot: Bot) -> None:
@@ -362,6 +411,16 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 except Exception as e:
                     log.debug("Content Mesh: poll error mesh %d: %s", mesh["id"], e)
                 await asyncio.sleep(5)
+
+            # Доставки через очередь операций (S1): одна операция на сетку.
+            if via_queue():
+                for m in await pool.fetch(
+                        """SELECT DISTINCT q.mesh_id, m.owner_id FROM mesh_queue q
+                             JOIN content_meshes m ON m.id = q.mesh_id
+                            WHERE q.status = 'pending' AND q.scheduled_at <= NOW()"""):
+                    await enqueue_deliveries(pool, m["mesh_id"], m["owner_id"])
+                await asyncio.sleep(_LOOP_INTERVAL)
+                continue
 
             # Process pending deliveries
             pending = await pool.fetch(

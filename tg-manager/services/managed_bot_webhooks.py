@@ -66,6 +66,13 @@ _HOOK_FAIL_MAX = 20
 # а оффсет — один на бота. Живёт в процессе, который принимает HTTP.
 _locks: dict[int, asyncio.Lock] = {}
 
+# Сколько ответ Telegram ждёт разбора обновления, прежде чем отпустить
+# запрос и доработать в фоне (см. make_webhook_route).
+try:
+    _INLINE_BUDGET_S = max(0.0, float(os.getenv("MANAGED_HOOK_INLINE_S", "0.3")))
+except (TypeError, ValueError):
+    _INLINE_BUDGET_S = 0.3
+
 
 def _make_secret(bot_token: str) -> str:
     """Секрет вебхука бота: sha256 от расшифрованного токена (64 hex-символа,
@@ -378,17 +385,38 @@ def make_webhook_route(pool: asyncpg.Pool, http_getter=None, main_bot=None):
         if not isinstance(update, dict):
             return _web.Response(status=200, text="OK")
         from services import auto_responder
+        from services.bg_tasks import spawn
         lock = _locks.setdefault(bot_id, asyncio.Lock())
-        started = time.monotonic()
-        async with lock:
-            # Ошибки разбора _process_bot глотает и сдвигает оффсет сам
-            # (ядовитое обновление не повторяется) — ровно как при опросе.
-            await auto_responder._process_bot(
-                pool, _http(), bot_id, token, main_bot, updates=[update])
-        took = time.monotonic() - started
-        if took > 20:
-            log.warning("managed_bot_webhooks: bot=%d обновление разбиралось %.0f с",
-                        bot_id, took)
+
+        async def _handle() -> None:
+            started = time.monotonic()
+            async with lock:
+                # Ошибки разбора _process_bot глотает и сдвигает оффсет сам
+                # (ядовитое обновление не повторяется) — ровно как при опросе.
+                await auto_responder._process_bot(
+                    pool, _http(), bot_id, token, main_bot, updates=[update])
+            took = time.monotonic() - started
+            if took > 20:
+                log.warning("managed_bot_webhooks: bot=%d обновление разбиралось %.0f с",
+                            bot_id, took)
+
+        # ОТВЕТ TELEGRAM НЕ ЖДЁТ ВСЕГО РАЗБОРА. Разбор — это авто-ответы,
+        # правила, воронки, ИИ-ответ и релей оператору, то есть походы в Bot
+        # API и к модели: секунды, а с ИИ и до потолка клиента в 30 с. Пока
+        # запрос висел, его время шло в задержки HTTP всего сервиса (p99 в
+        # 30 с при пустом процессоре), а Telegram, не дождавшись ответа,
+        # повторял то же обновление. Короткий разбор успевает в окно и
+        # отвечает как раньше; длинный дорабатывает в фоне под тем же замком
+        # бота (порядок обновлений тот же) и с удержанием ссылки — его ждёт
+        # штатная остановка процесса (bg_tasks.drain).
+        task = spawn(_handle(), name=f"tghook:{bot_id}")
+        if task is None:                      # нет цикла — только в тестах
+            await _handle()
+            return _web.Response(status=200, text="OK")
+        done, _ = await asyncio.wait({task}, timeout=_INLINE_BUDGET_S)
+        if task in done and not task.cancelled() and task.exception() is not None:
+            log.warning("managed_bot_webhooks: bot=%d разбор упал: %r",
+                        bot_id, task.exception())
         return _web.Response(status=200, text="OK")
 
     async def _close(_app=None) -> None:

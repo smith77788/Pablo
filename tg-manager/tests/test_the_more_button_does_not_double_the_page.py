@@ -27,13 +27,14 @@ import json
 import os
 import re
 import subprocess
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
 
 
 def _fn_source(name: str) -> str:
-    src = open(HTML, encoding="utf-8").read()
+    src = miniapp_source()
     i = src.index(f"function {name}(")
     j = src.index("\n}", i)
     return src[i:j + 2]

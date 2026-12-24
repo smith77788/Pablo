@@ -23,11 +23,12 @@ from datetime import datetime, timedelta, timezone
 
 from services import account_rehab as RH
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _API_SRC = api_source()
 _MAIN = (_ROOT / "main.py").read_text(encoding="utf-8")
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 _NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
 

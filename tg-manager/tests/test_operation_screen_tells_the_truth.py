@@ -21,8 +21,11 @@ from pathlib import Path
 
 from services import op_status
 
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
+
 ROOT = Path(__file__).resolve().parent.parent
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 OPS = (ROOT / "services" / "mini_app_operations.py").read_text(encoding="utf-8")
 
 
@@ -176,10 +179,13 @@ def test_each_executor_shows_what_it_did_and_why_not():
 
 def test_join_and_invite_journal_who_did_the_target():
     import ast
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     for name in ("_exec_mass_invite", "_exec_bulk_join_inner"):
         fn = next(n for n in ast.walk(tree)
                   if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
         body = ast.get_source_segment(src, fn) or ""
-        assert "message, acc_id)" in body, f"{name}: журнал не знает исполнителя"
+        # R3: за acc_id может идти код итога (outcome) — исполнитель от этого
+        # не пропадает.
+        assert ("message, acc_id)" in body or "message, acc_id, outcome)" in body), (
+            f"{name}: журнал не знает исполнителя")

@@ -19,6 +19,7 @@ from pathlib import Path
 from services import mini_app_api
 from services.strike_engine import build_takedown_kit
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def test_kit_contains_store_and_legal_channels():
@@ -72,6 +73,6 @@ def test_takedown_kit_endpoint_registered_and_scoped():
 
 
 def test_ui_has_takedown_kit_entry():
-    html = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "openTakedownKit(" in html, "нет кнопки/функции пакета жалобы в UI"
     assert "takedown_kit" in html, "UI должен запрашивать эндпойнт пакета жалобы"

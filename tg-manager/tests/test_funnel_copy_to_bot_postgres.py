@@ -15,13 +15,17 @@ from tests.miniapp_source import miniapp_source
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER, STRANGER = 990841, 990842
-BOT_A, BOT_B, BOT_X = 9908411, 9908412, 9908421
+BOT_A, BOT_B, BOT_X = 9908411, 9007199254741001, 9908421
 
 
 def test_detail_offers_copy():
     ui = miniapp_source()
     assert 'onclick="copyFunnelToBot()"' in ui
-    assert "'/api/miniapp/funnel/' + Number(CUR_FUNNEL_ID) + '/copy'" in ui
+    scope = ui.split("function funnelDetailAction()",1)[1].split("async function copyFunnelToBot()",1)[0]
+    copy = ui.split("async function copyFunnelToBot()",1)[1].split("function addFunnelStep()",1)[0]
+    assert "id=CUR_FUNNEL_ID" in scope and "funnelDetailAction()" in copy
+    assert "'/api/miniapp/funnel/'+id+'/copy'" in copy
+    assert "editorScope:scope" in copy and "editorActive:active" in copy
 
 
 @pytest.mark.skipif(not DSN, reason="нужна INFRAGRAM_TEST_DSN")
@@ -62,7 +66,7 @@ def test_copy_carries_steps_starts_disabled_and_is_scoped():
             client = TestClient(TestServer(app))
             await client.start_server()
             try:
-                r = await client.post(f"/api/miniapp/funnel/{src}/copy", json={"bot_id": BOT_B})
+                r = await client.post(f"/api/miniapp/funnel/{src}/copy", json={"bot_id": str(BOT_B)})
                 assert r.status == 200, await r.text()
                 d = await r.json()
                 assert d["steps"] == 2
@@ -77,7 +81,7 @@ def test_copy_carries_steps_starts_disabled_and_is_scoped():
                 assert (await client.post(f"/api/miniapp/funnel/{src}/copy",
                                           json={"bot_id": BOT_X})).status == 404
                 assert (await client.post(f"/api/miniapp/funnel/{alien}/copy",
-                                          json={"bot_id": BOT_B})).status == 404
+                                          json={"bot_id": str(BOT_B)})).status == 404
                 assert await pool.fetchval("SELECT count(*) FROM funnels WHERE bot_id=$1", BOT_X) == 1
                 assert (await client.post(f"/api/miniapp/funnel/{src}/copy", json={})).status == 400
             finally:

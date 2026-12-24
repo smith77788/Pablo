@@ -22,10 +22,11 @@ from services.dm_engine import (
 )
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
-from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import api_function, api_source, miniapp_source
+from tests.worker_source import worker_source
 
 _API = api_source()
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 
 # ── Оценка срока ──────────────────────────────────────────────────────────────
@@ -121,7 +122,7 @@ def test_list_endpoint_returns_eta():
 # ── Честный итог операции ─────────────────────────────────────────────────────
 
 def test_op_summary_distinguishes_paused_from_finished():
-    src = (_ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     start = src.index("async def _exec_dm_campaign")
     body = src[start:start + 4000]
     assert "на паузе" in body, (

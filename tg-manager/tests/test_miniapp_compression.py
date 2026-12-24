@@ -213,14 +213,49 @@ async def test_page_etag_changes_when_only_a_screen_script_changes(client):
     r1 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip"})
     e1 = r1.headers.get("ETag")
     st = os.stat(rel)
+    with open(rel, "rb") as f:
+        original = f.read()
     try:
-        os.utime(rel, (st.st_atime, st.st_mtime + 7))
+        with open(rel, "ab") as f:
+            f.write(b"\n;")   # правка содержимого, как у настоящего деплоя
         r2 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip",
                                                     "If-None-Match": e1})
         assert r2.status == 200, "страница отдала 304 со старыми ссылками"
         assert r2.headers.get("ETag") != e1
     finally:
+        with open(rel, "wb") as f:
+            f.write(original)
         os.utime(rel, (st.st_atime, st.st_mtime))
+
+
+async def test_server_only_deploy_keeps_page_and_asset_versions(client):
+    """Серверный деплой пересобирает образ: у ВСЕХ файлов мини-аппа новое время
+    изменения, а содержимое то же. Раньше версия была mtime+размер, и каждый
+    такой деплой заставлял каждого человека заново качать страницу и стили.
+    Теперь версия — по содержимому: тот же файл с новым временем — тот же ETag
+    страницы, тот же `?v=` и 304 на перепроверку."""
+    from services import miniapp_assets as ma
+    files = [INDEX, os.path.join(ROOT, "mini_app", "screens", "ui_kit.js"),
+             os.path.join(ROOT, "mini_app", "ui_kit.css")]
+    r1 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip"})
+    e1 = r1.headers.get("ETag")
+    v1 = ma.version_token(files[1])
+    a1 = await client.get("/miniapp/screens/ui_kit.js", headers={"Accept-Encoding": "gzip"})
+    ae1 = a1.headers.get("ETag")
+    stats = [os.stat(p) for p in files]
+    try:
+        for p, st in zip(files, stats):
+            os.utime(p, (st.st_atime, st.st_mtime + 3600))   # «пересборка образа»
+        r2 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip",
+                                                    "If-None-Match": e1})
+        assert r2.status == 304, "серверный деплой заставил заново качать страницу"
+        assert ma.version_token(files[1]) == v1, "версия скрипта зависит от времени файла"
+        a2 = await client.get("/miniapp/screens/ui_kit.js",
+                              headers={"Accept-Encoding": "gzip", "If-None-Match": ae1})
+        assert a2.status == 304, "серверный деплой заставил заново качать скрипт"
+    finally:
+        for p, st in zip(files, stats):
+            os.utime(p, (st.st_atime, st.st_mtime))
 
 
 # ── Brotli ───────────────────────────────────────────────────────────────────
@@ -280,3 +315,123 @@ def test_accepts_parses_the_header():
     assert not mb.accepts("br;q=0, gzip")
     assert not mb.accepts("xbr, gzip")
     assert not mb.accepts(None)
+
+
+@pytest.mark.asyncio
+async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
+    """Budget the bytes actually offered to gzip clients, with version stamps."""
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native(), "production CI must install libdeflate0"
+    headers = {"Accept-Encoding": "gzip"}
+    total = 0
+    sizes: dict[str, int] = {}
+    for path in ["/miniapp?full=1"] + ["/miniapp/" + rel for rel in _assets() if rel.endswith(".js")]:
+        response = await client.get(path, headers=headers)
+        assert response.status == 200 and response.headers["Content-Encoding"] == "gzip", path
+        assert "Accept-Encoding" in response.headers["Vary"], path
+        wire = await response.read()
+        if path.startswith("/miniapp?"):
+            expected = _served(INDEX)
+        else:
+            expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
+        full_html = path.startswith("/miniapp?")
+        assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
+        total += len(wire)
+        sizes["index.html" if full_html else path.removeprefix("/miniapp/")] = len(wire)
+    # Бюджет по слоям (решение владельца 16.12.2026): прежний один потолок на
+    # «страницу + все скрипты» наказывал за вынос кода в модули и поднимался
+    # десятки раз. Теперь index.html только худеет, у модулей свои потолки,
+    # сумма — под потолком слоёв (deploy/scripts/miniapp_layer_budget.py).
+    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load
+
+    bad = check(sizes, load(), index_slack=STAMP_SLACK)
+    assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
+    assert total == sum(sizes.values())
+
+
+def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():
+    from concurrent.futures import ThreadPoolExecutor
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native()
+    bodies = [b"", b"\x00", "Тест сжатия".encode(), bytes(range(256)) * 40] * 12
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        packed = list(pool.map(miniapp_gzip.compress, bodies))
+    assert [gzip.decompress(s) for s in packed] == bodies
+    assert packed == [miniapp_gzip.compress(body) for body in bodies]
+
+
+def test_gzip_unsupported_system_keeps_working(monkeypatch):
+    from services import miniapp_gzip
+
+    def fail_load(_):
+        raise OSError("fixture library absent")
+
+    monkeypatch.setattr(miniapp_gzip.ctypes, "CDLL", fail_load)
+    assert miniapp_gzip._load_native() is None
+    monkeypatch.setattr(miniapp_gzip, "_native", None)
+    data = b"test\x00fixture" * 600
+    assert not miniapp_gzip.using_native()
+    assert miniapp_gzip.compress(data) == gzip.compress(data, compresslevel=6, mtime=0)
+    assert gzip.decompress(miniapp_gzip.compress(data)) == data
+
+def test_dense_gzip_keeps_lazy_pages_and_other_assets_at_existing_level():
+    from services import miniapp_gzip
+
+    # Полная страница сжимается один раз на версию вне цикла событий и дальше
+    # отдаётся из кэша — ей самый плотный уровень libdeflate (12).
+    assert miniapp_gzip._level(8 * 1024, False, full_html=True) == 12
+    assert miniapp_gzip._level(8 * 1024, False) == 9
+    assert miniapp_gzip._level(24 * 1024, False) == 9
+    assert miniapp_gzip._level(120 * 1024, False) == 9
+    # Static scripts: one level at every size, the densest (12). They are
+    # compressed once per version off the event loop; the old 8-120 KB window
+    # cost 2.1 KB of wire, and 10 -> 12 saves ~0.1-0.4 KB more.
+    for size in (1, 8 * 1024 - 1, 8 * 1024, 24 * 1024, 120 * 1024, 120 * 1024 + 1, 400 * 1024):
+        assert miniapp_gzip._level(size, True) == 12, size
+
+@pytest.mark.parametrize("path", [
+    "/miniapp?full=1", "/miniapp/screens/accounts_list.js", "/miniapp/ui_kit.css",
+])
+@pytest.mark.parametrize("refusal", ["gzip;q=0", "xgzip", "gzip; q = 0.000"])
+async def test_miniapp_does_not_send_unaccepted_gzip(client, path, refusal):
+    r = await client.get(path, headers={"Accept-Encoding": refusal})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") is None
+    assert not (await r.read()).startswith(b"\x1f\x8b")
+    assert r.headers.get("Vary") == "Accept-Encoding"
+
+
+async def test_miniapp_accepts_the_case_insensitive_gzip_token(client):
+    r = await client.get("/miniapp", headers={"Accept-Encoding": "GZIP;q=0.8"})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") == "gzip"
+    assert gzip.decompress(await r.read()) == _served(INDEX)
+
+
+async def test_full_page_revalidation_keeps_encoding_variant_metadata(client):
+    r = await client.get("/miniapp?full=1", headers={"Accept-Encoding": "identity"})
+    r2 = await client.get("/miniapp?full=1", headers={
+        "Accept-Encoding": "identity", "If-None-Match": r.headers["ETag"],
+    })
+    assert r2.status == 304 and not await r2.read()
+    assert r2.headers.get("Vary") == "Accept-Encoding"
+
+
+async def test_static_identity_is_not_recompressed_by_real_middleware(monkeypatch):
+    from tests.test_api_compression import _compress_middleware
+
+    monkeypatch.setenv("MINIAPP_LAZY", "0")
+    app = _build_app()
+    app.middlewares.append(_compress_middleware())
+    async with TestClient(TestServer(app), auto_decompress=False) as client:
+        for field_lines in (
+            [("Accept-Encoding", "gzip;q=0")],
+            [("Accept-Encoding", "xgzip")],
+            [("Accept-Encoding", "gzip"), ("Accept-Encoding", "gzip;q=0")],
+        ):
+            response = await client.get("/miniapp?full=1", headers=field_lines)
+            assert response.status == 200
+            assert response.headers.get("Content-Encoding") is None
+            assert await response.read() == _served(INDEX)

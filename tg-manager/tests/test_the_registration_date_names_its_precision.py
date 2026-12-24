@@ -45,10 +45,10 @@ import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from miniapp_source import (  # noqa: E402
-    api_function, api_routes, api_source, miniapp_html,
+    api_function, api_routes, api_source, miniapp_source,
 )
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 ENGINE = (ROOT / "services" / "registration_checker.py").read_text(encoding="utf-8")
 HISTORY = api_function("reg_check_history")
 

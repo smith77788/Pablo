@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import struct
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -131,7 +131,7 @@ def test_only_honest_actions_are_offered(status, extra, expected):
 @pytest.mark.asyncio
 async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     pool = FakePool()
-    pool.fetchrow = AsyncMock(return_value={"id": 1})
+    pool.fetchrow = AsyncMock(return_value={"id": 1, "status": "paused", "op_type": "check_accounts_health"})
     for fn in (controls.pause, controls.resume, controls.run_now, controls.approve):
         await fn(pool, 1, 42)
         sql, op_id, owner = pool.fetchrow.await_args.args
@@ -139,8 +139,17 @@ async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     resume_sql = [c.args[0] for c in pool.fetchrow.await_args_list if "status='paused'" in c.args[0]
                   and "pending" in c.args[0]][0]
     assert "scheduled_for" not in resume_sql  # возобновление не сдвигает время запуска
+    pool.acquire = MagicMock()
+    conn = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value = conn
+    conn.execute = pool.execute
+    conn.fetchrow = AsyncMock(return_value={"running": 0, "other": 0})
     await controls.pause_all(pool, 42)
-    assert all("owner_id=$1" in c.args[0] for c in pool.execute.await_args_list)
+    conn.transaction.assert_called_once_with()
+    conn.execute.assert_awaited_once()
+    conn.fetchrow.assert_awaited_once()
+    assert all("owner_id=$1" in c.args[0] and c.args[1:] == (42,)
+               for c in (conn.execute.await_args, conn.fetchrow.await_args))
 
 
 def test_the_chat_is_recovered_from_the_inline_message_id():
@@ -401,3 +410,30 @@ async def test_only_authored_private_context_can_dispatch_owner_callback(monkeyp
         render.assert_not_awaited()
         bot.edit_message_text.assert_not_awaited()
         assert cb.answer.await_args.kwargs.get("show_alert") is True
+
+
+@pytest.mark.asyncio
+async def test_run_now_requires_confirmation_before_touching_the_scheduled_time(monkeypatch):
+    pool = FakePool(op=_op(status="pending", scheduled_for="synthetic-future"))
+    execute = AsyncMock(return_value=(True, "Расписание снято."))
+    monkeypatch.setitem(controls.ACTIONS, "run_now", execute)
+    c = panel._Ctx(panel.owner_tag(1), True)
+    text, markup, note = await panel.render(pool, 1, c, "a", "run_now.77.0;all")
+    execute.assert_not_awaited()
+    assert "Запустить сейчас" in text and not note
+    yes = panel.PanelCb.unpack(_buttons(markup)[0].callback_data)
+    assert (yes.v, yes.k) == ("a", "run_now.77.1;all")
+    _, _, note = await panel.render(pool, 1, c, yes.v, yes.k)
+    execute.assert_awaited_once_with(pool, 77, 1)
+    assert note == "Расписание снято."
+
+
+@pytest.mark.asyncio
+async def test_run_now_rechecks_before_using_old_confirmation(monkeypatch):
+    pool = FakePool(op=_op(status="pending", scheduled_for=None))
+    execute = AsyncMock()
+    monkeypatch.setitem(controls.ACTIONS, "run_now", execute)
+    c = panel._Ctx(panel.owner_tag(1), True)
+    _, _, note = await panel.render(pool, 1, c, "a", "run_now.77.1;all")
+    execute.assert_not_awaited()
+    assert "недоступно" in note

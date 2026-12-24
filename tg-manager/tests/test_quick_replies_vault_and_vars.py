@@ -14,10 +14,11 @@ import shutil
 import subprocess
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 QR = (ROOT / "mini_app" / "screens" / "quick_replies.js").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 VAULT_JS = (pathlib.Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 INBOX = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text(encoding="utf-8")
 

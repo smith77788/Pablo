@@ -508,8 +508,36 @@ _LOADER_SRC = r"""(function () {
   var H = __LZH__;   // кусок разметки → [адрес, id контейнера…]
   var I = __LZI__;   // id контейнера → [id внутри…]
   var T = __LZT__;   // слова селекторов, встречающиеся только в отложенной разметке
-  var S = {}, HS = {}, Q = [], F = 0;
+  var S = {}, HS = {}, Q = [], F = 0, OWN = {};
   var HTML = {}, SHELL = {}, IDS = {}, TOK = {}, left = 0;
+
+  // ── Память «чем человек пользуется» ──
+  // Имена функций и id экранов, которые понадобились ДО конца докачки (то
+  // есть ради них пришлось бы ждать синхронной загрузки), хранятся в
+  // localStorage. На следующем открытии их куски докачиваются первыми: экран,
+  // который человек открывает каждый день, оказывается готов раньше, чем он до
+  // него дотянется, и синхронная загрузка (подвисание) не случается.
+  // Границы кусков устойчивы по именам (_group), поэтому имя — верный ключ и
+  // через деплой. Любой сбой хранилища — просто порядок по умолчанию.
+  var HOT_KEY = '__lz_hot', HOT_MAX = 48, hot = { f: [], h: [] };
+  try { var hv = JSON.parse(localStorage.getItem(HOT_KEY) || 'null'); if (hv && hv.f && hv.h) hot = hv; } catch (_) {}
+  function remember(kind, n) {
+    var a = hot[kind], i = a.indexOf(n);
+    if (i === 0) return;
+    if (i > 0) a.splice(i, 1);
+    a.unshift(n);
+    if (a.length > HOT_MAX) a.length = HOT_MAX;
+    try { localStorage.setItem(HOT_KEY, JSON.stringify(hot)); } catch (_) {}
+  }
+  function hotFirst(list, own, names) {
+    var seen = {}, out = [];
+    for (var i = 0; i < names.length; i++) {
+      var c = own[names[i]];
+      if (c !== undefined && !seen[c] && list.indexOf(c) >= 0) { seen[c] = 1; out.push(c); }
+    }
+    for (var k = 0; k < list.length; k++) if (!seen[list[k]]) out.push(list[k]);
+    return out;
+  }
 
   function trace(n) { (W.__lzTrace = W.__lzTrace || []).push(n); }
   function inject(t, url) {
@@ -541,6 +569,7 @@ _LOADER_SRC = r"""(function () {
   function load(c, n) {
     if (S[c] === 2) return;
     trace(n);
+    if (n !== '*') remember('f', n);
     var t = getSync(M[c][0]);
     S[c] = 2;
     inject(t, M[c][0]);
@@ -553,9 +582,10 @@ _LOADER_SRC = r"""(function () {
     W[n] = f;
   }
   for (var c in M) {
-    for (var i = 2; i < M[c].length; i++) { var p = M[c][i].split('/'); stub(c, p[0], M[c][1], +(p[1] || 0)); }
+    for (var i = 2; i < M[c].length; i++) { var p = M[c][i].split('/'); stub(c, p[0], M[c][1], +(p[1] || 0)); OWN[p[0]] = c; }
     Q.push(c);
   }
+  Q = hotFirst(Q, OWN, hot.f);
 
   // ── Разметка: экраны и окна приходят при первом обращении ──
   W.__lzHtml = function (o) { for (var k in o) HTML[k] = o[k]; };
@@ -570,9 +600,12 @@ _LOADER_SRC = r"""(function () {
     inject(getSync(H[h][0]), H[h][0]);
     HS[h] = 2;
   }
-  function mat(id, why) {
+  function mat(id, why, bulk) {
     var h = SHELL[id];
     if (h === undefined) return;
+    // Запоминаем только экран, который попросили по имени, а не наполнение
+    // «всего сразу» (matAll) и не фоновую докачку.
+    if (!bulk && why !== 'idle') remember('h', id);
     if (!(id in HTML)) loadHtml(h, why || id);
     delete SHELL[id];
     var el = gid.call(D, id);
@@ -585,7 +618,7 @@ _LOADER_SRC = r"""(function () {
     }
     if (!--left) unpatch();
   }
-  function matAll(why) { for (var id in SHELL) mat(id, why); }
+  function matAll(why) { for (var id in SHELL) mat(id, why, 1); }
   // Запрос «по всей странице», который сам доходит до каждого контейнера
   // при его наполнении (событие lz:fill), наполнять всё не должен.
   var quiet = 0;
@@ -620,7 +653,11 @@ _LOADER_SRC = r"""(function () {
   }
   var mo = null;
   if (left) {
-    wrap(DP, 'getElementById', function (_r, id) { var s = IDS[id]; if (s !== undefined) mat(s); });
+    wrap(DP, 'getElementById', function (_r, id) {
+      // quiet — «прочитать, не наполняя» (buildDrawer смотрит #s-more, чтобы
+      // собрать каталог, и не должен поднимать отложенный экран с его /api).
+      if (!quiet) { var s = IDS[id]; if (s !== undefined) mat(s); }
+    });
     ['querySelector', 'querySelectorAll', 'getElementsByClassName', 'getElementsByTagName'].forEach(function (n) {
       wrap(DP, n, touch); wrap(EP, n, touch);
     });
@@ -637,7 +674,7 @@ _LOADER_SRC = r"""(function () {
   }
 
   // ── Докачка в простое: код, потом разметка ──
-  var HQ = Object.keys(H);
+  var HQ = hotFirst(Object.keys(H), SHELL, hot.h);
   function idle(f) { (W.requestIdleCallback || function (g) { setTimeout(g, 60); })(f, { timeout: 2000 }); }
   function add(url, ok, bad) {
     var s = D.createElement('script');
@@ -670,7 +707,7 @@ _LOADER_SRC = r"""(function () {
   }
   W.__lazyLoadAll = function () { for (var c in M) load(c, '*'); matAll('*'); };
   W.__lazyState = function () {
-    var r = { total: 0, loaded: 0, markup_left: left };
+    var r = { total: 0, loaded: 0, markup_left: left, order: Q.slice(), markup_order: HQ.slice() };
     for (var c in M) { r.total++; if (S[c] === 2) r.loaded++; }
     r.total++; if (!left) r.loaded++;
     return r;
@@ -729,11 +766,7 @@ def _words(markup: str) -> tuple[set[str], set[str]]:
             if name == "id":
                 ids.add(val)
             elif name == "class":
-                # Классы-утилиты (u-…, mini_app/ui_utils.css) — только вид, не
-                # крючки для JS: по ним элементы не ищут (сторож —
-                # tests/test_miniapp_utility_classes.py). В словаре первого
-                # открытия они стоили бы ~120 слов на каждом старте.
-                words.update(c for c in val.split() if not c.startswith("u-"))
+                words.update(val.split())
             elif name == "name" or name.startswith("data-") or name in ("type", "role", "for"):
                 words.update(re.findall(r"[A-Za-z_][\w-]*", val))
     return words, ids
@@ -1027,8 +1060,8 @@ class LazyCache:
         if body is None:
             return None
         if h not in self.gz:
-            import gzip
-            self.gz[h] = gzip.compress(body.encode("utf-8"), 6)
+            from services import miniapp_gzip
+            self.gz[h] = miniapp_gzip.compress(body.encode("utf-8"))
         return self.gz[h]
 
 

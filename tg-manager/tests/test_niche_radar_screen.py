@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import pathlib
 
-from tests.miniapp_source import js_function, miniapp_html
+from tests.miniapp_source import js_function, miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_the_screen_exists_and_is_a_tab_of_the_growth_module():
-    html = miniapp_html()
+    html = miniapp_source()
     for el in ('id="s-niche"', 'id="s-niche-assets"', 'id="nrList"', 'id="nrAssets"',
                'id="nrPresenceBtn"', 'id="nrKeywords"', 'id="nrTone"'):
         assert el in html, el
@@ -30,7 +31,7 @@ def test_search_and_presence_are_queued_as_operations():
     assert "/presence`" in f and "actions" in f
     srv = (ROOT / "services" / "mini_app_niche.py").read_text(encoding="utf-8")
     assert '"niche_scan"' in srv and '"niche_presence"' in srv
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     assert '"niche_scan": _exec_niche_scan,' in worker
     assert '"niche_presence": _exec_niche_presence,' in worker
     bus = (ROOT / "services" / "operation_bus.py").read_text(encoding="utf-8")
@@ -68,7 +69,7 @@ def test_presence_can_comment_in_groups_not_only_channels():
     eng = (ROOT / "services" / "ai_comment_engine.py").read_text(encoding="utf-8")
     assert "async def post_ai_comment_anywhere(" in eng
     assert "reply_to=post.id" in eng, "в группе отвечают прямо в ней"
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     i = worker.index("async def _exec_niche_presence(")
     body = worker[i:i + 9000]
     assert "post_ai_comment_anywhere(" in body
@@ -80,7 +81,7 @@ def test_a_repeat_run_does_not_act_in_the_same_chat_twice():
     Без журнала целей аккаунт вступил бы в тот же чат и написал бы туда второй
     комментарий — ровно та сигнатура, от которой защищают паузы.
     """
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     i = worker.index("async def _exec_niche_presence(")
     body = worker[i:i + 11000]
     assert "settled_targets(pool, op_id)" in body, "нет двери идемпотентности"
@@ -107,7 +108,7 @@ def test_chat_warmup_has_a_tile_in_the_catalogue():
     Каталог «Все функции» и боковое меню строятся из ПЛИТОК экрана «Разделы»:
     без плитки экран не показывается нигде (CLAUDE.md).
     """
-    html = miniapp_html()
+    html = miniapp_source()
     assert '<div class="mgmt-tile-lbl">Разогрев чата</div>' in html
     i = html.index('<div class="mgmt-tile-lbl">Разогрев чата</div>')
     assert 'onclick="openChatWarmup()"' in html[i - 300:i]
@@ -121,7 +122,7 @@ def test_any_own_chat_can_be_warmed_up_in_one_tap():
     чата, не только у находок радара. Запуск один на все места — иначе второй
     экран рано или поздно разойдётся с первым.
     """
-    html = miniapp_html()
+    html = miniapp_source()
     assert "🔥 Разогрев флотом" in html, "в карточке чата нет кнопки разогрева"
     assert "startChatWarmup(" in html
     # Каналу разогрев не предлагается: флоту там писать негде.
@@ -158,7 +159,7 @@ def test_chat_opened_from_account_dialogs_can_be_warmed_up_too():
     канала: в личке и у бота разогревать нечего, а мёртвая кнопка хуже её
     отсутствия.
     """
-    html = miniapp_html()
+    html = miniapp_source()
     hdr = html[html.index('id="s-accchat"'):]
     hdr = hdr[:hdr.index('class="sub-sb"')]   # вся шапка экрана консоли чата
     assert 'id="achat-warm"' in hdr, "в шапке консоли чата нет кнопки разогрева"

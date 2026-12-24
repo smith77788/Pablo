@@ -119,14 +119,27 @@ def test_the_owner_is_not_told_the_fleet_is_asleep():
         f"текст не говорит, что защиты нет и что делать владельцу: {text!r}")
 
 
-def test_a_successful_arming_still_promises_the_sleep():
-    """Обратная сторона: когда защита включилась, текст прежний."""
+def test_a_successful_arming_still_promises_the_sleep(monkeypatch):
+    """Когда защита включилась, текст прежний — но только в ленте мини-аппа.
+
+    Замедление снимется само (решение владельца 23.12.2026: о том, что
+    система сделала сама, — без сообщения в Telegram).
+    """
+    from database import db as _db
+    seen = []
+
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, **kw):
+        seen.append((text, kw))
+        return True
+    monkeypatch.setattr(_db, "notify_if_enabled", _notify)
     bot = _Bot()
     pool = _Pool(A.STORM_ABS, 50)
     asyncio.run(A.check_and_arm(pool, owner_id=7, bot=bot))
 
     assert pool.state_writes and pool.state_writes[-1]["level"] == A.STORM
-    assert "глубокий сон" in bot.sent[0], bot.sent[0]
+    assert seen and "глубокий сон" in seen[0][0], seen
+    assert seen[0][1].get("miniapp_feed_only") is True
+    assert not bot.sent, "о замедлении, которое снимется само, написали в Telegram"
     assert pool.emitted, "событие шины уходит при успешном армировании"
 
 

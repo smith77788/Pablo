@@ -34,6 +34,7 @@ import functools
 import pathlib
 import re
 from typing import NamedTuple
+from tests.worker_source import worker_source
 
 _PATH = pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
 
@@ -57,7 +58,7 @@ class Write(NamedTuple):
 
 @functools.lru_cache(maxsize=1)
 def source() -> str:
-    return _PATH.read_text(encoding="utf-8")
+    return worker_source()  # ядро и драйверы (R7)
 
 
 @functools.lru_cache(maxsize=1)

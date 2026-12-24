@@ -23,6 +23,7 @@ import asyncio
 import glob
 import os
 import re
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -44,6 +45,7 @@ def _run(coro):
 
 @pytest.fixture(scope="module")
 def pool():
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
     import asyncpg
 
     async def _boot():
@@ -96,6 +98,36 @@ def _clean(pool, monkeypatch):
             await pool.execute("DELETE FROM account_rehab_state WHERE owner_id=$1", owner)
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", owner)
     _run(_c())
+
+    async def queued_sync_ids():
+        return [
+            row["id"]
+            for row in await pool.fetch(
+                "SELECT id FROM operation_queue "
+                "WHERE owner_id=ANY($1::bigint[]) AND op_type = ANY($2::text[])",
+                [OWNER, OTHER], _FOLLOW_UP_OPS,
+            )
+        ]
+
+    before = set(_run(queued_sync_ids()))
+    try:
+        yield
+    finally:
+        # The actual account persistence path queues follow-up sync on import.
+        # Keep the assertion path real, but do not leave fixtures for a later
+        # test's general queue worker to claim.
+        new = sorted(set(_run(queued_sync_ids())) - before)
+        if new:
+            _run(pool.execute(
+                "DELETE FROM operation_queue WHERE id=ANY($1::bigint[]) "
+                "AND owner_id=ANY($2::bigint[]) AND op_type = ANY($3::text[])",
+                new, [OWNER, OTHER], _FOLLOW_UP_OPS,
+            ))
+
+
+# Что подключение аккаунта ставит в очередь само (services/account_connected):
+# синхронизация контактов и бот Infragram бизнес-ботом.
+_FOLLOW_UP_OPS = ["contacts_push", "business_bot_connect"]
 
 
 def _acc(pool, owner=OWNER, status="active", active=True, session="sess", phone=None):
@@ -251,17 +283,22 @@ def test_bulk_keeps_running_plans_and_skips_spamblock(pool):
     assert _run(aw.count_warmup_candidates(pool, OWNER)) == 0
 
 
-def test_bulk_over_the_ceiling_says_how_many_are_left(pool):
-    """Пакет упёрся в потолок — ответ говорит, сколько осталось без плана,
-    а повторное нажатие заводит остаток."""
+def test_bulk_over_the_ceiling_takes_the_rest_itself(pool):
+    """Пакет упёрся в потолок — следующий пакет заводится сам, без повторного
+    нажатия (решение владельца 23.12.2026). Один пакет по-прежнему честно
+    говорит, сколько осталось без плана."""
     from services import account_warmer as aw
 
     for _ in range(3):
         _acc(pool)
-    res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
-    assert res["started"] == 2 and res["left"] == 1, res
+    one = _run(aw._create_warmup_plans_batch(pool, OWNER, limit=2))
+    assert one["started"] == 2 and one["left"] == 1, one
     res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
     assert res["started"] == 1 and res["left"] == 0, res
+    for _ in range(3):
+        _acc(pool)
+    res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
+    assert res["started"] == 3 and res["left"] == 0, res
 
 
 def test_bot_create_all_goes_through_the_shared_bulk():

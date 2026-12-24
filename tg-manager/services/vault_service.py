@@ -101,7 +101,30 @@ def _msg_date(message: Any):
 
 async def upsert_connection(pool, connection_id: str, owner_id: int,
                             user_chat_id: int | None, can_reply: bool,
-                            is_enabled: bool, rights: dict | None) -> None:
+                            is_enabled: bool, rights: dict | None) -> bool:
+    """Записать подключение Хранилища. False — это аккаунт флота.
+
+    Infragram сам ставит бота бизнес-ботом аккаунтам флота
+    (services/account_business_bot). Их business_connection — не Хранилище
+    владельца: статус уходит в карточку аккаунта, строка подключения не
+    заводится, сообщения аккаунта под его id не архивируются, а в чат самого
+    аккаунта бот ничего не пишет. Вызывающий на False просто выходит."""
+    from services import account_business_bot as _bb
+    try:
+        fleet = await _bb.note_connection(pool, owner_id, is_enabled=bool(is_enabled),
+                                          can_reply=bool(can_reply),
+                                          connection_id=connection_id)
+        # Аккаунт удалили из Infragram, а бот на нём остался: его переписка —
+        # не Хранилище этой личности.
+        if not fleet and await _bb.is_fleet_identity(pool, owner_id):
+            fleet = [0]
+    except Exception:
+        # Сбой проверки не должен уронить Хранилище: пишем как раньше.
+        log.warning("vault: проверка аккаунта флота не удалась owner=%s", owner_id,
+                    exc_info=True)
+        fleet = []
+    if fleet:
+        return False
     await pool.execute(
         """INSERT INTO business_connections
                (connection_id, owner_id, user_chat_id, can_reply, is_enabled, rights, updated_at)
@@ -113,6 +136,7 @@ async def upsert_connection(pool, connection_id: str, owner_id: int,
         connection_id, owner_id, user_chat_id, bool(can_reply), bool(is_enabled),
         json.dumps(rights or {}),
     )
+    return True
 
 
 async def get_connection(pool, connection_id: str) -> dict | None:
@@ -122,16 +146,65 @@ async def get_connection(pool, connection_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+async def recover_connection(pool, bot, connection_id: str | None) -> bool:
+    """Строки подключения нет, а сообщения по нему идут — взять его у Telegram.
+
+    ЗАЧЕМ (20.12.2026). Подключение записывается только по апдейту
+    business_connection. Пропустил его бот (подключили до выкладки, апдейт
+    потерялся, сменился токен) — строки нет, и каждое сообщение основного
+    аккаунта молча выбрасывалось: в Хранилище и в карточке клиента его
+    переписки не было вовсе. getBusinessConnection отдаёт то же, что апдейт.
+    Существующую строку (в том числе выключенную — это отзыв) не трогаем.
+    True — строку записали."""
+    if bot is None or not connection_id:
+        return False
+    try:
+        if await pool.fetchval(
+                "SELECT 1 FROM business_connections WHERE connection_id=$1", connection_id):
+            return False
+        # Подключение аккаунта флота (services/account_business_bot) уже
+        # известно: не спрашиваем Telegram на каждое его сообщение.
+        from services import account_business_bot as _bb
+        try:
+            if await _bb.is_fleet_connection(pool, connection_id):
+                return False
+        except Exception:
+            log.debug("vault: проверка подключения флота %s не удалась", connection_id)
+        bc = await bot.get_business_connection(business_connection_id=connection_id)
+        owner_id = getattr(getattr(bc, "user", None), "id", None)
+        if type(owner_id) is not int or owner_id <= 0:
+            return False
+        rights = getattr(bc, "rights", None)
+        can_reply = getattr(rights, "can_reply", None) if rights is not None else None
+        if can_reply is None:
+            can_reply = getattr(bc, "can_reply", False)
+        dump = getattr(rights, "model_dump", None)
+        if not await upsert_connection(
+                pool, connection_id, owner_id, getattr(bc, "user_chat_id", None),
+                bool(can_reply), bool(getattr(bc, "is_enabled", False)),
+                dump(exclude_none=True) if callable(dump) else {}):
+            return False
+        log.warning("vault: подключение %s восстановлено из Telegram owner=%s",
+                    connection_id, owner_id)
+        return True
+    except Exception:
+        log.warning("vault: подключение %s не восстановлено", connection_id, exc_info=True)
+        return False
+
+
 @asynccontextmanager
-async def admit_business_event(pool, connection_id: str | None):
+async def admit_business_event(pool, connection_id: str | None, bot=None):
     """Bind an event to a live connection for its archive transaction.
 
     Revocation updates the same row; the authorization and archive writes
-    therefore have a single order. The caller must not do external I/O here.
+    therefore have a single order. The caller must not do external I/O here:
+    the one Telegram call (recover_connection, only for a missing row) runs
+    before the transaction opens.
     """
     if not connection_id:
         yield None, None
         return
+    await recover_connection(pool, bot, connection_id)
     async with pool.acquire() as db:
         async with db.transaction():
             owner_id = await db.fetchval(

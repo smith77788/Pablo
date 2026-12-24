@@ -250,7 +250,7 @@ def analyze(deals: list[dict], transitions: list[dict], *, now: datetime,
 
     # застрявшие и прогноз
     prob = {r["stage"]: r.get("win_probability") for r in stages}
-    stuck, forecast, pipeline = [], {}, {}
+    stuck, forecast, pipeline, at_risk = [], {}, {}, {}
     for d in open_deals:
         stage = d.get("stage") or "lead"
         if stage not in OPEN_STAGES:
@@ -259,6 +259,11 @@ def analyze(deals: list[dict], transitions: list[dict], *, now: datetime,
         val = float(d.get("value") or 0)
         pipeline[cur] = pipeline.get(cur, 0.0) + val
         forecast[cur] = forecast.get(cur, 0.0) + val * (prob.get(stage) or 0.0)
+        # Под угрозой — ожидаемые деньги остывающих сделок (неделя без
+        # касаний и без будущего напоминания, crm_engine.COLD_SQL): то, что,
+        # скорее всего, уйдёт, если про клиента так и не вспомнить.
+        if d.get("cold"):
+            at_risk[cur] = at_risk.get(cur, 0.0) + val * (prob.get(stage) or 0.0)
         path = paths.get((d["deal_kind"], str(d["deal_key"])), [])
         entered = next((t for t in reversed(path) if t["to_stage"] == stage), None)
         if entered is None or entered.get("backfilled"):
@@ -297,6 +302,7 @@ def analyze(deals: list[dict], transitions: list[dict], *, now: datetime,
         "cycle_n": len(cycle_won),
         "pipeline_by_currency": {k: round(v, 2) for k, v in pipeline.items()},
         "forecast_by_currency": {k: round(v, 2) for k, v in forecast.items()},
+        "cold_at_risk_by_currency": {k: round(v, 2) for k, v in at_risk.items() if v > 0},
         "velocity_per_day_by_currency": velocity,
         "stuck": stuck[:STUCK_LIMIT],
         "stuck_total": len(stuck),
@@ -309,10 +315,13 @@ def analyze(deals: list[dict], transitions: list[dict], *, now: datetime,
 async def gather(pool, owner_id: int, main_currency: str) -> tuple[list, list]:
     """Текущие сделки обеих таблиц и их история (только существующих сделок:
     удалённая сделка — не проигранная, и в воронке ей не место)."""
+    from services.contacts_hub.crm_engine import COLD_SQL
+
     contacts = await pool.fetch(
         """SELECT 'contact' AS deal_kind, cc.contact_id::text AS deal_key,
                   COALESCE(cc.stage, 'lead') AS stage, cc.deal_value AS value,
                   COALESCE(cc.currency, 'USD') AS currency, cc.created_at,
+                  (""" + COLD_SQL + """) AS cold,
                   COALESCE(NULLIF(uc.display_name, ''),
                            NULLIF(TRIM(COALESCE(uc.first_name, '') || ' ' || COALESCE(uc.last_name, '')), ''),
                            '@' || NULLIF(uc.username, ''), 'Без имени') AS name

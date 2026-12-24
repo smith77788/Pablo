@@ -33,6 +33,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_PATH = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -52,8 +54,8 @@ RELEASE_PATHS = (
 
 
 def _src() -> str:
-    with open(SRC_PATH, encoding="utf-8") as f:
-        return f.read()
+    # R7: ядро и драйверы вместе — пути возврата переезжают в op_drivers/.
+    return worker_source()
 
 
 def _tree_and_lines():
@@ -332,6 +334,9 @@ SELF_REPAIRING = {
         "'running' не даёт поднять закрытую, а потерю подберёт сторож зависших",
     "_queue_recovery":
         "recovery_engine: та же форма, что и выше, и та же страховка",
+    "_dead_letter_op":
+        "при сбое транзакция не закрывает строку; следующий круг видит running, "
+        "а при подтверждённой записи статус и итог уже сохранены вместе",
     # Три двери «не исполнять на неуверенности». Каждая снимает СВОЙ захват
     # перед тем, как отказаться от исполнения: потерянная запись оставляет
     # строку в 'running' с нашим claimed_by, и ровно такую строку поднимает
@@ -469,7 +474,7 @@ def test_the_census_reaches_beyond_the_worker():
     files = {rel for rel, _, _, _ in _status_writes()}
     for rel in (os.path.join("services", "recovery_engine.py"),
                 os.path.join("services", "mini_app_operations.py"),
-                os.path.join("database", "db.py")):
+                os.path.join("database", "repos", "operations.py")):
         assert rel in files, (
             f"перепись не видит {rel}, хотя он переводит операцию по "
             "состояниям — отбор снова сузился до одного файла")
@@ -545,7 +550,8 @@ def test_the_fail_closed_excuse_is_checkable():
     исключение наружу. Без отмены операция осталась бы 'pending' и ушла в
     работу; без исключения вызывающий решил бы, что всё получилось.
     """
-    with open(os.path.join(ROOT, "database", "db.py"), encoding="utf-8") as fh:
+    # Вынесено из database/db.py вместе с постановкой с подтверждением.
+    with open(os.path.join(ROOT, "database", "repos", "operations.py"), encoding="utf-8") as fh:
         src = fh.read()
     node = next(n for n in ast.walk(ast.parse(src))
                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))

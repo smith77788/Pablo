@@ -44,10 +44,12 @@ import ast
 import asyncio
 import os
 import pathlib
+import re
 
 import pytest
-
 from database import db
+
+from tests.worker_source import worker_file_of
 
 _TG_MANAGER_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -194,28 +196,24 @@ def test_add_managed_channels_upsert_never_regresses_count_to_zero():
 
 
 def test_op_worker_channel_add_persists_member_count():
-    src = _func_source("services/op_worker.py", "_exec_channel_add")
+    src = _func_source(worker_file_of("_exec_channel_add"), "_exec_channel_add")
     assert "add_managed_channels(" in src
     assert 'res.get("members")' in src
 
 
 def test_op_worker_reclassify_channels_persists_member_counts():
-    """Реклассификация («Только мои» / «Обновить данные», см. meta_map) уже
-    проходит ВСЕ диалоги живыми сессиями ради роли — тот же проход обязан
-    чинить и застрявшие нули счётчика для уже накопленной инфраструктуры,
-    без отдельной операции «обновить» с нуля.
+    """Пакетная запись сохраняет прежнее число, когда новое не получено.
 
-    Реализовано соседней сессией как часть общего обновления карточки канала
-    (meta_map: title/username/access_hash/members) — а не отдельным узким
-    members_map, как в первой версии этого фикса; тест сверяется с тем, что
-    реально в коде, а не с конкретным именем переменной."""
-    src = _func_source("services/op_worker.py", "_exec_reclassify_channels")
+    Проверяем присваивание самого поля, а не первое вхождение COALESCE:
+    предикаты очереди и другие поля карточки используют свои COALESCE.
+    Реальная запись и сохранение существующих значений проверяются в Postgres.
+    """
+    src = _func_source(worker_file_of("_exec_reclassify_channels"), "_exec_reclassify_channels")
     assert "meta_map" in src
-    assert "members_count" in src
-    # Нулевое/отсутствующее значение не должно откатывать уже известный
-    # счётчик назад — COALESCE($5, members_count) именно это и гарантирует.
-    assert "members_count = COALESCE($5, members_count)" in src or \
-        "members_count" in src[src.index("COALESCE"):src.index("COALESCE") + 400]
+    assert re.search(
+        r"\bmembers_count\s*=\s*COALESCE\(\s*i\.members_count\s*,\s*c\.members_count\s*\)",
+        _without_comment_lines(src),
+    )
 
 
 def test_upsert_managed_channels_still_deletes_first():
@@ -313,13 +311,13 @@ def test_group_factory_import_acc_uses_point_wise_upsert():
 
 
 def test_op_worker_channel_import_all_uses_point_wise_upsert():
-    src = _func_source("services/op_worker.py", "_exec_channel_import_all")
+    src = _func_source(worker_file_of("_exec_channel_import_all"), "_exec_channel_import_all")
     assert "add_managed_channels(" in src
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
 
 
 def test_op_worker_group_import_all_uses_point_wise_upsert():
-    src = _func_source("services/op_worker.py", "_exec_group_import_all")
+    src = _func_source(worker_file_of("_exec_group_import_all"), "_exec_group_import_all")
     assert "add_managed_channels(" in src
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
 
@@ -327,7 +325,7 @@ def test_op_worker_group_import_all_uses_point_wise_upsert():
 def test_op_worker_scan_owned_resources_uses_point_wise_upsert():
     """to_import = owned[:slots_remaining] — срез, обрезанный квотой подписки,
     не полный список ресурсов аккаунта."""
-    src = _func_source("services/op_worker.py", "_exec_scan_owned_resources")
+    src = _func_source(worker_file_of("_exec_scan_owned_resources"), "_exec_scan_owned_resources")
     assert "add_managed_channels(" in src
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
 
@@ -337,7 +335,7 @@ def test_op_worker_channel_add_already_used_point_wise_insert():
     ссылке) уже делал точечный INSERT...ON CONFLICT вручную (без вызова
     upsert_managed_channels/add_managed_channels) — не должен был превратиться
     обратно в полный upsert_managed_channels."""
-    src = _func_source("services/op_worker.py", "_exec_channel_add")
+    src = _func_source(worker_file_of("_exec_channel_add"), "_exec_channel_add")
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
     assert "add_managed_channels(" in src and "reconnect=True" in src
 

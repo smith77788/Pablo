@@ -16,6 +16,7 @@ import inspect
 import pytest
 
 from services import op_worker
+from tests.miniapp_source import miniapp_source
 
 
 def test_schedule_continuation_uses_operation_bus_not_direct_insert():
@@ -84,7 +85,7 @@ def test_chain_is_capped():
 
 def test_ui_has_persist_toggle():
     from pathlib import Path
-    html = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert 'id="strikePersist"' in html, "нет тумблера настойчивой эскалации в UI"
     assert "_payload.persist" in html, "strikeLaunch должен передавать persist"
 

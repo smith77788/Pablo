@@ -24,8 +24,10 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты приглашений на приложении мини-аппа."""
     from services import account_status as _acc_status
     from services import operation_bus as _obus
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _PREFLIGHT_CONCURRENCY, _err, _get_uid, _json_resp,
+        _cached_user,
+        _PREFLIGHT_CONCURRENCY, _err, _get_uid, _json_resp,
         _list_limit, _list_offset, _owner_ru, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, _scan_admin_status, log,
         read_upload, read_upload_text, UploadTooLarge,
@@ -544,9 +546,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "can_launch": usable > 0,
                 "warnings": warnings,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("invite_preflight uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _own_channel_acc_ids(uid: int, group: str) -> list[int]:
         """Аккаунты, к которым этот канал привязан в «Моих каналах».
@@ -671,9 +673,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "scanned": len(rows),
                 "fleet": fleet,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("invite_rights_check uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def invite_fleet_readiness(request: web.Request) -> web.Response:
         """Паритет с ботом (пре-флайт): по целевой группе показать готовность
@@ -694,9 +696,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # шлюза (полный флот проверяется по факту при самой операции).
             rep = await run_preflight(pool, uid, group, account_ids=_acc, limit=16)
             return _json_resp(rep)
-        except Exception:
+        except Exception as exc:
             log.exception("invite_fleet_readiness uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def invite_join_all(request: web.Request) -> web.Response:
         """Паритет с ботом: вступить всеми аккаунтами в группу (для прямого
@@ -742,29 +744,26 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нет доступных активных аккаунтов", 400)
         # Ban-safety: массовый join — рисковая операция; бот проверяет давление
         # инфраструктуры ПЕРЕД постановкой, мини-апп обязан так же.
-        try:
-            from services import infra_orchestrator
-            ready, reason = await infra_orchestrator.is_ready_for_op(pool, uid, "bulk_join")
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason}", 429)
-        except Exception:
-            log.warning("invite_join_all: pressure check failed", exc_info=True)
+        # Высокое давление — не отказ, а отложенный запуск (start_time_for_op).
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_join")
         params = {"links": [group], "account_ids": acc_ids, "delay_mode": "smart"}
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
                 pool, uid, "bulk_join", params,
-                total_items=len(acc_ids),
+                total_items=len(acc_ids), scheduled_for=when,
                 label=f"Вступление в {group} × {len(acc_ids)} акк.",
             )
             return _json_resp({"ok": True, "op_id": op_id,
                                "accounts": len(acc_ids),
-                               "accounts_eligible": int(_eligible or len(acc_ids))})
+                               "accounts_eligible": int(_eligible or len(acc_ids)),
+                               **infra_orchestrator.deferred_fields(when, why)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("invite_join_all uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def invite_grant_admin(request: web.Request) -> web.Response:
         """В один тап: найти аккаунт-админа чата и через него выдать ОСТАЛЬНЫМ
@@ -829,9 +828,9 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("invite_grant_admin uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def invite_advice(request: web.Request) -> web.Response:
         """Аналитик инвайтинга: не «что произошло», а «что теперь делать».
@@ -966,13 +965,14 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(hint, 400)
         try:
             saved = await _cb.import_rows(pool, uid, parsed["rows"])
-        except Exception:
+        except Exception as exc:
             log.exception("consent import failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "saved": saved["saved"], "batch_id": saved["batch_id"],
                            "no_consent": parsed["no_consent"], "unclear": parsed["unclear"],
                            "no_source": parsed["no_source"], "bad_target": parsed["bad_target"]})
 
+    @_cached_user(ttl=30, stale=300)
     async def invite_consent_summary(request: web.Request) -> web.Response:
         """Сводка базы согласий: кому ботом, кому флотом, кто отказался, и
         сколько дней флот будет добавлять остаток в безопасном темпе."""
@@ -984,9 +984,9 @@ def setup_routes(app: web.Application, pool) -> None:
         kind = "channel" if kind == "channel" else "group"
         try:
             rep = await _cb.reconcile(pool, uid, kind)
-        except Exception:
+        except Exception as exc:
             log.exception("consent summary failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **rep,
                            "channel_cap": _cb.CHANNEL_DIRECT_ADD_CAP})
 
@@ -1013,9 +1013,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                        link_bot_id=bot_id, text=str(body.get("text") or ""))
         except _cc.CampaignError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("consent campaign launch failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
     async def invite_consent_campaigns(request: web.Request) -> web.Response:
@@ -1029,11 +1029,12 @@ def setup_routes(app: web.Application, pool) -> None:
             items = await _cc.report(pool, uid, limit=limit)
             total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM consent_campaigns WHERE owner_id=$1", uid)
-        except Exception:
+        except Exception as exc:
             log.exception("consent campaigns report failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "items": items, "total": total})
 
+    @_cached_user(ttl=30, stale=300)
     async def invite_consent_fleet(request: web.Request) -> web.Response:
         """Цели базы, которых бот не достанет, — список для обычного инвайта."""
         uid = _get_uid(request)
@@ -1042,9 +1043,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import consent_campaign as _cc
         try:
             targets = await _cc.fleet_remainder(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("consent fleet remainder failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "targets": targets, "total": len(targets)})
 
     async def invite_consent_import_bot(request: web.Request) -> web.Response:
@@ -1065,9 +1066,9 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await _cb.import_from_bot(pool, uid, bot_id)
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("consent import from bot failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
     async def invite_consent_manager(request: web.Request) -> web.Response:
@@ -1096,9 +1097,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("consent manager launch failed")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
     async def invite_optout_list(request: web.Request) -> web.Response:
@@ -1112,9 +1113,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import contact_opt_out as _coo
             rows = await _coo.list_for_owner(pool, uid, limit=limit, offset=offset)
             total = await _coo.count_for_owner(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("invite_optout_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({
             "items": [{
                 "target": r.get("target") or "",
@@ -1159,9 +1160,9 @@ def setup_routes(app: web.Application, pool) -> None:
             for ln in lines:
                 t = await _coo.add(pool, uid, ln, reason=reason, source="miniapp")
                 (added if t else bad).append(t or ln)
-        except Exception:
+        except Exception as exc:
             log.exception("invite_optout_add uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "added": added, "bad": bad,
                            "added_count": len(added), "bad_count": len(bad)})
 
@@ -1180,9 +1181,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import contact_opt_out as _coo
             ok = await _coo.remove(pool, uid, target)
-        except Exception:
+        except Exception as exc:
             log.exception("invite_optout_remove uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             # «Не нашли» и «убрали» — разные ответы: молчаливое «ок» оставило
             # бы человека в уверенности, что отказ снят.

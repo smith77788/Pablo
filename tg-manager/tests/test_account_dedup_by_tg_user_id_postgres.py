@@ -56,6 +56,11 @@ def test_reimport_same_account_different_phone_no_duplicate(monkeypatch):
     monkeypatch.setattr(tv, "encrypt_token", lambda s: s)
     monkeypatch.setattr(db, "record_phone_link", _anoop)
     monkeypatch.setattr(ds, "schedule_for_new_account", _anoop)
+    # Бизнес-бот подключения (services/account_business_bot) — тоже побочный
+    # эффект: без подмены в общей очереди остаётся операция чужому исполнителю.
+    import services.account_business_bot as bb
+    monkeypatch.setattr(bb, "schedule_for_new_account", _anoop)
+    monkeypatch.setattr(bb, "schedule_if_not_connected", _anoop)
 
     async def go():
         conn = await asyncpg.connect(DSN)
@@ -91,6 +96,10 @@ def test_reimport_same_account_different_phone_no_duplicate(monkeypatch):
             assert ph == "+79990000001"
         finally:
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
+            # Импорт ставит в очередь подключение бизнес-бота. Строки «pending»
+            # переживали тест, и следующий сценарий воркера в той же части
+            # набора забирал их вместо своей операции.
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
             await pool.close()
 
     asyncio.run(go())
@@ -110,6 +119,11 @@ def test_same_phone_reimport_still_updates_in_place(monkeypatch):
     monkeypatch.setattr(tv, "encrypt_token", lambda s: s)
     monkeypatch.setattr(db, "record_phone_link", _anoop)
     monkeypatch.setattr(ds, "schedule_for_new_account", _anoop)
+    # Бизнес-бот подключения (services/account_business_bot) — тоже побочный
+    # эффект: без подмены в общей очереди остаётся операция чужому исполнителю.
+    import services.account_business_bot as bb
+    monkeypatch.setattr(bb, "schedule_for_new_account", _anoop)
+    monkeypatch.setattr(bb, "schedule_if_not_connected", _anoop)
 
     async def go():
         conn = await asyncpg.connect(DSN)
@@ -129,6 +143,10 @@ def test_same_phone_reimport_still_updates_in_place(monkeypatch):
             assert id1 == id2 and cnt == 1
         finally:
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
+            # Импорт ставит в очередь подключение бизнес-бота. Строки «pending»
+            # переживали тест, и следующий сценарий воркера в той же части
+            # набора забирал их вместо своей операции.
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
             await pool.close()
 
     asyncio.run(go())

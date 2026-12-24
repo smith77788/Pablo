@@ -61,6 +61,7 @@ from bot.utils.op_helpers import no_accounts_kb
 from bot.utils.op_helpers import ask_to_confirm
 from bot.utils.op_helpers import cancel_kb
 from bot.utils.op_helpers import show_no_accounts
+from services.owner_time import when as _at
 
 
 # ── Timing options ──────────────────────────────────────────────────────────
@@ -920,6 +921,11 @@ async def cb_retry_all_failed(
                        else operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
             await callback.answer(message, show_alert=True)
             return
+        if res.get("restore_review_required"):
+            from services import op_status as _ost_restore
+
+            await callback.answer(_ost_restore.RESTORE_REVIEW_MESSAGE, show_alert=True)
+            return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
     await callback.answer(
@@ -1024,8 +1030,8 @@ async def cb_op_detail(
     op_type_label = html.escape(_op_name(op["op_type"]))
     done = op["done_items"] or 0
     total = op["total_items"] or 0
-    created = op["created_at"].strftime("%d.%m.%Y %H:%M") if op["created_at"] else "—"
-    finished = op["finished_at"].strftime("%d.%m %H:%M") if op["finished_at"] else "—"
+    created = _at(op["created_at"], "%d.%m.%Y %H:%M") if op["created_at"] else "—"
+    finished = _at(op["finished_at"]) if op["finished_at"] else "—"
 
     lines = [
         f"🔍 <b>Детали операции #{op_id}</b>",
@@ -1056,7 +1062,7 @@ async def cb_op_detail(
             step_icon = _LOG_ICONS.get(row["status"], "❓")
             target_str = html.escape(str(row["target"] or "")[:40])
             msg_str = html.escape(str(row["message"] or "")[:60])
-            step_time = row["created_at"].strftime("%H:%M:%S") if row["created_at"] else ""
+            step_time = _at(row["created_at"], "%H:%M:%S") if row["created_at"] else ""
             step_line = f"  {step_icon} #{row['step_num']} {target_str}"
             if msg_str:
                 step_line += f" — {msg_str}"
@@ -1272,7 +1278,7 @@ async def cb_queue(
         status = r["status"]
         done = r["done_items"] or 0
         total = r["total_items"] or 0
-        created = r["created_at"].strftime("%d.%m %H:%M") if r["created_at"] else "—"
+        created = _at(r["created_at"]) if r["created_at"] else "—"
         retry_count = r["retry_count"] or 0
         max_retries = r["max_retries"] or 0
         last_error = r["last_error"] or ""
@@ -1407,24 +1413,9 @@ async def cb_clear_completed(callback: CallbackQuery, pool: asyncpg.Pool) -> Non
     память о сделанном: повтор рассылки, вставшей на 203 адресатах из 380, ушёл
     бы по всем 380 заново. Та же оговорка в мини-аппе (clear_operations).
     """
-    from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
-    from services import op_status as _ost
+    from services.operation_retention import clear_owner_completed_operations
     try:
-        result = await pool.execute(
-            "DELETE FROM operation_queue oq "
-            "WHERE oq.owner_id=$1 AND oq.status IN ('done', 'partial', 'failed', 'cancelled') "
-            "AND oq.finished_at < now() - interval '24 hours' "
-            "AND NOT EXISTS (SELECT 1 FROM operation_queue r "
-            "                 WHERE r.owner_id = oq.owner_id "
-            f"                  AND r.status IN {_ost.sql_in_flight_list()} "
-            "                   AND r.params->>'retry_of_op' = oq.id::text)"
-            + BROADCAST_STOP_SOURCE_RETENTION_SQL,
-            callback.from_user.id,
-        )
-        try:
-            deleted = int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            deleted = 0
+        deleted = await clear_owner_completed_operations(pool, callback.from_user.id)
     except Exception as e:
         log.warning("clear_completed error: %s", e)
         await callback.answer("⚠️ Не удалось очистить завершённые. Попробуйте ещё раз через минуту.", show_alert=True)
@@ -1845,11 +1836,11 @@ async def _process_bj_links(
 async def fsm_bulk_join_links(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
-    import re as _re
+    from services import tg_ref
 
-    _link_re = _re.compile(r"^(@[\w]{4,}\s*$|https?://t\.me/[\w\-+/]+|[-\d]{8,})")
-    raw = message.text or ""
-    links = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    # t.me/name, просто name и @name — одно и то же; непонятные строки
+    # пропускаются, а не отклоняют весь список (services/tg_ref.py).
+    links, bad = tg_ref.split_refs((message.text or "").splitlines())
     if not links:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=MassOpCb(action="menu"))
@@ -1864,18 +1855,8 @@ async def fsm_bulk_join_links(
             "⚠️ Максимум 50 ссылок за одну операцию.", reply_markup=kb.as_markup()
         )
         return
-    bad = [ln for ln in links if not _link_re.match(ln)]
     if bad:
-        sample = "\n".join(f"  • <code>{ln[:50]}</code>" for ln in bad[:3])
-        kb = InlineKeyboardBuilder()
-        kb.button(text="❌ Отмена", callback_data=MassOpCb(action="menu"))
-        await message.answer(
-            f"⚠️ Неверный формат ссылок ({len(bad)} шт.):\n{sample}\n\n"
-            "Ожидается: @username, https://t.me/... или ID (−1001234567890)",
-            parse_mode="HTML",
-            reply_markup=kb.as_markup(),
-        )
-        return
+        await message.answer(f"ℹ️ Пропущено непонятных строк: {len(bad)}.")
     await _process_bj_links(links, message, state, pool)
 
 

@@ -142,7 +142,7 @@ class _RetryPool:
         self.params = params
 
     async def fetchrow(self, query, *args):
-        return {"owner_id": 5, "op_type": "bulk_leave", "params": dict(self.params)}
+        return {"owner_id": 5, "op_type": "bulk_leave", "status": "failed", "params": dict(self.params)}
 
     async def fetch(self, query, *args):
         return [{"target": "@chan_a", "status": "error"}]

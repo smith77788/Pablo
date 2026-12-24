@@ -26,6 +26,7 @@ import os
 import re
 
 from services.operation_bus import OP_REGISTRY, timeout_for
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,7 +90,7 @@ def test_handler_call_is_bounded():
     `_run_with_stall_guard`, поэтому здесь проверяем, что вызов обёрнут именно
     в него, а сам потолок — в следующей проверке.
     """
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     body = _fn(ow, "_run_op_task")
     call = body[body.index("_handler = handler_for(op_type)"):]
     # Вызов может нести `**execution` (claimed_at); важен сам факт вызова
@@ -111,7 +112,7 @@ def test_handler_call_is_bounded():
 
 
 def test_timeout_is_configurable_and_bounded():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     m = re.search(
         r'_OP_TIMEOUT_DEFAULT_S = _int_env\("OP_TIMEOUT_SEC", ([^,]+), ([^,]+), ([^)]+)\)', ow)
     assert m, "общий потолок не найден"
@@ -126,7 +127,7 @@ def test_timeout_is_configurable_and_bounded():
 
 
 def test_timeout_uses_per_type_ceiling():
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
+    body = _fn(worker_source(), "_run_op_task")
     assert "timeout_for(op_type, _OP_TIMEOUT_DEFAULT_S)" in body, (
         "потолок обязан уважать объявленный типом timeout_sec"
     )
@@ -149,7 +150,7 @@ def _run_ceiling_handler(body: str) -> str:
 
 def test_the_helper_picks_the_run_ceiling_handler_not_the_semaphore_one():
     """Срез обязан попадать в нужный обработчик — иначе проверки мерят не то."""
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
+    body = _fn(worker_source(), "_run_op_task")
     seg = _run_ceiling_handler(body)
     assert "infragram_op_timeouts_total" in seg
     assert "owner_sem" not in seg[:400], (
@@ -158,7 +159,7 @@ def test_the_helper_picks_the_run_ceiling_handler_not_the_semaphore_one():
 
 def test_timeout_is_loud():
     """Раньше зависшая операция не оставляла следа вообще."""
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
+    body = _fn(worker_source(), "_run_op_task")
     seg = _run_ceiling_handler(body)[:400]
     assert "log.error" in seg, "прерывание по таймауту обязано попасть в логи"
     assert "op_id" in seg and "op_type" in seg
@@ -170,7 +171,7 @@ def test_timeout_reaches_the_normal_failure_path():
     Отдельной ветки быть не должно: она бы обошла освобождение аккаунтов,
     _maybe_requeue и запись error_msg.
     """
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     body = _fn(ow, "_run_op_task")
     seg = _run_ceiling_handler(body)
     seg = seg[:seg.index("\n            # Флот временно занят")] if "\n            # Флот временно занят" in seg else seg[:800]
@@ -184,7 +185,7 @@ def test_timeout_reaches_the_normal_failure_path():
 
 def test_timeout_message_is_russian_and_actionable():
     """Владелец не понимает английский (CLAUDE.md) — причина попадает в error_msg."""
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
+    body = _fn(worker_source(), "_run_op_task")
     seg = body[body.index("raise TimeoutError("):]
     seg = seg[:300]
     assert re.search(r"[а-яА-Я]", seg), seg
@@ -193,7 +194,7 @@ def test_timeout_message_is_russian_and_actionable():
 
 def test_accounts_are_released_after_timeout():
     """Смысл потолка — отпустить флот; без finally он бы не отпускался."""
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
+    body = _fn(worker_source(), "_run_op_task")
     fin = body[body.rindex("finally:"):]
     assert "release_operation_accounts(op_id)" in fin
     assert "_active_op_ids.discard(op_id)" in fin

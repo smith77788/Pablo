@@ -18,6 +18,7 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from tests.miniapp_source import api_function, api_source, js_function
+from tests.miniapp_source import miniapp_source
 
 
 def _read(rel: str) -> str:
@@ -47,7 +48,7 @@ def test_reminder_opens_the_contact_it_is_about():
 
 
 def test_reminder_can_be_closed_and_postponed():
-    html = _read("mini_app/index.html")
+    html = miniapp_source()
     assert "function remDone(" in html, "напоминание нельзя отметить сделанным"
     assert "function remSnooze(" in html, "напоминание нельзя отложить"
     done = js_function("remDone")

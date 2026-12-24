@@ -32,6 +32,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -51,8 +53,7 @@ def _total(name: str) -> float:
 
 
 def _source() -> str:
-    with open(SRC, encoding="utf-8") as fh:
-        return fh.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def _fn(name: str) -> ast.AST:

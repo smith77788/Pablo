@@ -146,3 +146,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/links/delete", links_delete)
     app.router.add_post("/api/miniapp/links/update", links_update)
     app.router.add_post("/api/miniapp/links/qr", links_qr)
+    # Публичная страница «Сайт из CRM» (/p/<slug>) — тоже публичный адрес мини-аппа.
+    from services import crm_site
+    crm_site.setup_routes(app, pool)

@@ -14,11 +14,13 @@ import os
 
 import pytest
 from aiohttp import ClientSession, web
-
 from services import channel_brain as cb
 from services import channel_brain_store as store
 from services import editorial_review as er
 from services import mini_app_api as M
+
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 UID = 770011
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -243,7 +245,7 @@ async def test_review_spintax_forbidden_word_in_any_branch():
 
 
 def test_miniapp_publish_asks_editor_before_confirm():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     js = open(os.path.join(ROOT, "mini_app", "screens", "editorial.js"), encoding="utf-8").read()
     assert '<script src="screens/editorial.js"></script>' in html
     assert "editorialReviewForConfirm(text)" in html
@@ -261,7 +263,7 @@ def test_editor_is_reachable_from_the_channels_screen():
     разделе «Каналы и чаты», — не находил его вовсе и считал, что фичи нет.
     Здесь проверяется, что видимый вход стоит именно на экране каналов.
     """
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     i = html.index('id="s-channels"')
     j = html.index('id="s-', i + 10)  # начало следующего экрана
     channels_screen = html[i:j]
@@ -350,5 +352,5 @@ async def test_recent_pillars_oldest_first():
 
 
 def test_mass_publish_records_pillar():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     assert 'pillar=params.get("pillar")' in src

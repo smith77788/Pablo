@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -112,7 +113,7 @@ def _alarm_list() -> dict[str, str]:
     переменными среды, и проверка стала бы зависеть от окружения. Поэтому
     читаем сам литерал разбором: границы берёт ast, а не окно по символам.
     """
-    tree = ast.parse(_read("services/op_worker.py"))
+    tree = ast.parse(worker_source())
     for node in tree.body:
         targets = (node.targets if isinstance(node, ast.Assign)
                    else [node.target] if isinstance(node, ast.AnnAssign) else [])
@@ -188,14 +189,14 @@ def test_the_detector_sees_the_counters_at_all():
 
 
 def test_every_counter_is_actually_emitted():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     for name in _EXPECTED:
         assert f'"{name}"' in ow, f"{name} объявлен, но нигде не пишется"
 
 
 def test_metric_helper_never_breaks_the_operation():
     """Сбой счётчика не повод терять операцию — он вспомогателен."""
-    code = _fn(_read("services/op_worker.py"), "_reliability_metric")
+    code = _fn(worker_source(), "_reliability_metric")
     assert "try:" in code and "except Exception:" in code
     assert "pass" in code
 
@@ -206,7 +207,7 @@ def test_counters_count_operations_not_watchdog_ticks():
     Инкремент на единицу показал бы «1» там, где операций было десять, и
     масштаб проблемы на графике бы потерялся.
     """
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     for call, counter in (
         ("infragram_op_revives_total", "count"),
         ("infragram_op_poisoned_total", "poisoned_n"),
@@ -220,14 +221,14 @@ def test_counters_count_operations_not_watchdog_ticks():
 
 def test_timeout_metric_is_labelled_by_op_type():
     """Без типа операции счётчик не отвечает на главный вопрос: ЧТО зависает."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     m = re.search(r'_reliability_metric\(\s*"infragram_op_timeouts_total",\s*op_type=op_type\s*\)', ow)
     assert m, "таймаут обязан быть размечен типом операции"
 
 
 def test_revive_and_poison_metrics_say_where_they_fired():
     """Сброс на старте и сторож зависших — разные симптомы, путать их нельзя."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     for source in ("startup", "watchdog"):
         assert f'source="{source}"' in ow, f"нет разметки source={source}"
 
@@ -238,7 +239,7 @@ def test_stuck_alert_text_matches_actual_behaviour():
     Владелец читает этот текст и принимает по нему решение: ждать или вмешаться.
     Устаревшее обещание здесь хуже отсутствия текста.
     """
-    body = _fn(_read("services/op_worker.py"), "_watchdog_alerts")
+    body = _fn(worker_source(), "_watchdog_alerts")
     # Ищем именно ту строку, которая уходит владельцу, по её смыслу, а не по
     # дословному началу: формулировку переписывали (бот больше не говорит
     # владельцу «pending»), и привязка к литералу делала проверку ложно-зелёной.

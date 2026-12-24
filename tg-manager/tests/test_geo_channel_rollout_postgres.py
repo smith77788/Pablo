@@ -158,22 +158,47 @@ def test_owned_channel_job_does_not_wait_on_start_notification(monkeypatch):
                 raise asyncio.CancelledError
 
             monkeypatch.setattr(op_worker, "handler_for", lambda kind: execute)
-            t0 = perf_counter()
-            await op_worker._process_pending(pool, SlowSyntheticBot())
-            tasks = [t for t in op_worker._active_op_tasks if t.get_name() == f"op:{op_id}"]
-            assert len(tasks) == 1
-            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
-            (picked, owner, plan, at), = seen
-            assert (picked, owner, plan) == (op_id, OWNER, 44)
-            elapsed = at - t0
-            print(f"queue claim to synthetic channel executor: {elapsed*1000:.1f} ms")
-            if os.getenv("GEO_NOTIFY_BASELINE") == "1":
-                assert attempted == [1] and elapsed >= 1.2
-            else:
-                assert attempted == []
-                assert await pool.fetchval(
-                    "SELECT count(*) FROM notification_outbox WHERE user_id=$1 AND pref='op_started'", OWNER
-                ) == 1
+            previous_notice_id = await pool.fetchval(
+                "SELECT COALESCE(max(id), 0) FROM notification_outbox "
+                "WHERE user_id=$1 AND pref='op_started'", OWNER,
+            )
+
+            def fixture_tasks():
+                return [t for t in op_worker._active_op_tasks if t.get_name() == f"op:{op_id}"]
+
+            try:
+                t0 = perf_counter()
+                await op_worker._process_pending(pool, SlowSyntheticBot())
+                tasks = fixture_tasks()
+                assert len(tasks) == 1
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
+                (picked, owner, plan, at), = seen
+                assert (picked, owner, plan) == (op_id, OWNER, 44)
+                elapsed = at - t0
+                print(f"queue claim to synthetic channel executor: {elapsed*1000:.1f} ms")
+                if os.getenv("GEO_NOTIFY_BASELINE") == "1":
+                    assert attempted == [1] and elapsed >= 1.2
+                else:
+                    assert attempted == []
+                    # «Принята исполнителем» — только лента мини-аппа (решение
+                    # владельца 23.12.2026): в очередь доставки в личку не идёт.
+                    assert await pool.fetchval(
+                        "SELECT count(*) FROM notification_outbox WHERE user_id=$1 "
+                        "AND pref='op_started' AND id>$2", OWNER, previous_notice_id
+                    ) == 0
+            finally:
+                # The outbox worker claims globally. Do not leave this fixture's
+                # start notice for an unrelated test after it becomes due.
+                pending = fixture_tasks()
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                await pool.execute(
+                    "DELETE FROM notification_outbox "
+                    "WHERE user_id=$1 AND pref='op_started' AND id>$2",
+                    OWNER, previous_notice_id,
+                )
 
     asyncio.run(scenario())
 

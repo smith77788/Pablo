@@ -6,6 +6,7 @@ mini_app_api не импортируется в песочнице — пров�
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import miniapp_source
 
 
 # Весь API-слой мини-аппа: ручки контактов вынесены из 25-тысячестрочного
@@ -45,8 +46,9 @@ def test_message_autosplits_into_chunks():
     assert "range(0, len(vrefs), _SEG_DM_CHUNK)" in msg
     assert '"bulk_dm_adhoc"' in msg
     assert '"op_ids"' in msg and '"chunks"' in msg
-    # гейт давления перед постановкой (ban-safety)
-    assert "_segment_pressure_ok" in msg
+    # гейт давления перед постановкой (ban-safety): при перегрузе — сдвиг
+    # запуска, а не отказ
+    assert "start_time_for_op" in msg and "scheduled_for=when" in msg
 
 
 def test_media_writes_own_file_per_chunk():
@@ -79,7 +81,7 @@ def test_conservative_defaults():
 
 
 def test_frontend_segment_controls():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     # оси фильтра: пол + CRM-стадия
     assert "toggleGenderFilter" in ui and 'class="chip contact-gender"' in ui
     assert "toggleStageFilter" in ui and 'class="chip contact-stage"' in ui

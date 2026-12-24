@@ -23,9 +23,9 @@ import json
 import re
 import subprocess
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import app_html
 
-HTML = miniapp_html()
+HTML = app_html()
 
 
 def _fn(name: str) -> str:

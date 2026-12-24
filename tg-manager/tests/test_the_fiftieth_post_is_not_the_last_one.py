@@ -29,9 +29,9 @@ VA = open(os.path.join(ROOT, "services", "mini_app_va.py"), encoding="utf-8").re
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_function, miniapp_html  # noqa: E402
+from miniapp_source import api_function, miniapp_source  # noqa: E402
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 CLONER = api_function("content_cloner_history")
 
 

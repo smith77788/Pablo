@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
-HTML = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def _filter_more() -> str:

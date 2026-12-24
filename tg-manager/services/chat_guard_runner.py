@@ -67,8 +67,13 @@ async def sweep_once(pool: asyncpg.Pool, bot, limit: int = 50) -> int:
     except Exception:
         log.exception("chat_guard_runner: не смог выбрать просроченные капчи")
         return 0
+    from services import join_check
     for row in expired:
-        await _punish_expired(pool, bot, row)
+        # Проверка заявки в личке — человек ещё не в чате: отклонить заявку, а не кикать.
+        if row.get("action") in (join_check.ACTION_JOIN, join_check.ACTION_PASSED):
+            await join_check.expire(bot, row)
+        else:
+            await _punish_expired(pool, bot, row)
     return len(expired)
 
 

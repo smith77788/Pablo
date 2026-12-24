@@ -47,10 +47,10 @@ function el(id) {
     setAttribute(k, v) { this.attrs[k] = v; }};
 }
 const nodes = {};
-const document = {readyState: 'loading', addEventListener() {},
+const document = Object.assign(new EventTarget(), {readyState: 'loading',
   getElementById: id => nodes[id] || (nodes[id] = el(id)),
-  createElement: () => ({className: '', textContent: '', style: {}})};
-const ctx = {document, localStorage, esc: String, plural: (n, a) => a,
+  createElement: () => ({className: '', textContent: '', style: {}})});
+const ctx = {document, window: new EventTarget(), localStorage, esc: String, plural: (n, a) => a,
   api: async () => ({}), CUR: 'home', console};
 vm.createContext(ctx);
 for (const f of process.argv.slice(1)) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx);
@@ -118,6 +118,8 @@ assert.equal(home.style.display, '', 'новое непрочитанное — 
 def test_owner_logins_line_shows_only_when_there_is_something_to_say():
     _node(r"""
 const box = nodes['accOwnerSessions'] = el('accOwnerSessions');
+box.isConnected = true;
+const scope = {proof:'fixture'}; ctx.TK = 'fixture'; ctx._deviceProof = 'fixture'; ctx._editorAuth = () => scope;
 let answer;
 ctx.api = async () => { if (answer instanceof Error) throw answer; return answer; };
 (async () => {

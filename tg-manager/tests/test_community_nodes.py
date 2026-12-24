@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+
 from services import op_worker
+
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_file_of, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,7 +93,7 @@ def _function_text(path: str, name: str) -> str:
 
 def test_add_channel_goes_through_op():
     assert op_worker.handler_for("community_add_channel") is not None
-    body = _function_text("services/op_worker.py", "_exec_community_add_channel")
+    body = _function_text(worker_file_of("_exec_community_add_channel"), "_exec_community_add_channel")
     assert "create_community_channel" in body
     api = _function_text("services/mini_app_community.py", "community_channel_add")
     assert "operation_bus.submit" in api
@@ -101,7 +105,7 @@ def test_the_measurer_would_notice_a_lost_call():
     Без этого проверка выше зеленела бы от упоминания фабрики в любом другом
     месте файла — например, в докстринге соседнего исполнителя.
     """
-    body = _function_text("services/op_worker.py", "_exec_community_add_channel")
+    body = _function_text(worker_file_of("_exec_community_add_channel"), "_exec_community_add_channel")
     assert "async def _exec_community_add_channel" in body
     assert "def _exec_check_accounts_health" not in body, (
         "измеритель захватил соседнюю функцию — границы сломаны")
@@ -128,7 +132,7 @@ def test_endpoints_and_routes():
 
 
 def test_frontend_community_ui():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-community"' in html and 'id="s-communitynode"' in html
     assert "function openCommunity" in html
     assert "function addCommunityChannel" in html
@@ -141,7 +145,7 @@ def test_community_organism_and_invite_wiring():
     assert "community_nodes" in world and "community_empty" in world
     brain = open(os.path.join(ROOT, "services", "organism", "brain.py"), encoding="utf-8").read()
     assert "community_empty" in brain and '"kind": "community"' in brain
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     # инвайт в ноду подставляет её группу
     assert "function inviteToCommunity" in html and "massInviteGroup" in html
     # действие мозга community маршрутизируется
@@ -151,7 +155,7 @@ def test_community_organism_and_invite_wiring():
 def test_node_type_in_deploy_plan_and_executor():
     nb = open(os.path.join(ROOT, "services", "network_builder.py"), encoding="utf-8").read()
     assert '"node":' in nb and '"community":' in nb and '"factory": "community"' in nb
-    fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"), "_exec_deploy_network")
+    fn = _func_src(os.path.join(ROOT, worker_file_of("_exec_deploy_network")), "_exec_deploy_network")
     assert 'ntype in ("node", "community")' in fn
     assert "create_forum_supergroup" in fn and "register_community_node" in fn
 
@@ -166,18 +170,17 @@ def test_forum_supergroup_helper():
 def test_liven_and_staff_ops_and_schema():
     sql = open(os.path.join(ROOT, "schema_v178.sql"), encoding="utf-8").read()
     assert "community_node_members" in sql and "role" in sql
-    ow = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    ow = worker_source()
     for op in ("community_liven", "community_set_staff"):
         assert op_worker.handler_for(op) is not None
     assert "async def _exec_community_liven" in ow
     assert "async def _exec_community_set_staff" in ow
     # оживление = вступление флота по инвайт-ссылке (работает и для приватных
     # нод) + запись участником; роли = промоут владельцем/админом ноды
-    _owp = os.path.join(ROOT, "services", "op_worker.py")
-    liven = _func_src(_owp, "_exec_community_liven")
+    liven = _func_src(os.path.join(ROOT, worker_file_of("_exec_community_liven")), "_exec_community_liven")
     assert "create_chat_invite_link" in liven and "join_channel(" in liven
     assert "add_node_member" in liven
-    staff = _func_src(_owp, "_exec_community_set_staff")
+    staff = _func_src(os.path.join(ROOT, worker_file_of("_exec_community_set_staff")), "_exec_community_set_staff")
     assert "promote_to_admin" in staff
     assert "role='admin'" in staff   # промоутер — админ-член ноды (владелец)
 
@@ -190,6 +193,6 @@ def test_members_endpoints_and_ui():
               "/api/miniapp/community/node/{node_id}/liven",
               "/api/miniapp/community/node/{node_id}/staff"):
         assert r in live, f"роут не зарегистрирован: {r}"
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function livenCommunity" in html and "function setCommunityStaff" in html
     assert 'id="s-communitymembers"' in html

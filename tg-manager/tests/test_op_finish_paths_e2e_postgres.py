@@ -30,6 +30,7 @@ import os
 import re
 
 import pytest
+from tests.worker_source import worker_source
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 pytestmark = pytest.mark.skipif(
@@ -72,6 +73,10 @@ def pool():
     except Exception as exc:
         pytest.skip(f"Postgres по INFRAGRAM_TEST_DSN недоступен: {str(exc)[:120]}")
     yield p
+    # Операции этого набора остаются «pending» (проверки гейтов не запускают их).
+    # База общая на часть прогона: следующий набор, который зовёт воркер
+    # (test_readonly_health_transport_cleanup), брал такую операцию вместо своей.
+    _run(p.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))
     _run(p.close())
 
 
@@ -244,9 +249,7 @@ def _crash_update_sql() -> str:
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$1, ",
         "result=$4::jsonb, acct_wait_since=NULL ",
     ]
-    src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "services", "op_worker.py"),
-        encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     for p in parts:
         assert p in src, (
             f"запрос пути исключения изменился, кусок не найден: {p!r} — "

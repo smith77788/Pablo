@@ -18,10 +18,11 @@ import inspect
 from pathlib import Path
 
 from services import op_worker
+from tests.miniapp_source import miniapp_source
 
 _ROOT = Path(__file__).resolve().parent.parent
 _PRES = (_ROOT / "services" / "mini_app_presence.py").read_text(encoding="utf-8")
-_HTML = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_HTML = miniapp_source()
 
 
 def test_handler_stores_growth_settings_in_plan():

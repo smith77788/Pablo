@@ -42,12 +42,14 @@ function _fmReady(box) {
 // кликается (см. _fmOpen), а не молчит при нажатии.
 const _FM_OPEN = {
   contacts:   id => openContactDetail(id),
+  crm:        id => (id === 'today' ? openAutopilot() : openCrmClient(id)),
   deals:      id => _fmOpenDeal(Number(id)),
   bots:       id => openBot(id),
   accounts:   id => openAccount(Number(id)),
   channels:   id => openChannel(id),
   personas:   id => openPersonaEditor(Number(id)),
   operations: id => openOpDetail(Number(id)),
+  mp:         id => mpOpenLink(id),
 };
 const _FM_MORE = {
   contacts: 'openContacts()', deals: 'openDeals()', bots: "goTab('bots')", accounts: "goTab('accounts')",
@@ -107,7 +109,7 @@ function _fmQuery(value) {
 }
 function _fmMessage(box, value) {
   box.style.display = 'block';
-  box.innerHTML = '<div class="hint u-text-sm" role="status" style="padding:8px 2px">' + esc(value) + '</div>';
+  box.innerHTML = '<div class="hint" role="status" style="padding:8px 2px;font-size:var(--fs-sm)">' + esc(value) + '</div>';
 }
 function findMine(q) {
   const seq = ++_fmSeq, session = _fmSession();
@@ -149,7 +151,7 @@ async function _fmRun(q, seq = ++_fmSeq, session = _fmSession()) {
     _fmMessage(box,'В ответе нет совпадений по «'+q+'».');
     return;
   }
-  box.innerHTML = '<div class="sec u-mt-8">Найдено у вас · ' + num(d.total || 0) + '</div>' +
+  box.innerHTML = '<div class="sec" style="margin-top:8px">Найдено у вас · ' + num(d.total || 0) + '</div>' +
     groups.map(g => {
       const rows = (g.items || []).map((it, i) =>
         '<div class="row tap" role="button" tabindex="0" style="min-height:44px" onclick="_fmOpen(\'' + esc(g.key) + '\',' + i + ')">' +
@@ -159,7 +161,7 @@ async function _fmRun(q, seq = ++_fmSeq, session = _fmSession()) {
         ? '<button class="btn btn-s" style="margin:4px 0 8px;font-size:var(--fs-sm);padding:6px 12px" onclick="' +
           ('fmOpenMore(\'' + esc(g.key) + '\')') + '">Ещё ' +
           num(g.total - g.items.length) + (_FM_MORE_Q[g.key] ? ' — открыть с поиском «' + esc(q) + '»' : ' — открыть раздел') + '</button>' : '';
-      return '<div class="u-c-hint u-text-sm" style="margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
+      return '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
         '<div class="card" style="padding:0 12px">' + rows + '</div>' + more;
     }).join('');
   box._groups = groups;

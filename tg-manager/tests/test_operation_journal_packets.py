@@ -12,8 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_unverified_journal_packets_never_show_empty_or_advance_page():
-    if not os.getenv("CI") and (not shutil.which("node") or not os.getenv("CHROME_BIN")):
-        pytest.skip("Chromium is not configured locally")
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
     run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
                          cwd=ROOT, text=True, capture_output=True, check=False, timeout=50,
                          env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "both",
@@ -21,3 +23,45 @@ def test_unverified_journal_packets_never_show_empty_or_advance_page():
     assert run.returncode == 0, run.stdout + run.stderr
     assert "verified packet retry at 320px" in run.stdout
     assert "verified packet retry at 390px" in run.stdout
+
+
+def test_expired_journal_retires_open_pages_filters_and_csv_actions():
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
+    run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
+                         cwd=ROOT, text=True, capture_output=True, check=False, timeout=55,
+                         env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "retention",
+                              "OP_JOURNAL_PACKET_WIDTH": ""})
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390, 1280):
+        assert f"verified retention at {width}px" in run.stdout
+
+
+def test_archived_operation_detail_does_not_read_the_journal_again():
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
+    run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
+                         cwd=ROOT, text=True, capture_output=True, check=False, timeout=55,
+                         env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "retention-card",
+                              "OP_JOURNAL_PACKET_WIDTH": ""})
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390, 1280):
+        assert f"verified retention at {width}px" in run.stdout
+
+
+def test_retired_journal_does_not_open_returned_export_ticket():
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
+    run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
+                         cwd=ROOT, text=True, capture_output=True, check=False, timeout=55,
+                         env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "export-scope",
+                              "OP_JOURNAL_PACKET_WIDTH": ""})
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390, 1280):
+        assert f"verified journal export scope at {width}px" in run.stdout

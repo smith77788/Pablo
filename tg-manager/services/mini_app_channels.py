@@ -17,7 +17,11 @@
 """
 from __future__ import annotations
 
+import asyncio
+import base64
+from collections import OrderedDict
 import re
+import time
 from uuid import UUID
 
 from aiohttp import web
@@ -25,20 +29,85 @@ from aiohttp import web
 from services import tg_block as _tg_block
 
 
+def _channel_photo_peer(channel_id: int, kind: str) -> int | None:
+    """Canonicalize only known Telegram peer types; never resolve a username."""
+    if not -(2**52) < channel_id < 2**52 or not channel_id:
+        return None
+    marker = 10**12
+    if kind in ("channel", "supergroup"):
+        peer = -(marker + channel_id) if channel_id > 0 else channel_id
+        return peer if -(2**52) < peer < -marker else None
+    if kind in ("group", "chat"):
+        return -abs(channel_id) if 0 < abs(channel_id) < marker else None
+    return None
+
+
+async def _telegram_channel_thumbnail(token: str, peer: int) -> bytes | None:
+    import aiohttp
+    from services import bot_api
+    from services.mini_app_bots import _telegram_thumbnail_file
+
+    async with asyncio.timeout(6), aiohttp.ClientSession() as session:
+        reply = await bot_api._call(session, token, "getChat", chat_id=peer)
+        chat = reply.get("result") if reply.get("ok") is True else None
+        if not isinstance(chat, dict) or type(chat.get("id")) is not int or chat["id"] != peer:
+            return None
+        allowed = {"channel", "supergroup"} if peer < -(10**12) else {"group"}
+        if chat.get("type") not in allowed:
+            return None
+        photo = chat.get("photo")
+        file_id = photo.get("small_file_id") if isinstance(photo, dict) else None
+        if not isinstance(file_id, str) or not file_id:
+            return None
+        return await _telegram_thumbnail_file(session, token, file_id)
+
+
+# Предохранитель выгрузки, как у истории операций: файл больше этого не
+# собираем в памяти, а об обрезке пишем последней строкой самого файла.
+_EXPORT_CAP = 50_000
+_TG_PEER_MARK = 10**12
+
+
+def _export_link(row: dict) -> dict:
+    """Ссылка на канал по данным базы — без запроса в Telegram.
+
+    `username` хранится без «@», но старые строки попадаются и с ним, и с
+    готовым `t.me/…`: режем всё это, иначе в файле окажется `t.me/@имя`.
+    Номер приватного канала лежит то в «голом» виде, то как peer `-100…`;
+    для `t.me/c/` нужен голый. У обычной (не супер) группы такой ссылки нет.
+    """
+    name = str(row.get("username") or "").strip()
+    name = re.sub(r"^(https?://)?(t\.me/|telegram\.me/)?@?", "", name, flags=re.I).strip("/")
+    if name and re.fullmatch(r"[A-Za-z0-9_]{4,32}", name):
+        return {"link": f"https://t.me/{name}", "note": ""}
+    try:
+        cid = int(row.get("channel_id") or 0)
+    except (TypeError, ValueError):
+        cid = 0
+    if row.get("type") in ("group", "chat"):
+        return {"link": "", "note": "приватная группа — ссылка-приглашение не сохранена"}
+    internal = -cid - _TG_PEER_MARK if cid < -_TG_PEER_MARK else cid
+    if internal > 0:
+        return {"link": f"https://t.me/c/{internal}",
+                "note": "приватный — ссылка открывается только участникам"}
+    return {"link": "", "note": "ссылка неизвестна"}
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты каналов и групп на приложении мини-аппа."""
     from services import operation_bus as _obus
     from services import postbot as _postbot
+    from services import post_format as _post_format
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _CHANNEL_IS_GROUP_SQL, _CHANNELS_ONE_ROW_SQL, _INTERNAL_ERROR,
-        _cached_user, _channel_filter_sql, _err, _get_uid, _json_resp,
+        _CHANNEL_IS_GROUP_SQL, _CHANNELS_ONE_ROW_SQL, _cached_user, _channel_filter_sql, _csv_resp, _err, _get_uid, _json_resp,
         _list_limit, _list_offset, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, channel_edit_worker_op, log,
         _CHANNEL_IRREVERSIBLE_OPS, CHANNEL_CONFIRM_WORD, channel_clear_limit,
         channel_manage_confirmed, channel_manage_worker_op, managed_channel_role,
     )
     from services.security import (
-        check_sql_suspicious, selection_ids, tg_id, validate_integer, validate_string,
+        selection_ids, tg_id, validate_integer, validate_string,
     )
 
     # Режимы задержки массового вступления. Единственный потребитель —
@@ -74,7 +143,10 @@ def setup_routes(app: web.Application, pool) -> None:
         cond, extra = _channel_filter_sql(kind, role, search, next_param=4)
         from services import list_sort
         order = list_sort.order_by("channels", q.get("sort"), q.get("dir"))
-        rows = await _safe_fetch(pool,
+        # Страница, итог, счётчики чипов и сводка блокировок независимы —
+        # одним кругом (база в другом регионе, ~145 мс на запрос; 17.12.2026).
+        from services import tg_block_watch
+        rows_coro = _safe_fetch(pool,
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                SELECT channel_id AS id, channel_id, username, title, member_count,
                       type, added_at, is_admin, is_creator,
@@ -102,14 +174,14 @@ def setup_routes(app: web.Application, pool) -> None:
         # Сколько каналов отвечает ТЕКУЩЕМУ срезу: по нему считается «загрузить
         # ещё», и он обязан совпадать с тем, что реально отдаётся страницами.
         cond_total, extra_total = _channel_filter_sql(kind, role, search, next_param=2)
-        total = await _safe_count(pool,
+        total_coro = _safe_count(pool,
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                 SELECT COUNT(*) FROM visible WHERE TRUE{cond_total}""",
             uid, *extra_total)
         # Счётчики чипов — по ВСЕМ видимым каналам (и с учётом поиска, если он
         # есть), одним запросом вместо подсчёта загруженного на клиенте.
         cond_counts, extra_counts = _channel_filter_sql(None, None, search, next_param=2)
-        crow = await _safe_fetchrow(pool,
+        counts_coro = _safe_fetchrow(pool,
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                 SELECT COUNT(*) AS all_n,
                        COUNT(*) FILTER (WHERE {_CHANNEL_IS_GROUP_SQL}) AS group_n,
@@ -118,6 +190,8 @@ def setup_routes(app: web.Application, pool) -> None:
                        COUNT(*) FILTER (WHERE is_admin IS FALSE) AS foreign_n
                   FROM visible
                  WHERE TRUE{cond_counts}""", uid, *extra_counts)
+        rows, total, crow, blocks = await asyncio.gather(
+            rows_coro, total_coro, counts_coro, tg_block_watch.block_summary(pool, uid))
         counts = {"all": 0, "channel": 0, "group": 0, "mine": 0, "foreign": 0}
         if crow:
             counts = {"all": int(crow["all_n"] or 0),
@@ -128,15 +202,72 @@ def setup_routes(app: web.Application, pool) -> None:
         # Блокировка Telegram — отдельное состояние канала (не пауза и не сбой
         # сети): метка, причина и с какого времени. И сводка для шапки: сколько
         # заблокировано и не было ли недавно волны «упало N разом».
-        from services import tg_block_watch
         rows = [{**dict(row), "channel_id_text": str(row["channel_id"]),
                  "tg_block": _tg_block.describe_block(dict(row)),
                  "tg_limits": _tg_block.describe_limits(dict(row))}
                 for row in (rows or [])]
-        blocks = await tg_block_watch.block_summary(pool, uid)
         return _json_resp({"channels": rows, "total": int(total or 0),
                            "resource_menu": True, "blocks": blocks,
                            "counts": counts, "offset": offset, "limit": limit})
+
+    async def channels_export(request: web.Request) -> web.Response:
+        """Выгрузка СВОИХ каналов и ссылок на них: CSV-файл или список ссылок.
+
+        «Свои» — где аккаунт владельца создатель или администратор (`role=owner`
+        сужает до одних созданных). Чужие каналы, где аккаунт только подписчик,
+        в выгрузку не попадают: файл несут наружу как список своей сети.
+        Ссылку строим из того, что уже лежит в базе, без похода в Telegram:
+        публичный — `t.me/имя`, приватный — `t.me/c/номер` (открывается только
+        участникам, об этом пишем в колонке «Примечание», а не молчим).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        q = request.rel_url.query
+        kind = q.get("kind") if q.get("kind") in ("channel", "group", "all") else "channel"
+        owner_only = q.get("role") == "owner"
+        cond, extra = _channel_filter_sql(None if kind == "all" else kind,
+                                          "mine" if owner_only else None, None,
+                                          next_param=3)
+        if not owner_only:
+            cond += " AND (is_creator IS TRUE OR is_admin IS TRUE)"
+        cap = _EXPORT_CAP
+        rows = await _safe_fetch(pool,
+            f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
+               SELECT channel_id, username, title, member_count, type,
+                      is_creator, is_admin, tg_blocked_at
+                 FROM visible
+                WHERE TRUE{cond}
+                ORDER BY lower(COALESCE(title, '')), channel_id
+                LIMIT $2""", uid, cap + 1, *extra)
+        rows = [dict(r) for r in (rows or [])]
+        truncated = len(rows) > cap
+        rows = rows[:cap]
+        items = [{**_export_link(r),
+                  "title": r.get("title") or "",
+                  "kind": "group" if r.get("type") in ("supergroup", "group", "chat") else "channel",
+                  "role": "owner" if r.get("is_creator") else "admin",
+                  "username": r.get("username") or "",
+                  "members": int(r.get("member_count") or 0),
+                  "channel_id": str(r.get("channel_id")),
+                  "blocked": bool(r.get("tg_blocked_at"))}
+                 for r in rows]
+        if q.get("format") == "json":
+            return _json_resp({"items": items, "total": len(items), "truncated": truncated})
+        header = ["Название", "Тип", "Роль", "Ссылка", "Имя (@)", "Участников", "ID", "Примечание"]
+        data = []
+        for it in items:
+            note = [it["note"]] if it["note"] else []
+            if it["blocked"]:
+                note.append("заблокирован Telegram")
+            data.append([it["title"], "Группа" if it["kind"] == "group" else "Канал",
+                         "Владелец" if it["role"] == "owner" else "Администратор",
+                         it["link"], ("@" + it["username"]) if it["username"] else "",
+                         it["members"], it["channel_id"], "; ".join(note)])
+        if truncated:
+            data.append(["", "", f"Выгрузка неполная: показаны первые {cap} строк."]
+                        + [""] * (len(header) - 3))
+        return _csv_resp("my_channels.csv", header, data)
 
     async def post_to_channel(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -152,8 +283,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нужен текст")
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте поста")
         if len(text) > 4096:
             return _err("Сообщение длиннее 4096 символов")
         ch = await _safe_fetchrow(pool,
@@ -368,6 +497,62 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.warning("channel_settings_set: username в каталоге не обновлён", exc_info=True)
         return _json_resp({"ok": True, "settings": snap})
 
+    avatar_cache: OrderedDict[tuple[int, int, int], tuple[float, str | None]] = OrderedDict()
+    avatar_slot = asyncio.Semaphore(1)
+
+    async def channel_avatar(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Нужна авторизация", 401)
+        raw = request.match_info.get("ch_id", "")
+        if not re.fullmatch(r"-?[1-9][0-9]{0,15}", raw) or not -(2**52) < int(raw) < 2**52:
+            return _err("Неверный идентификатор канала или чата", 400)
+        ch_id = int(raw)
+
+        async def owner_row():
+            # Catalogue visibility can also come from a workspace; this read
+            # needs the direct tenant record with existing admin/owner access.
+            return await _safe_fetchrow(pool,
+                """SELECT type FROM managed_channels WHERE channel_id=$1 AND owner_id=$2
+                   AND (is_creator IS TRUE OR is_admin IS TRUE)""", ch_id, uid)
+
+        def thumbnail(value):
+            res = _json_resp({"avatar": value})
+            res.headers["Cache-Control"] = "private, no-store"
+            return res
+
+        row = await owner_row()
+        if not row:
+            return _err("Канал или чат не найден", 404)
+        peer = _channel_photo_peer(ch_id, row["type"])
+        if peer is None:
+            return thumbnail(None)
+        key = (uid, ch_id, peer)
+        cached = avatar_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            avatar_cache.move_to_end(key)
+            return thumbnail(cached[1])
+        if avatar_slot.locked():
+            return thumbnail(None)
+        from config import BOT_TOKEN
+
+        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", BOT_TOKEN or ""):
+            return thumbnail(None)
+        async with avatar_slot:
+            try:
+                data = await _telegram_channel_thumbnail(BOT_TOKEN, peer)
+            except Exception:
+                data = None
+            same = await owner_row()
+            if not same or _channel_photo_peer(ch_id, same["type"]) != peer:
+                return _err("Канал или чат не найден", 404)
+            value = base64.b64encode(data).decode("ascii") if data else None
+            avatar_cache[key] = (time.monotonic() + (60 if value else 30), value)
+            avatar_cache.move_to_end(key)
+            if len(avatar_cache) > 64:
+                avatar_cache.popitem(last=False)
+            return thumbnail(value)
+
     async def channel_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -519,9 +704,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_edit uid=%d ch=%d op=%s", uid, ch_id, op)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channel_identity_history(request: web.Request) -> web.Response:
         """Как менялось название канала — и чем вернуть прежнее.
@@ -618,9 +803,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 total_items=1, label=f"Вернуть название: {old_title[:40]}")
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_identity_revert uid=%d ch=%d", uid, ch_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "op_id": op_id, "value": old_title})
 
     async def channel_promote(request: web.Request) -> web.Response:
@@ -649,9 +834,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_promote uid=%d ch=%d", uid, ch_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channel_promote_one(request: web.Request) -> web.Response:
         """Назначить ОДНОГО администратора: аккаунт флота (account_id) или
@@ -739,6 +924,8 @@ def setup_routes(app: web.Application, pool) -> None:
             _why_ru = {
                 "not_participant": "Пользователь не состоит в чате — добавьте его туда и повторите",
                 "no_add_admins": "У аккаунта-создателя нет права «Назначать админов»",
+                "rights_forbidden": "Аккаунт-создатель не может передать эти права — "
+                                    "админ выдаёт только те права, что есть у него самого",
                 "admins_too_much": "У чата кончились места админа (лимит Telegram ~50)",
                 "flood": "Telegram попросил паузу — повторите позже",
             }
@@ -808,9 +995,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return await _submit_channel_manage(uid, body.get("op"), [ch], body)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_manage uid=%d ch=%d", uid, ch_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channel_autoposts(request: web.Request) -> web.Response:
         """Действующий автопостинг владельца: цепочки публикаций с повтором,
@@ -868,6 +1055,47 @@ def setup_routes(app: web.Application, pool) -> None:
             "page": _page_meta(offset, limit, len(out), total),
         })
 
+    async def channels_scheduled_fill(request: web.Request) -> web.Response:
+        """Автопостинг отложенными публикациями: срок × постов в день (или снять)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        from services import scheduled_fill
+        try:
+            res = await scheduled_fill.submit(pool, uid, body)
+        except PermissionError as exc:
+            # PlanRequiredError — наследник PermissionError: отказ по тарифу.
+            plan = getattr(exc, "required_plan", "")
+            return _err(f"Отложенные публикации доступны на тарифе «{plan}» и выше" if plan
+                        else (str(exc) or "Требуется подписка"), 403)
+        except Exception as exc:
+            log.exception("channels_scheduled_fill uid=%d", uid)
+            return _owner_reason.response(exc)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Не поставлено", 400)
+        return _json_resp(res)
+
+    async def channels_scheduled_posts(request: web.Request) -> web.Response:
+        """Что стоит в отложенных публикациях и когда выйдет. ?channel_id= — один канал."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ch_raw = request.query.get("channel_id") or ""
+        if ch_raw and not ch_raw.lstrip("-").isdigit():
+            return _err("Неверный идентификатор канала", 400)
+        from services import scheduled_fill
+        try:
+            items, total = await scheduled_fill.list_upcoming(
+                pool, uid, int(ch_raw) if ch_raw else None, limit=_list_limit(request, 200, 500))
+        except Exception as exc:
+            log.exception("channels_scheduled_posts uid=%d", uid)
+            return _owner_reason.response(exc)
+        return _json_resp({"ok": True, "items": items, "total": total})
+
     async def channel_description_plan_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -893,9 +1121,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Проверьте идентификаторы и описание (до 255 знаков)", 400)
         except plans.DescriptionPlanConflict:
             return _err("Данные парка изменились. Постройте план заново.", 409)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_description_plan_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         response = _json_resp(result)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -923,9 +1151,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("План не найден", 404)
         except plans.DescriptionPlanConflict:
             return _err("План устарел, или пробный шаг ещё не сохранён. Проверьте план.", 409)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_description_plan_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         response = _json_resp(result)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -1006,6 +1234,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
                 if len(text) > 4096:
                     return _err("Слишком длинный текст (макс. 4096)", 400)
+                # Разметку владельца — в безопасный HTML Telegram (жирный,
+                # курсив, ссылки, цитата, спойлер). Ссылку на PostBot НЕ трогаем:
+                # это команда-ссылка, а не текст поста. Спинтакс {A|B} переживает
+                # перевод — фигурные скобки форматтер не трогает.
+                if not _postbot.parse_reference(text):
+                    text = _post_format.to_telegram_html(text)
                 # ОДНА операция на все каналы, а не по одной на канал. Цикл
                 # submit плодил десятки «Массовая публикация в канал» в
                 # диспетчере: у каждой свой предохранитель и пейсинг, общий
@@ -1042,9 +1276,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channels_mass uid=%d op=%s", uid, op)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channel_add(request: web.Request) -> web.Response:
         """Вступить в существующий канал/группу по ссылке и добавить в управление."""
@@ -1075,9 +1309,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_add uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channel_remove(request: web.Request) -> web.Response:
         """Удалить канал/чат из системы: из списков, импорта и работы.
@@ -1107,9 +1341,9 @@ def setup_routes(app: web.Application, pool) -> None:
             await record_manual_action(
                 pool, uid, "channel_remove", target=str(ch_id))
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("channel_remove uid=%d ch=%d", uid, ch_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channels_removed(request: web.Request) -> web.Response:
         """Удалённые владельцем и пропавшие в Telegram каналы/чаты."""
@@ -1128,9 +1362,9 @@ def setup_routes(app: web.Application, pool) -> None:
             rows = await list_removed_channels(
                 pool, uid, limit=lim, channel_id=channel_id, offset=off)
             total = await count_removed_channels(pool, uid, channel_id=channel_id)
-        except Exception:
+        except Exception as exc:
             log.exception("channels_removed uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Старый числовой ID оставляем для клиентов. Новый экран использует
         # точную строку, поскольку JavaScript округляет большие Telegram ID.
         return _json_resp({"channels": [
@@ -1155,9 +1389,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 409)
         except ManagedChannelLimitError as exc:
             return _err(f"Достигнут лимит каналов ({exc.limit}) для вашего тарифа. Оформите подписку для снятия ограничений.", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_restore uid=%d ch=%d", uid, ch_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channel_replace(request: web.Request) -> web.Response:
         """Заменить канал, заблокированный Telegram, — только по кнопке владельца.
@@ -1219,9 +1453,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 total_items=1, label=f"Замена заблокированного канала: {title[:60]}")
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_replace uid=%d ch=%d", uid, ch_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "op_id": op_id})
 
     async def channels_bulk_delete(request: web.Request) -> web.Response:
@@ -1257,9 +1491,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, "channels_bulk_delete",
                 target=",".join(str(c) for c in ch_ids[:50]))
             return _json_resp({"ok": True, "deleted": deleted, "requested": len(ch_ids)})
-        except Exception:
+        except Exception as exc:
             log.exception("channels_bulk_delete uid=%d n=%d", uid, len(ch_ids))
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _channel_slots_left(uid: int) -> int | None:
         """Сколько каналов владелец ещё может завести по своему тарифу.
@@ -1425,9 +1659,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
-            except Exception:
+            except Exception as exc:
                 log.exception("channels_bulk_create(multi) uid=%d", uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
 
         acc_id = validate_integer(data.get("acc_id"), min_val=1)
         if not acc_id:
@@ -1477,9 +1711,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 409)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channels_bulk_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _mass_membership_op(request: web.Request, kind: str) -> web.Response:
         """Массовое вступление/выход по списку чатов (паритет с ботом).
@@ -1526,16 +1760,11 @@ def setup_routes(app: web.Application, pool) -> None:
         # Ban-safety: массовый join/leave — рисковая операция, и бот проверяет
         # давление инфраструктуры ПЕРЕД постановкой. Мини-апп обязан так же,
         # иначе через второй вход тот же аккаунт получит больше нагрузки.
-        try:
-            from services import infra_orchestrator
-            op_name = "bulk_join" if kind == "join" else "bulk_leave"
-            ready, reason = await infra_orchestrator.is_ready_for_op(pool, uid, op_name)
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason}", 429)
-        except Exception:
-            # Гейт давления — защита, а не блокер: его собственный сбой не должен
-            # мешать пользователю запустить операцию.
-            log.warning("_mass_membership_op(%s): pressure check failed", kind, exc_info=True)
+        # Высокое давление — не отказ 429, а отложенный запуск: ограничение
+        # остаётся, но повторять запуск руками не нужно (start_time_for_op).
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(
+            pool, uid, "bulk_join" if kind == "join" else "bulk_leave")
 
         op_type = "bulk_join" if kind == "join" else "bulk_leave"
         key = "links" if kind == "join" else "channels"
@@ -1544,19 +1773,20 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import operation_bus
             op_id = await operation_bus.submit(
                 pool, uid, op_type, params,
-                total_items=len(targets) * len(acc_ids),
+                total_items=len(targets) * len(acc_ids), scheduled_for=when,
                 label=(f"{'Вступление в' if kind == 'join' else 'Выход из'} "
                        f"{len(targets)} чатов × {len(acc_ids)} акк."),
             )
             return _json_resp({
                 "ok": True, "op_id": op_id,
                 "targets": len(targets), "accounts": len(acc_ids),
+                **infra_orchestrator.deferred_fields(when, why),
             })
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("_mass_membership_op(%s) uid=%d", kind, uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channels_bulk_post(request: web.Request) -> web.Response:
         """Пост во все (или выбранные) каналы одного аккаунта (паритет с ботом)."""
@@ -1576,8 +1806,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Введите текст поста", 400)
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
 
         # Ключа нет — все каналы аккаунта; пустой или битый список — отказ.
         wanted, _sel_err = selection_ids(data, "channel_ids", what="канал")
@@ -1607,9 +1835,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "channels": len(channel_ids)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channels_bulk_post uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channels_reclassify(request: web.Request) -> web.Response:
         """Переопределить «мою инфраструктуру»: живыми сессиями проставить роль
@@ -1645,9 +1873,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channels_reclassify uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channels_bulk_join(request: web.Request) -> web.Response:
         return await _mass_membership_op(request, "join")
@@ -1661,7 +1889,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channels/bulk_join", channels_bulk_join)
     app.router.add_post("/api/miniapp/channels/bulk_leave", channels_bulk_leave)
     app.router.add_get("/api/miniapp/channels", channels)
+    app.router.add_get("/api/miniapp/channels/export", channels_export)
     app.router.add_get("/api/miniapp/channel/{ch_id}", channel_detail)
+    app.router.add_get("/api/miniapp/channel/{ch_id}/avatar", channel_avatar)
     app.router.add_post("/api/miniapp/channel/{ch_id}/post", post_to_channel)
     app.router.add_post("/api/miniapp/channel/{ch_id}/pin", pin_channel_last_post)
     app.router.add_get("/api/miniapp/channel/{ch_id}/invite_link", channel_invite_link)
@@ -1683,6 +1913,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/channel/{ch_id}", channel_remove)
     app.router.add_post("/api/miniapp/channel/{ch_id}/manage", channel_manage)
     app.router.add_get("/api/miniapp/channels/autoposts", channel_autoposts)
+    app.router.add_post("/api/miniapp/channels/scheduled_fill", channels_scheduled_fill)
+    app.router.add_get("/api/miniapp/channels/scheduled_posts", channels_scheduled_posts)
     app.router.add_get("/api/miniapp/channels/removed", channels_removed)
     app.router.add_post("/api/miniapp/channel/{ch_id}/restore", channel_restore)
     app.router.add_post("/api/miniapp/channel/{ch_id}/replace", channel_replace)

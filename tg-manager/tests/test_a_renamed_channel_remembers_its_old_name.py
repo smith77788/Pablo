@@ -39,10 +39,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_routes, api_source, miniapp_html  # noqa: E402
+from miniapp_source import api_routes, api_source, miniapp_source  # noqa: E402
 
-HTML = miniapp_html()
-WORKER = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+from tests.worker_source import worker_source
+
+HTML = miniapp_source()
+WORKER = worker_source()
 CHANNELS = (ROOT / "services" / "mini_app_channels.py").read_text(encoding="utf-8")
 
 

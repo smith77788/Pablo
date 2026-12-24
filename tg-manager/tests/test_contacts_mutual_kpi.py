@@ -7,10 +7,11 @@ Telegram: обе стороны добавили друг друга), но бы
 from __future__ import annotations
 
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = (ROOT / "services" / "contacts_hub" / "repository.py").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def test_stats_expose_mutual_and_phone():

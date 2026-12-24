@@ -21,6 +21,7 @@ from services import abuse_report as ar
 from services import report_case as rc
 from services import reporter_engine as rep
 from services import report_target as rt
+from tests.miniapp_source import miniapp_source
 
 
 class _Rec:
@@ -282,7 +283,7 @@ def test_history_without_new_columns_does_not_keyerror():
 
 def test_complaint_submit_contract_keys_present_in_html():
     from pathlib import Path
-    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    html = miniapp_source()
     # Отправка шлёт ровно те поля, которые читает backend
     assert "account_ids: picks.account_ids" in html
     assert "mailbox_ids: picks.mailbox_ids" in html
@@ -395,7 +396,7 @@ async def test_history_on_stored_rows_has_evidence_and_honest_labels():
 def test_complaint_unified_preview_and_peer_evidence_contract():
     """UI единой отправки: peer без ссылок подставляет цель, preview до POST."""
     from pathlib import Path
-    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    html = miniapp_source()
     start = html.index("async function submitComplaintUnified(")
     body = html[start:html.index("\nfunction ", start + 10)]
     assert "evidenceOut" in body
@@ -451,7 +452,7 @@ def test_reporter_ui_reason_keys_map_to_childabuse_and_fake():
 
 def test_reporter_html_uses_canonical_reason_keys():
     from pathlib import Path
-    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    html = miniapp_source()
     # Границы — сам <select>, а не окно фиксированной длины: сдвиг вёрстки
     # не должен молча превращать «ключа нет» в правду.
     start = html.index('id="reporterReason"')
@@ -465,7 +466,7 @@ def test_reporter_html_uses_canonical_reason_keys():
 def test_mass_report_and_reporter_share_canonical_reason_keys():
     """Один набор ключей причины на массовой жалобе и репортинге."""
     from pathlib import Path
-    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    html = miniapp_source()
     mr = html[html.index('id="mrReason"'):html.index('id="mrReason"') + 800]
     assert 'value="childabuse"' in mr
     assert 'value="fake"' in mr
@@ -493,7 +494,7 @@ def test_strike_presets_keep_operator_category():
 def test_mass_report_ui_sends_mode_and_msg_ids():
     """mass_report UI: режим «сообщения» с ID, а не только peer."""
     from pathlib import Path
-    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    html = miniapp_source()
     assert 'id="mrMode"' in html and 'id="mrMsgIds"' in html
     start = html.index("async function submitMassReport(")
     body = html[start:html.index("\nasync function ", start + 10)]

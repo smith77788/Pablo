@@ -78,8 +78,17 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
     previous_worker = baseline_fn(w, "INFRAGRAM_RECEIPT_FINISH_BASELINE", "_run_op_task")
     previous_progress_worker = baseline_fn(w, "INFRAGRAM_RECEIPT_PROGRESS_BASELINE", "_run_op_task")
     current_dispatch = w.handler_for
+    # Свой исполнитель и своя очередь: тест зовёт _process_pending(slot_cap=1),
+    # а тот берёт самую старую pending-операцию в общей базе части CI и не
+    # стартует вовсе, если процесс помечен «останавливается» или слот занят
+    # операцией из соседнего файла. Так было, когда раскладка частей поставила
+    # этот файл после других тестов исполнителя.
+    monkeypatch.setattr(w, "_shutting_down", False)
+    monkeypatch.setattr(w, "_active_op_ids", set())
+    monkeypatch.setattr(w, "_active_op_tasks", set())
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         w.init_op_worker_pool(pool)
+        await pool.execute("UPDATE operation_queue SET status='paused' WHERE status='pending'")
         aid = await pool.fetchval("""
             INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
             VALUES($1,'fixture-receipt-bench','not-a-session',true,'active') RETURNING id

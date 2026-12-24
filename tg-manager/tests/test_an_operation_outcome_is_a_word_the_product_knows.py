@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ast
 import os
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -66,8 +67,7 @@ def _outcomes(src: str) -> list[tuple[str, int, str, set]]:
 
 
 def _src() -> str:
-    with open(SRC, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 # ── Словарь исходов ──────────────────────────────────────────────────────────

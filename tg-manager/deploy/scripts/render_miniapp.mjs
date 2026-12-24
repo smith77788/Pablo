@@ -56,7 +56,13 @@ const browser = await chromium.launch(_LAUNCH);
 // вызывает. Узкие телефоны в ходу: 320 — iPhone SE первого поколения и
 // недорогие Android. MINIAPP_WIDTH позволяет прогнать обход по обеим.
 const VW = Number(process.env.MINIAPP_WIDTH) || 390;
-const ctx = await browser.newContext({ viewport: { width: VW, height: 844 }, deviceScaleFactor: sweepMode ? 1 : 2 });
+// Высота окна — второй множитель обрезки, и 844 (iPhone 14) её почти не
+// вызывает. Настоящая низкая высота в ходу постоянно: у мини-аппа Telegram
+// при открытой клавиатуре окно ужимается примерно вдвое, и прибитая к низу
+// полоса закрывает как раз то поле, в которое печатают. MINIAPP_HEIGHT
+// позволяет прогнать весь обход на такой высоте — мерки менять не надо.
+const VH = Number(process.env.MINIAPP_HEIGHT) || 844;
+const ctx = await browser.newContext({ viewport: { width: VW, height: VH }, deviceScaleFactor: sweepMode ? 1 : 2 });
 // Локальный eval не должен обращаться к внешним сервисам даже через img/script.
 let localOrigin = process.env.MINIAPP_LOCAL_ORIGIN || '';
 if (localOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(localOrigin)) {
@@ -242,7 +248,7 @@ await page.addInitScript((mode) => {
     // кампании по аккаунтам и верхние ошибки (mini_app_dm.py) — везде
     // списки записей.
     'schedules','broadcasts','reports','commands','by_account','top_errors'];
-  window.fetch = async (u) => {
+  const __respond = async (u) => {
     const url = String(u || '');
     const o = { ok:true, token:'stub-token', total: 1234567, count: 1234567, stats: {}, page: { limit: 25, offset: 0, has_more: true } };
     for (const k of ARRAY_KEYS) o[k] = ROWS;
@@ -290,7 +296,128 @@ await page.addInitScript((mode) => {
         link: 'https://t.me/c/1234567890/' + (i + 1), is_private: false,
       }));
     }
-    if (url.indexOf('/referral') >= 0) {
+    // Двери ДВЕ, и формы у них разные: `/referral` отдаёт `code` и
+    // `total_referrals` (mini_app_api.referral), `/referral/detail` —
+    // `ref_code`, `ref_link`, `referral_count` и прочее
+    // (referral_overview_detail). Пока ветка искала подстроку '/referral',
+    // обе получали форму второй: строка настроек читала `d.code`, не
+    // находила его и писала «Получить реферальный код», а окно по нажатию
+    // не открывалось вовсе — проверять там было нечего, и мерки окон молча
+    // осматривали пустую коробку.
+    // Сообщество (конструктор): экран читает `d.community.config.sections`
+    // и сразу же `CB.com.title`, поэтому без своей ветки он падал в «не
+    // накормлен заглушкой» — действия в коде есть, на экране ни одного.
+    // Адрес ровно `/cb/community/<id>`: у того же экрана десятки вложенных
+    // путей (`/analytics`, `/ai`, `/brain`), и они сюда попадать не должны.
+    if (/\/cb\/community\/\d+$/.test(url)) {
+      // Свой разбор id, а не общий `uid`: тот объявлен НИЖЕ по файлу, и
+      // обращение к нему отсюда даёт ReferenceError во временной мёртвой
+      // зоне. Заглушка при этом не отвечает ошибкой, а падает целиком —
+      // экран показывает «Нет соединения с сервером», и выглядит это как
+      // беда приложения, а не как опечатка в заглушке.
+      const cbId = Number((String(url).match(/\/(\d+)$/) || [])[1] || 1);
+      const sec = (k, emoji, title) => ({ key: k, emoji, title, enabled: true,
+        kind: 'forum', purpose: LONG, rules: LONG, lang: 'ru' });
+      o.community = {
+        id: cbId, key: 'club', title: LONG, status: 'live',
+        tg_chat_id: -1001234567890, kind: 'club',
+        chat_info: { title: LONG, username: 'my_community_chat', members: 1240,
+                     problems: [] },
+        last_result: { done: 7, failed: 0, claimed: 1 },
+        last_deploy_at: '2026-12-10T10:00:00Z',
+        created_at: '2026-10-01T10:00:00Z', updated_at: '2026-12-10T10:00:00Z',
+        ai_settings: { enabled: true, tone: 'friendly', autopost: false },
+        threads: { welcome: 2, rules: 3, market: 4 },
+        links: { welcome: 'https://t.me/my_community_chat/2' },
+        config: { lang: 'ru', title: LONG, kind: 'club', sections: [
+          sec('welcome', '👋', 'Знакомство'), sec('rules', '📜', LONG),
+          sec('market', '🛒', 'Барахолка'), sec('help', '🆘', 'Помощь'),
+        ] },
+      };
+      o.ledger_stats = { done: 7, failed: 0, claimed: 1 };
+      o.permission_labels = { can_send_messages: 'Писать сообщения',
+        can_send_photos: 'Отправлять фото', can_invite_users: 'Приглашать' };
+      o.langs = [
+        { code: 'ru', flag: '🇷🇺', label: 'Русский', native: 'Русский',
+          purpose: LONG, section_rules: LONG },
+        { code: 'en', flag: '🇬🇧', label: 'Английский', native: 'English',
+          purpose: LONG, section_rules: LONG },
+      ];
+    }
+    // Доска сделок: карточка с `contact_id` НЕ в форме uuid отбрасывается
+    // молча (`_dkCard`: `if (!DK_UUID.test(c.contact_id)) return '';`).
+    // Заглушка отвечала строками с `id: 1`, поэтому колонки рисовались, а
+    // карточек в них не было ни одной: главное содержимое экрана не видела
+    // ни одна мерка, и окно карточки сделки оставалось пустым, потому что
+    // `dkOpenCard` ищет карточку в загруженной доске.
+    if (/\/crm\/board(\?|$)/.test(url)) {
+      const UU = (i) => '00000000-0000-4000-8000-00000000000' + i;
+      const stages = [['lead', 'Лид'], ['contact', 'Контакт'],
+                      ['proposal', 'Предложение'], ['negotiation', 'Переговоры'],
+                      ['won', 'Выиграна'], ['lost', 'Проиграна']];
+      o.columns = stages.map(([stage, label], k) => ({
+        stage, label, count: 2, deal_count: 1,
+        by_currency: { RUB: 120000 + k * 1000 }, has_more: k === 0,
+        cards: [0, 1].map((n) => ({
+          ...row(1), contact_id: UU(k * 2 + n + 1), stage,
+          name: n ? LONG : 'Пётр Иванов', company: LONG, username: 'длинный_ник_' + n,
+          deal_value: 50000 + n, currency: 'RUB',
+          next_reminder_at: n ? '2026-10-29T04:00:00Z' : null,
+          next_reminder_text: LONG, last_message_preview: LONG,
+          last_interaction_at: '2026-10-30T04:00:00Z',
+        })),
+        deals: [{ deal_id: k + 1, title: LONG, contact: 'Пётр Иванов',
+                  value: 70000, currency: 'RUB', stage,
+                  updated_at: '2026-10-30T04:00:00Z' }],
+      }));
+      o.total = 12; o.deals_total = 6; o.reminders_7d = 3;
+      o.per_stage = Object.fromEntries(stages.map(([st], k) => [st, 2 + k]));
+    }
+    // «Входящие» не было у заглушки вовсе: список получал объект без
+    // `threads`, рисовал «Входящих пока нет», а переписка не открывалась
+    // НИКОГДА — `openInboxThread(i)` берёт i-ю строку из `_ibRows` и молча
+    // возвращается, если её нет. Экран переписки числился в непроверенных
+    // пробным вызовом, и мерки его не видели ни разу.
+    if (/\/inbox(\?|$)/.test(url)) {
+      o.threads = ROWS.slice(0, 6).map((r, i) => ({
+        ...r, peer_user_id: 5000 + i, name: i === 2 ? '' : r.first_name,
+        username: i === 2 ? '' : r.username,
+        waiting: i % 2 === 0, unread: i % 3, last_text: LONG + ' ' + LONG,
+        last_at: '2026-10-30T04:00:00Z',
+        intent: 'buy', intent_label: 'хочет купить',
+        channels: [{ source: i === 1 ? 'relay' : 'listener', label: LONG }],
+      }));
+      o.waiting = 3; o.total = 6;
+    } else if (/\/inbox\/\d+$/.test(url)) {
+      o.messages = ROWS.slice(0, 8).map((r, i) => ({
+        direction: i % 2 ? 'out' : 'in', text: LONG + ' ' + LONG,
+        channel: 'Релей бота', at: '2026-10-30T04:00:00Z',
+      }));
+      o.truncated = true;
+      o.contact_id = '00000000-0000-4000-8000-000000000001';
+    }
+    // Экран чужих сеансов проверяет КАЖДЫЙ hash на целое число Telegram и
+    // отказывается от списка целиком, если хоть один не такой. Общий список
+    // ROWS этого не даёт, и экран оставался непромеренным: «ОТВЕТИЛ ОШИБКОЙ»
+    // значит, что любая мерка по нему ничего не означает.
+    if (/\/sessions(\?|$)/.test(url)) {
+      o.ok = true;
+      o.can_close = true;
+      o.sessions = [
+        { hash: '7000000000000000001', device: 'iPhone 14', app: 'Telegram iOS 10.2',
+          country: 'Россия', ip: '203.0.113.7', created: '2026-11-02T10:00:00Z',
+          active: '2026-12-16T21:40:00Z', trusted: true, official: true },
+        { hash: '-7000000000000000002', device: 'Chrome на Windows',
+          app: 'Telegram Web 7.4', country: 'Германия', ip: '198.51.100.22',
+          created: '2026-12-01T08:15:00Z', active: '2026-12-14T03:12:00Z',
+          trusted: false, official: false },
+      ];
+    }
+    if (/\/referral(\?|$)/.test(url)) {
+      o.code = 'REF123456';
+      o.total_clicks = 42;
+      o.total_referrals = 3;
+    } else if (url.indexOf('/referral') >= 0) {
       o.ref_code = 'REF123456';
       o.ref_link = 'https://t.me/infragram_bot?start=REF123456';
       o.tier = 'bronze'; o.commission_rate = 20;
@@ -361,6 +488,18 @@ await page.addInitScript((mode) => {
     // случайно — на пробном вызове с id 1.
     const uid = (String(url).match(/\/(\d+)(?=[/?]|$)/) || [])[1] || '1';
     if (url.indexOf('/uch/contacts/') >= 0) o.contact = ent({ tags: ['клиент'] });
+    // Воронка тоже сверяет `funnel.id` с запрошенным, а ветка была только у
+    // `/auto_funnel/`: по адресу `/funnel/<id>/steps` ключа не приходило вовсе,
+    // и экран отвечал «ответ не совпал с выбранной воронкой» — то есть любая
+    // мерка по нему ничего не означала.
+    if (/\/funnel\/\d+\/steps/.test(url)) {
+      o.funnel = ent({ id: Number(uid), name: 'Воронка для новых подписчиков',
+        trigger_type: 'keyword', keyword: 'старт', is_active: true });
+      o.steps = ROWS.slice(0, 4).map((r, i) => ({
+        ...r, order: i + 1, delay_minutes: i * 30,
+        text: 'Шаг ' + (i + 1) + ': письмо подписчику', kind: 'message' }));
+      o.step_stats = o.steps.map((_, i) => ({ reached: 120 - i * 25, dropped: 25 }));
+    }
     // Карточка аккаунта сверяет `account.id` с запрошенным и без совпадения
     // показывает «ответ не совпал с выбранным аккаунтом» — это её работа, а
     // не беда. Заглушка обязана отвечать той записью, которую просили.
@@ -829,12 +968,19 @@ await page.addInitScript((mode) => {
     // состояние, оставленное прошлым экраном.
     if (url.indexOf('/instagram/accounts') >= 0) {
       o.accounts = ROWS.slice(0, 3).map((r, i) => ({ ...r, id: i + 1,
-        username: ['мой_магазин', 'второй_профиль', 'личный'][i], kind: i === 2 ? 'personal' : 'professional',
+        // Имя в Instagram по правилам площадки латиницей и до 30 знаков;
+        // кириллическое отбрасывалось проверкой `igProfileLink`, и кнопка
+        // «Открыть в Instagram ↗» не появлялась в обходе ни разу. Первое имя
+        // ровно в 30 знаков — заодно нагрузка на ширину.
+        username: ['my_shop_with_a_very_long_name1', 'second_profile', 'personal.one'][i],
+        kind: i === 2 ? 'personal' : 'professional',
         status: 'active', followers: 12400 - i * 3000, token_expires_at: '2027-03-01T10:00:00Z' }));
     }
     if (url.indexOf('/instagram/messages') >= 0) {
-      o.thread = ent({ id: Number(uid) || 1, peer_name: LONG, peer_username: 'клиент_инстаграм',
-        peer_id: 9001, account_username: 'мой_магазин', can_reply: true, stage: 'new' });
+      o.thread = ent({ id: Number(uid) || 1, peer_name: LONG,
+        peer_username: 'client.from.instagram_00001',
+        peer_id: 9001, account_username: 'my_shop_with_a_very_long_name1',
+        can_reply: true, stage: 'new' });
       o.messages = ROWS.slice(0, 8).map((r, i) => ({ ...r, text: LONG,
         direction: i % 2 ? 'outgoing' : 'incoming', status: ['sent', 'delivered', 'failed'][i % 3],
         created_at: '2026-12-1' + (i % 9) + 'T10:00:00Z', attachments: [] }));
@@ -881,7 +1027,20 @@ await page.addInitScript((mode) => {
     }
     return ok(o);
   };
-}, !sweepMode ? 'empty'
+  // Заглушка, упавшая исключением, НЕ отвечает ошибкой — она падает целиком,
+  // и приложение показывает «Нет соединения с сервером». Выглядит это как
+  // беда приложения, хотя беда в заглушке: живой случай — обращение к `uid`
+  // из ветки, которая стоит выше его объявления (временная мёртвая зона).
+  // Поэтому каждое падение запоминается и называется вслух в конце прогона.
+  window.__stubThrew = [];
+  window.fetch = async (u) => {
+    try {
+      return await __respond(u);
+    } catch (e) {
+      window.__stubThrew.push(String(u || '') + ' :: ' + ((e && e.message) || e));
+      throw e;
+    }
+  };}, !sweepMode ? 'empty'
    : process.env.MINIAPP_FAIL_EN ? 'fail-en'
    : process.env.MINIAPP_FAIL ? 'fail'
    : process.env.MINIAPP_EMPTY ? 'empty' : 'fat');
@@ -978,9 +1137,11 @@ const CLIPPED = () => {
   // во весь экран, и всё, что в неё положить, она ужимает по своей ширине:
   // самопроверка показала это прямо — заведомо широкий элемент, подставленный
   // в подложку, мерка не находила. Внутри `.modal` он находится.
+  // Корень можно назначить снаружи — см. TAP_TARGETS (меню слева).
+  const _f = window.__MEASURE_ROOT && document.querySelector(window.__MEASURE_ROOT);
   const _mb = document.querySelector('.mbg.show');
-  const scr = _mb ? (_mb.querySelector('.modal') || _mb)
-                  : document.querySelector('.screen.show');
+  const scr = _f || (_mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show'));
   const W = window.innerWidth;
   const out = [];
   if (!scr) return { n: 0, worst: [] };
@@ -1281,6 +1442,177 @@ const ENGLISH = () => {
   return { hits, id: scr.id, toast: extra.some(el => el.id === 'toast') };
 };
 
+// Мёртвая кнопка: в `onclick` названа функция, которой в window нет вовсе.
+// Вёрстку это не ломает, текст на экране правильный, и ни одна прежняя мерка
+// такую кнопку не видит — а нажатие не делает ничего (в консоли
+// «foo is not defined», которую владелец не открывает). Проверяется и экран,
+// и окно: корень тот же, что у остальных мерок.
+//
+// Имя берётся ТОЛЬКО там, где перед ним нет точки: `UI.call(...)` — свойство
+// объекта, его существование так не проверить, а `tg.HapticFeedback?.x()` и
+// подавно. Ключевые слова и то, что вызывается как метод, отсеиваются, иначе
+// мерка завалит отчёт находками о `if (` и `typeof`.
+const DEAD_HANDLERS = () => {
+  const _mb = document.querySelector('.mbg.show');
+  const scr = _mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show');
+  if (!scr) return { hits: [] };
+  const KW = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof',
+                      'function', 'new', 'delete', 'void', 'await', 'in', 'of',
+                      'else', 'do', 'try', 'throw', 'case', 'this', 'Number',
+                      'String', 'Boolean', 'Array', 'Object', 'JSON', 'Math',
+                      'Date', 'RegExp', 'Promise', 'Set', 'Map', 'parseInt',
+                      'parseFloat', 'encodeURIComponent', 'decodeURIComponent',
+                      'isNaN', 'alert', 'confirm', 'prompt', 'event']);
+  const seen = new Set();
+  const hits = [];
+  const nodes = [scr, ...scr.querySelectorAll('*')];
+  for (const el of nodes) {
+    for (const attr of ['onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown']) {
+      const code = el.getAttribute && el.getAttribute(attr);
+      if (!code) continue;
+      for (const m of code.matchAll(/(^|[^.\w$'"`])([A-Za-z_$][\w$]*)\s*\(/g)) {
+        const name = m[2];
+        if (KW.has(name) || seen.has(name)) continue;
+        seen.add(name);
+        if (typeof window[name] !== 'function') {
+          hits.push(name + '() в ' + attr + ' у '
+            + (el.id ? '#' + el.id : el.className || el.tagName).toString().slice(0, 40));
+        }
+      }
+    }
+  }
+  return { hits };
+};
+
+// Нечитаемый текст: контраст цвета надписи с её НАСТОЯЩИМ фоном (первый
+// непрозрачный фон вверх по дереву) ниже 3:1. Отдельной функцией, а не
+// телом вызова на месте: иначе её нечем проверить на себе, а мерка,
+// которую нельзя проверить, молчит одинаково и когда чисто, и когда слепа.
+// Два узла с одним id: `getElementById` отдаёт ПЕРВЫЙ, и экран, нарисовавший
+// свой узел вторым, пишет в чужой — ошибка уходит в скрытый экран, кнопка
+// гаснет не та. Разметка этого не показывает: экраны мини-аппа все лежат в
+// документе сразу, а дубли приходят из разных модулей и из JS.
+//
+// Мерка смотрит НАСТОЯЩИЙ документ в конце обхода, когда все экраны уже
+// нарисованы: так отпадает догадка «это две ветки одного экрана, вместе они
+// не бывают» — если узлы в документе вместе, значит бывают.
+// MINIAPP_TAP=1 — мелкое нажимаемое место: кнопка, ссылка или поле, чья
+// нарисованная коробка меньше порога. Палец не попадает, и промах на телефоне
+// выглядит как «приложение не отвечает».
+//
+// Порог — 24, нижняя граница WCAG 2.2 (2.5.8, уровень AA), а НЕ 44 из
+// рекомендаций Apple. Проверено прогоном: по 44 жалуются 249 экранов из 258 —
+// это весь язык оформления приложения (кнопки 34-42, чипы 32-42), и такой
+// признак не находка, а шум. По 24 ловится ровно то, во что действительно
+// нельзя попасть.
+function TAP_TARGETS() {
+  // Корень можно назначить снаружи: меню слева (`#navDrawer`) — не экран и не
+  // окно, значит ни одна мерка его не видела, а в широкой раскладке оно стоит
+  // на экране всегда и именно им владелец ходит по разделам.
+  const _f = window.__MEASURE_ROOT && document.querySelector(window.__MEASURE_ROOT);
+  const _mb = document.querySelector('.mbg.show');
+  const scr = _f || (_mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show'));
+  if (!scr) return [];
+  const SEL = 'button,a[href],input,select,textarea,summary,[onclick],[role="button"],[role="tab"]';
+  const out = [];
+  for (const el of scr.querySelectorAll(SEL)) {
+    if (el.disabled) continue;
+    if (el.checkVisibility && !el.checkVisibility()) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || +cs.opacity < 0.3) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const MIN = Number(window.__TAP_MIN) || 24;
+    if (r.width >= MIN && r.height >= MIN) continue;
+    // Вложенное нажимаемое место: если нажимается и родитель, и он крупный,
+    // палец всё равно попадает — это одна цель, а не маленькая.
+    //
+    // `label` здесь наравне с кнопками, и это не поблажка: нажатие по подписи
+    // переключает её поле, то есть настоящая цель — вся строка. Без этого
+    // мерка обвиняла каждую галочку в списках выбора аккаунтов и каналов
+    // (`<label class="chk-row">` с галочкой внутри), а попасть по ним можно.
+    const host = el.parentElement && el.parentElement.closest(SEL + ',label');
+    if (host) {
+      const hr = host.getBoundingClientRect();
+      if (hr.width >= MIN && hr.height >= MIN) continue;
+    }
+    // Ссылка внутри предложения — исключение самого правила (WCAG 2.2, 2.5.8,
+    // «Inline»): её высоту задаёт строка текста вокруг, и увеличить цель
+    // нельзя, не разорвав абзац. Касается только настоящих `<a>`: `span` с
+    // `onclick` — это кнопка, притворившаяся текстом, и исключение не её.
+    if (el.tagName === 'A' && cs.display.indexOf('inline') === 0
+        && el.parentElement && (el.parentElement.textContent || '').trim().length
+           > (el.textContent || '').trim().length) continue;
+    // Подпись рядом, а не вокруг: `<label for="…">` переключает поле так же.
+    if (el.id) {
+      const lab = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (lab) {
+        const lr = lab.getBoundingClientRect();
+        if (lr.width >= MIN && lr.height >= MIN) continue;
+      }
+    }
+    // Тип поля — часть находки: «input «»» не говорит читателю ничего, а
+    // починка у галочки, переключателя и ползунка разная.
+    out.push(Math.round(r.width) + '×' + Math.round(r.height) + ' '
+      + el.tagName.toLowerCase()
+      + (el.type ? '[' + el.type + ']' : '')
+      + (el.className && typeof el.className === 'string'
+         ? '.' + el.className.split(' ')[0] : '')
+      + ' «' + (el.textContent || '').trim().slice(0, 18) + '»');
+  }
+  return out;
+}
+
+function DOUBLE_IDS() {
+  const byId = new Map();
+  for (const el of document.querySelectorAll('[id]')) {
+    const k = el.id;
+    if (!k) continue;
+    if (!byId.has(k)) byId.set(k, []);
+    byId.get(k).push(el);
+  }
+  const out = [];
+  for (const [k, els] of byId) {
+    if (els.length < 2) continue;
+    // Где лежит каждый: по имени экрана или окна видно, чьи узлы столкнулись.
+    const where = els.map((e) => {
+      const host = e.closest('.screen, .mbg');
+      return (host && host.id) || e.parentElement && e.parentElement.tagName.toLowerCase() || '?';
+    });
+    out.push(k + ' ×' + els.length + ' (' + [...new Set(where)].slice(0, 4).join(', ') + ')');
+  }
+  return out;
+}
+
+function LOW_CONTRAST() {
+      const P = (c) => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null; const v = m[1].split(',').map(Number); return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 }; };
+      const L = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+      const over = (top, bot) => ({ r: top.r * top.a + bot.r * (1 - top.a), g: top.g * top.a + bot.g * (1 - top.a), b: top.b * top.a + bot.b * (1 - top.a), a: 1 });
+      const bgOf = (el) => { const st = []; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.backgroundImage && cs.backgroundImage !== 'none' && !cs.backgroundImage.startsWith('radial')) return null; const c = P(cs.backgroundColor); if (c && c.a > 0) { st.push(c); if (c.a >= 0.99) break; } } let base = P(getComputedStyle(document.body).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 }; for (let i = st.length - 1; i >= 0; i--) base = over(st[i], base); return base; };
+      // Тот же корень, что у остальных мерок: при открытом окне мерить надо
+      // его, а не экран под ним. С корнем `.screen.show` все 82 окна обхода
+      // оставались непромеренными, и выглядело это как «нечитаемого нет».
+      // Корень можно назначить снаружи — см. TAP_TARGETS.
+      const _f = window.__MEASURE_ROOT && document.querySelector(window.__MEASURE_ROOT);
+      const _mb = document.querySelector('.mbg.show');
+      const scr = _f || (_mb ? (_mb.querySelector('.modal') || _mb)
+                      : document.querySelector('.screen.show'));
+      if (!scr) return [];
+      const out = [];
+      for (const el of scr.querySelectorAll('*')) {
+        if (!el.childNodes.length || ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 1)) continue;
+        const r = el.getBoundingClientRect(); if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight) continue;
+        const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || +cs.opacity < 0.3) continue;
+        if (el.checkVisibility && !el.checkVisibility()) continue; // нутро свёрнутой `<details>` не нарисовано — контраст мерить не на чем
+        const fg = P(cs.color), bg = bgOf(el); if (!fg || !bg) continue;
+        const f = over(fg, bg); const a = L(f), b = L(bg); const k = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        if (k < 3) out.push(k.toFixed(2) + ' ' + el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + ' «' + el.textContent.trim().slice(0, 30) + '» ' + cs.color + ' на ' + `rgb(${bg.r|0},${bg.g|0},${bg.b|0})`);
+      }
+      return out.slice(0, 6);
+}
+
 const GIBBERISH = () => {
   // Корень — окно, если открыто. Прежняя редакция читала только экран, и все
   // семьдесят одно окно оставались без мерки машинного текста: проход по
@@ -1321,6 +1653,94 @@ async function gibberishSelfCheck() {
   }, GIBBERISH.toString());
 }
 
+// Самопроверка мерки мёртвых кнопок: подставляем кнопку с заведомо
+// несуществующим обработчиком и убеждаемся, что она найдена, а живая — нет.
+// Без второго направления мерка, находящая ВСЁ, тоже выглядела бы рабочей.
+async function deadHandlerSelfCheck() {
+  return page.evaluate((src) => {
+    const dead = new Function('return (' + src + ')()');
+    const scr = document.querySelector('.screen.show');
+    if (!scr) return { ran: false };
+    const base = dead().hits.length;
+    const bad = document.createElement('button');
+    // Имя ЛАТИНИЦЕЙ: мерка берёт имена по `[A-Za-z_$][\w$]*`, и кириллическое
+    // имя она не видит по построению — первая же самопроверка на этом и
+    // сработала, объявив мерку слепой. Обработчики в приложении латиницей.
+    bad.setAttribute('onclick', 'noSuchHandler7(1)');
+    scr.appendChild(bad);
+    const caught = dead().hits.length > base;
+    bad.remove();
+    const live = document.createElement('button');
+    // `back` есть у приложения всегда: это кнопка «назад» каждого экрана.
+    live.setAttribute('onclick', 'back()');
+    scr.appendChild(live);
+    const quiet = dead().hits.length === base;
+    live.remove();
+    const restored = dead().hits.length === base;
+    return { ran: true, caught, quiet, restored, base };
+  }, DEAD_HANDLERS.toString());
+}
+
+async function tapSelfCheck() {
+  return page.evaluate((src) => {
+    const tap = new Function('return (' + src + ')()');
+    const scr = document.querySelector('.screen.show');
+    if (!scr) return { ran: false };
+    const base = tap().length;
+    // Заведомо непопадаемая цель: 10×10 поверх окна (мерка смотрит только
+    // видимую часть). Своего нажимаемого родителя у неё нет — иначе она
+    // законно считалась бы частью крупной цели.
+    const bad = document.createElement('button');
+    bad.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;'
+      + 'width:10px;height:10px;padding:0;min-width:0;min-height:0';
+    bad.textContent = '.';
+    scr.appendChild(bad);
+    const caught = tap().length > base;
+    bad.remove();
+    // И обратная сторона: крупную цель мерка трогать не должна.
+    const live = document.createElement('button');
+    live.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;'
+      + 'width:60px;height:60px';
+    live.textContent = 'ок';
+    scr.appendChild(live);
+    const quiet = tap().length === base;
+    live.remove();
+    return { ran: true, caught, quiet, restored: tap().length === base, base };
+  }, TAP_TARGETS.toString());
+}
+
+async function contrastSelfCheck() {
+  return page.evaluate((src) => {
+    const low = new Function('return (' + src + ')()');
+    const scr = document.querySelector('.screen.show');
+    if (!scr) return { ran: false };
+    const base = low().length;
+    // Заведомо нечитаемая надпись: серый по серому даёт около 1,3:1. Фон задаём
+    // ЯВНО и непрозрачным — мерка идёт вверх по дереву до первого непрозрачного
+    // фона, и без него она мерила бы по карточке, где этот серый читается.
+    const bad = document.createElement('div');
+    // Поверх окна: мерка берёт только то, что сейчас в видимой части, а
+    // подвешенный в конец экрана `div` уезжает под нижний край, и первая
+    // самопроверка объявила мерку слепой именно поэтому.
+    bad.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;'
+      + 'padding:4px;background:#808080;color:#8a8a8a';
+    bad.textContent = 'заведомо нечитаемая надпись';
+    scr.appendChild(bad);
+    const caught = low().length > base;
+    bad.remove();
+    // И обратная сторона: заведомо читаемую надпись мерка трогать не должна,
+    // иначе её находки ничего не значат.
+    const live = document.createElement('div');
+    live.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;'
+      + 'padding:4px;background:#000000;color:#ffffff';
+    live.textContent = 'заведомо читаемая надпись';
+    scr.appendChild(live);
+    const quiet = low().length === base;
+    live.remove();
+    return { ran: true, caught, quiet, restored: low().length === base, base };
+  }, LOW_CONTRAST.toString());
+}
+
 async function selfCheck() {
   return page.evaluate((src) => {
     const clipped = new Function('return (' + src + ')()');
@@ -1354,6 +1774,61 @@ async function scrollToEnd() {
   await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
   await page.waitForTimeout(120);
   return page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+}
+
+// Окно прокручивается ВНУТРИ СЕБЯ: `.modal{max-height:85vh;overflow-y:auto}`.
+// Экран обход доводит до упора, а окно не доводил ни разу, и мерка контраста
+// отбрасывает всё, что сейчас не в окне (`r.bottom < 0 || r.top > innerHeight`).
+// То есть у каждого длинного окна хвост не мерился вовсе — а именно в окнах
+// владелец вводит данные, и там больше всего подписей мелким шрифтом.
+const MODAL_SCROLL = () => {
+  const mb = document.querySelector('.mbg.show');
+  if (!mb) return { ran: false };
+  const el = mb.querySelector('.modal') || mb;
+  const over = el.scrollHeight - el.clientHeight;
+  if (over <= 1) return { ran: true, overflow: false, over: 0 };
+  el.scrollTop = el.scrollHeight;
+  return { ran: true, overflow: true, over,
+           atEnd: el.scrollHeight - el.clientHeight - el.scrollTop <= 2 };
+};
+
+async function scrollModalToEnd() {
+  const r = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+    MODAL_SCROLL.toString());
+  if (r.overflow) await page.waitForTimeout(80);
+  return r;
+}
+
+// Самопроверка мерки контраста в хвосте окна. Она проверяет обе стороны сразу
+// и ровно то, ради чего прокрутка появилась: подложенная нечитаемая строка в
+// конце окна НЕ должна находиться до прокрутки и ОБЯЗАНА находиться в упоре.
+// Если бы она находилась и до прокрутки, прокрутка была бы лишней; если не
+// находится и после, мерка хвоста окна не видит.
+async function modalContrastSelfCheck() {
+  return page.evaluate((src) => {
+    const low = new Function('return (' + src + ')()');
+    const mb = document.querySelector('.mbg.show');
+    if (!mb) return { ran: false };
+    const el = mb.querySelector('.modal') || mb;
+    const bad = document.createElement('div');
+    bad.style.cssText = 'background:#808080;color:#8a8a8a;padding:4px';
+    // Метка стоит ПЕРВЫМ словом: находка печатает только первые 30 знаков
+    // текста, и метка в конце фразы в неё не попадала — самопроверка
+    // объявляла мерку слепой, хотя слепой была она сама.
+    bad.textContent = 'xvostOkna заведомо нечитаемая строка';
+    el.appendChild(bad);
+    // Приписанная строка сама делает окно длиннее окна экрана — иначе ниже
+    // сгиба её не окажется и проверять будет нечего.
+    bad.style.marginTop = (window.innerHeight + 40) + 'px';
+    el.scrollTop = 0;
+    const has = () => low().some((h) => h.indexOf('xvostOkna') >= 0);
+    const before = has();
+    el.scrollTop = el.scrollHeight;
+    const after = has();
+    bad.remove();
+    el.scrollTop = 0;
+    return { ran: true, below: !before, caught: after };
+  }, LOW_CONTRAST.toString());
 }
 
 async function coveredSelfCheck() {
@@ -1481,6 +1956,10 @@ const SEED = {
   // о КОМ речь, в ADM_UD_ID. Без затравки открывашка законно выходит сразу, и
   // обход числил бы экран непоказанным — не найдя в нём ни находки, ни данных.
   openAdminUserAssets: () => { ADM_UD_ID = 1001; },
+  // Правка контакта открывается с его карточки и помнит, о КОМ речь, в
+  // CURRENT_CONTACT_ID. Без затравки открывашка законно выходит сразу, и
+  // экран правки не показывался ни разу: ни одной мерки по нему не было.
+  editContact: () => { CURRENT_CONTACT_ID = '00000000-0000-4000-8000-000000000001'; },
   // Правка цели живёт на экране цели и читает уже загруженную цель из GP.goal.
   // Заглушка отдаёт на любой URL один и тот же общий объект, и `progress` в нём
   // нет — без затравки обход сообщал «THREW: reading 'current'», то есть
@@ -1674,6 +2153,34 @@ if (sweepMode) {
     console.log('ПРИЗНАК ОШИБКИ СЛЕП — «экранов с ошибкой нет» ничего не означает');
     process.exitCode = 2;
   }
+  const dhs = await deadHandlerSelfCheck();
+  console.log(`самопроверка мерки мёртвых кнопок: заведомо мёртвая найдена=${dhs.caught}`
+    + ` | живая не найдена=${dhs.quiet}`
+    + ` | после снятия столько же=${dhs.restored} (своё состояние ${dhs.base})`);
+  if (!dhs.ran || !dhs.caught || !dhs.quiet || !dhs.restored || dhs.base) {
+    console.log('МЕРКА МЁРТВЫХ КНОПОК СЛЕПА — «мёртвых кнопок нет» ничего не означает');
+    process.exitCode = 2;
+  }
+  if (process.env.MINIAPP_TAP) {
+    const ts = await tapSelfCheck();
+    console.log(`самопроверка мерки мелких целей: заведомо мелкая найдена=${ts.caught}`
+      + ` | крупная не найдена=${ts.quiet}`
+      + ` | после снятия столько же=${ts.restored} (своё состояние ${ts.base})`);
+    if (!ts.ran || !ts.caught || !ts.quiet || !ts.restored) {
+      console.log('МЕРКА МЕЛКИХ ЦЕЛЕЙ СЛЕПА — «мелких нет» ничего не означает');
+      process.exitCode = 2;
+    }
+  }
+  if (process.env.MINIAPP_CONTRAST) {
+    const cs = await contrastSelfCheck();
+    console.log(`самопроверка мерки контраста: заведомо нечитаемая найдена=${cs.caught}`
+      + ` | читаемая не найдена=${cs.quiet}`
+      + ` | после снятия столько же=${cs.restored} (своё состояние ${cs.base})`);
+    if (!cs.ran || !cs.caught || !cs.quiet || !cs.restored) {
+      console.log('МЕРКА КОНТРАСТА СЛЕПА — «нечитаемого текста нет» ничего не означает');
+      process.exitCode = 2;
+    }
+  }
   const gs = await gibberishSelfCheck();
   console.log(`самопроверка мерки машинного текста: заведомо машинное слово`
     + ` найдено=${gs.caught} | после снятия подсказок столько же=${gs.restored}`);
@@ -1839,32 +2346,35 @@ if (sweepMode) {
     // настоящим фоном (первый непрозрачный фон вверх по дереву) ниже 3:1.
     // Нужен, чтобы проверять ОБЕ темы: цвет, прописанный под тёмный фон, на
     // светлой теме почти исчезает, а снимок уменьшенным этого не покажет.
+    let lowContrast = [];
+    const smallTap = [];
     if (process.env.MINIAPP_CONTRAST) {
-      const low = await page.evaluate(() => {
-        const P = (c) => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null; const v = m[1].split(',').map(Number); return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 }; };
-        const L = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
-        const over = (top, bot) => ({ r: top.r * top.a + bot.r * (1 - top.a), g: top.g * top.a + bot.g * (1 - top.a), b: top.b * top.a + bot.b * (1 - top.a), a: 1 });
-        const bgOf = (el) => { const st = []; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.backgroundImage && cs.backgroundImage !== 'none' && !cs.backgroundImage.startsWith('radial')) return null; const c = P(cs.backgroundColor); if (c && c.a > 0) { st.push(c); if (c.a >= 0.99) break; } } let base = P(getComputedStyle(document.body).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 }; for (let i = st.length - 1; i >= 0; i--) base = over(st[i], base); return base; };
-        const scr = document.querySelector('.screen.show'); if (!scr) return [];
-        const out = [];
-        for (const el of scr.querySelectorAll('*')) {
-          if (!el.childNodes.length || ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 1)) continue;
-          const r = el.getBoundingClientRect(); if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight) continue;
-          const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || +cs.opacity < 0.3) continue;
-          if (el.checkVisibility && !el.checkVisibility()) continue; // нутро свёрнутой `<details>` не нарисовано — контраст мерить не на чем
-          const fg = P(cs.color), bg = bgOf(el); if (!fg || !bg) continue;
-          const f = over(fg, bg); const a = L(f), b = L(bg); const k = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-          if (k < 3) out.push(k.toFixed(2) + ' ' + el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + ' «' + el.textContent.trim().slice(0, 30) + '» ' + cs.color + ' на ' + `rgb(${bg.r|0},${bg.g|0},${bg.b|0})`);
-        }
-        return out.slice(0, 6);
-      });
-      if (low.length) console.log('  КОНТРАСТ ' + fn + ' | ' + low.join(' ; '));
+      lowContrast = await page.evaluate((s) => new Function('return (' + s + ')()')(),
+        LOW_CONTRAST.toString());
+    }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      for (const h of tt) if (smallTap.indexOf(h) < 0) smallTap.push(h);
     }
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     // В упоре прокрутки — и только там — имеет смысл спрашивать, не закрыт ли
     // хвост списка полосой, прибитой к низу окна.
     const se = await scrollToEnd();
     await page.waitForTimeout(80);
+    // Мерка контраста видит только то, что сейчас в видимой части окна, а до
+    // прокрутки это лишь первый экран. Второй замер — в упоре прокрутки: иначе
+    // нечитаемая надпись ниже сгиба не попадала в мерку вовсе.
+    if (process.env.MINIAPP_CONTRAST) {
+      const more = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        LOW_CONTRAST.toString());
+      for (const h of more) if (lowContrast.indexOf(h) < 0) lowContrast.push(h);
+    }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      for (const h of tt) if (smallTap.indexOf(h) < 0) smallTap.push(h);
+    }
     // Не дошли до упора — мерка закрытого текста не имеет смысла, и молчать об
     // этом нельзя: «находок нет» и «мерить было негде» выглядят одинаково.
     const cv = se.atEnd
@@ -1961,6 +2471,15 @@ if (sweepMode) {
     }
     if (m.n) problems.push(`ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
     if (cv.n) problems.push(`ЗАКРЫТО ${cv.n}: ` + cv.worst.join(' ; '));
+    // Нечитаемый текст — НАХОДКА, а не строчка в логе: пока мерка только
+    // печатала, её вывод не попадал ни в счёт находок, ни в код возврата, и
+    // прогон с нечитаемым текстом выглядел как чистый.
+    if (lowContrast.length) problems.push(`КОНТРАСТ ${lowContrast.length}: `
+      + lowContrast.slice(0, 3).join(' ; '));
+    // Мелкое нажимаемое место — находка: промах пальцем на телефоне выглядит
+    // как «приложение не отвечает», и чинится он только оформлением.
+    if (smallTap.length) problems.push(`МЕЛКО ${smallTap.length}: `
+      + smallTap.slice(0, 3).join(' ; '));
     // Приговор о скрытом сбое — ДО нажатий. Ниже проход сам включает режим
     // выбора и жмёт «Все» (coveredWithSelection), а `chSelAll()` перерисовывает
     // список и затирает блок ошибки: находкой стал `openChannels`, который
@@ -2049,6 +2568,13 @@ if (sweepMode) {
     }
     const sel = await coveredWithSelection();
     if (sel) problems.push(sel);
+    // Мёртвая кнопка — именно НАХОДКА, а не подсказка: заглушка тут ни при
+    // чём, имя функции написано в разметке, и либо она есть в window, либо
+    // нажатие не делает ничего.
+    const dh = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
+    if (dh.hits && dh.hits.length) {
+      problems.push(`МЁРТВАЯ КНОПКА ${dh.hits.length}: ` + dh.hits.slice(0, 3).join(' ; '));
+    }
     const gb = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     // В находки это НЕ идёт — см. заголовок раздела при печати. Заглушка
     // отдаёт одну форму на 1019 маршрутов, и поле, которое на одном экране
@@ -2138,8 +2664,22 @@ if (sweepMode) {
     if (live.length) problems.push(...live.slice(0, 2));
     if (m.n) problems.push(`ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
     if (cv.n) problems.push(`ЗАКРЫТО ${cv.n}: ` + cv.worst.join(' ; '));
+    if (process.env.MINIAPP_CONTRAST) {
+      const lc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        LOW_CONTRAST.toString());
+      if (lc.length) problems.push(`КОНТРАСТ ${lc.length}: ` + lc.slice(0, 3).join(' ; '));
+    }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      if (tt.length) problems.push(`МЕЛКО ${tt.length}: ` + tt.slice(0, 3).join(' ; '));
+    }
     const sel = await coveredWithSelection();
     if (sel) problems.push(sel);
+    const dht = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
+    if (dht.hits && dht.hits.length) {
+      problems.push(`МЁРТВАЯ КНОПКА ${dht.hits.length}: ` + dht.hits.slice(0, 3).join(' ; '));
+    }
     const gb = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     if (gb.hits && gb.hits.length) hints.push('вкладка ' + t + ' | ' + gb.hits.slice(0, 2).join(' | '));
     {
@@ -2158,10 +2698,76 @@ if (sweepMode) {
     if (problems.length) report.push('вкладка ' + t + ' | ' + problems.join(' | '));
   }
 
+  // ── Меню слева ─────────────────────────────────────────────────────────
+  // Меню разделов (`#navDrawer`) — не экран и не окно, и мерки его не видели
+  // ни разу: корнем у них всегда был `.screen.show` либо `.modal`. А ходит
+  // владелец по разделам именно им, и в широкой раскладке оно стоит на экране
+  // постоянно. Меряем его отдельным корнем — на телефоне открыв по ☰, на
+  // широком окне оно уже открыто.
+  let drawerSeen = false;
+  {
+    await page.evaluate(() => {
+      try { buildDrawer(); markDrawerActive(); } catch (_) {}
+      try { openDrawer(); } catch (_) {}
+    }).catch(() => {});
+    await page.waitForTimeout(250);
+    const vis = await page.evaluate(() => {
+      const d = document.getElementById('navDrawer');
+      if (!d) return false;
+      const r = d.getBoundingClientRect();
+      return r.width > 40 && r.height > 40 && getComputedStyle(d).visibility !== 'hidden';
+    });
+    if (!vis) {
+      report.push('МЕНЮ НЕ ОТКРЫЛОСЬ — мерки его не видели');
+    } else {
+      drawerSeen = true;
+      await page.evaluate(() => { window.__MEASURE_ROOT = '#navDrawer'; });
+      if (process.env.MINIAPP_CONTRAST) {
+        // Самопроверка ровно того корня, которым сейчас меряем.
+        const chk = await page.evaluate((src) => {
+          const low = new Function('return (' + src + ')()');
+          const d = document.getElementById('navDrawer');
+          const bad = document.createElement('div');
+          bad.style.cssText = 'background:#808080;color:#8a8a8a;padding:4px';
+          bad.textContent = 'menuProba заведомо нечитаемая';
+          d.insertBefore(bad, d.firstChild);
+          const caught = low().some((h) => h.indexOf('menuProba') >= 0);
+          bad.remove();
+          return { caught };
+        }, LOW_CONTRAST.toString());
+        console.log('самопроверка мерки контраста в меню: заведомо нечитаемая найдена='
+          + chk.caught);
+        if (!chk.caught) {
+          console.log('МЕРКА КОНТРАСТА НЕ ВИДИТ МЕНЮ — «нечитаемого нет» ничего не означает');
+          process.exitCode = 2;
+        }
+        const lc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+          LOW_CONTRAST.toString());
+        if (lc.length) report.push(`меню | КОНТРАСТ ${lc.length}: ` + lc.slice(0, 4).join(' ; '));
+      }
+      if (process.env.MINIAPP_TAP) {
+        const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+          TAP_TARGETS.toString());
+        if (tt.length) report.push(`меню | МЕЛКО ${tt.length}: ` + tt.slice(0, 4).join(' ; '));
+      }
+      const mc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        CLIPPED.toString());
+      if (mc.n) report.push(`меню | ОБРЕЗАНО ${mc.n}: ` + mc.worst.join(' ; '));
+      await page.evaluate(() => {
+        window.__MEASURE_ROOT = null;
+        try { closeDrawer(false); } catch (_) {}
+      });
+      await page.waitForTimeout(150);
+    }
+  }
+
   // ── Окна ───────────────────────────────────────────────────────────────
   // Окно открывается добавлением класса `show` его подложке — JS для этого не
-  // нужен, и содержимое окон в разметке статично. Поэтому мерится каждое, а
-  // не те, до которых удалось бы доковырять открывающей функцией.
+  // нужен. Поэтому мерится каждое, а не те, до которых удалось бы доковырять
+  // открывающей функцией. Но содержимое в разметке статично НЕ у всех: часть
+  // окон тело получает от JS, и у них мерки осматривают пустую коробку —
+  // такие названы отдельным знаменателем ниже, иначе их молчание читается
+  // как «проверено и чисто».
   const modalIds = await page.evaluate(() =>
     [...document.querySelectorAll('.mbg')].map(e => e.id).filter(Boolean));
   // Самопроверка отдельно для окон: у них свой корень, и «в окнах обрезки
@@ -2202,15 +2808,133 @@ if (sweepMode) {
       process.exitCode = 2;
     }
   }
+  // Окно, чьё тело заполняет JS, в разметке ПУСТО, и все мерки осматривают
+  // пустую коробку. Находок там не будет никогда — и это неотличимо от
+  // «проверено и чисто». Поэтому такие окна называются вслух отдельным
+  // знаменателем: «мерки их не видели» должно быть написано, а не
+  // подразумеваться.
+  const modalThin = [];
+  const filled = [];
+  const modalLong = [];             // окна, у которых есть хвост ниже сгиба
+  let modalCheck = null;            // самопроверка мерки контраста в хвосте окна
   for (const id of modalIds) {
     live = [];
     await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
     await page.waitForTimeout(120);
+    {
+      const body = await page.evaluate((i) => {
+        const mb = document.getElementById(i);
+        const root = (mb && mb.querySelector('.modal')) || mb;
+        if (!root) return { len: 0, holes: [] };
+        // Пустые контейнеры с собственным id — это те самые места, куда
+        // пишет JS: по ним видно, что окно не статично, а недозаполнено.
+        const holes = [...root.querySelectorAll('[id]')]
+          .filter((e) => !e.children.length && !e.textContent.trim()
+            && !/^(INPUT|TEXTAREA|SELECT|BR|IMG|HR)$/.test(e.tagName))
+          .map((e) => e.id);
+        return { len: root.innerText.replace(/\s+/g, ' ').trim().length, holes,
+          ctrl: root.querySelectorAll('input, textarea, select').length };
+      }, id);
+      // Форма с полем ввода и парой слов подписи тонка законно: мерки видят
+      // всё, что там есть. Недозаполнено то, где нет ни текста, ни полей.
+      if (body.len < 40 && !body.ctrl) {
+        // Прежде чем записать окно в непроверенные, пробуем его ЗАПОЛНИТЬ —
+        // тем же приёмом, что и экраны: найти заполняющую функцию ПО КОДУ
+        // (та, что зовёт `showModal('<id>')` или сама вешает `show` этой
+        // подложке) и вызвать её с подставленным id. Функция берётся из
+        // кода, а не из списка пар «окно — функция»: список устаревает молча
+        // и ровно в ту сторону, где перестают мерить.
+        const filler = await page.evaluate((i) => {
+          const byShow = "showModal('" + i + "')";
+          const byId = "getElementById('" + i + "')";
+          for (const k of Object.keys(window)) {
+            if (typeof window[k] !== 'function') continue;
+            const s = String(window[k]);
+            if (s.indexOf(byShow) >= 0) return k;
+            if (s.indexOf(byId) >= 0 && /classList\s*\.\s*add\(\s*'show'/.test(s)) return k;
+          }
+          return '';
+        }, id);
+        if (filler) {
+          filled.push(filler);
+          // Два аргумента подряд, а не один: часть окон открывается по id
+          // сущности (единица), часть — по uuid контакта, и такая функция с
+          // единицей молча возвращается (`dkOpenCard`: DK_UUID.test(cid)).
+          // Первая же попытка, что-то нарисовавшая, прекращает перебор.
+          for (const arg of [1, '00000000-0000-4000-8000-000000000001']) {
+            await page.evaluate(async ({ k, a }) => {
+              try { await window[k](a); } catch (e) { /* заглушке хватает попытки */ }
+            }, { k: filler, a: arg }).catch(() => {});
+            await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
+            await page.waitForTimeout(400);
+            const now = await page.evaluate((i) => {
+              const mb = document.getElementById(i);
+              const root = (mb && mb.querySelector('.modal')) || mb;
+              return root ? root.innerText.replace(/\s+/g, ' ').trim().length : 0;
+            }, id);
+            if (now >= 40) break;
+          }
+        }
+        const again = await page.evaluate((i) => {
+          const mb = document.getElementById(i);
+          const root = (mb && mb.querySelector('.modal')) || mb;
+          return root ? root.innerText.replace(/\s+/g, ' ').trim().length : 0;
+        }, id);
+        if (again < 40) {
+          modalThin.push(id + (filler ? ' (' + filler + ' не заполнил)'
+            : body.holes.length
+              ? ' (JS пишет в ' + body.holes.slice(0, 3).join(', ') + ', заполняющая функция не найдена)'
+              : ' (знаков ' + body.len + ', заполняющая функция не найдена)'));
+        }
+      }
+    }
     if (process.env.MINIAPP_SHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.MINIAPP_SHOT_DIR, `modal_${id}.png`) });
     }
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     if (m.n) report.push('окно ' + id + ' | ' + `ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
+    // Два замера контраста: до прокрутки окна и в упоре. Складываем, потому
+    // что в окне есть и то, что видно сразу, и то, что ниже его сгиба.
+    const lowM = [];
+    const takeM = async () => {
+      const a = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        LOW_CONTRAST.toString());
+      for (const h of a) if (lowM.indexOf(h) < 0) lowM.push(h);
+    };
+    if (process.env.MINIAPP_CONTRAST) await takeM();
+    if (process.env.MINIAPP_CONTRAST && !modalCheck) {
+      const c = await modalContrastSelfCheck();
+      if (c.ran) modalCheck = c;
+    }
+    const ms = await scrollModalToEnd();
+    if (ms.overflow) {
+      modalLong.push(id);
+      if (process.env.MINIAPP_CONTRAST) await takeM();
+    }
+    if (lowM.length) report.push('окно ' + id + ' | ' + `КОНТРАСТ ${lowM.length}: `
+      + lowM.slice(0, 3).join(' ; '));
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      if (tt.length) report.push('окно ' + id + ' | ' + `МЕЛКО ${tt.length}: `
+        + tt.slice(0, 3).join(' ; '));
+    }
+    // Окно лежит В ДОКУМЕНТЕ поверх экрана, то есть именно здесь узлы окна и
+    // узлы экрана под ним встречаются. Замер в конце обхода этого не ловит:
+    // к тому времени окна закрыты и тела их очищены.
+    {
+      const md = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        DOUBLE_IDS.toString());
+      if (md.length) {
+        report.push('окно ' + id + ' | ' + `ДВА УЗЛА С ОДНИМ id ${md.length}: `
+          + md.slice(0, 4).join(' ; '));
+      }
+    }
+    const mdh = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
+    if (mdh.hits && mdh.hits.length) {
+      report.push('окно ' + id + ' | ' + `МЁРТВАЯ КНОПКА ${mdh.hits.length}: `
+        + mdh.hits.slice(0, 3).join(' ; '));
+    }
     const mg = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     if (mg.hits && mg.hits.length) hints.push('окно ' + id + ' | ' + mg.hits.slice(0, 2).join(' | '));
     {
@@ -2235,8 +2959,77 @@ if (sweepMode) {
   const total = await page.evaluate(() =>
     [...document.querySelectorAll('.screen')].map(e => e.id).filter(Boolean));
   const missed = total.filter(i => !seen.has(i));
+  // Дубли id считаются в конце, когда все экраны и окна уже нарисованы.
+  const dblSelf = await page.evaluate((src) => {
+    const dbl = new Function('return (' + src + ')()');
+    const base = dbl().length;
+    const host = document.querySelector('.screen') || document.body;
+    const a = document.createElement('div'), b = document.createElement('div');
+    a.id = b.id = 'zavedomoDvojnojId7';
+    host.append(a, b);
+    const caught = dbl().length > base;
+    a.remove(); b.remove();
+    const lone = document.createElement('div');
+    lone.id = 'zavedomoOdinokijId7';
+    host.append(lone);
+    const quiet = dbl().length === base;
+    lone.remove();
+    return { base, caught, quiet, restored: dbl().length === base };
+  }, DOUBLE_IDS.toString());
+  console.log(`самопроверка мерки двойных id: заведомо двойной найден=${dblSelf.caught}`
+    + ` | одиночный не найден=${dblSelf.quiet}`
+    + ` | после снятия столько же=${dblSelf.restored} (своё состояние ${dblSelf.base})`);
+  if (!dblSelf.caught || !dblSelf.quiet || !dblSelf.restored) {
+    console.log('МЕРКА ДВОЙНЫХ ID СЛЕПА — «двойных id нет» ничего не означает');
+    process.exitCode = 2;
+  }
+  const dbl = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+    DOUBLE_IDS.toString());
+  if (dbl.length) {
+    report.push(`ДВА УЗЛА С ОДНИМ id ${dbl.length}: ` + dbl.slice(0, 8).join(' ; '));
+  }
   console.log(`экранов проверено: ${seen.size} из ${total.length} в разметке `
-    + `(ширина окна ${VW}); окон проверено: ${modalIds.length}`);
+    // Высоту окна строка называет наравне с шириной: прогон на низком окне
+    // и на обычном иначе выглядят в логе совершенно одинаково.
+    // Ось прогона называется ВСЯ: окно, тема и режим данных. Два прогона по
+    // разным осям иначе выглядят в логе одинаково, и «находок нет» нельзя
+    // отнести к тому, что гоняли.
+    + `(окно ${VW}×${VH}, тема ${process.env.MINIAPP_THEME === 'light' ? 'светлая' : 'тёмная'}`
+    + `, данные ${process.env.MINIAPP_FAIL || process.env.MINIAPP_FAIL_EN ? 'сбой'
+        : process.env.MINIAPP_EMPTY ? 'пустые' : 'толстые'}`
+    + `, мерки ${[process.env.MINIAPP_CONTRAST ? 'контраст' : null,
+                  process.env.MINIAPP_TAP ? 'цели' : null].filter(Boolean).join('+') || 'базовые'}`
+    + `); окон проверено: ${modalIds.length}`
+    // Сколько окон не помещаются в окно экрана: ровно их хвосты до появления
+    // прокрутки не мерились никогда.
+    + `, из них с хвостом ниже сгиба: ${modalLong.length}`
+    + `; меню слева: ${drawerSeen ? 'проверено' : 'НЕ ПРОВЕРЕНО'}`);
+  if (modalCheck) {
+    console.log('самопроверка мерки контраста в хвосте окна:'
+      + ` ниже сгиба не видна=${modalCheck.below}, в упоре найдена=${modalCheck.caught}`);
+    if (!modalCheck.caught) {
+      console.log('МЕРКА КОНТРАСТА НЕ ВИДИТ ХВОСТА ОКНА — «нечитаемого нет» ничего не означает');
+      process.exitCode = 2;
+    }
+  }
+  if (filled.length) {
+    console.log(`окон, дозаполненных пробным вызовом: ${filled.length}`
+      + ` — ${filled.slice(0, 14).join(' ')}`);
+  }
+  // Падение самой заглушки приложение показывает как «Нет соединения с
+  // сервером»: находка выглядит бедой приложения, а беда в заглушке.
+  const stubThrew = await page.evaluate(() => (window.__stubThrew || []).slice(0, 6));
+  if (stubThrew.length) {
+    console.log(`ЗАГЛУШКА УПАЛА на ${stubThrew.length} запросах — `
+      + stubThrew.join(' | '));
+    process.exitCode = 2;
+  }
+  if (modalThin.length) {
+    console.log(`окон, осмотренных ПУСТЫМИ (тело вставляет JS, мерки их не`
+      + ` видели): ${modalThin.length} из ${modalIds.length}`
+      + ` — ${modalThin.slice(0, 14).join(' ')}`
+      + (modalThin.length > 14 ? ' …' : ''));
+  }
   console.log(`из них пробными вызовами с подставленным id: ${probesShown} `
     + `из ${probesTotal} попыток`);
   if (probeDead.length) {
@@ -2342,7 +3135,7 @@ if (sweepMode) {
       schema: 1,
       status: process.exitCode === 2 ? 'invalid' : report.length ? 'findings' : 'clean',
       mode: failEnMode ? 'fail-en' : failMode ? 'fail' : emptyMode ? 'empty' : 'fat',
-      width: VW, theme: process.env.MINIAPP_THEME || 'dark',
+      width: VW, height: VH, theme: process.env.MINIAPP_THEME || 'dark',
       credentials: 'synthetic-only',
       coverage: { seen: [...seen].sort(), total: total.length, missed,
                   torn, seedDead, unopened: mute, probeDead, scrollStuck },

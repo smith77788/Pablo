@@ -15,6 +15,8 @@ from html import escape
 from services.logger import log_exc_swallow
 
 import asyncpg
+from bot.utils import danger_gate
+from services.owned_account_delete import delete_owned
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -78,6 +80,7 @@ from services import owner_counts as _owner_counts
 from bot.utils.fmt import num_ru, plural  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
 from bot.utils.op_helpers import show_no_accounts
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -1438,7 +1441,7 @@ async def cb_view_account(
         )
         if cd_aware > now:
             human_cd = _fmt_cooldown_human(cd_aware, now)
-            cooldown_line = f"⏳ Кулдаун: <b>{cd_aware.strftime('%d.%m %H:%M')} UTC</b> ({human_cd})"
+            cooldown_line = f"⏳ Кулдаун: <b>{human_cd}</b>"
 
     # Flood events 7d
     flood_cnt = int(acc.get("flood_count_7d") or 0)
@@ -1463,7 +1466,7 @@ async def cb_view_account(
         if op_row:
             op_type = op_row.get("op_type") or "операция"
             op_dt = (
-                op_row["created_at"].strftime("%d.%m %H:%M")
+                _at(op_row["created_at"])
                 if op_row.get("created_at")
                 else "—"
             )
@@ -1857,7 +1860,7 @@ async def cb_acc_op_history(
                 icon = _op_icons.get(st, "•")
                 op_type = escape(row.get("op_type") or "операция")
                 dt_str = (
-                    row["created_at"].strftime("%d.%m %H:%M")
+                    _at(row["created_at"])
                     if row.get("created_at")
                     else "—"
                 )
@@ -2457,9 +2460,9 @@ async def cb_remove_confirm(
     callback_data: AccCb,
     pool: asyncpg.Pool,
 ) -> None:
+    if await danger_gate.refused(pool, callback.from_user.id, callback):
+        return
     await safe_answer(callback)
-
-    # Check for active operations before deletion
     acc_id = callback_data.acc_id
     try:
         assets = await db.get_account_assets(pool, acc_id, callback.from_user.id)
@@ -2489,6 +2492,7 @@ async def cb_remove_confirm(
 
     try:
         await db.remove_tg_account(pool, acc_id, callback.from_user.id)
+        danger_gate.done(pool, callback.from_user.id, "account_delete", f"#{acc_id}")
     except Exception as _e:
         await callback.message.edit_text(
             f"❌ Ошибка при удалении аккаунта: {owner_error(_e)}",
@@ -2932,6 +2936,8 @@ async def cb_purge_expired_sessions(
 @router.callback_query(AccCb.filter(F.action == "purge_expired_confirm"))
 async def cb_purge_expired_confirm(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     uid = callback.from_user.id
+    if await danger_gate.refused(pool, uid, callback):
+        return
     await callback.answer("🧹 Удаляю...")
 
     try:
@@ -2958,14 +2964,7 @@ async def cb_purge_expired_confirm(callback: CallbackQuery, pool: asyncpg.Pool) 
             if result.get("status") == "session_expired" and result.get("auth_error"):
                 delete_ids.append(acc["id"])
 
-        deleted = 0
-        for acc_id in delete_ids:
-            await pool.execute(
-                "DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid
-            )
-            await db.record_manual_action(
-                pool, uid, "account_delete", target=str(acc_id))
-            deleted += 1
+        deleted = await delete_owned(pool, uid, delete_ids, what="мёртвых сессий")
     except Exception as exc:
         mark_handled_error(f"purge_expired_confirm: {exc}")
         await callback.message.edit_text(
@@ -3090,6 +3089,8 @@ async def cb_del_dead_accounts_do(
     callback: CallbackQuery, pool: asyncpg.Pool, state: FSMContext
 ) -> None:
     uid = callback.from_user.id
+    if await danger_gate.refused(pool, uid, callback):
+        return
     dead_ids = (await state.get_data()).get("del_dead_ids") or []
     await state.update_data(del_dead_ids=None)
     if not dead_ids:
@@ -3107,21 +3108,8 @@ async def cb_del_dead_accounts_do(
         return
     await callback.answer("🗑 Удаляю...")
 
-    # Считаем реально удалённые: раньше в отчёте стояло len(dead_ids), то есть
-    # «Удалено 7» печаталось и когда семь запросов из семи упали.
-    deleted = 0
-    for acc_id in dead_ids:
-        try:
-            await pool.execute(
-                "DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid
-            )
-            await db.record_manual_action(
-                pool, uid, "account_delete", target=str(acc_id))
-            deleted += 1
-        except Exception:
-            log_exc_swallow(
-                log, "Ошибка удаления мёртвого аккаунта из БД", account_id=acc_id
-            )
+    # Считаем реально удалённые: «Удалено 7» печаталось и при семи сбоях.
+    deleted = await delete_owned(pool, uid, dead_ids, what="мёртвых аккаунтов")
 
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Добавить аккаунт", callback_data=AccCb(action="add"))
@@ -3465,14 +3453,12 @@ async def handle_send_msg_chat_id(
         )
         return
 
-    # Принимаем @username или числовой chat_id
-    if raw.startswith("@"):
-        chat_id_value: str | int = raw
-    elif raw.lstrip("-").isdigit():
-        chat_id_value = int(raw)
-    else:
+    # ID, @name, name или t.me/name (services/tg_ref.py)
+    from services.tg_ref import chat_ref
+    chat_id_value = chat_ref(raw)
+    if chat_id_value is None:
         await message.answer(
-            "❌ Неверный формат. Введите числовой ID или @username:",
+            "❌ Не понял чат. Пришлите ID, @username или ссылку t.me:",
             reply_markup=_cancel_markup(),
         )
         return
@@ -3828,7 +3814,6 @@ async def handle_import_tdata(
             )
             return
 
-        # Locate tdata folder inside the extract
         tdata_path = _find_tdata_root(extract_dir)
         if not tdata_path:
             await state.clear()
@@ -3845,7 +3830,7 @@ async def handle_import_tdata(
 
         await msg.edit_text("⏳ Конвертирую tdata в сессию Telethon...")
         try:
-            session_str, info = await import_from_tdata(tdata_path)
+            session_str, info = await import_from_tdata(tdata_path, extract_dir)
         except ImportError:
             await state.clear()
             kb = InlineKeyboardBuilder()

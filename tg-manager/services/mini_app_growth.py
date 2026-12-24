@@ -28,16 +28,19 @@ import re
 from aiohttp import web
 
 from services import operation_bus as _obus
+from services.audience_sql import SUBS_BY_BOT_SQL
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты роста, SEO, экспериментов и аналитики."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _cached_user,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, log,
     )
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     _EXP_STATUSES = ("draft", "active", "paused", "completed")
@@ -110,8 +113,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Укажите нишу", 400)
         if not promo_text and not cfg["dry_run"]:
             return _err("Укажите рекламный текст", 400)
-        if promo_text and check_sql_suspicious(promo_text):
-            return _err("Недопустимые символы в тексте промо")
         from services import content_safety
 
         _v = await content_safety.enforce(
@@ -139,9 +140,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("growth_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def seo_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -182,9 +183,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 ],
                 "keywords": [dict(k) for k in keywords],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("seo_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def seo_apply(request: web.Request) -> web.Response:
         """Применить AI SEO-предложение к каналу в один клик (замыкает петлю
@@ -212,9 +213,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services.seo_apply import apply_seo_to_channel
         try:
             res = await apply_seo_to_channel(pool, uid, chan_id, fields)
-        except Exception:
+        except Exception as exc:
             log.exception("seo_apply uid=%d chan=%d", uid, chan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
         if res.get("ok"):
             return _json_resp(res)
@@ -265,9 +266,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import bot_reoptimizer
         try:
             res = await bot_reoptimizer.apply_bot_seo(pool, uid, bot_id, fields)
-        except Exception:
+        except Exception as exc:
             log.exception("seo_apply_bot uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if res.get("ok"):
             return _json_resp(res)
         return _err(res.get("error") or "Не удалось применить", 400)
@@ -323,9 +324,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 {**dict(r), "created_at": r["created_at"].isoformat() if r["created_at"] else None}
                 for r in rows
             ], "page": _page_meta(offset, limit, len(rows), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("experiments_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def experiment_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -367,9 +368,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "verdict": verdict,
                 "min_sample": min_sample,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("experiment_detail uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def experiment_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -385,9 +386,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 exp_id, uid,
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("experiment_delete uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _own_experiment(uid: int, exp_id: int):
         """Эксперимент владельца или None. Скоуп — через владельца бота."""
@@ -437,9 +438,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.set_experiment_status(pool, exp_id, status, exp["bot_id"])
             return _json_resp({"ok": True, "status": status})
-        except Exception:
+        except Exception as exc:
             log.exception("experiment_set_status uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def experiment_set_winner(request: web.Request) -> web.Response:
         """Назначить победителя вручную — эксперимент при этом завершается."""
@@ -474,9 +475,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT bot_id FROM managed_bots WHERE added_by=$3)",
                 exp_id, variant_id, uid)
             return _json_resp({"ok": True, "winner_variant_id": variant_id})
-        except Exception:
+        except Exception as exc:
             log.exception("experiment_set_winner uid=%d exp=%d", uid, exp_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def experiment_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -517,10 +518,11 @@ def setup_routes(app: web.Application, pool) -> None:
                             min(100, max(1, int(v.get("weight", 50)))),
                         )
             return _json_resp({"id": exp_id, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("experiment_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
+    @_cached_user(ttl=30, stale=300)
     async def analytics(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -529,17 +531,16 @@ def setup_routes(app: web.Application, pool) -> None:
         growth = await _safe_fetch(pool,
             """SELECT DATE(bu.first_seen) AS day, COUNT(*) AS new_users
                FROM bot_users bu
-               JOIN managed_bots mb ON mb.bot_id=bu.bot_id
-               WHERE mb.added_by=$1 AND bu.first_seen >= now() - INTERVAL '7 days'
+               WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by=$1))
+                 AND bu.first_seen >= now() - INTERVAL '7 days'
                GROUP BY day ORDER BY day""", uid)
         # Top bots by subscribers
         top_bots = await _safe_fetch(pool,
-            """SELECT mb.bot_id, mb.username, mb.first_name,
-                      COUNT(DISTINCT bu.user_id) FILTER (WHERE bu.is_active=true) AS active_subs
+            f"""SELECT mb.bot_id, mb.username, mb.first_name,
+                      COALESCE(s.active, 0) AS active_subs
                FROM managed_bots mb
-               LEFT JOIN bot_users bu ON bu.bot_id=mb.bot_id
+               LEFT JOIN ({SUBS_BY_BOT_SQL}) s ON s.bot_id = mb.bot_id
                WHERE mb.added_by=$1 AND mb.deleted_at IS NULL
-               GROUP BY mb.bot_id, mb.username, mb.first_name
                ORDER BY active_subs DESC, mb.bot_id DESC LIMIT 5""", uid)
         # Search keywords and last positions
         keywords = await _safe_fetch(pool,
@@ -565,6 +566,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "keywords_total": int(kw_total or 0),
         })
 
+    @_cached_user(ttl=30, stale=300)
     async def analytics_dashboard(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
@@ -572,9 +574,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.analytics_dashboard import get_dashboard_stats
             stats = await get_dashboard_stats(pool, uid)
             return _json_resp(stats)
-        except Exception:
+        except Exception as exc:
             log.exception("analytics_dashboard uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def analytics_realtime(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -583,10 +585,11 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.analytics_dashboard import get_realtime_metrics
             metrics = await get_realtime_metrics(pool, uid)
             return _json_resp(metrics)
-        except Exception:
+        except Exception as exc:
             log.exception("analytics_realtime uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
+    @_cached_user(ttl=30, stale=300)
     async def analytics_historical(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
@@ -599,9 +602,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.analytics_dashboard import get_historical_data
             data = await get_historical_data(pool, uid, metric, days)
             return _json_resp({"metric": metric, "days": days, "data": data})
-        except Exception:
+        except Exception as exc:
             log.exception("analytics_historical uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_comment_footprint(request: web.Request) -> web.Response:
         """Где ИИ-комментинг владельца уже оставил след.

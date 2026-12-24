@@ -22,6 +22,7 @@ import ast
 import asyncio
 import os
 import time
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -122,7 +123,7 @@ def test_submit_pokes_only_for_operations_due_now():
 
 
 def test_worker_loop_does_not_sleep_blindly_between_rounds():
-    tree = ast.parse(_src("services/op_worker.py"))
+    tree = ast.parse(worker_source())
     run = next(n for n in tree.body
                if isinstance(n, ast.AsyncFunctionDef) and n.name == "run")
     body = ast.unparse(run)

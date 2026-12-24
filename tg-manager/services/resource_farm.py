@@ -205,6 +205,47 @@ def first_post_at(preset: str, created: datetime, rng: random.Random | None = No
     return fit_window(preset, _aware(created) + timedelta(minutes=rng.randint(60, 360)), rng)
 
 
+# ── Отложенные публикации ────────────────────────────────────────────────────
+# Профиль с schedule_days > 0 не входит в сессию на каждый пост: отлёжка один
+# раз ставит посты в отложенные Telegram на schedule_days вперёд, и Telegram
+# выпускает их сам (services/tg_scheduled). Запас пополняется, когда до
+# последнего поставленного поста остаётся меньше SCHEDULE_REFILL_H часов.
+SCHEDULE_MAX_DAYS = 60
+SCHEDULE_REFILL_H = 24
+
+
+def clamp_schedule_days(value: Any) -> int:
+    try:
+        return max(0, min(SCHEDULE_MAX_DAYS, int(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def plan_schedule(preset: str, created_at: datetime, start: datetime, until: datetime, *,
+                  limit: int, rng: random.Random | None = None) -> list[datetime]:
+    """Слоты отложенных постов от `start` до `until` — тем же темпом, что живые.
+
+    Цепочка та же, что у `next_post_at`: интервал сутки/N с разбросом, окно
+    пресета, первые RAMP_DAYS суток — не чаще раза в день (возраст считается на
+    момент каждого слота). Не больше `limit` слотов: потолок Telegram — 100
+    отложенных в чате.
+    """
+    rng = rng or random
+    start = _aware(start) or now_utc()
+    until = _aware(until) or start
+    out: list[datetime] = []
+    t = fit_window(preset, start, rng)
+    while t <= until and len(out) < max(0, int(limit)):
+        out.append(t)
+        t = next_post_at(preset, t, age_days(created_at, t), rng)
+    return out
+
+
+def schedule_refill_at(last_slot: datetime) -> datetime:
+    """Когда отлёжке вернуться и пополнить запас отложенных постов."""
+    return _aware(last_slot) - timedelta(hours=SCHEDULE_REFILL_H)
+
+
 # ── Получатели и деление заказа ──────────────────────────────────────────────
 
 _USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
@@ -416,13 +457,26 @@ async def refresh_readiness(pool, owner_id: Optional[int] = None) -> int:
                    (SELECT count(DISTINCT (l.posted_at AT TIME ZONE 'UTC')::date)
                       FROM farm_post_log l
                      WHERE l.resource_id=r.id AND l.ok
-                       AND l.posted_at >= now() - make_interval(days => $1)) AS post_days
+                       AND l.posted_at >= now() - make_interval(days => $1)
+                       AND l.posted_at <= now()) AS post_days,
+                   (SELECT max(l.posted_at) FROM farm_post_log l
+                     WHERE l.resource_id=r.id AND l.ok AND l.posted_at <= now()) AS last_out
               FROM farm_resources r
              WHERE r.status IN ('warming','ready','reserved') {owner_cond}""", *args)
     now = now_utc()
     changed = 0
     for r in rows:
+        # Отложенный пост пишется в журнал заранее, с временем выхода в
+        # будущем: в регулярность и «последний пост» он идёт, только когда
+        # это время прошло (Telegram его выпустил). last_post_at ресурса
+        # догоняется отсюда же — экран показывает настоящий последний пост.
         last = _aware(r["last_post_at"])
+        out_at = _aware(r.get("last_out"))
+        if out_at and (last is None or out_at > last):
+            last = out_at
+            await pool.execute(
+                "UPDATE farm_resources SET last_post_at=$2 WHERE id=$1 "
+                "AND (last_post_at IS NULL OR last_post_at < $2)", r["id"], out_at)
         hours = (now - last).total_seconds() / 3600 if last else None
         score, ready = readiness(age_days(r["created_at"], now), int(r["post_days"] or 0),
                                  hours, r["kind"])
@@ -450,6 +504,7 @@ async def save_profile(pool, owner_id: int, data: dict) -> dict:
         ai_share = 50
     topic = str(data.get("topic") or "").strip()[:300]
     prompt = str(data.get("ai_prompt") or "").strip()[:2000]
+    schedule_days = clamp_schedule_days(data.get("schedule_days", 0))
     pid = data.get("id")
     if pid not in (None, "", 0):
         # Мусор в теле запроса — это ответ владельцу, а не ошибка сервера.
@@ -460,14 +515,15 @@ async def save_profile(pool, owner_id: int, data: dict) -> dict:
     if pid:
         row = await pool.fetchrow(
             """UPDATE farm_profiles SET name=$3, preset=$4, topic=$5, ai_prompt=$6,
-                      ai_share=$7, activity=$8, updated_at=now()
+                      ai_share=$7, activity=$8, schedule_days=$9, updated_at=now()
                 WHERE id=$1 AND owner_id=$2 RETURNING *""",
-            pid, owner_id, name, preset, topic, prompt, ai_share, activity)
+            pid, owner_id, name, preset, topic, prompt, ai_share, activity, schedule_days)
     else:
         row = await pool.fetchrow(
-            """INSERT INTO farm_profiles(owner_id, name, preset, topic, ai_prompt, ai_share, activity)
-               VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *""",
-            owner_id, name, preset, topic, prompt, ai_share, activity)
+            """INSERT INTO farm_profiles(owner_id, name, preset, topic, ai_prompt, ai_share,
+                                          activity, schedule_days)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *""",
+            owner_id, name, preset, topic, prompt, ai_share, activity, schedule_days)
     if not row:
         return {"ok": False, "error": "Профиль не найден"}
     if isinstance(data.get("templates"), list):
@@ -580,7 +636,7 @@ async def list_jobs(pool, owner_id: int) -> list[dict]:
                      AND r.status='failed') AS failed
              FROM farm_create_jobs j WHERE j.owner_id=$1
             ORDER BY j.id DESC LIMIT 50""", owner_id)
-    return [_jsonable(dict(r)) for r in rows]
+    return [_jsonable({k: v for k, v in r.items() if k != "review_id"}) for r in rows]
 
 
 async def set_job_status(pool, owner_id: int, job_id: int, status: str) -> bool:
@@ -826,10 +882,10 @@ def spin(text: str, rng: random.Random | None = None) -> str:
 
 def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None = None) -> str:
     rng = rng or random
+    if ai_share <= 0:
+        return "template" if have_templates else "none"
     if not have_templates:
         return "ai"
-    if ai_share <= 0:
-        return "template"
     return "ai" if rng.random() * 100 < ai_share else "template"
 
 
@@ -847,6 +903,15 @@ def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, s
     if avoid:
         prompt += f"\nНе повторяй эти недавние посты:\n{avoid}"
     return system, prompt
+
+
+def farm_title_input(requested: int, base: str, profile_topic: str = "") -> tuple[str, str]:
+    """Share the displayed naming intent with the worker without generating anything."""
+    title = (base or "").strip()[:60]
+    if title:
+        return ("exact" if requested == 1 else "example"), title
+    topic = (profile_topic or "").strip()
+    return ("profile_topic", topic) if topic else ("default", "")
 
 
 async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None = None,
@@ -883,7 +948,7 @@ async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None
     return out[:n]
 
 
-def bot_username_candidates(title: str, rng: random.Random | None = None) -> list[str]:
+def bot_username_candidates(title: str, rng: random.Random | None = None, *, compact: bool = False) -> list[str]:
     rng = rng or random
     translit = str.maketrans({
         "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
@@ -893,4 +958,5 @@ def bot_username_candidates(title: str, rng: random.Random | None = None) -> lis
     stem = re.sub(r"[^a-z0-9]", "", title.lower().translate(translit))[:18] or "helper"
     if not stem[0].isalpha():
         stem = "b" + stem
-    return [f"{stem}{rng.randint(100, 99999)}_bot" for _ in range(4)]
+    suffix = "bot" if compact else "_bot"
+    return [f"{stem}{rng.randint(100, 99999)}{suffix}" for _ in range(4)]

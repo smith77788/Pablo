@@ -49,19 +49,36 @@ function _cmWhat(ids) {
 function _cmNamesHtml(ids) {
   const shown = ids.slice(0, 6).map(id => '• ' + esc(_cmName(id))).join('<br>');
   const more = ids.length > 6 ? `<br>…и ещё ${num(ids.length - 6)}` : '';
-  return `<div class="u-bg-bg3 u-lh-1_5 u-mb-10 u-text-md" style="border-radius:var(--radius);padding:8px 10px;max-height:140px;overflow:auto">${shown}${more}</div>`;
+  return `<div style="font-size:var(--fs-md);line-height:1.5;background:var(--bg3);border-radius:var(--radius);padding:8px 10px;margin-bottom:10px;max-height:140px;overflow:auto">${shown}${more}</div>`;
 }
 
 function _cmAfterBulk() {
   if (typeof CH_SEL_MODE !== 'undefined' && CH_SEL_MODE) toggleChSelMode();
 }
 
-// После завершения операции на сервере обновляем список и, если действие шло
-// из карточки удалённого канала, уходим из неё.
-function _cmRefreshAfter(ids, leaveCard) {
-  return () => {
-    if (leaveCard && typeof STACK !== 'undefined' && STACK[STACK.length - 1] === 's-chdetail') back();
-    if (typeof STACK !== 'undefined' && STACK[STACK.length - 1] === 's-channels') openChannels();
+// Запоздалый итог не должен закрыть другую карточку или сбросить новый выбор.
+function _cmCaptureView() {
+  const sid = STACK[STACK.length - 1], nav = STACK_REV, auth = _editorAuth();
+  const card = _chCardSeq, generation = CH_GENERATION;
+  let selection = CH_SELECTION_REV;
+  const current = () => auth === _editorAuth() && nav === STACK_REV
+    && STACK[STACK.length - 1] === sid && document.getElementById(sid)?.classList.contains('show')
+    && (sid === 's-chdetail' ? card === _chCardSeq :
+      sid === 's-channels' && generation === CH_GENERATION && selection === CH_SELECTION_REV);
+  return {
+    current,
+    clearSelection() {
+      if (sid !== 's-channels' || !current()) return;
+      _cmAfterBulk();
+      selection = CH_SELECTION_REV;
+    },
+    refresh(leaveCard) {
+      return () => {
+        if (!current() || document.querySelector('dialog[open], .mbg.show')) return;
+        if (leaveCard && sid === 's-chdetail') back();
+        if (STACK[STACK.length - 1] === 's-channels') openChannels();
+      };
+    },
   };
 }
 
@@ -86,7 +103,7 @@ function openChDestructive(op, ids) {
     : `Посты в ${esc(_cmWhat(ids))} будут <b>удалены для всех подписчиков</b>. Восстановить нельзя. Сам канал и подписчики останутся. Аккаунту нужны права администратора на удаление сообщений.`;
   const clearOpts = isDel ? '' : `
     <div class="field">
-      <label class="u-c-hint u-text-md">Что удалить</label>
+      <label style="font-size:var(--fs-md);color:var(--hint)">Что удалить</label>
       <select id="cmClearMode" class="sel" onchange="_cmClearModeChanged()">
         <option value="0">Все посты</option>
         <option value="10">Последние 10</option>
@@ -99,11 +116,11 @@ function openChDestructive(op, ids) {
     </div>`;
   _cmModal('mo-ch-destructive', `
     <div class="modal-title">${title}</div>
-    <div class="u-c-red u-lh-1_5 u-mb-10 u-text-md">⚠️ ${warn}</div>
+    <div style="font-size:var(--fs-md);line-height:1.5;color:var(--red);margin-bottom:10px">⚠️ ${warn}</div>
     ${_cmNamesHtml(ids)}
     ${clearOpts}
     <div class="field">
-      <label class="u-c-hint u-text-md">Для подтверждения введите слово <b>${CM_CONFIRM_WORD}</b></label>
+      <label style="font-size:var(--fs-md);color:var(--hint)">Для подтверждения введите слово <b>${CM_CONFIRM_WORD}</b></label>
       <input id="cmConfirm" autocomplete="off" oninput="_cmWordInput()" placeholder="Слово подтверждения" style="width:100%;box-sizing:border-box;padding:10px;border-radius:var(--radius);background:var(--bg3);color:var(--text);border:1px solid var(--border-input);font-size:var(--fs-base)">
     </div>
     <div id="cmErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
@@ -137,15 +154,15 @@ async function submitChDestructive() {
     if (mode === 'custom' && !(n > 0)) { if (errEl) errEl.textContent = 'Укажите, сколько последних постов удалить'; return; }
     extra.clear_limit = n || 0;
   }
-  const ids = _cmIds.slice(), op = _cmOp;
+  const ids = _cmIds.slice(), op = _cmOp, view = _cmCaptureView();
   const btn = document.getElementById('cmBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Ставлю в очередь…'; }
   try {
     const r = await _cmSubmit(op, ids, extra);
-    closeModal('mo-ch-destructive');
+    if (view.current() && document.getElementById('cmBtn') === btn) closeModal('mo-ch-destructive');
     const label = op === 'delete' ? 'Удаление в Telegram' : 'Очистка постов';
     toast(`⏳ ${label}: ${_cmWhat(ids)} — в очереди`);
-    _cmAfterBulk();
-    if (r && r.op_id) pollOpResult(r.op_id, label, _cmRefreshAfter(ids, op === 'delete'));
+    view.clearSelection();
+    if (r && r.op_id) pollOpResult(r.op_id, label, view.refresh(op === 'delete'));
   } catch (e) {
     if (errEl) errEl.textContent = errRu(e, 'Ошибка');
     if (btn) { btn.disabled = false; btn.textContent = op === 'delete' ? '💥 Удалить навсегда' : '🧹 Удалить посты'; }
@@ -156,12 +173,13 @@ async function submitChDestructive() {
 async function runChLeave(ids) {
   ids = _cmIdsNorm(ids);
   if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
+  const view = _cmCaptureView();
   if (!await askConfirm(`Выйти аккаунтом из ${_cmWhat(ids)}?\n\nСам канал в Telegram продолжит жить, но управлять им отсюда будет нельзя — из Infragram он тоже уйдёт. Если аккаунт — создатель, канал останется без владельца в списке; чтобы удалить его совсем, используйте «💥 Удалить в Telegram».`)) return;
   try {
     const r = await _cmSubmit('leave', ids, {});
     toast(`⏳ Выход из ${_cmWhat(ids)} — в очереди`);
-    _cmAfterBulk();
-    if (r && r.op_id) pollOpResult(r.op_id, 'Выход из каналов', _cmRefreshAfter(ids, true));
+    view.clearSelection();
+    if (r && r.op_id) pollOpResult(r.op_id, 'Выход из каналов', view.refresh(true));
   } catch (e) { toast('⚠️ ' + (errRu(e, 'Ошибка'))); }
 }
 
@@ -172,15 +190,15 @@ function openChAutopost(ids) {
   _cmIds = ids;
   _cmModal('mo-ch-autopost', `
     <div class="modal-title">🔁 Автопостинг</div>
-    <div class="u-c-hint u-mb-10 u-text-sm">Пост будет публиковаться в ${esc(_cmWhat(ids))} по расписанию. Spintax {A|B} даёт каждому каналу и каждому кругу свой вариант текста.</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">Пост будет публиковаться в ${esc(_cmWhat(ids))} по расписанию. Spintax {A|B} даёт каждому каналу и каждому кругу свой вариант текста.</div>
     <textarea id="capText" rows="5" oninput="_capOnInput()" placeholder="Текст поста… Spintax: {Привет|Здравствуйте}!" style="width:100%;box-sizing:border-box;padding:10px;border-radius:var(--radius);background:var(--bg3);color:var(--text);border:1px solid var(--border-input);font-size:var(--fs-base);resize:vertical"></textarea>
-    <div class="u-ai-center u-gap-8 u-jc-space-between u-mt-2 u-text-sm" style="display:flex">
-      <a class="u-c-accent" href="#" onclick="_capSpinPreview();return false">🎲 Показать вариант</a>
+    <div style="font-size:var(--fs-sm);margin-top:2px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <a href="#" onclick="_capSpinPreview();return false" style="color:var(--accent)">🎲 Показать вариант</a>
       <span id="capLen" style="color:var(--hint)"></span>
     </div>
     <div id="capSpinPreview" style="display:none;font-size:var(--fs-md);line-height:1.4;background:var(--bg3);border-radius:var(--radius);padding:8px 10px;margin-top:6px;white-space:pre-wrap;word-break:break-word"></div>
     <div class="field">
-      <label class="u-c-hint u-text-md">Как часто</label>
+      <label style="font-size:var(--fs-md);color:var(--hint)">Как часто</label>
       <select id="capEvery" class="sel">
         <option value="60">Каждый час</option>
         <option value="180">Каждые 3 часа</option>
@@ -192,7 +210,7 @@ function openChAutopost(ids) {
       </select>
     </div>
     <div class="field">
-      <label class="u-c-hint u-text-md">Первая публикация</label>
+      <label style="font-size:var(--fs-md);color:var(--hint)">Первая публикация</label>
       <select id="capStart" class="sel">
         <option value="0">Сразу</option>
         <option value="60">Через 1 час</option>
@@ -202,7 +220,7 @@ function openChAutopost(ids) {
       </select>
     </div>
     <div class="field">
-      <label class="u-c-hint u-text-md">Сколько раз</label>
+      <label style="font-size:var(--fs-md);color:var(--hint)">Сколько раз</label>
       <select id="capCount" class="sel">
         <option value="">Пока не остановлю</option>
         <option value="3">3 публикации</option>
@@ -213,6 +231,7 @@ function openChAutopost(ids) {
     </div>
     <div id="capErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
     <button class="btn btn-p" id="capBtn" onclick="submitChAutopost()" style="width:100%;margin-top:8px">🔁 Запустить автопостинг</button>
+    <button class="btn btn-s" onclick="closeModal('mo-ch-autopost');openChScheduled(_cmIds)" style="width:100%;margin-top:8px">🗓 Или сразу на период — отложенными публикациями</button>
     <div id="capActive" style="margin-top:12px"></div>`);
   showModal('mo-ch-autopost');
   // Ритм и черновик — с прошлого раза: обычно ставят одно и то же расписание,
@@ -286,6 +305,104 @@ async function submitChAutopost() {
   }
 }
 
+// ── Отложенные публикации Telegram ─────────────────────────────────────────
+// Владелец задаёт срок и число постов в день, сервер одним входом в аккаунт
+// ставит все посты периода в «Отправить позже» — дальше Telegram выпускает их
+// сам (POST /api/miniapp/channels/scheduled_fill, список —
+// GET /api/miniapp/channels/scheduled_posts).
+function _csF(lbl, inner, flex) {
+  return `<div class="field"${flex ? ' style="flex:1"' : ''}><label style="font-size:var(--fs-md);color:var(--hint)">${lbl}</label>${inner}</div>`;
+}
+function openChScheduled(ids) {
+  ids = _cmIdsNorm(ids);
+  if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
+  _cmIds = ids;
+  const tz = -Math.round(new Date().getTimezoneOffset() / 60);
+  _cmModal('mo-ch-sched', `
+    <div class="modal-title">🗓 Отложенные публикации</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">Посты для ${esc(_cmWhat(ids))} встанут в «Отправить позже» Telegram на весь срок. Аккаунт заходит один раз, а выпускает посты сам Telegram. В одном канале может стоять не больше 100 отложенных, поэтому ставим не больше 90.</div>
+    <div style="display:flex;gap:8px">${_csF('На сколько дней', '<input id="csDays" type="number" min="1" max="60" value="14" class="inp" oninput="_csTotal()">', 1)}${_csF('Публикаций в день', '<input id="csPerDay" type="number" min="1" max="12" value="2" class="inp" oninput="_csTotal()">', 1)}</div>
+    <div style="display:flex;gap:8px">${_csF('Выходят с (час)', '<input id="csFrom" type="number" min="0" max="23" value="9" class="inp">', 1)}${_csF('до (час)', '<input id="csTo" type="number" min="1" max="24" value="21" class="inp">', 1)}</div>
+    <input type="hidden" id="csTz" value="${tz}">
+    ${_csF('Свои тексты через строку ---, варианты {а|б}. Пусто — посты напишет ИИ по теме.', '<textarea id="csTexts" rows="5" class="inp" style="width:100%;box-sizing:border-box" placeholder="Первый пост&#10;---&#10;Второй пост"></textarea>')}
+    ${_csF('Тема и тон для ИИ', '<input id="csTopic" class="inp" placeholder="Например: новости фитнеса, коротко">')}
+    <div id="csTotal" style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px"></div>
+    <div id="cschErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
+    <button class="btn btn-p" id="csBtn" onclick="submitChScheduled()" style="width:100%;margin-top:8px">🗓 Поставить в отложенные</button>
+    <div id="csUpcoming" style="margin-top:12px"></div>`);
+  showModal('mo-ch-sched');
+  _csTotal();
+  loadChScheduled(ids.length === 1 ? ids[0] : null, 'csUpcoming');
+}
+
+function _csNum(id, d) { const v = parseInt((document.getElementById(id) || {}).value || '', 10); return Number.isFinite(v) ? v : d; }
+
+function _csTotal() {
+  const el = document.getElementById('csTotal'); if (!el) return;
+  const per = _csNum('csDays', 0) * _csNum('csPerDay', 0);
+  const n = Math.min(per, 90);
+  el.textContent = per > 0
+    ? `В каждый канал: ${num(n)} ${plural(n, 'пост', 'поста', 'постов')}` + (per > 90 ? ` (из ${num(per)}: больше не позволит Telegram)` : '')
+    : '';
+}
+
+async function submitChScheduled() {
+  const errEl = document.getElementById('cschErr'); if (errEl) errEl.textContent = '';
+  const texts = ((document.getElementById('csTexts') || {}).value || '').split(/\n-{3,}\n/).map(x => x.trim()).filter(Boolean);
+  const payload = {
+    channel_ids: _cmIds.slice(), days: _csNum('csDays', 0), per_day: _csNum('csPerDay', 0),
+    window: [_csNum('csFrom', 9), _csNum('csTo', 21)], tz_offset: _csNum('csTz', 3),
+    texts, topic: ((document.getElementById('csTopic') || {}).value || '').trim(),
+  };
+  const per = Math.min(payload.days * payload.per_day, 90);
+  if (!await askConfirm(`Поставить ${num(per)} ${plural(per, 'пост', 'поста', 'постов')} в отложенные в ${_cmWhat(payload.channel_ids)}?\nПосты выйдут сами, с ${payload.window[0]}:00 до ${payload.window[1]}:00. Снять ещё не вышедшие можно здесь же.`)) return;
+  const btn = document.getElementById('csBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Ставлю…'; }
+  try {
+    const r = await api('/api/miniapp/channels/scheduled_fill', {method: 'POST', body: JSON.stringify(payload)});
+    toast('🗓 Операция поставлена' + (r && r.note ? '. ' + r.note : ''));
+    closeModal('mo-ch-sched');
+    _cmAfterBulk();
+  } catch (e) {
+    if (errEl) errEl.textContent = errRu(e, 'Ошибка');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🗓 Поставить в отложенные'; }
+  }
+}
+
+async function loadChScheduled(chId, boxId) {
+  const box = document.getElementById(boxId); if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
+                            retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
+    return;
+  }
+  const rows = d.items || [];
+  const total = (d && d.total != null) ? Number(d.total) : rows.length;
+  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${total ? ' · ' + num(total) : ''}</div>`;
+  if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);color:var(--hint)">Пока ничего не стоит.</div>'; return; }
+  const chs = [...new Set(rows.map(r => Number(r.channel_id)))];
+  box.innerHTML = head + '<div class="lst">' + rows.slice(0, 30).map(r => `<div class="li">
+      <div class="ava ava-purple">🗓</div>
+      <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
+      <div class="li-sub">${esc(_cmWhen(r.slot_at))}${chId ? '' : ' · ' + esc(r.title || '')}</div></div></div>`).join('') + '</div>'
+    + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:var(--fs-xs);color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
+    + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие</button>`;
+}
+
+async function clearChScheduled(ids) {
+  ids = _cmIdsNorm(ids);
+  if (!ids.length) return;
+  if (!await askConfirm(`Снять все ещё не вышедшие отложенные посты в ${_cmWhat(ids)}? Уже вышедшие останутся.`)) return;
+  try {
+    await api('/api/miniapp/channels/scheduled_fill', {method: 'POST', body: JSON.stringify({action: 'clear', channel_ids: ids})});
+    toast('✖ Снятие поставлено в работу');
+    closeModal('mo-ch-sched');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+}
+
 function _cmEvery(min) {
   const m = Number(min) || 0;
   if (m % 10080 === 0) return m === 10080 ? 'каждую неделю' : `раз в ${m / 10080} нед.`;
@@ -303,30 +420,48 @@ function _cmWhen(iso) {
 
 // Действующие цепочки автопостинга: видно, что публикуется и когда следующий
 // круг, и любую можно остановить. chId=null — все цепочки владельца.
-async function loadChAutoposts(chId, boxId) {
+const _chAutopostCards = new WeakMap();
+async function loadChAutoposts(chId, boxId, origin) {
   const box = document.getElementById(boxId);
   if (!box) return;
+  let card;
+  if (boxId === 'chdAutoposts') {
+    if (origin) {
+      if (!origin.active()) return;
+      _chAutopostCards.set(box, {id: String(chId), ...origin});
+    }
+    card = _chAutopostCards.get(box);
+    if (!card || card.id !== String(chId)) return;
+  }
+  const current = () => !card || (box.isConnected && card.matches());
+  if (!current() || (card && !card.active())) return;
   let d;
   try {
     // Потолок был 50 и молчал: пятьдесят первая цепочка публикаций на экране
     // не существовала, а остановить невидимое нельзя. Просим просторную
     // страницу и называем итог.
-    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''),
+      card ? {editorScope: card.session, editorActive: current} : undefined);
   } catch (e) {
+    if (!current()) return;
     // Пустое место читалось как «автопостинг не настроен» — а это ровно та
     // мысль, из-за которой владелец настроил бы цепочку второй раз.
     box.innerHTML = errHtml(errRu(e, 'Автопостинг канала не загрузился'),
-                            retryCall('loadChAutoposts', chId ? Number(chId) : null, boxId));
+                            card ? 'return false' : retryCall('loadChAutoposts', chId ? Number(chId) : null, boxId));
+    if (card) box.querySelector('.err-retry').onclick = () => {
+      if (current() && card.active()) loadChAutoposts(card.id, boxId);
+    };
     return;
   }
+  if (!current()) return;
   const rows = d.autoposts || [];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
-  const head = `<div class="sec u-mt-8">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
+  const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
     + (total > rows.length
-        ? `<div class="u-c-hint u-text-xs" style="padding:2px 14px 6px">Показано ${num(rows.length)} из ${num(total)} — остальные цепочки видно в «Операциях»</div>`
+        ? `<div style="padding:2px 14px 6px;font-size:var(--fs-xs);color:var(--hint)">Показано ${num(rows.length)} из ${num(total)} — остальные цепочки видно в «Операциях»</div>`
         : '');
   if (!rows.length) {
-    box.innerHTML = head + `<div class="lst u-c-hint u-text-md" style="padding:12px 14px">Не настроен. ${boxId === 'chdAutoposts' ? `<a href="#" onclick="openChAutopost([${Number(chId)}]);return false" style="color:var(--accent)">Настроить за минуту →</a>` : ''}</div>`;
+    box.innerHTML = head + `<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);color:var(--hint)">Не настроен. ${boxId === 'chdAutoposts' ? `<a href="#" onclick="openChAutopost([${Number(chId)}]);return false" style="color:var(--accent)">Настроить за минуту →</a>` : ''}</div>`;
     return;
   }
   box.innerHTML = head + '<div class="lst">' + rows.map(r => {
@@ -352,7 +487,7 @@ async function loadChAutoposts(chId, boxId) {
         <div class="li-name">${esc((r.text || r.label || 'Пост').slice(0, 60))}</div>
         <div class="li-sub">${_cmEvery(r.repeat_interval_min)} · след.: ${esc(_cmWhen(r.scheduled_for))}${chs > 1 ? ' · каналов: ' + num(chs) : ''}${left}${st}</div>
       </div>
-      <div class="u-f-0-0-auto u-gap-6" style="display:flex">${nowBtn}${pauseBtn}
+      <div style="display:flex;gap:6px;flex:0 0 auto">${nowBtn}${pauseBtn}
       <button class="btn btn-s" style="${sb}" title="Остановить совсем" onclick="event.stopPropagation();stopChAutopost(${id}, ${ch}, '${boxId}')">⏹</button></div>
     </div>`;
   }).join('') + '</div>';
@@ -474,7 +609,7 @@ function openChannelDescriptionPlan() {
   function syncSelection() {
     find('selected-count').textContent = `Выбрано ${chosen.size} из 50`;
     selection.innerHTML = chosen.size ? [...chosen].map(([id, title]) =>
-      `<li><label class="chk-row"><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
+      `<li><label class="chk-row tap-label"><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
       : '<li>Ничего не выбрано.</li>';
     for (const input of list.querySelectorAll('input')) {
       input.checked = chosen.has(input.value);
@@ -507,7 +642,7 @@ function openChannelDescriptionPlan() {
       }
       pageLength = data.items.length;
       list.innerHTML = [...rows].map(([id,title]) =>
-        `<li><label class="chk-row"><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
+        `<li><label class="chk-row tap-label"><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
       syncSelection();
       sourceStatus.textContent = rows.size ? `На странице: ${rows.size}. Выбор сохраняется при поиске.` : 'Каналы по этому запросу не найдены.';
       prev.hidden = offset === 0;
@@ -649,7 +784,7 @@ function openChannelDescriptionPlan() {
     area.innerHTML = `
       <h3>Сохранить цель отдельно от Telegram</h3>
       <p data-plan-save="scope"></p>
-      <label class="chk-row"><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
+      <label class="chk-row tap-label"><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
       <button type="button" class="btn btn-s" data-plan-save="button" disabled>Сохранить цель в Infragram (не менять Telegram)</button>
       <p data-plan-save="receipt" role="status" tabindex="-1"></p>`;
     result.append(area);
@@ -800,3 +935,87 @@ function openChannelDescriptionPlan() {
   syncSelection();
   browse(0);
 }
+
+// Catalogue thumbnails stay out of the catalogue request and out of selection mode.
+function _watchChannelAvatarRows() {
+  const host = document.getElementById('chList');
+  if (!host || typeof IntersectionObserver !== 'function' || typeof MutationObserver !== 'function') return;
+  const queue = [], source = new WeakMap(), painted = new Map();
+  let running = false;
+  const currentProof = scope => !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
+  function prunePaint() {
+    for (const [node, record] of painted) {
+      if (node.isConnected && currentProof(record.scope) && painted.size <= 64) continue;
+      if (node.isConnected && node.contains(record.image)) node.replaceChildren(...record.fallback);
+      painted.delete(node);
+    }
+  }
+  for (const name of ['focus','pageshow','storage']) window.addEventListener(name,prunePaint);
+  document.addEventListener('visibilitychange',prunePaint);
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length) {
+        const [node,id,scope] = queue.shift();
+        const current = () => node.isConnected && node.dataset.channelAvatar === id &&
+          currentProof(scope) && node.closest('.screen.show') && !document.hidden;
+        if (!current()) continue;
+        try {
+          const r = await api('/api/miniapp/channel/'+id+'/avatar',
+            {editorScope:scope,editorActive:current,timeoutMs:6500});
+          if (!current() || typeof r?.avatar !== 'string' || r.avatar.length > 87400 ||
+              !/^[A-Za-z0-9+/]+={0,2}$/.test(r.avatar)) continue;
+          const image = new Image();
+          image.alt = '';
+          image.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block';
+          image.onload = () => {
+            if (!current()) return;
+            painted.set(node,{scope,image,fallback:[...node.childNodes]});
+            node.replaceChildren(image);
+            prunePaint();
+          };
+          image.src = 'data:image/jpeg;base64,'+r.avatar;
+        } catch (_) { /* The list already has a usable fallback. */ }
+      }
+    } finally {
+      running = false;
+    }
+  }
+  const done = new WeakSet();
+  const visible = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.target.isConnected || e.isIntersecting) {
+        visible.unobserve(e.target);
+        const scope = source.get(e.target);
+        if (!e.target.isConnected || !e.isIntersecting || !currentProof(scope) ||
+            done.has(e.target) || queue.length >= 24) continue;
+        done.add(e.target);
+        queue.push([e.target,e.target.dataset.channelAvatar,scope]);
+        void drain();
+      }
+    }
+  });
+  const scan = () => {
+    visible.disconnect();
+    prunePaint();
+    const scope = _editorAuth();
+    if (!currentProof(scope) || typeof CUR_CHANNELS === 'undefined') return;
+    const managed = new Set(CUR_CHANNELS.filter(c=>c.role==='owner'||c.role==='admin')
+      .map(c=>catalogResourceId(c,'channel')));
+    for (const row of host.children) {
+      const node = row.querySelector(':scope > .ava');
+      if (!node || done.has(node)) continue;
+      // Use the exact canonical text from the existing card navigation path.
+      const id = /^openChannel\('(-?[1-9]\d{0,15})'\)$/.exec(row.getAttribute('onclick')||'')?.[1];
+      if (!id || !managed.has(id) || (source.has(node) && source.get(node) !== scope)) continue;
+      source.set(node,scope);
+      node.dataset.channelAvatar = id;
+      visible.observe(node);
+    }
+  };
+  new MutationObserver(scan).observe(host,{childList:true});
+  scan();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',_watchChannelAvatarRows,{once:true});
+else _watchChannelAvatarRows();

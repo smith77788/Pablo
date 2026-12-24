@@ -11,6 +11,7 @@ from aiohttp import web
 from services import mini_app_api as api
 from services import owner_guard
 from services import profile_setter_engine as engine
+from tests.miniapp_source import app_html
 
 
 def _handler(pool, monkeypatch):
@@ -25,7 +26,8 @@ def _handler(pool, monkeypatch):
     (True, False, True, 403), (True, True, False, 403), (True, True, True, 200)])
 def test_code_requires_owned_account_and_confirmed_pin(monkeypatch, owned, pin, confirmed, status):
     from services import account_alarm
-    pool = N(fetchrow=AsyncMock(return_value={'id':7,'session_str':'private'} if owned else None))
+    pool = N(fetchrow=AsyncMock(name='fixture-12345',
+        return_value={'id':7,'session_str':'private'} if owned else None))
     monkeypatch.setattr(owner_guard, 'has_pin', AsyncMock(return_value=pin))
     monkeypatch.setattr(api, 'require_owner_pin', AsyncMock(return_value=None if confirmed else web.Response(status=403)))
     note = AsyncMock()
@@ -40,10 +42,12 @@ def test_code_requires_owned_account_and_confirmed_pin(monkeypatch, owned, pin, 
     if status != 200:
         read.assert_not_awaited()
         note.assert_not_awaited()
+        alert.assert_not_called()
     else:
         assert api.require_owner_pin.await_args.kwargs == {'mandatory': True}
         assert response.headers['Cache-Control'] == 'no-store, private'
-        assert '12345' not in str(alert.call_args)
+        # Assert the outgoing payload, not the database mock's representation.
+        alert.assert_called_once_with(pool, 42, 'login_code', 'Аккаунт #7')
         note.assert_awaited_once_with(pool, 42, 7)
 
 
@@ -60,9 +64,9 @@ def test_only_recent_incoming_official_messages_are_codes(monkeypatch, sender, o
     client.get_messages.assert_awaited_once_with(777000, limit=5)
 
 
-def test_card_code_is_explicit_temporary_and_race_safe():
+def test_card_code_is_explicit_temporary_and_race_safe(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    html = (root/'mini_app/index.html').read_text()
+    html = app_html()
     detail = html[html.index('function buildAccDetail('):]
     button = 'onclick="requestAccountLoginCode(${a.id})"'
     special = detail.index("UI.resourceFold('Особые действия'")
@@ -76,7 +80,7 @@ const requests=[],copies=[],timers=[];
 const ctx={document:{getElementById:id=>els[id]},showModal:()=>{},clearTimeout:()=>{},setTimeout:fn=>{timers.push(fn);return 1},errRu:e=>e.message,copyToClipboard:(value,label)=>copies.push([value,label]),_apiRaw:(path)=>new Promise(resolve=>requests.push({path,resolve}))};
 vm.createContext(ctx);
 const html=fs.readFileSync(process.argv[2],'utf8');
-ctx.esc=x=>String(x??'');ctx.accReasonHuman=()=>'';ctx.accClearanceHtml=()=>'';
+ctx.esc=x=>String(x??'');ctx.accReasonHuman=()=>'';ctx.accClearanceHtml=()=>'';ctx.accountTrustPercent=()=>null;
 vm.runInContext(fs.readFileSync(process.argv[3],'utf8'),ctx);
 vm.runInContext(html.slice(html.indexOf('function buildAccDetail('),html.indexOf('// ── Channels',html.indexOf('function buildAccDetail('))),ctx);
 const card=ctx.buildAccDetail({account:{id:7,is_active:true}});
@@ -88,7 +92,7 @@ const fold=card.slice(foldStart,foldEnd);
 assert(foldStart>=0 && foldEnd>codeButton && fold.includes('Особые действия'));
 assert(!fold.split('>')[0].includes(' open'));
 vm.runInContext('const _API_INFLIGHT=new Map();'+html.slice(html.indexOf('async function api('),html.indexOf('async function _apiRaw(')),ctx);
-vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+{const s=fs.readFileSync(process.argv[1],'utf8'),at=s.indexOf('// ── Код входа для уже подключённого аккаунта');assert(at>0);vm.runInContext(s.slice(at),ctx);}
 (async()=>{
 let pending=ctx.requestAccountLoginCode(7);assert(requests[0].path.endsWith('/7/login_code'));
 requests.shift().resolve({code:'12345'});await pending;
@@ -101,7 +105,11 @@ requests.shift().resolve({code:'54321'});await pending;assert.equal(els.accountC
 requests.shift().resolve({code:'67890'});await reopened;assert.equal(els.accountCodeValue.value,'67890');
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
-    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_code.js'),str(root/'mini_app/index.html'),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
+    # Страница в прежнем виде (index.html + модули главного скрипта): срез
+    # «от функции до заголовка раздела» читает тот же текст, что до разбора.
+    page = tmp_path / 'index.html'
+    page.write_text(html, encoding='utf-8')
+    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_login.js'),str(page),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
     assert result.returncode == 0, result.stderr
 
 

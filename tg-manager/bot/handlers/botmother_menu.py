@@ -137,6 +137,7 @@ from bot.keyboards import subscription_locked_markup
 from database import db
 from services.logger import log_exc_swallow
 from services import operation_bus
+from services import owner_time
 # Иконки и подписи статусов операции — один источник правды.
 from services import op_status as _ost
 from services.bg_tasks import spawn  # strong-ссылка для fire-and-forget (класс #14)
@@ -152,6 +153,7 @@ router = Router()
 from bot.utils.op_names import op_name as _op_name  # noqa: E402
 from bot.utils.op_helpers import no_bots_kb
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 def _lock(user_plan: str, required: str) -> str:
     from bot.utils.subscription import PLAN_LEVELS, coerce_plan
@@ -203,10 +205,11 @@ def _format_progress_bar(done: int, total: int, width: int = 10) -> str:
 
 
 def _app_button(kb, text: str, screen: str = "") -> bool:
-    """Кнопка-дверь в мини-апп (раздел — через #<kind>, см. runPulseAction)."""
+    """Кнопка-дверь в мини-апп на разделе (app_links)."""
     if not _APP_URL:
         return False
-    url = f"{_APP_URL}#{screen}" if screen else _APP_URL
+    from services.app_links import app_route
+    url = app_route(_APP_URL, screen)
     kb.button(text=text, web_app=_WebAppInfo(url=url))
     return True
 
@@ -1214,7 +1217,7 @@ async def cb_ops_dashboard(
             otype = html.escape(_op_name(op["op_type"]))
             done = op["done_items"] or 0
             total = op["total_items"] or 0
-            created = op["created_at"].strftime("%d.%m %H:%M") if op["created_at"] else "—"
+            created = _at(op["created_at"]) if op["created_at"] else "—"
             retry_count = op["retry_count"] or 0
             # Ноль — «не повторять»: иначе операция без ретраев никогда не
             # показывалась исчерпавшей попытки (max_retries > 0 ниже).
@@ -1294,6 +1297,9 @@ async def cb_ops_retry_all_failed(
             message = (_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE if res.get("receipt_source_busy")
                        else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
             await callback.answer(message, show_alert=True)
+            return
+        if res.get("restore_review_required"):
+            await callback.answer(_ost.RESTORE_REVIEW_MESSAGE, show_alert=True)
             return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
@@ -1713,7 +1719,7 @@ async def cb_alerts(
     lines = []
     for r in rows:
         emoji = sev_emoji.get(r["severity"], "🔔")
-        dt = r["created_at"].strftime("%d.%m %H:%M")
+        dt = _at(r["created_at"])
         if r.get("account_id"):
             entity = acc_names.get(r["account_id"], f"аккаунт #{r['account_id']}")
         elif r.get("bot_id"):
@@ -2044,6 +2050,7 @@ async def _show_planner_menu(
     """Главный экран планировщика — список запланированных операций."""
     await state.clear()
     uid = callback.from_user.id
+    zone = await owner_time.owner_zone(pool, uid)
     try:
         rows = await pool.fetch(
             """SELECT id, op_type, scheduled_for, status
@@ -2068,7 +2075,7 @@ async def _show_planner_menu(
         for r in rows:
             label = _OP_TYPE_LABELS.get(r["op_type"], r["op_type"])
             ts = r["scheduled_for"]
-            ts_str = ts.strftime("%d.%m %H:%M") if ts else "—"
+            ts_str = owner_time.fmt_local(ts, zone, year=False) if ts else "—"
             lines.append(f"• {label} — <b>{ts_str}</b>  [#{r['id']}]")
             kb.button(
                 text=f"🗑 Отменить #{r['id']}",
@@ -2127,6 +2134,7 @@ async def cb_plan_type(
     callback: CallbackQuery,
     callback_data: BmCb,
     state: FSMContext,
+    pool: asyncpg.Pool,
 ) -> None:
     op_type = callback_data.sub
     if op_type not in _OP_TYPE_LABELS:
@@ -2168,14 +2176,14 @@ async def cb_plan_type(
             "• <code>25.06.2026 14:30</code>\n"
             "• <code>25.06 14:30</code>  (текущий год)\n"
             "• <code>14:30</code>  (сегодня)\n\n"
-            "<i>⏰ Время указывается в UTC (МСК = UTC+3)</i>",
+            f"<i>⏰ Время {owner_time.zone_hint(await owner_time.owner_zone(pool, callback.from_user.id))}</i>",
             parse_mode="HTML",
             reply_markup=kb_cancel.as_markup(),
         )
 
 
 @router.message(OpPlannerFSM.waiting_text)
-async def fsm_plan_waiting_text(message: Message, state: FSMContext) -> None:
+async def fsm_plan_waiting_text(message: Message, state: FSMContext, pool: asyncpg.Pool) -> None:
     text = message.text or message.caption or ""
     if not text.strip():
         await message.answer("⚠️ Текст не может быть пустым. Введите сообщение:", reply_markup=cancel_kb())
@@ -2188,7 +2196,7 @@ async def fsm_plan_waiting_text(message: Message, state: FSMContext) -> None:
         "🕐 <b>Когда выполнить?</b>\n\n"
         "Введите дату и время:\n"
         "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>  или  <code>ДД.ММ ЧЧ:ММ</code>  или  <code>ЧЧ:ММ</code>\n\n"
-        "<i>⏰ Время указывается в UTC (МСК = UTC+3)</i>",
+        f"<i>⏰ Время {owner_time.zone_hint(await owner_time.owner_zone(pool, message.from_user.id))}</i>",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )
@@ -2215,33 +2223,14 @@ async def fsm_plan_waiting_links(message: Message, state: FSMContext) -> None:
     )
 
 
-def _parse_datetime(text: str) -> datetime | None:
-    """Парсим дату/время из ввода пользователя. Возвращает UTC datetime или None."""
-    text = text.strip()
-    now = datetime.now()
-    formats = [
-        ("%d.%m.%Y %H:%M", text),
-        ("%d.%m %H:%M", text),
-    ]
-    # Только время — сегодня
-    if len(text) <= 5 and ":" in text:
-        formats.append(("%H:%M", text))
+def _parse_datetime(text: str, zone=None) -> datetime | None:
+    """Дата/время из ввода владельца — по его поясу (Настройки мини-аппа).
+    Возвращает UTC-aware datetime или None.
 
-    for fmt, val in formats:
-        try:
-            if fmt == "%H:%M":
-                dt = now.replace(hour=0, minute=0, second=0, microsecond=0)
-                parts = val.split(":")
-                dt = dt.replace(hour=int(parts[0]), minute=int(parts[1]))
-            elif "%Y" not in fmt:
-                dt = datetime.strptime(f"{val}.{now.year}", f"{fmt}.%Y")
-            else:
-                dt = datetime.strptime(val, fmt)
-            # Возвращаем как UTC-aware
-            return dt.replace(tzinfo=timezone.utc)
-        except (ValueError, IndexError):
-            continue
-    return None
+    Раньше ввод считался UTC, а «14:30» без даты — по часам сервера: владелец
+    в Киеве планировал на 14:30 и получал запуск в 16:30 по своему времени.
+    """
+    return owner_time.parse_local(text, zone or owner_time.tz_or_default(None))
 
 
 @router.message(OpPlannerFSM.waiting_datetime)
@@ -2250,7 +2239,8 @@ async def fsm_plan_waiting_datetime(
     state: FSMContext,
     pool: asyncpg.Pool,
 ) -> None:
-    dt = _parse_datetime(message.text or "")
+    zone = await owner_time.owner_zone(pool, message.from_user.id)
+    dt = _parse_datetime(message.text or "", zone)
     if dt is None:
         await message.answer(
             "⚠️ Не удалось распознать дату. Используйте формат:\n"
@@ -2269,7 +2259,7 @@ async def fsm_plan_waiting_datetime(
     op_type = sd.get("op_type", "")
     publish_text = sd.get("publish_text", "")
     label = _OP_TYPE_LABELS.get(op_type, op_type)
-    ts_str = dt.strftime("%d.%m.%Y %H:%M")
+    ts_str = owner_time.fmt_local(dt, zone)
 
     # Сохраняем распарсенное время в state
     await state.update_data(scheduled_for_iso=dt.isoformat())
@@ -2279,7 +2269,7 @@ async def fsm_plan_waiting_datetime(
     preview_lines = [
         "<b>⏱️ Подтверждение</b>\n",
         f"Операция: <b>{label}</b>",
-        f"Время: <b>{ts_str} UTC</b>",
+        f"Время: <b>{ts_str}</b>",
     ]
     if publish_text:
         preview_lines.append(
@@ -2374,7 +2364,8 @@ async def cb_plan_confirm(
 
     await state.clear()
     label = _OP_TYPE_LABELS.get(op_type, op_type)
-    ts_str = scheduled_for.strftime("%d.%m.%Y %H:%M")
+    ts_str = owner_time.fmt_local(
+        scheduled_for, await owner_time.owner_zone(pool, callback.from_user.id))
     kb = InlineKeyboardBuilder()
     kb.button(text="📋 Планировщик", callback_data=BmCb(action="op_planner"))
     kb.button(text="◀️ Операции", callback_data=BmCb(action="operations"))
@@ -2382,20 +2373,11 @@ async def cb_plan_confirm(
     await callback.message.answer(
         f"✅ <b>Операция #{op_id} запланирована!</b>\n\n"
         f"Тип: {label}\n"
-        f"Время: <b>{ts_str} UTC</b>\n\n"
+        f"Время: <b>{ts_str}</b>\n\n"
         f"Система запустит её автоматически.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )
-
-
-def _obus_cancellable() -> tuple:
-    """Из каких состояний дверь отмены гасит операцию — для предпроверки
-    карточки. Раньше карточка знала свой список и отказывала приостановленной
-    операции, хотя дверь её отменила бы."""
-    from services import operation_bus as _obus
-
-    return tuple(_obus.CANCELLABLE)
 
 
 @router.callback_query(BmCb.filter(F.action == "plan_cancel"))
@@ -2707,7 +2689,7 @@ async def cb_op_reports(
     for op in ops:
         status = op["status"]
         emoji = _ost.icon(status)
-        dt = op["created_at"].strftime("%d.%m %H:%M")
+        dt = _at(op["created_at"])
         otype = html.escape(_op_name(op["op_type"]))
         total_i = op["total_items"] or 0
         done_i = op["done_items"] or 0
@@ -2804,10 +2786,9 @@ async def cb_op_detail(
     # делом: им закрывается операция, оборвавшаяся на половине работы (нехватка
     # аккаунтов, исчерпанные перезапуски, сбой до старта, зависший прогон).
     emoji = "☠️" if _is_dead_letter else _ost.icon(op["status"])
-    dt_created = op["created_at"].strftime("%d.%m.%Y %H:%M")
-    dt_finished = (
-        op["finished_at"].strftime("%d.%m.%Y %H:%M") if op["finished_at"] else "—"
-    )
+    _zone = await owner_time.owner_zone(pool, callback.from_user.id)
+    dt_created = owner_time.fmt_local(op["created_at"], _zone)
+    dt_finished = owner_time.fmt_local(op["finished_at"], _zone)
 
     # The first launch and the current claim are different clocks: requeues
     # replace started_at, but never reset created_at.
@@ -2834,8 +2815,8 @@ async def cb_op_detail(
         f"<b>📋 Операция #{op_id}</b>\n",
         f"Тип: <code>{html.escape(op['op_type'])}</code>",
         f"Статус: {emoji} {_status_label}",
-        f"Создана: <code>{dt_created} UTC</code>",
-        f"Завершена: <code>{dt_finished + ' UTC' if op['finished_at'] else dt_finished}</code>",
+        f"Создана: <code>{dt_created}</code>",
+        f"Завершена: <code>{dt_finished}</code>",
         f"С постановки (с ожиданием): <b>{total_elapsed}</b>",
     ]
     if attempt_elapsed:
@@ -2853,7 +2834,7 @@ async def cb_op_detail(
     queued = op["status"] in {_ost.PENDING, _ost.SCHEDULED}
     scheduled = op["scheduled_for"]
     if queued and scheduled and scheduled > _dt_top.datetime.now(_dt_top.timezone.utc):
-        lines.append(f"Следующая проверка: не раньше {scheduled:%d.%m.%Y %H:%M} UTC")
+        lines.append(f"Следующая проверка: не раньше {owner_time.fmt_local(scheduled, _zone)}")
 
     if op["error_msg"]:
         if queued:
@@ -3091,34 +3072,11 @@ async def cb_op_cancel(
     pool: asyncpg.Pool,
 ) -> None:
     op_id = callback_data.op_id
-    user_id = callback.from_user.id
+    from services.op_owner_cancel import cancel_owned_operation
 
-    try:
-        row = await pool.fetchrow(
-            "SELECT id, status FROM operation_queue WHERE id=$1 AND owner_id=$2",
-            op_id,
-            user_id,
-        )
-    except Exception:
-        row = None
-    if not row:
-        await callback.answer("Операция не найдена.", show_alert=True)
-        return
-    if row["status"] not in _obus_cancellable():
-        await callback.answer(
-            f"Нельзя отменить операцию: она {status_label(row['status'])}", show_alert=True
-        )
-        return
-
-    try:
-        from services import operation_bus as _obus
-
-        # Набор состояний теперь в запросе, а не только в прочитанной выше
-        # карточке: между чтением статуса и этой записью операция успевает
-        # стартовать или завершиться, и запрос без фильтра переписывал её итог.
-        await _obus.cancel(pool, op_id, user_id)
-    except Exception:
-        await callback.answer("⚠️ Не удалось отменить операцию. Попробуйте ещё раз через минуту.", show_alert=True)
+    refusal = await cancel_owned_operation(pool, op_id, callback.from_user.id)
+    if refusal:
+        await callback.answer(refusal, show_alert=True)
         return
     await callback.answer("🛑 Операция отменена", show_alert=False)
     kb = InlineKeyboardBuilder()
@@ -3577,7 +3535,7 @@ async def cb_behavioral(
                 atype = meta.get("type", "unknown")
                 icon = _anom_icon.get(atype, "⚠️")
                 ts = (
-                    r["occurred_at"].strftime("%d.%m %H:%M")
+                    _at(r["occurred_at"])
                     if r["occurred_at"]
                     else "—"
                 )
@@ -3853,7 +3811,7 @@ async def cb_mem_keyword_drilldown(
         first_dt = mem_row["first_searched"]
         last_dt = mem_row["last_searched"]
         first_str = first_dt.strftime("%d.%m.%Y") if first_dt else "—"
-        last_str = last_dt.strftime("%d.%m.%Y %H:%M") if last_dt else "—"
+        last_str = _at(last_dt, "%d.%m.%Y %H:%M") if last_dt else "—"
         lines.append("📊 <b>Статистика поиска:</b>")
         lines.append(f"  Всего поисков: <b>{total_searches}</b>")
         lines.append(f"  Affinity: [{bar}] <b>{affinity}/100</b>")
@@ -3890,7 +3848,7 @@ async def cb_mem_keyword_drilldown(
         lines.append(f"{'Дата':<16} {'#':>5}")
         lines.append("─" * 22)
         for r in rank_rows:
-            dt = r["checked_at"].strftime("%d.%m %H:%M") if r["checked_at"] else "—"
+            dt = _at(r["checked_at"]) if r["checked_at"] else "—"
             pos = str(r["position"]) if r["position"] is not None else "—"
             lines.append(f"{dt:<16} {pos:>5}")
         lines.append("</pre>")
@@ -3901,7 +3859,7 @@ async def cb_mem_keyword_drilldown(
     if behav_rows:
         lines.append(f"\n<b>Поведенческие события ({len(behav_rows)}):</b>")
         for ev in behav_rows[:5]:
-            dt = ev["occurred_at"].strftime("%d.%m %H:%M") if ev["occurred_at"] else "—"
+            dt = _at(ev["occurred_at"]) if ev["occurred_at"] else "—"
             etype = html.escape(ev["event_type"] or "")
             lines.append(f"  • <code>{dt}</code> {etype}")
 

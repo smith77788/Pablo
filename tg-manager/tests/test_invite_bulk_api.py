@@ -5,19 +5,20 @@ InviteToChannelRequest. Конструктор принимает СПИСОК �
 missing_invitees — поимённо сообщает, кого не добавил. Один запрос вместо N это
 вдвое меньше вызовов (меньше поводов для PeerFlood) и более точная атрибуция.
 
-ПОЧЕМУ ЗА ФЛАГОМ. Проверить на живом Telegram здесь нечем, а путь — самый
-баноопасный в продукте. У пакета есть своя цена: ошибка про ОДНУ цель роняет
-весь запрос. Поэтому такая ошибка откатывает батч на поштучный путь, и цели не
-теряются. По умолчанию режим выключен: включается INVITE_BULK_API=1 или bulk=True.
+ПО УМОЛЧАНИЮ (с 16.12.2026). Владелец: батч — сколько людей приглашается за
+одно нажатие, как в клиенте Telegram. У пакета есть своя цена: ошибка про ОДНУ
+цель роняет весь запрос. Поэтому такая ошибка откатывает батч на поштучный
+путь, и цели не теряются. Откат всего пути — INVITE_BULK_API=0 или выключатель.
 """
 from __future__ import annotations
 
 import asyncio
 
 import pytest
-
 from services import mass_inviter_engine as mie
+
 from tests.miniapp_source import api_function, api_source
+from tests.worker_source import worker_source
 
 
 class _Ent:
@@ -148,9 +149,18 @@ def test_all_targets_unresolvable_returns_without_calling_invite():
     assert c.invite_calls == 0, "пустой запрос слать незачем"
 
 
-def test_bulk_is_off_by_default():
-    """На проде поведение не меняется, пока флаг не включён явно."""
-    assert mie._BULK_DEFAULT is False or __import__("os").getenv("INVITE_BULK_API")
+def test_bulk_is_on_by_default_and_env_turns_it_off(monkeypatch):
+    """Без указания bulk движок идёт пакетом; INVITE_BULK_API=0 — поштучно."""
+    monkeypatch.delenv("INVITE_BULK_API", raising=False)
+    c = _Client()
+    _patch_engine(monkeypatch, c)
+    res = _run(mie.invite_batch("s", {"id": 1}, "@grp", ["@a", "@b", "@c"], 1.0))
+    assert res.get("bulk") is True and c.invite_calls == 1
+    monkeypatch.setenv("INVITE_BULK_API", "0")
+    c2 = _Client()
+    _patch_engine(monkeypatch, c2)
+    res = _run(mie.invite_batch("s", {"id": 1}, "@grp", ["@a", "@b", "@c"], 1.0))
+    assert not res.get("bulk") and c2.invite_calls == 3
 
 
 def test_single_target_never_uses_bulk():
@@ -228,7 +238,7 @@ def _read(rel):
 
 def test_operation_can_override_the_global_flag():
     """Обкатывать такое нужно на ЧАСТИ флота: глобального env недостаточно."""
-    worker = _read("services/op_worker.py")
+    worker = worker_source()
     i = worker.index("async def _exec_mass_invite")
     seg = worker[i:worker.index("\nasync def _exec_", i + 1)]
     assert 'params.get("bulk_api")' in seg
@@ -237,7 +247,7 @@ def test_operation_can_override_the_global_flag():
 
 
 def test_absent_flag_means_environment_decides():
-    worker = _read("services/op_worker.py")
+    worker = worker_source()
     assert "None if _bulk_api is None else bool(_bulk_api)" in worker, (
         "отсутствие ключа должно означать «как решит окружение», а не «выключено»"
     )

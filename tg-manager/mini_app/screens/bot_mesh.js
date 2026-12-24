@@ -71,21 +71,21 @@ async function openBotMeshTask(taskId, keep) {
     const [cls, lbl] = MESH_ST[d.status] || ['b-gy', 'другое'];
     const hops = d.hops||[];
     txt('botmeshStop', d.status === 'running'
-      ? '<button class="btn btn-d u-text-md" style="padding:7px 14px" onclick="meshStopTask()">Прервать</button>'
+      ? '<button class="btn btn-d" style="padding:7px 14px;font-size:var(--fs-md)" onclick="meshStopTask()">Прервать</button>'
       : '');
-    const head = `<div class="card u-mb-10">
-      <div class="u-ai-center u-gap-8 u-mb-6" style="display:flex">
+    const head = `<div class="card" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
         <span class="badge ${cls}">${lbl}</span>
-        <span class="u-c-hint u-text-sm">${ago(d.created_at)}</span>
+        <span style="font-size:var(--fs-sm);color:var(--hint)">${ago(d.created_at)}</span>
       </div>
-      <div class="u-text-md">Запустил: ${d.origin_id
+      <div style="font-size:var(--fs-md)">Запустил: ${d.origin_id
         ? `<span onclick="openBot(${Number(d.origin_id)})" role="button" tabindex="0"
-             style="color:var(--accent);cursor:pointer">${esc(d.origin_name || ('бот #'+d.origin_id))}</span>`
+             style="color:var(--accent);cursor:pointer;display:inline-flex;align-items:center;min-height:24px">${esc(d.origin_name || ('бот #'+d.origin_id))}</span>`
         : esc(d.origin_name || 'неизвестно')}</div>
-      <div class="u-text-md">Передач: ${num(d.depth||0)}</div>
-      ${d.drop_reason?`<div class="u-c-orange u-text-md">Брошена: ${esc(meshDropText(d.drop_reason))}</div>`:''}
-      ${d.text?`<div class="u-c-hint u-mt-4 u-text-sm u-ws-pre-wrap">«${esc(d.text)}»</div>`:''}
-      ${meshCanRepeat(d)?'<button class="btn btn-s u-mt-8 u-text-md" onclick="meshRepeatTask()">🔁 Повторить цепочку</button>':''}
+      <div style="font-size:var(--fs-md)">Передач: ${num(d.depth||0)}</div>
+      ${d.drop_reason?`<div style="font-size:var(--fs-md);color:var(--orange)">Брошена: ${esc(meshDropText(d.drop_reason))}</div>`:''}
+      ${d.text?`<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px;white-space:pre-wrap">«${esc(d.text)}»</div>`:''}
+      ${meshCanRepeat(d)?'<button class="btn btn-s" style="margin-top:8px;font-size:var(--fs-md)" onclick="meshRepeatTask()">🔁 Повторить цепочку</button>':''}
     </div>`;
     if (!hops.length) {
       txt('botmeshDetail', head + empty('🔗','Передач ещё не было',
@@ -106,7 +106,7 @@ async function openBotMeshTask(taskId, keep) {
         <div class="li-body">
           <div class="li-name">${esc(h.from_name)} → ${esc(h.to_name)}</div>
           <div class="li-sub">${h.capability?esc(h.capability)+' · ':''}${ago(h.created_at)}</div>
-          ${h.reason?`<div class="li-sub u-c-orange">${esc(meshDropText(h.reason))}</div>`:''}
+          ${h.reason?`<div class="li-sub" style="color:var(--orange)">${esc(meshDropText(h.reason))}</div>`:''}
         </div>
         <span class="badge ${oc}">${ol}</span>
       </div>`;

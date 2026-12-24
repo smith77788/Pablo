@@ -16,22 +16,63 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 
 from aiohttp import web
 
 from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
+from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
 
+from services.op_owner_controls import request_pause, request_run_now, resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
+from services import outcome_codes as _outcomes
+
+# Фоновые движки S1 в очереди, чьи чистые плановые прогоны список прячет.
+QUIET_BACKGROUND_TYPES = ("resource_activity", "content_mesh")
+
+
+async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
+    """Сколько целей операции без единого итога в журнале (R3, «без итога»).
+
+    Владелец уже проверен запросом журнала. Сбой подсчёта журнал не роняет:
+    строки «без итога» в сводке просто не будет.
+    """
+    from services import operation_bus as obus
+
+    meta = obus.retry_targets_meta(op_type or "")
+    if not meta or not meta.get("untouched"):
+        return 0
+    try:
+        raw = await pool.fetchval("SELECT params FROM operation_queue WHERE id=$1", op_id)
+        params = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+        if not isinstance(params, dict):
+            return 0
+        return len(await obus.collect_untouched_targets(pool, op_id, op_type, params))
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "untouched targets op=%s: %s", op_id, type(exc).__name__)
+        return 0
+
+
+# Journal statuses that read as success when a row carries no stored outcome
+# code. Read through to_jsonb so an older journal without the outcome column
+# keeps the list working; anything else keeps a farm run out of the fold.
+_QUIET_JOURNAL_WHENS = " ".join(
+    f"WHEN '{status}' THEN '{code}'"
+    for status, code in sorted(_outcomes._STATUS_CODES.items())
+    if code in ("ok", "already_member", "skipped_dedup") and status.isidentifier())
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
+        OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _obus, _retry_sources, _safe_fetch,
-        _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
+        _safe_fetchval, bad_body_response, log, op_status,
+        _list_limit, _list_offset, _page_meta,
     )
     from services.security import validate_integer
 
@@ -140,9 +181,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), exc.status)
         except approval.ApprovalError as exc:
             return _err(str(exc), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("Ошибка очистки по результату проверки op_id=%s uid=%s", op_id, uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _project_scope(request, uid):
         if "project_id" not in request.query:
@@ -160,6 +201,60 @@ def setup_routes(app: web.Application, pool) -> None:
         from services.network_builder import project_operation_keys
 
         return f" AND $2 IN ({project_operation_keys(prefix)})"
+
+    async def warmup_sessions(request: web.Request) -> web.Response:
+        """Сводка плановых ходов прогрева в чатах по сессиям за период (S1).
+
+        Список операций их не отдаёт (там строка на ход), а экран показывает
+        строку на сессию: ходов, удачных, ошибок, в работе, последняя причина
+        пропуска или сбоя. Тап по строке — /api/miniapp/operations?session_id=N.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        _days_raw = (request.query.get("days") or "1").strip()
+        if _days_raw not in ("1", "7", "30", "90"):
+            return _err("Период — 1, 7, 30 или 90 дней", 400)
+        days = int(_days_raw)
+        limit = _list_limit(request, 20, 100)
+        offset = _list_offset(request)
+        # Служебные строки журнала — не ходы (operation_bus.REAL_TARGET_SQL).
+        try:
+            recs = await pool.fetch(
+                f"""SELECT (oq.params->>'session_id')::bigint AS session_id,
+                          COUNT(*)::int AS turns,
+                          COUNT(*) FILTER (WHERE l.status = 'ok')::int AS ok,
+                          COUNT(*) FILTER (WHERE l.status = 'error')::int AS errors,
+                          COUNT(*) FILTER (WHERE oq.status IN ('pending','running'))::int AS active,
+                          MAX(oq.created_at) AS last_at,
+                          (array_agg(l.message ORDER BY oq.created_at DESC)
+                             FILTER (WHERE l.status <> 'ok' AND COALESCE(l.message, '') <> ''))[1]
+                             AS last_reason,
+                          (array_agg(oq.label ORDER BY oq.created_at DESC))[1] AS label,
+                          COUNT(*) OVER ()::int AS _total
+                     FROM operation_queue oq
+                     LEFT JOIN LATERAL (SELECT ol.status, ol.message FROM operation_log ol
+                                         WHERE ol.op_id = oq.id{_obus.REAL_TARGET_SQL.replace('target', 'ol.target')}
+                                         ORDER BY ol.id DESC LIMIT 1) l ON true
+                    WHERE oq.owner_id = $1 AND oq.op_type = 'chat_warmup'
+                      AND oq.params @> '{{"scheduled":true}}'::jsonb
+                      AND oq.created_at >= now() - make_interval(days => $2::int)
+                    GROUP BY 1
+                    ORDER BY MAX(oq.created_at) DESC, 1
+                    LIMIT $3 OFFSET $4""", uid, days, limit, offset)
+        except Exception:
+            log.exception("warmup_sessions uid=%s", uid)
+            return _err("Сводка прогрева временно недоступна", 503)
+        total = recs[0]["_total"] if recs else 0
+        out = []
+        for r in recs:
+            d = dict(r)
+            d.pop("_total", None)
+            d["label"] = safe_diagnostic_text(d.get("label"))
+            d["last_reason"] = safe_diagnostic_text(d.get("last_reason"))
+            out.append(d)
+        return _json_resp({"sessions": out, "days": days,
+                           "page": _page_meta(offset, limit, len(out), total)})
 
     async def operations(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -262,7 +357,55 @@ def setup_routes(app: web.Application, pool) -> None:
                 types.append({"op_type": r["op_type"], "n": int(r["n"] or 0)})
         except Exception:
             log.debug("operations: список типов недоступен uid=%s", uid)
+        # The grouping receipt is optional. Missing migration columns are not
+        # evidence of an empty receipt and must never break the list snapshot.
+        # Inspect the row only for an otherwise qualifying scheduled Farm run.
+        farm_no_action_receipt = """CASE WHEN oq.op_type='farm_tend' AND oq.status='done'
+              AND oq.done_items=0
+              AND oq.params @> '{"scheduled":true}'::jsonb
+              AND NOT (oq.params ?| ARRAY['template_id','scenario_id','workflow_id','run_id',
+                                          'retry_of','retry_of_op','source_op_id'])
+              AND oq.result @> '{"status":"done","ok":0,"posts":0,"bot_posts":0,"joins":0,
+                                  "views":0,"chat":0,"backup":0,"checked":0,"post_fail":0,
+                                  "lost":0,"notify_owner":false}'::jsonb
+              -- Named skips are errors the owner must see, not a quiet run.
+              AND COALESCE(oq.result->'tend_issues', '[]'::jsonb) = '[]'::jsonb
+              AND CASE jsonb_typeof(oq.result->'tend_blockers')
+                    WHEN 'object' THEN NOT EXISTS (
+                        SELECT 1 FROM jsonb_each(oq.result->'tend_blockers') b
+                         WHERE b.value <> '0'::jsonb)
+                    ELSE oq.result->'tend_blockers' IS NULL END
+            THEN (to_jsonb(oq) @> '{"journal_pruned":false,"dead_letter_receipt_due_at":null}'::jsonb
+                  AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id))
+            ELSE FALSE END AS farm_no_action_receipt"""
+        # A scheduled tend that did its work and found nothing to report also
+        # folds: every journal row is a success, nothing was lost or left
+        # unpublished, and the run did not ask to tell the owner. A missing
+        # column or a pruned journal is not proof, so the row stays apart.
+        farm_quiet_run = f"""(({farm_no_action_receipt.rsplit(' AS ', 1)[0]})
+            OR CASE WHEN oq.op_type='farm_tend' AND oq.status='done'
+              AND oq.params @> '{{"scheduled":true}}'::jsonb
+              AND NOT (oq.params ?| ARRAY['template_id','scenario_id','workflow_id','run_id',
+                                          'retry_of','retry_of_op','source_op_id'])
+              AND oq.result @> '{{"status":"done","notify_owner":false}}'::jsonb
+              AND COALESCE(oq.result->'post_fail', '0'::jsonb) = '0'::jsonb
+              AND COALESCE(oq.result->'lost', '0'::jsonb) = '0'::jsonb
+              AND COALESCE(oq.result->'tend_issues', '[]'::jsonb) = '[]'::jsonb
+              AND CASE jsonb_typeof(oq.result->'tend_blockers')
+                    WHEN 'object' THEN NOT EXISTS (
+                        SELECT 1 FROM jsonb_each(oq.result->'tend_blockers') b
+                         WHERE b.value <> '0'::jsonb)
+                    ELSE oq.result->'tend_blockers' IS NULL END
+            THEN (to_jsonb(oq) @> '{{"journal_pruned":false,"dead_letter_receipt_due_at":null}}'::jsonb
+                  AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id
+                       AND COALESCE(to_jsonb(l)->>'outcome',
+                                    CASE lower(btrim(coalesce(l.status, ''))) {_QUIET_JOURNAL_WHENS}
+                                    ELSE 'other' END)
+                           NOT IN ('ok', 'already_member', 'skipped_dedup')))
+            ELSE FALSE END) AS farm_quiet_run"""
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
+                          {farm_no_action_receipt},
+                          {farm_quiet_run},
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
                           oq.created_at, oq.started_at, oq.finished_at,
@@ -294,6 +437,36 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(f"%{_q}%")
             _scope += (f" AND (oq.label ILIKE ${len(_args)} "
                        f"OR oq.op_type ILIKE ${len(_args)})")
+        # Плановые ходы прогрева в чатах (S1): операция на каждый ход, при
+        # активной сессии — сотни в сутки. По умолчанию список их не отдаёт, а
+        # сводку по сессиям отдаёт /api/miniapp/operations/warmup_sessions; построчно — по
+        # warmup_turns=1 или фильтру по типу chat_warmup.
+        _warmup_turns = ((request.query.get("warmup_turns") or "").strip() in ("1", "true", "yes")
+                         or "chat_warmup" in op_type_filter
+                         or bool((request.query.get("session_id") or "").strip()))
+        if not _warmup_turns:
+            _scope += (" AND NOT (oq.op_type='chat_warmup'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb)")
+        # Плановые дни активности и доставки сетки контента (S1): операция в
+        # день на сессию и пачка доставок на сетку. Прошедшие чисто (готово,
+        # в журнале ни одной строки не «ok») список по умолчанию не отдаёт —
+        # они видны по фильтру своего типа; прогон со сбоем остаётся в списке.
+        _quiet_types = [t for t in QUIET_BACKGROUND_TYPES if t not in op_type_filter]
+        if _quiet_types:
+            _args.append(_quiet_types)
+            _scope += (f" AND NOT (oq.op_type = ANY(${len(_args)}::text[])"
+                       " AND oq.status='done'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb"
+                       " AND NOT EXISTS (SELECT 1 FROM operation_log ql"
+                       " WHERE ql.op_id=oq.id AND ql.status <> 'ok'))")
+        # Тап по сводной строке сессии — ходы этой сессии.
+        _sid_raw = (request.query.get("session_id") or "").strip()
+        if _sid_raw:
+            if not _sid_raw.isdigit() or len(_sid_raw) > 18:
+                return _err("Неверный номер сессии прогрева", 400)
+            _args.append(_sid_raw)
+            _scope += (f" AND oq.op_type='chat_warmup'"
+                       f" AND oq.params->>'session_id' = ${len(_args)}")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
@@ -403,6 +576,11 @@ def setup_routes(app: web.Application, pool) -> None:
     )
 
     def _apply_operation_journal(d, _journal, op_id):
+        if d.get("journal_pruned"):
+            # Retention marks the operation before deleting the log in batches.
+            # Neither residual rows nor an empty log describe the full result.
+            d["targets"] = None
+            return
         if _journal is None:
             # An optional journal outage is not an empty target history.
             d["targets"] = None
@@ -449,7 +627,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             row = await pool.fetchrow(
                 "SELECT q.id, q.status, q.total_items, q.done_items, q.created_at,"
-                " q.started_at, q.finished_at, q.scheduled_for,"
+                " q.started_at, q.finished_at, q.scheduled_for, q.journal_pruned,"
                 f" {op_status.sql_lifecycle('q.')} AS lifecycle, " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS
                 + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
@@ -459,6 +637,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if row is None:
             return _err("Операция не найдена", 404)
         d = {key: row[key] for key in _OP_LIVE_FIELDS}
+        d["journal_pruned"] = bool(row.get("journal_pruned"))
         d["operation_id"] = str(op_id)
         _operation_iso(d)
         _apply_operation_journal(d, row, op_id)
@@ -471,9 +650,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            op_id = int(request.match_info["op_id"])
-        except (KeyError, ValueError):
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
             return _err("Неверный идентификатор операции", 400)
         if request.query.get("view") == "live":
             return await _operation_live_snapshot(op_id, uid)
@@ -490,7 +668,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_lifecycle('q.')} AS lifecycle, "
             "q.params->'stopped_account_ids' AS stopped_account_ids, "
             f"{op_status.sql_error_reason('q.')} AS error_msg, "
-            "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
+            "q.created_at, q.started_at, q.finished_at, q.scheduled_for, q.journal_pruned, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
             "q.result AS _result, q.params AS _params"
         )
@@ -521,7 +699,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # Internal evidence is never returned as raw fields; only the redacted
         # preview and the derived buckets go through the public response.
         journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
-        has_evidence = "counts" in d
+        pruned = bool(d.get("journal_pruned"))
+        has_evidence = "counts" in d and not pruned
+        if pruned:
+            d["err_cnt"] = None
         fields = {key: d.pop(key, None) for key in journal_keys}
         _journal = fields if has_evidence else None
         d["operation_id"] = str(op_id)
@@ -666,7 +847,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
         _apply_operation_journal(d, _journal, op_id)
-        if (d.get("op_type") == "global_presence_channel"
+        if (not pruned and d.get("op_type") == "global_presence_channel"
                 and d.get("lifecycle") == "stopped"):
             # The cancellation payload reports only the last run. Report
             # distinct outcomes in the owned journal without treating queue
@@ -826,6 +1007,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if acc_f is None:
             return _err("Неверный идентификатор аккаунта", 400)
         needle = (request.query.get("q") or "").strip()[:64].lstrip("@").strip()
+        # Код итога по цели (R3): ?outcome=not_found,flood_wait. Неизвестный
+        # код — ошибка запроса, а не пустой список: опечатка в фильтре иначе
+        # выглядела бы как «таких целей нет».
+        outcome_f = _outcomes.parse_codes(request.query.get("outcome"))
+        if outcome_f is None:
+            return _err("Неизвестный код итога", 400)
 
         # Compose only fixed SQL fragments. Percent and underscore typed by
         # the owner are literal characters (for example in a @username).
@@ -838,6 +1025,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if acc_f:
             args.append(acc_f)
             predicates.append(f"acc_id=${len(args)}")
+        if outcome_f:
+            args.append(list(outcome_f))
+            predicates.append(f"{_outcomes.sql_outcome()} = ANY(${len(args)}::text[])")
         narrowed = "".join(f" AND {p}" for p in predicates)
         page_status = ""
         if status:
@@ -857,36 +1047,46 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"""WITH owned AS MATERIALIZED (
                         SELECT id, journal_pruned, op_type FROM operation_queue WHERE id=$1 AND owner_id=$2
                     ), matching AS NOT MATERIALIZED (
-                        SELECT id, step_num, status FROM operation_log
-                        WHERE op_id=(SELECT id FROM owned){narrowed}
+                        SELECT id, step_num, status,
+                               {_outcomes.sql_outcome()} AS outcome FROM operation_log
+                        WHERE op_id=(SELECT id FROM owned WHERE journal_pruned IS NOT TRUE){narrowed}
+                          AND EXISTS(SELECT 1 FROM owned WHERE journal_pruned IS NOT TRUE)
                     ), matched_once AS MATERIALIZED (
                         SELECT * FROM matching
                     ), tally AS (
                         SELECT json_agg(grouped) AS counts FROM (
                             SELECT status, count(*) AS n FROM {scope} GROUP BY status
                         ) grouped
+                    ), outcome_tally AS (
+                        SELECT json_agg(grouped) AS counts FROM (
+                            SELECT outcome, count(*) AS n FROM {scope}
+                            WHERE outcome IS NOT NULL GROUP BY outcome
+                        ) grouped
                     )
                     , page AS MATERIALIZED (
                         SELECT log.id,log.step_num,log.target,log.status,log.message,
                                log.created_at,log.acc_id,
+                               {_outcomes.sql_outcome("log.")} AS outcome,
                                CASE WHEN btrim(log.target) ~ '^[0-9]{{1,10}}$'
                                     THEN btrim(log.target)::bigint END AS target_key
                         FROM (
                             SELECT id FROM {scope} {page_status}
                             ORDER BY step_num,id LIMIT {lim} OFFSET {off}
                         ) k JOIN operation_log log ON log.id=k.id
+                        WHERE EXISTS(SELECT 1 FROM owned WHERE journal_pruned IS NOT TRUE)
                     ), keys AS (
                         SELECT acc_id AS id FROM page WHERE acc_id IS NOT NULL
                         UNION
                         SELECT target_key FROM page WHERE target_key BETWEEN 1 AND 2147483647
                     )
                     SELECT owned.journal_pruned, owned.op_type, tally.counts,
+                        outcome_tally.counts AS outcome_counts,
                         (SELECT json_agg(page ORDER BY step_num,id) FROM page) AS logs,
                         (SELECT json_agg(a) FROM (
                             SELECT a.id,a.first_name,a.username,a.phone FROM tg_accounts a
                               JOIN keys k ON k.id=a.id WHERE a.owner_id=$2
                         ) a) AS labels
-                    FROM owned CROSS JOIN tally""",
+                    FROM owned CROSS JOIN tally CROSS JOIN outcome_tally""",
                 *args,
             )
             if entry is None:
@@ -898,6 +1098,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 if bucket not in known:
                     bucket = "unknown"
                 counts[bucket] = counts.get(bucket, 0) + group["n"]
+            outcome_n = {g["outcome"]: g["n"]
+                         for g in _json.loads(entry.get("outcome_counts") or "[]")}
             rows = _json.loads(entry["logs"] or "[]")
             targets = ((row["target"] or "").strip() for row in rows)
             target_ids = [validate_integer(t, min_val=1) if t.isdigit() else None for t in targets]
@@ -936,8 +1138,23 @@ def setup_routes(app: web.Application, pool) -> None:
                 row["publication"] = receipt
             row["target"] = safe_diagnostic_text(row["target"])
             row["message"] = safe_diagnostic_text(row["message"])
+            row["outcome_label"] = _outcomes.label(row.get("outcome"))
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
+        outcomes_out = [{"code": o.code, "label": o.label, "n": outcome_n[o.code],
+                         "retryable": o.retryable}
+                        for o in _outcomes.CATALOGUE if outcome_n.get(o.code)]
+        if not (entry["journal_pruned"] or needle or acc_f or outcome_f):
+            untouched_n = await _untouched_count(pool, op_id, entry.get("op_type"))
+            # This optional count is read after the page snapshot. If pruning
+            # began between the reads, an absent log is not an untouched target.
+            if untouched_n and await _safe_fetchval(
+                pool, "SELECT EXISTS(SELECT 1 FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2 AND journal_pruned IS NOT TRUE)", op_id, uid,
+            ):
+                o = _outcomes.UNTOUCHED_OUTCOME
+                outcomes_out.append({"code": o.code, "label": o.label, "n": untouched_n,
+                                     "retryable": o.retryable})
         return _json_resp({
             "logs": rows,
             "total": total,
@@ -945,6 +1162,11 @@ def setup_routes(app: web.Application, pool) -> None:
             "status": status,
             "q": needle or None,
             "acc": acc_f or None,
+            "outcome": list(outcome_f) or None,
+            # Сводка по кодам итога в порядке справочника; коды без целей
+            # не перечисляются. Последним — «без итога»: цели из списка
+            # операции, до которых она не дошла (только без фильтров).
+            "outcomes": outcomes_out,
             "journal_pruned": entry["journal_pruned"],
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(rows) < shown_total},
@@ -971,7 +1193,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True})
         except Exception as e:
             log.warning("cancel_operation op=%d uid=%d: %s", op_id, uid, e)
-            return _err("Не удалось отменить операцию", 500)
+            return _owner_reason.response(e, fallback="Не удалось отменить операцию")
 
     async def stop_operation_accounts(request: web.Request) -> web.Response:
         """Снять отдельные аккаунты с операции: {"account_ids": [..]}.
@@ -999,11 +1221,14 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await _obus.stop_accounts(pool, op_id, uid, ids)
         except Exception as e:
             log.warning("stop_operation_accounts op=%d uid=%d: %s", op_id, uid, e)
-            return _err("Не удалось снять аккаунты с операции", 500)
+            return _owner_reason.response(e, fallback="Не удалось снять аккаунты с операции")
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось снять аккаунты", 409)
+        if res.get("unchanged"):
+            return _json_resp({**res, "message": "Аккаунты уже сняты. Новый перезапуск не запрошен."})
         return _json_resp({**res, "message": (
-            "Сняты все аккаунты операции — работать ей нечем, она остановлена."
+            "Запрос на остановку сохранён: сняты все выбранные аккаунты. "
+            "Подтверждённый итог проверяйте в карточке операции."
             if res.get("cancelled") else
             "Аккаунты сняты. Текущий проход останавливается и пойдёт дальше "
             "без них — уже сделанное не повторится."
@@ -1018,7 +1243,7 @@ def setup_routes(app: web.Application, pool) -> None:
         безвозвратно, хотя подпись обещала обратимое действие.
 
         Запущенную (running) паузим НА ХОДУ: ставится `pause_requested`, и
-        исполнитель снимает текущий проход (см. ветку ниже и
+        исполнитель снимает текущий проход (см.
         op_worker._enforce_owner_stops). Сделанное не повторяется — цели
         отмечаются до действия, повторный проход идёт по журналу.
         """
@@ -1030,64 +1255,30 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
         try:
-            row = await pool.fetchrow(
-                # acct_wait_since=NULL: это отметка начала ожидания свободных
-                # аккаунтов, по которой op_worker проваливает операцию через
-                # _ACCT_WAIT_MAX_MIN. Пауза владельца — не ожидание флота, и
-                # время под паузой в этот предел идти не должно. Без сброса
-                # операция, постоявшая на паузе дольше двадцати минут,
-                # проваливалась на ПЕРВОЙ же встрече с занятым флотом после
-                # возобновления, не прождав ни секунды, — ровно тот класс,
-                # который однажды уже чинили для отложенного старта.
-                """UPDATE operation_queue SET status='paused', acct_wait_since=NULL
-                   WHERE id=$1 AND owner_id=$2 AND status='pending'
-                   RETURNING id""", op_id, uid)
-            if not row:
-                # Разделяем «нет такой» и «уже запущена»: пользователю важно
-                # понимать, почему кнопка не сработала.
-                cur = await _safe_fetchval(
-                    pool, "SELECT status FROM operation_queue "
-                          "WHERE id=$1 AND owner_id=$2", op_id, uid)
+            row = await request_pause(pool, op_id, uid)
+            if row is None:
+                cur = await pool.fetchval(
+                    "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2",
+                    op_id, uid)
                 if cur is None:
                     return _err("Операция не найдена", 404)
-                if cur == "running":
-                    # ИДУЩУЮ ОПЕРАЦИЮ ПАУЗИМ НА ХОДУ. Раньше намерение только
-                    # запоминалось и применялось, когда проход кончался сам, —
-                    # то есть после всей работы, которую владелец и хотел
-                    # остановить. Теперь исполнитель снимает текущий проход
-                    # так же, как это делает деплой (op_worker.
-                    # _enforce_owner_stops), и строка уходит в 'paused'.
-                    # Повторный проход после «Продолжить» сделанное не
-                    # повторяет: цели отмечены до действия. Статус «paused»
-                    # ставит ИСПОЛНИТЕЛЬ, когда реально остановился, — до
-                    # этого экран показывает «Приостанавливается».
-                    #
-                    # Рассылки ботом — исключение (их работа живёт в своих
-                    # задачах): им пауза по-прежнему применяется на конце
-                    # прохода, и ответ это говорит.
-                    op_type = await _safe_fetchval(
-                        pool, "UPDATE operation_queue SET pause_requested=TRUE "
-                              "WHERE id=$1 AND owner_id=$2 AND status NOT IN "
-                              f"{op_status.sql_terminal_list()} "
-                              "RETURNING op_type", op_id, uid)
-                    if op_type is None:
-                        return _err("Операция уже завершилась", 409)
-                    return _json_resp({
-                        "ok": True, "status": "running", "pause_requested": True,
-                        "lifecycle": "pausing", "message": (
-                            "Рассылка уже идёт. Текущий проход доиграет, и "
-                            "дальше она встанет на паузу, а не начнётся заново."
-                            if op_type in op_status.PAUSE_AT_PASS_END_OPS else
-                            "Пауза запрошена. Останавливаем текущие действия — "
-                            "операция встанет на паузу, когда исполнитель "
-                            "остановится (обычно до минуты); до этого статус "
-                            "«Приостанавливается»."),
-                    })
-                return _err(f"Операцию нельзя приостановить в статусе «{cur}»", 409)
-            return _json_resp({"ok": True, "status": "paused"})
+                return _err(f"Операцию нельзя приостановить: она {op_status.label(cur)}", 409)
+            if row["status"] == op_status.PAUSED:
+                return _json_resp({"ok": True, "status": "paused"})
+            return _json_resp({
+                "ok": True, "status": "running", "pause_requested": True,
+                "lifecycle": "pausing", "message": (
+                    "Рассылка уже идёт. Текущий проход доиграет, и "
+                    "дальше она встанет на паузу, а не начнётся заново."
+                    if row["op_type"] in op_status.PAUSE_AT_PASS_END_OPS else
+                    "Пауза запрошена. Останавливаем текущие действия — "
+                    "операция встанет на паузу, когда исполнитель "
+                    "остановится (обычно до минуты); до этого статус "
+                    "«Приостанавливается»."),
+            })
         except Exception as e:
             log.warning("pause_operation op=%d uid=%d: %s", op_id, uid, e)
-            return _err("Не удалось приостановить операцию", 500)
+            return _owner_reason.response(e, fallback="Не удалось приостановить операцию")
 
     async def resume_operation(request: web.Request) -> web.Response:
         """Возобновить ОДНУ операцию: paused → pending (воркер подхватит).
@@ -1121,56 +1312,26 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
         try:
-            row = await pool.fetchrow(
-                # acct_wait_since=NULL — и на возобновлении тоже: отметку могла
-                # поставить пауза, сделанная до этой правки, а провалить
-                # возобновлённую операцию за «ждёт слишком долго» нельзя.
-                # pause_requested=FALSE — намерение снято явным «Старт».
-                # Иначе возобновлённая операция снова встала бы на паузу на
-                # первом же тике поллера: флаг у неё мог остаться с паузы,
-                # нажатой пока она ещё шла.
-                """UPDATE operation_queue
-                      SET status='pending', acct_wait_since=NULL,
-                          pause_requested=FALSE
-                   WHERE id=$1 AND owner_id=$2 AND status='paused'
-                   RETURNING id""", op_id, uid)
-            if not row:
-                cur = await _safe_fetchval(
-                    pool, "SELECT status FROM operation_queue "
-                          "WHERE id=$1 AND owner_id=$2", op_id, uid)
-                if cur is None:
-                    return _err("Операция не найдена", 404)
-                # Идущая операция с заказанной паузой: «Старт» означает «не
-                # надо, пусть работает дальше» — снимаем намерение.
-                if cur == "running":
-                    _unmarked = await pool.fetchval(
-                        "UPDATE operation_queue SET pause_requested=FALSE "
-                        "WHERE id=$1 AND owner_id=$2 AND pause_requested "
-                        "RETURNING id", op_id, uid)
-                    if _unmarked:
-                        return _json_resp({
-                            "ok": True, "status": "running",
-                            "pause_requested": False,
-                            "message": "Пауза отменена — операция продолжит "
-                                       "работу.",
-                        })
-                return _err(f"Операция не приостановлена (статус «{cur}»)", 409)
-            return _json_resp({"ok": True, "status": "pending"})
+            resumed = await resume_one_transition(pool, op_id, uid)
+            if resumed == "pending":
+                return _json_resp({"ok": True, "status": "pending"})
+            if resumed == "running":
+                return _json_resp({
+                    "ok": True, "status": "running", "pause_requested": False,
+                    "message": "Пауза отменена — операция продолжит работу.",
+                })
+            cur = await _safe_fetchval(
+                pool, "SELECT status FROM operation_queue "
+                      "WHERE id=$1 AND owner_id=$2", op_id, uid)
+            if cur is None:
+                return _err("Операция не найдена", 404)
+            return _err(f"Операция не на паузе: она {op_status.label(cur)}", 409)
         except Exception as e:
             log.warning("resume_operation op=%d uid=%d: %s", op_id, uid, e)
-            return _err("Не удалось возобновить операцию", 500)
+            return _owner_reason.response(e, fallback="Не удалось возобновить операцию")
 
     async def run_now_operation(request: web.Request) -> web.Response:
-        """Снять scheduled_for у операции в 'pending' — поллер (тик раз в
-        _POLL_INTERVAL=10с) подхватит её на ближайшем цикле вместо того, чтобы
-        ждать исходное время.
-
-        Раньше единственный способ «поторопить» операцию, автоматически
-        отложенную живой очередью (флот был занят другой операцией —
-        _requeue_op_no_accounts выставляет scheduled_for = now() + до 90с, при
-        долгом ожидании — больше), был приостановить и снова возобновить
-        (см. resume_operation) — не очевидно и требовало двух действий вместо
-        одного явного «запустить сейчас»."""
+        """Снять будущее расписание, не пропуская защитное ожидание и согласование."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -1179,21 +1340,20 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
         try:
-            row = await pool.fetchrow(
-                """UPDATE operation_queue SET scheduled_for=NULL
-                   WHERE id=$1 AND owner_id=$2 AND status='pending'
-                   RETURNING id""", op_id, uid)
+            row = await request_run_now(pool, op_id, uid)
             if not row:
                 cur = await _safe_fetchval(
                     pool, "SELECT status FROM operation_queue "
                           "WHERE id=$1 AND owner_id=$2", op_id, uid)
                 if cur is None:
                     return _err("Операция не найдена", 404)
-                return _err(f"Операцию нельзя запустить сейчас в статусе «{cur}»", 409)
+                if cur == op_status.PENDING:
+                    return _err("Время не изменено: ручной запуск для этой операции недоступен", 409)
+                return _err(f"Операцию нельзя запустить сейчас: она {op_status.label(cur)}", 409)
             return _json_resp({"ok": True, "status": "pending"})
         except Exception as e:
             log.warning("run_now_operation op=%d uid=%d: %s", op_id, uid, e)
-            return _err("Не удалось запустить операцию сейчас", 500)
+            return _owner_reason.response(e, fallback="Не удалось запустить операцию сейчас")
 
     async def clear_operations(request: web.Request) -> web.Response:
         """Очистить очередь: УДАЛИТЬ терминальные операции (done/failed/cancelled)
@@ -1231,13 +1391,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 "                   WHERE r.owner_id = oq.owner_id "
                 f"                    AND r.status IN {op_status.sql_in_flight_list()} "
                 "                     AND r.params->>'retry_of_op' = oq.id::text)"
-                + BROADCAST_STOP_SOURCE_RETENTION_SQL, uid)
+                + BROADCAST_STOP_SOURCE_RETENTION_SQL + PENDING_OPERATION_RECEIPT_RETENTION_SQL, uid)
             tail = str(res).rsplit(" ", 1)[-1]
             deleted = int(tail) if tail.isdigit() else 0
             return _json_resp({"ok": True, "deleted": deleted})
         except Exception as e:
             log.warning("clear_operations uid=%d: %s", uid, e)
-            return _err("Не удалось очистить", 500)
+            return _owner_reason.response(e, fallback="Не удалось очистить")
 
     async def pause_operations(request: web.Request) -> web.Response:
         """Приостановить ОЧЕРЕДЬ: pending → paused.
@@ -1253,31 +1413,22 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            res = await pool.execute(
-                # acct_wait_since=NULL — см. пояснение у паузы одной операции:
-                # время под паузой не идёт в предел ожидания свободного флота.
-                "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
-                "WHERE owner_id=$1 AND status='pending'", uid)
-            tail = str(res).rsplit(" ", 1)[-1]
-            paused = int(tail) if tail.isdigit() else 0
-            # Идущие доигрывают текущий проход — и дальше встают на паузу, а не
-            # начинаются заново. Без этой отметки «Пауза» отпускалась на
-            # первом же деплое или сбросе зависшей (см. schema_v249).
-            marked = 0
-            try:
-                _m = await pool.execute(
+            # Queue state and its durable stop intent must commit together.
+            async with pool.acquire() as conn, conn.transaction():
+                res = await conn.execute(
+                    "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
+                    "WHERE owner_id=$1 AND status='pending'", uid)
+                marker = await conn.execute(
                     "UPDATE operation_queue SET pause_requested=TRUE "
                     f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
                     "AND NOT pause_requested", uid)
-                _mt = str(_m).rsplit(" ", 1)[-1]
-                marked = int(_mt) if _mt.isdigit() else 0
-            except Exception as _me:
-                log.warning("pause_operations mark uid=%d: %s", uid, _me)
+                paused = int(res.rsplit(" ", 1)[-1])
+                marked = int(marker.rsplit(" ", 1)[-1])
             return _json_resp({"ok": True, "paused": paused,
                                "pause_requested": marked})
         except Exception as e:
             log.warning("pause_operations uid=%d: %s", uid, e)
-            return _err("Не удалось приостановить", 500)
+            return _owner_reason.response(e, fallback="Не удалось приостановить")
 
     async def resume_operations(request: web.Request) -> web.Response:
         """Возобновить приостановленные: paused → pending (воркер подхватит).
@@ -1289,32 +1440,21 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            res = await pool.execute(
-                "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
-                "pause_requested=FALSE "
-                "WHERE owner_id=$1 AND status='paused'", uid)
-            tail = str(res).rsplit(" ", 1)[-1]
-            resumed = int(tail) if tail.isdigit() else 0
-            # Снять намерение и с тех, кто всё это время шёл: «Старт» значит
-            # «работаем дальше», иначе они встали бы на паузу на следующем
-            # тике поллера — уже после того, как владелец её отменил.
-            unmarked = 0
-            try:
-                _u = await pool.execute(
+            async with pool.acquire() as conn, conn.transaction():
+                res = await conn.execute(
+                    "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
+                    "pause_requested=FALSE "
+                    "WHERE owner_id=$1 AND status='paused'", uid)
+                marker = await conn.execute(
                     "UPDATE operation_queue SET pause_requested=FALSE "
                     "WHERE owner_id=$1 AND pause_requested", uid)
-                _ut = str(_u).rsplit(" ", 1)[-1]
-                unmarked = int(_ut) if _ut.isdigit() else 0
-            except Exception as _ue:
-                log.warning("resume_operations unmark uid=%d: %s", uid, _ue)
-            # unmarked — сколько идущих операций перестали ждать паузы: без
-            # этого числа интерфейс говорил «нет приостановленных», хотя
-            # тормоз с идущих он только что снял.
+                resumed = int(res.rsplit(" ", 1)[-1])
+                unmarked = int(marker.rsplit(" ", 1)[-1])
             return _json_resp({"ok": True, "resumed": resumed,
                                "unmarked": unmarked})
         except Exception as e:
             log.warning("resume_operations uid=%d: %s", uid, e)
-            return _err("Не удалось возобновить", 500)
+            return _owner_reason.response(e, fallback="Не удалось возобновить")
 
     async def retry_operation(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1468,9 +1608,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("retry_operation op_id=%d uid=%d", op_id, uid)
-            return _err("Не удалось повторить", 500)
+            return _owner_reason.response(exc, fallback="Не удалось повторить")
 
     async def operations_retry_failed(request: web.Request) -> web.Response:
         """Перезапустить все недоведённые операции разом.
@@ -1518,6 +1658,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if not candidates:
                 if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
                     return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+                if await _obus.has_restore_review_hold(pool, uid, 7 * 24):
+                    return _err(op_status.RESTORE_REVIEW_MESSAGE, 409)
                 return _json_resp({"ok": True, "retried": 0,
                                    "note": "Недоведённых операций за неделю нет"})
         except Exception:
@@ -1631,30 +1773,43 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            op_id = int(request.match_info["op_id"])
-        except (KeyError, ValueError):
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
             return _err("Неверный идентификатор операции", 400)
-        owns = await _safe_fetchrow(pool,
-            "SELECT op_type, label FROM operation_queue WHERE id=$1 AND owner_id=$2",
-            op_id, uid)
-        if not owns:
-            return _err("Операция не найдена", 404)
         only_errors = (request.query.get("status") or "").strip().lower() in (
             "error", "failed", "fail")
+        # A pruned journal is unavailable even while its batch deletion leaves
+        # residual rows. Read ownership, marker and rows in the same snapshot.
+        outcome_f = _outcomes.parse_codes(request.query.get("outcome"))
         cap = 50000
         try:
-            rows = await pool.fetch(
-                "SELECT step_num, target, status, message, created_at "
-                "FROM operation_log WHERE op_id=$1"
+            exported = await pool.fetch(
+                "SELECT owned.op_type, owned.journal_pruned, page.* "
+                "FROM (SELECT id, op_type, journal_pruned FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2) owned "
+                "LEFT JOIN LATERAL ("
+                "SELECT id AS entry_id, step_num, target, status, message, created_at, "
+                f"{_outcomes.sql_outcome()} AS outcome "
+                "FROM operation_log WHERE op_id=owned.id AND owned.journal_pruned IS NOT TRUE"
                 + (" AND lower(status) IN ('error','failed','fail')" if only_errors else "")
-                + " ORDER BY step_num, id LIMIT $2", op_id, cap + 1)
-        except Exception:
+                + (f" AND {_outcomes.sql_outcome()} = ANY($4::text[])" if outcome_f else "")
+                + " ORDER BY step_num,id LIMIT $3) page ON true "
+                "ORDER BY page.step_num,page.entry_id", op_id, uid, cap + 1 if outcome_f is not None else 0,
+                *([list(outcome_f)] if outcome_f else []))
+        except Exception as exc:
             log.exception("operation_log_export op=%s", op_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+        if not exported:
+            return _err("Операция не найдена", 404)
+        if outcome_f is None:
+            return _err("Неизвестный код итога", 400)
+        owns = exported[0]
+        if owns["journal_pruned"]:
+            return _err("Срок хранения журнала истёк. CSV недоступен.", 410)
+        rows = [row for row in exported if row["entry_id"] is not None]
         st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
                  "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
-        header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время"]
+        header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время", "Итог", "Код итога"]
         geo = owns.get("op_type") in GEO_CHANNEL_OPERATIONS
         if geo:
             header += ["ID созданного ресурса", "ID цели плана", "Публичный адрес"]
@@ -1666,13 +1821,14 @@ def setup_routes(app: web.Application, pool) -> None:
             if receipt:
                 status_label = ("Создание записано" if receipt["channel_id"] else "Запись без чека создания")
             cells = [row["step_num"], safe_diagnostic_text(row["target"]), status_label,
-                     safe_diagnostic_text(message), str(row["created_at"] or "")]
+                     safe_diagnostic_text(message), str(row["created_at"] or ""),
+                     _outcomes.label(row.get("outcome")), row.get("outcome") or ""]
             if geo:
                 cells += [receipt[key] or "" for key in ("channel_id", "target_id", "label")] if receipt else ["", "", ""]
             data.append(cells)
         if len(rows) > cap:
-            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", ""]
-                        + (["", "", ""] if geo else []))
+            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", "",
+                         "", ""] + (["", "", ""] if geo else []))
         name = f"operation_{op_id}_{'errors' if only_errors else 'log'}.csv"
         return _csv_resp(name, header, data)
 
@@ -1686,28 +1842,80 @@ def setup_routes(app: web.Application, pool) -> None:
         args = [uid, project_id] if project_id else [uid]
         where = "owner_id=$1" + (project_predicate("") if project_id else "")
         is_json = request.query.get("format") == "json"
+        target_counts = request.query.get("target_counts") == "1"
+        if target_counts and not project_id:
+            return _err("Подсчёт целей доступен только для выбранного проекта", 400)
         try:
             cap = 50_000
             count_column = (
                 f", (SELECT COUNT(*) FROM operation_queue WHERE {where}) AS export_total"
                 if is_json else ""
             )
-            # Choose the bounded, ordered page before looking up its target
-            # errors. Counts and data in JSON share this statement's snapshot.
+            # Keep the existing export work and JSON field for historical
+            # error events; a pruned journal has no verified count. Latest target
+            # outcomes are opt-in and additionally
+            # bounded before any sort, in the same snapshot.
+            target_ctes = target_columns = target_joins = ""
+            if target_counts:
+                target_ctes = f""",
+                    small_scope AS MATERIALIZED (
+                        SELECT id, journal_pruned FROM selected LIMIT 101
+                    ), scope_budget AS MATERIALIZED (
+                        SELECT count(*) <= 100 AS allowed FROM small_scope
+                    ), receipt_prefix AS MATERIALIZED (
+                        SELECT ol.* FROM (
+                            SELECT id FROM small_scope
+                            WHERE journal_pruned IS NOT TRUE AND (SELECT allowed FROM scope_budget)
+                        ) active_scope CROSS JOIN LATERAL (
+                            SELECT op_id, target, status, created_at, id
+                            FROM operation_log WHERE op_id=active_scope.id LIMIT 2001
+                        ) ol LIMIT 2001
+                    ), receipt_budget AS MATERIALIZED (
+                        SELECT count(*) <= 2000 AS allowed FROM receipt_prefix
+                    ), latest_targets AS (
+                        SELECT DISTINCT ON (ol.op_id,ol.target) ol.op_id, lower(btrim(ol.status)) AS state
+                        FROM receipt_prefix ol
+                        WHERE (SELECT allowed FROM receipt_budget)
+                          AND btrim(ol.target) <> '' AND lower(btrim(COALESCE(ol.status,''))) <> 'info'
+                          {_obus.REAL_TARGET_SQL.replace("target", "ol.target")}
+                        ORDER BY ol.op_id, ol.target, ol.created_at DESC, ol.id DESC
+                    ), target_totals AS (
+                        SELECT op_id,
+                               count(*) FILTER (WHERE state IN ('error','failed','fail','timeout')) AS failed
+                        FROM latest_targets GROUP BY op_id
+                    )"""
+                target_columns = """
+                    , CASE WHEN scope_budget.allowed AND receipt_budget.allowed
+                           AND NOT oq.targets_unverified THEN tt.failed END AS failed_targets
+                    , CASE WHEN NOT scope_budget.allowed THEN 'operation_limit'
+                           WHEN NOT receipt_budget.allowed THEN 'receipt_limit'
+                           WHEN oq.targets_unverified OR tt.op_id IS NULL THEN 'unverified'
+                           ELSE 'observed' END AS failed_targets_state"""
+                target_joins = """
+                    CROSS JOIN scope_budget CROSS JOIN receipt_budget
+                    LEFT JOIN target_totals tt ON tt.op_id=oq.id"""
+            target_policy = (
+                ", (journal_pruned IS TRUE OR COALESCE(result->'journal_unavailable'='true'::jsonb,FALSE))"
+                " AS targets_unverified" if target_counts else ""
+            )
             rows = await pool.fetch(
                 f"""WITH selected AS MATERIALIZED (
                         SELECT id, op_type, label, status, total_items, done_items,
-                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at
+                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at,
+                               COALESCE(journal_pruned, FALSE) AS journal_pruned{target_policy}
                         FROM operation_queue WHERE {where}
                         ORDER BY created_at DESC, id DESC LIMIT ${len(args) + 1}
                     ), failures AS (
                         SELECT ol.op_id, COUNT(*) AS n
                         FROM selected JOIN operation_log ol ON ol.op_id=selected.id
-                        WHERE ol.status='error' {_obus.REAL_TARGET_SQL}
+                        WHERE selected.journal_pruned IS NOT TRUE AND ol.status='error' {_obus.REAL_TARGET_SQL}
                         GROUP BY ol.op_id
-                    )
-                    SELECT oq.*, COALESCE(f.n, 0) AS err_cnt{count_column}
-                    FROM selected oq LEFT JOIN failures f ON f.op_id=oq.id
+                    ){target_ctes}
+                    SELECT oq.id, oq.op_type, oq.label, oq.status, oq.total_items, oq.done_items,
+                           oq.retry_count, oq.created_at, oq.finished_at, oq.journal_pruned,
+                           CASE WHEN oq.journal_pruned IS NOT TRUE THEN COALESCE(f.n, 0) END
+                               AS err_cnt{count_column}{target_columns}
+                    FROM selected oq LEFT JOIN failures f ON f.op_id=oq.id {target_joins}
                     ORDER BY oq.created_at DESC, oq.id DESC""",
                 *args, cap if is_json else cap + 1,
             )
@@ -1719,7 +1927,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     "total": total,
                     "truncated": total > len(rows),
                 })
-            header = ["ID", "Тип", "Метка", "Статус", "Всего", "Сделано", "Ошибок целей",
+            header = ["ID", "Тип", "Метка", "Статус", "Всего", "Сделано", "Ошибок в журнале (записей)",
                       "Создано", "Завершено", "Повторов запуска"]
             data = [[
                 r["id"], _obus.OP_REGISTRY.get(r["op_type"], {}).get("description") or r["op_type"],
@@ -1727,13 +1935,23 @@ def setup_routes(app: web.Application, pool) -> None:
                 r["total_items"] or 0, r["done_items"] or 0, r["err_cnt"],
                 str(r["created_at"] or ""), str(r["finished_at"] or ""), r["retry_count"],
             ] for r in rows[:cap]]
+            if target_counts:
+                header += ["Ошибочных целей по журналу", "Подсчёт целей"]
+                labels = {
+                    "operation_limit": "Лимит операций",
+                    "receipt_limit": "Лимит строк журнала",
+                    "unverified": "Не подтверждено",
+                    "observed": "По последним записям",
+                }
+                for cells, row in zip(data, rows):
+                    cells.extend((row["failed_targets"], labels[row["failed_targets_state"]]))
             if len(rows) > cap:
                 data.append(["", "", f"Выгрузка неполная: показаны последние {cap:,} операций.".replace(",", " ")]
                             + [""] * (len(header) - 3))
             return _csv_resp("operations.csv", header, data)
-        except Exception:
+        except Exception as exc:
             log.exception("operation_export")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def prelaunch_intelligence(request: web.Request) -> web.Response:
         """Прогноз перед запуском: риск, время, вероятность успеха, кем запускать.
@@ -1769,9 +1987,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import intelligence_engine as _ie
             intel = await _ie.get_pre_launch_intelligence(pool, uid, op_type, items)
-        except Exception:
+        except Exception as exc:
             log.exception("prelaunch uid=%s op=%s", uid, op_type)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         risk = intel.risk
         pred = intel.prediction
         return _json_resp({
@@ -1827,7 +2045,41 @@ def setup_routes(app: web.Application, pool) -> None:
             },
         })
 
+    async def operations_health(request: web.Request) -> web.Response:
+        """Сводка сбоев операций владельца за 1 или 7 дней (services/operation_health)."""
+        from services import operation_health as health
+        from services.op_worker import _EXECUTOR_DEAD_S, stuck_after_s
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        days = validate_integer(request.query.get("days") or "1", min_val=1, max_val=7)
+        if days not in health.PERIOD_DAYS:
+            return _err("Период — 1 или 7 дней", 400)
+        counts = await _safe_fetch(pool, health.COUNTS_SQL, uid, days)
+        in_flight = await _safe_fetch(pool, health.IN_FLIGHT_SQL, uid, int(_EXECUTOR_DEAD_S))
+        no_outcome = await _safe_fetch(pool, health.NO_OUTCOME_SQL, uid, days)
+        errors = await _safe_fetch(pool, health.TOP_ERRORS_SQL, uid, days)
+        for e in errors:
+            e["error"] = safe_diagnostic_text(e.get("error")) or ""
+
+        def label(op_type: str) -> str:
+            return (_obus.OP_REGISTRY.get(op_type) or {}).get("description") or op_type
+
+        report = health.summarize(counts, health.stuck_ids(in_flight, stuck_after_s),
+                                  no_outcome, errors, label)
+        report["reasons"] = health.target_reasons(
+            await _safe_fetch(pool, health.TARGET_REASONS_SQL, uid, days), label)
+        bg = await _safe_fetch(pool, health.BACKGROUND_SQL, uid, days)
+        for b in bg:
+            b["error"] = safe_diagnostic_text(b.get("error")) or ""
+        report["background"] = health.background(bg)
+        report["days"] = days
+        return _json_resp(report)
+
     app.router.add_get("/api/miniapp/operations", operations)
+    app.router.add_get("/api/miniapp/operations/health", operations_health)
+    app.router.add_get("/api/miniapp/operations/warmup_sessions", warmup_sessions)
     app.router.add_get("/api/miniapp/prelaunch", prelaunch_intelligence)
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)
@@ -1930,9 +2182,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "editable_keys": sorted(editable_keys),
                                "total_items": int(row["total_items"] or 0),
                                "can_clone": can, "why": why})
-        except Exception:
+        except Exception as exc:
             log.exception("operation_editable")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def clone_operation(request: web.Request) -> web.Response:
         """«Повторить с правками»: та же операция заново, с поправленными полями.
@@ -1985,9 +2237,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err(f"Тип операции «{row['op_type']}» больше не поддерживается — "
                             "копию запустить нельзя", 400)
             return _json_resp({"ok": True, "new_id": new_id})
-        except Exception:
+        except Exception as exc:
             log.exception("clone_operation")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def retry_operation_targets(request: web.Request) -> web.Response:
         """Повтор ТОЛЬКО по упавшим целям операции.
@@ -2019,21 +2271,41 @@ def setup_routes(app: web.Application, pool) -> None:
                 raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
+        # Необязательное тело {"outcomes": ["flood_wait", "error"]} (R3): в
+        # повтор идут только цели с этими кодами итога. Без тела — все
+        # цели с ошибкой, как раньше.
+        outcomes: tuple[str, ...] = ()
+        if request.can_read_body:
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                return _err("Неверный JSON", 400)
+            raw = body.get("outcomes") if isinstance(body, dict) else None
+            if raw is not None and not isinstance(raw, list):
+                return _err("Итоги для повтора переданы не списком", 400)
+            parsed = _outcomes.parse_retry_codes(raw)
+            if parsed is None or len(parsed) > len(_outcomes.CODES) + 1:
+                return _err("Неизвестный код итога", 400)
+            outcomes = parsed
         try:
             # Скоуп держит сам движок: submit_retry_failed сверяет owner_id
             # исходной операции и отвечает «Операция не найдена» на чужую.
-            res = await _obus.submit_retry_failed(pool, uid, op_id)
-        except Exception:
+            res = await _obus.submit_retry_failed(
+                pool, uid, op_id, outcomes or None, reuse_live=True)
+        except Exception as exc:
             log.exception("retry_operation_targets op_id=%d uid=%d", op_id, uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not res.get("ok"):
             reason = str(res.get("reason") or "Повторять нечего")
             # 404 только для «не найдена»: остальное — осознанный отказ по
             # делу, и для экрана это разные случаи.
             status = 503 if res.get("code") == 503 else (404 if "не найдена" in reason.lower() else 409)
             return _err(reason, status)
-        return _json_resp({"ok": True, "op_id": res.get("op_id"),
-                           "count": int(res.get("count") or 0)})
+        out = {"ok": True, "op_id": res.get("op_id"),
+               "count": int(res.get("count") or 0), "outcomes": list(outcomes)}
+        if res.get("duplicate"):
+            out["duplicate"] = True
+        return _json_resp(out)
 
     app.router.add_get("/api/miniapp/operation/{op_id}/editable", operation_editable)
     app.router.add_post("/api/miniapp/operation/{op_id}/clone", clone_operation)

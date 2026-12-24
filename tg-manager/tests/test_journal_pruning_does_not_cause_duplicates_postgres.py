@@ -188,6 +188,51 @@ def test_bulk_retry_does_not_offer_a_pruned_operation(pool):
         "операция с убранным журналом попала в массовый повтор — это дубли")
 
 
+def test_an_interrupted_prune_is_finished_on_the_next_pass(pool):
+    """Отметка стоит, а строки остались (удаление прервалось или упёрлось в
+    потолок за проход): следующий проход их добирает. Раньше выборка брала
+    только journal_pruned = FALSE, и к такому журналу уборка не возвращалась."""
+    marked = _run(_op(pool, "done", age_days=90))
+    _run(pool.execute(
+        "UPDATE operation_queue SET journal_pruned = TRUE WHERE id=$1", marked))
+    fresh = _run(_op(pool, "partial", age_days=1))
+
+    deleted, err = _run(db_maintenance_prune(pool))
+    assert err is None, err
+    assert _run(_journal_rows(pool, marked)) == 0, (
+        "остаток журнала помеченной операции не убран — он будет лежать вечно")
+    assert deleted >= 1
+    assert _run(_journal_rows(pool, fresh)) == 1, "заодно убрали свежий журнал"
+    assert _run(pool.fetchval(
+        "SELECT journal_pruned FROM operation_queue WHERE id=$1", fresh)) is False
+
+
+def test_a_marked_operation_that_is_still_running_keeps_its_journal(pool):
+    """Отметку ставит и восстановление из копии. Журнал идущей операции с
+    отметкой уборка не трогает: по нему она идёт прямо сейчас."""
+    op_id = _run(_op(pool, "running", age_days=90))
+    _run(pool.execute(
+        "UPDATE operation_queue SET journal_pruned = TRUE WHERE id=$1", op_id))
+    _, err = _run(db_maintenance_prune(pool))
+    assert err is None, err
+    assert _run(_journal_rows(pool, op_id)) == 1
+
+
+def test_leftovers_go_together_with_a_new_batch(pool):
+    """Остаток и новая устаревшая операция убираются в одном проходе."""
+    marked = _run(_op(pool, "done", age_days=90))
+    _run(pool.execute(
+        "UPDATE operation_queue SET journal_pruned = TRUE WHERE id=$1", marked))
+    old = _run(_op(pool, "done", age_days=90))
+
+    _, err = _run(db_maintenance_prune(pool))
+    assert err is None, err
+    assert _run(_journal_rows(pool, marked)) == 0
+    assert _run(_journal_rows(pool, old)) == 0
+    assert _run(pool.fetchval(
+        "SELECT journal_pruned FROM operation_queue WHERE id=$1", old)) is True
+
+
 def db_maintenance_prune(pool):
     from services import db_maintenance
 

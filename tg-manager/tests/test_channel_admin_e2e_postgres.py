@@ -121,8 +121,17 @@ def pool():
             "INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username) "
             "VALUES($1,$2,$3,'Мебель Экспресс','mebel_express')", OWNER, acc, CID)
     _run(_seed())
-    yield p
-    _run(p.close())
+    try:
+        yield p
+    finally:
+        try:
+            # Не оставлять задания этого стенда следующему тесту реального воркера.
+            _run(p.execute(
+                "DELETE FROM operation_queue WHERE owner_id=$1 AND op_type='mass_publish'",
+                OWNER,
+            ))
+        finally:
+            _run(p.close())
 
 
 @pytest.fixture()
@@ -304,7 +313,8 @@ def test_miniapp_routes_over_real_db(pool, stubs, monkeypatch):
         from services import va_references as vr
         base = datetime.now(timezone.utc) - timedelta(days=3)
 
-        async def _read(pool_, owner_id, channel_id, uname):
+        async def _read(pool_, owner_id, channel_id, uname, *, allow_join):
+            assert allow_join is True  # Normal add may join, unlike the read-only recheck.
             return {"title": "Конкурент", "members_count": 900, "recent": [
                 {"id": i, "text": f"Пост номер {i}. Полезный разбор.", "views": 100 + i,
                  "date": base + timedelta(hours=8 * i)} for i in range(9)]}

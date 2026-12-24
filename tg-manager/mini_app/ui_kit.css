@@ -42,7 +42,9 @@
 .ui-seg{display:inline-flex;gap:2px;padding:2px;margin:0 0 var(--ui-s3);background:var(--ui-surface-2);border:1px solid var(--ui-line);border-radius:var(--ui-r-sm)}
 .ui-seg-btn{min-height:32px;padding:0 var(--ui-s3);border:0;border-radius:8px;background:transparent;color:var(--ui-muted);font:inherit;font-size:var(--ui-fs-sm);font-weight:var(--ui-fw-b);cursor:pointer}
 .ui-seg-btn.on{background:var(--ui-surface);color:var(--ui-text);box-shadow:0 1px 2px rgba(0,0,0,.25)}
-.ui-link{display:inline-flex;align-items:center;min-height:32px;font-size:var(--ui-fs-sm);color:var(--ui-accent);cursor:pointer;white-space:nowrap}
+/* min-width наравне с min-height: ссылка из одного знака («⟳») давала
+   коробку 10px по ширине, и палец в неё не попадал. */
+.ui-link{display:inline-flex;align-items:center;justify-content:center;min-height:32px;min-width:32px;font-size:var(--ui-fs-sm);color:var(--ui-accent);cursor:pointer;white-space:nowrap}
 .ui-group{margin-top:var(--ui-s3);padding-top:var(--ui-s3);border-top:1px solid var(--ui-line)}
 .ui-group-hdr{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-s2);margin-bottom:var(--ui-s2)}
 .ui-group-title{font-size:var(--ui-fs-sm);font-weight:var(--ui-fw-b);color:var(--ui-muted)}
@@ -305,16 +307,6 @@
 .acc-surv > summary{cursor:pointer;font-weight:var(--ui-fw-b);align-items:baseline;white-space:nowrap}
 .acc-surv-flag{margin-left:auto;font-weight:400;font-size:var(--ui-fs-sm);overflow:hidden;text-overflow:ellipsis}
 .acc-surv-body{margin-top:6px}
-
-/* ── Главные сценарии (экран «Разделы», #moreFocus) ─────────────────────── */
-.ui-scn-list{display:flex;flex-direction:column;gap:var(--ui-s2);padding:var(--ui-s2) var(--ui-s4) 0}
-.ui-sec-title{font-size:var(--ui-fs-sm);font-weight:var(--ui-fw-b);color:var(--ui-muted);margin:var(--ui-s1) 0 0}
-.ui-scn{display:flex;align-items:center;gap:var(--ui-s3);min-height:60px;padding:var(--ui-s3) var(--ui-s4);border-radius:var(--ui-r);background:var(--ui-surface);border:1px solid var(--ui-line);cursor:pointer;-webkit-tap-highlight-color:transparent}
-.ui-scn:active{background:var(--ui-surface-2)}
-.ui-scn-ico{flex:0 0 auto;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:var(--ui-r-sm);background:var(--ui-surface-2);font-size:var(--ui-fs-xl)}
-.ui-scn-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
-.ui-scn-body b{font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-text)}
-.ui-scn-body span{font-size:var(--ui-fs-sm);color:var(--ui-muted)}
-.ui-scn-go{flex:0 0 auto;font-size:var(--ui-fs-xl);color:var(--ui-muted)}
-.ui-scn-all{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin:var(--ui-s3) var(--ui-s4) var(--ui-s1);padding:0 var(--ui-s4);border-radius:var(--ui-r);border:1px dashed var(--ui-line);font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-accent);cursor:pointer}
-.ui-scn-cnt{font-size:var(--ui-fs-sm);font-weight:var(--ui-fw);color:var(--ui-muted)}
+/* Строка-галочка как зона нажатия: подпись поля (`label.field-note`) и <label>
+   внутри <li> строчные, и `.chk-row{min-height:40px}` на них не действует. */
+.tap-label,label.field-note.chk-row{display:flex;align-items:center;gap:8px;cursor:pointer}

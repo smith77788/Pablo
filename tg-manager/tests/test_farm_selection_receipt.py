@@ -1,5 +1,6 @@
 """Bounded reporting only: all pools and Telegram interactions are synthetic."""
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,9 +8,14 @@ import pytest
 from services import op_screen, resource_farm_ops as ops
 
 
+_NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+_POST_SNAPSHOT = dict(kind="channel", status="ready", tg_id=100,
+                      next_post_at=_NOW, updated_at=_NOW, last_error=None)
+
+
 @pytest.mark.parametrize(("due", "expected"), [
     ([], "В выборку на этот запуск не попали ресурсы для публикаций или проверок ботов."),
-    ([{"id": 9, "creator_acc_id": 7, "backup_acc_id": None}],
+    ([{"id": 9, "creator_acc_id": 7, "backup_acc_id": None, **_POST_SNAPSHOT}],
      "В выборке к публикации или проверке бота: 1."),
 ])
 def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypatch, due, expected):
@@ -35,6 +41,8 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
             assert "next_post_at" in sql and "last_error" in sql and args[:2] == (9, 6 * 3600.0)
             assert "next_post_at <= now()" in sql and "удалён из флота" in args[2]
             self.steps.append("existing_defer")
+            assert args[3] == 5 and args[12] == 88
+            return "UPDATE 1"
 
     pool = Pool()
     def deny(*args, **kwargs):
@@ -90,21 +98,29 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
                 return []
             if "kind IN ('channel','group')" in sql:
                 return [{"id": 9, "creator_acc_id": 7, "profile_id": None,
-                         "backup_acc_id": 8 if reason == "backup_ineligible" else None}]
+                         "backup_acc_id": 8 if reason == "backup_ineligible" else None,
+                         **_POST_SNAPSHOT}]
             assert "b.kind='bot'" in sql
             return []
 
         async def execute(self, sql, *args):
-            if "ANY($1::bigint[])" in sql:
+            if "FROM unnest($4::bigint[]" in sql:
                 # lease_denied: аренда занята другой операцией. Сдвигаем срок
                 # вперёд (без last_error, пачкой), иначе ресурс остаётся
                 # просроченным и планировщик каждые 15 минут плодит пустую
                 # операцию, пока аренда занята.
-                assert "next_post_at" in sql and args[0] == [9]
+                assert "next_post_at" in sql and "last_error" not in sql
+                assert 1200 <= args[0] <= 2400
+                assert args[1:] == (5, 88, [9], [_NOW], [_NOW], ["channel"], ["ready"], [100], [7], [None])
+                assert "q.owner_id = $2" in sql and "q.status = 'running'" in sql
+                assert "q.pause_requested IS NOT TRUE" in sql and "q.requires_approval IS NOT TRUE" in sql
+                assert "r.next_post_at = seen.slot" in sql and "r.updated_at = seen.version" in sql
                 events.append("lease defer")
             else:
                 assert "next_post_at" in sql and "last_error" in sql and args[0] == 9
                 events.append("original defer")
+                assert args[3] == 5 and args[12] == 88
+                return "UPDATE 1"
 
     eligible = reason in {"lease_denied","notext","dup"}
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[{"id":7}] if eligible else []))

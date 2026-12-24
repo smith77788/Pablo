@@ -24,7 +24,9 @@ import inspect
 import pathlib
 
 from database import db
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 
 def _run(coro):
@@ -78,9 +80,8 @@ def test_broadcast_executor_skips_suspects():
 
 
 def test_network_broadcast_skips_suspects():
-    from services import op_worker
 
-    src = pathlib.Path(op_worker.__file__).read_text()
+    src = worker_source()  # ядро и драйверы (R7)
     picks = [ln for ln in src.splitlines()
              if "SELECT user_id FROM bot_users" in ln]
     assert picks, "отбор адресатов из bot_users исчез — проверьте тест"

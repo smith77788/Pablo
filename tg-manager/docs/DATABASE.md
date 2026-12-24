@@ -70,6 +70,15 @@ CREATE INDEX idx_audit_account ON operation_audit(account_id);
 - После миграций проверяются критичные таблицы. По умолчанию их отсутствие —
   ERROR в лог (падать нельзя: получился бы цикл перезапусков); `SCHEMA_STRICT=1`
   превращает это в отказ старта.
+- До подключения к базе старт сверяет файлы `schema*.sql` сборки с
+  `schema_checksums.txt` (`database/migration_manifest.check_shipped_migrations`,
+  вызов из `main._create_pool_resilient`). Изменённый, удалённый или не вписанный
+  файл — отказ старта с перечнем файлов и тем, что делать; без повторов
+  подключения. Такую сборку не пропускает CI (`tests/test_migrations_are_frozen.py`),
+  так что отказ возможен лишь при сборке в обход CI; пока идёт старт,
+  `/health/ready` отвечает 503, и платформа оставляет прежнюю версию.
+  `SCHEMA_CHECKSUMS_CHECK=warn` временно сводит отказ к ERROR в журнале. Нет
+  манифеста в сборке — предупреждение и обычный старт.
 - Baseline (`database/baseline/baseline.sql` + `baseline.manifest`, снят
   2026-11-01 на `schema_v261`, покрывает все 273 файла): на **заведомо чистой**
   базе — пустой журнал И нет `tg_accounts` — применяется снимок схемы, а

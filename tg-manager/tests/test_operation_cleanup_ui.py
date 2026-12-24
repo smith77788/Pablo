@@ -1,8 +1,10 @@
 """Уборка требует выбрать цели и подтвердить серверный план."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -89,10 +91,15 @@ def test_targeted_recovery_keeps_exact_id_and_discards_late_list():
         pytest.skip("нужен node")
     script = """
 const assert = require('node:assert/strict');
-const box = {};
+const box = {isConnected:true};
+const modal = {classList:{contains: name => name==='show'}};
 const pending = [];
-let RMCH_ROWS = [], RMCH_TOTAL = 0;
-const document = {getElementById: () => box};
+const document = {getElementById: id => id==='rmChList'?box:modal, addEventListener(){}};
+const window = {addEventListener(){}};
+const TK = 'fixture-token';
+const auth = {};
+const _editorAuth = () => auth;
+const retryCall = () => '';
 const showModal = () => {};
 const empty = (...parts) => parts.join(' ');
 const esc = String, escJs = String;
@@ -148,6 +155,20 @@ def test_cleanup_confirms_exact_targets_in_chromium():
     assert run.returncode == 0, run.stderr
 
 
+
+def test_removed_channel_page_retry_keeps_the_loaded_catalogue_in_chromium():
+    if not shutil.which("node") or not os.getenv("CHROME_BIN"):
+        pytest.skip("нужен локальный Chromium")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", "--test", "--test-name-pattern=recovery catalogue retries",
+         "deploy/scripts/check_channel_card_identity_dom.mjs"],
+        cwd=root, env={**os.environ, "PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=85, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_stopped_publication_card_and_banner_offer_project_instead_of_retry():
     node = shutil.which("node")
     if not node:
@@ -176,6 +197,8 @@ const OPLOG_READ_INITIAL = new WeakMap();
 let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0, OPDET_STOP = null, OPDET_REPORT;
 let OPLOG_T, OPLOG_ACC, OPLOG_ACC_NAME, OPLOG_TOTAL, OPLOG_COUNTS, OPLOG_LOADING, OPLOG_REV = 0;
 const TK = 'synthetic';
+const auth = Object.freeze({token:TK, proof:'synthetic-proof'});
+const _editorAuth = () => auth;
 const errRu = error => String(error), retryCall = () => '', errHtml = String;
 let openedProject;
 const openNetworkBuilder = id => { openedProject = id; };
@@ -377,7 +400,7 @@ Object.defineProperty(control('[data-cleanup-review]'), 'innerHTML', {set() {
 }});
   assert.equal(focused, control('[data-cleanup-summary]'));
   assert.match(body.innerHTML, /500 к применению · 500 пропущено/);
-  assert.equal((reviewList.innerHTML.match(/class="row-name(?: [^"]*)?"/g) || []).length, 40);
+  assert.equal((reviewList.innerHTML.match(/class="row-name"/g) || []).length, 40);
   assert.equal(reviewPage.textContent, 'Страница 1 из 25');
   control('[data-cleanup-review-next]').onclick();
   assert.equal(reviewPage.textContent, 'Страница 2 из 25');
@@ -391,7 +414,7 @@ Object.defineProperty(control('[data-cleanup-review]'), 'innerHTML', {set() {
   assert.equal(reviewList.textContent, 'В этом срезе нет ресурсов.');
   await control('[data-cleanup-apply]').onclick();
   assert.deepEqual(submissions[3], {action:'disable', targets:ids.map(id => ({id, kind:'channel'})), token:'test'});
-  assert.equal((reviewList.innerHTML.match(/class="row-name(?: [^"]*)?"/g) || []).length, 40);
+  assert.equal((reviewList.innerHTML.match(/class="row-name"/g) || []).length, 40);
   assert.match(reviewList.innerHTML, /Пропущено · Идёт публикация/);
   outcome.value = 'yes';
   outcome.onchange();

@@ -269,7 +269,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "apply": "Перезапустить упавшие",
                 "priority": 96,
                 "icon": "❌",
-                "title": f"Разберите {n} упавших операций за сутки",
+                "title": f"Разберите {n} {plural(n, 'упавшую операцию', 'упавшие операции', 'упавших операций')} за сутки",
                 "reason": "Операции завершились ошибкой — откройте журнал, чтобы "
                 "увидеть причину и перезапустить.",
                 "cta": "Открыть операции",
@@ -323,7 +323,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "apply": "Назначить прокси",
                 "priority": 85,
                 "icon": "🛡️",
-                "title": f"Назначьте прокси {n} аккаунтам",
+                "title": f"Назначьте прокси {n} {plural(n, 'аккаунту', 'аккаунтам', 'аккаунтам')}",
                 "reason": "Аккаунты без выделенного IP делят отпечаток — это главный "
                 "сигнал для бана. Назначьте прокси для изоляции.",
                 "cta": "Открыть прокси",
@@ -341,7 +341,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "apply": "Проверить все прокси",
                 "priority": 83,
                 "icon": "🔌",
-                "title": f"{n} прокси не отвечают",
+                "title": f"{n} прокси {plural(n, 'не отвечает', 'не отвечают', 'не отвечают')}",
                 "reason": "Проверка показала мёртвые прокси — замените их, иначе "
                 "операции на этих IP будут падать.",
                 "cta": "Проверить пул",
@@ -359,7 +359,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "apply": "Прогреть все",
                 "priority": 78,
                 "icon": "🔥",
-                "title": f"Прогрейте {n} рисковых аккаунтов",
+                "title": f"Прогрейте {n} {plural(n, 'рисковый аккаунт', 'рисковых аккаунта', 'рисковых аккаунтов')}",
                 "reason": "У аккаунтов просело доверие — прогрев имитирует живое "
                 "поведение и снижает риск блокировки.",
                 "cta": "Открыть прогрев",
@@ -430,7 +430,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "id": "revive_silent_channels",
                 "priority": 55,
                 "icon": "🔔",
-                "title": f"{n} каналов замолчали на неделю",
+                "title": f"{n} {plural(n, 'канал замолчал', 'канала замолчали', 'каналов замолчали')} на неделю",
                 "reason": "Каналы без новых постов теряют охваты и вовлечённость — "
                 "алгоритм реже показывает. Опубликуйте пост или включите автопостинг.",
                 "cta": "Открыть каналы",
@@ -446,7 +446,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "apply": "Создать из каналов",
                 "priority": 52,
                 "icon": "🌐",
-                "title": f"Объедините {state['channels']} каналов в экосистему",
+                "title": f"Объедините {state['channels']} {plural(state['channels'], 'канал', 'канала', 'каналов')} в экосистему",
                 "reason": "Экосистема показывает здоровье, риски и связи всех "
                 "ресурсов в одном месте — не нужно проверять каждый по отдельности.",
                 "cta": "Открыть экосистемы",
@@ -464,7 +464,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "id": "connect_discovered_bots",
                 "priority": 82,
                 "icon": "🔌",
-                "title": f"Подключите {_disc} найденных ботов",
+                "title": f"Подключите {_disc} {plural(_disc, 'найденного бота', 'найденных ботов', 'найденных ботов')}",
                 "reason": "Эти боты уже есть на ваших аккаунтах — Infragram заберёт "
                 "их токены у @BotFather, и ими можно будет управлять.",
                 "cta": "Подключить",
@@ -569,7 +569,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "id": "fix_folder_link",
                 "priority": 66,
                 "icon": "📂",
-                "title": f"{n} папок без ссылки",
+                "title": f"{n} {plural(n, 'папка', 'папки', 'папок')} без ссылки",
                 "reason": "Папка собрана, но chatlist-ссылку выгрузить не удалось — "
                 "раздавать нечего. Повторите экспорт другим аккаунтом.",
                 "cta": "Открыть папки",
@@ -587,7 +587,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "id": "deploy_network",
                 "priority": 64,
                 "icon": "🧩",
-                "title": f"Разверните связку: {n} узлов ждут",
+                "title": f"Разверните связку: {n} {plural(n, 'узел ждёт', 'узла ждут', 'узлов ждут')}",
                 "reason": "Узлы связки в состоянии «ожидает» — каналы и чаты ещё не "
                 "созданы, админки не назначены. Разверните, чтобы схема заработала.",
                 "cta": "Открыть связки",
@@ -604,7 +604,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "id": "create_shared_folder",
                 "priority": 50,
                 "icon": "🗂",
-                "title": f"Соберите {state['channels']} каналов в общую папку",
+                "title": f"Соберите {state['channels']} {plural(state['channels'], 'канал', 'канала', 'каналов')} в общую папку",
                 "reason": "Одна ссылка на папку добавляет человеку сразу всю связку "
                 "каналов и чатов — вместо отдельного приглашения в каждый.",
                 "cta": "Открыть папки",
@@ -698,7 +698,7 @@ def build_suggestions(state: dict) -> list[dict]:
                 "id": "review_intent_hits",
                 "priority": 80,
                 "icon": "🔥",
-                "title": f"{n} сигналов о намерении за неделю",
+                "title": f"{n} {plural(n, 'сигнал', 'сигнала', 'сигналов')} о намерении за неделю",
                 "reason": "Сенсор поймал в переписке фразы-намерения — это готовые к "
                 "разговору контакты. Проверьте журнал, пока сигнал свежий.",
                 "cta": "Открыть сенсор",
@@ -929,10 +929,60 @@ _state_cache: dict[tuple[int, int], tuple[float, tuple[dict, dict]]] = {}
 _state_locks: dict[tuple[int, int], asyncio.Lock] = {}
 
 
+# Люди, которые ждут ответа, и прогноз по клиентам — самая тяжёлая часть:
+# list_threads читает ВСЕ разговоры, load_customers — всю базу клиентов.
+# Прод 14–17.12.2026: next_actions на промахе кэша 3,4–6 с. Эти счётчики
+# меняются медленно, поэтому у них свой кэш на 10 минут: устаревшее значение
+# отдаём сразу и пересчитываем в фоне, а на холодном старте ждём не дольше
+# _CONTACTS_WAIT_SEC — подсказки по людям появятся при следующем открытии.
+_CONTACTS_TTL_SEC = 600.0
+_CONTACTS_WAIT_SEC = 1.5
+_contacts_cache: dict[tuple[int, int], tuple[float, dict]] = {}
+_contacts_jobs: dict[tuple[int, int], asyncio.Task] = {}
+
+
+async def _refresh_contacts(pool: asyncpg.Pool, uid: int, key: tuple[int, int]) -> dict:
+    import time
+
+    try:
+        data = await _contact_state(pool, uid)
+        if len(_contacts_cache) > 5000:
+            _contacts_cache.clear()
+        _contacts_cache[key] = (time.monotonic(), data)
+        return data
+    finally:
+        _contacts_jobs.pop(key, None)
+
+
+async def _contacts_for(pool: asyncpg.Pool, uid: int, key: tuple[int, int]) -> dict:
+    import time
+
+    hit = _contacts_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _CONTACTS_TTL_SEC:
+        return hit[1]
+    job = _contacts_jobs.get(key)
+    if job is None or job.done():
+        job = asyncio.create_task(_refresh_contacts(pool, uid, key),
+                                  name=f"next_actions_contacts_{uid}")
+        _contacts_jobs[key] = job
+    if hit:
+        return hit[1]  # устаревшее, но мгновенно; свежее посчитается в фоне
+    try:
+        return await asyncio.wait_for(asyncio.shield(job), _CONTACTS_WAIT_SEC)
+    except asyncio.TimeoutError:
+        log.info("next_actions contacts still computing for uid=%s", uid)
+        return {}
+    except Exception as e:  # pragma: no cover - сбой источника
+        log.debug("next_actions contacts failed for uid=%s: %s", uid, e)
+        return {}
+
+
 def forget_state(uid: int) -> None:
     """Сбросить кэш состояния владельца: после действия подсказки устарели."""
     for key in [k for k in _state_cache if k[1] == int(uid)]:
         _state_cache.pop(key, None)
+    for key in [k for k in _contacts_cache if k[1] == int(uid)]:
+        _contacts_cache.pop(key, None)
 
 
 async def _cached_state(pool: asyncpg.Pool, uid: int) -> tuple[dict, dict]:
@@ -948,8 +998,8 @@ async def _cached_state(pool: asyncpg.Pool, uid: int) -> tuple[dict, dict]:
         hit = _state_cache.get(key)
         if hit and time.monotonic() - hit[0] < _STATE_TTL_SEC:
             return hit[1]
-        state = await _gather_state(pool, uid)
-        contacts = await _contact_state(pool, uid)
+        state, contacts = await asyncio.gather(
+            _gather_state(pool, uid), _contacts_for(pool, uid, key))
         if len(_state_cache) > 5000:  # память не растёт без предела
             _state_cache.clear()
             _state_locks.clear()

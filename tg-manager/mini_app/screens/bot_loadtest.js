@@ -25,20 +25,20 @@ async function openBotLoadtest(botId, botName) {
 
 function _ltIdleHtml() {
   return `
-    <div class="card u-mt-12">
-      <div class="card-body u-ta-center" style="padding:20px 16px">
-        <div class="u-mb-12" style="font-size:40px">🚀</div>
+    <div class="card" style="margin-top:12px">
+      <div class="card-body" style="text-align:center;padding:20px 16px">
+        <div style="font-size:40px;margin-bottom:12px">🚀</div>
         <div style="font-size:var(--fs-lg);font-weight:600;margin-bottom:8px">Проверьте, сколько выдержит ваш бот</div>
         <div class="hint" style="margin-bottom:16px">Нагрузка растёт ступенями (1→2→5→10→20→50 в секунду), пока бот не начнёт тормозить.</div>
-        <button class="btn btn-p u-text-lg u-w-100p" style="padding:12px" onclick="_ltStart()">Запустить тест</button>
+        <button class="btn btn-p" style="width:100%;font-size:var(--fs-lg);padding:12px" onclick="_ltStart()">Запустить тест</button>
       </div>
     </div>
-    <div class="card u-mt-8">
+    <div class="card" style="margin-top:8px">
       <div class="card-body" style="padding:12px 16px">
-        <div class="field-label u-mb-4">Дополнительно (необязательно)</div>
-        <div class="hint u-mb-8">Если у вебхука задан secret_token</div>
+        <div class="field-label" style="margin-bottom:4px">Дополнительно (необязательно)</div>
+        <div class="hint" style="margin-bottom:8px">Если у вебхука задан secret_token</div>
         <input id="ltSecret" class="inp" placeholder="webhook secret" autocomplete="off" style="margin-bottom:8px">
-        <div class="hint u-mb-8">Ваш chat_id — чтобы ответы бота приходили вам</div>
+        <div class="hint" style="margin-bottom:8px">Ваш chat_id — чтобы ответы бота приходили вам</div>
         <input id="ltChatId" class="inp" placeholder="chat_id" inputmode="numeric" autocomplete="off">
       </div>
     </div>`;
@@ -104,7 +104,7 @@ function _ltEvent(ev) {
   if (!log) return;
   if (ev.event === 'info') {
     const mode = ev.mode === 'webhook' ? 'вебхук' : 'Bot API (getMe)';
-    log.innerHTML = `<div class="hint u-mb-8">${esc(ev.bot)} · ${esc(mode)}</div>
+    log.innerHTML = `<div class="hint" style="margin-bottom:8px">${esc(ev.bot)} · ${esc(mode)}</div>
                      <div id="ltSteps"></div><div id="ltVerdict"></div>`;
   } else if (ev.event === 'step_start') {
     const el = document.getElementById('ltSteps');
@@ -132,9 +132,9 @@ function _ltEvent(ev) {
     _ltRunning = false;
     const el = document.getElementById('ltVerdict');
     if (el) {
-      el.innerHTML = `<div class="card u-mt-12">
-        <div class="card-body u-ta-center" style="padding:16px">
-          <div class="u-mb-8" style="font-size:28px">${ev.max_rps > 0 ? '✅' : '⚠️'}</div>
+      el.innerHTML = `<div class="card" style="margin-top:12px">
+        <div class="card-body" style="padding:16px;text-align:center">
+          <div style="font-size:28px;margin-bottom:8px">${ev.max_rps > 0 ? '✅' : '⚠️'}</div>
           <div style="font-size:var(--fs-lg);font-weight:600">${esc(ev.verdict)}</div>
         </div></div>
         <button class="btn btn-s" style="width:100%;margin-top:12px" onclick="openBotLoadtest(${_ltBotId},'${escJs(_ltBotName)}')">Повторить</button>`;
@@ -155,8 +155,8 @@ function _ltDone(msg) {
   }
   const log = document.getElementById('ltLog');
   if (log && !document.getElementById('ltVerdict')?.innerHTML) {
-    log.innerHTML += `<div class="card u-mt-12"><div class="card-body u-ta-center" style="padding:16px">
-      <div class="u-text-lg">${esc(msg)}</div></div></div>
+    log.innerHTML += `<div class="card" style="margin-top:12px"><div class="card-body" style="padding:16px;text-align:center">
+      <div style="font-size:var(--fs-lg)">${esc(msg)}</div></div></div>
       <button class="btn btn-s" style="width:100%;margin-top:12px" onclick="openBotLoadtest(${_ltBotId},'${escJs(_ltBotName)}')">Повторить</button>`;
   }
 }

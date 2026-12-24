@@ -32,6 +32,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _HANDLER = "bot/handlers/channel_factory.py"
@@ -63,7 +65,7 @@ def test_the_disabled_executor_really_refuses():
     """
     import ast
 
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     for node in ast.walk(ast.parse(ow)):
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.name == "_exec_bulk_edit_channels"):
@@ -246,7 +248,7 @@ def test_nothing_is_queued_when_there_are_no_channels(stand):
 
 def test_executor_accepts_what_the_bot_sends():
     """Ключи параметров обязаны совпадать с теми, что читает исполнитель."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     start = ow.index("async def _exec_bulk_chan_exec(")
     body = ow[start:start + 2500]
     for key in ("channel_acc_pairs", "approval_token", "value", "base_uname"):

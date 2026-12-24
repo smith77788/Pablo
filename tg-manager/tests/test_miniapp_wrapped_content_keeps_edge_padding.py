@@ -15,10 +15,11 @@
 """
 import pathlib
 import re
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / "mini_app"
-HTML = (APP / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 WRAPPERS = ["accTools", "botTools", "fpplBody", "audsegBody", "notaryCert",
             "webhookBody", "dmrBody", "expdetailBody"]
@@ -46,8 +47,7 @@ def test_wrappers_are_transparent_for_edge_rules():
 
 def test_sb_pass_rules_pad_buttons_fields_and_blocks():
     for sel in (".sb-pass > button", ".sb-pass > select", ".sb-pass > textarea",
-                # «Без класса» = без классов, кроме утилит u-… (ui_utils.css).
-                ".sb-pass > div:not([class]:where(:not([class^=\"u-\"]))):not([id])", ".sb-pass > .row",
+                ".sb-pass > div:not([class]):not([id])", ".sb-pass > .row",
                 ".sb-pass > .field"):
         assert sel in HTML, sel
     m = re.search(r"\.sb-pass > button,\.sb-pass > input[^{]*\{([^}]*)\}", HTML)

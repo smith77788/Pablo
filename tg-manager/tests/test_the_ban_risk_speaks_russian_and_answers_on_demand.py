@@ -90,22 +90,16 @@ def test_the_account_statuses_have_russian_names():
         )
 
 
-def test_the_door_exists_and_checks_ownership_before_the_engine():
-    assert "/api/miniapp/account/{acc_id}/ban_risk" in api_routes(), (
-        "нет двери к риску бана — спросить его по своей воле негде"
-    )
-    body = API[API.index("async def account_ban_risk("):]
-    body = body[:body.index("\n    app.router.add_get")]
-    # Докстринг объясняет, зачем нужна проверка, и сам называет движок:
-    # мерку порядка строим по КОДУ, а не по объяснению.
-    body = body[body.index('"""', body.index('"""') + 3) + 3:]
-    own = body.index("owner_id=$2")
-    engine = body.index("predict_ban_risk")
-    assert own < engine, (
-        "владение проверяется ПОСЛЕ движка — по чужому id вернётся чужая "
-        "активность"
-    )
-    assert "404" in body, "чужой аккаунт не отвергается как «не найден»"
+def test_the_door_uses_the_owned_snapshot():
+    assert "/api/miniapp/account/{acc_id}/ban_risk" in api_routes()
+    body = API[API.index("async def account_ban_risk("):].split("\n    app.router.add_get", 1)[0]
+    assert "predict_owned_ban_risk(pool, acc_id, uid)" in body
+    assert "if pred is None:" in body and "404" in body
+    query = ENGINE.split("async def predict_owned_ban_risk(", 1)[1].split(
+        "\nasync def predict_campaign_success(", 1
+    )[0]
+    assert query.count("await pool.fetchrow(") == 1
+    assert "a.owner_id=$2" in query and "j.owner_id=a.owner_id" in query
 
 
 def test_the_reasons_are_not_cut_on_the_way_out():
@@ -122,12 +116,23 @@ def test_a_failed_score_is_not_shown_as_calm():
     assert "d.failed" in SCREEN, "экран показал бы ноль баллов как спокойствие"
 
 
-def test_the_card_loads_with_the_account():
-    start = SCREEN.index("async function openAccount(")
-    body = SCREEN[start:SCREEN.index("\nasync function", start + 10)]
-    # Риск грузится в карточке, но НЕ до подтверждения ответа API
-    # (check_resource_workspace_dom: отклонённый id не должен дёргать ban_risk).
-    assert "loadAccBanRisk(accId" in body, (
-        "риск бана не грузится в карточке аккаунта"
-    )
-    assert 'id="acdBanRisk"' in SCREEN, "карточке риска негде показаться"
+def test_the_card_loads_risk_once_after_the_exact_account_response():
+    card = SCREEN.split("async function openAccount(", 1)[1].split("async function loadAccBanRisk(", 1)[0]
+    assert card.count("loadAccBanRisk(") == 1
+    slot = "const cardDepth = STACK.length"
+    retained = "const retained = () =>"
+    request = "loadAccBanRisk(id, retained, session)"
+    assert card.index("push('s-accdetail')") < card.index(slot) < card.index("await api(")
+    assert card.index("d?.account?.id !== id") < card.index('id="acdBanRisk"') < card.index(
+        retained
+    ) < card.index(request)
+    scope = card.split(retained, 1)[1].split(request, 1)[0]
+    assert "seq === _accCardSequence" in scope
+    assert "STACK[cardDepth-1] === 's-accdetail'" in scope
+    assert "authority()" in scope
+    authority = card.split("const authority = () =>", 1)[1].split("const active = () =>", 1)[0]
+    for predicate in ("!!session.token", "!!session.proof", "session.proof === _deviceProof",
+                      "session === _editorAuth()"):
+        assert predicate in authority
+    loader = SCREEN.split("async function loadAccBanRisk(", 1)[1].split("function openAccountSessions(", 1)[0]
+    assert "editorActive:()=>el.isConnected && isCurrent()" in loader

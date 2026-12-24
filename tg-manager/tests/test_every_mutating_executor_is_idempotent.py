@@ -49,6 +49,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -103,6 +105,9 @@ DOORS = {
                              "ref_id повтор пропускает)",
     'params["broadcast_id"]': "строка рассылки закрепляется в params, повтор "
                               "подключается к ней, а не заводит вторую",
+    "claim_create(": "создание группы сообщества: строка cb_create_receipts "
+                     "занимается ДО вызова Telegram (INSERT ... ON CONFLICT DO "
+                     "NOTHING), повтор видит её и второй группы не создаёт",
 }
 
 # Исполнители, которым повтор не вредит. Причина обязательна и проверяется:
@@ -162,8 +167,7 @@ HARMLESS = {
 
 
 def _read() -> str:
-    with open(SRC, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def _executors() -> dict[str, str]:
@@ -405,11 +409,27 @@ def test_every_listed_door_is_actually_used_by_someone(execs):
 
 def test_the_detector_would_notice_a_door_that_disappeared(execs):
     """Укус: у исполнителя с дверью её убираем — перепись обязана его назвать."""
-    guarded = next((n for n, b in execs.items() if _mutates(b) and _door(b)), None)
+    # Укусить можно только дверь, написанную в теле самого исполнителя: у
+    # обёртки (bulk_join → bulk_join_inner) дверь находится по вызову, и замена
+    # текста в обёртке её не уберёт. И после укуса тело должно оставаться
+    # кодом: дверь, которая стоит в строке импорта, замена превращает в мусор.
+    def _bite(body: str) -> str:
+        for token in DOORS:
+            body = body.replace(token, "СТЁРТО(")
+        return body
+
+    def _parses(text: str) -> bool:
+        try:
+            ast.parse(text)
+        except SyntaxError:
+            return False
+        return True
+
+    guarded = next((n for n, b in execs.items()
+                    if _mutates(b) and _door(b) and any(t in b for t in DOORS)
+                    and _parses(_bite(b))), None)
     assert guarded, "нет ни одного мутирующего исполнителя с дверью — нечем проверить"
-    bitten = execs[guarded]
-    for token in DOORS:
-        bitten = bitten.replace(token, "СТЁРТО(")
+    bitten = _bite(execs[guarded])
     assert _mutates(bitten) and _door(bitten) is None, (
         f"{guarded}: после удаления двери перепись его всё равно считает "
         "защищённым — значит она не проверяет ничего")

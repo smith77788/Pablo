@@ -24,9 +24,15 @@ async function fixture(t) {
       <button onclick="deleteBotAvatar()">Удалить аватар</button>
     </div>`);
   await p.evaluate(() => {
-    Object.assign(window,{TK:'fixture',BS_BOT_ID:null,BS_TAG:'',BS_OFFSET:0,BS_NAME:'',BS_TOTAL:0,
+    const scope={token:'fixture',proof:'fixture'};
+    Object.assign(window,{TK:'fixture',_editorAuth:()=>scope,_deviceProof:'fixture',subscriberListScopes:new WeakMap(),BS_BOT_ID:null,BS_TAG:'',BS_OFFSET:0,BS_NAME:'',BS_TOTAL:0,
       BP_BOT_ID:null, CMD_LIST:[],CMD_BOT_ID:null, BSTATS_BOT_ID:null,BSTATS_BOT_NAME:'',BSTATS_SUBS:0, requests:[], notices:[], clipboard:[],
-      push:id=>{document.querySelector('.screen.show')?.classList.remove('show'); document.getElementById(id).classList.add('show');},
+      STACK:[],
+      push:id=>{
+        if(STACK.at(-1)!==id) STACK.push(id);
+        document.querySelector('.screen.show')?.classList.remove('show');
+        document.getElementById(id).classList.add('show');
+      },
       txt:(id,html)=>{document.getElementById(id).innerHTML=html;}, num:v=>String(v ?? 0),
       esc:s=>String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
       ago:()=>'', plural:(_,one)=>one, empty:(_,title,desc)=> `${title} ${desc || ''}`, errRu:e=>e.message, retryCall:()=>'', errHtml:s=>s,

@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import ast
 import os
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -154,8 +155,7 @@ ALLOWED = {
 
 
 def _source() -> str:
-    with open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def _executors() -> dict[str, str]:

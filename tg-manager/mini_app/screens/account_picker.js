@@ -35,7 +35,7 @@ async function pickAccounts(opts) {
       + '<div id="_apl" style="max-height:48vh;overflow-y:auto;margin-top:8px">'
       + '<div class="spin-wrap"><div class="spin"></div></div></div>'
       + '<div id="_apm" style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px"></div>'
-      + '<div class="u-gap-8 u-mt-8" style="display:flex">'
+      + '<div style="display:flex;gap:8px;margin-top:8px">'
       + (multi ? '<button class="btn btn-p" id="_apok" style="flex:1 1 auto">Готово</button>' : '')
       + '<button class="btn btn-d" id="_apc" style="flex:1 1 auto">Отмена</button></div></div>';
     document.body.appendChild(bg);
@@ -48,7 +48,7 @@ async function pickAccounts(opts) {
       if (!rows.length) {
         // Пустое состояние отвечает на вопрос «почему пусто»: при поиске это
         // не «аккаунтов нет», а «по этому запросу нет».
-        box.innerHTML = '<div class="u-c-hint u-text-md" style="padding:10px 2px">'
+        box.innerHTML = '<div style="font-size:var(--fs-md);color:var(--hint);padding:10px 2px">'
           + (q ? 'По запросу ничего не нашлось.' : 'Аккаунтов пока нет.') + '</div>';
         meta.textContent = '';
         return;
@@ -58,8 +58,8 @@ async function pickAccounts(opts) {
         + 'min-height:40px;border-bottom:1px solid var(--bg2)">'
         + '<input type="' + (multi ? 'checkbox' : 'radio') + '" name="_apr" class="_apx" '
         + 'value="' + Number(a.id) + '"' + (chosen.has(Number(a.id)) ? ' checked' : '') + '>'
-        + '<span class="u-f-1-1-auto u-text-base">' + esc(label(a))
-        + (a.phone && a.first_name ? '<span class="u-c-hint"> · ' + esc(a.phone) + '</span>' : '')
+        + '<span style="flex:1 1 auto;font-size:var(--fs-base)">' + esc(label(a))
+        + (a.phone && a.first_name ? '<span style="color:var(--hint)"> · ' + esc(a.phone) + '</span>' : '')
         + '</span></label>').join('')
 ;
       // Подпись честная: итог считает сервер по всему флоту с тем же срезом,
@@ -113,4 +113,10 @@ async function pickAccounts(opts) {
     bg.onclick = e => { if (e.target === bg) done(null); };
     _apLoad();
   });
+}
+
+// Сторис, метки и предупреждения — ES-модуль account_extras.js (S3).
+async function accExtras(fn, id) {
+  try { (await import('/miniapp/account_extras.js'))[fn](id); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
 }

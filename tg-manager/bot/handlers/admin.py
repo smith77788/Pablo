@@ -523,14 +523,9 @@ async def cmd_backup(message: Message, pool: asyncpg.Pool, bot) -> None:
         return
     await message.answer("🗄 Снимаю бэкап БД…")
     res = await db_backup.run_backup_once(pool, bot, note="ручной запуск")
-    if res.get("ok"):
-        await message.answer(
-            f"✅ Бэкап готов: {res['size'] / (1024*1024):.1f} МБ, "
-            f"частей: {res['parts']}. Отправлен в чат <code>{dest}</code>.",
-            parse_mode="HTML", reply_markup=terminal_kb())
-    else:
-        await message.answer(f"❌ Бэкап не удался: {res.get('error')}",
-                             reply_markup=terminal_kb())
+    from services.backup_report import backup_report_text
+    text = backup_report_text(res)
+    await message.answer(text, reply_markup=terminal_kb())
 
 
 @router.message(Command("reconcile_payments"))
@@ -2881,18 +2876,8 @@ async def handle_admin_message(
             log.warning('handler error in handle_admin_message: %s', e)
             flood_del = 0
         try:
-            ops_del = (
-                await pool.fetchval(
-                    # partial/cancelled — те же терминальные статусы (op_status.py);
-                    # без них их строки не вычищались никогда.
-                    "WITH d AS (DELETE FROM operation_queue oq "
-                    "WHERE oq.status IN ('done','partial','failed','cancelled') "
-                    "AND oq.finished_at < now() - INTERVAL '7 days'"
-                    + db.BROADCAST_STOP_SOURCE_RETENTION_SQL
-                    + " RETURNING 1) SELECT COUNT(*) FROM d"
-                )
-                or 0
-            )
+            from services.operation_retention import purge_week_old_operations
+            ops_del = await purge_week_old_operations(pool)
         except Exception as e:
             log.warning('handler error in handle_admin_message: %s', e)
             ops_del = 0
@@ -3928,13 +3913,7 @@ def _gate_text(gate_on: bool, channels: list) -> str:
 
 
 # ── AI-ключи провайдеров (настройка из UI вместо env) ────────────────────────
-_AI_PROVIDERS = [
-    ("openai", "OpenAI (ChatGPT)", "ai_openai_key", "OPENAI_API_KEY"),
-    ("anthropic", "Anthropic (Claude)", "ai_anthropic_key", "ANTHROPIC_API_KEY"),
-    ("openrouter", "OpenRouter", "ai_openrouter_key", "OPENROUTER_API_KEY"),
-    ("groq", "Groq", "ai_groq_key", "GROQ_API_KEY"),
-    ("gemini", "Google Gemini", "ai_gemini_key", "GEMINI_API_KEY"),
-]
+from services.ai_keys import PROVIDERS as _AI_PROVIDERS  # одна таблица с мини-аппом
 
 
 async def _ai_keys_menu(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
@@ -4090,9 +4069,8 @@ async def cb_adm_ai_del(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         await callback.answer("⚠️ Кнопка устарела. Откройте раздел заново.", show_alert=True)
         return
     try:
-        await db.set_platform_setting(pool, meta[2], "")
-        from services.ai_providers import set_ai_keys
-        set_ai_keys({meta[3]: ""})
+        from services import ai_keys
+        await ai_keys.delete_key(pool, pid)
     except Exception:
         log_exc_swallow(log, "adm ai_del")
     await callback.answer(f"{meta[1]} удалён", show_alert=True)
@@ -4118,10 +4096,9 @@ async def msg_ai_key(message: Message, state: FSMContext, pool: asyncpg.Pool) ->
         await message.answer("⚠️ Ключ не задан.", reply_markup=_back_kb().as_markup())
         return
     try:
-        from services.token_vault import encrypt_token
-        from services.ai_providers import set_ai_keys, configured_providers
-        await db.set_platform_setting(pool, meta[2], encrypt_token(key))
-        set_ai_keys({meta[3]: key})
+        from services import ai_keys
+        from services.ai_providers import configured_providers
+        await ai_keys.save_key(pool, pid, key)  # шифрует и снимает паузы провайдера
         n = len(configured_providers())
     except Exception as exc:
         log.warning("msg_ai_key save failed: %s", exc)

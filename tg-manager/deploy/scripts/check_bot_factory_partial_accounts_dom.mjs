@@ -75,8 +75,6 @@ try {
     await page.addStyleTag({content: '*,*::before,*::after{animation:none!important;transition:none!important}'});
     await page.waitForFunction(() => window.loadSummary?.request > 0 && !window.loadSummary.pending);
     await page.evaluate(() => goTab('more'));
-    // «Разделы» открываются пятью сценариями; плитка каталога — за «Все разделы».
-    if (await page.locator('#s-more.focus').count()) await page.locator('#moreAllToggle').click();
     await page.locator('.mgmt-tile[onclick="openFactory()"]').click();
     const studio = page.locator('#mo-factory-studio');
     await studio.locator('input[name="resource"][value="bot"]').check();

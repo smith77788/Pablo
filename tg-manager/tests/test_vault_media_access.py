@@ -12,11 +12,12 @@ import io
 import pathlib
 
 from services import vault_service as V
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Обработчики «Хранилища» вынесены в свой модуль (2026-10-02).
 _API = (_ROOT / "services" / "mini_app_vault.py").read_text(encoding="utf-8")
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 _CHAT_UI = (pathlib.Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +46,7 @@ def test_totals_computed_over_all_advertisers_not_top10():
 
 def test_frontend_still_reads_those_keys():
     # если фронт переименуют — тест должен заставить синхронизировать обе стороны
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     i = html.find("api('/api/miniapp/ad_intel'")
     assert i != -1, "вызов ad_intel не найден"
     seg = html[i:i + 1600]

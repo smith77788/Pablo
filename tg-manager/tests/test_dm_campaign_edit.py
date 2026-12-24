@@ -11,9 +11,10 @@ import pathlib
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 _API = api_source()
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 
 def _body() -> str:
@@ -51,7 +52,7 @@ def test_empty_values_are_rejected_not_silently_saved():
 
 def test_text_goes_through_the_same_validation_as_create():
     body = _body()
-    assert "validate_string" in body and "check_sql_suspicious" in body
+    assert "validate_string" in body and "check_sql_suspicious" not in body
     assert "max_len=4096" in body
 
 

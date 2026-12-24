@@ -71,6 +71,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # ИЗМЕРИТЕЛЬ. Карточка канала завела CTE-окно `LIMIT 512` под внешним
 # `LIMIT 8`: наружу уходит восемь строк, то есть виджет, а детектор считал
 # внутреннее окно молчаливым потолком. Пробники на обе стороны стоят ниже.
+# 17.12.2026: правился ИЗМЕРИТЕЛЬ, число не менялось. Подсчёт целей в
+# выгрузке операций ставит `LIMIT 101`/`LIMIT 2001` и тут же проверяет
+# `count(*) <= 100`/`<= 2000`: это замер бюджета, превышение уходит экрану
+# отдельным состоянием (`operation_limit`/`receipt_limit`). Пробники на обе
+# стороны стоят ниже.
 BASELINE = 37
 
 _LIMIT = re.compile(r"\bLIMIT\s+(\d+)")
@@ -137,6 +142,21 @@ def _query_pages_itself(lines: list[str], i: int, window: str) -> bool:
                 or re.search(r"COUNT\(\*\)|_safe_count\(", window))
 
 
+def _is_overflow_probe(lines: list[str], i: int, cap: int) -> bool:
+    """Потолок N+1, за которым тот же запрос проверяет `count(*) <= N`.
+
+    Это не обрезка списка, а замер бюджета: запрос дочитывает ровно одну
+    строку сверх допуска, чтобы ЗНАТЬ, что допуск превышен, и сказать об этом
+    экрану отдельной колонкой (так устроен подсчёт целей в выгрузке операций:
+    `LIMIT 101` и `count(*) <= 100` → состояние `operation_limit`). Число
+    должно совпасть ровно: `LIMIT 101` при `count(*) <= 50` — по-прежнему
+    находка.
+    """
+    q = _query_text(lines, i)
+    return any(int(n) == cap - 1
+               for n in re.findall(r"count\(\*\)\s*<=\s*(\d+)", q, re.I))
+
+
 def _outer_cap_is_small(lines: list[str], i: int) -> bool:
     """Закрывается ли ЭТОТ ЖЕ запрос потолком меньше двадцати.
 
@@ -195,6 +215,8 @@ def _scan(lines: list[str], label: str, skip: set[int] | None = None) -> list[st
             continue
         if _query_pages_itself(lines, i, window):
             continue
+        if _is_overflow_probe(lines, i, int(m.group(1))):
+            continue
         out.append(f"{label}:{i + 1} LIMIT {m.group(1)}")
     return out
 
@@ -251,6 +273,32 @@ def test_the_measurer_does_not_flag_a_hand_built_page():
         '                           "page": {"has_more": len(rows) < total}})',
     ])
     assert not _probe(src), "честная ручка со своим итогом считается находкой"
+
+
+def test_the_measurer_does_not_flag_an_overflow_probe():
+    """Замер бюджета N+1 с явной проверкой `<= N` — не молчаливый потолок."""
+    src = "\n".join([
+        "    async def export(request):",
+        '        rows = await pool.fetch("""',
+        "            WITH probe AS (SELECT id FROM t LIMIT 101),",
+        "            budget AS (SELECT count(*) <= 100 AS allowed FROM probe)",
+        "            SELECT * FROM probe CROSS JOIN budget",
+        '        """, uid)',
+    ])
+    assert not _probe(src), "замер бюджета N+1 считается находкой"
+
+
+def test_the_measurer_still_flags_a_probe_with_the_wrong_number():
+    """`LIMIT 101` при проверке `<= 50` — не замер, а обрезка."""
+    src = "\n".join([
+        "    async def export(request):",
+        '        rows = await pool.fetch("""',
+        "            WITH probe AS (SELECT id FROM t LIMIT 101),",
+        "            budget AS (SELECT count(*) <= 50 AS allowed FROM probe)",
+        "            SELECT * FROM probe CROSS JOIN budget",
+        '        """, uid)',
+    ])
+    assert _probe(src), "детектор пропустил обрезку, притворившуюся замером"
 
 
 def test_the_measurer_does_not_flag_a_docstring():

@@ -16,21 +16,21 @@ import subprocess
 
 import pytest
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JS = os.path.join(ROOT, "mini_app", "screens", "desktop.js")
 
 
 def test_loaded_and_wired():
-    html = miniapp_html()
+    html = miniapp_source()
     assert '<script src="screens/desktop.js"></script>' in html
     assert 'id="set-full-row"' in html and 'onclick="toggleAppFullscreen()"' in html
     assert "renderFullscreenRow()" in html
 
 
 def test_wide_css_rules():
-    html = miniapp_html()
+    html = miniapp_source()
     rules = dict(re.findall(r"^(body\.wide [^{]+)\{([^}]*)\}", html, re.M))
     # Меню всегда на экране, контент сдвинут на его ширину.
     assert "transform:none" in rules["body.wide #navDrawer"]

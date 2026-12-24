@@ -37,61 +37,88 @@ async def _status(pool, op_id: int, owner_id: int):
         "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, owner_id)
 
 
+async def request_pause(pool, op_id: int, owner_id: int):
+    # Decide from the owner row the UPDATE actually obtained. A worker can
+    # recover a running row to pending or finish it while we wait for its lock.
+    return await pool.fetchrow(
+        """UPDATE operation_queue
+               SET status=CASE WHEN status='pending' THEN 'paused' ELSE status END,
+                   acct_wait_since=CASE WHEN status='pending' THEN NULL ELSE acct_wait_since END,
+                   pause_requested=CASE WHEN status='running' THEN TRUE ELSE pause_requested END
+             WHERE id=$1 AND owner_id=$2 AND status IN ('pending','running')
+             RETURNING status, op_type""", op_id, owner_id)
+
+
 async def pause(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
-    row = await pool.fetchrow(
-        """UPDATE operation_queue SET status='paused', acct_wait_since=NULL
-           WHERE id=$1 AND owner_id=$2 AND status='pending'
-           RETURNING id""", op_id, owner_id)
+    row = await request_pause(pool, op_id, owner_id)
     if row:
-        return True, "Операция приостановлена."
-    cur = await _status(pool, op_id, owner_id)
-    if cur is None:
-        return False, "Операция не найдена."
-    if cur == op_status.RUNNING:
-        op_type = await pool.fetchval(
-            "UPDATE operation_queue SET pause_requested=TRUE "
-            "WHERE id=$1 AND owner_id=$2 AND status NOT IN "
-            f"{op_status.sql_terminal_list()} RETURNING op_type", op_id, owner_id)
-        if op_type is None:
-            return False, "Операция уже завершилась."
-        if op_type in op_status.PAUSE_AT_PASS_END_OPS:
+        if row["status"] == op_status.PAUSED:
+            return True, "Операция приостановлена."
+        if row["op_type"] in op_status.PAUSE_AT_PASS_END_OPS:
             return True, ("Рассылка уже идёт: текущий проход доиграет, "
                           "дальше она встанет на паузу.")
         return True, ("Пауза запрошена. Операция остановится, когда исполнитель "
                       "закончит текущее действие (обычно до минуты).")
+    cur = await _status(pool, op_id, owner_id)
+    if cur is None:
+        return False, "Операция не найдена."
     return False, f"Операцию нельзя приостановить: она {op_status.label(cur)}."
 
 
-async def resume(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
+async def resume_one_transition(pool, op_id: int, owner_id: int) -> str | None:
+    """Resume exactly one owned row, including a pause settling concurrently.
+
+    PostgreSQL rechecks this predicate on the current row after a conflicting
+    UPDATE. Both sides of the running-to-paused handoff are eligible; a
+    cancellation, completion, or cleared pause flag is not.
+    """
     row = await pool.fetchrow(
         """UPDATE operation_queue
-              SET status='pending', acct_wait_since=NULL, pause_requested=FALSE
-           WHERE id=$1 AND owner_id=$2 AND status='paused'
-           RETURNING id""", op_id, owner_id)
-    if row:
+              SET status=CASE WHEN status='paused' THEN 'pending' ELSE status END,
+                  acct_wait_since=CASE WHEN status='paused' THEN NULL ELSE acct_wait_since END,
+                  pause_requested=FALSE
+           WHERE id=$1 AND owner_id=$2
+             AND (status='paused' OR (status='running' AND pause_requested IS TRUE))
+           RETURNING status""", op_id, owner_id)
+    return row["status"] if row else None
+
+
+async def resume(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
+    resumed = await resume_one_transition(pool, op_id, owner_id)
+    if resumed == op_status.PENDING:
         return True, "Операция возвращена в очередь."
+    if resumed == op_status.RUNNING:
+        return True, "Пауза отменена: операция продолжит работу."
     cur = await _status(pool, op_id, owner_id)
     if cur is None:
         return False, "Операция не найдена."
-    if cur == op_status.RUNNING:
-        unmarked = await pool.fetchval(
-            "UPDATE operation_queue SET pause_requested=FALSE "
-            "WHERE id=$1 AND owner_id=$2 AND pause_requested RETURNING id", op_id, owner_id)
-        if unmarked:
-            return True, "Пауза отменена: операция продолжит работу."
     return False, f"Операция не на паузе: она {op_status.label(cur)}."
 
 
-async def run_now(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
-    row = await pool.fetchrow(
+async def request_run_now(pool, op_id: int, owner_id: int):
+    """Clear only an owned, future, apparently untouched schedule.
+
+    Runtime retries and protective waits also use scheduled_for. Do not clear
+    an existing claim, wait, pause, approval gate or diagnostic state.
+    """
+    return await pool.fetchrow(
         """UPDATE operation_queue SET scheduled_for=NULL
            WHERE id=$1 AND owner_id=$2 AND status='pending'
+             AND scheduled_for > statement_timestamp()
+             AND requires_approval IS NOT TRUE AND pause_requested IS NOT TRUE
+             AND acct_wait_since IS NULL AND claimed_by IS NULL
+             AND COALESCE(last_error,'')='' AND COALESCE(retry_count,0)=0
            RETURNING id""", op_id, owner_id)
-    if row:
-        return True, "Запуск без ожидания: исполнитель возьмёт операцию в ближайшие секунды."
+
+
+async def run_now(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
+    if await request_run_now(pool, op_id, owner_id):
+        return True, "Расписание снято. Операция ждёт исполнителя в очереди."
     cur = await _status(pool, op_id, owner_id)
     if cur is None:
         return False, "Операция не найдена."
+    if cur == op_status.PENDING:
+        return False, "Время не изменено: ручной запуск для этой операции недоступен."
     return False, f"Сейчас запустить нельзя: операция {op_status.label(cur)}."
 
 
@@ -120,38 +147,52 @@ async def cancel(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
     return False, f"Отменить нельзя: операция уже {op_status.label(cur)}."
 
 
+_BULK_FLAG_RECEIPT = (
+    " RETURNING status) SELECT count(*) FILTER (WHERE status='running') AS running, "
+    "count(*) FILTER (WHERE status IS DISTINCT FROM 'running') AS other FROM changed"
+)
+
+
 async def pause_all(pool, owner_id: int) -> tuple[bool, str]:
-    paused = _count(await pool.execute(
-        "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
-        "WHERE owner_id=$1 AND status='pending'", owner_id))
-    marked = _count(await pool.execute(
-        "UPDATE operation_queue SET pause_requested=TRUE "
-        f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
-        "AND NOT pause_requested", owner_id))
-    if not paused and not marked:
+    async with pool.acquire() as conn, conn.transaction():
+        paused = _count(await conn.execute(
+            "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
+            "WHERE owner_id=$1 AND status='pending'", owner_id))
+        # Count only the committed flag changes, using each updated row's state.
+        # A newly paused row can also receive a flag; do not call it running.
+        receipt = await conn.fetchrow(
+            "WITH changed AS (UPDATE operation_queue SET pause_requested=TRUE "
+            f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
+            "AND NOT pause_requested" + _BULK_FLAG_RECEIPT, owner_id)
+    if not paused and not receipt["running"] and not receipt["other"]:
         return False, "Приостанавливать нечего: в очереди нет живых операций."
     parts = []
     if paused:
         parts.append(f"приостановлено в очереди: {paused}")
-    if marked:
-        parts.append(f"идущих остановятся после текущего действия: {marked}")
+    if receipt["running"]:
+        parts.append(f"запросов паузы для выполняющихся: {receipt['running']}")
+    if receipt["other"]:
+        parts.append(f"запросов паузы для других операций: {receipt['other']}")
     return True, "Готово, " + "; ".join(parts) + "."
 
 
 async def resume_all(pool, owner_id: int) -> tuple[bool, str]:
-    resumed = _count(await pool.execute(
-        "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
-        "pause_requested=FALSE WHERE owner_id=$1 AND status='paused'", owner_id))
-    unmarked = _count(await pool.execute(
-        "UPDATE operation_queue SET pause_requested=FALSE "
-        "WHERE owner_id=$1 AND pause_requested", owner_id))
-    if not resumed and not unmarked:
+    async with pool.acquire() as conn, conn.transaction():
+        resumed = _count(await conn.execute(
+            "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
+            "pause_requested=FALSE WHERE owner_id=$1 AND status='paused'", owner_id))
+        receipt = await conn.fetchrow(
+            "WITH changed AS (UPDATE operation_queue SET pause_requested=FALSE "
+            "WHERE owner_id=$1 AND pause_requested" + _BULK_FLAG_RECEIPT, owner_id)
+    if not resumed and not receipt["running"] and not receipt["other"]:
         return False, "Возобновлять нечего: приостановленных операций нет."
     parts = []
     if resumed:
         parts.append(f"возвращено в очередь: {resumed}")
-    if unmarked:
-        parts.append(f"идущих продолжат без паузы: {unmarked}")
+    if receipt["running"]:
+        parts.append(f"снято запросов паузы у выполняющихся: {receipt['running']}")
+    if receipt["other"]:
+        parts.append(f"снято запросов паузы у других операций: {receipt['other']}")
     return True, "Готово, " + "; ".join(parts) + "."
 
 
@@ -164,7 +205,15 @@ ACTIONS = {
 }
 
 # Необратимые или запускающие реальную работу действия требуют второго нажатия.
-CONFIRM = frozenset({"cancel", "approve"})
+CONFIRM = frozenset({"cancel", "approve", "run_now"})
+CONFIRM_TEXT = {
+    "run_now": ("Запустить сейчас операцию #{id}?\n\nРасписание будет снято только для "
+                "доступной операции. Она останется в очереди до готовности исполнителя."),
+    "cancel": ("Отменить операцию #{id}?\n\nОтмена необратима: операция остановится, "
+               "уже сделанное останется, продолжить её будет нельзя."),
+    "approve": ("Подтвердить операцию #{id}?\n\nПосле подтверждения она встанет в очередь "
+                "и начнёт работать с реальными аккаунтами."),
+}
 
 
 def available(row) -> list[str]:
@@ -185,7 +234,9 @@ def available(row) -> list[str]:
             return ["cancel"]
         if status == op_status.PENDING:
             acts.append("pause")
-            if get("scheduled_for"):
+            if (get("scheduled_for") and not get("requires_approval") and not get("pause_requested")
+                    and not get("acct_wait_since") and not get("claimed_by")
+                    and not get("last_error") and not get("retry_count")):
                 acts.append("run_now")
         return acts + ["cancel"]
     return []

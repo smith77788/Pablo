@@ -27,14 +27,14 @@ import os
 import re
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OP_WORKER = os.path.join(ROOT, "services", "op_worker.py")
 
 
 def _source() -> str:
-    with open(OP_WORKER, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 # ── Храповик: ни одна запись статуса не идёт мимо защиты ────────────────────
@@ -386,6 +386,6 @@ def test_main_calls_shutdown_before_closing_the_pool():
         src = f.read()
     call = "op_worker.shutdown(pool"
     assert call in src, "main не сворачивает воркер операций"
-    assert src.index(call) < src.index("await pool.close()"), (
+    assert src.index(call) < src.index("await _close_runtime_resources(pool, http, bot)"), (
         "shutdown вызывается после закрытия пула — уборка не выполнится"
     )

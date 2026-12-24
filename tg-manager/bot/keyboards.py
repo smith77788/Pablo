@@ -1144,10 +1144,6 @@ def automation_action_menu(bot_id: int) -> InlineKeyboardMarkup:
         text="📋 Создать сделку CRM",
         callback_data=AutoCb(action="act_deal", bot_id=bot_id),
     )
-    kb.button(
-        text="🌐 Вебхук",
-        callback_data=AutoCb(action="act_webhook", bot_id=bot_id),
-    )
     kb.button(text="◀️ Отмена", callback_data=AutoCb(action="menu", bot_id=bot_id))
     kb.adjust(1)
     return kb.as_markup()

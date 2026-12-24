@@ -24,6 +24,7 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты виртуального администратора канала."""
     from services.mini_app_api import (
+        _cached_user,
         _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         _owner_ru, _page_meta, _safe_count, log, va_post_link,
     )
@@ -41,6 +42,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return None
         return body if isinstance(body, dict) else None
 
+    @_cached_user(ttl=30, stale=300)
     async def va_channels(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -343,7 +345,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                      focus=body.get("focus", ""))
         except _var.ReferenceError_ as e:
             return _err(str(e), 400)
-        log.info("va reference add uid=%s channel=%s ref=%s", uid, cid, ref["username"])
+        log.info("va reference add uid=%s channel=%s reference_id=%s", uid, cid, ref["id"])
         await _var.analyze(pool, uid, ref["id"])
         return await va_channel_get_for(uid, cid)
 
@@ -355,6 +357,19 @@ def setup_routes(app: web.Application, pool) -> None:
             rid = int(request.match_info["rid"])
         except (KeyError, TypeError, ValueError):
             return _err("Неверный образец")
+        from services import va_references as _var
+        body = await _va_body(request) or {}
+        if body.get("membership_only") is True:
+            try:
+                cid = await _var.claim_membership_recheck(pool, uid, rid)
+                if cid is None:
+                    return _err("Образец не найден", 404)
+                await _var.analyze(pool, uid, rid, membership_only=True)
+            except _var.ReferenceMembershipUnconfirmed as e:
+                return _err(str(e), 429)
+            except _var.ReferenceError_ as e:
+                return _err(str(e), 400)
+            return await va_channel_get_for(uid, cid)
         row = await pool.fetchrow(
             "SELECT channel_id, attempted_at > now() - interval '10 minutes' AS fresh "
             "FROM va_reference_channels WHERE id=$1 AND owner_id=$2", rid, uid)
@@ -362,7 +377,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Образец не найден", 404)
         if row["fresh"]:
             return _err("Образец только что изучался — повторить можно через 10 минут", 429)
-        from services import va_references as _var
         await _var.analyze(pool, uid, rid)
         return await va_channel_get_for(uid, int(row["channel_id"]))
 

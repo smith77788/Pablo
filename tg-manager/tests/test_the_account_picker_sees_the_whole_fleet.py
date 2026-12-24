@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import os
 import re
+from tests.miniapp_source import app_html
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HTML = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+HTML = app_html()
 PICKER = open(os.path.join(ROOT, "mini_app", "screens", "account_picker.js"),
               encoding="utf-8").read()
 ACC_API = open(os.path.join(ROOT, "services", "mini_app_accounts.py"),

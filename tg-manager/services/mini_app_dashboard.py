@@ -49,7 +49,7 @@ def setup_routes(app: web.Application, pool) -> None:
         """Прежнее имя внутри перенесённых тел — делегат к модульной функции."""
         return await account_health_summary(pool, uid)
 
-    @_cached_user()
+    @_cached_user(ttl=30, stale=120)
     async def dashboard(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -186,6 +186,7 @@ def setup_routes(app: web.Application, pool) -> None:
         stats["ops_failed"] = int(r["ops_failed"] or 0)
         return _json_resp(stats)
 
+    @_cached_user(ttl=30, stale=300)
     async def dashboard_visual(request: web.Request) -> web.Response:
         """Данные визуального дашборда (командный центр): аккаунты по статусам,
         здоровье прокси-пула, поток операций за 7 дней, распределение health.
@@ -193,6 +194,7 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        from services.infra_memory import get_account_health_summary
         _q = {
             "acc_by_status": _safe_fetch(pool,
                 """SELECT COALESCE(acc_status,'active') AS st, COUNT(*) AS c
@@ -222,28 +224,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 """SELECT COUNT(*) FILTER (WHERE status='running') AS running,
                           COUNT(*) FILTER (WHERE status='pending') AS pending
                    FROM operation_queue WHERE owner_id=$1""", uid),
-            "health": _safe_fetchrow(pool,
-                # Здоровье командного центра — те же durable-сигналы, что и
-                # единый пульс (мёртвый статус/нет сессии → 0, активный кулдаун
-                # → 35, иначе доверие 0..100 минус штраф за флуд). Раньше брали
-                # ЧИСТЫЙ trust_score, и флот во флуде/спам-блоке попадал в
-                # «хорошие» (good ≥70), пока trust_engine не пересчитает — та же
-                # ложь, что чинилась на дашбордном «Здоровье».
-                """SELECT ROUND(AVG(h))::int AS avg,
-                          COUNT(*) FILTER (WHERE h >= 70) AS good,
-                          COUNT(*) FILTER (WHERE h BETWEEN 40 AND 69) AS warn,
-                          COUNT(*) FILTER (WHERE h < 40) AS bad
-                   FROM (
-                     SELECT CASE
-                         WHEN COALESCE(acc_status,'ok') IN ("""
-                + _acc_status.sql_dead_list() + """) THEN 0
-                         WHEN session_str IS NULL OR session_str = '' THEN 0
-                         WHEN cooldown_until IS NOT NULL AND cooldown_until > now() THEN 35
-                         ELSE GREATEST(0, LEAST(100, COALESCE(trust_score,1.0) * 100)
-                                        - 15 * LEAST(4, COALESCE(flood_count_7d,0)))
-                     END AS h
-                     FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE
-                   ) t""", uid),
+            # Здоровье сетки — тот же единый пульс, что «Здоровье флота» на
+            # главной (infra_memory.get_account_health_summary). Свой расчёт по
+            # доверию и счётчику флудов не видел свежих банов и ограничений
+            # из restriction_events: аккаунт в карантине числился здесь
+            # «здоровым», а на главной — нет, и два экрана показывали два
+            # разных процента для одного флота.
+            "health": get_account_health_summary(pool, uid),
         }
         _keys = list(_q.keys())
         _res = await asyncio.gather(
@@ -254,6 +241,7 @@ def setup_routes(app: web.Application, pool) -> None:
         prx = r.get("proxies") or {}
         opn = r.get("ops_now") or {}
         hl = r.get("health") or {}
+        _avg = hl.get("avg_score")
         return _json_resp({
             "ok": True,
             "accounts": [{"status": row["st"], "count": int(row["c"])}
@@ -264,10 +252,14 @@ def setup_routes(app: web.Application, pool) -> None:
                       for row in (r.get("ops7d") or [])],
             "ops_now": {"running": int(opn.get("running") or 0),
                         "pending": int(opn.get("pending") or 0)},
-            "health": {"avg": int(hl.get("avg") or 0), "good": int(hl.get("good") or 0),
-                       "warn": int(hl.get("warn") or 0), "bad": int(hl.get("bad") or 0)},
+            # good/warn/bad — вердикты пульса: здоров / под риском / карантин.
+            "health": {"avg": int(round(float(_avg) * 100)) if _avg is not None else 0,
+                       "good": int(hl.get("healthy") or 0),
+                       "warn": int(hl.get("at_risk") or 0),
+                       "bad": int(hl.get("quarantine") or 0)},
         })
 
+    @_cached_user(ttl=15, stale=120)
     async def dashboard_attention(request: web.Request) -> web.Response:
         """«Что требует внимания» — единственный экран, который отвечает на вопрос
         оператора «что сейчас не так и что с этим сделать».
@@ -303,6 +295,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         return _json_resp(await live_snapshot(pool, uid))
 
+    @_cached_user(ttl=30, stale=300)
     async def results_summary(request: web.Request) -> web.Response:
         """«Итоги»: деньги, лиды, ответы и охват за период плюс до трёх
         карточек «требует внимания». Тот же расчёт показывает бот

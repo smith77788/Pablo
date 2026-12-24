@@ -6,13 +6,13 @@ tooltip на плитках). Так пользователь понимает, 
 from __future__ import annotations
 import os
 import re
+from tests.miniapp_source import app_html
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _ui():
-    with open(os.path.join(ROOT, "mini_app/index.html"), encoding="utf-8") as f:
-        return f.read()
+    return app_html()
 
 
 def test_section_descriptions_present():

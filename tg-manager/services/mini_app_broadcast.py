@@ -41,6 +41,13 @@ from services import operation_bus as _obus
 # разойтись и стать тремя разными аудиториями.
 from services.broadcaster import BROADCAST_SEGMENTS as _BROADCAST_SEGMENTS
 
+# Подписи стадий — те же, что пишет в историю сделки бот (bot/handlers/crm.py),
+# чтобы история одной сделки читалась одинаково, откуда её ни двигали.
+_DEAL_STAGE_LABELS = {
+    "lead": "🆕 Лид", "contact": "📞 Контакт", "proposal": "📄 Предложение",
+    "negotiation": "🤝 Переговоры", "won": "🏆 Выиграно", "lost": "❌ Проиграно",
+}
+
 
 # Типы актива по-русски и короткий предпросмотр пресета. Подписи — на
 # сервере: те же пресеты печатает бот, и собери их экран сам, на новом типе
@@ -79,13 +86,15 @@ def _preset_preview(asset_type: str, tpl: dict) -> dict:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
         _safe_fetch, _safe_fetchrow, _text, log,
     )
     from services.security import (
-        check_sql_suspicious, escape_html, tg_id, validate_integer, validate_string,
+        escape_html, tg_id, validate_integer, validate_string,
     )
+    from services import post_format
 
 
     async def create_broadcast(request: web.Request) -> web.Response:
@@ -100,11 +109,14 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text"), max_len=4096)
         if not bot_id or not text:
             return _err("Нужны идентификатор бота и текст")
-        # SQL injection defense on text
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте сообщения")
+        # Лимит Telegram — по ВИДИМЫМ символам (разметка их не раздувает),
+        # поэтому проверяем до перевода в HTML.
         if len(text) > 4096:
             return _err("Сообщение длиннее 4096 символов")
+        # Разметку владельца (Markdown-подобную и теги Telegram) — в безопасный
+        # HTML. Запись в БД параметризована, так что экранируем ради Telegram:
+        # одиночный «<» больше не роняет отправку. См. services/post_format.py.
+        text = post_format.to_telegram_html(text)
         try:
             bot_id_int = int(bot_id)
         except (TypeError, ValueError):
@@ -287,6 +299,9 @@ def setup_routes(app: web.Application, pool) -> None:
         for v in variants:
             if not isinstance(v, dict) or not v.get("text"):
                 return _err("У каждого варианта должен быть текст")
+            # Разметку каждого варианта — в безопасный HTML Telegram (как в
+            # обычной рассылке). Длину уже ограничит исполнитель.
+            v["text"] = post_format.to_telegram_html(str(v["text"]))
         segment = str(body.get("segment") or "all")
         if segment != "all" and segment not in _BROADCAST_SEGMENTS:
             return _err("Неизвестный сегмент аудитории")
@@ -355,9 +370,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 pass
             return _json_resp(rep)
-        except Exception:
+        except Exception as exc:
             log.exception("campaign_plan uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def crm_deals(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -391,9 +406,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"ORDER BY updated_at DESC, id DESC LIMIT {limit} OFFSET ${len(args) + 1}",
                 *args, offset,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("crm_deals uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Итог считается ПО ТОМУ ЖЕ условию, что и страница: иначе шапка
         # описывала бы один набор, а список — другой.
         total = await _safe_count(
@@ -454,11 +469,12 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id""",
                 uid, title, contact or None, stage, value, notes or None, currency,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("create_crm_deal uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         from database import db as _db
         await _db.emit_deal_created(pool, uid, deal_id, title, "manual")
+        await _deal_note(uid, deal_id, "Сделка создана")
         return _json_resp({"ok": True, "deal_id": deal_id})
 
     async def update_crm_deal_stage(request: web.Request) -> web.Response:
@@ -478,10 +494,11 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             if not await _db.move_crm_deal_stage(pool, deal_id, uid, stage):
                 return _err("Не найдено", 404)
-            return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("update_crm_deal_stage uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+        await _deal_note(uid, deal_id, f"Стадия изменена на «{_DEAL_STAGE_LABELS[stage]}»")
+        return _json_resp({"ok": True})
 
     # Правка сделки. Опечатка в сумме или названии лечилась только удалением
     # и созданием заново: сделка теряла дату и историю стадий. Стадия здесь не
@@ -524,12 +541,90 @@ def setup_routes(app: web.Application, pool) -> None:
                 deal_id, uid, title, contact or None, value, notes or None, currency,
                 keep_contact, keep_notes,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("update_crm_deal uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if res == "UPDATE 0":
             return _err("Не найдено", 404)
         return _json_resp({"ok": True})
+
+    # История сделки (таблица crm_activity): та же, что ведёт бот. Создание
+    # и смена стадии пишут строку теми же словами, что и бот, поэтому история
+    # одна, откуда бы ни работали со сделкой. Сбой записи истории не отменяет
+    # уже сделанное действие: оно сохранено, теряется только строка журнала.
+    async def _deal_note(uid: int, deal_id: int, note: str) -> None:
+        try:
+            await pool.execute(
+                "INSERT INTO crm_activity(owner_id, deal_id, note) "
+                "SELECT $1, id, $3 FROM crm_deals WHERE id=$2 AND owner_id=$1",
+                uid, deal_id, note[:500])
+        except Exception:  # noqa: BLE001 — журнал вторичен к действию
+            log.exception("crm_activity uid=%d deal=%d", uid, deal_id)
+
+    def _deal_id(request: web.Request) -> int | None:
+        try:
+            deal_id = int(request.match_info["deal_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return deal_id if 0 < deal_id < 2**31 else None
+
+    async def crm_deal_activity(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        deal_id = _deal_id(request)
+        if deal_id is None:
+            return _err("Неверный идентификатор сделки", 400)
+        try:
+            async with pool.acquire() as conn:
+                if not await conn.fetchval(
+                        "SELECT 1 FROM crm_deals WHERE id=$1 AND owner_id=$2", deal_id, uid):
+                    return _err("Не найдено", 404)
+                rows = await conn.fetch(
+                    "SELECT id, note, created_at FROM crm_activity "
+                    "WHERE deal_id=$1 AND owner_id=$2 ORDER BY created_at DESC, id DESC LIMIT 50",
+                    deal_id, uid)
+                total = await conn.fetchval(
+                    "SELECT COUNT(*) FROM crm_activity WHERE deal_id=$1 AND owner_id=$2", deal_id, uid)
+        except Exception as exc:
+            log.exception("crm_deal_activity uid=%d deal=%d", uid, deal_id)
+            return _owner_reason.response(exc)
+        # Показываем последние 50 записей и говорим, что есть старше.
+        total = int(total or 0)
+        return _json_resp({"total": total, "has_more": total > len(rows), "items": [
+            {"id": int(r["id"]), "note": r["note"],
+             "created_at": r["created_at"].isoformat() if r["created_at"] else None}
+            for r in rows]})
+
+    async def crm_deal_add_note(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        deal_id = _deal_id(request)
+        if deal_id is None:
+            return _err("Неверный идентификатор сделки", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        note = body.get("note") if isinstance(body, dict) else None
+        note = note.strip() if isinstance(note, str) else ""
+        if not note or len(note) > 500 or "\x00" in note:
+            return _err("Заметка: от 1 до 500 символов", 400)
+        try:
+            row = await pool.fetchrow(
+                "INSERT INTO crm_activity(owner_id, deal_id, note) "
+                "SELECT $1, id, $3 FROM crm_deals WHERE id=$2 AND owner_id=$1 "
+                "RETURNING id, note, created_at",
+                uid, deal_id, note)
+        except Exception as exc:
+            log.exception("crm_deal_add_note uid=%d deal=%d", uid, deal_id)
+            return _owner_reason.response(exc)
+        if not row:
+            return _err("Не найдено", 404)
+        return _json_resp({"ok": True, "item": {
+            "id": int(row["id"]), "note": row["note"],
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None}})
 
     async def delete_crm_deal(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -546,9 +641,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if res == "DELETE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_crm_deal uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def crm_contacts(request: web.Request) -> web.Response:
         """Вкладка «Клиенты» модуля CRM — это «Контакты» (одна база людей).
@@ -569,13 +664,35 @@ def setup_routes(app: web.Application, pool) -> None:
             offset = max(0, int(request.query.get("offset", 0)))
         except (TypeError, ValueError):
             offset = 0
-        from services.contacts_hub.repository import get_contacts
+        from services.contacts_hub.crm_engine import STAGE_LABELS
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
+        # Срез CRM: этап воронки или «все, кто в воронке». Неизвестный этап —
+        # 400, а не тихо пустой список, будто клиентов нет.
+        stage = (request.query.get("stage") or "").strip() or None
+        crm_open_only = stage == CRM_OPEN_SLICE and request.query.get("open") == "1"
+        if stage is not None and not crm_open_only and stage not in STAGE_LABELS:
+            return _err("Неизвестный этап воронки", 400)
+        in_crm = request.query.get("in_crm") == "1"
+        crm_due = request.query.get("due") == "1"
+        crm_cold = request.query.get("cold") == "1"
+        crm_promises = request.query.get("promises") == "1"
+        crm_wishes = request.query.get("wishes") == "1"
+        # Порядок: новые (как было), ближайшее напоминание, последнее касание.
+        sort_by = {"new": "discovered", "reminder": "reminder",
+                   "touched": "touched"}.get(request.query.get("sort") or "new",
+                                             "discovered")
         try:
             page = await get_contacts(pool, uid, search=search, tag=tag,
-                                      sort_by="discovered", limit=50, offset=offset)
-        except Exception:
+                                      crm_stage=None if crm_open_only else stage,
+                                      in_crm=in_crm, crm_due=crm_due,
+                                      crm_open_only=crm_open_only,
+                                      crm_cold=crm_cold,
+                                      crm_promises=crm_promises, crm_wishes=crm_wishes,
+                                      sort_by=sort_by, limit=50, offset=offset,
+                                      with_crm=True)
+        except Exception as exc:
             log.exception("crm_contacts uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         rows = []
         for c in page["contacts"]:
             phones = c.get("phones") or []
@@ -592,6 +709,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "source": ("CRM" if isinstance(cf, dict)
                            and (cf.get("legacy_crm_id") or cf.get("crm_client")) else None),
                 "created_at": c.get("discovered_at") or c.get("created_at"),
+                # Этап, сумма, напоминание и последнее касание: None — не в воронке.
+                "crm": c.get("crm"),
             })
         result = {"contacts": rows, "total": page["total"], "offset": offset}
         # The tag catalogue is owner-wide, not a facet of the result page.
@@ -671,9 +790,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if legacy and str(legacy).isdigit():
                 await forget_legacy_row(pool, uid, int(legacy))
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("crm_contact_delete uid=%d id=%s", uid, raw[:40])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def delete_template(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -734,9 +853,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("campaign_launch uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not res.get("children"):
             why = "; ".join(res.get("errors") or []) or "нет целей для запуска"
             return _err(f"Кампания не запущена: {why}", 400)
@@ -753,9 +872,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import campaign_hub
         try:
             st = await campaign_hub.campaign_status(pool, uid, cid)
-        except Exception:
+        except Exception as exc:
             log.exception("campaign_status uid=%s cid=%s", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if st is None:
             return _err("Кампания не найдена", 404)
         return _json_resp(st)
@@ -878,8 +997,7 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text") or body.get("message_text"), max_len=4096)
         if not bot_id or not text:
             return _err("Нужны идентификатор бота и текст")
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте сообщения")
+        text = post_format.to_telegram_html(text)
         try:
             bot_id_int = int(bot_id)
         except (TypeError, ValueError):
@@ -979,9 +1097,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    FROM current c LEFT JOIN written w ON true""",
                 tpl_id, uid, name, text, revision,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("update_template uid=%s tpl=%s", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Шаблон не найден", 404)
         if row["conflict"]:
@@ -1028,9 +1146,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not tpl:
                 return _err("Не найдено", 404)
             return _json_resp(dict(tpl))
-        except Exception:
+        except Exception as exc:
             log.exception("asset_template_detail uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def asset_template_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1047,9 +1165,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if result == "DELETE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("asset_template_delete uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_post("/api/miniapp/campaign/plan", campaign_plan)
     app.router.add_post("/api/miniapp/broadcast", create_broadcast)
@@ -1067,6 +1185,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/crm/deal/{deal_id}/stage", update_crm_deal_stage)
     app.router.add_put("/api/miniapp/crm/deal/{deal_id}", update_crm_deal)
     app.router.add_delete("/api/miniapp/crm/deal/{deal_id}", delete_crm_deal)
+    app.router.add_get("/api/miniapp/crm/deal/{deal_id}/activity", crm_deal_activity)
+    app.router.add_post("/api/miniapp/crm/deal/{deal_id}/note", crm_deal_add_note)
     # До /campaign/{campaign_id}: иначе «chats» уйдёт туда как номер кампании.
     app.router.add_get("/api/miniapp/campaign/chats", campaign_chats)
     app.router.add_post("/api/miniapp/campaign/launch", campaign_launch)
@@ -1167,9 +1287,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "INSERT INTO asset_templates(owner_id, asset_type, name, template) "
                 "VALUES($1,$2,$3,$4::jsonb) RETURNING id",
                 uid, atype, name, _json.dumps(tpl, ensure_ascii=False))
-        except Exception:
+        except Exception as exc:
             log.exception("preset_library_clone uid=%s key=%s", uid, key)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не удалось сохранить шаблон", 500)
         return _json_resp({"ok": True, "id": int(row["id"]),

@@ -48,13 +48,21 @@ def test_resource_without_creator_and_backup_is_deferred_with_named_reason(monke
                 ]
             if "kind IN ('channel','group')" in sql:
                 return [{"id": 9, "title": "Канал‮ про котов", "creator_acc_id": 7,
-                         "backup_acc_id": 8, "profile_id": None}]
+                         "backup_acc_id": 8, "profile_id": None, "kind": "channel", "status": "ready",
+                         "tg_id": 100, "next_post_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                         "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc), "last_error": None}]
             assert "b.kind='bot'" in sql
             return []
 
         async def execute(self, sql, *args):
             assert "next_post_at = now() + make_interval" in sql and "next_post_at <= now()" in sql
+            # Атомарная защита: перенос срока только пока операция ещё идёт.
+            assert "status = 'running'" in sql
             deferred.append(args)
+            assert args[3:] == (5, datetime(2026, 12, 1, tzinfo=timezone.utc),
+                                datetime(2026, 12, 1, tzinfo=timezone.utc),
+                                'channel', 'ready', 100, 7, 8, None, 88)
+            return "UPDATE 1"
 
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[]))
     monkeypatch.setattr(ops, "_maintain", AsyncMock())
@@ -64,7 +72,7 @@ def test_resource_without_creator_and_backup_is_deferred_with_named_reason(monke
 
     # Срок сдвинут: следующий такт фермы не увидит этот ресурс «просроченным».
     assert len(deferred) == 1
-    rid, delay, error = deferred[0]
+    rid, delay, error = deferred[0][:3]
     assert rid == 9
     # Резервный админ на паузе ещё 10 минут — пробуем сразу после неё, а не через 6 часов.
     assert delay == 600.0 + 300

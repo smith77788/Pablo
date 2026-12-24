@@ -24,6 +24,7 @@ from bot.utils.op_helpers import safe_answer, terminal_kb
 log = logging.getLogger(__name__)
 from bot.utils.fmt import num_ru  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -1874,12 +1875,8 @@ async def fsm_seo_edit_value(
         await message.answer("⚠️ Значение не может быть пустым. Попробуйте ещё раз:", reply_markup=cancel_kb())
         return
 
-    if field == "title" and len(value) > 128:
-        await message.answer("⚠️ Название не более 128 символов. Попробуйте ещё раз:", reply_markup=cancel_kb())
-        return
-    if field == "about" and len(value) > 255:
-        await message.answer("⚠️ Описание не более 255 символов. Попробуйте ещё раз:", reply_markup=cancel_kb())
-        return
+    # Длиннее, чем примет Telegram, — обрезаем, а не просим переписать.
+    value = value[:{"title": 128, "about": 255}.get(field, len(value))]
     if field == "username":
         import re as _re
 
@@ -2718,7 +2715,7 @@ async def cb_seo_bot_history(
 
     lines = ["📜 <b>История SEO-проверок бота</b>\n"]
     for rec in history:
-        ts = rec["checked_at"].strftime("%d.%m.%y %H:%M")
+        ts = _at(rec["checked_at"], "%d.%m.%y %H:%M")
         bar = _score_bar(rec["score"])
         lines.append(f"  [{ts}] {bar}")
 
@@ -2765,7 +2762,7 @@ async def cb_seo_chan_history(
     # Show trend: compare consecutive scores
     scores = [r["score"] for r in history]
     for i, rec in enumerate(history):
-        ts = rec["checked_at"].strftime("%d.%m.%y %H:%M")
+        ts = _at(rec["checked_at"], "%d.%m.%y %H:%M")
         sc = rec["score"]
         if i + 1 < len(scores):
             prev = scores[i + 1]

@@ -6,11 +6,10 @@ Recurring раньше был только у managed-бот рассылок (s
 """
 from __future__ import annotations
 
-import inspect
+from services import mini_app_api, op_worker
 
-from services import op_worker
-from services import mini_app_api
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_source, miniapp_source
+from tests.worker_source import worker_source
 
 
 def test_allowlist_has_posting_ops_only():
@@ -23,7 +22,7 @@ def test_allowlist_has_posting_ops_only():
 
 
 def test_op_worker_reschedules_on_done():
-    src = inspect.getsource(op_worker)
+    src = worker_source()
     # Переочередь гейтится результативностью + allowlist + repeat_interval_min.
     # Раньше гейт был `_final_status == "done"`, и один сбойный канал в серии
     # НАВСЕГДА обрывал автопостинг: итерация закрывалась не «done», следующая
@@ -80,7 +79,7 @@ def test_ui_has_repeat_control():
     остался, — см. tests/test_publish_module_unified.py о том, почему он один.
     """
     from pathlib import Path
-    html = (Path(op_worker.__file__).resolve().parents[1] / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert 'id="mpRepeat"' in html, "поле повтора снова некуда нажать"
     assert ("payload.repeat_interval_min = _repMin" in html
             or "payload.repeat_interval_min=repMin" in html), (

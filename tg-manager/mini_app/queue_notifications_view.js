@@ -29,7 +29,7 @@ export function renderQueueCounters({all, done, running, pending, paused, failed
 }
 
 export function renderQueueNotifications({
-  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore,
+  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore, current = () => true,
 }) {
   compactQueueStyles();
   const focus = document.activeElement?.id;
@@ -78,9 +78,10 @@ export function renderQueueNotifications({
   document.querySelectorAll('#nfList details').forEach(el => {
     const id = el.id.slice(3);
     el.querySelector('summary').addEventListener('click', () => {
-      if (!el.open) read(id);
+      if (el.isConnected && current() && !el.open) read(id);
     });
     el.querySelector('[data-nf-open]')?.addEventListener('click', () => {
+      if (!el.isConnected || !current()) return;
       const link = rows.find(x => x.id === id)?.link;
       const door = notificationDoor(link);
       if (door) { read(id); door(link.arg); }
@@ -91,4 +92,72 @@ export function renderQueueNotifications({
     : '');
   document.getElementById('nfMoreButton')?.addEventListener('click', loadMore);
   if (focus?.startsWith('nf')) document.getElementById(focus)?.focus({preventScroll:true});
+}
+
+// Сводная строка прогрева в списке операций (S1). Ход прогрева в чатах —
+// отдельная операция очереди, при активной сессии их сотни в сутки, поэтому
+// список операций их не отдаёт. Здесь — строка на сессию за сутки
+// (GET /api/miniapp/operations/warmup_sessions): ходов, удачных, ошибок и
+// последняя причина. Тап открывает ходы по типу. Только чтение. Состояние
+// списка (OPS_*) — общие переменные главного скрипта.
+const wnf = new Intl.NumberFormat('ru');
+
+function wEl(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function warmupHost() {
+  let box = document.getElementById('opsWarmup');
+  const list = document.getElementById('opsList');
+  if (!box && list) {
+    box = wEl('div', null, 'lst');
+    box.id = 'opsWarmup';
+    list.before(box);
+  }
+  return box;
+}
+
+function warmupRow(s, open) {
+  const item = wEl('div', null, 'li');
+  item.style.cssText = 'display:block;cursor:pointer;padding:11px 14px';
+  item.dataset.warmupSession = String(s.session_id);
+  const parts = ['ходов ' + wnf.format(s.turns || 0), 'удачных ' + wnf.format(s.ok || 0)];
+  if (s.errors) parts.push('ошибок ' + wnf.format(s.errors));
+  if (s.active) parts.push('идёт сейчас');
+  item.append(wEl('div', s.label || 'Прогрев в чате', 'li-name'), wEl('div', parts.join(' · '), 'li-sub'));
+  if (s.last_reason) {
+    const why = wEl('div', s.last_reason, 'li-sub');
+    why.style.color = 'var(--hint)';
+    item.append(why);
+  }
+  item.addEventListener('click', open);
+  return item;
+}
+
+export async function renderWarmupSummary(revision) {
+  const box = warmupHost();
+  if (!box) return;
+  // С фильтром или в журнале проекта ходы либо уже в списке, либо не нужны.
+  if (OPS_TYPE || OPS_FILTER || OPS_SEARCH || OPS_ERRORS_ONLY || OPS_PROJECT_ID) {
+    box.replaceChildren();
+    return;
+  }
+  let d;
+  try {
+    d = await api('/api/miniapp/operations/warmup_sessions?days=1&limit=5');
+  } catch (_) {
+    return;
+  }
+  if (revision !== OPS_LOAD_REVISION) return;
+  const open = () => {
+    const sel = document.getElementById('opsType');
+    if (sel) sel.value = 'chat_warmup';
+    window.onOpsType('chat_warmup');
+  };
+  const nodes = ((d && d.sessions) || []).map(s => warmupRow(s, open));
+  if (nodes.length) nodes.unshift(wEl('p', 'Прогрев в чатах за сутки', 'sub'));
+  box.replaceChildren(...nodes);
 }

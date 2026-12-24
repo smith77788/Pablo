@@ -52,7 +52,7 @@ BASELINE: dict[str, int] = {
     "services/mini_app_accounts.py": 5,
     "services/mini_app_api.py": 4,
     "services/mini_app_channels.py": 1,
-    "services/mini_app_dashboard.py": 2,
+    "services/mini_app_dashboard.py": 1,
     "services/mini_app_invite.py": 1,
     "services/mini_app_uch.py": 1,
     "services/op_worker.py": 9,
@@ -80,7 +80,12 @@ def _scan() -> dict[str, int]:
         for path in glob.glob(os.path.join(ROOT, sub, "**", "*.py"), recursive=True):
             n = _count(path)
             if n:
-                out[os.path.relpath(path, ROOT).replace(os.sep, "/")] = n
+                rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+                # Драйверы services/op_drivers — это тот же воркер, разрезанный
+                # на файлы (R7): их выборки считаются в строке op_worker.py.
+                if rel.startswith("services/op_drivers/"):
+                    rel = "services/op_worker.py"
+                out[rel] = out.get(rel, 0) + n
     return out
 
 

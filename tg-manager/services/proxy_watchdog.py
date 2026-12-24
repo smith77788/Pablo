@@ -215,6 +215,11 @@ async def check_proxy_alive(proxy_url: str, timeout_s: float = 10.0) -> dict:
 
     if not proxy_url:
         return {"alive": False, "latency_ms": None}
+    from services.mtproxy_probe import is_mtproto, probe_mtproxy
+    if is_mtproto(proxy_url):
+        # MTProxy не туннель — HTTP через него не пройдёт; настоящий обмен.
+        res = await probe_mtproxy(proxy_url, timeout=timeout_s)
+        return {"alive": bool(res.get("ok")), "latency_ms": res.get("latency_ms")}
     try:
         import importlib
 
@@ -251,6 +256,8 @@ async def _notify(pool, bot, owner_id: int, proxy_id: int, text: str) -> bool:
         await _db.notify_if_enabled(
             pool, bot, owner_id, "op_complete", text,
             dedup_key=f"proxy_dead:{proxy_id}",
+            # Тумблер — «Операции», но мёртвый прокси — сбой: тема «Сбои и защита».
+            topic="alerts",
         )
         return True
     except Exception:

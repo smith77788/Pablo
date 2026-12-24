@@ -396,7 +396,7 @@ function accTableHtml(list) {
     const s = accStatusOf(a);
     const sel = ACC_SEL.has(a.id);
     const name = a.first_name || (a.username ? '@' + a.username : '#' + a.id);
-    const trust = a.trust_score != null ? Math.round(a.trust_score) : 100;
+    const trust = typeof accountTrustPercent === 'function' ? accountTrustPercent(a) : null;
     const proxy = !a.has_proxy ? '<span class="fx-dim">напрямую</span>'
       : (a.proxy_alive === false ? '<span class="fx-bad">🔌 ' : '<span>') + esc(a.proxy_label || 'прокси') + '</span>';
     const onclick = ACC_SEL_MODE ? `toggleAccSel(${a.id},event)` : `openAccount(${a.id})`;
@@ -404,7 +404,7 @@ function accTableHtml(list) {
       + (ACC_SEL_MODE ? `<td class="fx-chk"><span class="acc-check ${sel ? 'on' : ''}">${sel ? '✓' : ''}</span></td>` : '')
       + `<td>${phoneFlag(a.phone || '')} ${esc(name)}</td><td class="fx-mono">${esc(a.phone || '')}</td>`
       + `<td><span class="badge ${s.cls}">${s.status}</span>${a.verdict ? (accVerdictReason(a.verdict) ? `<div class="fx-dim">${esc(a.verdict.reason)}</div>` : '') : (a.health_reason && (a.health_status === 'quarantine' || a.health_status === 'at_risk') ? `<div class="fx-dim">${esc(a.health_reason)}</div>` : '')}</td>`
-      + `<td>${trust}%</td><td>${proxy}</td><td>${esc(a.pool || '')}</td>`
+      + `<td>${trust === null ? '—' : trust + '%'}</td><td>${proxy}</td><td>${esc(a.pool || '')}</td>`
       + `<td>${stageBadge(a.stage)}</td><td>${accTagsHtml(a)}</td>`
       + `<td class="fx-dim">${a.last_used ? ago(a.last_used) : '—'}</td>`
       + (menu ? '<td>' + resourceMenuButton() + '</td>' : '') + '</tr>';

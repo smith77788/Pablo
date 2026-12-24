@@ -44,30 +44,41 @@ def available() -> bool:
 
 
 def accepts(accept_encoding: str | None) -> bool:
-    """Клиент согласен на br. Точное слово, а не подстрока: «xbr» — не br."""
+    """Explicit Brotli support."""
+    return accepts_coding(accept_encoding, "br")
+
+
+def accepts_coding(accept_encoding: str | None, coding: str) -> bool:
+    """Match an explicit case-insensitive coding and positive quality.
+
+    Keep this static-serving policy conservative: a wildcard does not opt a
+    client into a particular compressor, and a conflicting duplicate refusal
+    must not accidentally opt it in.
+    """
+    accepted = False
     for part in (accept_encoding or "").lower().split(","):
-        if part.split(";", 1)[0].strip() == "br":
-            return not _q_zero(part)
-    return False
-
-
-def _q_zero(part: str) -> bool:
-    for p in part.split(";")[1:]:
-        p = p.strip().lower()
-        if p.startswith("q="):
+        token, *params = part.split(";")
+        if token.strip() != coding:
+            continue
+        for param in params:
+            name, sep, value = param.strip().partition("=")
+            if name.strip() != "q":
+                continue
             try:
-                return float(p[2:]) == 0.0
+                if not sep or not 0.0 < float(value.strip()) <= 1.0:
+                    return False
             except ValueError:
                 return False
-    return False
+        accepted = True
+    return accepted
 
 
 def get_or_schedule(name: str, version: Hashable,
                     make_bytes: Callable[[], bytes]) -> bytes | None:
     """Готовое brotli-тело этой версии — или None и запуск сжатия в фоне.
 
-    ``make_bytes`` зовётся только при запуске сжатия и должен быть дешёвым
-    (тело уже лежит в памяти). Сбой сжатия не ломает ответ: вызывающий отдаёт
+    ``make_bytes`` зовётся только при запуске сжатия и в потоке, вне цикла
+    событий: распаковка тела ассета на нём держала бы весь процесс. Сбой сжатия не ломает ответ: вызывающий отдаёт
     gzip.
     """
     if _brotli is None:
@@ -82,12 +93,18 @@ def get_or_schedule(name: str, version: Hashable,
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    data = make_bytes()
     _br_pending.add(job)
+
+    def _make_and_compress() -> bytes:
+        # make_bytes тоже в потоке: на проде (16.12.2026) это была распаковка
+        # gzip-тела ассета прямо в цикле событий, и после выкладки, когда
+        # мини-апп разом тянет десятки скриптов, цикл стоял 2,3 с — вместе с
+        # ботом и всеми экранами.
+        return _brotli.compress(make_bytes(), quality=QUALITY)
 
     async def _run() -> None:
         try:
-            body = await asyncio.to_thread(_brotli.compress, data, quality=QUALITY)
+            body = await asyncio.to_thread(_make_and_compress)
             _br_cache[name] = (version, body)
         except Exception:
             log.warning("miniapp_brotli: сжатие %s не удалось, остаётся gzip",

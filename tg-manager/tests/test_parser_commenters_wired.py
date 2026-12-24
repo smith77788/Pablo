@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 from services import parser
+from tests.worker_source import worker_source
 
 
 def test_engine_has_parse_commenters():
@@ -32,9 +33,7 @@ def test_start_filter_includes_commenters():
 def test_bus_executor_dispatches_commenters():
     """Бот больше не зовёт разбор сам — он ставит операцию в шину, а
     комментаторов разбирает исполнитель `parse_audience`."""
-    path = os.path.join(os.path.dirname(__file__), "..", "services", "op_worker.py")
-    with open(path, encoding="utf-8") as f:
-        src = f.read()
+    src = worker_source()  # ядро и драйверы (R7)
     body = src[src.index("async def _exec_parse_audience("):]
     body = body[:body.index("async def _exec_reg_check(")]
     assert 'parse_type == "comments"' in body

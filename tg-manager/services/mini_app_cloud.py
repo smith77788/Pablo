@@ -31,16 +31,6 @@ def setup_routes(app: web.Application, pool) -> None:
         _get_uid, _is_admin, _json_resp, _list_limit, _list_offset, log,
         read_upload, read_upload_text, bad_body_response,
     )
-    # aiohttp client_max_size (1 МБ по умолчанию) режет тело ДО ручки и
-    # отдаёт английский 413. Квота облака — мегабайты; поднимаем потолок
-    # приложения, свои лимиты (_read_upload / len(blob)) остаются авторитетными.
-    try:
-        from services import tg_cloud as _tgc
-        _need = int(getattr(_tgc, "MAX_FILE_BYTES", 0) or 0) + 1_000_000
-        if _need > int(getattr(app, "client_max_size", 0) or 0):
-            app._client_max_size = _need
-    except Exception:
-        pass
 
     async def _read_upload(part, max_bytes: int) -> bytes:
         """Прочитать multipart-part с жёстким лимитом (защита от OOM).

@@ -47,11 +47,11 @@ _SKIP = {"tests", ".git", "__pycache__", "node_modules", "mini_app"}
 
 # Флуд-осознанное / каноническое ядро: здесь выбор аккаунтов ЗАКОНЕН.
 #   resource_selector/flood_engine — сам умный слой;
-#   database/db.py — канонический telethon_accounts_query;
+#   database/db.py, database/repos/accounts.py — канонический telethon_accounts_query;
 #   account_manager/monitor/health — ядро жизненного цикла аккаунта.
 _LEGIT = {
     "services/resource_selector.py", "services/flood_engine.py",
-    "database/db.py", "services/account_manager.py",
+    "database/db.py", "database/repos/accounts.py", "services/account_manager.py",
     "services/account_monitor.py", "services/account_health.py",
 }
 
@@ -127,7 +127,10 @@ def _current_leaks() -> set[str]:
             if rel in _LEGIT:
                 continue
             src = open(os.path.join(dp, f), encoding="utf-8", errors="replace").read()
-            found |= _leaks_in_source(rel, src)
+            # Драйверы services/op_drivers — тот же воркер, разрезанный на файлы
+            # (R7): их находки сверяются с базой под именем op_worker.py.
+            key = "services/op_worker.py" if rel.startswith("services/op_drivers/") else rel
+            found |= _leaks_in_source(key, src)
     return found
 
 

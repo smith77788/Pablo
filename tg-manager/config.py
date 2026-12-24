@@ -83,6 +83,11 @@ PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "")  # Public URL for webhoo
 # Set this in Railway env vars after first deploy to enable the Mini App button in Telegram.
 MINI_APP_URL: str = os.getenv("MINI_APP_URL", "")
 
+# ── Startup checks ─────────────────────────────────────────────────────────────
+# Сборка с миграциями, не совпадающими с schema_checksums.txt, по умолчанию не
+# стартует; "warn" — только ERROR в журнал (database/migration_manifest.py).
+SCHEMA_CHECKSUMS_CHECK: str = os.getenv("SCHEMA_CHECKSUMS_CHECK", "").strip().lower()
+
 # ── OAuth (Email Integration) ─────────────────────────────────────────────────
 EMAIL_OAUTH_REDIRECT_URI: str = os.getenv("EMAIL_OAUTH_REDIRECT_URI", "")  # OAuth callback URL
 EMAIL_OAUTH_STATE_SECRET: str = os.getenv("EMAIL_OAUTH_STATE_SECRET", "")  # State encryption key
@@ -113,3 +118,9 @@ PLAN_PRICES_USD: dict[str, int] = {
 
 # Discount percentages by subscription period (months: discount%)
 PERIOD_DISCOUNTS: dict[int, int] = {1: 0, 3: 10, 6: 15, 12: 20}
+
+
+def env_text(name: str, default: str = "") -> str:
+    """Переменная окружения на момент вызова: рубильники, которые меняют без
+    рестарта процесса и подменяют в тестах (читать при импорте нельзя)."""
+    return os.getenv(name, default)

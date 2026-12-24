@@ -19,14 +19,14 @@ import functools
 import os
 import re
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
 
 @functools.lru_cache(maxsize=1)
 def _html() -> str:
-    with open(HTML, encoding="utf-8") as f:
-        return f.read()
+    return miniapp_source()
 
 
 def _js_func(name: str) -> str:
@@ -52,6 +52,17 @@ def _referral_handler() -> str:
                 and node.name == "referral_overview_detail":
             return ast.get_source_segment(src, node) or ""
     raise AssertionError("referral_overview_detail не найдена")
+
+
+@functools.lru_cache(maxsize=1)
+def _referral_list_handler() -> str:
+    """Дверь `/api/miniapp/referral` — та, что кормит строку настроек."""
+    src = api_source()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)) \
+                and node.name == "referral":
+            return ast.get_source_segment(src, node) or ""
+    raise AssertionError("referral не найдена")
 
 
 def test_the_screen_still_shows_the_code():
@@ -118,3 +129,47 @@ def test_error_has_a_way_out():
     body = _js_func("openReferral")
     assert "'openReferral()')" in body, "с экрана ошибки нет кнопки повтора"
     assert "errHtml(errRu(e)" in body, "текст ошибки снова показывается как есть"
+
+
+def test_the_two_referral_doors_are_not_confused():
+    """`/referral` и `/referral/detail` — РАЗНЫЕ двери с разными именами полей.
+
+    Первая отдаёт `code` и `total_referrals` (mini_app_api.referral), вторая —
+    `ref_code`, `ref_link`, `referral_count` (referral_overview_detail). Пока
+    заглушка обхода искала подстроку '/referral', она обеим отвечала формой
+    второй: строка настроек читала `d.code`, не находила его, писала «Получить
+    реферальный код», и окно по нажатию не открывалось — мерки окон годами
+    осматривали пустую коробку и честно сообщали «находок нет».
+
+    Проверяются ОБА конца: имена в двери и имена в читающем коде.
+    """
+    served = _referral_list_handler()
+    assert '"code"' in served and '"total_referrals"' in served, (
+        "дверь переименовала поля — читающая сторона теперь врёт молча")
+    body = _js_func("loadRef")
+    assert "d.code" in body and "d.total_referrals" in body, (
+        "строка настроек читает имена из соседней двери: код есть, а на экране "
+        "«Получить реферальный код»")
+    detail = _referral_handler()
+    assert '"ref_code"' in detail and '"referral_count"' in detail, (
+        "детальная дверь переименовала поля — экран s-referral врёт молча")
+    assert "d.ref_code" in _js_func("openReferral"), (
+        "экран читает имена из соседней двери")
+
+
+def test_there_is_one_referral_door():
+    """Окно-дубль показывало меньше экрана и не открывалось никогда.
+
+    «🎁 Реферальная программа» показывало код и обещало скопировать ссылку;
+    экран `s-referral` даёт код, ссылку, кнопки копирования, комиссию,
+    начисления днями и список приглашённых. Пока дверей было две, вторая вела
+    в пустоту: `REF_CODE` ей ставил `loadRef`, читавший несуществующее поле.
+    """
+    h = _html()
+    assert 'onclick="openReferral()">🎁' in h, (
+        "строка настроек снова ведёт не на экран")
+    for dead in ("refMbg", "function goRef(", "function copyRef(", "refCopyBtn"):
+        assert dead not in h, f"окно-дубль вернулось: {dead}"
+    # Ссылку читает ещё и самопиар — её помощник обязан остаться.
+    assert "function refLink()" in h and "refLink()" in _js_func("openSelfPromo"), (
+        "помощник ссылки уехал вместе с окном, а самопиар его зовёт")

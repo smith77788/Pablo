@@ -23,6 +23,7 @@ import os
 import sys
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -124,8 +125,7 @@ def test_no_executor_returns_success_out_of_an_exception_handler():
     возвращал 'done'. Находка в единственном числе — признак работающего
     измерителя; дюжина находок означала бы сломанный.
     """
-    with open(os.path.join(ROOT, "services/op_worker.py"), encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+    tree = ast.parse(worker_source())  # ядро и драйверы (R7)
 
     seen, bad = 0, []
     for fn in ast.walk(tree):

@@ -30,7 +30,7 @@ async function loadAudiencePerBot() {
     }
     APB_BOT = bots.some(([id]) => id === APB_BOT) ? APB_BOT : bots[0][0];
     const opts = bots.map(([id, b]) => `<option value="${id}">${esc(b.username ? '@' + b.username : b.first_name || b.title || 'Бот #' + id)}</option>`).join('');
-    txt('apbBody', `<div class="field u-m-8-16"><label for="apbPicker">Выберите бота</label>
+    txt('apbBody', `<div class="field" style="margin:8px 16px"><label for="apbPicker">Выберите бота</label>
       <select id="apbPicker" class="inp" style="min-height:44px" onchange="apbLoadBot(this.value)">${opts}</select></div>
       <div id="apbMetrics" aria-live="polite"></div><div class="sec">Сегменты этого бота</div><div id="apbGroups" aria-live="polite"></div>`);
     document.getElementById('apbPicker').value = APB_BOT;
@@ -74,7 +74,7 @@ function _apbNumbers(d) {
   ];
   if (d.active_users && d.peak_hour != null) rows.push(
     ['Пик активности', String(d.peak_hour).padStart(2, '0') + ':00 · ' + (d.peak_day || '—')]);
-  h += '<div class="card u-m-10-16" style="padding:12px;line-height:1.8">' +
+  h += '<div class="card" style="margin:10px 16px;padding:12px;line-height:1.8">' +
     rows.map(([k,v]) => `${k}: <b>${esc(v)}</b>`).join('<br>') + '</div>';
   return h;
 }
@@ -86,7 +86,7 @@ function _apbSegments(d) {
   return '<div class="lst">' + segments.map(s => `<div class="li">
     <div class="li-body">
       <div class="li-name">${esc(s.name || '')}</div>
-      <div class="li-sub u-ow-anywhere u-ws-normal">${apbNum(s.user_count)} чел. · ${apbPct(s.percentage)}${s.avg_engagement ? ' · в среднем ' + apbNum(s.avg_engagement) + ' сообщ.' : ''}</div>
-      ${s.description ? '<div class="li-sub u-ow-anywhere u-ws-normal">' + esc(s.description) + '</div>' : ''}
+      <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere">${apbNum(s.user_count)} чел. · ${apbPct(s.percentage)}${s.avg_engagement ? ' · в среднем ' + apbNum(s.avg_engagement) + ' сообщ.' : ''}</div>
+      ${s.description ? '<div class="li-sub" style="white-space:normal;overflow-wrap:anywhere">' + esc(s.description) + '</div>' : ''}
     </div></div>`).join('') + '</div>';
 }

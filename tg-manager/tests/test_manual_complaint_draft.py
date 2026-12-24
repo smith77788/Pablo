@@ -4,6 +4,7 @@ import shutil
 import subprocess
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 HTML = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 
@@ -12,7 +13,7 @@ def test_complaint_draft_never_sends_and_rejects_foreign_or_unsafe_evidence():
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is required")
-    html = HTML.read_text()
+    html = miniapp_source()
     start = html.index("function parseComplaintReference(")
     end = html.index("async function submitComplianceScan()", start)
     assert 'onclick="openStrikeComplaintDraft()"' in html

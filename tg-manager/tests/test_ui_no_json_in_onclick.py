@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _FILES = [_ROOT / "mini_app" / "index.html"] + sorted(
@@ -81,7 +82,7 @@ def test_probe_does_not_slander_a_plain_handler():
 # ── Замены сделаны именно тем приёмом, а не переносом проблемы ─────────────
 
 def _index_html() -> str:
-    return (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    return miniapp_source()
 
 
 def test_community_rows_pass_only_an_id():

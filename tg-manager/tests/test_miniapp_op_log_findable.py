@@ -23,7 +23,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 from tests.miniapp_source import api_function
 from tests.miniapp_source import api_source
 
@@ -97,14 +97,14 @@ def test_status_filter_is_not_injectable():
 
 
 def test_header_names_the_whole_log_not_the_page():
-    body = _js_fn(miniapp_html(), "renderOpLog")
+    body = _js_fn(miniapp_source(), "renderOpLog")
     assert "OPLOG_TOTAL" in body, "заголовок считает по полученной странице"
     assert "из ${_opLogNum(OPLOG_TOTAL)}" in body
 
 
 def test_counts_are_exact_so_two_slices_differ():
     """num() округляет: 1963 и 2000 дают «2.0K», и срезы на вид одинаковы."""
-    html = miniapp_html()
+    html = miniapp_source()
     chips = _js_fn(html, "renderOpLogChips")
     assert "_opLogNum(n)" in chips and "num(n)" not in chips, (
         "счётчик среза округлён — «Все» и «Успешно» читаются одинаково, а это "
@@ -113,7 +113,7 @@ def test_counts_are_exact_so_two_slices_differ():
 
 
 def test_the_failure_slice_exists_and_loads_by_itself():
-    html = miniapp_html()
+    html = miniapp_source()
     assert "function filterOpLog" in html and "function loadMoreOpLog" in html
     q = _js_fn(html, "_opLogQuery")
     assert "status=" in q, "срез не уходит на сервер — фильтровали бы по странице"
@@ -123,7 +123,7 @@ def test_the_failure_slice_exists_and_loads_by_itself():
 
 
 def test_nothing_english_reaches_the_owner():
-    html = miniapp_html()
+    html = miniapp_source()
     assert "function _opLogStRu" in html, "статус строки лога не переводится"
     rows = _js_fn(html, "renderOpLog")
     assert "_opLogStRu(l.status)" in rows, "в строке лога печатается сырой статус"

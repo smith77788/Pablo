@@ -783,11 +783,11 @@ async def _start_create_channel_fsm(
 
 @router.message(CreateChannelFSM.waiting_title)
 async def fsm_create_title(message: Message, state: FSMContext) -> None:
-    title = (message.text or "").strip()
-    if not title or len(title) > 128:
+    title = (message.text or "").strip()[:128]
+    if not title:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=ChanCb(action="menu"))
-        await message.answer("⚠️ Название от 1 до 128 символов. Попробуйте ещё раз:", reply_markup=kb.as_markup())
+        await message.answer("⚠️ Пришлите название текстом:", reply_markup=kb.as_markup())
         return
     await state.update_data(title=title)
     await state.set_state(CreateChannelFSM.waiting_about)
@@ -946,11 +946,11 @@ async def cb_bulk_create_start(
 
 @router.message(BulkCreateFSM.waiting_title)
 async def fsm_bulk_title(message: Message, state: FSMContext) -> None:
-    title = (message.text or "").strip()
-    if not title or len(title) > 128:
+    title = (message.text or "").strip()[:128]
+    if not title:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=ChanCb(action="bulk_menu"))
-        await message.answer("⚠️ Название от 1 до 128 символов:", reply_markup=kb.as_markup())
+        await message.answer("⚠️ Пришлите название текстом:", reply_markup=kb.as_markup())
         return
     await state.update_data(title=title)
     await state.set_state(BulkCreateFSM.waiting_about)

@@ -32,6 +32,7 @@ import re
 import pytest
 
 from services import chat_warmup as cw
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -152,27 +153,32 @@ def test_no_silent_return_is_left_in_a_turn():
     Проверка структурная: `return` внутри `_process_session` допустим только
     если ему предшествует запись в журнал в том же блоке. Иначе возвращается
     ровно та ситуация, с которой всё началось — флот молчит, и нигде ни слова.
+    Проверки без Telegram живут в `preflight` (их же зовёт диспетчер очереди):
+    её выходы проверяются так же, а выход хода после неё допустим — пропуск
+    она пишет сама.
     """
-    node = _fn("_process_session")
     offenders: list[int] = []
 
-    def _walk(body):
+    def _says(stmts) -> set[str]:
+        return {getattr(c.func, "id", getattr(c.func, "attr", ""))
+                for st in stmts for c in ast.walk(st) if isinstance(c, ast.Call)}
+
+    def _walk(body, outer=frozenset()):
         for i, stmt in enumerate(body):
             if isinstance(stmt, ast.Return):
-                before = body[:i]
-                logged = any(
-                    isinstance(c, ast.Call)
-                    and getattr(c.func, "id", getattr(c.func, "attr", "")) in ("_log", "_skip")
-                    for st in before for c in ast.walk(st)
-                )
-                if not logged:
+                said = _says(body[:i])
+                # Выход сразу после проверки `preflight` допустим: пропуск она
+                # уже записала. Другие записи предков не засчитываются.
+                if not (said & {"_log", "_skip", "preflight"} or "preflight" in outer):
                     offenders.append(stmt.lineno)
             for field in ("body", "orelse", "finalbody"):
                 inner = getattr(stmt, field, None)
                 if isinstance(inner, list):
-                    _walk(inner)
+                    # Засчитывается только проверка прямо перед этим блоком.
+                    _walk(inner, frozenset(_says(body[i - 1:i]) & {"preflight"}))
 
-    _walk(node.body)
+    for name in ("_process_session", "preflight"):
+        _walk(_fn(name).body)
     assert not offenders, (
         "в ходе разогрева остались молчаливые выходы (строки "
         + ", ".join(map(str, offenders))
@@ -231,7 +237,7 @@ def test_the_api_serves_the_turn_history():
 
 
 def test_the_row_in_the_list_opens():
-    html = _read("mini_app", "index.html")
+    html = miniapp_source()
     m = re.search(r"async function cwLoad\(\)\s*\{(.*?)\n\}", html, re.DOTALL)
     assert m, "cwLoad не найден"
     assert "cwOpenDetail(" in m.group(1), (
@@ -243,7 +249,7 @@ def test_the_row_in_the_list_opens():
 
 
 def test_the_detail_screen_shows_what_the_owner_asked_for():
-    html = _read("mini_app", "index.html")
+    html = miniapp_source()
     body = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
     assert "Кто что написал" in body, "нет разбивки по аккаунтам флота"
     assert "Журнал ходов" in body, "нет журнала ходов"
@@ -356,7 +362,7 @@ def test_an_empty_journal_still_answers_the_question():
     # была бы ложной тревогой.
     assert 'r["status"] == "ok"' in body
 
-    html = _read("mini_app", "index.html")
+    html = miniapp_source()
     detail = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
     assert "r.hint" in detail, "подсказка не выводится на экране"
     assert "esc(r.hint)" in detail
@@ -368,7 +374,7 @@ def test_the_screen_answers_before_the_first_turn():
     body = api[api.index("async def chatwarmup_detail"):api.index("async def chatwarmup_accounts")]
     assert "chat_warmup.diagnose" in body and '"diagnose"' in body
 
-    html = _read("mini_app", "index.html")
+    html = miniapp_source()
     detail = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
     assert "Почему молчит сейчас" in detail
     assert "r.diagnose" in detail

@@ -92,7 +92,10 @@ def sent(monkeypatch):
     from database import db
     calls = []
 
-    async def _fake_notify(pool, bot, user_id, pref, text, reply_markup=None, *, dedup_key=None):
+    async def _fake_notify(pool, bot, user_id, pref, text, reply_markup=None, *,
+                           dedup_key=None, miniapp_feed_only=False):
+        # Напоминание — только лента мини-аппа (решение владельца 23.12.2026).
+        assert miniapp_feed_only is True
         calls.append((user_id, dedup_key, text))
         return True
 

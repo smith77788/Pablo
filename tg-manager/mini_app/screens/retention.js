@@ -25,7 +25,7 @@ const RT_HEALTH = {
 };
 
 function _rtPeriods() {
-  return '<div class="seg u-m-8-16">' + RT_PERIODS.map(function (p) {
+  return '<div class="seg" style="margin:8px 16px">' + RT_PERIODS.map(function (p) {
     return '<div class="seg-opt' + (p[0] === _rtDays ? ' on' : '') + '" role="button" tabindex="0" ' +
       'onclick="openRetention(' + p[0] + ')">' + p[1] + '</div>';
   }).join('') + '</div>';
@@ -55,7 +55,7 @@ async function openRetention(days) {
       'font-size:var(--fs-sm);line-height:1.45">' + h.e + ' ' + h.t + '</div>';
     const rows = d.by_chat || [];
     if (rows.length) {
-      out += '<div class="sec">Откуда уходят</div><div class="lst u-m-0-16">';
+      out += '<div class="sec">Откуда уходят</div><div class="lst" style="margin:0 16px">';
       const total = Number(d.left) || 0;
       out += rows.map(function (r) {
         const nm = r.title || ('Чат ' + r.chat_id);
@@ -64,21 +64,21 @@ async function openRetention(days) {
         return '<div class="row" role="button" tabindex="0" onclick="rtOpenChat(\'' + esc(String(r.chat_id)) + '\')">' +
           '<div class="row-body">' +
           '<div class="row-name">' + esc(nm) + '</div>' +
-          '<div class="row-val u-c-red">ушло ' + num(r.left) +
+          '<div class="row-val" style="color:var(--red)">ушло ' + num(r.left) +
             (share && rows.length > 1 ? ' · ' + share + '% оттока' : '') + '</div>' +
           '</div><div class="row-right">›</div></div>';
       }).join('');
       out += '</div>';
-      out += '<div class="u-c-hint u-lh-1_4 u-m-8-16-0 u-text-xs">' +
+      out += '<div style="margin:8px 16px 0;font-size:var(--fs-xs);color:var(--hint);line-height:1.4">' +
         'Приветствие, правила и капчу для чата настраивает «Модератор чатов»: команда /guard в самом чате.</div>';
     } else if (d.joined) {
-      out += '<div class="u-c-hint u-lh-1_45 u-m-8-16-0 u-text-sm">' +
+      out += '<div style="margin:8px 16px 0;font-size:var(--fs-sm);color:var(--hint);line-height:1.45">' +
         'Уходов за период не зафиксировано. Важно: отток виден только по чатам, где наш бот — ' +
         'администратор. Если бота в чате нет, Telegram об уходах не сообщает никому.</div>';
     }
-    out += '<div class="u-gap-8" style="display:flex;padding:12px 16px 20px">' +
-      '<button class="btn btn-s u-f-1 u-text-sm" style="padding:10px 6px" onclick="openMassInvite()">👥 Масс-инвайт</button>' +
-      '<button class="btn btn-s u-f-1 u-text-sm" style="padding:10px 6px" onclick="openDigest()">📈 Пульс-отчёт</button>' +
+    out += '<div style="display:flex;gap:8px;padding:12px 16px 20px">' +
+      '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openMassInvite()">👥 Масс-инвайт</button>' +
+      '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openDigest()">📈 Пульс-отчёт</button>' +
       '</div>';
     body.innerHTML = out;
   } catch (e) {

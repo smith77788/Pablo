@@ -63,7 +63,7 @@ async function openMoneyFunnel(days) {
   try {
     const d = await api('/api/miniapp/money_funnel?days=' + _mfDays);
     _mfRows = d.campaigns || [];
-    let out = '<div class="seg u-m-8-16">' + MF_PERIODS.map(function (p) {
+    let out = '<div class="seg" style="margin:8px 16px">' + MF_PERIODS.map(function (p) {
       return '<div class="seg-opt' + (p[0] === _mfDays ? ' on' : '') + '" role="button" tabindex="0" ' +
         'onclick="openMoneyFunnel(' + p[0] + ')">' + p[1] + '</div>';
     }).join('') + '</div>';
@@ -73,11 +73,11 @@ async function openMoneyFunnel(days) {
     out += '<div style="margin:4px 16px 0">';
     out += steps.map(function (s) {
       const w = top ? Math.max(4, Math.round((s.count || 0) / top * 100)) : 4;
-      return '<div class="u-mb-8">' +
-        '<div class="u-jc-space-between u-text-md" style="display:flex">' +
+      return '<div style="margin-bottom:8px">' +
+        '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md)">' +
           '<span>' + esc(s.label) + '</span>' +
           '<span><b>' + num(s.count || 0) + '</b>' + (s.rate != null ? ' · ' + _mfPct(s.rate) : '') + '</span></div>' +
-        '<div class="u-mt-3" style="height:8px;background:var(--bg2);border-radius:4px">' +
+        '<div style="height:8px;background:var(--bg2);border-radius:4px;margin-top:3px">' +
           '<div style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
         '</div>';
     }).join('');
@@ -97,36 +97,36 @@ async function openMoneyFunnel(days) {
     }
     out += '<div class="sec-row"><div class="sec">По кампаниям</div>' +
       '<span class="sec-btn" onclick="mfExportCsv()" role="button" tabindex="0">⬇️ CSV</span></div>' +
-      '<div class="lst u-m-0-16">';
+      '<div class="lst" style="margin:0 16px">';
     out += _mfRows.map(function (r, i) {
       const s = r.steps || {};
       let sig = '';
       if (r.vs_best) {
-        if (r.vs_best.best) sig = '<span class="u-c-green">🏆 лучшая по ответам</span>';
-        else if (r.vs_best.significant) sig = '<span class="u-c-red">хуже лучшей — разница значима (95%)</span>';
-        else if (r.vs_best.enough_data) sig = '<span class="u-c-hint">разница с лучшей — в пределах случайности</span>';
-        else sig = '<span class="u-c-hint">мало данных для сравнения</span>';
+        if (r.vs_best.best) sig = '<span style="color:var(--green)">🏆 лучшая по ответам</span>';
+        else if (r.vs_best.significant) sig = '<span style="color:var(--red)">хуже лучшей — разница значима (95%)</span>';
+        else if (r.vs_best.enough_data) sig = '<span style="color:var(--hint)">разница с лучшей — в пределах случайности</span>';
+        else sig = '<span style="color:var(--hint)">мало данных для сравнения</span>';
       }
       const isReal = r.campaign_id !== 0;
       return '<div class="row" style="display:block">' +
         '<div class="row-body"><div class="row-name">' + esc(r.name) + '</div>' +
           '<div class="row-val">' + _mfMoney(r.revenue) + '</div></div>' +
-        '<div class="u-lh-1_5 u-mt-4 u-text-sm">' +
+        '<div style="font-size:var(--fs-sm);margin-top:4px;line-height:1.5">' +
           (isReal ? '📨 ' + num(s.reached || 0) + ' → ' : '') +
           '🤖 ' + num(s.subscribed || 0) + ' → 💬 ' + num(s.replied || 0) + ' → 🛒 ' + num(s.bought || 0) +
           (isReal && r.rates ? ' · ответили ' + _mfPct(r.rates.replied) : '') + '</div>' +
-        (isReal ? '<div class="u-c-hint u-mt-2 u-text-sm">' +
+        (isReal ? '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">' +
           'Расход: ' + (r.spend ? num(r.spend.amount) + ' ' + esc(r.spend.currency || '') : 'не указан') +
           (r.cost_per_lead != null ? ' · лид ' + num(Math.round(r.cost_per_lead)) : '') +
           (r.cost_per_buyer != null ? ' · покупатель ' + num(Math.round(r.cost_per_buyer)) : '') +
           (r.romi != null ? ' · окупаемость ' + Math.round(r.romi * 100) + '%' : '') +
           '</div>' +
           '<button class="btn btn-s" style="margin-top:6px;font-size:var(--fs-sm)" onclick="mfEditSpend(' + i + ')">✏️ Указать расход</button>' : '') +
-        (sig ? '<div class="u-mt-2 u-text-xs">' + sig + '</div>' : '') +
+        (sig ? '<div style="font-size:var(--fs-xs);margin-top:2px">' + sig + '</div>' : '') +
       '</div>';
     }).join('');
     out += '</div>';
-    out += '<div class="u-c-hint u-lh-1_45 u-text-xs" style="margin:8px 16px 20px">' +
+    out += '<div style="margin:8px 16px 20px;font-size:var(--fs-xs);color:var(--hint);line-height:1.45">' +
       'Событие засчитывается последней кампании, написавшей человеку не раньше чем за ' + num(d.window_days || 30) +
       ' дней до него. Лид — человек, который ответил. «Без рассылки» — подписки, ответы и покупки людей, которым кампании не писали.</div>';
     body.innerHTML = out;

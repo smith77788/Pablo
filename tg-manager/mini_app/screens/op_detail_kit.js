@@ -76,6 +76,41 @@ function opDetPane(key, html) {
 }
 
 // ── Шапка ────────────────────────────────────────────────────────────────
+// Treat a manual schedule change as a scoped request, not a worker start.
+async function runNowOp(id, render) {
+  const {scope,run} = OPDET_RUN_SCOPE || {}, o = OPDET_SCREEN, rev = STACK_REV;
+  const route = '/api/miniapp/operation/'+id, date = o?.scheduled_for;
+  const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof
+    && scope === _editorAuth() && OPDET_SCREEN === o && o.id === String(id)
+    && render === run && _opDetailCurrent(run) && rev === STACK_REV && !document.hidden;
+  if (!active() || o.runNowBusy || o.status !== 'pending' || !(Date.parse(date) > Date.now())) return;
+  o.runNowBusy = true;
+  const gate = {editorScope:scope, editorActive:active, noAuthReplay:true};
+  let sent = false;
+  try {
+    if (!(await askConfirm('Снять расписание операции #'+id+' на '+new Date(date).toLocaleString('ru-RU')
+        +'? Операция будет ждать исполнителя в очереди.')) || !active()) return;
+    const fresh = await api(route+'?view=live',{...gate,cache:'no-store'});
+    if (!active()) return;
+    if (fresh?.operation_id !== o.id || fresh.status !== 'pending' || fresh.lifecycle !== 'waiting'
+        || fresh.scheduled_for !== date || !(Date.parse(date)>Date.now())) {
+      toast('Расписание или статус изменились. Обновите карточку.'); return;
+    }
+    sent = true;
+    const d = await api(route+'/run_now',{...gate,method:'POST'});
+    if (!active()) return;
+    if (d?.ok !== true || d.status !== 'pending') {
+      toast('Изменение не подтверждено. Обновите карточку перед повтором.'); return;
+    }
+    toast('Расписание снято. Операция ждёт исполнителя.');
+    await openOpDetail(id);
+  } catch (e) {
+    if (active()) toast(sent && e?.status !== 409
+      ? 'Изменение не подтверждено. Обновите карточку перед повтором.'
+      : '⚠️ '+errRu(e,'Не удалось проверить расписание')+' Обновите карточку.');
+  } finally { if (!sent) delete o.runNowBusy; }
+}
+
 function opDetHeadHtml(o) {
   const sc = o.screen || {}, h = sc.header || {};
   return `<div class="odk-head" tabindex="0" data-odk-menu="op" oncontextmenu="return opDetMenu(event,'op',0)">

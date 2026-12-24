@@ -38,6 +38,9 @@ const DG_ACC_STATUS_RU = {
   spamblock: 'спам-блок', deactivated: 'удалён', deleted: 'удалён в Telegram',
   frozen: 'заморожен', session_expired: 'сессия истекла',
   quarantine: 'на карантине', paused: 'на паузе',
+  // Живые, но не рабочие состояния: без них прогрев и остывание шли строкой
+  // «Другое состояние» (видно на прогоне экрана с тестовым флотом).
+  warming: 'на прогреве', cooldown: 'на остывании',
 };
 
 function dgAccStatusRu(s) { return Object.hasOwn(DG_ACC_STATUS_RU, s) ? DG_ACC_STATUS_RU[s] : 'Другое состояние'; }
@@ -125,14 +128,14 @@ function _dgVerdict(failed, pending, subset, reasons) {
     ico = '•'; head = pending ? 'Проверяем систему' : failed.length ? 'Нет полной картины' : 'Нет аккаунтов в сводке';
     why = pending || failed.length ? 'Состояние подтверждено не полностью.' : 'Нет данных об аккаунтах.';
   }
-  return `<div class="card u-m-12-16" role="status" tabindex="-1" style="padding:14px">
-    <div class="u-ai-flex-start u-gap-10" style="display:flex">
+  return `<div class="card" role="status" tabindex="-1" style="margin:12px 16px;padding:14px">
+    <div style="display:flex;gap:10px;align-items:flex-start">
       <div style="font-size:28px;line-height:1">${ico}</div>
       <div><div style="font-weight:600">${esc(head)}</div>
-      <div class="u-c-hint u-lh-1_5 u-mt-3 u-text-md">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
+      <div style="font-size:var(--fs-md);color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
     </div>
-    ${subset ? '<p class="u-c-hint u-text-md">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
-    ${!pending && failed.length ? '<button class="btn btn-s u-mt-8" onclick="_dgLoad(true)">Повторить недоступные</button>' : ''}
+    ${subset ? '<p style="font-size:var(--fs-md);color:var(--hint)">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
+    ${!pending && failed.length ? '<button class="btn btn-s" style="margin-top:8px" onclick="_dgLoad(true)">Повторить недоступные</button>' : ''}
   </div>`;
 }
 
@@ -141,8 +144,8 @@ function _dgCircuit() {
   if (!c) return '';
   const open = c.status === 'open';
   return `<div class="sec">🛑 Предохранитель очереди</div>
-    <div class="card u-m-0-16" style="padding:12px">
-      <div class="u-lh-1_6 u-text-md">
+    <div class="card" style="margin:0 16px;padding:12px">
+      <div style="font-size:var(--fs-md);line-height:1.6">
         Состояние: <b>${open ? 'разомкнут' : 'закрыт'}</b><br>
         Отказов подряд: <b>${num(c.failures || 0)}</b>${open && c.cooldown_remaining_s ? `<br>Включится через: <b>${Math.ceil(Number(c.cooldown_remaining_s) / 60)} мин</b>` : ''}
       </div>
@@ -160,7 +163,7 @@ function _dgFleet() {
     { ico: '📊', label: 'Всего', value: total },
   ]);
   if (total && Number(h.at_risk || 0) + Number(h.quarantine || 0) > 0) {
-    out += `<div class="u-m-8-16"><button class="btn btn-s" style="width:100%" onclick="healthGoAccounts('attention')">Показать проблемные аккаунты</button></div>`;
+    out += `<div style="margin:8px 16px"><button class="btn btn-s" style="width:100%" onclick="healthGoAccounts('attention')">Показать проблемные аккаунты</button></div>`;
   }
   return out;
 }
@@ -203,20 +206,20 @@ function _dgLive() {
   let h = '<div class="sec">⚡ Прямо сейчас</div>';
   h += active.length
     ? '<div class="lst">' + active.map(o =>
-        `<button type="button" class="li tap" style="width:100%;text-align:left;color:inherit;font:inherit;background:transparent;border:0;border-bottom:1px solid var(--sep)" onclick="openOpDetail(${o.id})">
+        `<button type="button" class="li tap" style="width:100%" onclick="openOpDetail(${o.id})">
           <span class="ava">⚙️</span>
           <span class="li-body"><span class="li-name">${esc(o.label + ' #' + o.id)}</span>
           <span class="li-sub">${esc([o.status, o.at ? ago(o.at) : ''].filter(Boolean).join(' · '))}</span></span>
           <span class="chev">›</span>
         </button>`).join('') + '</div>'
-    : '<div class="u-c-hint u-text-md" style="padding:0 16px">В последнем ответе нет активных операций.</div>';
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">В последнем ответе нет активных операций.</div>';
 
   if (queue.length) {
-    h += '<div class="sec">📥 В очереди по типам</div><div class="card u-lh-1_7 u-m-0-16 u-text-md" style="padding:12px">' +
+    h += '<div class="sec">📥 В очереди по типам</div><div class="card" style="margin:0 16px;padding:12px;font-size:var(--fs-md);line-height:1.7">' +
       queue.map(row => `${esc(row.label)}: <b>${num(row.value)}</b>`).join('<br>') + '</div>';
   }
   if (accountStatus.length) {
-    h += '<div class="sec">📱 Флот по состояниям</div><div class="card u-lh-1_7 u-m-0-16 u-text-md" style="padding:12px">' +
+    h += '<div class="sec">📱 Флот по состояниям</div><div class="card" style="margin:0 16px;padding:12px;font-size:var(--fs-md);line-height:1.7">' +
       accountStatus.map(row => `${esc(row.label)}: <b>${num(row.value)}</b>`).join('<br>') + '</div>';
   }
   if (events.length) {
@@ -225,7 +228,7 @@ function _dgLive() {
         <div class="li-body"><div class="li-name">${esc(e.label)}</div>
         <div class="li-sub">${esc(e.at ? ago(e.at) : '')}</div></div>
       </div>`).join('') + '</div>';
-    h += `<div class="u-m-8-16"><button class="btn btn-s u-w-100p" onclick="openActionLog()">Весь журнал действий →</button></div>`;
+    h += `<div style="margin:8px 16px"><button class="btn btn-s" style="width:100%" onclick="openActionLog()">Весь журнал действий →</button></div>`;
   }
   return h;
 }

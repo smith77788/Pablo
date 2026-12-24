@@ -16,7 +16,7 @@ CRM, дубликаты, смарт-теги, массовые действия 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import json as _json
 import re
 import time
@@ -43,14 +43,16 @@ def setup_routes(app: web.Application, pool) -> None:
     # обработчике вычисляется и тогда, когда до ленивого импорта дело не
     # дошло, и неразрешённое имя превратило бы любую раннюю ошибку в NameError.
     from services.contacts_hub.repository import BadDate
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
+        _cached_user,
+        _err, _get_uid, _json_resp, _list_limit, _safe_count,
         _safe_fetch, _safe_fetchrow, _safe_fetchval, alive_accounts, log,
         read_upload, read_upload_text, UploadTooLarge,
-        bad_body_response,
+        bad_body_response, int_field,
     )
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     # Предел одной медиа-загрузки. Был записан числом в двух ручках, и в них
@@ -74,9 +76,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def _segment_resolve(uid: int, body: dict) -> tuple[list, int]:
         return await _segments.resolve(pool, uid, body, limit=_SEG_MAX)
-
-    async def _segment_pressure_ok(uid: int, op_name: str) -> tuple[bool, str]:
-        return await _segments.pressure_ok(pool, uid, op_name)
 
     async def _alive_accounts(uid: int, wanted: list[int] | None = None) -> list[int]:
         return await alive_accounts(pool, uid, wanted)
@@ -114,6 +113,12 @@ def setup_routes(app: web.Application, pool) -> None:
             # умел, а список не читал — экран обещал контакты одного аккаунта и
             # показывал весь справочник (тот же класс, что срез «Прокси мёртв»).
             account_id=validate_integer(request.query.get('account_id'), min_val=1),
+            # «Только в воронке»: у человека есть сделка/стадия в CRM.
+            in_crm=request.query.get('in_crm') == '1',
+            crm_due=request.query.get('due') == '1',
+            crm_cold=request.query.get('cold') == '1',
+            crm_promises=request.query.get('promises') == '1',
+            crm_wishes=request.query.get('wishes') == '1',
         )
 
     async def _own_contact(cid: str, uid: int) -> bool:
@@ -133,6 +138,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return False
         return bool(await pool.fetchval(
             'SELECT 1 FROM unified_contacts WHERE id=$1 AND owner_id=$2', cid, uid))
+
+    _CONTACT_SORTS = frozenset({'first_name', 'name', 'discovered', 'changed',
+                                'reminder', 'touched'})
 
     def _filters_are_set(filters: dict) -> bool:
         """Есть ли хоть один фильтр: «весь хаб» и «срез» — разные выгрузки."""
@@ -155,14 +163,20 @@ def setup_routes(app: web.Application, pool) -> None:
             offset = 0
         try:
             from services.contacts_hub.repository import get_contacts
+            # Порядок — из закрытого списка; неизвестное значение = по имени,
+            # как было. «reminder» и «touched» — рабочие порядки CRM.
+            sort_by = request.query.get('sort') or 'first_name'
+            if sort_by not in _CONTACT_SORTS:
+                sort_by = 'first_name'
             result = await get_contacts(pool, uid, limit=limit, offset=offset,
+                                        sort_by=sort_by, with_crm=True,
                                         **filters)
             result['offset'] = offset
             result['limit'] = limit
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contacts")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -186,9 +200,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 pass
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_detail")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _uch_msg_ref(c: dict) -> str | None:
         """Куда писать в ЛС: @username надёжнее всего, иначе числовой ID (send_dm
@@ -297,8 +311,6 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text"), max_len=4096)
         if not text:
             return _err("Введите текст сообщения", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
         acc_ids = await _alive_accounts(
             uid, [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()])
         if not acc_ids:
@@ -315,9 +327,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_message uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_tg_profile(request: web.Request) -> web.Response:
         """Профиль контакта в Telegram по его Telegram ID.
@@ -531,9 +543,9 @@ def setup_routes(app: web.Application, pool) -> None:
             fd, path = _tf.mkstemp(prefix="cdm_", suffix=ext or ".bin")
             with _os.fdopen(fd, "wb") as f:
                 f.write(data)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_media save uid=%s", uid)
-            return _err("Не удалось сохранить файл", 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить файл")
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
@@ -548,11 +560,11 @@ def setup_routes(app: web.Application, pool) -> None:
             try: _os.unlink(path)
             except Exception: pass
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             try: _os.unlink(path)
             except Exception: pass
             log.exception("uch_contact_media uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_invite(request: web.Request) -> web.Response:
         """Пригласить контакт в канал/чат выбранными аккаунтами.
@@ -606,9 +618,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_invite uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_segment_preview(request: web.Request) -> web.Response:
         """Превью до действия: размер среза, сколько адресуемо в ЛС/инвайт,
@@ -624,11 +636,11 @@ def setup_routes(app: web.Application, pool) -> None:
             contacts, total = await _segment_resolve(uid, body)
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             # Сбой базы раньше приходил сюда пустым списком и печатался как
             # «в сегменте 0» — пустой экран вместо ошибки.
             log.exception("uch_segment_preview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         dm = sum(1 for c in contacts if _uch_msg_ref(c))
         inv = sum(1 for c in contacts if _uch_invite_target(c)[1])
         acc_ids = await _alive_accounts(uid, None)
@@ -659,9 +671,6 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text"), max_len=4096)
         if not variants and not text:
             return _err("Введите текст сообщения", 400)
-        for _t in (variants or [text]):
-            if check_sql_suspicious(_t):
-                return _err("Недопустимые символы в тексте", 400)
         acc_ids = await _alive_accounts(
             uid, [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()])
         if not acc_ids:
@@ -676,9 +685,9 @@ def setup_routes(app: web.Application, pool) -> None:
         refs = [r for r in (_uch_msg_ref(c) for c in contacts) if r]
         if not refs:
             return _err("В сегменте нет адресуемых контактов (нужен @username или ID)", 400)
-        ready, reason = await _segment_pressure_ok(uid, "bulk_dm_adhoc")
-        if not ready:
-            return _err(f"Инфраструктура перегружена: {reason}", 429)
+        # Высокое давление — отложенный запуск, а не отказ 429.
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_dm_adhoc")
         # Консервативный темп по умолчанию (реже — безопаснее).
         delay = min(max(validate_integer(body.get("delay", 45), min_val=5, max_val=600) or 45, 5), 600)
         # Список (вариант_текст, метка_варианта, его_получатели). Без A/B — один
@@ -705,20 +714,21 @@ def setup_routes(app: web.Application, pool) -> None:
                         {"account_ids": acc_ids, "usernames": chunk, "text": vtext,
                          "delay": delay, "ab_variant": vlabel or None,
                          "ab_batch": ab_batch},
-                        total_items=len(chunk),
+                        total_items=len(chunk), scheduled_for=when,
                         label=f"{tag}Сегмент ЛС ч.{i // _SEG_DM_CHUNK + 1}: {len(chunk)} × {len(acc_ids)} акк.")
                     op_ids.append(oid)
             return _json_resp({"ok": True, "op_ids": op_ids, "chunks": len(op_ids),
                                "recipients": len(refs), "skipped": len(contacts) - len(refs),
+                               **infra_orchestrator.deferred_fields(when, why),
                                "segment_total": seg_total,
                                "omitted": max(0, seg_total - len(contacts)),
                                "accounts": len(acc_ids), "variants": len(variants) or 1,
                                "ab_batch": ab_batch})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_segment_message uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_segment_media(request: web.Request) -> web.Response:
         """Медиа всему сегменту. Multipart: file + text + account_ids + фильтры.
@@ -766,9 +776,9 @@ def setup_routes(app: web.Application, pool) -> None:
         refs = [r for r in (_uch_msg_ref(c) for c in contacts) if r]
         if not refs:
             return _err("В сегменте нет адресуемых контактов (нужен @username или ID)", 400)
-        ready, reason = await _segment_pressure_ok(uid, "bulk_dm_adhoc")
-        if not ready:
-            return _err(f"Инфраструктура перегружена: {reason}", 429)
+        # Высокое давление — отложенный запуск, а не отказ 429.
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_dm_adhoc")
         import os as _os, tempfile as _tf
         ext = _os.path.splitext(filename)[1][:12] or ".bin"
         try:
@@ -783,18 +793,19 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, uid, "bulk_dm_adhoc",
                     {"account_ids": acc_ids, "usernames": chunk, "text": caption,
                      "media_path": path, "media_filename": filename, "delay": 45},
-                    total_items=len(chunk),
+                    total_items=len(chunk), scheduled_for=when,
                     label=f"Сегмент медиа ч.{i // _SEG_DM_CHUNK + 1}: {len(chunk)} × {len(acc_ids)} акк.")
                 op_ids.append(oid)
             return _json_resp({"ok": True, "op_ids": op_ids, "chunks": len(op_ids),
                                "recipients": len(refs), "accounts": len(acc_ids),
+                               **infra_orchestrator.deferred_fields(when, why),
                                "segment_total": seg_total,
                                "omitted": max(0, seg_total - len(contacts))})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_segment_media uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_segment_invite(request: web.Request) -> web.Response:
         """Пригласить весь сегмент в канал/чат. mass_invite (source=import_list)
@@ -856,14 +867,13 @@ def setup_routes(app: web.Application, pool) -> None:
                                "targets": n_targets, "accounts": len(acc_ids),
                                "segment_total": seg_total,
                                "omitted": max(0, seg_total - len(contacts))})
-        except module_kit.OpGateError as exc:
-            return _err(f"Инфраструктура перегружена: {exc}", 429)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_segment_invite uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
+    @_cached_user(ttl=30, stale=300)
     async def uch_segments_list(request: web.Request) -> web.Response:
         """Сохранённые сегменты владельца (+ актуальный размер каждого)."""
         uid = _get_uid(request)
@@ -872,9 +882,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.contacts_hub.repository import list_segments
             return _json_resp({"segments": await list_segments(pool, uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_segments_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_segment_save(request: web.Request) -> web.Response:
         """Сохранить текущий срез как сегмент (имя + фильтры)."""
@@ -893,9 +903,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.repository import save_segment
             sid = await save_segment(pool, uid, name, filters)
             return _json_resp({"ok": True, "id": sid})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_segment_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_segment_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -917,9 +927,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rules = await intent_sensor.list_rules(pool, uid)
             return _json_resp({"rules": rules, "stages": list(intent_sensor.VALID_STAGES)})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_intent_rules uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_intent_rule_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -937,9 +947,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "id": rid})
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_intent_rule_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_intent_rule_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -981,9 +991,9 @@ def setup_routes(app: web.Application, pool) -> None:
             ok = await intent_sensor.update_rule(pool, uid, rid, **kwargs)
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_intent_rule_update uid=%s rule=%s", uid, rid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             return _err("Правило не найдено", 404)
         return _json_resp({"ok": True})
@@ -1002,9 +1012,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import intent_sensor
         try:
             hits = await intent_sensor.recent_hits(pool, uid, rid, limit=50)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_intent_hits uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"hits": hits})
 
     async def uch_intent_rule_toggle(request: web.Request) -> web.Response:
@@ -1100,7 +1110,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_contact_update")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1111,9 +1121,9 @@ def setup_routes(app: web.Application, pool) -> None:
             success = await delete_contact(pool, contact_id, uid)
             if not success: return _err("Не найдено", 404)
             return _json_resp({'ok': True})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ОТБОР СПИСКА — один, в фильтре списка. Здесь лежала ручка
     # GET /uch/search: те же семь колонок и теги, что у фильтра списка, но
@@ -1153,9 +1163,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     'tags': list(r.get('tags') or [])[:3]}
                    for r in results]
             return _json_resp({'results': out, 'total': len(out)})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_spotlight")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1165,9 +1175,9 @@ def setup_routes(app: web.Application, pool) -> None:
             stats = await get_full_stats(pool, uid)
             account_stats = await get_account_stats(pool, uid)
             return _json_resp({**stats, 'account_stats': account_stats})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_stats")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_sync(request: web.Request) -> web.Response:
         """Запустить синхронизацию контактов флота в ФОНЕ (operation_bus).
@@ -1194,9 +1204,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "queued": True, "op_id": op_id, "accounts": int(n)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_sync submit uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contacts_import(request: web.Request) -> web.Response:
         """Загрузить документ с базой клиентов → разобрать → в хранилище (в ФОНЕ).
@@ -1239,9 +1249,9 @@ def setup_routes(app: web.Application, pool) -> None:
             fd, path = _tf.mkstemp(prefix="cimport_", suffix=ext or ".bin")
             with _os.fdopen(fd, "wb") as f:
                 f.write(data)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contacts_import save-temp uid=%s", uid)
-            return _err("Не удалось сохранить файл", 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить файл")
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
@@ -1253,11 +1263,11 @@ def setup_routes(app: web.Application, pool) -> None:
             try: _os.unlink(path)
             except Exception: pass
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             try: _os.unlink(path)
             except Exception: pass
             log.exception("uch_contacts_import submit uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_push(request: web.Request) -> web.Response:
         """Наполнить контактные книги ВСЕГО флота контактами из хранилища.
@@ -1300,9 +1310,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "accounts": len(acc_ids), "contacts": int(n_contacts)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_push submit uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_sync_center(request: web.Request) -> web.Response:
         """Центр синхронизации: что принёс каждый аккаунт и почему не принёс.
@@ -1379,9 +1389,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "ready": sum(1 for i in items if i["has_session"]),
                 "failed": sum(1 for i in items if i["error"]),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("uch_sync_center uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_groups(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1390,9 +1400,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.repository import get_contact_groups
             groups = await get_contact_groups(pool, uid)
             return _json_resp({'groups': groups})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_groups")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_group_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1407,7 +1417,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_group_create")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_group_update(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1426,7 +1436,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_group_update")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_group_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1439,9 +1449,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.bulk_ops_engine import delete_group
             ok = await delete_group(pool, gid, uid)
             return _json_resp({'ok': ok})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_group_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_toggle_favorite(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1454,9 +1464,9 @@ def setup_routes(app: web.Application, pool) -> None:
             new_val = not row['is_favorite']
             await update_contact(pool, cid, uid, {'is_favorite': new_val})
             return _json_resp({'ok': True, 'is_favorite': new_val})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_toggle_favorite")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # СПИСОК ПРАВОК КОНТАКТА отдельной ручкой больше не отдаётся: ручка
     # GET /uch/contacts/{id}/history была строгим подмножеством ленты
@@ -1478,9 +1488,9 @@ def setup_routes(app: web.Application, pool) -> None:
             history = await invite_history_for_contact(pool, uid, cid)
             opted_out = await is_contact_opted_out(pool, uid, cid)
             return _json_resp({'history': history, 'opted_out': opted_out})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_invite_history")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_opt_out(request: web.Request) -> web.Response:
         """Пометить контакт «не приглашать» — сразу по всем его формам
@@ -1505,7 +1515,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_contact_opt_out")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_allow_invite(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1515,9 +1525,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contact_invite_link import allow_contact_invite
             removed = await allow_contact_invite(pool, uid, cid)
             return _json_resp({'ok': removed})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_allow_invite")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_contact_versions(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1527,9 +1537,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.versioning_engine import get_versions
             versions = await get_versions(pool, cid, uid)
             return _json_resp({'versions': versions})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_contact_versions")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_rollback_preview(request: web.Request) -> web.Response:
         """Что именно затрёт откат — ДО того, как владелец его подтвердит.
@@ -1548,9 +1558,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(prev)
         except ValueError:
             return _err("Неверный номер версии", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_rollback_preview")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_rollback(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1567,9 +1577,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({'ok': True})
         except RollbackPreviewChanged:
             return _err("Карточку уже изменили. Нажмите «Откат» заново, чтобы проверить новые изменения.", 412)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_rollback")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _isoify(v):
         if isinstance(v, dict):
@@ -1663,9 +1673,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({'timeline': out, 'count': len(out),
                                'truncated': truncated,
                                'journey': _isoify(journey)})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_timeline")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_relationships(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1675,9 +1685,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.relationship_engine import get_relationships
             rels = await get_relationships(pool, uid, cid)
             return _json_resp({'relationships': rels})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_relationships")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_identity(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1690,9 +1700,9 @@ def setup_routes(app: web.Application, pool) -> None:
             graph = await build_identity_graph(pool, uid, cid)
             last_active = await get_last_active(pool, cid, uid)
             return _json_resp({**graph, 'last_active': last_active})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_identity")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_crm_pipeline(request: web.Request) -> web.Response:
         """Воронка хаба: сколько контактов в каждой стадии и на какую сумму."""
@@ -1701,9 +1711,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.contacts_hub.crm_engine import pipeline
             return _json_resp(await pipeline(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("uch_crm_pipeline")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_crm_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1713,10 +1723,329 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.crm_engine import get_crm_data, get_crm_activity
             crm = await get_crm_data(pool, uid, cid)
             activity = await get_crm_activity(pool, uid, cid)
-            return _json_resp({'crm': crm, 'activity': activity})
-        except Exception:
+            out = {'crm': crm, 'activity': activity}
+            # История этапов — для ленты карточки. Сбой истории не прячет
+            # саму сделку: лента просто будет без переходов.
+            try:
+                from services.contacts_hub.crm_engine import get_stage_history
+                out['history'] = await get_stage_history(pool, uid, cid) if crm else []
+            except Exception:
+                log.warning("uch_crm_get: история этапов недоступна", exc_info=True)
+                out['history'] = []
+            # Обещания клиента — блок карточки. Сбой не прячет сделку.
+            try:
+                from services.crm_promises import list_for_contact
+                out['promises'] = await list_for_contact(pool, uid, cid)
+                from services.crm_promises import list_wishes
+                out['wishes'] = await list_wishes(pool, uid, cid)
+            except Exception:
+                log.warning("uch_crm_get: обещания недоступны", exc_info=True)
+                out['promises'] = []
+            # Договорённости из переписки (services/deal_pacts): предложенные
+            # и зафиксированные. Сбой не прячет сделку.
+            try:
+                from services import deal_pacts
+                out['pacts'] = await deal_pacts.for_contact(pool, uid, cid)
+                out['pact_send'] = deal_pacts.send_enabled()
+                from services import pact_reputation
+                out['pact_word'] = (await pact_reputation.safe_for_owner(pool, uid) or {}).get('line')
+            except Exception:
+                log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
+                out['pacts'] = []
+            # Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+            try:
+                from services import client_profile
+                out['shared_profile'] = None
+                if client_profile.enabled():
+                    tg = await pool.fetchval(
+                        "SELECT telegram_user_id FROM unified_contacts WHERE id = $1::uuid AND owner_id = $2",
+                        str(cid), int(uid))
+                    if tg:
+                        out['shared_profile'] = await client_profile.shared_with(pool, uid, int(tg)) or None
+            except Exception:
+                log.warning("uch_crm_get: профиль клиента недоступен", exc_info=True)
+                out['shared_profile'] = None
+            # Убыточный клиент: строка в карточке, только когда он в минусе
+            # и владелец задал цену минуты (services/crm_client_cost).
+            try:
+                from services.crm_client_cost import economics
+                eco = await economics(pool, uid, cid)
+                if eco and eco.get('losing'):
+                    out['economics'] = eco
+            except Exception:
+                log.warning("uch_crm_get: расчёт клиента недоступен", exc_info=True)
+            # «Из переписки»: факты о сделке с цитатами и подсказка этапа,
+            # суммы и исхода (services/crm_evidence). Без ИИ, только чтение;
+            # сбой не прячет сделку.
+            try:
+                from services import crm_evidence
+                ev = await crm_evidence.for_contact(pool, uid, cid, crm)
+                if ev and (ev.get('facts') or ev.get('suggestion')):
+                    out['from_chat'] = ev
+            except Exception:
+                log.warning("uch_crm_get: разбор переписки недоступен", exc_info=True)
+            if not crm:
+                # Валюта, в которой ляжет новая сделка, — чтобы экран не
+                # предлагал рубли, когда сервер запишет другую.
+                from services.contacts_hub.crm_engine import _owner_currency
+                out['currency_default'] = await _owner_currency(pool, uid)
+            return _json_resp(out)
+        except Exception as exc:
             log.exception("uch_crm_get")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_next_step(request: web.Request) -> web.Response:
+        """POST: «что сделать дальше» по клиенту (services/crm_next_step).
+
+        POST, а не GET: вызов тратит обращение к ИИ из дневного лимита, и
+        предзагрузка ссылок не должна его списывать. Клиенту ничего не
+        отправляется — ответ только показывается владельцу."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_next_step
+            try:
+                fresh = bool((await request.json()).get('fresh'))
+            except Exception:
+                fresh = False
+            out = await crm_next_step.suggest(pool, uid, request.match_info['contact_id'], fresh=fresh)
+            if out is None:
+                return _err("Контакт не найден", 404)
+            return _json_resp(out)
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_next_step uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_next_step_used(request: web.Request) -> web.Response:
+        """POST: владелец взял текст шага — он становится шаблоном этой
+        ситуации (services/crm_step_templates). Клиенту ничего не уходит."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_step_templates
+            data = await request.json()
+            row = await pool.fetchrow(
+                "SELECT first_name FROM unified_contacts WHERE id = $1::uuid AND owner_id = $2",
+                request.match_info['contact_id'], uid)
+            if not row:
+                return _err("Контакт не найден", 404)
+            ok = await crm_step_templates.learn(
+                pool, uid, validate_string(data.get('situation'), max_len=120) or '',
+                validate_string(data.get('action'), max_len=160) or '',
+                validate_string(data.get('message'), max_len=crm_step_templates.MESSAGE_MAX) or '',
+                row['first_name'] or '')
+            return _json_resp({'ok': ok})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_next_step_used uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_settings(request: web.Request) -> web.Response:
+        """GET — настройки CRM; POST — сохранить (services/crm_settings)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_settings
+            if request.method == 'GET':
+                out = await crm_settings.get(pool, uid)
+                # Польза подсказок по контрольной группе (services/crm_holdout).
+                try:
+                    from services import crm_holdout
+                    out['effect'] = [crm_holdout.report_line(v)
+                                     for v in await crm_holdout.report(pool, uid)]
+                except Exception:
+                    log.warning("uch_crm_settings: отчёт контрольной группы uid=%s", uid)
+                    out['effect'] = []
+            else:
+                data = await request.json()
+                if not isinstance(data, dict):
+                    return _err("Ожидался объект настроек", 400)
+                values, error = crm_settings.clean(data)
+                if error:
+                    return _err(error, 400)
+                out = await crm_settings.save(pool, uid, values)
+            from services.contacts_hub.crm_engine import _owner_currency
+            out['owner_currency'] = await _owner_currency(pool, uid)
+            return _json_resp(out)
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_settings uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_promise_add(request: web.Request) -> web.Response:
+        """POST: обещание руками — {who: us|client, text, due_at: ISO|null}."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            cid = request.match_info['contact_id']
+            data = await request.json()
+            from services import crm_promises
+            if not await crm_promises._contact_exists(pool, uid, cid):
+                return _err("Контакт не найден", 404)
+            who = str(data.get('who') or '')
+            if who not in crm_promises.WHO_LABELS:
+                return _err("Укажите, кто обещал: мы или клиент", 400)
+            text = (validate_string(data.get('text'), max_len=crm_promises.TEXT_MAX) or '').strip()
+            if len(text) < 2:
+                return _err("Напишите, что обещано", 400)
+            due = None
+            if data.get('due_at'):
+                try:
+                    due = datetime.fromisoformat(str(data['due_at']).replace('Z', '+00:00'))
+                except ValueError:
+                    return _err("Некорректная дата", 400)
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=timezone.utc)
+            pid = await crm_promises.add(pool, uid, cid, who, text, due)
+            return _json_resp({'ok': True, 'id': pid, 'duplicate': pid is None})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_promise_add uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_promise_scan(request: web.Request) -> web.Response:
+        """POST: найти обещания в переписке клиента сейчас (тратит ИИ)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_promises
+            out = await crm_promises.scan_contact(pool, uid, request.match_info['contact_id'])
+            if out is None:
+                return _err("Контакт не найден", 404)
+            return _json_resp(out)
+        except Exception as exc:
+            log.exception("uch_crm_promise_scan uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_wish_status(request: web.Request) -> web.Response:
+        """POST: желание клиента выполнено (сообщили, купил) или убрано."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            wid = validate_integer(request.match_info.get('wish_id'), min_val=1)
+            if not wid:
+                return _err("Желание не найдено", 404)
+            data = await request.json()
+            status = str(data.get('status') or '')
+            if status not in ('done', 'dropped'):
+                return _err("Неизвестный статус", 400)
+            from services import crm_promises
+            if not await crm_promises.set_wish_status(pool, uid, wid, status):
+                return _err("Желание не найдено", 404)
+            return _json_resp({'ok': True})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_wish_status uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_wish_notify(request: web.Request) -> web.Response:
+        """GET: сколько ждут товар и черновик; POST {item, text}: написать им.
+
+        Только тем, кто сам попросил сообщить, только по нажатию владельца и
+        только через его бота (services/crm_wish_notify)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_wish_notify
+            if request.method == 'GET':
+                item = (request.query.get('item') or '').strip()[:200]
+                if not item:
+                    return _err("Не указан товар", 400)
+                return _json_resp(await crm_wish_notify.preview(pool, uid, item))
+            data = await request.json()
+            item = str(data.get('item') or '').strip()[:200]
+            text = str(data.get('text') or '').strip()
+            if not item or not text:
+                return _err("Нужны товар и текст", 400)
+            if len(text) > 2000:
+                return _err("Сообщение длиннее 2000 символов", 400)
+            places = None
+            if data.get('places') is not None:
+                places = validate_integer(data.get('places'), min_val=1, max_val=10000)
+                if not places:
+                    return _err("Число штук должно быть от 1", 400)
+            import aiohttp as _aiohttp
+            async with _aiohttp.ClientSession() as http:
+                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text, places))
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_wish_notify uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_pact(request: web.Request) -> web.Response:
+        """POST {action}: договорённость клиента (services/deal_pacts).
+
+        confirm — зафиксировать (станет обещаниями с напоминаниями), dismiss —
+        «не то», send — кнопки «Верно / Не так» клиенту от бота, которому он
+        писал сам (только при включённом DEAL_PACT_SEND_ENABLED)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import deal_pacts
+            cid = request.match_info['contact_id']
+            pact_id = int_field(request.match_info['pact_id'], "Договорённость", min_val=1)
+            action = str((await request.json()).get('action') or '')
+            if action == 'confirm':
+                out = await deal_pacts.confirm(pool, uid, cid, pact_id)
+                return _json_resp({'pact': out}) if out else _err("Не найдено", 404)
+            if action == 'dismiss':
+                ok = await deal_pacts.dismiss(pool, uid, cid, pact_id)
+                return _json_resp({'ok': True}) if ok else _err("Не найдено", 404)
+            if action == 'send':
+                import aiohttp as _aiohttp
+                async with _aiohttp.ClientSession() as http:
+                    return _json_resp({'pact': await deal_pacts.send_to_client(pool, http, uid, cid, pact_id)})
+            return _err("Неизвестное действие", 400)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
+        except ValueError as exc:
+            # Отказы services/deal_pacts — по-русски; сломанное тело — помощником.
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            return _err(str(exc) or "Неверный запрос", 400)
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_pact uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def uch_crm_promise_status(request: web.Request) -> web.Response:
+        """POST: статус обещания — open (подтвердить), done, cancelled."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            pid = validate_integer(request.match_info.get('promise_id'), min_val=1)
+            if not pid:
+                return _err("Обещание не найдено", 404)
+            data = await request.json()
+            status = str(data.get('status') or '')
+            if status not in ('open', 'done', 'cancelled'):
+                return _err("Неизвестный статус обещания", 400)
+            from services import crm_promises
+            if not await crm_promises.set_status(pool, uid, pid, status):
+                return _err("Обещание не найдено", 404)
+            return _json_resp({'ok': True})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_promise_status uid=%s", uid)
+            return _owner_reason.response(exc)
 
     async def uch_crm_upsert(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1742,7 +2071,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_crm_upsert uid=%s", uid)
-            return _err("Не удалось сохранить CRM", 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить CRM")
 
     async def uch_crm_activity(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1773,7 +2102,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_crm_activity")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_crm_reminder(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1809,7 +2138,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_crm_reminder uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_duplicates(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1823,9 +2152,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # нет», и владелец закрывает экран с этим выводом.
             return _json_resp({'duplicates': dupes, 'count': len(dupes),
                                'skipped_groups': res['skipped_groups']})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_duplicates")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_merge_preview(request: web.Request) -> web.Response:
         """Что переедет при слиянии — ДО подтверждения.
@@ -1848,9 +2177,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err(MERGE_ERRORS.get(res['error'], "Контакт не найден"),
                             409 if res['error'] == 'different_telegram_accounts' else 404)
             return _json_resp(res)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_merge_preview")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_merge(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1875,7 +2204,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_merge")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_conflicts(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1884,9 +2213,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.trust_engine import get_conflicts
             conflicts = await get_conflicts(pool, uid)
             return _json_resp({'conflicts': conflicts})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_conflicts")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_resolve_conflict(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1906,7 +2235,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_resolve_conflict")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_smart_tags(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1915,9 +2244,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.smart_tags_engine import get_smart_tags
             tags = await get_smart_tags(pool, uid)
             return _json_resp({'tags': tags})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_smart_tags")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_smart_tag_rules(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1926,9 +2255,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.smart_tags_engine import get_smart_tag_rules
             rules = await get_smart_tag_rules(pool, uid)
             return _json_resp({'rules': rules})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_smart_tag_rules")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_smart_tags_apply(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1937,9 +2266,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.smart_tags_engine import apply_smart_tags
             result = await apply_smart_tags(pool, uid)
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_smart_tags_apply")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_smart_tag_rule_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1955,7 +2284,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_smart_tag_rule_create")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_smart_tag_rule_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1968,9 +2297,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.smart_tags_engine import delete_smart_tag_rule
             ok = await delete_smart_tag_rule(pool, rid, uid)
             return _json_resp({'ok': ok})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_smart_tag_rule_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_smart_tag_rule_toggle(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1983,9 +2312,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.smart_tags_engine import toggle_smart_tag_rule
             active = await toggle_smart_tag_rule(pool, rid, uid)
             return _json_resp({'ok': True, 'is_active': active})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_smart_tag_rule_toggle")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_tag(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2000,7 +2329,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_tag")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_untag(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2015,7 +2344,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_untag")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     _bulk_db_unavailable_errors = (
         ConnectionError, TimeoutError, asyncpg.PostgresConnectionError,
@@ -2070,7 +2399,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_favorite")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2085,7 +2414,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_exclude(request: web.Request) -> web.Response:
         """Пометить/снять «личный» (исключить из рабочих сегментов) по списку id."""
@@ -2102,7 +2431,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_exclude")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _filter_account_id(body: dict):
         """id аккаунта из фильтра: None (не задан), число или False (мусор).
@@ -2135,7 +2464,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_filter_preview")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_filter_exclude(request: web.Request) -> web.Response:
         """Пометить «личными»/снять пометку у всех под фильтр (страна/тег/источник)."""
@@ -2157,7 +2486,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_filter_exclude")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_filter_delete(request: web.Request) -> web.Response:
         """Массовое удаление контактов под фильтр (страна/тег/источник). Требует
@@ -2181,7 +2510,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_filter_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_group(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2203,7 +2532,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_group")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_merge(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2220,7 +2549,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_merge")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Ручка POST /uch/bulk/export удалена: выгрузка выбранных идёт тем же
     # GET /uch/export/{fmt}?ids=…, что и весь хаб и текущий срез. Она была
@@ -2250,7 +2579,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_importance")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_bulk_rating(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2276,7 +2605,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_bulk_rating")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     _EXPORT_FORMATS = {
         'csv': ('text/csv', 'contacts.csv'),
@@ -2309,9 +2638,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     return None, "Неверный идентификатор контакта"
             return ids, None
         filters = _contact_filters(request)
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
+        # Пара нужна для совместимости: старая версия сервера отберёт
+        # точный этап, а не проигнорирует фильтр и выгрузит весь хаб.
+        if filters['crm_stage'] == CRM_OPEN_SLICE and request.query.get('open') == '1':
+            filters.update(crm_stage=None, crm_open_only=True)
         if not _filters_are_set(filters):
             return None, None
-        from services.contacts_hub.repository import get_contacts
         res = await get_contacts(pool, uid, limit=_EXPORT_SLICE_CAP, offset=0,
                                  **filters)
         rows = res.get('contacts') or []
@@ -2350,9 +2683,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 body=data, content_type=content_type,
                 headers={'Content-Disposition': f'attachment; filename="{filename}"',
                          'Cache-Control': 'private, no-store'})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_export fmt=%s", fmt)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_reminders(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2370,9 +2703,9 @@ def setup_routes(app: web.Application, pool) -> None:
                              else await count_crm_overdue(pool, uid))
             return _json_resp({'upcoming': upcoming, 'overdue': overdue,
                                'overdue_total': overdue_total})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_reminders")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_graph_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2381,9 +2714,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.relationship_engine import get_graph_stats
             stats = await get_graph_stats(pool, uid)
             return _json_resp(stats)
-        except Exception:
+        except Exception as exc:
             log.exception("uch_graph_stats")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_graph_pairs(request: web.Request) -> web.Response:
         """Пары одного типа связи — чтобы счётчик «По типам» открывался списком."""
@@ -2408,9 +2741,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 'total': total,
                 'limit': limit,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("uch_graph_pairs")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_graph_compute(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2421,9 +2754,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Экрану нужен только счёт; сам список — сотни тысяч пар и
             # десятки мегабайт ответа. Связи экран читает потом постранично.
             return _json_resp({'count': result.get('count', 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_graph_compute")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_trust_update(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2432,9 +2765,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.trust_engine import update_trust_scores
             updated = await update_trust_scores(pool, uid)
             return _json_resp({'updated': updated})
-        except Exception:
+        except Exception as exc:
             log.exception("uch_trust_update")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def uch_ai_query(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2451,7 +2784,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_ai_query")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Номер контакта — UUID. Старая или испорченная ссылка («/contacts/1»)
     # падала в asyncpg на приведении типа и отдавала «Внутренняя ошибка
@@ -2495,6 +2828,10 @@ def setup_routes(app: web.Application, pool) -> None:
     uch_crm_upsert = _uuid_guard(uch_crm_upsert)
     uch_crm_activity = _uuid_guard(uch_crm_activity)
     uch_crm_reminder = _uuid_guard(uch_crm_reminder)
+    uch_crm_next_step = _uuid_guard(uch_crm_next_step)
+    uch_crm_next_step_used = _uuid_guard(uch_crm_next_step_used)
+    uch_crm_promise_add = _uuid_guard(uch_crm_promise_add)
+    uch_crm_promise_scan = _uuid_guard(uch_crm_promise_scan)
 
 
     app.router.add_get("/api/miniapp/uch/contacts", uch_contacts)
@@ -2542,11 +2879,22 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/relationships", uch_relationships)
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/identity", uch_identity)
     app.router.add_get("/api/miniapp/uch/crm/pipeline", uch_crm_pipeline)
+    app.router.add_get("/api/miniapp/uch/crm/settings", uch_crm_settings)
+    app.router.add_post("/api/miniapp/uch/crm/settings", uch_crm_settings)
     app.router.add_get("/api/miniapp/uch/export/{fmt}", uch_export)
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_get)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_upsert)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/activity", uch_crm_activity)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/reminder", uch_crm_reminder)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step/used", uch_crm_next_step_used)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises", uch_crm_promise_add)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan", uch_crm_promise_scan)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/pacts/{pact_id}", uch_crm_pact)
+    app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
+    app.router.add_get("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
+    app.router.add_post("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
+    app.router.add_post("/api/miniapp/uch/crm/wishes/{wish_id}", uch_crm_wish_status)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.
     app.router.add_get("/api/miniapp/uch/merge", uch_merge_preview)

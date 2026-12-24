@@ -44,6 +44,7 @@ from bot.callbacks import (
     VaultCb,
 )
 from bot.handlers.admin import notify_new_platform_user
+from services.app_links import app_route
 from services.logger import log_exc_swallow
 import logging
 from bot.utils.op_helpers import safe_answer, terminal_kb
@@ -180,7 +181,7 @@ async def _onboarding_message(pool: asyncpg.Pool, uid: int):
     kb = InlineKeyboardBuilder()
     url = _valid_mini_app_url(MINI_APP_URL)
     if url:
-        kb.button(text="🚀 Открыть быстрый старт", web_app=WebAppInfo(url=f"{url}#onboarding"))
+        kb.button(text="🚀 Открыть быстрый старт", web_app=WebAppInfo(url=app_route(url, "onboarding")))
     acc_step = next((st for st in d["steps"] if st["id"] == "accounts"), None)
     if acc_step and not acc_step["done"]:
         kb.button(text="📱 Подключить аккаунт здесь", callback_data=AccCb(action="add"))
@@ -283,7 +284,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     uid = message.from_user.id
     admin = is_platform_admin(uid)
 
-    # Parallel: blocked check + user info + bots list (all independent reads)
+    # Parallel: blocked check, user info, bots list (independent reads)
     try:
         blocked_val, existing, bots = await asyncio.gather(
             pool.fetchval("SELECT 1 FROM blocked_users WHERE user_id=$1", uid),
@@ -366,8 +367,9 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         await cmd_subscription(message, pool)
         return
 
-    if start_param == "share_ops":
-        await cmd_app(message)
+    if start_param == "share_ops":  # меню разделов, а не главная (23.12)
+        from services import sections_menu
+        await sections_menu.open_menu(message, _app_entry_url, cmd_app)
         return
     if start_param == "share_guard":
         from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -388,9 +390,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         from aiogram.utils.keyboard import InlineKeyboardBuilder
         from bot.handlers.subscription import valid_period
         plan_key = start_param[4:]  # e.g. "paid_3m"
-        # Срок, выбранный в мини-аппе, ведёт сразу к выбору способа оплаты этого
-        # срока. Раньше диплинк показывал «Тариф: PAID_3M» и отправлял в общее
-        # меню, где срок выбирался заново.
+        # Срок из мини-аппа ведёт сразу к выбору способа оплаты этого срока.
         from services import tiers as _tiers
         months = None
         if plan_key.endswith("m"):
@@ -435,8 +435,16 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
             referrer_id = await db.get_user_by_referral_code(pool, start_param)
             if referrer_id and referrer_id != uid:
                 recorded = await db.record_platform_referral(pool, referrer_id, uid)
-                if recorded:
+                # Анти-фрод: приветственный бонус (дни подписки) не выдаём
+                # свежему аккаунту — главный сигнал фермы, набивающей бонусы с
+                # пачки новых аккаунтов. Доступ к продукту (обычный триал) при
+                # этом не трогаем. Порог — REFERRAL_MIN_ACCOUNT_AGE_DAYS.
+                from services import referral_guard
+                if recorded and referral_guard.bonus_allowed(uid):
                     await db.give_welcome_bonus(pool, uid, message.bot)
+                elif recorded:
+                    log.info("referral: приветственный бонус пропущен — свежий "
+                             "аккаунт uid=%s", uid)
         except Exception as e:
             log.warning("Referral processing error: %s", e)
 
@@ -766,7 +774,7 @@ def _found_objects_block(groups: list[dict], url: str):
             if url and len(buttons) < 8:
                 icon = g["label"].split(" ", 1)[0]
                 buttons.append((f"{icon} {it['title']}"[:60],
-                                WebAppInfo(url=f"{url}#obj:{g['key']}.{it['id']}")))
+                                WebAppInfo(url=app_route(url, f"obj:{g['key']}.{it['id']}"))))
     return "\n".join(lines), buttons
 
 
@@ -867,7 +875,7 @@ async def _open_shared_app_section(message: Message, card) -> None:
 
     editorial = POSTS.get(card.key)
     button = InlineKeyboardButton(text=editorial.cta if editorial else card.main_label,
-                                  web_app=WebAppInfo(url=f"{url}#{card.route}"),
+                                  web_app=WebAppInfo(url=app_route(url, card.route)),
                                   style="primary" if editorial else None)
     await message.answer(f"<b>{html.escape(card.title)}</b>\n\n{html.escape(card.summary)}",
                          parse_mode="HTML",

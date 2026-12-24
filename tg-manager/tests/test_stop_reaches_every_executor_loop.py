@@ -21,6 +21,7 @@ import asyncio
 import os
 
 import services.op_worker as ow
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -47,8 +48,7 @@ def _run(coro):
 
 
 def _executors():
-    with open(SRC, encoding="utf-8") as f:
-        src = f.read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     for node in tree.body:
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))

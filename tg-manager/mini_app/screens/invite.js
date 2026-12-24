@@ -49,15 +49,15 @@ async function loadInviteRetention() {
     const el = document.getElementById('invRetention');
     if (!el) return;
     if (d.retention_pct == null) {
-      el.innerHTML = '<div class="u-c-hint u-text-md">Нет вступлений за период — ретеншен появится после инвайтов.</div>';
+      el.innerHTML = '<div style="font-size:var(--fs-md);color:var(--hint)">Нет вступлений за период — ретеншен появится после инвайтов.</div>';
       return;
     }
     const col = d.health==='green'?'var(--green)':d.health==='amber'?'var(--accent)':'var(--red)';
-    el.innerHTML = `<div class="u-fw-wrap u-gap-8" style="display:flex">
+    el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap">
       <div class="kpi-chip"><div class="kpi-chip-val" style="color:${col}">${d.retention_pct}%</div><div class="kpi-chip-lbl">остались</div></div>
       <div class="kpi-chip"><div class="kpi-chip-val">${num(d.joined)}</div><div class="kpi-chip-lbl">вступили</div></div>
-      <div class="kpi-chip"><div class="kpi-chip-val u-c-red">${num(d.left)}</div><div class="kpi-chip-lbl">ушли</div></div>
-    </div><div class="u-c-hint u-text-xs" style="padding:4px 2px">Отток считается по чатам под модерацией бота.</div>`;
+      <div class="kpi-chip"><div class="kpi-chip-val" style="color:var(--red)">${num(d.left)}</div><div class="kpi-chip-lbl">ушли</div></div>
+    </div><div style="font-size:var(--fs-xs);color:var(--hint);padding:4px 2px">Отток считается по чатам под модерацией бота.</div>`;
   } catch(e) {
     // Пустой блок читался как «ретеншена нет», хотя цифры просто не доехали.
     const el = document.getElementById('invRetention');
@@ -71,7 +71,7 @@ async function loadInviteAnalytics() {
   try {
     const d = await api('/api/miniapp/invite/analytics');
     if (!d.has_data) {
-      txt('invAnalytics', '<div class="u-c-hint u-text-md" style="padding:4px 2px">Пока нет истории инвайтов — статистика появится после первого запуска.</div>');
+      txt('invAnalytics', '<div style="font-size:var(--fs-md);color:var(--hint);padding:4px 2px">Пока нет истории инвайтов — статистика появится после первого запуска.</div>');
       return;
     }
     const t = d.today || {};
@@ -92,18 +92,18 @@ async function loadInviteAnalytics() {
         <div style="width:60%;max-width:14px;height:${h}px;background:${c};border-radius:2px 2px 0 0"></div></div>`;
     }).join('');
     txt('invAnalytics', `
-      <div class="u-gap-8 u-mb-8" style="display:flex">
-        <div class="kpi-card"><div class="kpi-val u-c-green">${num(t.ok||0)}</div><div class="kpi-lbl">Успешно</div></div>
+      <div style="display:flex;gap:8px;margin-bottom:8px">
+        <div class="kpi-card"><div class="kpi-val" style="color:var(--green)">${num(t.ok||0)}</div><div class="kpi-lbl">Успешно</div></div>
         <div class="kpi-card"><div class="kpi-val" style="color:${floodCls}">${num(t.floods||0)}</div><div class="kpi-lbl">Флудов</div></div>
         <div class="kpi-card"><div class="kpi-val">${conv}</div><div class="kpi-lbl">Конверсия</div></div>
       </div>
-      ${hasWeek ? `<div class="u-ai-flex-end u-gap-4 u-mb-6" style="display:flex;height:38px">${bars}</div>
-      <div class="u-c-hint u-mb-8 u-text-xs">7 дней · красный столбец = были флуды</div>` : ''}
-      ${d.best ? `<div class="u-c-hint u-text-sm">🏅 Лучший: ${esc(d.best.label)} — ${d.best.ok} инвайтов, флудов ${d.best.floods}</div>` : ''}
-      ${d.worst && (+d.worst.floods > 0) ? `<div class="u-c-red u-mt-2 u-text-sm">⚠️ Проблемный: ${esc(d.worst.label)} — флудов ${d.worst.floods}</div>` : ''}
+      ${hasWeek ? `<div style="display:flex;gap:4px;align-items:flex-end;height:38px;margin-bottom:6px">${bars}</div>
+      <div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:8px">7 дней · красный столбец = были флуды</div>` : ''}
+      ${d.best ? `<div style="font-size:var(--fs-sm);color:var(--hint)">🏅 Лучший: ${esc(d.best.label)} — ${d.best.ok} инвайтов, флудов ${d.best.floods}</div>` : ''}
+      ${d.worst && (+d.worst.floods > 0) ? `<div style="font-size:var(--fs-sm);color:var(--red);margin-top:2px">⚠️ Проблемный: ${esc(d.worst.label)} — флудов ${d.worst.floods}</div>` : ''}
     `);
   } catch(e) {
-    txt('invAnalytics', `<div class="u-c-hint u-text-md" style="padding:4px 2px">Статистика недоступна · <span class="u-c-accent" onclick="loadInviteAnalytics()" style="cursor:pointer">повторить</span></div>`);
+    txt('invAnalytics', `<div style="font-size:var(--fs-md);color:var(--hint);padding:4px 2px">Статистика недоступна · <span onclick="loadInviteAnalytics()" style="color:var(--accent);cursor:pointer">повторить</span></div>`);
   }
 }
 
@@ -113,7 +113,7 @@ async function loadInviteAdvice() {
     const adv = d.advice || [];
     if (!adv.length) {
       // Пустой разбор — тоже ответ, но он должен отличаться от «нет данных».
-      txt('invAdvice', `<div class="u-c-hint u-text-md" style="padding:4px 2px">${
+      txt('invAdvice', `<div style="font-size:var(--fs-md);color:var(--hint);padding:4px 2px">${
         d.has_data
           ? '✅ Поводов вмешаться нет — проверено: ' + (d.checked || []).join(', ') + '.'
           : 'Разбор появится после первого инвайта — пока не на чем считать.'
@@ -127,12 +127,12 @@ async function loadInviteAdvice() {
       ).join(', ');
       return `<div style="background:${bg};border-left:3px solid ${col};border-radius:8px;padding:8px 10px;margin-bottom:6px">
         <div style="font-size:var(--fs-md);font-weight:600;color:${col}">${ico} ${esc(a.title)}</div>
-        <div class="u-c-hint u-lh-1_45 u-mt-3 u-text-sm">${esc(a.detail)}</div>
-        ${accs ? `<div class="u-mt-5 u-text-sm">${accs}</div>` : ''}
+        <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px;line-height:1.45">${esc(a.detail)}</div>
+        ${accs ? `<div style="font-size:var(--fs-sm);margin-top:5px">${accs}</div>` : ''}
       </div>`;
     }).join(''));
   } catch (e) {
-    txt('invAdvice', `<div class="u-c-hint u-text-md" style="padding:4px 2px">Разбор недоступен · <span class="u-c-accent" onclick="loadInviteAdvice()" style="cursor:pointer">повторить</span></div>`);
+    txt('invAdvice', `<div style="font-size:var(--fs-md);color:var(--hint);padding:4px 2px">Разбор недоступен · <span onclick="loadInviteAdvice()" style="color:var(--accent);cursor:pointer">повторить</span></div>`);
   }
 }
 
@@ -157,30 +157,30 @@ async function loadInviteAccount(accId) {
     const notes = ((d.limit_factors || {}).notes) || [];
     txt('invAccBody', `
       <div style="font-size:16px;font-weight:600;margin-bottom:8px">${esc(d.label || ('#'+accId))}</div>
-      <div class="u-gap-8 u-mb-10" style="display:flex">
+      <div style="display:flex;gap:8px;margin-bottom:10px">
         ${kpi(lim, 'Лимит/сутки')}
         ${kpi(rem, 'Осталось', (d.remaining_today === 0 ? 'var(--orange)' : ''))}
         ${kpi(pause, 'Пауза')}
       </div>
-      <div class="u-gap-8 u-mb-10" style="display:flex">
+      <div style="display:flex;gap:8px;margin-bottom:10px">
         ${kpi(num(w.ok || 0), 'Успешно / 7дн', 'var(--green)')}
         ${kpi(num(w.floods || 0), 'Флудов / 7дн', (w.floods ? 'var(--red)' : ''))}
         ${kpi(age, 'Возраст')}
       </div>
-      ${d.limit_basis ? `<div class="u-bg-bg-select u-mb-8" style="border-radius:8px;padding:9px 10px">
-        <div class="u-c-hint u-mb-3 u-text-sm">Почему такой лимит</div>
-        <div class="u-lh-1_45 u-text-md">${esc(d.limit_basis)}</div>
+      ${d.limit_basis ? `<div style="background:var(--bg-select);border-radius:8px;padding:9px 10px;margin-bottom:8px">
+        <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:3px">Почему такой лимит</div>
+        <div style="font-size:var(--fs-md);line-height:1.45">${esc(d.limit_basis)}</div>
       </div>` : ''}
-      ${notes.length ? `<div class="u-bg-bg-select u-mb-8" style="border-radius:8px;padding:9px 10px">
-        <div class="u-c-hint u-mb-4 u-text-sm">Что учтено в аккаунте</div>
-        ${notes.map(n=>`<div class="u-lh-1_5 u-text-md">• ${esc(n)}</div>`).join('')}
+      ${notes.length ? `<div style="background:var(--bg-select);border-radius:8px;padding:9px 10px;margin-bottom:8px">
+        <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:4px">Что учтено в аккаунте</div>
+        ${notes.map(n=>`<div style="font-size:var(--fs-md);line-height:1.5">• ${esc(n)}</div>`).join('')}
       </div>` : ''}
-      <div class="u-c-hint u-lh-1_5 u-text-sm" style="padding:2px">
+      <div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.5;padding:2px">
         Лимит и пауза считаются движком по фактам этого аккаунта и не задаются
         вручную: ручное число одно на всю операцию и не знает, что один аккаунт
         год работает чисто, а другой словил флуд вчера.
       </div>
-      <div class="u-gap-8 u-m-12-0-4" style="display:flex">
+      <div style="display:flex;gap:8px;margin:12px 0 4px">
         <button class="btn btn-p" style="flex:1" onclick="openAccount(${Number(accId)})">👤 Карточка аккаунта</button>
         <button class="btn btn-s" style="flex:1" onclick="loadInviteAccount(${Number(accId)})">↺ Обновить</button>
       </div>
@@ -201,12 +201,12 @@ async function loadInviteAccount(accId) {
 async function _invLoadAccs(q) {
   const wrap = document.getElementById('massInviteAccsWrap');
   if (!wrap) return;
-  wrap.innerHTML = '<div class="u-c-hint u-text-sm">Загрузка аккаунтов…</div>';
+  wrap.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Загрузка аккаунтов…</div>';
   let r;
   try {
     r = await accPickerLoad('active', q);
   } catch(e) {
-    wrap.innerHTML = '<div class="u-c-hint u-text-sm" style="padding:4px">Не удалось загрузить аккаунты</div>';
+    wrap.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px">Не удалось загрузить аккаунты</div>';
     // errRu, а не e.message: тело исключения бывает английским («Failed to
     // fetch»), и тогда владелец читал бы на экране слова браузера.
     accPickerSetNote('massInviteAccsWrap', '⚠️ ' + errRu(e, 'Аккаунты не загрузились'));
@@ -219,25 +219,25 @@ async function _invLoadAccs(q) {
     // Проактивный риск-пульс: помечаем аккаунты, которые исполнитель пропустит
     // для защиты от бана (карантин/под риском) — чтобы пользователь видел ДО запуска.
     const riskBadge = a => a.health_status==='quarantine'
-        ? ' <span class="u-c-red" title="На паузе (риск-пульс) — будет пропущен для защиты">🛑</span>'
+        ? ' <span title="На паузе (риск-пульс) — будет пропущен для защиты" style="color:var(--red)">🛑</span>'
         : a.health_status==='at_risk'
-        ? ' <span class="u-c-orange" title="Под риском — будет пропущен для защиты">⚠️</span>' : '';
+        ? ' <span title="Под риском — будет пропущен для защиты" style="color:var(--orange)">⚠️</span>' : '';
     // «ⓘ» открывает карточку: почему движок даёт этому аккаунту такой лимит и
     // такую паузу. Кнопка вынесена из <label>, иначе тап по ней переключал бы
     // чекбокс вместо перехода.
-    wrap.innerHTML = accs.map(a=>`<div class="u-ai-center u-gap-6 u-text-md" style="display:flex;padding:3px 4px">
-      <label class="chk-row u-ai-center u-f-1 u-gap-6 u-minw-0" style="display:flex;cursor:pointer">
+    wrap.innerHTML = accs.map(a=>`<div style="display:flex;align-items:center;gap:6px;padding:3px 4px;font-size:var(--fs-md)">
+      <label class="chk-row" style="display:flex;align-items:center;gap:6px;cursor:pointer;flex:1;min-width:0">
         <input type="checkbox" value="${a.id}" style="accent-color:var(--accent)">
-        <span class="u-to-ellipsis u-ws-nowrap" style="overflow:hidden">${esc(a.first_name||a.phone)} <span class="u-c-hint">${a.username?'@'+esc(a.username):''}</span>${riskBadge(a)}</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.first_name||a.phone)} <span style="color:var(--hint)">${a.username?'@'+esc(a.username):''}</span>${riskBadge(a)}</span>
       </label>
       <span class="icon-tap" onclick="openInviteAccount(${a.id})" title="Лимит, пауза и риск этого аккаунта" role="button" tabindex="0" aria-label="Лимит, пауза и риск этого аккаунта" style="color:var(--accent)">ⓘ</span>
     </div>`).join('');
     const flagged = accs.filter(a=>a.health_status==='quarantine'||a.health_status==='at_risk').length;
     if (flagged) {
-      wrap.insertAdjacentHTML('afterbegin', `<div class="u-c-hint u-mb-4 u-text-sm" style="padding:2px 4px 6px;border-bottom:1px solid var(--sep)">🛡 ${flagged} ${plural(flagged, 'аккаунт', 'аккаунта', 'аккаунтов')} под риск-пульсом — их пропустят для защиты от бана</div>`);
+      wrap.insertAdjacentHTML('afterbegin', `<div style="font-size:var(--fs-sm);color:var(--hint);padding:2px 4px 6px;border-bottom:1px solid var(--sep);margin-bottom:4px">🛡 ${flagged} ${plural(flagged, 'аккаунт', 'аккаунта', 'аккаунтов')} под риск-пульсом — их пропустят для защиты от бана</div>`);
     }
   } else {
-    wrap.innerHTML = '<div class="u-c-hint u-text-sm" style="padding:4px">'
+    wrap.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px">'
       + (q ? 'По запросу активных аккаунтов не найдено' : 'Нет активных аккаунтов') + '</div>';
   }
 }
@@ -294,11 +294,11 @@ async function openMassInvite() {
       // именно там видно, почему инвайт/операция сделала 0.
       const _clk = (typeof openOpDetail==='function') ? ` onclick="openOpDetail(${o.id})" style="cursor:pointer"` : '';
       return `<div class="row"${_clk}>
-        <div class="row-ico u-bg-bg-blue-16">📨</div>
+        <div class="row-ico" style="background:var(--bg-blue-16)">📨</div>
         <div class="row-body">
           <div class="row-name">${esc(o.label||'mass_invite')}</div>
           <div class="row-val"><span class="badge ${bc}">${bl}</span> · ${o.done_items||0}/${o.total_items||0}</div>
-          ${o.status==='running'?`<div class="prog u-mt-4"><div class="prog-fill" style="width:${pct}%"></div></div>`:''}
+          ${o.status==='running'?`<div class="prog" style="margin-top:4px"><div class="prog-fill" style="width:${pct}%"></div></div>`:''}
         </div>
       </div>`;
     }).join(''));
@@ -348,7 +348,7 @@ async function invOverflowToggle() {
   if (!on) return;
   const wrap = document.getElementById('invReserveWrap');
   if (!wrap) return;
-  wrap.innerHTML = '<div class="u-c-hint u-text-sm">Загрузка каналов…</div>';
+  wrap.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Загрузка каналов…</div>';
   try {
     // Сервер говорит про каждый канал, возьмёт ли его исполнитель: занятые
     // другой кампанией, заполненные или выбывшие в этой и каналы без живого
@@ -359,7 +359,7 @@ async function invOverflowToggle() {
     const list = (d.channels || []).filter(c =>
       !(c.username && c.username.toLowerCase() === main));
     if (!list.length) {
-      wrap.innerHTML = '<div class="u-c-hint u-text-sm">Своих каналов нет. Создайте пустые каналы (фабрика каналов) — они станут резервом.</div>';
+      wrap.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Своих каналов нет. Создайте пустые каналы (фабрика каналов) — они станут резервом.</div>';
       return;
     }
     // Годные — наверх, среди них пустые первыми: резерв это каналы без подписчиков.
@@ -372,18 +372,18 @@ async function invOverflowToggle() {
       const n = c.member_count || 0;
       const off = c.usable ? '' : ' disabled';
       const why = c.usable ? '' :
-        `<div class="u-c-hint u-text-xs" style="flex-basis:100%;padding-left:24px">⛔ ${esc(c.reason || 'не подходит')}</div>`;
+        `<div style="font-size:var(--fs-xs);color:var(--hint);flex-basis:100%;padding-left:24px">⛔ ${esc(c.reason || 'не подходит')}</div>`;
       return `<label class="chk-row" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;cursor:${c.usable ? 'pointer' : 'default'};font-size:var(--fs-md);padding:2px 0;${c.usable ? '' : 'opacity:.6'}">
         <input type="checkbox" data-ch="${id}"${on}${off} onchange="invReservePick(${id}, this.checked)">
         <span>${esc(c.title || (c.username ? '@' + c.username : String(id)))}</span>
-        <span class="u-c-hint u-ml-auto">${n ? n + ' уч.' : 'пустой'}</span>
+        <span style="color:var(--hint);margin-left:auto">${n ? n + ' уч.' : 'пустой'}</span>
         <span class="inv-res-pos" data-pos="${id}" style="color:var(--accent);min-width:18px;text-align:right"></span>
         ${why}
       </label>`;
     }).join('');
     _invReserveRenderPos();
   } catch (e) {
-    wrap.innerHTML = `<div class="u-c-red u-text-sm">Не удалось загрузить каналы: ${esc(errRu(e, 'проверьте связь и повторите'))}</div>`;
+    wrap.innerHTML = `<div style="font-size:var(--fs-sm);color:var(--red)">Не удалось загрузить каналы: ${esc(errRu(e, 'проверьте связь и повторите'))}</div>`;
   }
 }
 
@@ -401,20 +401,20 @@ function _invRenderChain(chain, chans) {
   const rows = chain.map(r => {
     const c = byId[r.channel_id];
     const name = c ? (c.title || (c.username ? '@' + c.username : r.channel_ref)) : r.channel_ref;
-    return `<div class="u-gap-6 u-text-sm" style="display:flex;padding:1px 0">
-      <span class="u-f-1 u-minw-0 u-to-ellipsis u-ws-nowrap" style="overflow:hidden">${esc(name)}</span>
-      <span class="u-c-hint">${st[r.status] || esc(r.status)} · ${num(r.invited_ok || 0)}</span></div>`;
+    return `<div style="display:flex;gap:6px;font-size:var(--fs-sm);padding:1px 0">
+      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(name)}</span>
+      <span style="color:var(--hint)">${st[r.status] || esc(r.status)} · ${num(r.invited_ok || 0)}</span></div>`;
   }).join('');
   // Тем же правилом, что исполнитель: последний активный канал резерва.
   const act = [...chain].reverse().find(r => r.status === 'active' && String(r.channel_ref) !== main);
   const next = act ? (byId[act.channel_id]?.title || act.channel_ref) : '';
   const mrow = chain.find(r => String(r.channel_ref) === main);
   const mainDone = !act && mrow && mrow.status !== 'active';
-  el.innerHTML = `<div class="u-bg-bg-select u-mb-8" style="padding:8px;border-radius:10px">
+  el.innerHTML = `<div style="margin-bottom:8px;padding:8px;border-radius:10px;background:var(--bg-select)">
     <div style="font-size:var(--fs-sm);font-weight:600;margin-bottom:4px">📺 Эта кампания уже шла по каналам (приглашено):</div>
     ${rows}
-    ${next ? `<div class="u-mt-4 u-text-sm">Запуск продолжит в «${esc(next)}».</div>` : ''}
-    ${mainDone ? '<div class="u-mt-4 u-text-sm">Главный канал уже закрыт для приглашений — запуск сразу возьмёт канал из резерва.</div>' : ''}
+    ${next ? `<div style="font-size:var(--fs-sm);margin-top:4px">Запуск продолжит в «${esc(next)}».</div>` : ''}
+    ${mainDone ? '<div style="font-size:var(--fs-sm);margin-top:4px">Главный канал уже закрыт для приглашений — запуск сразу возьмёт канал из резерва.</div>' : ''}
   </div>`;
 }
 
@@ -522,18 +522,18 @@ function massInviteListPreview() {
       if (d.phones) parts.push(`📞 номеров: <b>${num(d.phones)}</b>`);
       if (d.user_refs) parts.push(`👤 @username/ID: <b>${num(d.user_refs)}</b>`);
       let html = parts.length
-        ? `<span class="u-c-green">✓ распознано ${d.total}</span> · ${parts.join(' · ')}`
-        : `<span class="u-c-red">Ничего не распознано</span>`;
+        ? `<span style="color:var(--green)">✓ распознано ${d.total}</span> · ${parts.join(' · ')}`
+        : `<span style="color:var(--red)">Ничего не распознано</span>`;
       html += _invDedupLine(d);
       if (d.unrecognized_count) {
         const sample = (d.unrecognized||[]).slice(0,5).map(esc).join(', ');
-        html += `<div class="u-mt-2" style="color:var(--orange,#e6a100)">⚠️ не распознано строк: ${d.unrecognized_count}${sample?` (${sample}${d.unrecognized_count>5?'…':''})`:''}</div>`;
+        html += `<div style="color:var(--orange,#e6a100);margin-top:2px">⚠️ не распознано строк: ${d.unrecognized_count}${sample?` (${sample}${d.unrecognized_count>5?'…':''})`:''}</div>`;
       }
       el.innerHTML = html;
     } catch (e) {
       // Пустота читалась как «в списке никого»: владелец вставил список и
       // решил бы, что строки не распознаны, хотя разбор просто не ответил.
-      el.innerHTML = '<span class="u-c-orange">⚠️ Список не удалось '
+      el.innerHTML = '<span style="color:var(--orange)">⚠️ Список не удалось '
         + 'разобрать: ' + esc(errRu(e, 'ответ не пришёл'))
         + '. Операция считает список сама при запуске.</span>';
     }
@@ -545,7 +545,7 @@ async function uploadInviteFile() {
   const el = document.getElementById('massInviteListPreview');
   if (!inp || !inp.files || !inp.files[0]) return;
   const f = inp.files[0];
-  if (el) el.innerHTML = '<span class="u-c-hint">Читаю файл…</span>';
+  if (el) el.innerHTML = '<span style="color:var(--hint)">Читаю файл…</span>';
   try {
     const fd = new FormData();
     fd.append('file', f);
@@ -557,7 +557,7 @@ async function uploadInviteFile() {
     const parts = [];
     if (INV_FILE_PHONES.length) parts.push(`📞 номеров: <b>${num(INV_FILE_PHONES.length)}</b>`);
     if (INV_FILE_REFS.length) parts.push(`👤 @username/ID: <b>${num(INV_FILE_REFS.length)}</b>`);
-    let html = `<span class="u-c-green">📎 из файла «${esc(f.name)}»: ${d.total}</span>${parts.length?' · '+parts.join(' · '):''}`;
+    let html = `<span style="color:var(--green)">📎 из файла «${esc(f.name)}»: ${d.total}</span>${parts.length?' · '+parts.join(' · '):''}`;
     html += _invDedupLine(d);
     if (el) el.innerHTML = html;
     const ta = document.getElementById('massInviteImport');
@@ -565,7 +565,7 @@ async function uploadInviteFile() {
     toast('Файл загружен: '+d.total);
   } catch(e) {
     INV_FILE_REFS = null; INV_FILE_PHONES = null;
-    if (el) el.innerHTML = '<span class="u-c-red">'+esc(errRu(e, 'Не удалось прочитать файл'))+'</span>';
+    if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(errRu(e, 'Не удалось прочитать файл'))+'</span>';
   } finally { inp.value=''; }
 }
 
@@ -605,7 +605,7 @@ async function loadInviteAudienceSize() {
     if (INV_AUDIENCE === null) { el.textContent = ''; return; }
     if (!INV_AUDIENCE) {
       // Пустой источник — не тупик: говорим, откуда взять аудиторию.
-      el.innerHTML = `<span class="u-c-orange">⚠️ Источник пуст — приглашать некого.</span> ${esc(d.hint||'')}`;
+      el.innerHTML = `<span style="color:var(--orange)">⚠️ Источник пуст — приглашать некого.</span> ${esc(d.hint||'')}`;
       return;
     }
     const b = d.breakdown;
@@ -621,9 +621,9 @@ async function loadInviteAudienceSize() {
       if (b.already) drop.push(`уже приглашались сюда: ${num(b.already)}`);
       if (b.opted_out) drop.push(`в реестре «не приглашать»: ${num(b.opted_out)}`);
       if (b.repeats) drop.push(`повторы в списке: ${num(b.repeats)}`);
-      if (drop.length) html += ` · пойдёт в прогон: <b>${num(fresh)}</b><div class="u-c-hint u-mt-2 u-text-sm">Отсеются — ${drop.join(', ')}</div>`;
+      if (drop.length) html += ` · пойдёт в прогон: <b>${num(fresh)}</b><div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Отсеются — ${drop.join(', ')}</div>`;
       if (!fresh) {
-        html += `<div class="u-c-orange u-mt-4">⚠️ Новых для этого канала нет — все уже приглашались или стоят в реестре «не приглашать». Соберите свежую аудиторию.</div>`;
+        html += `<div style="color:var(--orange);margin-top:4px">⚠️ Новых для этого канала нет — все уже приглашались или стоят в реестре «не приглашать». Соберите свежую аудиторию.</div>`;
       }
     }
     el.innerHTML = html + capped;
@@ -635,7 +635,7 @@ async function loadInviteAudienceSize() {
     // место читалось как «размер считать не нужно», а владелец заказывает
     // операцию, не зная, на сколько человек она пойдёт.
     INV_AUDIENCE = null;
-    el.innerHTML = '<span class="u-c-hint">⚠️ Размер аудитории '
+    el.innerHTML = '<span style="color:var(--hint)">⚠️ Размер аудитории '
       + 'узнать не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
       + ' <button class="btn btn-s" onclick="loadInviteAudienceSize()">'
       + 'Повторить</button></span>';
@@ -662,14 +662,14 @@ async function massInviteGrantAdmin() {
 async function loadInvitePreflight(audience) {
   const el = document.getElementById('massInvitePreflight');
   if (!el) return;
-  el.innerHTML = '<span class="u-c-hint">Проверяю флот…</span>';
+  el.innerHTML = '<span style="color:var(--hint)">Проверяю флот…</span>';
   try {
     const _op = document.getElementById('massInviteOnePass')?.checked ? '&one_pass=1' : '';
     const d = await api('/api/miniapp/invite/preflight?audience=' + (audience||0) + _op);
     const a = d.accounts || {};
     const passLine = (audience && d.est_passes)
       ? (d.one_pass
-          ? '<span class="u-c-green">✅ Уйдёт за один проход</span>'
+          ? '<span style="color:var(--green)">✅ Уйдёт за один проход</span>'
           : `<span style="color:var(--orange,#e6a100)">🔁 ~${d.est_passes} ${plural(d.est_passes, 'проход', 'прохода', 'проходов')}</span> (суточный лимит флота ~${num(d.per_pass||0)})`)
       : '';
     const parts = [];
@@ -679,10 +679,10 @@ async function loadInvitePreflight(audience) {
     if (a.proxy_broken) parts.push(`🚫 прокси битый: ${num(a.proxy_broken)}`);
     if (a.quarantined) parts.push(`⏸ на отдыхе: ${num(a.quarantined)}`);
     const warns = (d.warnings||[]).map(w =>
-      `<div class="u-lh-1_4 u-mt-4" style="padding:6px 8px;background:var(--card-2,rgba(255,180,0,.08));border-radius:8px">${esc(w)}</div>`
+      `<div style="margin-top:4px;padding:6px 8px;background:var(--card-2,rgba(255,180,0,.08));border-radius:8px;line-height:1.4">${esc(w)}</div>`
     ).join('');
     el.innerHTML =
-      `<div class="u-lh-1_5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>` + warns;
+      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>` + warns;
   } catch (e) {
     // Запуску не мешаем (проверка не предохранитель), но пустота читалась
     // как «проверка прошла»: предстартовые предупреждения — единственное
@@ -879,17 +879,17 @@ async function loadInvitePrelaunch() {
     // Прогноз без числа целей — это прогноз ни о чём: движок считает время и
     // долю успеха ОТ масштаба.
     INV_PRELAUNCH = null;
-    el.innerHTML = '<div class="u-c-hint u-text-sm" style="padding:0 2px">'
+    el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px">'
       + 'Прогноз появится, когда будет известно число целей: выберите источник аудитории.</div>';
     return;
   }
-  el.innerHTML = '<div class="u-c-hint u-text-sm" style="padding:0 2px">Считаю прогноз…</div>';
+  el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px">Считаю прогноз…</div>';
   let d;
   try {
     d = await api('/api/miniapp/prelaunch?op_type=mass_invite&items=' + items);
   } catch (e) {
     INV_PRELAUNCH = null;
-    el.innerHTML = '<div class="u-c-hint u-text-sm" style="padding:0 2px">'
+    el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px">'
       + esc(errRu(e, 'Прогноз не посчитался')) + ' — запуску это не мешает.</div>';
     return;
   }
@@ -906,41 +906,41 @@ function _invPrelaunchHtml(d) {
     + '<div style="font-size:var(--fs-md);font-weight:600">' + (d.go ? '🚀' : '🚫') + ' '
     + esc(r.emoji || '') + ' Риск ' + num(r.score || 0) + '/100'
     + (pr.label ? ' · давление ' + esc((pr.emoji || '') + ' ' + pr.label) : '') + '</div>';
-  if (p.text) h += '<div class="u-mt-3 u-text-sm">' + esc(p.text) + '</div>';
+  if (p.text) h += '<div style="font-size:var(--fs-sm);margin-top:3px">' + esc(p.text) + '</div>';
   if (p.expected_failed) {
-    h += '<div class="u-c-hint u-text-sm">Не дойдёт примерно ' + num(p.expected_failed)
+    h += '<div style="font-size:var(--fs-sm);color:var(--hint)">Не дойдёт примерно ' + num(p.expected_failed)
       + ' ' + plural(p.expected_failed, 'цель', 'цели', 'целей') + '.</div>';
   }
   if (a.total) {
-    h += '<div class="u-c-hint u-text-sm">Пригодных аккаунтов: '
+    h += '<div style="font-size:var(--fs-sm);color:var(--hint)">Пригодных аккаунтов: '
       + num(a.recommended || 0) + ' из ' + num(a.total) + '.</div>';
   }
   // Блокеры и причины — русские строки движка, целиком: обрезанный список
   // блокеров читается как «больше ничего не мешает».
   (r.blockers || []).forEach(b => {
-    h += '<div class="u-c-red u-mt-3 u-text-sm">⛔️ ' + esc(b) + '</div>';
+    h += '<div style="font-size:var(--fs-sm);color:var(--red);margin-top:3px">⛔️ ' + esc(b) + '</div>';
   });
   (r.reasons || []).forEach(x => {
-    h += '<div class="u-c-hint u-mt-2 u-text-sm">• ' + esc(x) + '</div>';
+    h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">• ' + esc(x) + '</div>';
   });
   (r.recommendations || []).forEach(x => {
-    h += '<div class="u-mt-2 u-text-sm">💡 ' + esc(x) + '</div>';
+    h += '<div style="font-size:var(--fs-sm);margin-top:2px">💡 ' + esc(x) + '</div>';
   });
-  if (d.warning) h += '<div class="u-c-orange u-mt-3 u-text-sm">⚠️ ' + esc(d.warning) + '</div>';
+  if (d.warning) h += '<div style="font-size:var(--fs-sm);color:var(--orange);margin-top:3px">⚠️ ' + esc(d.warning) + '</div>';
   if (!d.go && d.go_reason) {
-    h += '<div class="u-c-red u-mt-3 u-text-sm">' + esc(d.go_reason) + '</div>';
+    h += '<div style="font-size:var(--fs-sm);color:var(--red);margin-top:3px">' + esc(d.go_reason) + '</div>';
   }
   // Непригодные аккаунты с причиной: без неё «пригодных 3 из 40» снова не
   // говорит, что лечить.
   const skipped = (a.skipped || []).slice(0, 5);
   if (skipped.length) {
-    h += '<details class="u-mt-5"><summary class="u-c-hint u-text-sm" style="cursor:pointer">'
+    h += '<details style="margin-top:5px"><summary style="font-size:var(--fs-sm);color:var(--hint);cursor:pointer">'
       + 'Почему остальные не подходят</summary>'
-      + skipped.map(x => '<div class="u-c-hint u-mt-2 u-text-sm">'
+      + skipped.map(x => '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">'
           + esc(x.label) + ' — ' + esc(x.reason) + '</div>').join('')
       + '</details>';
   }
-  h += '<button class="btn btn-s u-mt-7 u-text-sm" style="padding:6px 12px" onclick="loadInvitePrelaunch()">↺ Пересчитать</button>';
+  h += '<button class="btn btn-s" style="margin-top:7px;font-size:var(--fs-sm);padding:6px 12px" onclick="loadInvitePrelaunch()">↺ Пересчитать</button>';
   return h + '</div>';
 }
 
@@ -977,7 +977,7 @@ async function loadInviteOptout(more) {
   const box = document.getElementById('invOptoutList');
   if (!box) return;
   if (!more) { INV_OPTOUT = []; INV_OPTOUT_TOTAL = 0; }
-  if (!more) box.innerHTML = '<div class="u-c-hint u-text-sm">Читаю реестр…</div>';
+  if (!more) box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Читаю реестр…</div>';
   try {
     const d = await api('/api/miniapp/invite/optout?limit=50&offset=' + INV_OPTOUT.length);
     INV_OPTOUT = INV_OPTOUT.concat(listOf(d, 'items'));
@@ -989,14 +989,14 @@ async function loadInviteOptout(more) {
   txt('invOptoutCnt', INV_OPTOUT_TOTAL ? num(INV_OPTOUT_TOTAL) + ' '
       + plural(INV_OPTOUT_TOTAL, 'цель', 'цели', 'целей') : 'пуст');
   if (!INV_OPTOUT.length) {
-    box.innerHTML = '<div class="u-c-hint u-text-sm">Реестр пуст — никого не исключаем.</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — никого не исключаем.</div>';
     return;
   }
   box.innerHTML = '<div class="lst">' + INV_OPTOUT.map(r =>
     '<div class="row"><div class="row-body">'
     + '<div class="row-name">' + esc(r.target) + '</div>'
     + (r.reason ? '<div class="row-val">' + esc(r.reason) + '</div>' : '')
-    + '<div class="row-val u-c-hint">добавлено ' + ago(r.created_at) + '</div>'
+    + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
     + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);padding:6px 10px" '
     + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\', this)">✖️ Убрать</button></div>').join('')
     + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
@@ -1067,7 +1067,7 @@ async function invConsent(act) {
       return;
     }
     const f = d.fleet || {};
-    box.innerHTML = '<div class="u-lh-1_6 u-text-sm">' + esc(
+    box.innerHTML = '<div style="font-size:var(--fs-sm);line-height:1.6">' + esc(
       'В базе ' + num(d.total) + ': ботом ' + num(d.via_bot) + ', флотом ' + num(d.via_fleet)
       + ', отказались ' + num(d.opted_out) + '. '
       + (f.days == null ? 'Нет живых аккаунтов.' : 'Флот: ' + num(f.daily_capacity) + ' в сутки, около ' + num(f.days) + ' дн.')
@@ -1088,7 +1088,7 @@ async function invConsent(act) {
     }
     try {
       const c = await api('/api/miniapp/invite/consent/campaigns');
-      $('invConsentCamps').innerHTML = listOf(c, 'items').map(x => '<div class="u-mt-6 u-text-sm">' + esc(
+      $('invConsentCamps').innerHTML = listOf(c, 'items').map(x => '<div style="font-size:var(--fs-sm);margin-top:6px">' + esc(
         (x.chat_title || 'Чат') + ': назначено ' + num(x.recipients) + ', доставлено ' + num(x.delivered)
         + ', вступило ' + num(x.joined) + ', отписалось ' + num(x.opted_out)) + '</div>').join('');
     } catch (e) { $('invConsentCamps').innerHTML = errHtml(errRu(e, 'Отчёт не прочитался'), 'invConsent(1)'); }

@@ -199,7 +199,15 @@ def test_scheduled_check_runs_in_background_and_stays_quiet():
     assert '_resilient("tg_block_checks", _tg_block_watch.run_scheduled_checks' in main_src
     from services import op_worker
     src = inspect.getsource(op_worker)
-    assert 'if not (params.get("scheduled") and not result.get("notify_owner")):' in src
+    assert "await _scheduled_report_wanted(pool, owner_id, op_type, params, result," in src
+    # Плановая проверка молчит, если нового нет и она не упала.
+    import asyncio
+    assert asyncio.run(op_worker._scheduled_report_wanted(
+        None, 1, "check_owned_restrictions", {"scheduled": True},
+        {"notify_owner": False}, "done", "")) is False
+    assert asyncio.run(op_worker._scheduled_report_wanted(
+        None, 1, "check_owned_restrictions", {"scheduled": True},
+        {"notify_owner": True}, "done", "")) is True
     exec_src = inspect.getsource(op_worker._exec_check_owned_restrictions)
     assert '"notify_owner": bool(_new_blocked or _new_hidden)' in exec_src
     assert "mark_bot_blocked(" in exec_src and "set_search_hidden(" in exec_src

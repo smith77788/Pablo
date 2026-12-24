@@ -56,11 +56,17 @@ _NOTIFICATIONS_SQL = """
 SELECT COUNT(*) FROM notification_feed WHERE owner_id = $1 AND read_at IS NULL
 """
 
+# Плановые ходы прогрева в чатах (S1): список операций сворачивает их в сводку
+# по сессиям, значок их тоже не считает — иначе «1 в работе» горел бы
+# при активной сессии всегда и вёл бы в пустой срез.
+NOT_WARMUP_TURN = (" AND NOT (op_type = 'chat_warmup'"
+                   " AND params @> '{\"scheduled\":true}'::jsonb)")
+
 # Операции в работе: их значок висит на «Разделах», где лежит экран операций.
 _OPERATIONS_SQL = """
 SELECT COUNT(*) FROM operation_queue
  WHERE owner_id = $1 AND status IN ('pending','running')
-"""
+""" + NOT_WARMUP_TURN
 
 _COUNTS: dict[str, str] = {
     "notifications": _NOTIFICATIONS_SQL,
@@ -79,6 +85,10 @@ SELECT id, COALESCE(NULLIF(label,''), op_type) AS label, op_type,
        started_at
   FROM operation_queue
  WHERE owner_id = $1 AND status = 'running'
+   -- Плановые прогоны фонового цикла (отлёжка фермы каждые 15 минут, прогрев)
+   -- владелец не запускал: плашка «идёт операция» над всеми экранами
+   -- показывает только то, что запустил он сам.
+   AND NOT (params @> '{"scheduled": true}'::jsonb)
  ORDER BY COALESCE(started_at, now()) DESC, id DESC
  LIMIT 1
 """
@@ -102,10 +112,32 @@ async def running_op(pool, uid: int) -> tuple[dict | None, bool]:
     }, False
 
 
+# Все счётчики одним запросом. Прод 14–17.12.2026: значки отвечали с p50
+# 1,4 с — пять последовательных COUNT по отдельности, каждый ждёт соединение
+# из пула в момент открытия приложения. Один круг вместо пяти; если запрос
+# целиком упал (нет таблицы на старом стенде), считаем по одному, как раньше,
+# чтобы упавший счётчик оставался нулём, а не ронял остальные.
+_ALL_COUNTS_SQL = "SELECT " + ", ".join(
+    f"({sql.strip()}) AS {key}" for key, sql in _COUNTS.items())
+
+
+async def _counts_at_once(pool, uid: int) -> dict | None:
+    try:
+        row = await pool.fetchrow(_ALL_COUNTS_SQL, uid)
+    except Exception as exc:
+        log.debug("badges: общий запрос не прошёл uid=%s: %s", uid, str(exc)[:120])
+        return None
+    if row is None:
+        return None
+    return {key: int(row[key] or 0) for key in _COUNTS}
+
+
 async def collect(pool, uid: int) -> dict:
     """Счётчики для таббара. Упавший счётчик — ноль, а не упавший ответ."""
-    out: dict = {}
+    out: dict = await _counts_at_once(pool, uid) or {}
     for key, sql in _COUNTS.items():
+        if key in out:
+            continue
         try:
             out[key] = int(await pool.fetchval(sql, uid) or 0)
         except Exception as exc:

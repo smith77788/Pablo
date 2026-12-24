@@ -18,9 +18,10 @@ from __future__ import annotations
 import os
 import re
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HTML = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+HTML = miniapp_source()
 API = api_source()
 SM = open(os.path.join(ROOT, "services", "semantic_memory.py"), encoding="utf-8").read()
 SNAPSHOT = open(os.path.join(ROOT, "tests", "miniapp_routes_snapshot.txt"),

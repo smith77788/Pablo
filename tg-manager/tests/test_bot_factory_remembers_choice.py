@@ -4,9 +4,10 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from tests.miniapp_source import app_html
 
 ROOT = Path(__file__).resolve().parents[1] / "mini_app"
-INDEX = (ROOT / "index.html").read_text(encoding="utf-8")
+INDEX = app_html()
 BF = (ROOT / "screens/bot_factory.js").read_text(encoding="utf-8")
 
 

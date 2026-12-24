@@ -18,7 +18,9 @@ import ast
 import pathlib
 
 from services.dm_engine import classify_send_result
-from tests.miniapp_source import api_function, api_source, js_function
+
+from tests.miniapp_source import api_function, api_source, js_function, miniapp_source
+from tests.worker_source import worker_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _OP_WORKER = _ROOT / "services" / "op_worker.py"
@@ -78,7 +80,7 @@ def test_ok_wins_over_stale_error_key():
 # ── Подключение к разовой рассылке ────────────────────────────────────────────
 
 def _adhoc_source() -> str:
-    src = _OP_WORKER.read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "_exec_bulk_dm_adhoc":
@@ -208,6 +210,6 @@ def test_api_validates_and_forwards_cap():
 
 
 def test_ui_exposes_cap():
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     assert 'id="daPerAcc"' in ui
     assert "per_account_cap" in ui

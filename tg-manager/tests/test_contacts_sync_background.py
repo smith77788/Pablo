@@ -22,11 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # mini_app_api.py в services/mini_app_uch.py, и проверка не должна зависеть
 # от того, в каком файле лежит обработчик.
 from tests.miniapp_source import api_source  # noqa: E402
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 API = api_source()
 BUS = (ROOT / "services" / "operation_bus.py").read_text(encoding="utf-8")
-WORKER = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+WORKER = worker_source()
+HTML = miniapp_source()
 
 
 def test_op_type_registered():

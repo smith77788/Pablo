@@ -89,7 +89,9 @@ def test_channels_count_and_list_agree_by_construction():
 
 def test_frontend_stops_paging_by_that_count():
     """Счётчик не витрина: на нём висит условие догрузки."""
-    ui = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    # renderChLoadMore живёт в screens/app_channels.js, не в index.html.
+    from tests.miniapp_source import js_function
+    ui = js_function("renderChLoadMore")
     assert "CH_OFFSET >= CH_TOTAL" in ui, (
         "догрузка каналов больше не опирается на серверный счёт — "
         "проверьте, актуальна ли эта проверка"

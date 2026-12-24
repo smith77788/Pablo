@@ -172,7 +172,7 @@ C_DEAD = "dead"
 CONDITION_LABEL = {
     C_HEALTHY: "здоров",
     C_WARMING: "на прогреве",
-    C_COOLDOWN: "пауза Telegram",
+    C_COOLDOWN: "пауза аккаунта",
     C_QUARANTINE: "карантин",
     C_SPAMBLOCK: "спам-блок",
     C_GROUPS_LIMITED: "публичные группы закрыты",
@@ -183,7 +183,7 @@ CONDITION_LABEL = {
 # Почему состояние закрывает операцию — одной фразой для владельца.
 CONDITION_WHY = {
     C_WARMING: "аккаунт на прогреве — рискованные действия ему пока рано",
-    C_COOLDOWN: "Telegram назначил аккаунту паузу — операция подождёт её конца",
+    C_COOLDOWN: "действует пауза аккаунта, источник не подтверждён",
     C_QUARANTINE: ("недавно было ограничение — пока аккаунт «отлёживается», "
                    "только тихие действия"),
     C_SPAMBLOCK: ("спам-блок: Telegram не даёт писать незнакомым в ЛС, "
@@ -514,31 +514,42 @@ async def explain_unavailable(pool, owner_id: int, op_class: str | None,
 
     При distinguish_unconfirmed=True для владельца None означает, что снимок
     не удалось подтвердить; пустая строка — нет подтверждённой причины.
+    Пустой успешно прочитанный срез имеет отдельное пояснение.
     Без этого режима (и для жалоб) сохраняется прежний строковый контракт.
     """
     precise = False
     try:
         owner_id = int(owner_id)
         precise = distinguish_unconfirmed and owner_id > 0 and op_class != OP_REPORT
+        if precise:
+            from services.fleet_doctor import HAS_SESSION_SQL
+
+            has_session_sql = HAS_SESSION_SQL
+        else:
+            has_session_sql = "(session_str IS NOT NULL)"
         if include_ids is not None:
             account_ids = [int(i) for i in include_ids]
             if not account_ids:
                 return "Для операции не выбраны аккаунты." if precise else ""
             rows = await pool.fetch(
                 "SELECT id, COALESCE(acc_status,'active') AS acc_status, is_active, "
-                "cooldown_until, (session_str IS NOT NULL) AS has_session "
+                f"cooldown_until, {has_session_sql} AS has_session "
                 "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
                 owner_id, account_ids)
         else:
             rows = await pool.fetch(
                 "SELECT id, COALESCE(acc_status,'active') AS acc_status, is_active, "
-                "cooldown_until, (session_str IS NOT NULL) AS has_session "
+                f"cooldown_until, {has_session_sql} AS has_session "
                 "FROM tg_accounts WHERE owner_id=$1", owner_id)
     except Exception:
         log.debug("account_clearance: аккаунты для объяснения не прочитаны", exc_info=True)
         return None if precise else ""
     if not rows:
-        return ""
+        if not precise:
+            return ""
+        if include_ids is not None:
+            return "Выбранные аккаунты не найдены в вашем флоте."
+        return "В вашем флоте нет аккаунтов."
     if precise:
         try:
             conds = await conditions_for_accounts(pool, rows, strict=True)
@@ -547,11 +558,17 @@ async def explain_unavailable(pool, owner_id: int, op_class: str | None,
             return None
     else:
         conds = await conditions_for_accounts(pool, rows)
+    without_session = {
+        row["id"] for row in rows
+        if precise and row["is_active"] and row["has_session"] is False
+    }
     counts: dict[str, int] = {}
-    for cs in conds.values():
+    for account_id, cs in conds.items():
         ok, why = check(cs, op_class)
         if ok:
             continue
+        if account_id in without_session:
+            why = "нет сохранённой сессии"
         counts[why] = counts.get(why, 0) + 1
     if not counts:
         return ""

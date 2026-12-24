@@ -107,10 +107,11 @@ def admission(d: dict) -> dict | None:
     took = sum(1 for e in ex if isinstance(e.get("outcome"), dict)
                and (_int(e["outcome"].get("ok")) + _int(e["outcome"].get("err"))) > 0)
     text = f"Выбрано {selected}, допущено {admitted}"
-    text += (f", реально участвовало {took}." if has_outcome
+    text += (". Срок хранения журнала участия истёк." if d.get("journal_pruned")
+             else f", реально участвовало {took}." if has_outcome
              else ". Кто реально участвовал, эта операция в журнал не пишет.")
     return {"selected": selected, "admitted": admitted,
-            "participated": took if has_outcome else None, "text": text}
+            "participated": took if has_outcome and not d.get("journal_pruned") else None, "text": text}
 
 
 # ── Подтверждение остановки ──────────────────────────────────────────────────
@@ -269,8 +270,13 @@ def _farm_tend_outcome(result: object) -> list[str]:
         type(result.get(key)) is not int or not 0 <= result[key] <= 2**63 - 1 for key in keys
     ):
         return []
-    done = sum(result[key] for key in keys[:5])
+    bot_checks = result.get("bot_checks", 0)  # older worker receipts have no separate counter
+    if type(bot_checks) is not int or not 0 <= bot_checks <= 2**63 - 1:
+        return []
+    done = sum(result[key] for key in keys[:5]) + bot_checks
     lines = [f"Выполнено действий: {done}." if done else "За этот запуск не выполнено ни одного действия."]
+    if bot_checks:
+        lines.append(f"Проверок ботов: {bot_checks}.")
     for key, label in (("checked", "Проверено ресурсов"), ("post_fail", "Публикаций не выполнено"),
                        ("lost", "Ресурсов отмечено потерянными")):
         if result[key]:
@@ -322,6 +328,8 @@ def outcome(d: dict, *, executor_result: object = None) -> dict | None:
         return None
     s, total = _states(d), _total(d)
     lines = []
+    if d.get("journal_pruned"):
+        s = {}
     if s:
         lines.append(f"Выполнено: {s.get('done', 0)} из {total}.")
         for k, lbl in (("failed", "С ошибкой"), ("skipped", "Пропущено с причиной"),
@@ -334,7 +342,8 @@ def outcome(d: dict, *, executor_result: object = None) -> dict | None:
     else:
         if d.get("op_type") == "farm_tend" and lc == "done":
             lines.extend(_farm_tend_outcome(executor_result))
-        lines.append("Журнал по целям временно недоступен." if d.get("journal_unavailable") else
+        lines.append("Срок хранения журнала по целям истёк." if d.get("journal_pruned") else
+                     "Журнал по целям временно недоступен." if d.get("journal_unavailable") else
                      "Журнала по целям нет — итог только со слов исполнителя.")
     if lc == "stopped":
         lines.append("Остановлена владельцем; исполнитель подтвердил остановку.")

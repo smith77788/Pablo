@@ -11,6 +11,7 @@ import asyncio
 import os
 
 from services import competitor_watch as cw
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -66,7 +67,7 @@ def test_bot_and_miniapp_share_one_refresh():
 
 
 def test_screen_has_refresh_trend_edit_and_batch():
-    html = _read("mini_app", "index.html")
+    html = miniapp_source()
     for needle in ("refreshComps()", "openCompEdit(${c.id})", "compToParser(${c.id})",
                    'id="compSort"', "c.prev_members"):
         assert needle in html, needle

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from tests.miniapp_source import api_source
+
+from tests.miniapp_source import api_source, miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,7 +60,7 @@ def test_all_three_ops_wired():
         f"виды экрана и карта типов разошлись: {sorted(kinds)} против "
         f"{sorted(_allowed_map())} — вид без типа операции уйдёт в KeyError")
 
-    worker = WORKER.read_text(encoding="utf-8")
+    worker = worker_source()
     for kind, op_type in sorted(kinds.items()):
         assert f'"{op_type}": _exec_' in worker, (
             f"{kind}: тип операции «{op_type}» не объявлен в таблице исполнителей "
@@ -76,7 +78,7 @@ def test_routes_registered():
 def test_field_whitelist_matches_executors():
     """Белый список не должен разъезжаться с тем, что реально умеют исполнители."""
     allowed = _allowed_map()
-    worker = WORKER.read_text(encoding="utf-8")
+    worker = worker_source()
 
     ch = re.search(r"async def _exec_bulk_edit_channels\(.*?(?=\nasync def )", worker, re.DOTALL)
     assert ch and set(re.findall(r'field\s*==\s*"(\w+)"', ch.group(0))) <= allowed["channels"], (
@@ -109,7 +111,7 @@ def test_bots_not_enumerated_like_in_bot():
 
 def test_frontend_field_lists_match_backend():
     """UI не должен предлагать поле, которое бэкенд отвергнет."""
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     m = re.search(r"const BE_FIELDS\s*=\s*\{(.*?)\n\};", html, re.DOTALL)
     assert m, "BE_FIELDS не найден"
     block = m.group(1)
@@ -126,14 +128,14 @@ def test_frontend_field_lists_match_backend():
 def test_username_coordination_warning_shown():
     """username автонумеруется у всех аккаунтов — это координационная сигнатура,
     пользователь должен знать об этом до запуска."""
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "'profile:username'" in html, "нет подсказки для username"
     m = re.search(r"'profile:username':\s*'([^']+)'", html)
     assert m and "сигнатура" in m.group(1), "предупреждение должно объяснять риск"
 
 
 def test_confirm_before_applying():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     m = re.search(r"async function submitBulkEdit\(\)\s*\{.*?\n\}", html, re.DOTALL)
     assert m and "askConfirm" in m.group(0), "массовое изменение требует подтверждения"
     assert "pollOpResult" in m.group(0), "итог операции должен доводиться до пользователя"

@@ -21,8 +21,11 @@ from __future__ import annotations
 import os
 import re
 
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HTML = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+HTML = miniapp_source()
 
 
 def _src(rel: str) -> str:
@@ -75,7 +78,8 @@ def test_the_segment_conditions_live_in_exactly_one_place():
     keys = frozenset(re.findall(r'"(\w+)":\s*" AND', blocks[0]))
     assert keys == {"active_7d", "active_30d", "inactive_14d"}, sorted(keys)
     for rel in SEG_USERS:
-        src = _src(rel)
+        # Воркер — ядро вместе с драйверами services/op_drivers (R7).
+        src = worker_source() if rel == "services/op_worker.py" else _src(rel)
         assert not SEG_BLOCK.findall(src), (
             f"{rel}: словарь сегментов списан себе заново — сводите его к "
             f"{SEG_HOME}")

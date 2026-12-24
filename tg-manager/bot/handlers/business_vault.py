@@ -11,6 +11,8 @@ deleted_business_messages. Мы сохраняем контент (шифров�
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import logging
 
 import asyncpg
@@ -19,6 +21,9 @@ from aiogram.filters import Command
 from aiogram.types import BusinessConnection, BusinessMessagesDeleted, Message
 
 from services import vault_service as vault
+from services.vault_access import own_vault_dm as _own_vault_dm, vault_owner as _vault_owner
+from services.vault_text import ago as _ago
+from services.vault_access import vault_callback_owner as _cb_owner, vault_message_owner as _msg_owner
 from bot.utils.op_helpers import cancel_kb
 
 log = logging.getLogger(__name__)
@@ -28,14 +33,16 @@ router = Router(name="business_vault")
 @router.message(Command("vault"))
 async def cmd_vault(message: Message, pool: asyncpg.Pool) -> None:
     """Экран «Хранилище»: статус подключения, инструкция и кнопка открытия архива."""
-    uid = message.from_user.id if message.from_user else None
+    uid = _vault_owner(message.from_user)
     await send_vault_screen(message, pool, uid)
 
 
 async def send_vault_screen(message: Message, pool: asyncpg.Pool, uid) -> None:
     """Тот же экран для /vault и для кнопки «Подключить Хранилище» из /start
     (VaultCb a=how): ``message`` — куда отвечать, ``uid`` — чьё хранилище."""
-    conn = await vault.active_connection_for_owner(pool, uid) if uid else None
+    if not _own_vault_dm(message, uid):
+        return
+    conn = await vault.active_connection_for_owner(pool, uid)
 
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
@@ -115,8 +122,8 @@ def _rights_dict(bc: BusinessConnection) -> dict:
 
 
 def _can_reply(bc: BusinessConnection) -> bool:
-    # Bot API 9.0 перенёс can_reply в rights.can_reply; старое поле can_reply
-    # оставлено для совместимости. Читаем оба, приоритет — rights.
+    # Bot API 9.0 перенёс can_reply в rights.can_reply; старое поле оставлено
+    # для совместимости. Читаем оба, приоритет — rights.
     rights = getattr(bc, "rights", None)
     if rights is not None and getattr(rights, "can_reply", None) is not None:
         return bool(rights.can_reply)
@@ -134,9 +141,10 @@ async def on_business_connection(event: BusinessConnection, bot: Bot,
     is_enabled = bool(getattr(event, "is_enabled", True))
     can_reply = _can_reply(event)
     try:
-        await vault.upsert_connection(
-            pool, event.id, owner_id, getattr(event, "user_chat_id", None),
-            can_reply, is_enabled, _rights_dict(event))
+        if not await vault.upsert_connection(
+                pool, event.id, owner_id, getattr(event, "user_chat_id", None),
+                can_reply, is_enabled, _rights_dict(event)):
+            return
     except Exception:
         log.exception("vault: upsert_connection failed conn=%s", event.id)
         return
@@ -172,15 +180,14 @@ async def on_business_message(message: Message, bot: Bot, pool: asyncpg.Pool) ->
     """Новое сообщение в бизнес-чате пользователя — архивируем + сенсор намерений."""
     conn_id = getattr(message, "business_connection_id", None)
     try:
-        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+        async with vault.admit_business_event(pool, conn_id, bot) as (db, owner_id):
             if owner_id is None:
                 return
             await vault.archive_message(db, message, owner_id, conn_id)
     except Exception:
         log.exception("vault: failed to admit/archive business_message")
         return
-    # Сенсор намерений: только ВХОДЯЩИЕ (что написал собеседник). Fail-open —
-    # сбой сенсора не должен ломать архивацию.
+    # Сенсор намерений: только входящие; сбой не ломает архивацию.
     try:
         if (vault.direction_of(message, owner_id) == "in"
                 and await vault.business_event_still_admitted(pool, owner_id, conn_id)):
@@ -198,7 +205,7 @@ async def on_edited_business_message(message: Message, bot: Bot,
     было→стало (только для входящих правок собеседника)."""
     conn_id = getattr(message, "business_connection_id", None)
     try:
-        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+        async with vault.admit_business_event(pool, conn_id, bot) as (db, owner_id):
             if owner_id is None:
                 return
             info = await vault.record_edit(db, message, owner_id)
@@ -233,7 +240,7 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot,
     if chat_id is None or not msg_ids:
         return
     try:
-        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+        async with vault.admit_business_event(pool, conn_id, bot) as (db, owner_id):
             if owner_id is None:
                 return
             # Чтение содержимого и отметка удаления под тем же допуском.
@@ -287,7 +294,7 @@ def _open_chat_kb(chat_id: int):
             return None
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🔎 Открыть переписку",
-                                 web_app=WebAppInfo(url=f"{url}#vault:{int(chat_id)}"))
+                                 web_app=WebAppInfo(url=app_route(url, f"vault:{int(chat_id)}")))
         ], [
             # Карточка диалога в самом боте: сколько сообщений, с какого дня
             # переписка, что удалено, как быстро вы отвечаете.
@@ -328,29 +335,6 @@ _FOLDER_LABEL = {"all": "Все", "unread": "Непрочит.", "waiting": "Ж�
 
 class VaultReplyFSM(StatesGroup):
     text = State()
-
-
-def _ago(iso: str | None) -> str:
-    """«5 мин», «3 ч», «2 дн» — без часового пояса, который бот не знает."""
-    if not iso:
-        return ""
-    import datetime as _dt
-    try:
-        ts = _dt.datetime.fromisoformat(iso)
-    except ValueError:
-        return ""
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=_dt.timezone.utc)
-    secs = max(0, (_dt.datetime.now(_dt.timezone.utc) - ts).total_seconds())
-    if secs < 60:
-        return "сейчас"
-    if secs < 3600:
-        return f"{int(secs // 60)} мин"
-    if secs < 86400:
-        return f"{int(secs // 3600)} ч"
-    if secs < 86400 * 30:
-        return f"{int(secs // 86400)} дн"
-    return ts.strftime("%d.%m.%y")
 
 
 def _row_label(c: dict) -> str:
@@ -483,9 +467,9 @@ _TOGGLES = {"done": ("handled", "handled"), "buy": ("purchased", "purchased"),
 @router.callback_query(VaultCb.filter())
 async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.Pool,
                       state: FSMContext) -> None:
-    uid = cq.from_user.id if cq.from_user else None
-    if not uid:
-        await cq.answer()
+    uid = _cb_owner(cq)
+    if uid is None:
+        await cq.answer()  # Empty: duplicate answers cannot fall back to a chat message.
         return
     from services import vault_dialogs as vd
     a, c, f, p = callback_data.a, callback_data.c, callback_data.f, callback_data.p
@@ -541,11 +525,13 @@ async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.P
 @router.message(VaultReplyFSM.text, F.text)
 async def on_vault_reply_text(message: Message, bot: Bot, pool: asyncpg.Pool,
                               state: FSMContext) -> None:
-    uid = message.from_user.id if message.from_user else None
+    uid = _msg_owner(message)
+    if uid is None:
+        return
     data = await state.get_data()
     chat_id = data.get("vault_chat")
     await state.clear()
-    if not uid or not chat_id:
+    if not chat_id:
         return
     res = await vault.send_reply(pool, bot, uid, int(chat_id), message.text or "")
     if not res.get("ok"):
@@ -560,6 +546,8 @@ async def on_vault_reply_text(message: Message, bot: Bot, pool: asyncpg.Pool,
 
 
 async def _edit_or_send(cq: CallbackQuery, text: str, markup) -> None:
+    if _cb_owner(cq) is None:
+        return
     try:
         await cq.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
     except Exception as exc:

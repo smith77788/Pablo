@@ -19,6 +19,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import logging
 
 import asyncpg
@@ -60,7 +62,7 @@ def stage_markup(bot_id: int, chat_id: int, current: str) -> InlineKeyboardMarku
     url = _valid_mini_app_url(MINI_APP_URL)
     if url:
         from aiogram.types import WebAppInfo
-        kb.button(text="🗂 Открыть канбан", web_app=WebAppInfo(url=f"{url}#deals"))
+        kb.button(text="🗂 Открыть канбан", web_app=WebAppInfo(url=app_route(url, "deals")))
         rows.append(1)
     kb.adjust(*rows)
     return kb.as_markup()
@@ -116,7 +118,10 @@ async def cb_deal_stage(call: CallbackQuery, callback_data: DealMsgCb, pool: asy
 async def _apply(call: CallbackQuery, cd: DealMsgCb, pool, stage: str | None) -> None:
     from services.contacts_hub.crm_engine import STAGE_LABELS
     try:
-        got = await put_in_deals(pool, call.from_user.id, cd.b, cd.u, stage)
+        # Кнопку жмёт владелец или человек из его команды продаж: сделка — владельца.
+        from services import sales_team
+        owner = await sales_team.bot_owner_for(pool, call.from_user.id, cd.b)
+        got = await put_in_deals(pool, owner or call.from_user.id, cd.b, cd.u, stage)
     except Exception:
         log.exception("deal_from_message owner=%s bot=%s user=%s", call.from_user.id, cd.b, cd.u)
         await safe_answer(call, "❌ Не получилось завести сделку, попробуйте ещё раз", show_alert=True)

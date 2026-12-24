@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 from services import ab_engine
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -81,7 +82,7 @@ def test_ab_results_endpoint_wired():
 
 
 def test_ab_results_frontend_present():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-abresults"' in html
     assert "function openAbResults" in html
     assert "/api/miniapp/ab/results" in html
@@ -142,6 +143,6 @@ def test_ab_followup_endpoint_wired():
 
 
 def test_ab_followup_frontend_present():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function runAbFollowup" in html
     assert "/api/miniapp/ab/followup" in html

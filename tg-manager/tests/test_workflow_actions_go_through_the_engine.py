@@ -45,6 +45,7 @@ from aiohttp import web
 
 from services import mini_app_api as M
 from services import workflow_engine as WF
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "services" / "mini_app_workflows.py"
@@ -488,7 +489,7 @@ def test_the_old_handlers_are_gone_from_mini_app_api():
 # ── Экран ────────────────────────────────────────────────────────────────────
 
 def test_the_screen_does_not_fall_on_a_step_without_a_type():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "s.type.toUpperCase()" not in html, (
         "undefined.toUpperCase() — TypeError, он уходит в общий catch, и "
         "вместо сценария экран показывает ошибку")
@@ -496,7 +497,7 @@ def test_the_screen_does_not_fall_on_a_step_without_a_type():
 
 
 def test_the_screen_names_a_cancelled_run_cancelled():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     i = html.index("const runNames = {")
     names = html[i:html.index("}", i)]
     for status in ("cancelled", "pending", "running", "failed"):
@@ -566,7 +567,7 @@ def test_the_detail_screen_shows_which_bot_it_is():
 
 
 def test_the_screen_prints_the_bound_bot():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "d.bot_username" in html, (
         "экран деталей не показывает бота — выбор владельца снова некуда "
         "посмотреть")
@@ -587,7 +588,7 @@ def test_the_list_reports_the_state_of_the_last_run():
 
 
 def test_the_tiles_count_runs_and_not_the_definition():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     i = html.index("document.getElementById('wf-running')")
     seg = html[i:i + 400]
     assert "run_status === 'running'" in seg, (

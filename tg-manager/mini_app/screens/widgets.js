@@ -350,14 +350,14 @@ function _wgRow(w) {
   const where = Number(w.chat_id) > 0 ? 'личка' : 'группа';
   const when = new Date(w.created_at).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
   const votes = _wgVotesLine(w);
-  return `<div class="row u-fw-wrap">
-    <div class="row-ico u-bg-bg-blue-16">🧩</div>
+  return `<div class="row" style="flex-wrap:wrap">
+    <div class="row-ico" style="background:var(--bg-blue-16)">🧩</div>
     <div class="row-body">
       <div class="row-name">${esc(w.title)}</div>
       <div class="row-val">${esc(w.template_name)} · @${esc(w.bot_username)} · ${esc(where)} · ${esc(when)}</div>
-      ${votes ? `<div class="row-val u-mt-2">${esc(votes)}</div>` : ''}
+      ${votes ? `<div class="row-val" style="margin-top:2px">${esc(votes)}</div>` : ''}
     </div>
-    <div class="u-gap-6 u-mt-8 u-w-100p" style="display:flex">
+    <div style="display:flex;gap:6px;width:100%;margin-top:8px">
       ${w.editable ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgOpenEdit(${Number(w.id)})">✏️ Изменить</button>` : ''}
       ${wgCanReuse(w) ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgReuse(${Number(w.id)})">🔁 Ещё раз</button>` : ''}
       ${w.shared ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgBroadcast(${Number(w.id)})">📣 Подписчикам</button>` : ''}

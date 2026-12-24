@@ -6,6 +6,7 @@ Postgres (INFRAGRAM_TEST_DSN): JSONB/partial-unique заглушкой пула 
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 
@@ -56,8 +57,10 @@ def test_build_system_prompt_reflects_settings_and_real_prices():
     assert "https://t.me/x" in sp                    # каналы
     assert "Телефон" in sp                           # поля заказа
     assert "не обещай сроки" in sp                   # гардрейлы
-    # НЕ раскрывает, что это бот
-    assert "РЕАЛЬН" in sp.upper()
+    # Решение владельца 23.12.2026: себя за человека не выдаёт, на искренний
+    # вопрос «вы бот?» честно отвечает (tests/test_sales_speaks_like_a_person.py).
+    assert "ответь честно, что ты ИИ-помощник" in sp
+    assert "Не называй себя человеком" in sp
 
 
 def test_build_prompt_hides_prices_when_disabled():
@@ -121,9 +124,12 @@ def test_persona_lifecycle_postgres():
             r = await bsp.handle_incoming(pool, 555777, 800777, 10, "хочу возврат")
             assert r["handoff"] and r["operator"]["username"] == "@op"
             # order intent → draft; phone → confirmed
-            r2 = await bsp.handle_incoming(pool, 555777, 800777, 11, "хочу заказать")
+            # имя — из Telegram; доставки нет, поэтому адрес не спрашиваем
+            r2 = await bsp.handle_incoming(pool, 555777, 800777, 11, "хочу заказать",
+                                           name="Иван")
             assert r2["order_id"]
-            await bsp.handle_incoming(pool, 555777, 800777, 11, "тел +79001234567")
+            await bsp.handle_incoming(pool, 555777, 800777, 11, "тел +79001234567",
+                                      name="Иван")
             conf = [o for o in await bsp.list_orders(pool, 800777, bot_id=555777)
                     if o["status"] == "confirmed"]
             contact = conf[0]["contact"]
@@ -146,13 +152,44 @@ def test_persona_lifecycle_postgres():
 def test_auto_responder_wires_sales_persona():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = open(os.path.join(root, "services", "auto_responder.py"), encoding="utf-8").read()
-    # персона вызывается в обработчике входящих и отвечает раньше шаблонных правил
-    assert "bot_sales_persona" in src and "handle_incoming" in src
-    assert "_notify_operator" in src            # перевод на живого оператора
-    # персона обрабатывает сообщение и пропускает обычные правила (continue)
-    i = src.index("handle_incoming")
-    assert "континуе" not in src  # sanity
-    assert "правила пропускаем" in src[i:i + 4000]  # continue-ветка персоны
+    tree = ast.parse(src)
+    assert "континуе" not in src
+
+    def awaits(node, target):
+        return any(isinstance(n, ast.Await) and isinstance(n.value, ast.Call)
+                   and ast.unparse(n.value.func) == target for n in ast.walk(node))
+
+    for parent in ast.walk(tree):
+        body = getattr(parent, "body", None)
+        if not isinstance(body, list):
+            continue
+        for i, guard in enumerate(body):
+            if not isinstance(guard, ast.If) or ast.unparse(guard.test) != "not is_start":
+                continue
+            if not awaits(guard, "_bsp.handle_incoming"):
+                continue
+            assert any(isinstance(n, ast.ImportFrom) and n.module == "services"
+                       and any(a.name == "bot_sales_persona" and a.asname == "_bsp"
+                               for a in n.names) for n in ast.walk(guard))
+            handled = next((n for n in guard.body if isinstance(n, ast.If)
+                            and ast.unparse(n.test) == "_res is not None"), None)
+            assert handled is not None, "persona response must gate rule suppression"
+            assert isinstance(handled.body[-1], ast.Continue), "handled persona must skip rules"
+            silent = next((n for n in handled.body if isinstance(n, ast.If)
+                           and ast.unparse(n.test) == "_res.get('silent')"), None)
+            assert silent is not None and isinstance(silent.body[-1], ast.Continue), (
+                "silent handoff must skip rules"
+            )
+            assert awaits(handled, "_notify_handoff"), "persona handoff must notify operator"
+            notifier = next((n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                             and n.name == "_notify_handoff"), None)
+            assert notifier and awaits(notifier, "_notify_operator")
+            assert any(isinstance(n, ast.For) and isinstance(n.iter, ast.Name)
+                       and n.iter.id == "rules" for n in body[i + 1:]), (
+                "ordinary rules must remain a later sibling fallback"
+            )
+            return
+    pytest.fail("inbound persona dispatch not found before ordinary rules")
 
 
 def test_mini_app_api_registers_sales_routes():
@@ -409,8 +446,8 @@ def test_split_reply_and_typing_delay():
             "Второй абзац тоже с содержанием.\n\nТретий абзац.\n\nЧетвёртый абзац.")
     assert len(long) > 160
     assert len(bsp.split_reply(long, 2)) == 2
-    assert 0.8 <= bsp.typing_delay("x") <= 4.0
-    assert bsp.typing_delay("y" * 500) == 4.0
+    assert 0.5 <= bsp.typing_delay("x") <= 2.0
+    assert bsp.typing_delay("y" * 500) == 2.0
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
@@ -433,8 +470,10 @@ def test_order_items_and_handoff_silence_postgres():
             await bsp.add_product(pool, pid, 800888, "Эспрессо", price_cents=999)
             await bsp.assign_to_bot(pool, pid, 800888, 556000)
             # заказ с позицией и количеством → items/total заполнены
-            await bsp.handle_incoming(pool, 556000, 800888, 70, "хочу заказать 2 эспрессо")
-            await bsp.handle_incoming(pool, 556000, 800888, 70, "тел +79001112233")
+            await bsp.handle_incoming(pool, 556000, 800888, 70, "хочу заказать 2 эспрессо",
+                                      name="П")
+            await bsp.handle_incoming(pool, 556000, 800888, 70, "тел +79001112233",
+                                      name="П")
             o = (await bsp.list_orders(pool, 800888, bot_id=556000))[0]
             items = o["items"]
             if isinstance(items, str):
@@ -490,10 +529,24 @@ def test_wave_a_settings_and_followup_postgres():
             async def _fake_gen(persona, products, dialog, text, faqs=None,
                                 examples=None, delivery=None, promos=None):
                 return "ок"
+            # Лимит считает сообщения клиента за минуту, а не время от нашего
+            # ответа: при 30 в минуту второе сообщение подряд отвечается.
+            bsp._client_msgs.clear()
             with patch.object(bsp, "generate_reply", _fake_gen):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT, "привет", name="П")
                 r2 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "ещё", name="П")
-            assert r2.get("throttled") is True and r2.get("silent") is True
+                assert not r2.get("throttled") and r2.get("reply") == "ок"
+                # Лимит 1 в минуту: третье сообщение за минуту — сверх, но не пропадает.
+                await bsp.update_persona(pool, pid, OWN, rate_limit_per_min=1)
+                bsp._client_msgs.clear()
+                await bsp.handle_incoming(pool, BOT, OWN, CHAT, "раз", name="П")
+                r3 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "два", name="П")
+            assert r3.get("throttled") is True and r3.get("silent") is True
+            hist = await pool.fetchval(
+                "SELECT history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+                BOT, CHAT)
+            hist = json.loads(hist) if isinstance(hist, str) else hist
+            assert hist[-1] == {"role": "user", "content": "два"}, "придержанное — в истории"
 
             # фоллоуап: диалог «замолчал» → попадает в выборку, один раз
             await pool.execute(
@@ -543,7 +596,9 @@ def test_faq_examples_postgres():
                 "VALUES($1,$2,$3,TRUE) ON CONFLICT (bot_id) DO NOTHING",
                 BOT, "tkn:" + str(BOT), OWN)
 
-            # FAQ-хинт прокидывается в generate_reply при совпадении вопроса
+            # FAQ-хинт прокидывается в generate_reply при совпадении вопроса.
+            # Два вопроса в одном сообщении — не «один уверенный вопрос», поэтому
+            # отвечает модель (короткий вопрос ответила бы база без модели).
             seen = {}
             async def _spy(persona, products, dialog, text, faqs=None, examples=None,
                            delivery=None, promos=None):
@@ -553,7 +608,7 @@ def test_faq_examples_postgres():
                 return "ок"
             with patch.object(bsp, "generate_reply", _spy):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT,
-                                          "подскажите про доставку", name="П")
+                                          "подскажите про доставку? и как оплатить?", name="П")
             assert "1-3 дня" in (seen.get("faq_hint") or "")
             assert seen["faqs_n"] == 1 and seen["ex_n"] == 1
             # удаление
@@ -602,8 +657,13 @@ def test_delivery_promo_postgres():
                 await bsp.handle_incoming(
                     pool, BOT, OWN, CHAT,
                     "хочу заказать 2 кофе, промокод SALE10", name="П")
-                await bsp.handle_incoming(
+                r = await bsp.handle_incoming(
                     pool, BOT, OWN, CHAT, "тел +79001112233", name="П")
+                assert not r.get("order_confirmed"), "есть доставка — без адреса не подтверждаем"
+                assert "адрес доставки" in r["reply"]
+                r = await bsp.handle_incoming(
+                    pool, BOT, OWN, CHAT, "ул. Ленина, 5, кв. 3", name="П")
+                assert r.get("order_confirmed") and "Адрес: ул. Ленина, 5" in r["order_summary"]
             o = (await bsp.list_orders(pool, OWN, bot_id=BOT))[0]
             # 2×1000 = 2000, скидка 10% = 200, итог 1800
             assert o["discount_cents"] == 200, o["discount_cents"]

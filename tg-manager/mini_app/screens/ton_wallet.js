@@ -26,14 +26,14 @@ function createTonWalletCore() {
     el.id = 's-tonwallet'; el.className = 'screen';
     el.innerHTML = `<div class="hdr"><button class="back" onclick="back()" aria-label="Назад">←</button><div class="hdr-title">Кошелёк TON</div></div>
       <div class="sub-sb">
-      <div class="card u-ow-anywhere">
+      <div class="card" style="overflow-wrap:anywhere">
         <p>Подключите свой кошелёк через TON Connect. Ключи и средства остаются в вашем кошельке.</p>
-        <div class="u-fw-wrap u-gap-8" style="display:flex"><button class="btn btn-p" id="tonConnect" onclick="tonWalletConnect()">Подключить кошелёк</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" id="tonConnect" onclick="tonWalletConnect()">Подключить кошелёк</button>
         <button class="btn btn-s" id="tonDisconnect" onclick="tonWalletDisconnect()" hidden>Отключить</button></div>
         <p id="tonConnection" class="hint">Кошелёк не подключён</p>
         <form onsubmit="event.preventDefault();tonWalletWatch()">
           <label for="tonAddress">Публичный адрес для наблюдения</label>
-          <input id="tonAddress" maxlength="80" autocomplete="off" spellcheck="false" placeholder="EQ… или 0:…" style="width:100%;box-sizing:border-box">
+          <input id="tonAddress" class="inp" maxlength="80" autocomplete="off" spellcheck="false" placeholder="EQ… или 0:…" style="width:100%;box-sizing:border-box">
           <label for="tonNetwork">Сеть</label><select id="tonNetwork" style="width:100%;min-height:44px"><option value="mainnet">Основная сеть</option><option value="testnet">Тестовая сеть</option></select>
           <button class="btn btn-s" type="submit">Показать портфель</button>
         </form>

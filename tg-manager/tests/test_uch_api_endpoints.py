@@ -333,9 +333,11 @@ class TestRepositoryCRUD:
     @pytest.mark.asyncio
     async def test_get_contact_stats(self):
         from services.contacts_hub.repository import get_contact_stats
-        pool = FakePool(fetch_val=42, fetch_rows=[{"account_id": 1, "cnt": 10}])
+        pool = FakePool(fetch_val=3, fetch_row={"total": 42, "premium": 1},
+                        fetch_rows=[{"account_id": 1, "cnt": 10}])
         result = await get_contact_stats(pool, 123)
         assert result["total"] == 42
+        assert result["with_phone"] == 0
         assert "premium" in result
         assert "with_username" in result
         assert "by_account" in result
@@ -2093,14 +2095,18 @@ class TestMassMessaging:
         assert result["error"] == "Бот не найден"
 
     @pytest.mark.asyncio
-    async def test_broadcast_schedule_suspicious_text(self):
+    async def test_broadcast_text_with_quotes_and_sql_words_is_accepted(self):
+        """Апостроф, кавычки, «;» и слово update — обычный текст рассылки.
+
+        Раньше фильтр «недопустимых символов» отклонял такой текст.
+        """
         from services.broadcaster import mass_broadcast_with_scheduling
-        pool = FakePool()
-        with patch("services.broadcaster.check_sql_suspicious", return_value=True):
-            result = await mass_broadcast_with_scheduling(
-                pool, 123, 1, "'; DROP TABLE--", {}
-            )
-        assert result["ok"] is False
+        pool = FakePool(fetch_row=None)
+        result = await mass_broadcast_with_scheduling(
+            pool, 123, 999, 'We\'ve updated our prices; click "Buy" -- now', {}
+        )
+        # Дошли до проверки бота: текст не отклонён.
+        assert result["error"] == "Бот не найден"
 
     @pytest.mark.asyncio
     async def test_ab_test_no_variants(self):
@@ -2154,13 +2160,12 @@ class TestMassMessaging:
             # стенд отдаёт сто подписчиков строками, как настоящая база.
             fetch_rows=[{"user_id": i} for i in range(1, 101)],
         )
-        with patch("services.broadcaster.check_sql_suspicious", return_value=False):
-            result = await ab_test_broadcast(
-                pool, 123, 1, [
-                    {"text": "Variant A", "weight": 1},
-                    {"text": "Variant B", "weight": 1},
-                ]
-            )
+        result = await ab_test_broadcast(
+            pool, 123, 1, [
+                {"text": "Variant A", "weight": 1},
+                {"text": "Variant B", "weight": 1},
+            ]
+        )
         assert result["ok"] is True
         assert result["total_users"] == 100
         assert len(result["broadcasts"]) >= 1

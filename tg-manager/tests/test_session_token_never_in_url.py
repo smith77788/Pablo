@@ -24,6 +24,7 @@ import pytest
 
 from services import mini_app_api as M
 from services import mini_app_auth as A
+from tests.miniapp_source import miniapp_source
 
 # Настоящая функция, взятая при сборе: скан «мусор в теле»
 # (test_every_action_survives_rubbish_in_its_body_postgres) подменяет
@@ -98,8 +99,10 @@ def test_frontend_never_puts_the_session_token_in_a_url():
 
 
 def test_frontend_links_use_tickets():
-    html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
-    assert "async function urlTicket(path)" in html
+    html = miniapp_source()
+    from tests.miniapp_source import js_function
+    ticket = js_function("urlTicket")
+    assert "/api/miniapp/url_ticket" in ticket and "d.ticket" in ticket
     assert "events?ticket=" in html
     for fn in ("exportCSV", "exportAudience"):
         body = html[html.index(f"function {fn}("):][:400]

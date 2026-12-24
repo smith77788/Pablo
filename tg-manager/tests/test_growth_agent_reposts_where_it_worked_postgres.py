@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import pathlib
 
 
 from services import growth_learning as gl
 from tests.test_growth_agent_learns_from_outcomes import pool  # noqa: F401 — стенд
+from tests.worker_source import worker_source
 
 OWNER = 990_782
 
@@ -110,8 +110,7 @@ def test_claim_is_taken_once_postgres(pool):  # noqa: F811
 
 
 def _executor_src() -> str:
-    src = (pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-           ).read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     return next(ast.get_source_segment(src, n) for n in tree.body
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "_exec_niche_growth_post")
