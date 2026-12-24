@@ -50,7 +50,9 @@ def test_the_probe_sees_the_refusals():
     """Страховка измерителя: не найдя вызовов, тест молча «проходит» всегда."""
     total = sum(len(list(_err_calls(ast.parse(p.read_text("utf-8")))))
                 for p in _modules())
-    assert total > 300, (
+    # A6 увёл большую часть отказов 5xx в services/owner_reason (его фразы
+    # проверяют свои тесты), поэтому прямых вызовов стало меньше двухсот.
+    assert total > 100, (
         f"найдено всего {total} отказов 5xx — проверка измеряет не то")
 
 

@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import self_promo as sp
     from services.mini_app_api import (
         _cached_user,
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
+        _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
     async def _promo_body(request):
@@ -42,9 +43,9 @@ def setup_routes(app: web.Application, pool) -> None:
             data["campaigns"] = await sp.list_campaigns(pool, uid)
             data["limits"] = {"title": sp.TITLE_MAX, "body": sp.BODY_MAX,
                               "button": sp.BUTTON_MAX, "per_launch": sp.MAX_PER_LAUNCH}
-        except Exception:
+        except Exception as exc:
             log.exception("selfpromo_overview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(data)
 
     async def _resolved(uid: int, data: dict) -> dict:
@@ -68,9 +69,9 @@ def setup_routes(app: web.Application, pool) -> None:
             aud = await sp.audience(pool, uid, c)
         except sp.PromoError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("selfpromo_preview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         text, buttons = sp.message_for(c)
         return _json_resp({"counts": _counts_ru(aud["counts"], len(c["channel_ids"])),
                            "per_bot": {str(k): len(v) for k, v in aud["send"].items()},
@@ -89,9 +90,9 @@ def setup_routes(app: web.Application, pool) -> None:
             cid = await sp.save_campaign(pool, uid, c, data.get("id") or None)
         except sp.PromoError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("selfpromo_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "id": cid})
 
     async def selfpromo_launch(request: web.Request) -> web.Response:
@@ -109,9 +110,9 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await sp.launch(pool, uid, c, trigger="manual")
         except sp.PromoError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("selfpromo_launch uid=%s cid=%s", uid, c["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if res.get("refused") and not res["ok"]:
             return _err(res["refused"], 403)
         if not res["ok"]:

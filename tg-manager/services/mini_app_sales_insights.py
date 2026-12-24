@@ -7,13 +7,14 @@ from __future__ import annotations
 import logging
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 log = logging.getLogger(__name__)
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services.crm_sales_insights import DEFAULT_WINDOW, WINDOWS, report
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp
+    from services.mini_app_api import _err, _get_uid, _json_resp
 
     async def crm_sales_insights(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -25,8 +26,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Окно отчёта — 30, 90, 180 или 365 дней", 400)
         try:
             return _json_resp(await report(pool, uid, days))
-        except Exception:
+        except Exception as exc:
             log.exception("crm_sales_insights uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_get("/api/miniapp/crm/sales_insights", crm_sales_insights)

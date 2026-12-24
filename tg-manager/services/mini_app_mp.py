@@ -15,13 +15,14 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты витрины провайдеров на приложении мини-аппа."""
     from services import provider_marketplace as _mp
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit,
         _list_offset, _page_meta, int_field, log, deny_admin,
     )
 
@@ -52,9 +53,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "provider": p})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_register uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_mine(request):
         uid = _get_uid(request)
@@ -62,9 +63,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp({"providers": await _mp.list_providers(pool, owner_id=uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_mine uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_provider_detail(request):
         uid = _get_uid(request)
@@ -108,9 +109,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rows = await _mp.audit_trail(pool, pid, limit=limit, offset=offset)
             total = await _mp.audit_trail_count(pool, pid)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_provider_audit uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({
             "items": rows,
             "page": _page_meta(offset, limit, len(rows), total),
@@ -130,9 +131,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             p = await _mp.update_provider_profile(pool, pid, uid, **d)
             return _json_resp({"ok": True, "provider": p})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_provider_update uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_apikey_issue(request):
         uid = _get_uid(request)
@@ -148,9 +149,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # api_key возвращается ОДИН раз — фронт обязан показать и попросить сохранить
             return _json_resp({"ok": True, "key": await _mp.issue_api_key(
                 pool, pid, actor_id=uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_apikey_issue uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_apikey_revoke(request):
         uid = _get_uid(request)
@@ -199,9 +200,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "service": s})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_service_create uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_service_update(request):
         uid = _get_uid(request)
@@ -222,9 +223,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "service": upd})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_service_update uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_service_toggle(request):
         uid = _get_uid(request)
@@ -262,9 +263,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "items": items,
                 "page": _page_meta(offset, limit, len(items), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("mp_catalog uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_admin_status(request):
         uid = _get_uid(request)
@@ -283,9 +284,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "provider": p})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_admin_status uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mp_admin_providers(request):
         uid = _get_uid(request)

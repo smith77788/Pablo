@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 from services import keyword_watcher as _kw
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         bad_body_response, log,
     )
@@ -70,9 +71,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rows = await _kw.list_hits(pool, uid, limit=limit, offset=offset)
             total = await _kw.count_hits(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("keyword hits uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"items": rows, "total": total,
                            "page": _page_meta(offset, limit, len(rows), total)})
 
@@ -109,9 +110,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Движок сам проверяет чат и список ключей, и его сообщения уже
             # по-русски: своей второй проверки здесь не заводим.
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("watcher_create uid=%d", uid)
-            return _err("Не удалось создать перехват", 500)
+            return _owner_reason.response(exc, fallback="Не удалось создать перехват")
         return _json_resp({"ok": True, "id": wid})
 
     async def watcher_status(request: web.Request) -> web.Response:
@@ -128,9 +129,9 @@ def setup_routes(app: web.Application, pool) -> None:
             ok = await _kw.set_status(pool, uid, wid, status)
         except ValueError:
             return _err("Статус бывает только «ловит» или «пауза»", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("watcher_status uid=%d w=%d", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             return _err("Перехват не найден", 404)
         return _json_resp({"ok": True, "status": status})
@@ -145,9 +146,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор перехвата", 400)
         try:
             ok = await _kw.delete_watcher(pool, uid, wid)
-        except Exception:
+        except Exception as exc:
             log.exception("watcher_delete uid=%d w=%d", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             return _err("Перехват не найден", 404)
         return _json_resp({"ok": True})

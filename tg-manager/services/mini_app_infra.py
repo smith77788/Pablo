@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты модуля «Инфраструктура»."""
     from services.mini_app_api import (
         _cached_user,
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, log,
     )
     from services import infra_hub as _ih
@@ -71,9 +72,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import infra_copilot as _ic
             insights = await _ic.run_full_analysis(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("infra_copilot_report uid=%d", uid)
-            return _err("Не удалось разобрать инфраструктуру", 500)
+            return _owner_reason.response(exc, fallback="Не удалось разобрать инфраструктуру")
         # Движок fail-soft: при сбое анализатора он отдаёт пустой список.
         # «Ничего не нашлось» и «разбор не прошёл» — разные ответы, и экран
         # обязан их различать, иначе пустой список читается как «всё хорошо».
@@ -162,9 +163,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp(await _ih.pools_overview(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("infra_pools uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def infra_pools_assign(request: web.Request) -> web.Response:
         """Назначить пул. body: {pool, account_ids?: [...], mode?: 'ids'|'unpooled'|'all'}.
@@ -196,9 +197,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             n = await _ih.assign_pool(pool, uid, name, account_ids=ids,
                                       only_unpooled=(mode == "unpooled"))
-        except Exception:
+        except Exception as exc:
             log.exception("infra_pools_assign uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if n:
             await _record(uid, "pool_assign", f"{_ih.pool_label(name)}: {n}")
         return _json_resp({"ok": True, "count": n, "pool": name,
@@ -218,9 +219,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
         try:
             n = await _ih.rename_pool(pool, uid, old, new)
-        except Exception:
+        except Exception as exc:
             log.exception("infra_pools_rename uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if n:
             await _record(uid, "pool_rename",
                           f"{_ih.pool_label(old)} → {_ih.pool_label(new)}: {n}")
@@ -237,9 +238,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не указан пул", 400)
         try:
             n = await _ih.dissolve_pool(pool, uid, name)
-        except Exception:
+        except Exception as exc:
             log.exception("infra_pools_dissolve uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if n:
             await _record(uid, "pool_dissolve", f"{_ih.pool_label(name)}: {n}")
         return _json_resp({"ok": True, "count": n})
@@ -257,9 +258,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _json_resp({"ok": True, **res})
             plan = await _ih.rebalance_plan(pool, uid)
             return _json_resp({"changes": plan[:200], "total": len(plan)})
-        except Exception:
+        except Exception as exc:
             log.exception("infra_pools_rebalance uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Журнал аудита ─────────────────────────────────────────────────────
 
@@ -289,9 +290,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Итог журнала — явным ключом: листание и подпись «показаны N из M»
             # держатся на нём (сторож tests/test_a_capped_list_says_it_is_capped.py).
             return _json_resp({**page, "total": int(page.get("total") or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("infra_audit uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Подписи составляющих давления — НА СЕРВЕРЕ, по той же причине, что и
     # подписи копилота: тот же балл печатает `format_pressure_report` в боте.
@@ -328,9 +329,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import infra_pressure as _ip
             data = await _ip.compute_pressure(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("infra_pressure_score uid=%d", uid)
-            return _err("Не удалось посчитать давление", 500)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать давление")
         bd = data.get("breakdown") or {}
         comp = bd.get("components") or {}
         # Пулы — отдельным запросом и fail-soft: без пулов балл всё равно
@@ -375,9 +376,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import infra_advisor as _ia
             recs = await _ia.get_recommendations(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("infra_advice uid=%d", uid)
-            return _err("Не удалось собрать рекомендации", 500)
+            return _owner_reason.response(exc, fallback="Не удалось собрать рекомендации")
         rows = list(recs)
         total = len(rows)
         page = rows[offset:offset + limit]

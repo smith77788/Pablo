@@ -20,12 +20,13 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты кампаний личных сообщений на приложении мини-аппа."""
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json, _json_resp, _list_limit,
+        _err, _get_uid, _json, _json_resp, _list_limit,
         _list_offset, _obus, _page_meta, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
@@ -46,9 +47,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT id, name, status FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
                 campaign_id, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaign_launch fetch uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         if row["status"] == "running":
@@ -84,9 +85,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaign_launch uid=%d cid=%d", uid, campaign_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def dm_campaign_update(request: web.Request) -> web.Response:
         """Отредактировать неидущую кампанию: название, текст и настройки темпа.
@@ -205,9 +206,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"WHERE id=${len(args) - 1} AND owner_id=${len(args)}",
                 *args,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaign_update uid=%d cid=%d", uid, campaign_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True})
 
     async def dm_campaign_report(request: web.Request) -> web.Response:
@@ -443,9 +444,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 campaign_id, uid,
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaign_pause uid=%d cid=%d", uid, campaign_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def dm_campaign_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -460,9 +461,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM dm_campaigns WHERE id=$1 AND owner_id=$2", campaign_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaign_delete uid=%d cid=%d", uid, campaign_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)
