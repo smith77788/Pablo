@@ -62,11 +62,11 @@ function openSpaces(what, arg) {
   .spc-lbl{display:block;font-size:var(--fs-sm);margin:12px 0 4px;color:var(--text)}
   .spc-lbl.sw{display:flex;gap:10px;align-items:center;min-height:36px;margin:4px 0}
   .spc-lbl.sw input{width:20px;height:20px;flex:0 0 auto}
-  .spc-code{font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.5;min-height:52vh;white-space:pre-wrap}
+  .spc-code{font-family:ui-monospace,Menlo,monospace;font-size:var(--fs-sm);line-height:1.5;min-height:52vh;white-space:pre-wrap}
   .spc-g{display:block;width:100%;height:auto;touch-action:pan-y}
   .spc-g rect{fill:var(--bg2);stroke:var(--border-strong,var(--border));cursor:pointer}
   .spc-g .on rect{stroke:var(--accent);stroke-width:2}.spc-g .dim{opacity:.22}
-  .spc-g text{fill:var(--text);font-size:12px;pointer-events:none}
+  .spc-g text{fill:var(--text);font-size:var(--fs-sm);pointer-events:none}
   .spc-g path{fill:none;stroke:var(--hint);stroke-width:1.3;opacity:.45}.spc-g path.on{stroke:var(--accent);opacity:1;stroke-width:2}
   .spc-ph{border:1px solid var(--border-strong,var(--border));border-radius:22px;overflow:hidden;background:var(--bg);max-width:380px;margin:0 auto}
   .spc-ph-h{padding:12px 14px;background:var(--bg2);border-bottom:1px solid var(--sep);font-weight:700;display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}
@@ -502,9 +502,10 @@ function openSpaces(what, arg) {
       if (!t) { toast('Опишите словами, что нужно'); return; }
       box.innerHTML = spin;
       let r;
-      try { r = await post('/compile', body); } catch (e) { box.innerHTML = `<div class="spc-card bad">${esc(errRu(e))}</div>`; return; }
+      try { r = await api('/api/miniapp/spaces/compile', {method: 'POST', body: JSON.stringify(body)}); }
+      catch (e) { box.innerHTML = ''; toast('⚠️ ' + errRu(e)); return; }
       S.make.body = {...body, ...(r.space ? {space: r.space} : {})};
-      box.innerHTML = `<div class="spc-acts" style="margin:0 0 10px">${btn('Создать этот проект', 'create', '', 'btn-p')}</div>` + draftHtml(r);
+      box.innerHTML = '<div class="spc-acts" style="margin:0 0 10px">' + btn('Создать этот проект', 'create', '', 'btn-p') + '</div>' + draftHtml(r);
       box.scrollIntoView({block: 'start'});
     },
     // Текст поправили после показа — сначала снова показываем, что получится.
