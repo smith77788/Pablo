@@ -192,7 +192,7 @@ async function pinSetupError(msg) {
 
 async function openDevices() {
   push('s-devices');
-  txt('devBody', '<div style="padding:12px 16px" id="ownerTelegramGuard"></div><div id="devPanelBody"><div class="spin-wrap"><div class="spin"></div></div></div>');
+  txt('devBody', '<div style="padding:4px 0" id="ownerTelegramGuard"></div><div id="devPanelBody"><div class="spin-wrap"><div class="spin"></div></div></div>');
   loadOwnerTelegramGuard();
   try {
     const [d, s, g, w] = await Promise.all([
