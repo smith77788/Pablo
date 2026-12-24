@@ -271,6 +271,39 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("sp_product_update uid=%s prid=%s", uid, prid)
             return _owner_reason.response(exc)
 
+    async def sp_product_photo(request):
+        """Фото товара с устройства: multipart, поле file (services/sales_photos)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            prid = int(request.match_info["prid"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        from services import sales_photos
+        from services.mini_app_api import read_upload
+        try:
+            reader = await request.multipart()
+            data = b""
+            async for part in reader:
+                if part.name == "file":
+                    data = await read_upload(part, sales_photos.MAX_UPLOAD)
+                    break
+        except ValueError:
+            return _err("Фото больше 5 МБ", 413)
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not data:
+            return _err("Файл не пришёл", 400)
+        try:
+            why = await sales_photos.save_upload(pool, prid, uid, data)
+        except Exception as exc:
+            log.exception("sp_product_photo uid=%s prid=%s", uid, prid)
+            return _owner_reason.response(exc)
+        if why:
+            return _err(why, 404 if why == "Товар не найден" else 400)
+        return _json_resp({"ok": True})
+
     async def sp_product_delete(request):
         uid = _get_uid(request)
         if not uid:
@@ -707,6 +740,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/persona/{pid}/product", sp_product_add)
     app.router.add_patch("/api/miniapp/sales/product/{prid}", sp_product_update)
     app.router.add_delete("/api/miniapp/sales/product/{prid}", sp_product_delete)
+    app.router.add_post("/api/miniapp/sales/product/{prid}/photo", sp_product_photo)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/test", sp_test)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/stats", sp_stats)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/chat", sp_chat)
