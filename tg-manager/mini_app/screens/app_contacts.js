@@ -7,6 +7,26 @@
    которые не вызываются при загрузке страницы (их зовут обработчики и экраны),
    поэтому порядок подключения им не важен. */
 
+function lastSeenLabel(t, at) {
+  const base = ({online:'🟢 в сети', recently:'недавно', last_week:'на этой неделе',
+    last_month:'в этом месяце'})[t];
+  if (base) return base;
+  // offline несёт точное время: показываем РЕАЛЬНУЮ давность, а не всегда
+  // «был давно». Согласовано с отбором аудитории (бэкенд не берёт в работу
+  // offline старше 30 дней — тут это видно: «был давно»).
+  if (t === 'offline') {
+    if (at) {
+      const days = Math.floor((Date.now() - new Date(at).getTime()) / 86400000);
+      if (days <= 0) return 'был сегодня';
+      if (days === 1) return 'был вчера';
+      if (days <= 30) return 'был ' + days + ' дн. назад';
+      return '⚠️ был давно (' + days + ' дн.)';
+    }
+    return 'был давно';
+  }
+  return '';
+}
+
 // ── Unified Contacts Hub ────────────────────────────────────────
 function toggleGenderFilter(g, el) {
   CONTACT_GENDER = (CONTACT_GENDER === g) ? null : g;

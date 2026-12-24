@@ -1112,7 +1112,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .sel{width:100%;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-base);-webkit-appearance:none;appearance:none}
 .sel:focus{border-color:var(--accent)}
 .btn-mini{padding:5px 10px;font-size:var(--fs-sm);min-width:0}
-.btn-mini-s{padding:5px 8px;font-size:var(--fs-sm)}
 /* Один вид поля на всё приложение: var(--radius), рамка 1px --border-input,
    заливка --bg3. Раньше видов было пять (.field input, .inp, .sel, .input-bc,
    .inp-s) — разный радиус, разная толщина рамки и три разные заливки.
@@ -16056,25 +16055,6 @@ let VAULT_INFO = null;      // карточка открытого диалог�
 // «Ловец»: лента удалённых/изменённых собеседником по всем чатам.
 let VREC_ROWS = [], VREC_TOTAL = 0, VREC_KIND = '';
 
-function lastSeenLabel(t, at) {
-  const base = ({online:'🟢 в сети', recently:'недавно', last_week:'на этой неделе',
-    last_month:'в этом месяце'})[t];
-  if (base) return base;
-  // offline несёт точное время: показываем РЕАЛЬНУЮ давность, а не всегда
-  // «был давно». Согласовано с отбором аудитории (бэкенд не берёт в работу
-  // offline старше 30 дней — тут это видно: «был давно»).
-  if (t === 'offline') {
-    if (at) {
-      const days = Math.floor((Date.now() - new Date(at).getTime()) / 86400000);
-      if (days <= 0) return 'был сегодня';
-      if (days === 1) return 'был вчера';
-      if (days <= 30) return 'был ' + days + ' дн. назад';
-      return '⚠️ был давно (' + days + ' дн.)';
-    }
-    return 'был давно';
-  }
-  return '';
-}
 // Фильтры списка одной строкой запроса — и для списка, и для выгрузки.
 // Экспорт умел только «все контакты»: владелец, собравший срез (стадия, тег,
 // группа, аккаунт, пол), выгружал вместо него весь справочник. Если бы экспорт
@@ -19655,6 +19635,7 @@ const OP_RU = {
   community_deploy:'Развёртывание сообщества',
   community_publish:'Публикация в сообщество',
   community_club_invites:'Приглашения в закрытый клуб',
+  community_core:'Ядро сообщества',
   community_liven:'Оживление ноды флотом',
   community_set_staff:'Роли ноды-сообщества',
   connect_discovered_bots:'Подключение найденных на флоте ботов',
@@ -20560,5 +20541,6 @@ function renderAudSegChart(segments) {
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
+<script src="screens/community_core.js"></script>
 </body>
 </html>

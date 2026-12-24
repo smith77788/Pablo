@@ -11769,6 +11769,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Прокси ───────────────────────────────────────────────────────────────
     from services import mini_app_community_builder
     mini_app_community_builder.setup_routes(app, pool)
+    from services import mini_app_community_core
+    mini_app_community_core.setup_routes(app, pool)
     mini_app_proxies.setup_routes(app, pool)
     mini_app_uch.setup_routes(app, pool)
     from services import mini_app_contact_agent

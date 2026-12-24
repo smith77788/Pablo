@@ -7020,6 +7020,7 @@ def _build_dispatch() -> dict:
         "community_deploy": _exec_community_deploy,
         "community_publish": _exec_community_publish,
         "community_club_invites": _exec_community_club_invites,
+        "community_core": _exec_community_core,
         "community_set_staff": _exec_community_set_staff,
         # ── Аккаунты ──────────────────────────────────────────────────────────
         "bulk_update_profile": _exec_bulk_update_profile,
@@ -13421,6 +13422,7 @@ from services.op_drivers.fleet_checks import (  # noqa: E402,F401  (после �
 from services.op_drivers.community import (  # noqa: E402,F401  (после всех определений — циклический импорт)
     _exec_community_add_channel,
     _exec_community_club_invites,
+    _exec_community_core,
     _exec_community_create_group,
     _exec_community_deploy,
     _exec_community_liven,

@@ -914,6 +914,9 @@ async def _answer_pre_checkout(pool, http, token, bot_id: int, pcq: dict) -> Non
         elif payload.startswith("order:"):
             from services import bot_sales_persona as _bsp
             ok, error = await _bsp.check_order_pre_checkout(pool, bot_id, pcq)
+        elif payload.startswith("cbcore:"):
+            from services import community_core as _core
+            ok, error = await _core.check_pre_checkout(pool, bot_id, pcq)
     except Exception:
         log_exc_swallow(log, f"auto_responder: pre_checkout bot={bot_id}")
         ok, error = False, "Не удалось проверить счёт. Попробуйте ещё раз."
@@ -938,6 +941,11 @@ async def _handle_successful_payment(pool, http, token, bot_id: int, chat_id,
         elif payload.startswith("order:"):
             from services import bot_sales_persona as _bsp
             await _bsp.mark_order_paid(pool, http, token, bot_id, int(chat_id), payment)
+        elif payload.startswith("cbcore:"):
+            from services import community_core as _core
+            res = await _core.on_payment(pool, bot_id, payment, int(chat_id))
+            if res:
+                await _core.after_payment(pool, http, token, res)
     except Exception:
         log_exc_swallow(log, f"auto_responder: оплата bot={bot_id}")
 
