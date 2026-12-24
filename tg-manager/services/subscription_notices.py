@@ -79,7 +79,11 @@ async def _send_once(pool, bot, user_id: int, key: str, text: str) -> bool:
     if not await db.notify_dedup_ok(pool, user_id, key, _DEDUP_S):
         return False
     try:
-        await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=_renew_kb())
+        # Тема «Сервис» в личке, если владелец включил темы. Только личка:
+        # продление и оплата — дело владельца, не участников группы тем.
+        from services import notify_topics
+        await notify_topics.send(pool, bot, user_id, "subscription", text, parse_mode="HTML",
+                                 reply_markup=_renew_kb(), private_only=True)
         return True
     except Exception:
         # Отметку не снимаем: чаще всего бот заблокирован пользователем, и
