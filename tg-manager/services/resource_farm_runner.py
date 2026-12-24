@@ -86,7 +86,10 @@ async def _has_tend_work(pool, owner_id: int) -> bool:
                         AND status IN ('warming','ready','reserved')
                         AND creator_acc_id > 0 AND tg_id <> 0
                         AND (alive_checked_at IS NULL
-                             OR alive_checked_at < now() - interval '24 hours'))""",
+                             OR alive_checked_at < now() - interval '24 hours'))
+          OR EXISTS (SELECT 1 FROM rl_requests
+                      WHERE owner_id=$1 AND (status='pending' AND not_before <= now()
+                         OR status='running' AND started_at < now() - interval '30 minutes'))""",
         owner_id))
 
 
@@ -126,7 +129,8 @@ async def run_once(pool, bot=None) -> dict:
         """SELECT DISTINCT owner_id FROM farm_resources
             WHERE status IN ('warming','ready','reserved')
               AND (next_post_at <= now() + interval '10 minutes'
-                   OR alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')""")
+                   OR alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')
+           UNION SELECT owner_id FROM rl_requests WHERE status IN ('pending','running')""")
     for o in owners:
         oid = int(o["owner_id"])
         try:
