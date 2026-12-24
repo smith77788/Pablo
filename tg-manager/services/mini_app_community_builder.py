@@ -190,6 +190,22 @@ def setup_routes(app: web.Application, pool) -> None:
                            "sections": len(cfg["sections"]),
                            "posts": sum(len(x.get("posts") or []) for x in cfg["sections"])})
 
+    async def cb_from_link(request: web.Request) -> web.Response:
+        """Канал или сайт владельца → шаблон с разделами и базой знаний."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        try:
+            res = await cdz.from_link(pool, uid, str(data.get("link") or "")[:500],
+                                      lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("cb_from_link uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **res})
+
     async def cb_template_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1469,6 +1485,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/cb/template/{key}", cb_template_delete)
     app.router.add_get("/api/miniapp/cb/template/{key}/export", cb_template_export)
     app.router.add_post("/api/miniapp/cb/design", cb_design)
+    app.router.add_post("/api/miniapp/cb/from_link", cb_from_link)
     app.router.add_post("/api/miniapp/cb/inspect", cb_inspect)
     app.router.add_post("/api/miniapp/cb/community", cb_create)
     app.router.add_post("/api/miniapp/cb/create_group", cb_create_group)

@@ -103,7 +103,7 @@ async function cbLoadOverview() {
   o.communities = o.communities || []; o.templates = o.templates || [];
   const tile = document.getElementById('m-cb-val');
   if (tile) tile.textContent = o.communities.length ? `${o.communities.length} ${plural(o.communities.length, 'сообщество', 'сообщества', 'сообществ')}` : '';
-  let h = _cbCard(
+  let h = cbFromLinkCard() + _cbCard(
     '<div style="font-weight:600;margin-bottom:6px">Community Builder</div>' +
     _cbHint('Выберите свою группу, примените шаблон — например, Infragram Society — настройте разделы и запустите развёртывание. ' +
             'Бот создаст темы, иконки, описания, стартовые материалы, правила, навигацию, закрепы, приветствие и модерацию. ' +

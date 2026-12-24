@@ -1306,6 +1306,7 @@ POST /api/miniapp/cb/community/{cid}/venture_app/{aid}
 POST /api/miniapp/cb/community/{cid}/verification/{vid}/revoke
 POST /api/miniapp/cb/create_group
 POST /api/miniapp/cb/design
+POST /api/miniapp/cb/from_link
 POST /api/miniapp/cb/inspect
 POST /api/miniapp/cb/template
 POST /api/miniapp/cf/credentials
