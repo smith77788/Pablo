@@ -267,3 +267,71 @@ async def crm_offline_qr(message: Message, pool: asyncpg.Pool) -> None:
 async def crm_offline_qr_again(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     await safe_answer(callback)
     await _send_offline_qr(callback.message, callback.from_user.id, pool)
+
+
+def _site_base() -> str:
+    """Внешний адрес сервера для страницы сайта: PUBLIC_BASE_URL или адрес мини-аппа."""
+    from urllib.parse import urlsplit
+
+    from config import MINI_APP_URL, PUBLIC_BASE_URL
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL.rstrip("/")
+    u = urlsplit(MINI_APP_URL or "")
+    return f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else ""
+
+
+def _site_kb(published: bool, has_data: bool) -> InlineKeyboardMarkup:
+    if not has_data:
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="Проверить ещё раз", callback_data="crmsite:show")]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Снять с публикации" if published else "Опубликовать",
+        callback_data="crmsite:off" if published else "crmsite:on")]])
+
+
+async def _site_screen(pool: asyncpg.Pool, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+    from services import crm_site
+
+    d = await crm_site.gather(pool, uid)
+    slug, published = await crm_site.state(pool, uid)
+    base = _site_base()
+    url = crm_site.page_url(base, slug) if slug and base else None
+    return crm_site.preview(d, url, published), _site_kb(published, bool(d))
+
+
+@router.message(Command("site"), F.chat.type == "private")
+async def crm_site_cmd(message: Message, pool: asyncpg.Pool) -> None:
+    """/site — страница-витрина из каталога бота-продавца (services/crm_site)."""
+    try:
+        text, kb = await _site_screen(pool, message.from_user.id)
+    except Exception:
+        log.exception("crm_site_cmd uid=%s", message.from_user.id)
+        await message.answer("⚠️ Не получилось собрать сайт, попробуйте ещё раз через минуту.",
+                             reply_markup=_site_kb(False, False))
+        return
+    await message.answer(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.in_({"crmsite:on", "crmsite:off", "crmsite:show"}))
+async def crm_site_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """Опубликовать или снять страницу — только по нажатию владельца."""
+    from services import crm_site
+
+    uid = callback.from_user.id
+    try:
+        if callback.data != "crmsite:show":
+            if callback.data == "crmsite:on" and not _site_base():
+                await safe_answer(callback, "Адрес сервера не настроен, страницу пока не открыть", show_alert=True)
+                return
+            await crm_site.set_published(pool, uid, callback.data == "crmsite:on")
+        text, kb = await _site_screen(pool, uid)
+    except Exception:
+        log.exception("crm_site_toggle uid=%s", uid)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, {"crmsite:on": "Страница опубликована", "crmsite:off": "Страница снята"}
+                      .get(callback.data, ""))
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+    except Exception:
+        pass

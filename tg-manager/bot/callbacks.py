@@ -885,8 +885,9 @@ class SalesOrderCb(CallbackData, prefix="sord"):
 class SalesDeskCb(CallbackData, prefix="sdsk"):
     """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
 
-    action: str      # ret — вернуть диалог боту; take — забрать диалог себе
-    b: int = 0       # bot_id точки
+    action: str      # ret — вернуть диалог боту; take — забрать диалог себе;
+    #                  to — ответить клиенту из главного бота
+    b: int = 0       # bot_id точки; у менеджера на аккаунте — минус id аккаунта
     u: int = 0       # Telegram-id клиента
 
 
