@@ -9,13 +9,14 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool: Any) -> None:
     from services import community_builder as cb
     from services import community_designer as cdz
     from services import community_templates as ct
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
     from services.spacelab import advisor, bridge, check, intent, memory, review, script, store, sync, twin, workbench
     from services.spacelab import model as md
     from services.spacelab import registry as rg
@@ -46,9 +47,9 @@ def setup_routes(app: web.Application, pool: Any) -> None:
                 return _err(str(e), 404)
             except (md.SpaceError, ct.ConfigError) as e:
                 return _err(str(e), 400)
-            except Exception:
+            except Exception as exc:
                 log.exception("spaces %s uid=%s", fn.__name__, uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
         return _space_route
 
     def _num(v: Any, what: str) -> int:
