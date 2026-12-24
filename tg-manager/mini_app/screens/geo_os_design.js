@@ -56,7 +56,7 @@ function goBuilder() {
     ${_goStepCard('laws', 4, 'Правила сети', rules ? `Задано: ${rules}` : 'Необязательно: пределы, которые план не нарушит', rules, () => _goLaws(net))}
     ${_goStepCard('rest', 5, 'Исключения', exceptions ? `Задано: ${exceptions}` : 'Необязательно: где настройки отличаются', exceptions, () => _goOverrides(net))}
     <div class="go-result"><b>Получится ресурсов: ${UI.num(plan.total)}</b>
-      <span class="go-dim">готово к созданию ${UI.num(plan.counts.ready)}, ждёт других ${UI.num(plan.counts.waits)}, с конфликтом ${UI.num(plan.counts.blocked)}</span>
+      <span class="go-dim">готово ${UI.num(plan.counts.ready)}, ждёт других ${UI.num(plan.counts.waits)}, с конфликтом ${UI.num(plan.counts.blocked)}</span>
       ${plan.problems ? goBtn('Разобрать конфликты', 'btn btn-s', 'goPane', 'check') : plan.total ? goBtn('Посмотреть план', 'btn btn-s', 'goPane', 'plan') : ''}</div></div>`;
 }
 
@@ -152,7 +152,9 @@ function goCatalogAdd() {
 
 function _goParts(net) {
   const sample = c => (_go.kids.size && [..._go.nodes.values()].find(n => n.component === c.key)) || null;
-  return `<p class="go-dim">Нажмите на заготовку или перетащите её в сеть. Если бросить на готовый компонент, новый создастся после него.</p>
+  return `${net.components.length ? '' : `<p class="go-dim">Готовая сеть для каждого города, дальше меняйте как угодно:</p>
+      <div class="go-actions">${goBtn('Новости и чат', 'btn btn-p', 'goStarter', 2)}${goBtn('Новости, чат, афиша', 'btn btn-s', 'goStarter', 3)}</div>`}
+    <p class="go-dim">Нажмите на заготовку или перетащите её в сеть. Если бросить на готовый компонент, новый создастся после него.</p>
     <div class="go-palette">${goKit().palette.map((x, i) => `<button type="button" class="go-tile" data-go-drag="${i}" onpointerdown="goDragStart(event,${i})" onclick="${UI.call('goPart', i)}">
       <span aria-hidden="true">${goWords().kinds[x.kind]}</span>${x.title}</button>`).join('')}</div>
     <div class="go-drop" id="goDrop"><div class="go-dim">В каждом городе</div>
@@ -161,6 +163,13 @@ function _goParts(net) {
         <span class="go-dim">${sample(c) ? 'Например: ' + UI.esc(sample(c).title) + (sample(c).username ? ' · @' + UI.esc(sample(c).username) : '') : 'Появится после выбора городов'}</span>
         ${c.needs.length ? `<span class="go-dim">↳ после: ${UI.esc(c.needs.map(n => net.components.find(x => x.key === n)?.title || n).join(', '))}</span>` : ''}</span><span class="chev">›</span></button>`).join('')
       || '<div class="go-empty-drop">Перетащите сюда первую заготовку</div>'}</div>`;
+}
+
+// Готовый набор: новости первыми, остальное создаётся после них.
+function goStarter(size) {
+  const net = goDesign();
+  goKit().palette.slice(0, size).forEach((x, i) => net.components.push({key: x.key, kind: x.kind, title: x.title, needs: i ? ['news'] : [], settings: {...x.settings}}));
+  goApply(net);
 }
 
 function goPart(index, after) {

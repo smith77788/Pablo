@@ -1500,6 +1500,7 @@ POST /api/miniapp/geo_os/{project_id}/resource
 POST /api/miniapp/geo_os/{project_id}/restore/{version_no}
 POST /api/miniapp/geo_os/{project_id}/simulate
 POST /api/miniapp/geo_os/{project_id}/unbind
+POST /api/miniapp/geo_os/{project_id}/verify
 POST /api/miniapp/geo_os/{project_id}/view
 POST /api/miniapp/ghost
 POST /api/miniapp/ghost/bulk

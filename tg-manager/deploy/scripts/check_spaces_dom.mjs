@@ -112,7 +112,8 @@ try {
     assert.match(await sh.textContent(), /не успеет нажать/);
     await fits('последствия'); await shot('4-posledstviya');
     await act(sh, 'commit').click(); await saved();
-    await tab('check'); await shot('5-proverka');
+    // Лист закрывается до того, как приехал пересчёт: ждём сам пересчёт, а не вкладку.
+    await tab('check'); await page.waitForFunction(() => /^0 из/.test(document.querySelector('#spcPane').textContent.trim())); await shot('5-proverka');
     assert.match(await scr.locator('#spcPane').textContent(), /^0 из \d+ целей/);
     await act(scr, 'fix', 'Дать 3 минуты').click();
     await page.waitForFunction(() => !/^0 из/.test(document.querySelector('#spcPane').textContent.trim()));
