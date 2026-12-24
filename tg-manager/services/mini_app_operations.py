@@ -763,6 +763,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "partial": bool(_res.get("partial")),
             }
         _dm_campaign = None
+        _ref_row = None
         # С КАКИМИ настройками запускали: текст, цели, аккаунты, пауза.
         # Карточка этого не показывала вовсе — params до экрана не доходили, и
         # на вопрос «что я тогда запустил?» ответа не было.
@@ -778,11 +779,21 @@ def setup_routes(app: web.Application, pool) -> None:
                 _p_names = _dm_campaign_params(_dm_campaign)
             else:
                 _p_names = _p
+            # Операция, которая хранит только ссылку на свой объект (сессию
+            # прогрева, сетку, кампанию ниши, план подарков): настройки — в
+            # строке объекта. Таблица и колонки — из реестра, не из params.
+            _ref = _pv.ref_lookup(d.get("op_type"), _p)
+            if _ref:
+                _ref_table, _ref_cols, _ref_id = _ref
+                _ref_row = await _safe_fetchrow(
+                    pool,
+                    f"SELECT {', '.join(_ref_cols)} FROM {_ref_table} "
+                    "WHERE id=$1 AND owner_id=$2", _ref_id, uid)
             # Резолвим id аккаунтов → имена: владелец видит «Иван (@ivan)», а не
             # «#123». Карту строит хендлер (у describe нет БД). Скоуп по owner_id.
             _acc_names: dict[int, str] = {}
             try:
-                _ids: set[int] = set()
+                _ids: set[int] = set(_pv.ref_account_ids(d.get("op_type"), _ref_row))
                 for _k in ("account_ids",):
                     _v = _p_names.get(_k)
                     if isinstance(_v, (list, tuple)):
@@ -815,6 +826,10 @@ def setup_routes(app: web.Application, pool) -> None:
                     _dm_campaign, _acc_names, DM_DAILY_CAP_DEFAULT)
             else:
                 d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
+            if _ref_row:
+                _seen = {r["label"] for r in d["params_view"]}
+                d["params_view"] += [r for r in _pv.describe_ref(
+                    d.get("op_type"), _ref_row, _acc_names) if r["label"] not in _seen]
             if d.get("op_type") == "strike":
                 _count = _res.get("accounts_used") if isinstance(_res, dict) else None
                 if type(_count) is int and _count >= 0:
@@ -889,11 +904,15 @@ def setup_routes(app: web.Application, pool) -> None:
         # было ни на одном экране.
         try:
             # Отправителей DM-кампании выбирают в самой кампании, а не в
-            # операции: их и показываем как выбранных.
+            # операции: их и показываем как выбранных. Так же — аккаунты,
+            # выбранные в объекте операции (сессии прогрева, сетке).
+            _ex_params = _prm_raw
+            _ref_accs = _pv.ref_account_ids(d.get("op_type"), _ref_row) if _ref_row else set()
             if d.get("op_type") == "dm_campaign":
                 _ex_params = _dm_campaign_params(_dm_campaign)
-            else:
-                _ex_params = _prm_raw
+            elif _ref_accs:
+                _ex_params = {**_row_params({"params": _prm_raw}),
+                              "account_ids": sorted(_ref_accs)}
             d["executors"] = await _op_executors(
                 uid, _ex_params, d.get("stopped_account_ids") or [],
                 d.get("accounts_impact") or [], op_id if has_evidence else None)
