@@ -23,7 +23,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup, ReplyKeyboardRemove, SwitchInlineQueryChosenChat,
 )
 
-from bot.utils.op_helpers import cancel_kb
+from bot.utils.op_helpers import cancel_kb, terminal_kb
 from bot.utils.owner_error import owner_error
 from services import sales_shop as shop_svc
 
@@ -202,7 +202,7 @@ async def on_edit(message: Message, state: FSMContext, pool=None) -> None:
     shop = await shop_svc.by_token(pool, str((await state.get_data()).get("shop") or ""))
     if not shop or shop["owner_id"] != message.from_user.id:
         await state.clear()
-        await message.answer("Магазин не найден. Откройте /shop.")
+        await message.answer("Магазин не найден. Откройте /shop.", reply_markup=terminal_kb())
         return
     try:
         res = await shop_svc.add_goods(pool, shop, message.text)
@@ -404,7 +404,7 @@ async def on_talk(message: Message, bot: Bot, state: FSMContext, token: str, poo
     shop = await shop_svc.by_token(pool, token) if pool is not None else None
     if not shop or not shop["persona"]["is_active"]:
         await state.clear()
-        await message.answer("Этот магазин закрыт.")
+        await message.answer("Этот магазин закрыт.", reply_markup=terminal_kb())
         return
     user, text = _user(message.from_user), (message.text or "").strip()
     if not text:
