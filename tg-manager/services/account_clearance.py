@@ -119,6 +119,7 @@ OP_TYPE_CLASS: dict[str, str] = {
     "mass_publish": OP_CHANNEL_POST,
     "bulk_dm_adhoc": OP_DM,
     "mass_invite": OP_INVITE,
+    "direct_invite": OP_INVITE,
     "phone_check": OP_CONTACTS,
     "bulk_create_channels": OP_CREATE,
     "bulk_create_channels_multi": OP_CREATE,

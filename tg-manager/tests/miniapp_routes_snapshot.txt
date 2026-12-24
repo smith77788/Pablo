@@ -275,6 +275,10 @@ GET /api/miniapp/dashboard/visual
 GET /api/miniapp/dashboard_realtime
 GET /api/miniapp/devices
 GET /api/miniapp/diag
+GET /api/miniapp/direct_invites
+GET /api/miniapp/direct_invites/channels
+GET /api/miniapp/direct_invites/waiting
+GET /api/miniapp/direct_invites/{invite_id}
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/report
 GET /api/miniapp/dm_campaigns
@@ -825,6 +829,10 @@ HEAD /api/miniapp/dashboard/visual
 HEAD /api/miniapp/dashboard_realtime
 HEAD /api/miniapp/devices
 HEAD /api/miniapp/diag
+HEAD /api/miniapp/direct_invites
+HEAD /api/miniapp/direct_invites/channels
+HEAD /api/miniapp/direct_invites/waiting
+HEAD /api/miniapp/direct_invites/{invite_id}
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
 HEAD /api/miniapp/dm_campaigns
@@ -1432,6 +1440,10 @@ POST /api/miniapp/crm_connections/{wh_id}
 POST /api/miniapp/crm_connections/{wh_id}/backfill
 POST /api/miniapp/crosspost/run
 POST /api/miniapp/devices/revoke
+POST /api/miniapp/direct_invites/compile
+POST /api/miniapp/direct_invites/run
+POST /api/miniapp/direct_invites/{invite_id}/repeat
+POST /api/miniapp/direct_invites/{invite_id}/withdraw
 POST /api/miniapp/dm/adhoc_send
 POST /api/miniapp/dm/preview
 POST /api/miniapp/dm_campaign/{campaign_id}/launch

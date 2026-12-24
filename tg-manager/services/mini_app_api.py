@@ -11827,6 +11827,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_notify_routes.setup_routes(app, pool)
     from services import mini_app_notify_topics
     mini_app_notify_topics.setup_routes(app, pool)
+    from services import mini_app_direct_invite
+    mini_app_direct_invite.setup_routes(app, pool)
     from services import mini_app_geo_os
     mini_app_geo_os.setup_routes(app, pool)
     from services import mini_app_leads
