@@ -529,10 +529,24 @@ def test_wave_a_settings_and_followup_postgres():
             async def _fake_gen(persona, products, dialog, text, faqs=None,
                                 examples=None, delivery=None, promos=None):
                 return "ок"
+            # Лимит считает сообщения клиента за минуту, а не время от нашего
+            # ответа: при 30 в минуту второе сообщение подряд отвечается.
+            bsp._client_msgs.clear()
             with patch.object(bsp, "generate_reply", _fake_gen):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT, "привет", name="П")
                 r2 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "ещё", name="П")
-            assert r2.get("throttled") is True and r2.get("silent") is True
+                assert not r2.get("throttled") and r2.get("reply") == "ок"
+                # Лимит 1 в минуту: третье сообщение за минуту — сверх, но не пропадает.
+                await bsp.update_persona(pool, pid, OWN, rate_limit_per_min=1)
+                bsp._client_msgs.clear()
+                await bsp.handle_incoming(pool, BOT, OWN, CHAT, "раз", name="П")
+                r3 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "два", name="П")
+            assert r3.get("throttled") is True and r3.get("silent") is True
+            hist = await pool.fetchval(
+                "SELECT history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+                BOT, CHAT)
+            hist = json.loads(hist) if isinstance(hist, str) else hist
+            assert hist[-1] == {"role": "user", "content": "два"}, "придержанное — в истории"
 
             # фоллоуап: диалог «замолчал» → попадает в выборку, один раз
             await pool.execute(
