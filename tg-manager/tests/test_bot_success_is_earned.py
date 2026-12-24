@@ -57,9 +57,7 @@ def _strings(node: ast.AST) -> list[str]:
 
 
 # Обработчик, чья запись вынесена в общую дверь: проверяем запись там.
-_WRITES_VIA = {
-    "cb_del_dead_accounts_do": ("services/owned_account_delete.py", "delete_owned"),
-}
+_WRITES_VIA: dict[str, tuple[str, str]] = {}
 
 
 def test_cases_still_write_to_the_database():
