@@ -1329,8 +1329,6 @@ async def main() -> None:
             BotCommand(command="post", description="✍️ Быстрый пост в каналы"),
             BotCommand(command="ops", description="⚡ Операции: что идёт и чем кончилось"),
             BotCommand(command="scenarios", description="🤖 Сценарии: сводка, повтор упавших"),
-            BotCommand(command="shop", description="🛍 Мой магазин: открыть и вести"),
-            BotCommand(command="check", description="🛡 Проверить продавца перед оплатой"),
             BotCommand(command="find", description="🔍 Найти функцию"),
             BotCommand(command="app", description="📱 Открыть приложение"),
             BotCommand(command="subscription", description="💳 Подписка и тариф"),
