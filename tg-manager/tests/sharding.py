@@ -82,6 +82,33 @@ def files_for(k: int, n: int, root: str = ROOT) -> set[str]:
     return {f for f, part in plan.items() if part == k}
 
 
+# Сколько файлов берёт на себя одна часть проверки check.yml и сколько частей
+# может быть. 24.12.2026: 877 отобранных файлов одним процессом — около часа,
+# прогон обрывался на 25-й минуте и читался как «отменено».
+CHECK_FILES_PER_PART = 180
+CHECK_MAX_PARTS = 6
+
+
+def check_parts(files: list[str]) -> list[str]:
+    """Части для отобранных файлов: ["1/3", "2/3", "3/3"]. Мелкой правке
+    хватает одной-двух: лишние раннеры держат очередь у соседних веток."""
+    n = min(CHECK_MAX_PARTS, max(1, -(-len(files) // CHECK_FILES_PER_PART)))
+    return [f"{k}/{n}" for k in range(1, n + 1)]
+
+
+def pick(files: list[str], spec: str) -> list[str]:
+    """Файлы части `k/n` из ОТОБРАННОГО списка (пути вида tests/test_x.py)."""
+    parsed = parse_shard(spec)
+    if parsed is None:
+        return list(files)
+    k, n = parsed
+    by_name = {os.path.basename(f): f for f in files}
+    if len(by_name) != len(files):
+        raise ValueError("в списке есть файлы с одинаковым именем")
+    plan = assign(sorted(by_name), n, load_weights())
+    return [by_name[f] for f in sorted(by_name) if plan[f] == k]
+
+
 def layout_id(files: list[str] | None = None, root: str = ROOT) -> str:
     """Отпечаток раскладки — короткая строка, по которой два прогона понимают,
     одинаково ли у них поделён набор.
@@ -122,4 +149,12 @@ def _update(junit_paths: list[str]) -> int:
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--update":
         raise SystemExit(_update(sys.argv[2:]))
-    sys.exit("использование: python -m tests.sharding --update <junit.xml> [...]")
+    if sys.argv[1:] == ["--parts"] or (len(sys.argv) == 3 and sys.argv[1] == "--pick"):
+        chosen = sys.stdin.read().split()
+        if sys.argv[1] == "--parts":
+            print(json.dumps(check_parts(chosen)))
+        else:
+            print("\n".join(pick(chosen, sys.argv[2])))
+        raise SystemExit(0)
+    sys.exit("использование: python -m tests.sharding --update <junit.xml> [...]"
+             " | --parts | --pick k/n (список файлов — в stdin)")
