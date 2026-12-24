@@ -1379,25 +1379,18 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .filter-chips{display:flex;flex-wrap:wrap;gap:6px;padding:4px 16px 6px}
 .filter-chips::-webkit-scrollbar{display:none}
 /* Вкладки модуля из нескольких экранов (SCREEN_MODULES): одной строкой с прокруткой, а не переносом. */
-.mod-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-top:2px;padding-bottom:8px}
+/* Край ленты тает: видно, что вкладки продолжаются. Отступ справа 40px — чтобы
+   докрученная до конца последняя вкладка читалась целиком. */
+.mod-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;mask:linear-gradient(90deg,#000 90%,#0000)}
 /* Вкладки модуля — как папки в Telegram: текст без плашек, у выбранной —
    цвет акцента и скруглённая полоса снизу, под рядом тонкий разделитель.
    Чипы-плашки здесь путались с фильтрами, которые стоят строкой ниже:
    было не понять, где переключение раздела, а где отбор внутри него. */
-.mod-tabs{gap:0;padding:0 8px;margin:0 0 8px;border-bottom:1px solid var(--sep)}
+.mod-tabs{gap:0;padding:0 40px 0 8px;margin:0 0 8px;border-bottom:1px solid var(--sep)}
 .mod-tabs .chip{background:none;border:0;border-radius:0;box-shadow:none;min-height:42px;padding:10px 12px;font-size:var(--fs-base);font-weight:600;color:var(--hint);position:relative;overflow:visible}
 .mod-tabs .chip.on{background:none;border:0;box-shadow:none;color:var(--accent)}
 .mod-tabs .chip.on::after{content:'';position:absolute;left:10px;right:10px;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:var(--accent)}
 .mod-tabs .chip:active{opacity:.6}
-/* Лента вкладок прокручивается вбок, и часть вкладок уезжала за край без
-   единого намёка, что они есть («верхние вкладки наполовину скрыты»). Теперь
-   край, за которым есть ещё вкладки, подтушёвывается — видно, что лента
-   продолжается; активную вкладку скрипт сам подкручивает в видимую зону.
-   Классы ovf-l/ovf-r ставит _modTabsOverflow по положению прокрутки; без
-   скрипта маски нет — поведение прежнее. */
-.mod-tabs.ovf-r{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
-.mod-tabs.ovf-l:not(.ovf-r){-webkit-mask-image:linear-gradient(90deg,transparent,#000 26px);mask-image:linear-gradient(90deg,transparent,#000 26px)}
-.mod-tabs.ovf-l.ovf-r{-webkit-mask-image:linear-gradient(90deg,transparent,#000 26px,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,transparent,#000 26px,#000 calc(100% - 26px),transparent)}
 .chip{display:inline-flex;align-items:center;justify-content:center;min-height:34px;gap:4px;padding:7px 12px;border-radius:18px;font-size:var(--fs-sm);font-weight:500;background:var(--bg2);color:var(--hint);cursor:pointer;white-space:nowrap;border:1px solid transparent;flex-shrink:0;transition:all .2s var(--ease);max-width:100%;overflow:hidden}
 /* Раскрываемая панель «Действия с аккаунтом»: явная стрелка-индикатор, чтобы
    свёрнутые кнопки не читались как «функции исчезли». */
@@ -12542,34 +12535,12 @@ const SCREEN_MODULES = {
 // Подсветить вкладку во всех полосках модуля: две вкладки могут жить на
 // одном экране («Каналы» и «Группы» фабрики), и старые входы (кнопка
 // «Создать группу» где-то в приложении) открывают экран мимо modTab.
-// Лента вкладок прокручивается вбок. Подсвечиваем края, за которыми есть ещё
-// вкладки (маски ovf-l/ovf-r из CSS), и подкручиваем активную в видимую зону,
-// чтобы она не оставалась «наполовину скрытой» за краем.
-function _modTabsOverflow(el) {
-  const rest = el.scrollWidth - el.clientWidth;
-  el.classList.toggle('ovf-l', el.scrollLeft > 4);
-  el.classList.toggle('ovf-r', el.scrollLeft < rest - 4);
-}
-function _centerModTab(el) {
-  const on = el.querySelector('.chip.on');
-  if (on) el.scrollLeft = on.offsetLeft - Math.max(0, (el.clientWidth - on.offsetWidth) / 2);
-  _modTabsOverflow(el);
-}
-function _bindModTabsOverflow(el) {
-  if (el.dataset.ovfBound) { _centerModTab(el); return; }
-  el.dataset.ovfBound = '1';
-  el.addEventListener('scroll', () => _modTabsOverflow(el), { passive: true });
-  _centerModTab(el);
-}
-
 function _markModTab(mod, key) {
-  document.querySelectorAll(`.mod-tabs[data-module="${mod}"]`).forEach(strip => {
-    strip.querySelectorAll('.chip').forEach(c => {
-      const on = c.dataset.key === key;
-      c.classList.toggle('on', on);
-      c.setAttribute('aria-selected', String(on));
-    });
-    _centerModTab(strip);
+  document.querySelectorAll(`.mod-tabs[data-module="${mod}"] .chip`).forEach(c => {
+    const on = c.dataset.key === key;
+    c.classList.toggle('on', on);
+    c.setAttribute('aria-selected', on);
+    if (on) c.scrollIntoView({inline: 'center', block: 'nearest'});
   });
 }
 
@@ -12587,15 +12558,12 @@ function _renderModuleTabs(root) {
         + ` onclick="modTab('${el.dataset.module}','${t.key}')"`
         + ` onkeydown="if(event.key==='Enter')modTab('${el.dataset.module}','${t.key}')">${esc(t.label)}</div>`;
     }).join('');
-    _bindModTabsOverflow(el);
   });
   if (scope === document && window.__lzQuiet) __lzQuiet(run); else run();
 }
 document.addEventListener('lz:fill', e => _renderModuleTabs(e.target));
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _renderModuleTabs);
 else _renderModuleTabs();
-// На смену ширины/поворот пересчитываем подсветку краёв ленты вкладок.
-window.addEventListener('resize', () => document.querySelectorAll('.mod-tabs[data-module]').forEach(_modTabsOverflow), { passive: true });
 
 function showTabbar(v) { document.getElementById('tabbar').style.display = v?'flex':'none'; }
 
@@ -20595,5 +20563,6 @@ function renderAudSegChart(segments) {
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
+<script src="screens/community_questions.js"></script>
 </body>
 </html>
