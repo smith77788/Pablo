@@ -202,6 +202,7 @@ GET /api/miniapp/cb/community/{cid}/moderation
 GET /api/miniapp/cb/community/{cid}/opportunities
 GET /api/miniapp/cb/community/{cid}/ops
 GET /api/miniapp/cb/community/{cid}/order/{oid}
+GET /api/miniapp/cb/community/{cid}/questions
 GET /api/miniapp/cb/community/{cid}/trust/{tg}
 GET /api/miniapp/cb/community/{cid}/venture/{vid}
 GET /api/miniapp/cb/community/{cid}/ventures
@@ -256,6 +257,13 @@ GET /api/miniapp/crm/deals
 GET /api/miniapp/crm/funnel_analytics
 GET /api/miniapp/crm/inbound_notifications
 GET /api/miniapp/crm/sales_insights
+GET /api/miniapp/crm/tools
+GET /api/miniapp/crm/tools/book.csv
+GET /api/miniapp/crm/tools/export.zip
+GET /api/miniapp/crm/tools/passport
+GET /api/miniapp/crm/tools/passport.csv
+GET /api/miniapp/crm/tools/qr
+GET /api/miniapp/crm/tools/weekly
 GET /api/miniapp/crm_connections/{wh_id}
 GET /api/miniapp/crosspost/links
 GET /api/miniapp/dashboard
@@ -494,9 +502,11 @@ GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
 GET /api/miniapp/sales/ai-usage
 GET /api/miniapp/sales/autopilot
+GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/knowledge
 GET /api/miniapp/sales/market
+GET /api/miniapp/sales/order/{oid}/invoice.docx
 GET /api/miniapp/sales/orders
 GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
@@ -730,6 +740,7 @@ HEAD /api/miniapp/cb/community/{cid}/moderation
 HEAD /api/miniapp/cb/community/{cid}/opportunities
 HEAD /api/miniapp/cb/community/{cid}/ops
 HEAD /api/miniapp/cb/community/{cid}/order/{oid}
+HEAD /api/miniapp/cb/community/{cid}/questions
 HEAD /api/miniapp/cb/community/{cid}/trust/{tg}
 HEAD /api/miniapp/cb/community/{cid}/venture/{vid}
 HEAD /api/miniapp/cb/community/{cid}/ventures
@@ -783,6 +794,13 @@ HEAD /api/miniapp/crm/deal/{deal_id}/activity
 HEAD /api/miniapp/crm/deals
 HEAD /api/miniapp/crm/funnel_analytics
 HEAD /api/miniapp/crm/sales_insights
+HEAD /api/miniapp/crm/tools
+HEAD /api/miniapp/crm/tools/book.csv
+HEAD /api/miniapp/crm/tools/export.zip
+HEAD /api/miniapp/crm/tools/passport
+HEAD /api/miniapp/crm/tools/passport.csv
+HEAD /api/miniapp/crm/tools/qr
+HEAD /api/miniapp/crm/tools/weekly
 HEAD /api/miniapp/crm_connections/{wh_id}
 HEAD /api/miniapp/crosspost/links
 HEAD /api/miniapp/dashboard
@@ -1019,9 +1037,11 @@ HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
 HEAD /api/miniapp/sales/ai-usage
 HEAD /api/miniapp/sales/autopilot
+HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/knowledge
 HEAD /api/miniapp/sales/market
+HEAD /api/miniapp/sales/order/{oid}/invoice.docx
 HEAD /api/miniapp/sales/orders
 HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
@@ -1298,6 +1318,7 @@ POST /api/miniapp/cb/community/{cid}/milestone/{mid}/done
 POST /api/miniapp/cb/community/{cid}/moderation
 POST /api/miniapp/cb/community/{cid}/order/{oid}/resolve
 POST /api/miniapp/cb/community/{cid}/preview
+POST /api/miniapp/cb/community/{cid}/questions/{qid}/resolve
 POST /api/miniapp/cb/community/{cid}/recheck
 POST /api/miniapp/cb/community/{cid}/review/{rid}/hide
 POST /api/miniapp/cb/community/{cid}/save_as_template
@@ -1310,6 +1331,7 @@ POST /api/miniapp/cb/community/{cid}/venture_app/{aid}
 POST /api/miniapp/cb/community/{cid}/verification/{vid}/revoke
 POST /api/miniapp/cb/create_group
 POST /api/miniapp/cb/design
+POST /api/miniapp/cb/from_link
 POST /api/miniapp/cb/inspect
 POST /api/miniapp/cb/template
 POST /api/miniapp/cf/credentials
@@ -1374,6 +1396,9 @@ POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
 POST /api/miniapp/crm/deal/{deal_id}/note
 POST /api/miniapp/crm/inbound_notifications
+POST /api/miniapp/crm/tools/site
+POST /api/miniapp/crm/tools/toggle
+POST /api/miniapp/crm/tools/zero
 POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
 POST /api/miniapp/crm_connections/{wh_id}/backfill
@@ -1571,6 +1596,7 @@ POST /api/miniapp/notify_routes
 POST /api/miniapp/notify_routes/{route_id}/test
 POST /api/miniapp/notify_topics
 POST /api/miniapp/notify_topics/check
+POST /api/miniapp/notify_topics/reset
 POST /api/miniapp/onboarding/goal
 POST /api/miniapp/op_chain/launch
 POST /api/miniapp/operation/{op_id}/cancel
@@ -1655,6 +1681,10 @@ POST /api/miniapp/sales/agent-address/{aid}/pause
 POST /api/miniapp/sales/agent-hosts
 POST /api/miniapp/sales/ai-journal/{rid}/rate
 POST /api/miniapp/sales/autopilot
+POST /api/miniapp/sales/desk/shift
+POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/reply
+POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/return
+POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/take
 POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/market
 POST /api/miniapp/sales/persona

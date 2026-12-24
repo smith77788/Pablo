@@ -33,7 +33,7 @@ from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import GuardCb, BmCb
-from services import chat_guard as cg
+from services import chat_guard as cg, join_check
 from bot.handlers import chat_service_cleanup as clean_routes
 from services.bg_tasks import spawn
 from services.logger import log_exc_swallow
@@ -150,8 +150,7 @@ def _target_from_message(msg: Message, command: CommandObject | None):
         tok = arg.split()[0]
         if tok.lstrip("-").isdigit():
             return int(tok), html.escape(tok)
-        # @username нельзя надёжно резолвить в id без запроса — вернём как есть,
-        # Telegram-методы модерации принимают @username не всегда, поэтому просим reply.
+        # @username без запроса в id не резолвится, а модерация его не всегда берёт — просим reply.
     return None, ""
 
 
@@ -334,7 +333,7 @@ async def _on_newcomers(message: Message, bot: Bot, pool: asyncpg.Pool,
     for u in (message.new_chat_members or []):
         if getattr(u, "is_bot", False):
             continue
-        if captcha_on:
+        if captcha_on and not await join_check.consume_passed(pool, message.chat.id, u.id):
             await _start_captcha(message, bot, pool, settings, u)
         else:
             if settings.get("welcome_text"):

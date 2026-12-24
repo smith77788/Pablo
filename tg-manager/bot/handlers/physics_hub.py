@@ -15,6 +15,7 @@ from bot.callbacks import PhysicsCb, ShieldCb
 from services import physics_engine
 from bot.utils.op_helpers import safe_answer
 from services import account_status as _acc_status
+from services.owner_time import when as _at
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -179,7 +180,7 @@ async def cb_physics_detail(
 
     last_flood_str = "—"
     if risk["last_flood_at"]:
-        last_flood_str = risk["last_flood_at"].strftime("%d.%m %H:%M")
+        last_flood_str = _at(risk["last_flood_at"])
 
     # Recent telemetry breakdown
     try:

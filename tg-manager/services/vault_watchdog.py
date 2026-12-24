@@ -93,6 +93,8 @@ async def _check_once(pool: asyncpg.Pool, bot: Bot) -> int:
                     pool, bot, int(r["owner_id"]), "advice", _TEXT.format(days=days),
                     reply_markup=connect_markup(), dedup_key="vault_stale",
                     link=dict(_CONNECT_LINK),
+                    # Хранилище зависло — сбой, а не совет: тема «Сбои и защита».
+                    topic="alerts",
                 ):
                     sent += 1
             except Exception:

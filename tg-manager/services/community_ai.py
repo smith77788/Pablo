@@ -77,6 +77,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # на свободные вопросы участников.
     "live_answers": False,
     "live_mode": "mentions",
+    # Эстафета вопросов (community_relay): нет ответа в базе — бот зовёт
+    # знающих участников. Выключена: упоминать людей разрешает владелец.
+    "live_relay": False,
+    # Вопрос-приглашение: вопросом можно поделиться с человеком вне чата.
+    "relay_share": False,
 }
 LIVE_MODES = ("mentions", "questions")
 _LENGTH = {"short": "до 600 знаков", "medium": "800–1500 знаков", "long": "2000–3000 знаков"}
@@ -106,7 +111,8 @@ def clean_settings(data: dict[str, Any], current: dict[str, Any]) -> dict[str, A
             s[k] = str(data[k] or "")[:300]
     if data.get("length") in _LENGTH:
         s["length"] = data["length"]
-    for k in ("emoji", "fact_check", "daily_digest", "weekly_digest", "live_answers"):
+    for k in ("emoji", "fact_check", "daily_digest", "weekly_digest", "live_answers",
+              "live_relay", "relay_share"):
         if k in data:
             s[k] = bool(data[k])
     if data.get("live_mode") in LIVE_MODES:

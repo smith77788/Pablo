@@ -1378,12 +1378,14 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .filter-chips{display:flex;flex-wrap:wrap;gap:6px;padding:4px 16px 6px}
 .filter-chips::-webkit-scrollbar{display:none}
 /* Вкладки модуля из нескольких экранов (SCREEN_MODULES): одной строкой с прокруткой, а не переносом. */
-.mod-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-top:2px;padding-bottom:8px}
+/* Край ленты тает: видно, что вкладки продолжаются. Отступ справа 40px — чтобы
+   докрученная до конца последняя вкладка читалась целиком. */
+.mod-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;mask:linear-gradient(90deg,#000 90%,#0000)}
 /* Вкладки модуля — как папки в Telegram: текст без плашек, у выбранной —
    цвет акцента и скруглённая полоса снизу, под рядом тонкий разделитель.
    Чипы-плашки здесь путались с фильтрами, которые стоят строкой ниже:
    было не понять, где переключение раздела, а где отбор внутри него. */
-.mod-tabs{gap:0;padding:0 8px;margin:0 0 8px;border-bottom:1px solid var(--sep)}
+.mod-tabs{gap:0;padding:0 40px 0 8px;margin:0 0 8px;border-bottom:1px solid var(--sep)}
 .mod-tabs .chip{background:none;border:0;border-radius:0;box-shadow:none;min-height:42px;padding:10px 12px;font-size:var(--fs-base);font-weight:600;color:var(--hint);position:relative;overflow:visible}
 .mod-tabs .chip.on{background:none;border:0;box-shadow:none;color:var(--accent)}
 .mod-tabs .chip.on::after{content:'';position:absolute;left:10px;right:10px;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:var(--accent)}
@@ -12536,7 +12538,8 @@ function _markModTab(mod, key) {
   document.querySelectorAll(`.mod-tabs[data-module="${mod}"] .chip`).forEach(c => {
     const on = c.dataset.key === key;
     c.classList.toggle('on', on);
-    c.setAttribute('aria-selected', String(on));
+    c.setAttribute('aria-selected', on);
+    if (on) c.scrollIntoView({inline: 'center', block: 'nearest'});
   });
 }
 
@@ -20542,5 +20545,7 @@ function renderAudSegChart(segments) {
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
 <script src="screens/community_core.js"></script>
+<script src="screens/community_questions.js"></script>
+<script src="screens/community_from_link.js"></script>
 </body>
 </html>

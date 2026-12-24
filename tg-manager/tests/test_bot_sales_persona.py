@@ -57,9 +57,10 @@ def test_build_system_prompt_reflects_settings_and_real_prices():
     assert "https://t.me/x" in sp                    # каналы
     assert "Телефон" in sp                           # поля заказа
     assert "не обещай сроки" in sp                   # гардрейлы
-    # НЕ раскрывает, что это бот
-    # На прямой вопрос «вы бот?» — честный ответ, а не «я живой человек».
+    # Решение владельца 23.12.2026: себя за человека не выдаёт, на искренний
+    # вопрос «вы бот?» честно отвечает (tests/test_sales_speaks_like_a_person.py).
     assert "ответь честно, что ты ИИ-помощник" in sp
+    assert "Не называй себя человеком" in sp
 
 
 def test_build_prompt_hides_prices_when_disabled():
@@ -528,10 +529,24 @@ def test_wave_a_settings_and_followup_postgres():
             async def _fake_gen(persona, products, dialog, text, faqs=None,
                                 examples=None, delivery=None, promos=None):
                 return "ок"
+            # Лимит считает сообщения клиента за минуту, а не время от нашего
+            # ответа: при 30 в минуту второе сообщение подряд отвечается.
+            bsp._client_msgs.clear()
             with patch.object(bsp, "generate_reply", _fake_gen):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT, "привет", name="П")
                 r2 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "ещё", name="П")
-            assert r2.get("throttled") is True and r2.get("silent") is True
+                assert not r2.get("throttled") and r2.get("reply") == "ок"
+                # Лимит 1 в минуту: третье сообщение за минуту — сверх, но не пропадает.
+                await bsp.update_persona(pool, pid, OWN, rate_limit_per_min=1)
+                bsp._client_msgs.clear()
+                await bsp.handle_incoming(pool, BOT, OWN, CHAT, "раз", name="П")
+                r3 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "два", name="П")
+            assert r3.get("throttled") is True and r3.get("silent") is True
+            hist = await pool.fetchval(
+                "SELECT history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+                BOT, CHAT)
+            hist = json.loads(hist) if isinstance(hist, str) else hist
+            assert hist[-1] == {"role": "user", "content": "два"}, "придержанное — в истории"
 
             # фоллоуап: диалог «замолчал» → попадает в выборку, один раз
             await pool.execute(

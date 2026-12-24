@@ -162,7 +162,7 @@ def test_approval_and_schedule_use_only_actual_state():
            "scheduled_for": scheduled, "approved_at": None}
     assert "подтвердят" in ui._status_hint(row)
     row["approved_at"] = scheduled
-    assert "06.12 12:30 UTC" in ui._status_hint(row)
+    assert "06.12 12:30" in ui._status_hint(row)  # пояс владельца апдейта, вне апдейта — UTC
     assert "не применён" in ui._status_hint({"status": "running", "pause_requested": True})
 
 

@@ -25,7 +25,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import AccSecCb, OwnSessCb, ShieldCb, BmCb, PhysicsCb
 from services import account_shield
 from services import physics_engine
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -301,7 +301,7 @@ async def cb_shield_history(callback: CallbackQuery, pool: asyncpg.Pool) -> None
             )
             ts = row["created_at"]
             if ts and hasattr(ts, "strftime"):
-                ts_str = ts.strftime("%d.%m %H:%M")
+                ts_str = when(ts)
             else:
                 ts_str = str(ts)[:16] if ts else "—"
             risk = float(row["risk_score"] or 0.0)
@@ -393,7 +393,7 @@ async def cb_shield_autopsy(callback: CallbackQuery, pool: asyncpg.Pool) -> None
         for r in rows:
             name = f"@{r['username']}" if r["username"] else (r["phone"] or f"#{r['acc_id']}")
             ts = r["created_at"]
-            ts_str = ts.strftime("%d.%m %H:%M") if hasattr(ts, "strftime") else "—"
+            ts_str = when(ts) if hasattr(ts, "strftime") else "—"
             lines.append(f"☠️ <b>{html.escape(str(name))}</b> · {ts_str} · {r['new_status']}")
 
             # reason/source пишет тот код, который сменил статус — это точнее

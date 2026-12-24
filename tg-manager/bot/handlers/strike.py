@@ -22,7 +22,7 @@ from bot.callbacks import StrikeCb, ChanCb, BmCb, AccCb
 from bot.states import MiniStrikeFSM, StrikeEmailFSM
 from bot.utils.subscription import require_feature
 from bot.utils.event_status import mark_handled_error
-from bot.utils.op_helpers import safe_answer, safe_edit, terminal_kb
+from bot.utils.op_helpers import safe_answer, safe_edit, terminal_kb, when
 from services import email_oauth
 from services.account_manager import (
     format_telegram_join_ref_display,
@@ -634,7 +634,7 @@ async def _show_strike_history(callback: CallbackQuery, pool: asyncpg.Pool) -> N
         lines.append("<b>Очередь операций:</b>")
         for q in queue_rows:
             icon = _STATUS_ICONS.get(q["status"], "❓")
-            ts = q["created_at"].strftime("%d.%m %H:%M") if q["created_at"] else "?"
+            ts = when(q["created_at"]) if q["created_at"] else "?"
             tgt = _html.escape(q["target"] or "?")
             rsn = _html.escape(q["reason"] or "")
             progress = ""
@@ -668,7 +668,7 @@ async def _show_strike_history(callback: CallbackQuery, pool: asyncpg.Pool) -> N
                 status = "🟡"
             else:
                 status = "🔴"
-            ts = r["created_at"].strftime("%d.%m %H:%M") if r["created_at"] else "?"
+            ts = when(r["created_at"]) if r["created_at"] else "?"
             msgs_r = r["msgs_reported"] or 0
             msgs_f = r["msgs_fetched"] or 0
             msgs_str = f"{msgs_r}/{msgs_f}" if msgs_f > msgs_r else str(msgs_r)
