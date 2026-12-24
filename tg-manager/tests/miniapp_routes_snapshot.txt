@@ -275,6 +275,7 @@ GET /api/miniapp/devices
 GET /api/miniapp/diag
 GET /api/miniapp/direct_invites
 GET /api/miniapp/direct_invites/channels
+GET /api/miniapp/direct_invites/waiting
 GET /api/miniapp/direct_invites/{invite_id}
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/report
@@ -820,6 +821,7 @@ HEAD /api/miniapp/devices
 HEAD /api/miniapp/diag
 HEAD /api/miniapp/direct_invites
 HEAD /api/miniapp/direct_invites/channels
+HEAD /api/miniapp/direct_invites/waiting
 HEAD /api/miniapp/direct_invites/{invite_id}
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report

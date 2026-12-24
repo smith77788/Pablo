@@ -229,6 +229,51 @@ async def compile_and_save(pool, owner_id: int, channel_id: int, drafts: list[di
     return out
 
 
+# Каждый человек базы согласий ровно в одной корзине: сумма корзин равна базе,
+# и экран может честно объяснить, почему список короче её.
+_WAITING = """
+WITH refused AS MATERIALIZED (SELECT lower(target) AS t FROM contact_opt_out WHERE owner_id=$1),
+invited AS MATERIALIZED (
+  SELECT lower(target) AS t FROM invite_target_log WHERE owner_id=$1 AND group_key=ANY($2::text[])
+  UNION SELECT k.body::jsonb->>'person' FROM direct_invite_contracts k
+  WHERE k.owner_id=$1 AND (k.body::jsonb->'channel'->>'id')::bigint=$3
+    -- отозванное до отправки человека не коснулось: его можно пригласить заново
+    AND (EXISTS (SELECT 1 FROM direct_invite_events e WHERE e.contract_id=k.id AND e.kind='dispatch')
+         OR NOT EXISTS (SELECT 1 FROM direct_invite_events e WHERE e.contract_id=k.id AND e.kind='withdraw'))),
+base AS (
+  SELECT lower(c.target) AS person, c.source,
+         extract(epoch FROM COALESCE(c.consented_at, c.imported_at))::bigint AS at,
+         CASE WHEN lower(c.target) IN (SELECT t FROM refused) THEN 'refused'
+              WHEN lower(c.target) IN (SELECT t FROM invited WHERE t IS NOT NULL) THEN 'invited'
+              WHEN c.target LIKE '+%' THEN 'phone' ELSE 'waiting' END AS bucket
+  FROM consent_contacts c WHERE c.owner_id=$1)
+"""
+
+
+async def waiting(pool, owner_id: int, channel_id: int, query: str, after: tuple[int, str] | None,
+                  limit: int) -> dict:
+    """Кто из базы согласий ещё ждёт приглашения в этот чат. Свежие согласия первыми."""
+    from services.invite_dedup import dedup_keys
+    await ensure_shared_tables(pool)
+    async with pool.acquire() as conn:
+        channel, _account = await _channel_facts(conn, owner_id, channel_id)
+        if channel is None:
+            raise NotFound("Чат не найден в вашем каталоге")
+        about = (owner_id, dedup_keys(channel_id=channel["id"], username=channel["username"]), channel["id"])
+        counts = await conn.fetch(_WAITING + "SELECT bucket, count(*) AS n FROM base GROUP BY bucket", *about)
+        at, person = after or (None, None)
+        rows = await conn.fetch(
+            _WAITING + "SELECT person, source, at FROM base WHERE bucket='waiting' "
+            "AND ($4 = '' OR strpos(person, $4) > 0 OR strpos(lower(source), $4) > 0) "
+            "AND ($5::bigint IS NULL OR at < $5 OR (at = $5 AND person > $6::text)) "
+            "ORDER BY at DESC, person LIMIT $7", *about, query.lower(), at, person, limit + 1)
+    now = int(time.time())
+    items = [{**dict(r), "old": now - r["at"] > ct.STALE_CONSENT_S} for r in rows[:limit]]
+    return {"items": items, "next": f"{items[-1]['at']}:{items[-1]['person']}" if len(rows) > limit else None,
+            "counts": {k: 0 for k in ("waiting", "invited", "refused", "phone")}
+            | {r["bucket"]: r["n"] for r in counts}}
+
+
 async def channels(pool, owner_id: int) -> list[dict]:
     rows = await pool.fetch(
         "SELECT m.channel_id, m.title, m.username, m.type, a.first_name, a.username AS acc_username, a.id AS acc_id "

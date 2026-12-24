@@ -119,6 +119,7 @@ async def mass(case: Case):
                 "not_applied" if r["untried"] else "refused"
             yield status
         case.human_acts()
+        case.now += timedelta(seconds=200)
 
 
 async def bot(case: Case):
@@ -132,6 +133,7 @@ async def bot(case: Case):
             status = "confirmed" if r["invited_list"] else "unknown" if r.get("unconfirmed") else "not_applied" if r["untried"] else "refused"
             yield status
         case.human_acts()
+        case.now += timedelta(seconds=200)
 
 
 async def direct(case: Case):
@@ -182,7 +184,10 @@ async def test_direct_door_never_lies_where_the_others_do():
     assert results["прямое приглашение"] == {
         "сценариев": 45, "ложный успех": 0, "ложный отказ": 0, "позвали ушедшего": 0, "неизвестно в конце": 0}
     # Дверь бота не вправе называть приглашённым того, кого Telegram вернул в missing_invitees.
-    assert results["бот"]["ложный успех"] <= results["массовый инвайт"]["ложный успех"]
+    assert results["бот"]["ложный успех"] == 9
+    # Массовый инвайт больше не приписывает себе тех, кто уже состоял в чате (было 14).
+    # Ложные отказы остаются: повтор после потерянного ответа — решение владельца.
+    assert (results["массовый инвайт"]["ложный успех"], results["массовый инвайт"]["ложный отказ"]) == (0, 3)
 
 
 @pytest.mark.asyncio

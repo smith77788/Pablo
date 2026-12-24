@@ -20,6 +20,7 @@ import os
 import random
 import re
 from typing import Any
+from services.invite_proof import InviteProof
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -408,6 +409,7 @@ class _BatchTurn:
         self._client = client
         self._first = True
         self._slot = None
+        self.proof = InviteProof()
 
     async def before(self, request) -> None:
         if self._first:
@@ -651,6 +653,7 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
                         raise _PartialBulk(first) from first
                     raise
             _sent_ok.extend(part)
+            turn.proof.accepted(part, res)
             _missing_raw.extend(list(getattr(res, "missing_invitees", None) or []))
     except _PartialBulk as pb:
         e = pb.cause
@@ -820,8 +823,8 @@ async def invite_batch(
     pace_mult — оставлен ради совместимости вызова: пауз внутри батча нет.
 
     Возвращает:
-      {"ok", "failed", "peer_flood", "flood_wait", "errors", "privacy_failed",
-       "no_rights", "fail_kinds"} — fail_kinds это {корзина: счётчик}, чтобы
+      {"ok", "already_in", "unproven", "failed", "peer_flood", "flood_wait", "errors",
+       "privacy_failed", "no_rights", "fail_kinds"} — fail_kinds это {корзина: счётчик}, чтобы
       вызывающему не приходилось угадывать причину разбором английского текста.
     """
     from services.account_manager import connect_client
@@ -859,6 +862,7 @@ async def invite_batch(
     # моргнула сеть, больше НИКОГДА не приглашался (жалоба владельца).
     added_refs: list = []        # реально добавлены или уже в чате (для дедупа)
     dead_refs: list = []         # username не существует / аккаунт удалён (перманентно)
+    unproven = 0                 # приняты Telegram, но вступление не проверено (часть ok)
     already_in = 0               # уже были в чате — не новый инвайт, в ok не считаем
 
     def _note(kind: str) -> None:
@@ -931,7 +935,8 @@ async def invite_batch(
                     errors.append(_msg)
                 # Паузу между батчами держат исполнитель и предохранитель темпа;
                 # своя пауза движка после батча только задерживала итог.
-                return {"ok": ok, "failed": failed, "peer_flood": _bulk["peer_flood"],
+                return await _turn.proof.settle(client, group, {
+                        "ok": ok, "failed": failed, "peer_flood": _bulk["peer_flood"],
                         "flood_wait": _bulk["flood_wait"], "errors": errors,
                         "privacy_failed": privacy_failed,
                         "no_rights": _bulk["no_rights"], "fail_kinds": fail_kinds,
@@ -942,7 +947,7 @@ async def invite_batch(
                         "already_in": 0,
                         "untried": list(_bulk.get("untried") or []),
                         "short_floods": list(_bulk.get("short_floods") or []),
-                        "bulk": True}
+                        "bulk": True})
             # None — пакет не подошёл (ошибка про одну цель): идём поштучно ниже,
             # НЕ теряя целей. Счётчики пакета при этом не применялись.
 
@@ -975,6 +980,7 @@ async def invite_batch(
                 else:
                     ok += 1
                     added_refs.append(ref)
+                    _turn.proof.accepted([(ref, user)], _res)
                 # Пауз между людьми одного батча нет: батч — одно нажатие
                 # (владелец, 16.12.2026). Темп держится паузой между батчами.
             except UserAlreadyParticipantError:
@@ -1127,6 +1133,11 @@ async def invite_batch(
                 else "banned")
         log.warning("invite_batch connect/group error: %s", exc)
         errors.append(f"connect: {str(exc)[:100]}")
+    else:
+        if ok:
+            _settled = await _turn.proof.settle(client, group, {
+                "ok": ok, "already_in": already_in, "untried": user_refs[untried_from:]})
+            ok, already_in, unproven = (_settled[k] for k in ("ok", "already_in", "unproven"))
     finally:
         if _turn is not None:
             _turn.close()
@@ -1143,7 +1154,7 @@ async def invite_batch(
             "flood_wait": flood_wait, "errors": errors,
             "privacy_failed": privacy_failed, "no_rights": no_rights,
             "account_dead": account_dead, "account_dead_reason": account_dead_reason,
-            "added": added_refs, "dead": dead_refs, "already_in": already_in,
+            "added": added_refs, "dead": dead_refs, "already_in": already_in, "unproven": unproven,
             "fail_kinds": fail_kinds,
             "untried": list(user_refs[untried_from:]),
             "short_floods": short_floods}

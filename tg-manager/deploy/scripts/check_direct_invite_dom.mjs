@@ -260,3 +260,57 @@ test('сервер молчит: через тайм-аут карточка г�
   await button(p, 's-directinvite-one', 'Повторить').click();
   await screen(p, 's-directinvite-one').getByText('Готово к отправке').waitFor();
 });
+
+for (const width of [320, 390, 430]) test(`${width}: выбор из базы согласий без ручного ввода`, async t => {
+  const db = fixtures(), asked = [];
+  let sent = null, down = true;
+  const people = Array.from({length: 3}, (_, i) => ({person: '@waiting_reader_number_' + i, source: 'Форма на сайте клуба', at: T - i * 86400, old: i === 2}));
+  const {p, errors} = await open(t, width, (r, method, route, body) => {
+    const q = new URL(r.request().url()).searchParams;
+    if (route === '') return r.fulfill({json: {items: Object.values(db), next: null}});
+    if (route === '/channels') return r.fulfill({json: {channels: [{id: 777, title: channel.title, username: 'club', account: 'Анна'}], max_people: 2}});
+    if (route === '/waiting') {
+      asked.push([q.get('channel_id'), q.get('q'), q.get('after')]);
+      if (down) return r.fulfill({status: 503, json: {error: 'сбой'}});
+      const found = people.filter(x => x.person.includes(q.get('q')));
+      return r.fulfill({json: {items: q.get('after') ? found.slice(2) : found.slice(0, 2), next: found.length > 2 && !q.get('after') ? T + ':x' : null,
+        counts: {waiting: 3, invited: 4, refused: 1, phone: 0}}});
+    }
+    if (route === '/compile') {
+      sent = body;
+      return r.fulfill({json: {ok: true, items: body.people.map((x, row) => ({row, person: x.person, ready: true, problems: [], id: null, open_id: null,
+        consent: {from: 'base', source: 'Форма на сайте клуба'}}))}});
+    }
+  }, !!SHOTS);
+  await p.evaluate(() => openDirectInvites());
+  await button(p, 's-directinvite', 'Новое приглашение').click();
+  const form = screen(p, 's-directinvite-new');
+  await button(p, 's-directinvite-new', 'Выбрать из базы согласий').click();
+  await form.getByText('Сначала выберите чат', {exact: false}).waitFor();
+  assert.equal(asked.length, 0);
+  await p.locator('#diChannel').selectOption('777');
+  await form.getByRole('alert').getByText('Не удалось загрузить').waitFor();
+  down = false;
+  await button(p, 's-directinvite-new', 'Повторить').click();
+  await form.getByText('приглашение сюда уже есть: 4, просили не приглашать: 1', {exact: false}).waitFor();
+  await button(p, 's-directinvite-new', 'Показать ещё').click();
+  const boxes = form.locator('#diBaseList input');
+  await boxes.nth(2).waitFor();
+  await boxes.nth(0).check();
+  await boxes.nth(2).check();
+  await boxes.nth(1).click();
+  assert.deepEqual(await boxes.evaluateAll(xs => xs.map(x => x.checked)), [true, false, true], 'сверх предела не выбирается');
+  assert.equal(await form.locator('#diPeople fieldset').count(), 2, 'пустая строка ввода ушла');
+  assert.equal(await form.locator('#diPeople textarea').count(), 0, 'пояснение писать не нужно');
+  await layout(p, 's-directinvite-new', width);
+  await shot(p, 'base', width);
+  await p.locator('#diBaseQ').fill('number_1');
+  await form.locator('#diBaseList li').nth(1).waitFor({state: 'detached'});
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'diBaseQ', 'поиск не теряет фокус');
+  await button(p, 's-directinvite-new', 'Проверить').click();
+  await button(p, 's-directinvite-new', 'Сохранить и отправить').waitFor();
+  assert.deepEqual(sent.people.map(x => x.person), ['@waiting_reader_number_0', '@waiting_reader_number_2']);
+  await button(p, 's-directinvite-new', 'Убрать').first().click();
+  assert.equal(await form.locator('#diPeople fieldset').count(), 1);
+  assert.deepEqual(errors, []);
+});

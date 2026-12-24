@@ -422,7 +422,7 @@ class TelegramDouble:
                     date=self.clock(), user_id=acc.user_id,
                     action=tl_type("ChannelAdminLogEventActionParticipantInvite")(
                         participant=tl_type("ChannelParticipant")(user_id=uid))))
-        return tl_type("InvitedUsers")(updates=tl_type("Updates")(updates=[], users=[], chats=[ch]),
+        return tl_type("InvitedUsers")(updates=tl_type("Updates")(updates=[], users=[], chats=[ch], date=self.clock()),
                                        missing_invitees=missing)
 
     def leave(self, ch, person) -> None:
@@ -437,6 +437,14 @@ class TelegramDouble:
             raise telethon_error("UserNotParticipantError")
         return tl_type("ChannelParticipants")(participant=tl_type("ChannelParticipant")(
             user_id=uid, date=self.joined.get((ch_id, uid), datetime(2026, 1, 1, tzinfo=timezone.utc))))
+
+    def _on_GetParticipantsRequest(self, acc: FakeAccount, p: dict):
+        ch = p.get("channel")
+        ch_id = int(getattr(ch, "id", None) or getattr(ch, "channel_id", None) or 0)
+        old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        return tl_type("ChannelParticipants")(participants=[
+            tl_type("ChannelParticipant")(user_id=uid, date=self.joined.get((ch_id, uid), old))
+            for uid in self.members.get(ch_id, [])][-int(p.get("limit") or 0):], users=[], chats=[ch])
 
     def _on_GetStateRequest(self, acc: FakeAccount, p: dict):
         return tl_type("State")(date=self.clock())

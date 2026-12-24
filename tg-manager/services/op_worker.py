@@ -10705,6 +10705,7 @@ async def _exec_mass_invite(
 
     total_ok, total_fail = 0, 0
     _already_in_total = 0   # уже были в чате — показываем отдельно, не как инвайт
+    _unproven_total = 0     # часть total_ok: Telegram принял, вступление не проверено
     all_users = list(user_refs)
     all_phones = list(phones)
 
@@ -12099,6 +12100,7 @@ async def _exec_mass_invite(
             ok_n = int(res.get("ok") or 0)
             fail_n = int(res.get("failed") or 0)
             _already_in_total += int(res.get("already_in") or 0)
+            _unproven_total += int(res.get("unproven") or 0)
             # Движок обрывает батч на флуде/закрытой группе — хвост НЕ пробовали.
             # Кого именно не пробовали, движок говорит поимённо (untried): цель,
             # на которой пришёл флуд, Telegram не добавлял и не отклонял. Раньше
@@ -12939,8 +12941,10 @@ async def _exec_mass_invite(
         + _acc_line
         # «Уже в чате» — не новый инвайт: показываем отдельно, чтобы счётчик
         # «добавлено» не был завышен теми, кто и так состоял в чате (жалоба).
-        + (f"\n👥 Уже были в чате: {_already_in_total} — это не новый инвайт, "
-           "лимиты аккаунтов на них не тратились" if _already_in_total else "")
+        + (f"\n👥 Уже были в чате: {_already_in_total} — это не новый инвайт" if _already_in_total else "")
+        + (f"\n❔ Из добавленных не проверено: {_unproven_total}. Telegram принял "
+           "приглашение, но дату вступления показать не смог: человек мог состоять "
+           "в чате и раньше" if _unproven_total else "")
         # «Мать-Дочка» была не видна в отчёте ВООБЩЕ: ни строки о том, что инвайт
         # шёл в расходную группу, ни счётчика ротаций. Ссылка выше при этом —
         # дочерней группы, а подписана как обычная цель, то есть отчёт выглядел

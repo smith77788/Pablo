@@ -127,6 +127,13 @@ def setup_routes(app: web.Application, pool) -> None:
         return {"channels": await store.channels(pool, uid), "max_people": MAX_PEOPLE}
 
     @guard
+    async def direct_invite_waiting(request, uid, body):
+        at, _, person = request.query.get("after", "").partition(":")
+        after = (_number(at, "страница"), person[:64]) if at else None
+        return await store.waiting(pool, uid, _number(request.query.get("channel_id"), "чат"),
+                                   request.query.get("q", "").strip()[:64], after, 30)
+
+    @guard
     async def direct_invite_compile(request, uid, body):
         items = await store.compile_and_save(
             pool, uid, _number(body.get("channel_id"), "чат"), _drafts(body), save=body.get("save") is True)
@@ -190,6 +197,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/direct_invites", direct_invite_list)
     app.router.add_get("/api/miniapp/direct_invites/channels", direct_invite_channels)
+    app.router.add_get("/api/miniapp/direct_invites/waiting", direct_invite_waiting)
     app.router.add_post("/api/miniapp/direct_invites/compile", direct_invite_compile)
     app.router.add_post("/api/miniapp/direct_invites/run", direct_invite_run)
     app.router.add_get("/api/miniapp/direct_invites/{invite_id}", direct_invite_one)

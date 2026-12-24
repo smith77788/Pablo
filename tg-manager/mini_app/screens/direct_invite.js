@@ -352,7 +352,97 @@ function _diModule() {
     const el = document.getElementById('diChannels');
     if (el && DI.form) el.innerHTML = _diChannelsHtml();
   }
-  function diChannelSet(v) { DI.form.channel = Number(v) || 0; diTouched(); _diPutChannels(); document.getElementById('diChannel')?.focus(); }
+  function diChannelSet(v) {
+    const f = DI.form;
+    f.channel = Number(v) || 0;
+    diTouched();
+    if (f.base) { f.base = {q: f.base.q}; _diPutBase(); if (f.channel) diBaseLoad(); }
+    _diPutChannels(); document.getElementById('diChannel')?.focus();
+  }
+
+  // ── Выбор из базы согласий ────────────────────────────────────────────────
+  // Согласие уже записано: источник и дата приходят из базы, писать пояснение не нужно.
+  function _diBaseHtml() {
+    const f = DI.form;
+    if (!f.base) return _diBtn('Выбрать из базы согласий', 'diBaseToggle', []);
+    return '<section class="di-form"><h3 class="di-h">Кто ждёт приглашения</h3>' +
+      (f.channel ? `<label for="diBaseQ">Имя или источник согласия</label><input id="diBaseQ" class="inp" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" value="${esc(f.base.q || '')}" oninput="diDo('diBaseFind',this.value)">` : '') +
+      `<div id="diBaseList" aria-live="polite">${_diBaseListHtml()}</div>${_diBtn('Свернуть базу', 'diBaseToggle', [])}</section>`;
+  }
+  function _diBaseListHtml() {
+    const f = DI.form, b = f.base;
+    if (!f.channel) return '<p class="di-sub">Сначала выберите чат: в списке останутся те, кого туда ещё не приглашали.</p>';
+    if (b.error && !b.items) return _diError(b.error, 'diBaseLoad');
+    if (!b.items) return UI.skeleton(2);
+    const n = b.counts, all = n.waiting + n.invited + n.refused + n.phone;
+    const hidden = [n.invited && 'приглашение сюда уже есть: ' + n.invited, n.refused && 'просили не приглашать: ' + n.refused,
+      n.phone && 'известен только телефон: ' + n.phone].filter(Boolean).join(', ');
+    let h = '';
+    if (!b.items.length) {
+      h = UI.empty(!all ? 'База согласий пуста. Загрузите файл с согласиями на вкладке «Массовый инвайт» или впишите человека ниже.'
+        : n.waiting ? 'По этому запросу никого не нашлось.' : 'В базе не осталось тех, кого можно пригласить в этот чат.');
+    } else {
+      const picked = new Set(f.people.map(p => p.person));
+      h = '<ul class="di-list">' + b.items.map((x, i) => `<li><label class="chk-row di-check"><input type="checkbox"${picked.has(x.person) ? ' checked' : ''} onchange="diDo('diBasePick',${i},this)">` +
+        `<span class="di-why"><b>${esc(_diWho(x.person))}</b><span class="di-sub">${esc(_diBasis(x))}</span></span></label></li>`).join('') + '</ul>';
+      if (b.error) h += `<p class="di-problem is-bad" role="alert">${esc(b.error)}</p>`;
+      if (b.next) h += _diBtn('Показать ещё', 'diBaseLoad', [1]);
+    }
+    return h + (hidden ? `<p class="di-sub">Не показаны: ${esc(hidden)}.</p>` : '');
+  }
+  function _diBasis(x) {
+    return x.source + ', ' + new Date(x.at * 1000).toLocaleDateString('ru-RU', {day: 'numeric', month: 'short', year: 'numeric'}) + (x.old ? ', больше полугода назад' : '');
+  }
+  function _diPutBase(listOnly) {
+    const el = document.getElementById(listOnly ? 'diBaseList' : 'diBase');
+    if (el && DI.form) el.innerHTML = listOnly ? _diBaseListHtml() : _diBaseHtml();
+  }
+  function diBaseToggle() {
+    const f = DI.form;
+    f.base = f.base ? null : {q: ''};
+    _diPutBase();
+    if (f.base && f.channel) diBaseLoad();
+  }
+  function diBaseFind(q) {
+    const b = DI.form?.base;
+    if (!b) return;
+    b.q = q;
+    clearTimeout(b.timer);
+    b.timer = setTimeout(() => { if (DI.form?.base === b) diBaseLoad(); }, 300);
+  }
+  async function diBaseLoad(more) {
+    const f = DI.form, b = f?.base;
+    if (!b || !f.channel) return;
+    const seq = b.seq = (b.seq || 0) + 1;
+    const after = more && b.next ? '&after=' + encodeURIComponent(b.next) : '';
+    b.error = '';
+    try {
+      const d = await api('/api/miniapp/direct_invites/waiting?channel_id=' + f.channel + '&q=' + encodeURIComponent((b.q || '').trim()) + after);
+      if (DI.form?.base !== b || seq !== b.seq) return;
+      b.items = (after ? b.items : []).concat(d.items || []);
+      b.next = d.next || null;
+      b.counts = {waiting: 0, invited: 0, refused: 0, phone: 0, ...d.counts};
+    } catch (e) {
+      if (DI.form?.base !== b || seq !== b.seq) return;
+      b.error = errRu(e, 'База согласий не прочиталась');
+      if (!after) b.items = null;   // прежний список отвечал на другой запрос
+    }
+    _diPutBase(true);
+  }
+  function diBasePick(i, box) {
+    const f = DI.form, x = f.base?.items?.[i];
+    if (!x) return;
+    const rest = f.people.filter(p => p.person !== x.person && (p.person.trim() || p.consent_note.trim()));
+    if (box.checked && rest.length >= DI.max) { box.checked = false; toast(`❗ За один раз не больше ${DI.max} человек`); return; }
+    if (box.checked) rest.push({..._diBlank(), person: x.person, basis: _diBasis(x)});
+    f.people = rest.length ? rest : [_diBlank()];
+    diTouched();
+    _diPutPeople();
+  }
+  function _diPutPeople() {
+    const el = document.getElementById('diPeople');
+    if (el) el.innerHTML = DI.form.people.map(_diPersonHtml).join('');
+  }
 
   // Правка после проверки отменяет её: сохранить можно только проверенное.
   function diTouched() {
@@ -382,10 +472,12 @@ function _diModule() {
     const r = p.result, n = DI.form.people.length;
     const bad = (r?.problems || []).some(x => x.level === 'error');
     let h = `<fieldset class="di-form"><legend>${n > 1 ? 'Человек ' + (i + 1) : 'Кого пригласить'}</legend>` +
+      // Согласие могли убрать из базы, пока форма открыта: тогда нужны слова владельца.
+      (p.basis && !(r?.problems || []).some(x => x.code === 'no_consent') ? `<p class="di-why" id="diPerson${i}" tabindex="-1"><b>${esc(_diWho(p.person))}</b></p><p class="di-sub">Из базы согласий: ${esc(p.basis)}</p>` :
       `<label for="diPerson${i}">@username или id</label>` +
       `<input id="diPerson${i}" class="inp" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" value="${esc(p.person)}"${bad ? ` aria-invalid="true" aria-describedby="diProblem${i}"` : ''} oninput="diDo('diField',${i},'person',this.value)">` +
       `<label for="diNote${i}">Почему человек ждёт приглашения</label>` +
-      `<textarea id="diNote${i}" class="inp" rows="2" maxlength="300" placeholder="Например: попросил добавить в переписке 20 декабря" oninput="diDo('diField',${i},'consent_note',this.value)">${esc(p.consent_note)}</textarea>`;
+      `<textarea id="diNote${i}" class="inp" rows="2" maxlength="300" placeholder="Например: попросил добавить в переписке 20 декабря" oninput="diDo('diField',${i},'consent_note',this.value)">${esc(p.consent_note)}</textarea>`);
     if (r) {
       h += `<div id="diProblem${i}">` + r.problems.map(x => `<p class="di-problem is-${x.level === 'error' ? 'bad' : 'warn'}"><b>${esc(x.text)}.</b> ${esc(x.fix)}</p>`).join('') +
         (r.ready ? `<p class="di-problem is-good">${r.consent?.from === 'base' ? 'Согласие есть в базе: ' + esc(r.consent.source) : 'Можно приглашать'}</p>` : '') +
@@ -393,7 +485,7 @@ function _diModule() {
     }
     if (p.renewed || (r?.problems || []).some(x => x.code === 'prior_invite'))
       h += `<label class="chk-row di-check"><input type="checkbox" ${p.renewed ? 'checked' : ''} onchange="diDo('diField',${i},'renewed',this.checked)"> Человек сам просит пригласить снова</label>`;
-    if (n > 1) h += _diBtn('Убрать', 'diDropPerson', [i]);
+    if (n > 1 || p.basis) h += _diBtn('Убрать', 'diDropPerson', [i]);
     return h + '</fieldset>';
   }
 
@@ -406,7 +498,7 @@ function _diModule() {
     const f = DI.form;
     if (!f) return;
     _diPut('s-directinvite-new', `<div class="di-form" id="diChannels">${_diChannelsHtml()}</div>` +
-      f.people.map(_diPersonHtml).join('') + _diBtn('Добавить ещё человека', 'diAddPerson', []) +
+      `<div id="diBase">${_diBaseHtml()}</div><div id="diPeople">${f.people.map(_diPersonHtml).join('')}</div>` + _diBtn('Добавить ещё человека', 'diAddPerson', []) +
       `<p class="di-problem is-bad" role="alert" id="diFormError">${esc(f.error)}</p>` +
       `<div class="di-actions" id="diFormActions">${_diFormActions()}</div>` +
       '<p class="di-sub">После сохранения приглашение нельзя изменить, только отозвать. Отправит его один выбранный аккаунт: другой его не подменит.</p>');
@@ -478,5 +570,5 @@ function _diModule() {
     await diLoad();
   }
 
-  return {diOpenList, diLoad, diMore, diSendReady, diOpenOne, diOneLoad, diRun, diWithdraw, diRepeatOpen, diRepeatText, diRepeatClose, diRepeatSave, diNew, diChannels, diChannelSet, diTouched, diField, diAddPerson, diDropPerson, diCheck, diSave};
+  return {diOpenList, diLoad, diMore, diSendReady, diOpenOne, diOneLoad, diRun, diWithdraw, diRepeatOpen, diRepeatText, diRepeatClose, diRepeatSave, diNew, diChannels, diChannelSet, diBaseToggle, diBaseFind, diBaseLoad, diBasePick, diTouched, diField, diAddPerson, diDropPerson, diCheck, diSave};
 }

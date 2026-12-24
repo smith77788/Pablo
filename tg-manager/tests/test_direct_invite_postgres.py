@@ -300,3 +300,45 @@ async def test_a_quarantined_account_neither_sends_nor_checks(stand):
     checked = await stand.get(sent["id"])
     assert checked["status"] == "unknown" and "под ограничением" in checked["missing"], checked
     assert stand.invites() == before
+
+
+@pytest.mark.asyncio
+async def test_people_come_from_the_consent_base_without_typing(stand):
+    old, fresh = datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 12, 20, tzinfo=timezone.utc)
+    people = {"@fresh": fresh, "@older": old, "@invited": fresh, "@refused": fresh, "+79990001122": fresh,
+              "@withdrawn": fresh, "@planned": fresh}
+    for i, (target, at) in enumerate(people.items()):
+        stand.tg.person(target)
+        await stand.pool.execute(
+            "INSERT INTO consent_contacts(owner_id, target, source, consented_at, batch_id) VALUES($1,$2,$3,$4,'b')",
+            stand.owner, target, "Анкета" if i else "Форма на сайте", at)
+    await stand.pool.execute(
+        "INSERT INTO consent_contacts(owner_id, target, source, batch_id) VALUES($1,'@stranger','Чужая','b')",
+        stand.owner + 1)
+    await stand.pool.execute("INSERT INTO contact_opt_out(owner_id, target) VALUES($1,'@refused')", stand.owner)
+    [invited], [gone], _ = [await stand.compile(p) for p in ("@invited", "@withdrawn", "@planned")]
+    await stand.run(invited["id"])
+    await stand.call("POST", f"/{gone['id']}/withdraw", {})
+
+    path = f"/waiting?channel_id={stand.chat.id}"
+    got = await stand.call("GET", path)
+    assert [(x["person"], x["source"], x["old"]) for x in got["items"]] == [
+        ("@fresh", "Форма на сайте", False), ("@withdrawn", "Анкета", False), ("@older", "Анкета", True)]
+    assert got["counts"] == {"waiting": 3, "invited": 2, "refused": 1, "phone": 1}, "сумма корзин равна базе"
+    assert [x["person"] for x in (await stand.call("GET", path + "&q=САЙТ"))["items"]] == ["@fresh"]
+    # Страницы: ни пропусков, ни повторов, в том числе у согласий с одной датой.
+    from services.direct_invite import store
+    seen, after = [], None
+    for _ in range(3):
+        page = await store.waiting(stand.pool, stand.owner, stand.chat.id, "", after, 1)
+        seen += [x["person"] for x in page["items"]]
+        if page["next"]:
+            at, _, person = page["next"].partition(":")
+            after = (int(at), person)
+    assert (seen, page["next"]) == (["@fresh", "@withdrawn", "@older"], None)
+    # Выбранного можно пригласить без пояснения: основание взято из базы.
+    [item] = await stand.compile("@fresh", consent_note="")
+    assert item["ready"] and item["consent"]["from"] == "base", item
+    await stand.call("GET", "/waiting?channel_id=1", status=404)
+    await stand.call("GET", "/waiting", status=400)
+    await stand.call("GET", path, uid=stand.owner + 1, status=404)
