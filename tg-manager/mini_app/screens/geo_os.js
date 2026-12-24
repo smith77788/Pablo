@@ -330,9 +330,9 @@ function goMoreRows() { _go.rows += 50; goRender(); }
 
 function _goFresh(n) {
   const busy = _go.view.operations.find(o => o.in_flight);
-  return UI.alert({severity: 'medium', title: `Без свежего ответа Telegram: ${goCount(n, 'ресурс', 'ресурса', 'ресурсов')}`,
+  return `<div class="go-pad">${UI.alert({severity: 'medium', title: `Без свежего ответа Telegram: ${goCount(n, 'ресурс', 'ресурса', 'ресурсов')}`,
     detail: busy ? `Идёт операция №${busy.id}. Экран обновится сам.` : 'Проверка только читает карточки ваших каналов и групп, ничего не меняя.',
-    buttonHtml: busy ? UI.button('Открыть операцию', 'openOpDetail', busy.id) : UI.button('Проверить в Telegram', 'goVerify')});
+    buttonHtml: busy ? UI.button('Открыть операцию', 'openOpDetail', busy.id) : UI.button('Проверить в Telegram', 'goVerify')})}</div>`;
 }
 
 function _goMap() {

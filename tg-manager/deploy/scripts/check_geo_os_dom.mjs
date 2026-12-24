@@ -44,7 +44,7 @@ try {
   await page.waitForFunction(() => window.__appBooted === true);
   await page.evaluate(() => { window.askConfirm = () => Promise.resolve(window.__yes === true); openGeoOs(); });
   const tap = async (text, root = '.screen.show, .mbg.show, #goBar') =>
-    page.locator(root).locator('button:visible', {hasText: text}).first().click();
+    page.locator(root).locator('button:visible, .ui-btn:visible', {hasText: text}).first().click();
   const ready = () => page.waitForFunction(() => !document.querySelector('#s-geoproject.is-busy, #s-geoproject .spin-wrap'));
   const fits = async name => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.screen.show .sub-sb *, .mbg.show .modal *, #goBar:not([hidden]) *')]
     .filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.left < -1); })
