@@ -302,10 +302,7 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
         window = window_label(o["quiet_start"] if o["quiet_start"] is not None else 23,
                               o["quiet_end"] if o["quiet_end"] is not None else 8)
         try:
-            from services import notify_topics  # тема «Статистика», если включены темы
-            await notify_topics.send(pool, bot, uid, "digest",
-                                     build_digest(rows, window, daily=daily),
-                                     parse_mode="HTML")
+            await _send_digest(pool, bot, uid, rows, window, daily=daily)
         except Exception as exc:
             from database.db import _notify_failure_is_permanent
             if not _notify_failure_is_permanent(exc):
@@ -319,6 +316,43 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
                 uid, now_utc)
         sent += 1
     return sent
+
+
+def split_by_topic(rows: list, chosen=None) -> list[tuple[str, list]]:
+    """Сводку — по темам уведомлений: (вид, строки) в порядке тем. ЧИСТАЯ.
+
+    Вид, который владелец оставил в общей ленте (`chosen` без него), остаётся
+    одной общей частью с ключом "" — она уходит в личку, как раньше."""
+    from services import notify_topics as T
+    parts: dict[str, list] = {}
+    for r in rows:
+        cat = T.category_for(r["pref"])
+        if chosen is not None and cat not in chosen:
+            cat = ""
+        parts.setdefault(cat, []).append(r)
+    order = [""] + list(T.CATEGORIES)
+    return [(k, parts[k]) for k in order if k in parts]
+
+
+async def _send_digest(pool, bot, uid: int, rows: list, window: str, *, daily: bool) -> None:
+    """Темы выключены — одна сводка, как раньше. Включены — своя сводка в каждую тему:
+    ночные лиды ждут в «Торговле», ночные сбои — в «Сбоях».
+
+    Сбой на одной из частей поднимается: пачка не отмечается, следующий обход
+    повторит всю сводку (уже доставленные части придут второй раз — дешевле,
+    чем потерять ночные уведомления)."""
+    from services import notify_topics as T
+    settings = await T.load_settings(pool, uid)
+    if not settings:
+        await T.send(pool, bot, uid, "digest", build_digest(rows, window, daily=daily),
+                     parse_mode="HTML")
+        return
+    for cat, part in split_by_topic(rows, settings.get("categories")):
+        # Часть "" — виды, оставленные в общей ленте: в личку без темы.
+        target = (T.Target(chat_id=int(uid)) if not cat else
+                  await T.target_for(pool, bot, uid, "digest", topic=cat, settings=settings))
+        await T.send(pool, bot, uid, "digest", build_digest(part, window, daily=daily),
+                     parse_mode="HTML", target=target)
 
 
 async def _morning_report_carries(pool, uid: int, now_utc: dt.datetime) -> bool:

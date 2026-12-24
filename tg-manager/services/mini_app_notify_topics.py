@@ -1,8 +1,12 @@
 """Темы уведомлений — маршруты мини-аппа (services/notify_topics.py).
 
-GET  /api/miniapp/notify_topics        — настройки, темы, группы-кандидаты, проекты
-POST /api/miniapp/notify_topics        — сохранить режим (off / dm / group) и ветки проектов
+GET  /api/miniapp/notify_topics        — настройки, темы со ссылками, группы-кандидаты, проекты
+POST /api/miniapp/notify_topics        — сохранить режим (off / dm / group), виды и ветки проектов
 POST /api/miniapp/notify_topics/check  — создать темы сейчас и прислать в каждую проверку
+POST /api/miniapp/notify_topics/reset  — забыть темы (удалённые руками создадутся заново)
+
+Группу можно подключить и из самой группы: ссылка «добавить бота» или /topics
+(bot/handlers/notify_topics_setup.py).
 
 Группа — только из тех, где ГЛАВНЫЙ бот админ и которые этот владелец подключил
 (guard_chats пишется при выдаче боту админки). Перед сохранением — живая
@@ -47,6 +51,14 @@ class ApiBot:
         return await self._ok("reopenForumTopic", chat_id=chat_id,
                               message_thread_id=message_thread_id)
 
+    async def pin_chat_message(self, chat_id, message_id, disable_notification=None):
+        return await self._ok("pinChatMessage", chat_id=chat_id, message_id=message_id,
+                              disable_notification=disable_notification)
+
+    async def edit_forum_topic(self, chat_id, message_thread_id, name=None):
+        return await self._ok("editForumTopic", chat_id=chat_id,
+                              message_thread_id=message_thread_id, name=name)
+
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None,
                            message_thread_id=None, **_):
         res = await self._ok("sendMessage", chat_id=chat_id, text=text, parse_mode=parse_mode,
@@ -84,8 +96,19 @@ def normalize(body: dict) -> tuple[dict | None, str | None]:
     per_project = body.get("per_project", True)
     if not isinstance(per_project, bool):
         return None, "Неверное значение «ветки проектов»"
+    cats = body.get("categories")
+    if cats is not None:
+        if not isinstance(cats, list) or not all(isinstance(c, str) for c in cats):
+            return None, "Неверный список видов"
+        unknown = [c for c in cats if c not in T.CATEGORIES]
+        if unknown:
+            return None, "Неизвестный вид уведомлений"
+        if mode != "off" and not cats:
+            return None, "Выберите хотя бы один вид для тем или выключите темы"
+        # Все виды — то же, что «по умолчанию»: новые виды тоже попадут в темы.
+        cats = None if set(cats) == set(T.CATEGORIES) else [c for c in T.CATEGORIES if c in cats]
     return {"mode": mode, "group_chat_id": group if mode == "group" else None,
-            "per_project": per_project}, None
+            "per_project": per_project, "categories": cats}, None
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -121,10 +144,11 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def _settings_row(uid: int) -> dict:
         row = await _safe_fetchrow(pool,
-            "SELECT mode, group_chat_id, group_title, per_project, last_error, last_error_at "
-            "FROM notification_topic_settings WHERE owner_id=$1", uid)
+            "SELECT mode, group_chat_id, group_title, per_project, last_error, last_error_at, "
+            "categories FROM notification_topic_settings WHERE owner_id=$1", uid)
         return row or {"mode": "off", "group_chat_id": None, "group_title": "",
-                       "per_project": True, "last_error": None, "last_error_at": None}
+                       "per_project": True, "last_error": None, "last_error_at": None,
+                       "categories": None}
 
     async def topics_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -132,10 +156,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         s = await _settings_row(uid)
         chat_id = int(s["group_chat_id"]) if s["mode"] == "group" and s["group_chat_id"] else uid
-        made = await _safe_fetch(pool,
-            "SELECT topic_key, title FROM notification_topic_threads "
-            "WHERE owner_id=$1 AND chat_id=$2 ORDER BY created_at", uid, chat_id)
+        made = await T.list_threads(pool, uid, chat_id)
         uname = await _main_username()
+        chosen = T.parse_categories(s.get("categories"))
+        groups = await _groups(uid)
+        if s["mode"] == "group" and s["group_chat_id"] and not any(
+                g["chat_id"] == int(s["group_chat_id"]) for g in groups):
+            # Группа подключена командой /topics и не числится в «Модераторе чатов».
+            groups.append({"chat_id": int(s["group_chat_id"]),
+                           "title": s.get("group_title") or str(s["group_chat_id"])})
         projects, projects_total = await _projects(uid)
         at = s.get("last_error_at")
         return _json_resp({
@@ -144,10 +173,13 @@ def setup_routes(app: web.Application, pool) -> None:
             "group_title": s.get("group_title") or "", "per_project": bool(s["per_project"]),
             "last_error": s.get("last_error"),
             "last_error_at": at.isoformat() if hasattr(at, "isoformat") else None,
-            "categories": [{"key": k, "title": v[0], "hint": T.CATEGORY_HINTS.get(k, "")}
+            "categories": [{"key": k, "title": v[0], "hint": T.CATEGORY_HINTS.get(k, ""),
+                            "on": chosen is None or k in chosen}
                            for k, v in T.CATEGORIES.items()],
-            "topics": [{"key": r["topic_key"], "title": r["title"]} for r in made],
-            "groups": await _groups(uid),
+            "topics": [{"key": t["key"], "title": t["title"],
+                        "url": T.topic_link(s["mode"], chat_id, t["thread_id"], uname)}
+                       for t in made] if s["mode"] != "off" else [],
+            "groups": groups,
             "projects": projects, "projects_total": projects_total,
             "dm_available": await _dm_topics_available(_main_call),
             "bot_username": uname,
@@ -206,6 +238,10 @@ def setup_routes(app: web.Application, pool) -> None:
                             "Bot Settings → Threaded Mode, либо выберите группу с темами", 400)
         if cfg["mode"] == "group":
             groups = {g["chat_id"]: g["title"] for g in await _groups(uid)}
+            cur = await _settings_row(uid)
+            if (cur.get("mode") == "group" and cur.get("group_chat_id")
+                    and int(cur["group_chat_id"]) == cfg["group_chat_id"]):
+                groups.setdefault(cfg["group_chat_id"], cur.get("group_title") or "")
             if cfg["group_chat_id"] not in groups:
                 return _err("Эта группа не подключена: добавьте в неё бота администратором", 400)
             refusal = await _check_group(uid, cfg["group_chat_id"])
@@ -215,12 +251,15 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             await pool.execute(
                 "INSERT INTO notification_topic_settings "
-                "  (owner_id, mode, group_chat_id, group_title, per_project, last_error, updated_at) "
-                "VALUES ($1, $2, $3, $4, $5, NULL, now()) "
+                "  (owner_id, mode, group_chat_id, group_title, per_project, categories, "
+                "   last_error, updated_at) "
+                "VALUES ($1, $2, $3, $4, $5, $6::text[], NULL, now()) "
                 "ON CONFLICT (owner_id) DO UPDATE SET mode=EXCLUDED.mode, "
                 "  group_chat_id=EXCLUDED.group_chat_id, group_title=EXCLUDED.group_title, "
-                "  per_project=EXCLUDED.per_project, last_error=NULL, updated_at=now()",
-                uid, cfg["mode"], cfg["group_chat_id"], title[:200], cfg["per_project"])
+                "  per_project=EXCLUDED.per_project, categories=EXCLUDED.categories, "
+                "  last_error=NULL, updated_at=now()",
+                uid, cfg["mode"], cfg["group_chat_id"], title[:200], cfg["per_project"],
+                cfg["categories"])
         except Exception:
             log.exception("notify_topics save uid=%s", uid)
             return _err("Не удалось сохранить", 500)
@@ -239,9 +278,11 @@ def setup_routes(app: web.Application, pool) -> None:
         bot = ApiBot(_main_call)
         chat_id = uid if settings["mode"] == "dm" else int(settings["group_chat_id"])
         sent = 0
+        chosen = settings.get("categories")
         for key, (title, _color) in T.CATEGORIES.items():
-            text = (f"🔔 <b>{title}</b>\nСюда будут приходить: "
-                    f"{T.CATEGORY_HINTS.get(key, '')}.")
+            if chosen is not None and key not in chosen:
+                continue
+            text = f"✅ <b>Проверка темы «{title}»</b>: уведомления сюда доходят."
             try:
                 for attempt in (1, 2):
                     thread_id = await T.ensure_thread(pool, bot, uid, chat_id, "c:" + key)
@@ -264,4 +305,22 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/notify_topics", topics_get)
     app.router.add_post("/api/miniapp/notify_topics", topics_save)
+    async def topics_reset(request: web.Request) -> web.Response:
+        """Забыть темы текущего места: удалённые руками создадутся заново."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        T.invalidate(uid)
+        settings = await T.load_settings(pool, uid)
+        if not settings:
+            return _err("Темы выключены — забывать нечего", 400)
+        chat_id = uid if settings["mode"] == "dm" else int(settings["group_chat_id"])
+        try:
+            n = await T.forget_threads(pool, uid, chat_id)
+        except Exception:
+            log.exception("notify_topics reset uid=%s", uid)
+            return _err("Не удалось сбросить темы", 500)
+        return _json_resp({"ok": True, "forgotten": n})
+
     app.router.add_post("/api/miniapp/notify_topics/check", topics_check)
+    app.router.add_post("/api/miniapp/notify_topics/reset", topics_reset)
