@@ -320,3 +320,91 @@ def clone_params(op_type: str | None, params: Any, changes: Any) -> dict:
         else:
             out[key] = bool(val is True or str(val).lower() in ("1", "true", "yes"))
     return out
+
+
+# ── Параметры DM-кампании ──────────────────────────────────────────────────
+#
+# Операция рассылки в ЛС несёт в params только campaign_id: текст, аудитория,
+# лимиты и отправители живут в строке dm_campaigns. Поэтому карточка такой
+# операции показывала «Параметров для показа нет», хотя владелец запускал
+# вполне определённый текст по определённому списку. Хендлер читает строку
+# кампании (со скоупом владельца) и отдаёт её сюда.
+
+_DM_TARGET_RU = {
+    "all_bots": "все подписчики ботов", "bot_users": "подписчики бота",
+    "cohort": "когорта по активности", "contacts": "все контакты",
+    "segment": "сегмент контактов", "parsed_audience": "аудитория парсера",
+    "import_list": "свой список", "crm": "CRM-контакты (устар.)",
+}
+_DM_PACE_RU = {"slow": "медленно", "normal": "обычно", "fast": "быстро",
+               "max": "максимально быстро", "auto": "автоматически по состоянию флота"}
+_DM_COHORT_RU = {"hot": "горячие (активны за сутки)", "warm": "тёплые (за неделю)",
+                 "cold": "холодные (за месяц)", "lost": "ушедшие (больше месяца)"}
+_DM_GENDER_RU = {"m": "мужчины", "f": "женщины"}
+
+
+def _dm_recipient(item: Any) -> str | None:
+    if isinstance(item, dict):
+        uname = str(item.get("username") or "").strip().lstrip("@")
+        if uname:
+            return "@" + uname
+        uid = _as_int(item.get("user_id"))
+        return str(uid) if uid and uid > 0 else None
+    s = str(item or "").strip()
+    return s or None
+
+
+def describe_dm_campaign(campaign: Any, account_names: dict | None = None,
+                         daily_cap_default: int | None = None) -> list[dict]:
+    """[{label, value}] параметров DM-кампании для карточки её операции.
+
+    campaign — строка dm_campaigns (name, text_template, target_type,
+    total_targets, params). Секреты и служебные отметки не показываются.
+    """
+    if not isinstance(campaign, dict):
+        return []
+    params = campaign.get("params") or {}
+    if isinstance(params, str):
+        import json as _json
+        try:
+            params = _json.loads(params)
+        except (TypeError, ValueError):
+            params = {}
+    if not isinstance(params, dict):
+        params = {}
+    out: list[dict] = []
+
+    def add(label: str, value: str | None) -> None:
+        if value:
+            out.append({"label": label, "value": value})
+
+    add("Кампания", _short(campaign.get("name") or "", 80) or None)
+    add("Текст", _fmt("text", campaign.get("text_template")))
+    if params.get("media_url"):
+        add("Медиа", "приложено к сообщению")
+    ttype = str(campaign.get("target_type") or "")
+    add("Аудитория", _DM_TARGET_RU.get(ttype) or (ttype or None))
+    if ttype == "cohort":
+        add("Когорта", _DM_COHORT_RU.get(str(params.get("cohort_type") or "warm")))
+    if params.get("gender_filter") in _DM_GENDER_RU:
+        add("Пол", _DM_GENDER_RU[params["gender_filter"]])
+    items = params.get("import_list")
+    if ttype == "import_list" and isinstance(items, list):
+        add("Список", _fmt("list", [x for x in map(_dm_recipient, items) if x]))
+    total = _as_int(campaign.get("total_targets"))
+    if total and total > 0:
+        add("Получателей", str(total))
+    cap = _as_int(params.get("per_account_daily"))
+    if cap and cap > 0:
+        add("Лимит ЛС в день на аккаунт", str(cap))
+    else:
+        add("Лимит ЛС в день на аккаунт",
+            "подбирается системой для каждого аккаунта"
+            + (f", новым — не больше {daily_cap_default}" if daily_cap_default else ""))
+    add("Темп", _DM_PACE_RU.get(str(params.get("pace") or "normal")))
+    add("Ночью", "не пишем (по часовому поясу прокси аккаунта)"
+        if params.get("quiet_hours", True) is not False else "пишем и ночью")
+    add("Имя, если неизвестно", _fmt("text", params.get("name_fallback")))
+    acc = _fmt("account_list", params.get("account_ids"), account_names)
+    add("Отправители", acc or "весь живой флот")
+    return out
