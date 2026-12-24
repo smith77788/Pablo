@@ -64,6 +64,9 @@
   "screens/flood_guard.js": 5786,
   "screens/flows.js": 10422,
   "screens/funnel_edit.js": 2029,
+  "screens/geo_os.js": 10702,
+  "screens/geo_os_design.js": 8942,
+  "screens/geo_os_plan.js": 7013,
   "screens/geo_picker.js": 7974,
   "screens/growth_plan.js": 6965,
   "screens/home_screen.js": 2968,
@@ -128,5 +131,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1176000
+ "total": 1199800
 }
