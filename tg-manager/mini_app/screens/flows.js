@@ -64,7 +64,8 @@ function _flwApi() {
     const items = d.items || [];
     const intro = '<div style="color:var(--hint);font-size:var(--fs-sm);margin:4px 0 12px;line-height:1.5">' +
       'Соберите цепочку из модулей: когда что-то случилось — проверить условие и сделать действия ' +
-      'в CRM, боте или другой системе. Без ИИ, токены не тратятся.</div>';
+      'в CRM, боте или другой системе. Без ИИ, токены не тратятся.</div>' +
+      '<button type="button" class="btn btn-s" style="width:100%;margin-bottom:12px;white-space:normal" onclick="openSpaces()">🧬 Спроектировать сообщество словами</button>';
     if (!items.length) {
       box.innerHTML = intro + empty('🧩', 'Цепочек пока нет',
         'Начните с готовой — например, «новый заказ → уведомить меня, тег и сделка»',

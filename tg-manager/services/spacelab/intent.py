@@ -19,7 +19,7 @@ from services.spacelab import registry as rg
 MIN_TEXT, MAX_TEXT = 10, 3000
 _NEG = re.compile(r"\b(?:без|нет|никак\w+|не нуж\w+|не надо|кроме|исключ\w+|запре[тщ]\w*)\b", re.I)
 # «отзывы и вакансии не нужны»: отрицание стоит после, до ближайшего знака.
-_NEG_AFTER = re.compile(r"^(?:\s+[\w-]+){0,4}?\s+не\s+(?:нуж\w+|надо|будет)\b", re.I)
+_NEG_AFTER = re.compile(r"^(?:\s+[\w-]+){0,4}?\s+(?:не\s+(?:нуж\w+|надо|будет)|запрещ\w+)\b", re.I)
 # Отрицание действует до конца предложения или до слова, которое начинает новое желание.
 _NEG_END = re.compile(r"[.;:!?\n]|\b(?:но|нуж(?:ен|на|но|ны)|хочу|есть|добав\w*|сделай\w*|плюс|также|зато|с)\b", re.I)
 _LIMIT = re.compile(r"(?:не больше|не более|до|максимум)\s+(\d{1,2})\s+(?:раздел|тем)\w*", re.I)
@@ -91,6 +91,46 @@ def _where(text: str, a: int, b: int) -> str:
     return text[a:b]
 
 
+# Своя тема — короткое название, а не действие («соседи помогают»), не признак
+# («дружелюбный») и не пожелание к настройкам («строгая модерация», «фото»).
+_VERB = re.compile(r"\b(?!как|вкус|цен|мат|чат|сад)\w{2,}(?:ют|ут|ат|ят|ет|ёт|ит|им|ем|ать|ять|ить|еть|уть|ться|тся|емся|имся)\b", re.I)
+_NOT_TOPIC = re.compile(r"спам|реклам|флуд|оффтоп|ссыл|запре[щт]|модерац|модератор|строг|фото|видео|язык|стил[ьея]|дизайн|оформлен|участник|уютн|атмосфер|"
+                        r"^(?:раз|кажд|по|без|не|очень|чтоб|если|когда|только|всё|все|бесплатн|платн)\b", re.I)
+_ADJ = re.compile(r"^\w+(?:ый|ий|ой|ая|яя|ое|ее|ые|ие)$", re.I)
+MAX_OWN = 12
+
+
+def _short_name(raw: str, most: int) -> str:
+    """Слова владельца, если их можно поставить названием раздела, иначе пусто."""
+    name = re.sub(r"^(?:(?:и|а|ещё|еще|также|плюс|есть|где|раздел\w*|тем[аы]|про|хочу|нужн\w+)\s+)+", "", raw.strip(), flags=re.I)
+    name = re.sub(r"\s+(?:раздел|тема|чат)$", "", name, flags=re.I).strip(" -—«»\"")
+    words = name.split()
+    if not 1 <= len(words) <= most or not 3 <= len(name) <= 48 or _NOT_TOPIC.search(name) or _VERB.search(name):
+        return ""
+    if name.isdigit() or (len(words) == 1 and _ADJ.match(name)):
+        return ""
+    return name[0].upper() + name[1:]
+
+
+def _own_topics(space: dict[str, Any], text: str, used: list[tuple[int, int]]) -> None:
+    """Перечисленное владельцем, но не похожее на известные разделы, — его собственные темы."""
+    limit = space["meta"]["max_sections"]
+    n = 0
+    for a, b in _clauses(text)[1:]:
+        if n >= MAX_OWN or any(x < b and a < y for x, y in used):
+            continue
+        name = _short_name(text[a:b], 5)
+        if not name or _negated(text, a, b):
+            continue
+        # Общий чат добавится сам, поэтому место под него оставляем.
+        if limit and len(md.children(space, "section")) + 1 >= limit:
+            break
+        n += 1
+        used.append((a, b))
+        space["nodes"][f"s:own_{n}"] = check.section_node("topic", f"own_{n}", 50.0 + n, "intent", f"ваша тема: «{text[a:b].strip()}»")
+        space["nodes"][f"s:own_{n}"].update(title=name, purpose=f"Обсуждаем: {name[0].lower() + name[1:]}.")
+
+
 def compile_text(text: str, lang: str = "") -> dict[str, Any]:
     """→ {space, unclear, conflicts, assumed}. Ничего не сохраняет."""
     text = (text or "").replace("\x00", "").strip()
@@ -153,16 +193,24 @@ def compile_text(text: str, lang: str = "") -> dict[str, Any]:
 
     order = sorted(found, key=lambda k: found[k][0])
     lead = [k for k in ("rules", "news") if k in order]
+    first = (_clauses(text) or [(0, 0)])[0][1]      # первый кусок — о чём сообщество, а не раздел
+    taken_names: set[str] = set()
     if "chat" in order:
         order.remove("chat")
         order.append("chat")
     for pos, key in enumerate(lead + [k for k in order if k not in lead], 1):
         skey = "hq" if key == "rules" else key
         nodes[f"s:{skey}"] = check.section_node(key, skey, float(pos), "intent", f"«{found[key][1]}»")
+        # Называем раздел словами владельца: «барахолка», а не «Предложения».
+        own = "" if key in ("rules", "chat") or found[key][0] < first else _short_name(found[key][1], 3)
+        if own and own.lower() not in taken_names:
+            nodes[f"s:{skey}"]["title"] = own
+            taken_names.add(own.lower())
     for i, (key, (_, quote)) in enumerate(sorted(roles.items(), key=lambda r: r[1][0]), 1):
         why = {"src": "intent", "text": f"«{quote}»"} if quote else \
             {"src": "derived", "text": "новички есть в любом сообществе"}
         nodes[f"r:{key}"] = md.make_node("persona", key=key, pos=float(i), why=why, role=key)
+    _own_topics(space, text, used)
     conflicts = _close(space, banned)
     title = space["meta"]["title"]
     nodes["group"]["title"] = title

@@ -542,6 +542,7 @@ GET /api/miniapp/spaces/{pid}
 GET /api/miniapp/spaces/{pid}/advice
 GET /api/miniapp/spaces/{pid}/fact/history
 GET /api/miniapp/spaces/{pid}/history
+GET /api/miniapp/spaces/{pid}/life
 GET /api/miniapp/spaces/{pid}/script
 GET /api/miniapp/stars
 GET /api/miniapp/stars/experiment/{exp_id}
@@ -1094,6 +1095,7 @@ HEAD /api/miniapp/spaces/{pid}
 HEAD /api/miniapp/spaces/{pid}/advice
 HEAD /api/miniapp/spaces/{pid}/fact/history
 HEAD /api/miniapp/spaces/{pid}/history
+HEAD /api/miniapp/spaces/{pid}/life
 HEAD /api/miniapp/spaces/{pid}/script
 HEAD /api/miniapp/stars
 HEAD /api/miniapp/stars/experiment/{exp_id}
