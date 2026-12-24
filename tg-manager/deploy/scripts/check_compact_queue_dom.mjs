@@ -155,6 +155,9 @@ try {
       const cat=page.getByRole('combobox',{name:'Категория уведомлений'});
       await cat.selectOption('reports');
       await page.waitForFunction(()=>document.querySelector('#nfCategory')?.value==='reports');
+      // Значение в списке меняется сразу, а запрос ленты уходит следом: читать
+      // последний запрос до его прихода — гонка (красная часть 2 в CI #957).
+      for (let i=0; i<50 && filters.at(-1)?.pref!=='reports'; i++) await page.waitForTimeout(100);
       assert.deepEqual(filters.at(-1),{pref:'reports',unreadOnly:false});
       const summary=page.locator('#nf-summary-'+exactId);
       assert.equal(await page.getByText('Последняя строка.',{exact:false}).isVisible(),false);
