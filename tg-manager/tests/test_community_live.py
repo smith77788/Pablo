@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+
+import pytest
 
 from services import community_live as live
 
@@ -19,7 +22,14 @@ def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-def setup_function(_):
+@pytest.fixture(autouse=True)
+def isolated_clock_and_rate_limits(monkeypatch):
+    # These tests exercise the reply path after its startup cooldown. Hosted
+    # runners may have a cold monotonic clock; keep the test clock independent
+    # of machine uptime without changing any production cooldown.
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+    live.reset_rate_limits()
+    yield
     live.reset_rate_limits()
 
 
