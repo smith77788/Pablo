@@ -7,7 +7,7 @@
 
 function goSteps() {
   return {
-    ready: {ready: 'Готово к созданию', blocked: 'Есть конфликт', waits: 'Ждёт другого ресурса', manual: 'Решить вручную'},
+    ready: {ready: 'Готово к запуску', blocked: 'Есть конфликт', waits: 'Ждёт другого ресурса', manual: 'Решить вручную'},
     stages: {intent: '📝', approval: '🤝', queued: '⏳', partial: '◐', error: '✕', unknown: '?', actual: '✓', void: '⊘'},
     stageRu: {intent: 'намерение', approval: 'подтверждение', queued: 'в очереди', partial: 'частично', error: 'ошибка',
             unknown: 'неизвестно', actual: 'факт', void: 'аннулировано'},
@@ -20,13 +20,23 @@ function goBatch(batch) { _go.batch = batch; goRender(); }
 
 // Подтвердить можно только сохранённую версию, поэтому выбор считается от неё.
 function _goChosen() {
-  const {plan, scout} = _go.view;
-  return _go.batch === 'scout' && scout.useful ? scout.addresses
-    : plan.changes.filter(c => c.readiness === 'ready' && c.action === 'create').map(c => c.address);
+  const {plan, scout} = _go.view, batch = _goBatchNow();
+  return batch === 'scout' ? scout.addresses
+    : plan.changes.filter(c => c.readiness === 'ready' && (c.action === 'update') === (batch === 'edits')).map(c => c.address);
+}
+
+// Правки созданных ресурсов подтверждаются отдельно: переименование не должно
+// уехать заодно с созданием.
+function _goBatchNow() {
+  const {plan, scout} = _go.view, want = _go.batch;
+  if (plan.edits && (want === 'edits' || !plan.creates)) return 'edits';
+  return scout.useful && want !== 'all' ? 'scout' : 'all';
 }
 
 function goPlan() {
-  const p = _go, {plan, scout, approval} = p.view, chosen = _goChosen();
+  const p = _go, {plan, scout, approval} = p.view, chosen = _goChosen(), batch = _goBatchNow();
+  const batches = [...(scout.useful ? [{value: 'scout', label: `Разведка: ${scout.size}`}] : []),
+    ...(plan.creates ? [{value: 'all', label: `Создать: ${plan.creates}`}] : []), ...(plan.edits ? [{value: 'edits', label: `Изменить: ${plan.edits}`}] : [])];
   if (!plan.total) return `<div class="go-pad">${UI.empty('План появится, когда в проекте будут города и компоненты.')}
     <div class="go-actions">${goBtn('Собрать сеть', 'btn btn-p', 'goPane', 'design')}</div></div>`;
   const live = approval?.status === 'approved' && !p.draft;
@@ -34,12 +44,13 @@ function goPlan() {
       ${approval?.status === 'void' ? UI.alert({severity: 'medium', title: `Подтверждение №${approval.id} аннулировано`, detail: approval.void_reason}) : ''}
       ${plan.violations.map(v => UI.alert({severity: 'high', title: v.text, detail: 'Пока правило нарушено, план подтвердить нельзя.',
         buttonHtml: UI.button('Варианты решения', 'goPane', 'check')})).join('')}
-      ${plan.counts.ready ? `${scout.useful ? UI.segmented([{value: 'scout', label: `Разведка: ${scout.size}`}, {value: 'all', label: `Всё: ${plan.counts.ready}`}], p.batch, 'goBatch') : ''}
-        ${scout.useful && p.batch === 'scout' ? `<p class="go-dim">Эти ${goCount(scout.size, 'ресурс', 'ресурса', 'ресурсов')} проверят все виды риска сразу (${scout.risks}): каждый аккаунт, страну, компонент и язык.
+      ${plan.counts.ready ? `${batches.length > 1 ? UI.segmented(batches, batch, 'goBatch') : ''}
+        ${batch === 'edits' ? '<p class="go-dim">Правки уже созданных каналов и групп. Перед каждой карточка сверяется с Telegram: если её успели изменить, она не трогается.</p>' : ''}
+        ${batch === 'scout' ? `<p class="go-dim">Эти ${goCount(scout.size, 'ресурс', 'ресурса', 'ресурсов')} проверят все виды риска сразу (${scout.risks}): каждый аккаунт, страну, компонент и язык.
           ${scout.naive_covers < scout.risks ? `Первые ${scout.size} по списку проверили бы ${scout.naive_covers}.` : ''}</p>` : ''}
         ${p.draft ? UI.alert({title: 'План посчитан по черновику', detail: 'Подтверждается только сохранённая версия.', buttonHtml: UI.button('Сохранить версию', 'goSave')})
-          : plan.can_approve ? `<div class="go-actions">${goBtn(`Подтвердить: ${chosen.length}`, 'btn btn-p', 'goApprove')}</div>
-            <p class="go-dim">Подтверждение ничего не создаёт. Запуск — отдельным нажатием.</p>` : ''}`
+          : batch === 'edits' || plan.can_approve ? `<div class="go-actions">${goBtn(`Подтвердить: ${chosen.length}`, 'btn btn-p', 'goApprove')}</div>
+            <p class="go-dim">Подтверждение ничего не меняет в Telegram. Запуск — отдельным нажатием.</p>` : ''}`
         : plan.changes.length ? '' : UI.ok('Сеть соответствует проекту: менять нечего.')}`;
   const picked = new Set(live ? approval.addresses : chosen);
   return `<div class="go-pad">
@@ -50,17 +61,22 @@ function goPlan() {
       return rows.length ? `<details class="go-fold go-pad"${k === 'ready' || rows.length < 6 ? ' open' : ''}><summary>${goSteps().ready[k]}: ${UI.num(rows.length)}</summary>
         <div class="go-list">${rows.slice(0, max).map(c => `<button type="button" class="go-row" onclick="${UI.call('goNode', goAddr(c.address))}">
           <span class="go-row-ico" aria-hidden="true">${goWords().kinds[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
-          <span class="go-dim">${UI.esc(c.conflicts[0]?.text || (k === 'ready' ? p.view.accounts[c.account]?.label || c.status : c.status))}</span></span>
+          <span class="go-dim">${UI.esc(c.conflicts[0]?.text || (k === 'ready' && c.action === 'create' ? p.view.accounts[c.account]?.label || c.status : c.status))}</span></span>
           ${picked.has(c.address) ? '<span class="go-tag is-good">в партии</span>' : ''}<span class="chev">›</span></button>`).join('')}</div>
         ${UI.more({shown: Math.min(max, rows.length), total: rows.length, fn: 'goMoreRows'})}</details>` : '';
     }).join('')}
     <p class="go-dim go-pad">Соответствуют проекту: ${UI.num(plan.kept)} из ${UI.num(plan.total)}. Отпечаток плана ${plan.digest.slice(0, 10)}.</p>`;
 }
 
+function _goSplit(a) {
+  const edits = a.addresses.map(x => _go.changes.get(x)).filter(c => c?.action === 'update');
+  return {edits, creates: a.addresses.length - edits.length};
+}
+
 function _goApproved(a) {
   return `<div class="go-proof is-confirmed"><b>Подтверждено: ${goCount(a.addresses.length, 'ресурс', 'ресурса', 'ресурсов')}</b>
       <div class="go-dim">Версия ${a.version_no}, ${ago(a.approved_at)}. Ещё ничего не запущено.</div></div>
-    <div class="go-actions">${goBtn('Запустить создание', 'btn btn-p', 'goLaunch', a.id)}${goBtn('Проверить план', 'btn btn-s', 'goReproduce', a.id)}</div>`;
+    <div class="go-actions">${goBtn(_goSplit(a).edits.length ? 'Запустить правки' : 'Запустить создание', 'btn btn-p', 'goLaunch', a.id)}${goBtn('Проверить план', 'btn btn-s', 'goReproduce', a.id)}</div>`;
 }
 
 function _goLaunched(a) {
@@ -78,7 +94,10 @@ async function goApprove() {
 
 async function goLaunch(id) {
   const p = _go, a = p.view.approval;
-  if (!await askConfirm(`Создать в Telegram ресурсов: ${a.addresses.length}? Каждый получит аватар и первый пост. Удалить созданное можно будет только вручную.`)) return;
+  const {edits, creates} = _goSplit(a), moved = edits.filter(c => !c.reversible).length;
+  if (!await askConfirm([creates ? `Создать в Telegram ресурсов: ${creates}? Каждый получит аватар и первый пост. Удалить созданное можно будет только вручную.` : '',
+    edits.length ? `Изменить в Telegram ресурсов: ${edits.length}? Подписчики сразу увидят новое оформление.` : '',
+    moved ? `У ${moved} сменится адрес: старые ссылки перестанут работать.` : ''].filter(Boolean).join(' '))) return;
   if (await goSend(`/api/miniapp/geo_os/${_go.id}/launch`, {approval_id: id}, '⏳ Передано в очередь операций')) _goLoad(p);
 }
 
@@ -90,7 +109,7 @@ async function goReproduce(id) {
     txt('goSheetBody', `${d.same ? UI.ok('План пересобран из сохранённых проекта и фактов и совпал полностью.')
       : UI.alert({severity: 'high', title: 'Пересобранный план не совпал', detail: 'Правила сборки с тех пор изменились. Запуск такого плана закрыт.'})}
       <div class="go-list">${d.changes.map(c => `<div class="go-row"><span class="go-row-ico">${goWords().kinds[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
-        <span class="go-dim">${c.payload.planned_username ? '@' + UI.esc(c.payload.planned_username) + ' · ' : ''}${UI.esc(p.view.accounts[c.account]?.label || '')}</span></span></div>`).join('')}</div>`);
+        <span class="go-dim">${c.action === 'update' ? UI.esc(c.status) + ' · ' : c.payload.planned_username ? '@' + UI.esc(c.payload.planned_username) + ' · ' : ''}${UI.esc(p.view.accounts[c.account]?.label || '')}</span></span></div>`).join('')}</div>`);
   } catch (e) { txt('goSheetBody', errHtml(errRu(e, 'План не проверен'), retryCall('goReproduce', id))); }
 }
 
@@ -248,4 +267,10 @@ async function goArchive() {
     back();
     openGeoOs();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Проект не убран')); }
+}
+
+// Спросить Telegram о ресурсах без свежего ответа. Только чтение, поэтому без подтверждения плана.
+async function goVerify() {
+  const p = _go;
+  if (await goSend(`/api/miniapp/geo_os/${p.id}/verify`, {}, '⏳ Проверка поставлена в очередь')) _goLoad(p);
 }

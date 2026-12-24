@@ -21,6 +21,9 @@ from services.geo_os import model, twin
 READINESS = ("ready", "waits", "blocked", "manual")
 _PRESENT = ("exists", "confirmed")
 _IN_FLIGHT = ("queued", "running")
+# Что продукт меняет сам у каналов и групп. Права и боты остаются за владельцем.
+EDITABLE = ("name", "about", "username")
+_CARD = {"name": "title", "about": "about", "username": "username"}
 TITLE_LIMIT = {"channel": 128, "group": 128, "bot": 64}
 
 
@@ -140,6 +143,38 @@ def _consequence(r: model.Resource) -> str:
     return f"Появится новый объект.{extra} Отмена плана его не удалит: только вручную в Telegram."
 
 
+def _edit(r: model.Resource, obj: dict, drift: list[dict], facts: dict, duplicates: list[dict]) -> dict:
+    """Правка существующего объекта: что изменится, кем и чем это грозит."""
+    fields = [f for f in drift if f["field"] in EDITABLE] if r.kind != "bot" else []
+    own = {f["field"] for f in fields}
+    out = {"action": "update", "fields": drift, "reason": "Объект отличается от проекта", "reversible": "username" not in own,
+           "rights": "Право менять данные объекта"}
+    if not fields:
+        return {**out, "readiness": "manual", "reversible": True,
+                "consequence": "Продукт этого не меняет: права и данные ботов правятся в Telegram.",
+                "status": "Измените в Telegram или обновите проект под факт"}
+    account = facts["accounts"].get(str(obj["acc_id"])) if obj["acc_id"] else None
+    # Мешает только то, что относится к меняемым полям: повтор названия не
+    # запрещает поправить описание.
+    conflicts = [c for c in _content_conflicts(r, facts["taken"]) + duplicates if c["code"].split("_")[0] in own]
+    if not account or not account["usable"]:
+        why = account["reason"] if account else "не найден"
+        conflicts.append(_conflict("editor_unavailable", f"Аккаунт, который ведёт объект, недоступен: {why}", [r.address]))
+    elif obj["right"] == "none":
+        conflicts.append(_conflict("editor_rights", "У аккаунта нет прав администратора в этом объекте", [r.address]))
+    busy = facts.get("syncing", {}).get(r.address)
+    old = next((f["have"] for f in fields if f["field"] == "username"), "")
+    return {
+        **out, "account": obj["acc_id"], "conflicts": conflicts,
+        "readiness": "blocked" if conflicts else "waits" if busy else "ready",
+        "consequence": "Подписчики сразу увидят новое оформление; прежние значения сохранятся в журнале."
+                       + (f" Старая ссылка @{old} перестанет работать, и её сможет занять кто угодно." if old else ""),
+        "status": "Есть конфликт" if conflicts else f"Меняется операцией №{busy}" if busy
+        else "; ".join(f"{f['label']}: «{f['have'] or 'пусто'}» → «{f['want'] or 'пусто'}»" for f in fields)[:300],
+        "edit": {"have": {_CARD[f["field"]]: f["have"] for f in fields}, "want": {_CARD[f["field"]]: f["want"] for f in fields}},
+    }
+
+
 def compile_plan(design: dict, facts: dict) -> dict:
     resources = model.expand(design)
     by_address = {r.address: r for r in resources}
@@ -157,7 +192,7 @@ def compile_plan(design: dict, facts: dict) -> dict:
             load[target["account_id"]] += 1
     assigner = _Assigner(design, facts, load)
 
-    changes, kept = [], 0
+    changes, kept, edits = [], 0, 0
     ready: set[str] = set()
     for r in resources:
         ev, binding = evidence[r.address], bindings.get(r.address)
@@ -170,13 +205,9 @@ def compile_plan(design: dict, facts: dict) -> dict:
             if not drift:
                 kept += 1
                 continue
-            changes.append({**base, "action": "update", "readiness": "manual", "fields": drift,
-                            "reason": "Объект отличается от проекта",
-                            "rights": "Право менять данные объекта",
-                            "consequence": "Подписчики увидят новое оформление. Прежние значения "
-                                           "сохранены в этой строке, вернуть их можно вручную.",
-                            "reversible": True,
-                            "status": "Измените в карточке ресурса или обновите проект под факт"})
+            changes.append({**base, **_edit(r, binding["object"], drift, facts, duplicates.get(r.address, []))})
+            if changes[-1]["readiness"] == "ready":
+                edits += 1
             continue
         if ev["state"] == "unknown" or ev["stage"] in ("lost", "blocked"):
             changes.append({**base, "action": "verify", "readiness": "manual", "reason": ev["reason"],
@@ -231,11 +262,12 @@ def compile_plan(design: dict, facts: dict) -> dict:
         "counts": {k: counts.get(k, 0) for k in READINESS},
         "load": {str(a): n for a, n in sorted(load.items())},
         "problems": sum(len(c["conflicts"]) for c in changes) + len(violations),
-        "can_approve": bool(ready) and not violations,
+        # Правила сети ограничивают новые ресурсы; переименовать созданный они не мешают.
+        "creates": len(ready), "edits": edits, "can_approve": bool(ready) and not violations,
     }
 
 
-def ready_changes(plan: dict, addresses: list[str] | None = None) -> list[dict]:
+def ready_changes(plan: dict, addresses: list[str] | None = None, action: str | None = None) -> list[dict]:
     wanted = None if addresses is None else set(addresses)
-    return [c for c in plan["changes"] if c["readiness"] == "ready" and c["action"] == "create"
+    return [c for c in plan["changes"] if c["readiness"] == "ready" and (action is None or c["action"] == action)
             and (wanted is None or c["address"] in wanted)]

@@ -328,6 +328,13 @@ function goFilter(state) {
 }
 function goMoreRows() { _go.rows += 50; goRender(); }
 
+function _goFresh(n) {
+  const busy = _go.view.operations.find(o => o.in_flight);
+  return UI.alert({severity: 'medium', title: `Без свежего ответа Telegram: ${goCount(n, 'ресурс', 'ресурса', 'ресурсов')}`,
+    detail: busy ? `Идёт операция №${busy.id}. Экран обновится сам.` : 'Проверка только читает карточки ваших каналов и групп, ничего не меняя.',
+    buttonHtml: busy ? UI.button('Открыть операцию', 'openOpDetail', busy.id) : UI.button('Проверить в Telegram', 'goVerify')});
+}
+
 function _goMap() {
   const p = _go, d = p.view, node = p.nodes.get(p.focus), kids = _goKids(p.focus);
   if (!d.twin.total) return `<div class="go-pad">${UI.empty('Сеть пустая. Добавьте города и компоненты — карта построится сама.')}
@@ -356,6 +363,7 @@ function _goMap() {
       <span class="go-dim">${p.page * GO_PAGE + 1}–${p.page * GO_PAGE + shown.length} из ${UI.num(kids.length)}</span>
       ${p.page + 1 < pages ? goBtn('→', 'btn btn-s', 'goFocus', goAddr(p.focus), p.page + 1) : '<span></span>'}</div>` : ''}
     <div class="go-actions">${goBtn(`Настроить «${UI.esc(node.title)}»`, 'btn btn-s', 'goLayerSheet', goAddr(p.focus))}</div>
+    ${node.level === 'project' && !p.draft && counts.exists ? _goFresh(counts.exists) : ''}
     ${list}
     ${d.twin.orphans.length ? `<div class="sec">Созданы раньше, в проекте их больше нет: ${UI.num(d.twin.orphans.length)}</div>
       <div class="go-list">${d.twin.orphans.map(o => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(o.title)}</b>
@@ -470,7 +478,7 @@ async function goNode(ref) {
     ${problems}
     ${n.drift.length ? `<div class="sec">Отличается от проекта</div>${n.drift.map(f => `<div class="go-was"><span>${UI.esc(f.label)}</span>
       сейчас «${UI.esc(f.have || 'пусто')}», в проекте «${UI.esc(f.want || 'пусто')}»</div>`).join('')}` : ''}
-    ${c ? `<details class="go-fold"${problems ? '' : ' open'}><summary>${c.action === 'create' ? 'Что произойдёт' : 'Что сделать'}</summary>
+    ${c ? `<details class="go-fold"${problems ? '' : ' open'}><summary>${c.action === 'verify' || c.readiness === 'manual' ? 'Что сделать' : 'Что произойдёт'}</summary>
       <div class="go-line">${UI.esc(c.status)}</div>${goFacts(c)}</details>` : ''}
     <div id="goNodeMore">${goWait()}</div>`);
   try {

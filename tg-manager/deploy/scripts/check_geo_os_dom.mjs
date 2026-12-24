@@ -104,12 +104,44 @@ try {
   await tap('Проверка');
   await tap('Проиграть сценарии');
   await page.waitForSelector('#goScenarios .go-fold');
-  assert.equal(await page.locator('#goScenarios .go-fold').count(), 6);
+  assert.equal(await page.locator('#goScenarios .go-fold').count(), 7);
   await fits('проверка');
   await tap('Сборка');
   await tap('Компоненты');
   assert.equal(await page.locator('.go-part').count(), 2);
   await fits('сборка');
+
+  // Сеть уже создана: правка идёт отдельной партией и честно называет цену.
+  Object.assign(data, {saved: data.built}); approval = null; calls.length = 0;
+  await page.evaluate(() => openGeoProject(7, 'map'));
+  await ready();
+  await tap('Проверить в Telegram');
+  await page.waitForTimeout(200);
+  assert.equal(calls.filter(c => c.step === '7/verify').length, 1);
+  await page.evaluate(() => openGeoProject(7, 'plan'));
+  await ready();
+  await tap('Изменить: 1');
+  await fits('правки');
+  assert.match(await page.locator('#s-geoproject-body').innerText(), /«Старое <i>имя<\/i>» → /);
+  await tap('Подтвердить: 1');
+  await page.waitForSelector('text=Запустить правки');
+  assert.deepEqual(calls.find(c => c.step === '7/approve').body.addresses, ['res:ru:moscow/news']);
+  const asked = await page.evaluate(async () => {
+    let text = ''; window.askConfirm = t => { text = t; return Promise.resolve(false); };
+    await goLaunch(5); return text;
+  });
+  assert.match(asked, /Изменить в Telegram ресурсов: 1\?.*сменится адрес/);
+  assert.doesNotMatch(asked, /Создать/);
+  assert.equal(calls.some(c => c.step === '7/launch'), false);
+
+  // Пустой проект начинается с готовой сети в одно нажатие.
+  data.saved = data.draft = data.newer = data.empty; approval = null; calls.length = 0;
+  await page.evaluate(() => openGeoProject(7, 'design'));
+  await ready();
+  await tap('Компоненты');
+  await tap('Новости и чат');
+  await ready();
+  assert.deepEqual(calls.filter(c => c.step === '7/view').at(-1).body.design.components.map(c => [c.key, c.needs]), [['news', []], ['chat', ['news']]]);
 
   assert.equal(await page.evaluate(() => window.__xss), undefined, 'разметка из названия исполнилась');
   assert.deepEqual(errors, []);
