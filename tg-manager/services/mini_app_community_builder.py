@@ -1105,7 +1105,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
-        return _json_resp(await relay.list_open(pool, cid, int(com["tg_chat_id"] or 0)))
+        return _json_resp(await relay.list_open(pool, cid, int(com["tg_chat_id"] or 0), limit=30))
 
     async def cb_question_resolve(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)

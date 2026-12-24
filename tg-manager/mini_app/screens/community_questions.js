@@ -22,7 +22,7 @@ async function cbLoadQuestions() {
     {ico: '❓', label: 'Ждут ответа', value: d.open},
     {ico: '✅', label: 'Решили участники', value: d.answered},
     {ico: '📨', label: 'Открыли вопрос по ссылке', value: d.guests, sub: `вступили: ${d.joined}`},
-  ]) + '</div>' + (d.items.length ? d.items.map(q => _cbCard(
+  ]) + '</div>' + (d.open > d.items.length ? _cbHint(`Показаны новые: ${d.items.length} из ${d.open}`) : '') + (d.items.length ? d.items.map(q => _cbCard(
     `<div style="font-weight:600">${esc(q.question)}</div>` +
     _cbHint(`${q.asker || 'участник'} · ${_cbDate(q.created_at)}${q.called ? ' · позвали участников: ' + Number(q.called) : ''}`) +
     q.answers.map(a => `<div style="margin:8px 0;white-space:pre-wrap">${esc(a.author || 'участник')}: ${esc(a.text)}</div>` +
