@@ -237,6 +237,20 @@ async def test_a_mismatch_is_found_repaired_and_confirmed(pool, owner, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_every_repairable_text_is_saved_after_the_answer(pool, owner, monkeypatch):
+    _telegram(monkeypatch, card={"title": "Чужое", "about": "Чужое", "username": "alien_name"})
+    rid = await _resource(pool, owner)
+    want = {"title": "Космос рядом", "about": "О звёздах", "public": True, "username": "space_near"}
+    await store.save_overrides(pool, owner, "farm", rid, want, base_rev=0)
+    await executor.request(pool, owner, rid, "verify")
+    await _tend(pool, owner)
+    await executor.request(pool, owner, rid, "repair", ["title", "about", "username"])
+    assert (await _tend(pool, owner))["repaired"] == 3
+    row = await pool.fetchrow("SELECT title, about, username FROM farm_resources WHERE id=$1", rid)
+    assert dict(row) == {k: want[k] for k in ("title", "about", "username")}
+
+
+@pytest.mark.asyncio
 async def test_a_repair_with_a_lost_answer_stays_unknown_and_is_not_repeated(pool, owner, monkeypatch):
     fakes = _telegram(monkeypatch, card={"title": "Чужое"}, edit_channel_title=False)
     rid = await _resource(pool, owner)

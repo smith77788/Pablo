@@ -8,15 +8,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 
 from services.resource_lifecycle import genome, passport, store
 from services.resource_lifecycle.store import LifecycleError, note
 
 log = logging.getLogger(__name__)
 REPAIRABLE = ("title", "about", "username", "avatar")
+_SAVE_FIELD = {
+    "title": "UPDATE farm_resources SET title=$3, updated_at=now() WHERE id=$1 AND owner_id=$2",
+    "about": "UPDATE farm_resources SET about=$3, updated_at=now() WHERE id=$1 AND owner_id=$2",
+    "username": "UPDATE farm_resources SET username=$3, updated_at=now() WHERE id=$1 AND owner_id=$2",
+}
 _LOST_ANSWER = ("timeout", "timed out", "connection", "disconnected", "таймаут", "cancelled", "network")
 _RETRY_S = 30 * 60
-_GIVE_UP = "2 days"
+_GIVE_UP = timedelta(days=2)
 
 
 def seen(field: str, outcome: str, value=None, *, source: str, reason: str = "") -> dict:
@@ -110,10 +116,10 @@ async def _finish(pool, request_id: int, status: str, text: str) -> None:
 
 async def _postpone(pool, request_id: int, text: str, seconds: float = _RETRY_S) -> None:
     await pool.execute(
-        f"UPDATE rl_requests SET note=$2, started_at=NULL, not_before=now()+make_interval(secs => $3), "
-        f"status=CASE WHEN created_at < now()-interval '{_GIVE_UP}' THEN 'failed' ELSE 'pending' END, "
-        f"finished_at=CASE WHEN created_at < now()-interval '{_GIVE_UP}' THEN now() END "
-        "WHERE id=$1 AND status='running'", request_id, text[:300], float(seconds))
+        "UPDATE rl_requests SET note=$2, started_at=NULL, not_before=now()+make_interval(secs => $3), "
+        "status=CASE WHEN created_at < now()-$4::interval THEN 'failed' ELSE 'pending' END, "
+        "finished_at=CASE WHEN created_at < now()-$4::interval THEN now() END "
+        "WHERE id=$1 AND status='running'", request_id, text[:300], float(seconds), _GIVE_UP)
 
 
 async def _worker(pool, owner_id: int, item: dict, accounts) -> dict | None:
@@ -239,9 +245,8 @@ async def _repair(pool, owner_id: int, req, acc: dict, item: dict, row, done: di
             log.warning("resource_lifecycle: исправление %s ресурса %s: %s", field, ref, type(e).__name__)
             results[field] = "unknown"
             break
-        if results[field] == "confirmed" and field in ("title", "about", "username"):
-            await pool.execute(f"UPDATE farm_resources SET {field}=$3, updated_at=now() WHERE id=$1 AND owner_id=$2",
-                               ref, owner_id, want[field])
+        if results[field] == "confirmed" and field in _SAVE_FIELD:
+            await pool.execute(_SAVE_FIELD[field], ref, owner_id, want[field])
             if field == "username":
                 await note(pool, owner_id, ref, seen("public", "confirmed", True, source="Исправление по запросу"))
         await asyncio.sleep(2)
