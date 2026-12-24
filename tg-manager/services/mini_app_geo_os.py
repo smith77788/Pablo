@@ -1,0 +1,273 @@
+"""Маршруты экрана «Проект Гео-сети» (services/geo_os).
+
+Ручки читают запрос, проверяют владельца и отвечают; решения принимают чистые
+модули geo_os, а в базу пишет только geo_os.store. Сборка плана — это сотни
+миллисекунд процессора, поэтому она идёт в отдельном потоке и не больше двух
+одновременно: иначе большой проект одного владельца остановил бы всем приложение.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+
+from aiohttp import web
+
+from services.geo_os import compiler, copilot, model, scout, simulator, store, twin
+
+_REQUEST_KEY = re.compile(r"[A-Za-z0-9_-]{8,64}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def _number(value, what: str, top: int = 2**31) -> int:
+    if type(value) is bool or not str(value).isascii() or not str(value).isdigit() or not 0 < int(value) < top:
+        raise BadRequest(f"Неверное значение: {what}")
+    return int(value)
+
+
+def _line(value, what: str, limit: int, *, required: bool = True) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    if required and not text or len(text) > limit:
+        raise BadRequest(f"{what}: от 1 до {limit} знаков")
+    return text
+
+
+def _key(body: dict) -> str:
+    key = body.get("request_key")
+    if not isinstance(key, str) or not _REQUEST_KEY.fullmatch(key):
+        raise BadRequest("Обновите экран и повторите")
+    return key
+
+
+def _view(design: dict, facts: dict) -> dict:
+    """Всё, что экрану нужно от проекта: модель, план и партия-разведчик."""
+    resources = model.expand(design)
+    plan = compiler.compile_plan(design, facts)
+    return {
+        "design": design, "twin": twin.build(design, facts, resources), "plan": plan,
+        "scout": scout.pick(compiler.ready_changes(plan)),
+        "accounts": facts["accounts"],
+        "settings": {r.address: {k: {"value": v, "from": r.origin[k]} for k, v in r.settings.items()}
+                     for r in resources},
+    }
+
+
+def _places(preset: str, ids, text: str) -> list[dict]:
+    from services.geo_data import GEO_PRESETS, parse_custom_geo_list
+    from services.geo_selection import resolve_selection
+
+    if preset:
+        if preset not in GEO_PRESETS:
+            raise BadRequest("Каталог городов не найден")
+        rows = resolve_selection(preset, ids, explicit=True, maximum=model.MAX_PLACES)
+    else:
+        rows = parse_custom_geo_list(text)
+        if len(rows) > model.MAX_PLACES:
+            raise BadRequest(f"Не больше {model.MAX_PLACES} городов за раз")
+    fields = ("city", "city_native", "city_slug", "country", "country_code", "region", "language", "timezone")
+    out: dict[str, dict] = {}
+    for row in rows:
+        place = {k: str(row.get(k) or "") for k in fields}
+        slug = re.sub(r"[^\w.-]+", "_", place["city_slug"] or place["city"])[:60]
+        place["id"] = str(row.get("city_id") or f"{place['country_code'] or 'xx'}:{slug}")
+        out.setdefault(place["id"], place)
+    if not out:
+        raise BadRequest("Добавьте хотя бы один город")
+    return list(out.values())
+
+
+def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, _list_limit, _list_offset, log
+
+    workers = asyncio.Semaphore(2)
+
+    async def compute(fn, *args):
+        async with workers:
+            return await asyncio.to_thread(fn, *args)
+
+    def guard(handler):
+        """Вход, разбор тела и отказы — одинаково у всех ручек экрана."""
+        async def guarded(request: web.Request) -> web.Response:
+            uid = _get_uid(request)
+            if not uid:
+                return _err("Unauthorized", 401)
+            try:
+                body: dict = {}
+                if request.method in ("POST", "PUT"):
+                    try:
+                        body = await request.json()
+                    except ValueError:
+                        raise BadRequest("Не удалось разобрать запрос") from None
+                    if not isinstance(body, dict):
+                        raise BadRequest("Не удалось разобрать запрос")
+                project = (_number(request.match_info["project_id"], "проект", 2**63)
+                           if "project_id" in request.match_info else 0)
+                return _json_resp(await handler(request, uid, project, body))
+            except store.NotFound as exc:
+                return _err(str(exc), 404)
+            except store.Conflict as exc:
+                return _json_resp({"error": str(exc), "code": exc.code, **exc.extra}, 409)
+            except PermissionError as exc:
+                return _err(str(exc) or "Требуется подписка", 403)
+            except (BadRequest, model.DesignError) as exc:
+                return _err(str(exc), 400)
+            except Exception as exc:
+                log.exception("geo_os %s uid=%d", handler.__name__, uid)
+                return owner_reason.response(exc)
+        return guarded
+
+    async def snapshot(uid: int, project: int, body: dict) -> dict:
+        draft = await compute(model.normalize, body["design"]) if body.get("design") is not None else None
+        return await store.snapshot(pool, uid, project, draft)
+
+    async def projects(request, uid, _project, _body):
+        return {"projects": await store.list_projects(pool, uid)}
+
+    async def create(request, uid, _project, body):
+        design = await compute(model.normalize, body.get("design") or {})
+        return {"id": await store.create_project(pool, uid, _line(body.get("name"), "Название", 120), design, _key(body))}
+
+    async def import_plan(request, uid, _project, body):
+        return {"id": await store.import_plan(pool, uid, _number(body.get("plan_id"), "план"), _key(body))}
+
+    async def places(request, uid, _project, body):
+        preset, text = body.get("preset") or "", body.get("text") or ""
+        if not isinstance(preset, str) or not isinstance(text, str) or len(text) > 60_000:
+            raise BadRequest("Проверьте список городов")
+        try:
+            return {"places": await compute(_places, preset, body.get("ids"), text)}
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from None
+
+    async def accounts(request, uid, _project, _body):
+        limit, offset = _list_limit(request, 100, 500), _list_offset(request)
+        total = await pool.fetchval("SELECT count(*) FROM tg_accounts WHERE owner_id=$1", uid)
+        ids = await pool.fetch("SELECT id FROM tg_accounts WHERE owner_id=$1 ORDER BY id LIMIT $2 OFFSET $3",
+                               uid, limit, offset)
+        async with pool.acquire() as conn:
+            known = await store.load_accounts(conn, uid, {r["id"] for r in ids}) if ids else {}
+        return {"total": total, "accounts": [{"id": r["id"], **known[str(r["id"])]} for r in ids if str(r["id"]) in known]}
+
+    async def objects(request, uid, _project, _body):
+        kind, query = request.query.get("kind", ""), request.query.get("q", "").strip().removeprefix("@")[:100]
+        if kind not in model.KINDS:
+            raise BadRequest("Неизвестный тип ресурса")
+        if kind == "bot":
+            rows = await pool.fetch(
+                """SELECT id, first_name AS title, username FROM managed_bots
+                    WHERE added_by=$1 AND deleted_at IS NULL
+                      AND ($2='' OR strpos(lower(COALESCE(first_name,'')||' '||COALESCE(username,'')), lower($2))>0)
+                    ORDER BY first_name, id LIMIT 50""", uid, query)
+        else:
+            rows = await pool.fetch(
+                """SELECT id, title, username FROM managed_channels
+                    WHERE owner_id=$1 AND (type='channel')=$3
+                      AND ($2='' OR strpos(lower(COALESCE(title,'')||' '||COALESCE(username,'')), lower($2))>0)
+                    ORDER BY title, id LIMIT 50""", uid, query, kind == "channel")
+        return {"objects": [dict(r) for r in rows], "limit": 50}
+
+    async def view(request, uid, project, body):
+        # Черновик с экрана считается тем же кодом, что сохранённая версия, и не сохраняется.
+        data = await snapshot(uid, project, body)
+        return {"project": data["project"], "approval": data["approval"],
+                **await compute(_view, data["design"], data["facts"])}
+
+    async def save(request, uid, project, body):
+        design = await compute(model.normalize, body.get("design"))
+        note = _line(body.get("note") or "", "Пометка", 200, required=False)
+        return await store.save_version(pool, uid, project, _number(body.get("base_no"), "версия"), design, note)
+
+    async def archive(request, uid, project, _body):
+        await store.archive_project(pool, uid, project)
+        return {"ok": True}
+
+    async def advice(request, uid, project, body):
+        data = await snapshot(uid, project, body)
+        return await compute(copilot.advise, data["design"], data["facts"])
+
+    async def simulate(request, uid, project, body):
+        data = await snapshot(uid, project, body)
+        return {"scenarios": await compute(simulator.run_all, data["design"], data["facts"])}
+
+    async def ask(request, uid, project, body):
+        question = _line(body.get("question"), "Вопрос", 1000)
+        data = await snapshot(uid, project, {})
+        events = await store.journal(pool, uid, project, 30)
+        return await copilot.ask(uid, question, data["design"], data["facts"], events)
+
+    async def versions(request, uid, project, _body):
+        return await store.list_versions(pool, uid, project, _list_limit(request, 30, 100), _list_offset(request))
+
+    async def compare(request, uid, project, _body):
+        return await store.compare(pool, uid, project, _number(request.query.get("from"), "версия"),
+                                   _number(request.query.get("to"), "версия"))
+
+    async def restore_preview(request, uid, project, _body):
+        return await store.restore_preview(pool, uid, project, _number(request.match_info["version_no"], "версия"))
+
+    async def restore(request, uid, project, body):
+        return {"version_no": await store.restore(
+            pool, uid, project, _number(request.match_info["version_no"], "версия"),
+            _number(body.get("base_no"), "версия"))}
+
+    async def approve(request, uid, project, body):
+        digest, addresses = body.get("digest"), body.get("addresses")
+        if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+            raise BadRequest("Откройте план заново и подтвердите его")
+        if (not isinstance(addresses, list) or not 0 < len(addresses) <= model.MAX_RESOURCES
+                or not all(isinstance(a, str) for a in addresses)):
+            raise BadRequest("Не выбрано ни одного изменения")
+        return {"approval": await store.approve(pool, uid, project, digest, addresses)}
+
+    async def approval(request, uid, project, _body):
+        return await store.reproduce(pool, uid, project, _number(request.match_info["approval_id"], "подтверждение", 2**63))
+
+    async def launch(request, uid, project, body):
+        return await store.launch(pool, uid, project, _number(body.get("approval_id"), "подтверждение", 2**63))
+
+    async def observe(request, uid, project, _body):
+        return {"changed": await store.observe(pool, uid, project)}
+
+    async def journal(request, uid, project, _body):
+        before = request.query.get("before")
+        limit = _list_limit(request, 50, 200)
+        events = await store.journal(pool, uid, project, limit, _number(before, "страница", 2**63) if before else None,
+                                     request.query.get("address") or None)
+        return {"events": events, "has_more": len(events) == limit}
+
+    async def bind(request, uid, project, body):
+        await store.bind(pool, uid, project, _line(body.get("address"), "Ресурс", 200),
+                         _number(body.get("managed_id"), "объект"))
+        return {"ok": True}
+
+    async def unbind(request, uid, project, body):
+        await store.unbind(pool, uid, project, _line(body.get("address"), "Ресурс", 200))
+        return {"ok": True}
+
+    app.router.add_get("/api/miniapp/geo_os/projects", guard(projects))
+    app.router.add_post("/api/miniapp/geo_os/projects", guard(create))
+    app.router.add_post("/api/miniapp/geo_os/import", guard(import_plan))
+    app.router.add_post("/api/miniapp/geo_os/places", guard(places))
+    app.router.add_get("/api/miniapp/geo_os/accounts", guard(accounts))
+    app.router.add_get("/api/miniapp/geo_os/objects", guard(objects))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/view", guard(view))
+    app.router.add_put(r"/api/miniapp/geo_os/{project_id:\d+}", guard(save))
+    app.router.add_delete(r"/api/miniapp/geo_os/{project_id:\d+}", guard(archive))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/advice", guard(advice))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/simulate", guard(simulate))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/ask", guard(ask))
+    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/versions", guard(versions))
+    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/compare", guard(compare))
+    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/restore/{version_no:\d+}", guard(restore_preview))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/restore/{version_no:\d+}", guard(restore))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/approve", guard(approve))
+    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/approvals/{approval_id:\d+}", guard(approval))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/launch", guard(launch))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/observe", guard(observe))
+    app.router.add_get(r"/api/miniapp/geo_os/{project_id:\d+}/journal", guard(journal))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/bind", guard(bind))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/unbind", guard(unbind))
