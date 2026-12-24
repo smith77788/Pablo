@@ -159,8 +159,44 @@ def test_a_refused_creation_returns_to_the_plan_with_its_reason():
 def test_drift_is_shown_field_by_field():
     row = change(compiler.compile_plan(design(), facts(bindings={
         MOSCOW: binding(title="Переименован")})), MOSCOW)
-    assert row["action"] == "update" and row["readiness"] == "manual"
+    assert row["action"] == "update" and row["readiness"] == "ready" and row["reversible"]
     assert row["fields"] == [{"field": "name", "label": "Название", "want": "Новости Москва", "have": "Переименован"}]
+    assert row["edit"] == {"have": {"title": "Переименован"}, "want": {"title": "Новости Москва"}}
+
+
+def test_an_edit_waits_for_its_owner_and_never_hides_its_price():
+    def row(f, **extra):
+        return change(compiler.compile_plan(design(**extra), f), MOSCOW)
+
+    other = {MOSCOW: binding(username="old_moscow")}
+    moved = row(facts(bindings=other))
+    assert not moved["reversible"] and "@old_moscow" in moved["consequence"]
+    assert row(facts(bindings=other, syncing={MOSCOW: 77}))["readiness"] == "waits"
+    sick = facts(bindings=other, accounts={**facts()["accounts"], "1": account("RU", usable=False)})
+    assert {c["code"] for c in row(sick)["conflicts"]} == {"editor_unavailable"}
+    assert {c["code"] for c in row(facts(bindings={MOSCOW: binding(username="x", right="none")}))["conflicts"]} == {"editor_rights"}
+    taken = facts(bindings=other, taken={"geo_news_moskva": {"title": "Чужой", "address": None}})
+    assert {c["code"] for c in row(taken)["conflicts"]} == {"username_taken"}
+    # Права и боты продукт не меняет: такая строка остаётся за владельцем.
+    d = {"defaults": {"name": "Новости {{CITY_NAME}}", "role": "main", "right": "admin"}}
+    assert row(facts(bindings={MOSCOW: binding(username="geo_news_moskva", right="none")}), **d)["readiness"] == "manual"
+
+
+def test_a_broken_law_stops_new_resources_but_not_a_rename():
+    plan = compiler.compile_plan(design(laws={"min_accounts": 9}), facts(bindings={MOSCOW: binding(title="Иное")}))
+    assert plan["violations"] and plan["edits"] == 1 and not plan["can_approve"]
+    assert [c["address"] for c in compiler.ready_changes(plan, action="update")] == [MOSCOW]
+
+
+@pytest.mark.parametrize(("now", "drift"), [
+    ({"title": "Было", "about": "", "username": "Old"}, []),       # то, что видел владелец
+    ({"title": "Станет", "about": "", "username": "old"}, []),     # уже изменено прошлым прогоном
+    ({"title": "Чужая правка", "about": "", "username": "old"}, ["title"]),
+])
+def test_a_foreign_edit_is_never_overwritten(now, drift):
+    from services.channel_settings import card_drift
+
+    assert card_drift(now, {"title": "Было", "username": "old"}, {"title": "Станет", "username": "new"}) == drift
 
 
 def test_a_law_blocks_the_whole_plan():
