@@ -1,4 +1,4 @@
--- schema_v537: бизнес-бот аккаунтов заживает сам (services/account_business_bot).
+-- schema_v538: бизнес-бот аккаунтов заживает сам (services/account_business_bot).
 -- attempts/retry_at — повтор после паузы Telegram, карантина и сбоя без кнопки,
 -- с ограничением попыток. business_bot_identities — личности Telegram, на которых
 -- Infragram сам поставил бота бизнес-ботом: строка переживает удаление аккаунта из

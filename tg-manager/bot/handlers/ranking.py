@@ -18,7 +18,7 @@ from bot.callbacks import RankCb, VisCb, BmCb
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.keyboards import back_to_bot, subscription_locked_markup
 from bot.states import AddKeyword, AddKeywordFSM, KeywordAlertFSM
-from bot.utils.op_helpers import safe_edit, terminal_kb
+from bot.utils.op_helpers import safe_edit, terminal_kb, when
 from bot.utils.subscription import get_plan, locked_text, require_plan
 from bot.utils import tariffs
 from database import db
@@ -80,7 +80,7 @@ def _relative_date(checked_at: datetime) -> str:
         checked_at = checked_at.replace(tzinfo=timezone.utc)
     delta = (now.date() - checked_at.date()).days
     if delta == 0:
-        return f"сегодня в {checked_at.strftime('%H:%M')}"
+        return f"сегодня в {when(checked_at, '%H:%M')}"
     if delta == 1:
         return "вчера"
     return f"{delta} дней назад"
@@ -1121,7 +1121,7 @@ async def vis_dashboard(
     if last_check_raw:
         if last_check_raw.tzinfo is None:
             last_check_raw = last_check_raw.replace(tzinfo=timezone.utc)
-        last_check_str = last_check_raw.strftime("%H:%M")
+        last_check_str = when(last_check_raw, "%H:%M")
     else:
         last_check_str = "никогда"
 
