@@ -44,7 +44,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _get_uid, _json_resp, _owner_ru, _proxy_display_host,
         _explicit_scheme_urls, _reject_proxy_reason,
         _list_limit, _list_offset, _page_meta,
-        _safe_count, _safe_fetch, _safe_fetchrow, _safe_fetchval, log,
+        _safe_count, _safe_fetch, _safe_fetchrow, log,
         normalize_proxy_input, parse_proxy_type, proxy_input_has_scheme,
     )
     from services.security import validate_integer, validate_string
@@ -351,28 +351,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            # Кандидаты: мёртвые пробой И не назначенные ни одному аккаунту.
-            removed = await pool.fetch(
-                """DELETE FROM user_proxies up
-                   WHERE up.owner_id=$1 AND up.is_alive IS FALSE
-                     AND NOT EXISTS (
-                         SELECT 1 FROM tg_accounts a
-                         WHERE a.owner_id=$1 AND a.proxy_id=up.id)
-                   RETURNING id""", uid)
-            # Пропущенные мёртвые (назначены) — для честного отчёта оператору.
-            skipped = await _safe_fetchval(pool,
-                """SELECT COUNT(*) FROM user_proxies up
-                   WHERE up.owner_id=$1 AND up.is_alive IS FALSE
-                     AND EXISTS (SELECT 1 FROM tg_accounts a
-                                 WHERE a.owner_id=$1 AND a.proxy_id=up.id)""", uid) or 0
-            # Прокси — секретоносный ресурс (proxy_url зашифрован), и одиночное
-            # удаление журнал уже пишет. Массовое шло мимо него.
-            if removed:
-                from database.db import record_manual_action
-
-                await record_manual_action(
-                    pool, uid, "proxy_cleanup_dead",
-                    target=",".join(str(r["id"]) for r in removed[:50]))
+            from services.proxy_hygiene import cleanup_dead_unassigned
+            removed, skipped = await cleanup_dead_unassigned(pool, uid)
             return _json_resp({"ok": True, "removed": len(removed),
                                "skipped_assigned": int(skipped)})
         except Exception as exc:

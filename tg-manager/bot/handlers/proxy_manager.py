@@ -987,22 +987,8 @@ async def cb_proxy_cleanup_dead_do(callback: CallbackQuery, pool: asyncpg.Pool) 
     await safe_answer(callback)
     user_id = callback.from_user.id
     try:
-        removed = await pool.fetch(
-            """DELETE FROM user_proxies up
-               WHERE up.owner_id=$1 AND up.is_alive IS FALSE
-                 AND NOT EXISTS (
-                     SELECT 1 FROM tg_accounts a
-                     WHERE a.owner_id=$1 AND a.proxy_id=up.id)
-               RETURNING id""",
-            user_id,
-        )
-        skipped = await pool.fetchval(
-            """SELECT COUNT(*) FROM user_proxies up
-               WHERE up.owner_id=$1 AND up.is_alive IS FALSE
-                 AND EXISTS (SELECT 1 FROM tg_accounts a
-                             WHERE a.owner_id=$1 AND a.proxy_id=up.id)""",
-            user_id,
-        ) or 0
+        from services.proxy_hygiene import cleanup_dead_unassigned
+        removed, skipped = await cleanup_dead_unassigned(pool, user_id)
     except Exception as exc:
         mark_handled_error(f"proxy_cleanup_dead: {exc}")
         await callback.message.edit_text(

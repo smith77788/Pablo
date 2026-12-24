@@ -49,8 +49,8 @@ _ОБЯЗАНЫ = {
     "services/mini_app_channels.py": [
         "channel_remove",             # уехал сюда вместе с блоком каналов
     ],
-    "services/mini_app_proxies.py": [
-        "proxy_cleanup_dead",         # массовое удаление прокси
+    "services/proxy_hygiene.py": [
+        "cleanup_dead_unassigned",    # массовое удаление прокси (бот и мини-апп)
     ],
     "services/account_reset.py": [
         "reset_account",              # снятие риска = выключение карантина
