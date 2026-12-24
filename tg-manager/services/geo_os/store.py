@@ -570,7 +570,7 @@ async def observe(pool, owner_id: int, project_id: int) -> int:
             stage = _STAGE_OF.get(evidence["state"], "partial" if evidence["stage"] == "stopped" else "queued")
             await _event(conn, project_id, stage, evidence["source"],
                          f"{title}: {twin.STATES[evidence['state']].lower()}. {evidence['reason']}",
-                         row["address"], state=evidence["state"], stage=evidence["stage"],
+                         row["address"], state=evidence["state"], proof=evidence["stage"],
                          evidence_at=evidence["at"], was=row["last_state"])
     return changed
 

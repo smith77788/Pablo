@@ -133,6 +133,13 @@ def _law_violations(design: dict, facts: dict, load: Counter) -> list[dict]:
     return out
 
 
+def _consequence(r: model.Resource) -> str:
+    """Что именно произойдёт. Аватар и первый пост исполнитель делает всегда."""
+    extra = "" if r.kind == "bot" else (
+        " Сразу поставится аватар и выйдет " + ("ваш первый пост." if r.first_post else "первый пост с названием."))
+    return f"Появится новый объект.{extra} Отмена плана его не удалит: только вручную в Telegram."
+
+
 def compile_plan(design: dict, facts: dict) -> dict:
     resources = model.expand(design)
     by_address = {r.address: r for r in resources}
@@ -203,8 +210,7 @@ def compile_plan(design: dict, facts: dict) -> dict:
             "reason": ("Прошлая попытка не удалась: " + ev["reason"]) if ev["state"] == "missing"
             else "Есть в проекте, в Telegram ещё нет",
             "rights": "Аккаунт станет создателем", "reversible": False,
-            "consequence": "Появится новый объект. Удалить его отменой плана нельзя: "
-                           "только вручную в Telegram.",
+            "consequence": _consequence(r),
             "status": {"ready": "Готово к подтверждению", "blocked": "Есть конфликт",
                        "waits": "Ждёт: " + ", ".join(by_address[a].name or a for a in pending[:3])}[readiness],
             "payload": {
