@@ -83,7 +83,7 @@ def views(runs: int = 200) -> dict[str, Any]:
 
 
 def intents(name: str = "space_intents") -> dict[str, Any]:
-    cases = json.loads((ROOT / f"tests/data/{name}.json").read_text(encoding="utf-8"))
+    cases = json.loads((ROOT / f"tests/fixtures/{name}.json").read_text(encoding="utf-8"))
     tp = fn = fp = broke = invalid = untraced = 0
     miss = []
     for c in cases:
@@ -230,7 +230,7 @@ def fact_impact(runs: int = 100) -> dict[str, Any]:
 
 def speed() -> dict[str, float]:
     s = bridge.from_config(configs()[0])
-    text = json.loads((ROOT / "tests/data/space_intents.json").read_text(encoding="utf-8"))[2]["t"]
+    text = json.loads((ROOT / "tests/fixtures/space_intents.json").read_text(encoding="utf-8"))[2]["t"]
     out = {}
     for name, fn in {"сборка по описанию": lambda: intent.compile_text(text), "проверка": lambda: check.run(s, {}),
                      "двойник": lambda: twin.simulate(s), "советы": lambda: advisor.advise(s, {}),
