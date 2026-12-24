@@ -28,7 +28,7 @@ CASES = [
     ("bot/handlers/funnels.py", "cb_fn_step_delete"),
     ("bot/handlers/cluster_manager.py", "cb_cluster_delete"),
     ("bot/handlers/ecosystems.py", "cb_eco_members_clear_do"),
-    ("bot/handlers/accounts.py", "cb_del_dead_accounts_do"),
+    ("bot/handlers/accounts.py", "_execute_expired_cleanup"),
 ]
 
 _SUCCESS = re.compile(r"(✅|🗑)")
