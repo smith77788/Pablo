@@ -50,14 +50,27 @@ async function render(s) {
   try { d = await api('/api/miniapp/sales/desk'); } catch (e) { if (s.open()) s.body.innerHTML = '<div class="li-sub">⚠️ ' + esc(errRu(e)) + '</div>'; return; }
   if (!s.open()) return;
   const rows = d.dialogs || [];
+  const sh = d.shift || {};
+  // Смена в командах продаж — как кнопка «Выйти на смену» в /team бота.
+  const shift = sh.teams ? '<div class="card" style="padding:10px;margin:8px 0"><div class="li-sub" style="white-space:normal">'
+    + (sh.on ? '🟢 Вы на смене: заявки приходят вам.' : '⚪ Вы не на смене: заявки вам не приходят.') + '</div>'
+    + '<button type="button" class="btn btn-s _sdshift" style="width:100%;margin-top:6px">'
+    + (sh.on ? '⏸ Уйти со смены' : '▶️ Выйти на смену') + '</button></div>' : '';
   if (!rows.length) {
-    s.body.innerHTML = '<div class="li-sub" style="white-space:normal">✅ Сейчас никто не ждёт живого человека: '
+    s.body.innerHTML = shift + '<div class="li-sub" style="white-space:normal">✅ Сейчас никто не ждёт живого человека: '
       + 'все диалоги ведёт бот.</div>';
-    return;
-  }
-  s.body.innerHTML = '<div class="li-sub" style="white-space:normal">Бот молчит, пока диалог у человека. '
+  } else s.body.innerHTML = shift + '<div class="li-sub" style="white-space:normal">Бот молчит, пока диалог у человека. '
     + 'Без ответа диалог вернётся боту сам через ' + esc(String(d.auto_return_hours)) + ' ч.</div>'
     + rows.map(card).join('');
+  const sb = s.body.querySelector('._sdshift');
+  if (sb) sb.onclick = async () => {
+    sb.disabled = true;
+    try {
+      await post('/api/miniapp/sales/desk/shift', {on: !sh.on});
+      toast(sh.on ? 'Вы не на смене' : 'Вы на смене');
+      if (s.open()) await render(s);
+    } catch (e) { sb.disabled = false; toast('⚠️ ' + errRu(e, 'Не получилось')); }
+  };
   const at = b => rows[Number(b.dataset.i)];
   const busy = async (b, fn) => { b.disabled = true; try { await fn(); } finally { b.disabled = false; } };
   s.body.querySelectorAll('._sdsend').forEach(b => {

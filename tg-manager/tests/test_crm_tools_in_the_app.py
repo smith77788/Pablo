@@ -209,17 +209,89 @@ def test_export_is_built_for_the_asking_owner_only(monkeypatch):
     assert r.content_type == "application/zip"
 
 
+def _zero(monkeypatch, payload: bytes, *, uid=UID, ctype=None, name="file"):
+    """Ручка загрузки result.json на настоящем aiohttp-сервере (multipart)."""
+    from aiohttp import FormData
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setattr(M, "_get_uid", lambda r: uid)
+
+    async def go():
+        app = web.Application()
+        T.setup_routes(app, object())
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            if ctype:
+                r = await client.post("/api/miniapp/crm/tools/zero", data=payload,
+                                      headers={"Content-Type": ctype})
+            else:
+                fd = FormData()
+                fd.add_field(name, payload, filename="result.json", content_type="application/json")
+                r = await client.post("/api/miniapp/crm/tools/zero", data=fd)
+            return r.status, await r.json()
+        finally:
+            await client.close()
+    return asyncio.run(go())
+
+
+def test_zero_import_parses_and_stores_like_the_bot(monkeypatch):
+    from services import crm_zero_launch as Z
+    stored = []
+
+    async def store(pool, owner_id, chats):
+        stored.append((owner_id, [c["peer"] for c in chats]))
+        return len(chats)
+    monkeypatch.setattr(Z, "store", store)
+    now = int(__import__("time").time())
+    export = {"chats": {"list": [{"type": "personal_chat", "id": 501, "name": "Иван", "messages": [
+        {"id": 1, "type": "message", "date_unixtime": str(now - 7200), "from_id": "user501",
+         "text": "Сколько стоит доставка?"},
+        {"id": 2, "type": "message", "date_unixtime": str(now - 7100), "from_id": f"user{UID}",
+         "text": "Сейчас посчитаю"},
+        {"id": 3, "type": "message", "date_unixtime": str(now - 7000), "from_id": "user501",
+         "text": "Жду"}]}]}}
+    status, body = _zero(monkeypatch, json.dumps(export).encode("utf-8"))
+    assert status == 200, body
+    assert stored == [(UID, [501])] and body["report"]["clients"] == 1
+    assert "Переписки загружены" in body["text"] and "<b>" not in body["text"]
+    # Чужой экспорт — тот же отказ, что в боте, и ничего не пишется.
+    alien = json.loads(json.dumps(export))
+    alien["chats"]["list"][0]["messages"][1]["from_id"] = "user999"
+    status, body = _zero(monkeypatch, json.dumps(alien).encode("utf-8"))
+    assert status == 400 and "другого аккаунта" in body["error"] and len(stored) == 1
+
+
+def test_zero_import_refuses_what_is_not_a_file(monkeypatch):
+    status, body = _zero(monkeypatch, b"{not json")
+    assert status == 400 and "result.json" in body["error"]
+    status, body = _zero(monkeypatch, b"{}", ctype="application/octet-stream")
+    assert status == 400 and "Приложите файл" in body["error"]
+    status, body = _zero(monkeypatch, b"{}", name="other")
+    assert status == 400 and "Приложите файл" in body["error"]
+    assert _zero(monkeypatch, b"{}", uid=None)[0] == 401
+
+
+def test_zero_import_stops_at_the_bots_size_limit(monkeypatch):
+    from services import crm_zero_launch as Z
+    monkeypatch.setattr(Z, "MAX_BYTES", 1000)
+    status, body = _zero(monkeypatch, b" " * 1500)
+    assert status == 413 and "20 МБ" in body["error"]
+
+
 # ── мини-апп ────────────────────────────────────────────────────────────
 
 def test_the_crm_menu_opens_the_tools_module():
     menu = (APP / "screens/crm_clients.js").read_text(encoding="utf-8")
     assert "{value: 'tools', label: '🧰 Сводка, файлы, QR и сайт'}" in menu
-    assert "(await import('/miniapp/crm_tools.js')).openCrmTools()" in menu
+    assert "const m = await import('/miniapp/crm_tools.js'); v === 'zero' ? m.openZeroImport() : m.openCrmTools();" in menu
+    # «Загрузить старые переписки» больше не отсылает в бот: файл выбирают здесь же.
+    assert "Пришлите боту result.json" not in menu
 
 
 def test_the_module_reaches_every_route():
     js = (APP / "crm_tools.js").read_text(encoding="utf-8")
     assert "export async function openCrmTools()" in js
+    assert "api('/api/miniapp/crm/tools/zero', {method: 'POST', body: fd" in js
     for tail in ("", "/weekly", "/passport", "/passport.csv", "/qr", "/site", "/toggle", "/export.zip",
                  "/book.csv?month="):
         assert "'/api/miniapp/crm/tools" + tail + "'" in js, tail

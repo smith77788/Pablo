@@ -15,6 +15,7 @@ POST /api/miniapp/crm/tools/site            — {published: bool}; превью 
 GET  /api/miniapp/crm/tools/book.csv        — ?month=YYYY-MM, книга продаж (по пропуску)
 GET  /api/miniapp/crm/tools/passport.csv    — помесячная выручка (по пропуску)
 GET  /api/miniapp/crm/tools/export.zip      — все данные CRM (по пропуску)
+POST /api/miniapp/crm/tools/zero            — multipart, поле file: result.json экспорта Telegram (как файл боту)
 
 Файлы скачиваются по `?ticket=` (services/mini_app_api._get_uid): ссылку
 открывает внешний браузер, заголовка там нет. Всё собирается только по
@@ -61,6 +62,24 @@ def parse_month(raw: Optional[str]) -> Optional[date]:
     if not (2000 <= y <= 2100 and 1 <= m <= 12):
         return None
     return date(y, m, 1)
+
+
+TOO_BIG = ("Файл больше 20 МБ. Выгрузите чаты за меньший период или только "
+           "«Личные чаты» без медиа.")
+NOT_JSON = ("Не получилось прочитать файл. Нужен result.json в формате JSON из Telegram Desktop → "
+            "Настройки → Продвинутые → Экспорт данных.")
+
+
+async def read_capped(part, cap: int) -> Optional[bytes]:
+    """Часть multipart не длиннее cap байт; None — длиннее."""
+    buf = bytearray()
+    while True:
+        chunk = await part.read_chunk(64 * 1024)
+        if not chunk:
+            return bytes(buf)
+        buf += chunk
+        if len(buf) > cap:
+            return None
 
 
 def site_base() -> str:
@@ -253,6 +272,53 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("crm_tools export uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def zero(request: web.Request) -> web.Response:
+        """Старые переписки из result.json — то же, что файл боту (bot/handlers/crm_zero.py).
+
+        Файл идёт multipart и читается потоком со своим потолком: JSON-тело
+        веб-сервер рубит на 1 МБ (client_max_size), а обычный экспорт больше;
+        бот принимает до 20 МБ — здесь тот же предел."""
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        from datetime import datetime, timezone
+
+        from services import crm_zero_launch as Z
+        if not (request.content_type or "").startswith("multipart/"):
+            return _err("Приложите файл result.json", 400)
+        if (request.content_length or 0) > Z.MAX_BYTES + 64 * 1024:
+            return _err(TOO_BIG, 413)
+        raw = None
+        try:
+            reader = await request.multipart()
+            async for part in reader:
+                if part.name == "file":
+                    raw = await read_capped(part, Z.MAX_BYTES)
+                    if raw is None:
+                        return _err(TOO_BIG, 413)
+                    break
+        except Exception:
+            log.warning("crm_tools zero: тело не прочитано uid=%s", uid, exc_info=True)
+            return _err("Не получилось принять файл, попробуйте ещё раз", 400)
+        if raw is None:
+            return _err("Приложите файл result.json", 400)
+        now = datetime.now(timezone.utc)
+        try:
+            import json
+            chats = Z.parse(json.loads(raw.decode("utf-8")), uid, now)
+        except Z.BadExport as exc:
+            return _err(exc.reason, 400)
+        except (ValueError, UnicodeDecodeError):
+            return _err(NOT_JSON, 400)
+        try:
+            await Z.store(pool, uid, chats)
+            report = Z.missed(chats, now)
+            return _json_resp({"ok": True, "report": report, "text": plain(Z.report_text(report))})
+        except Exception as exc:
+            log.exception("crm_tools zero uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    app.router.add_post("/api/miniapp/crm/tools/zero", zero)
     app.router.add_get("/api/miniapp/crm/tools", tools)
     app.router.add_post("/api/miniapp/crm/tools/toggle", toggle)
     app.router.add_get("/api/miniapp/crm/tools/weekly", weekly)

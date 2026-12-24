@@ -118,6 +118,31 @@ function toggles(s, state) {
   });
 }
 
+// Старые переписки: result.json из Telegram Desktop — то же, что файл боту.
+export function openZeroImport() {
+  const s = sheet('📥 Загрузить старые переписки');
+  s.body.innerHTML = text('Telegram Desktop → Настройки → Продвинутые → Экспорт данных → Личные чаты, '
+    + 'формат JSON. Выберите получившийся result.json (до 20 МБ). Клиенты лягут в CRM и во «Входящие».')
+    + '<input type="file" accept=".json,application/json" class="_ctzf" style="width:100%;margin-top:8px">'
+    + '<div class="_ctzo"></div>';
+  const input = s.body.querySelector('._ctzf'), out = s.body.querySelector('._ctzo');
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { toast('⚠️ Файл больше 20 МБ'); return; }
+    input.disabled = true;
+    out.innerHTML = text('Разбираю переписки, это займёт до минуты…');
+    const fd = new FormData();
+    fd.append('file', file, 'result.json');
+    try {
+      const r = await api('/api/miniapp/crm/tools/zero', {method: 'POST', body: fd, timeoutMs: 180000});
+      if (s.open()) out.innerHTML = text(r.text);
+    } catch (e) {
+      if (s.open()) out.innerHTML = text('⚠️ ' + errRu(e, 'Не получилось загрузить файл'));
+    } finally { input.disabled = false; }
+  };
+}
+
 export async function openCrmTools() {
   const d = await load('/api/miniapp/crm/tools');
   if (!d) return;

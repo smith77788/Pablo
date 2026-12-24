@@ -128,6 +128,64 @@ def test_reply_goes_through_deliver_staff_text_as_the_bot_owner(monkeypatch):
     assert sent == [(UID, BOT, 55, "Да, есть"), (UID, BOT, 55, "сбой")]
 
 
+def test_invoice_is_built_only_for_an_order_of_my_bots(monkeypatch):
+    from services import crm_invoice
+    asked = []
+
+    async def for_actor(pool, actor, order_id):
+        asked.append((actor, order_id))
+        return {"id": order_id} if actor == UID else None
+    monkeypatch.setattr(crm_invoice, "for_actor", for_actor)
+    monkeypatch.setattr(crm_invoice, "build_docx", lambda order: b"DOCX")
+    path = "/api/miniapp/sales/order/{oid}/invoice.docx"
+
+    def call(uid, oid="17"):
+        monkeypatch.setattr(M, "_get_uid", lambda r: uid)
+        app = web.Application()
+        D.setup_routes(app, object())
+        for r in app.router.routes():
+            info = r.resource.get_info() if r.resource else {}
+            if r.method == "GET" and info.get("formatter") == path:
+                req = _Req()
+                req.match_info = {"oid": oid}
+                return asyncio.run(r.handler(req))
+        raise AssertionError(path)
+    r = call(UID)
+    assert r.status == 200 and r.body == b"DOCX"
+    assert 'filename="invoice-17.docx"' in r.headers["Content-Disposition"]
+    assert call(STRANGER).status == 404 and call(UID, "x").status == 400 and call(None).status == 401
+    assert asked == [(UID, 17), (STRANGER, 17)]
+    js = (APP / "screens/sales_manager.js").read_text(encoding="utf-8")
+    assert "openTicketLink(\\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\\')" in js
+
+
+def test_shift_is_the_same_switch_as_in_team(monkeypatch):
+    from services import sales_team as st
+    state = {"on": True}
+
+    async def set_shift(pool, user_id, on):
+        if user_id != MEMBER:
+            return 0
+        state["on"] = on
+        return 1
+
+    async def teams_of(pool, user_id):
+        return [{"owner_id": UID, "on_shift": state["on"]}] if user_id == MEMBER else []
+    monkeypatch.setattr(st, "set_shift", set_shift)
+    monkeypatch.setattr(st, "teams_of", teams_of)
+    path = "/api/miniapp/sales/desk/shift"
+    r = _call(monkeypatch, "POST", path, {"on": False}, uid=MEMBER)
+    assert r.status == 200 and _json(r)["shift"] == {"teams": 1, "on": False}
+    assert _call(monkeypatch, "POST", path, {"on": True}, uid=STRANGER).status == 404
+    assert _call(monkeypatch, "POST", path, {"on": "да"}, uid=MEMBER).status == 400
+    assert D.shift_view([]) == {"teams": 0, "on": False}
+    js = (APP / "sales_desk.js").read_text(encoding="utf-8")
+    assert "post('/api/miniapp/sales/desk/shift', {on: !sh.on})" in js
+    team = (APP / "screens/sales_manager.js").read_text(encoding="utf-8")
+    assert "onclick=\"spHome(\\'go:desk\\')\">🙋 Пульт: смена и диалоги</button>" in team
+    assert "командой /team в боте" not in team
+
+
 def test_the_handoffs_alert_opens_the_desk():
     from services import sales_home
     a = sales_home.alerts({"handoffs": 2}, ai_down=False, personas=[{"is_active": True}])

@@ -1382,6 +1382,8 @@ async function spOrders(pid, keep) {
           : '') + ((acts[o.status] || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
           acts[o.status].map(a => '<button class="ui-btn" onclick="spOrders(\'set:' + o.id + ':' + a[0] +
             '\')">' + a[1] + '</button>').join('') + '</div>' : '') +
+        // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
+        '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -2019,7 +2021,8 @@ async function spTeam(act, arg) {
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
     let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
       'Заявки и просьбы позвать человека получают сотрудники на смене. ' +
-      'Если на смене никого нет, заявки приходят вам. Смену сотрудник включает сам командой /team в боте Infragram.</div>';
+      'Если на смене никого нет, заявки приходят вам.</div>' +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:10px" onclick="spHome(\'go:desk\')">🙋 Пульт: смена и диалоги</button>';
     h += (d.members || []).length ? d.members.map(m =>
       '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
       '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
