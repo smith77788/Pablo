@@ -17,7 +17,7 @@ _EXPECT = {
     "openWarmup": "openWarmupModal()", "openFolders": "openFolderCompose()",
     "openApiKeys": "openApiKeyModal()", "loadParserRuns": "openParserModal()",
     "loadAssetTpl": "openAssetTplModal()", "openPresencePacks": "openPresencePackModal()",
-    "openGlobalPresence": "openGpCreateModal()", "openNarrative": "openNarrativeModal()",
+    "openGlobalPresence": "openGpCreateModal()",
     "loadNetworkBuilder": "openNetBuilderCreateModal()",
     "loadWorkflows": "openWorkflowCreateModal()", "openWorkflowDetail": "openWfAddStepModal()",
     "openCommunity": "openCommunityCreate()", "openRegCheck": "openRegCheckModal()",
@@ -38,6 +38,16 @@ def test_empty_lists_offer_the_first_action():
         assert f"fn:'{call}'" in body, f"{fn}: у пустого списка нет кнопки {call}"
         name = call.split("(")[0]
         assert re.search(r"function " + name + r"\(", src), f"{name} не существует"
+
+
+def test_narrative_empty_list_explains_privacy_refusal_without_launch():
+    src = miniapp_source()
+    body = _body(src, "openNarrative")
+    assert "empty('📖','Кампаний нет', narrativePrivacyReason())" in body
+    assert "openNarrativeModal(" not in body
+    assert "submitNarrativeCreate(" not in body
+    reason = _body(src, "narrativePrivacyReason")
+    assert "Локальная модель недоступна; внешняя передача запрещена" in reason
 
 
 def test_cta_share_does_not_shrink():

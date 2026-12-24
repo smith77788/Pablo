@@ -1545,13 +1545,15 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import session_watch as _sw
             res = await asyncio.wait_for(
                 pse.list_sessions(acc["session_str"], {**dict(acc), "_low_risk": True}), timeout=30)
-            if not res.get("ok"):
+            if res.get("ok") is not True:
                 return _err(res.get("error") or "Не удалось получить список сеансов", 400)
+            if not isinstance(res.get("sessions"), list):
+                return _err("Список сеансов не подтверждён. Обновите список.", 503)
             trusted = {int(h) for h in (acc.get("trusted_session_hashes") or ()) if h is not None}
             own_created = int(res.get("own_created") or 0)
             old_enough = _sw.session_old_enough(own_created)
             out = []
-            for s in res.get("sessions") or []:
+            for s in res["sessions"]:
                 h = int(s.get("hash") or 0)
                 # Отпечаток сеанса — int64, а JSON-число в браузере — double:
                 # всё, что больше 2^53, приходит в экран округлённым. Экран

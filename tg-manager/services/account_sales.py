@@ -898,7 +898,7 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
                 sent = await _deliver_business(bot, account_id, conn_id, chat_id, reply,
                                                failed=failed)
                 if sent:
-                    await _business_photos(pool, bot, account_id, conn_id, chat_id,
+                    await _business_photos(pool, bot, owner_id, account_id, conn_id, chat_id,
                                            res.get("photos"))
                     await note_outcome(pool, owner_id, account_id, "ok", oc.OK)
                 else:
@@ -921,7 +921,7 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
             return None
 
 
-async def _business_photos(pool, bot, account_id: int, conn_id: str, chat_id: int,
+async def _business_photos(pool, bot, owner_id: int, account_id: int, conn_id: str, chat_id: int,
                            photos) -> None:
     """Фото товаров после ответа через бизнес-бота (services/sales_photos). Fail-soft."""
     from services import sales_photos
@@ -929,7 +929,7 @@ async def _business_photos(pool, bot, account_id: int, conn_id: str, chat_id: in
         try:
             photo = ph.get("url")
             if ph.get("product_id"):
-                got = await sales_photos.load_upload(pool, ph["product_id"])
+                got = await sales_photos.load_upload(pool, ph["product_id"], owner_id)
                 if not got:
                     continue
                 from aiogram.types import BufferedInputFile

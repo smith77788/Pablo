@@ -752,27 +752,25 @@ def test_auto_responder_human_delivery_and_silence():
     assert 'if _res.get("silent")' in src       # молчит после хендоффа
 
 
-def test_diagnose_no_providers(monkeypatch):
+def test_diagnose_local_unavailable_without_provider(monkeypatch):
     import asyncio
     from services import ai_providers
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [])
-    r = asyncio.new_event_loop().run_until_complete(
-        bsp.diagnose_generation({"name": "A"}, []))
-    assert r["ok"] is False and r["providers"] == []
-    assert "провайдер" in r["error"].lower()
+    calls = []
+    monkeypatch.setattr(ai_providers, "configured_providers", lambda: calls.append(True) or [])
+    r = asyncio.new_event_loop().run_until_complete(bsp.diagnose_generation({"name": "A"}, []))
+    assert r["ok"] is False and r["providers"] == [] and not calls
+    assert "локальн" in r["error"].lower()
 
 
-def test_diagnose_reports_provider_error(monkeypatch):
+def test_diagnose_never_consults_configured_external_provider(monkeypatch):
     import asyncio
     from services import ai_providers
-    fake = ai_providers.AiProvider(name="openai", api_key="k",
-                                   base_url="http://x", models=["m"])
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [fake])
-    r = asyncio.new_event_loop().run_until_complete(
-        bsp.diagnose_generation({"name": "A"}, []))
-    # openai не установлен в тест-среде ИЛИ вызов упадёт — в любом случае error непустой,
-    # провайдер виден в списке (на неудаче provider=None — успеха не было)
-    assert r["ok"] is False and "openai" in r["providers"] and r["error"]
+    def forbidden():
+        raise AssertionError("private settings must not reach a configured provider")
+    monkeypatch.setattr(ai_providers, "configured_providers", forbidden)
+    r = asyncio.new_event_loop().run_until_complete(bsp.diagnose_generation({"name": "A"}, []))
+    assert r["ok"] is False and r["providers"] == [] and r["provider"] is None
+    assert "локальн" in r["error"].lower()
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")

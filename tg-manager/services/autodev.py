@@ -126,28 +126,8 @@ def _today(now: _dt.datetime | None = None) -> str:
 async def ask_model(system: str, user: str, max_tokens: int, *, provider: str = "auto"
                     ) -> tuple[str | None, int, str]:
     """(текст или None, потрачено токенов, кто ответил). Не бросает."""
-    from services import ai_claude, ai_gateway
-    spent = 0
-    if provider in ("auto", "anthropic", "claude") and ai_claude.enabled():
-        try:
-            text, usage = await ai_claude.complete_with_usage(
-                system, user, max_tokens=max_tokens, timeout=600.0)
-            spent += usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
-            if text:
-                return text, spent, "anthropic"
-        except Exception as exc:  # noqa: BLE001 - уходим на запасной путь
-            log.warning("autodev: Claude не ответил: %s: %s", type(exc).__name__, str(exc)[:200])
-        if provider in ("anthropic", "claude"):
-            return None, spent, ""
-    reply = await ai_gateway.chat(
-        [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_ASSISTANT, max_tokens=min(max_tokens, 8000),
-        temperature=0.2, timeout=300.0,
-        prefer_provider="" if provider == "auto" else provider)
-    spent += reply.input_tokens + reply.output_tokens
-    if not reply.ok:
-        log.warning("autodev: шлюз ИИ не ответил: %s", "; ".join(reply.errors)[:300])
-    return reply.text, spent, reply.provider or ""
+    # Source code and issue reports may contain confidential data.
+    return None, 0, ""
 
 
 # ── картина продукта ─────────────────────────────────────────────────────────
@@ -461,6 +441,10 @@ async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
     """Один такт агента. Возвращает, что произошло (для журнала и тестов)."""
     if not enabled():
         return {"skipped": "выключен"}
+    if ask is None:
+        from services.ai_gateway import PRIVACY_MESSAGE
+        return {"skipped": "модель недоступна", "detail": PRIVACY_MESSAGE,
+                "privacy_blocked": True}
     cfg = settings()
     if gh is None:
         if not cfg["token"]:
@@ -470,9 +454,6 @@ async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
             return {"skipped": "нет токена GitHub"}
         from services.autodev_github import GitHub
         gh = GitHub(cfg["token"], cfg["repo"])
-    if ask is None:
-        async def ask(system: str, user: str, max_tokens: int):
-            return await ask_model(system, user, max_tokens, provider=cfg["provider"])
 
     budget: policy.Budget = cfg["budget"]
     day = _today(now)
@@ -655,12 +636,8 @@ def error_message(exc: BaseException) -> str:
 
 
 async def _models() -> tuple[bool, list[str]]:
-    try:
-        from services import ai_claude, ai_providers
-        return ai_claude.enabled(), [p.name for p in ai_providers.configured_providers()]
-    except Exception as exc:  # noqa: BLE001 - сигнал жизни не должен ронять цикл
-        log.warning("autodev: список моделей не прочитан: %s", exc)
-        return False, []
+    # Configured external credentials are not usable inference models.
+    return False, []
 
 
 async def run(pool, bot) -> None:
@@ -672,26 +649,7 @@ async def run(pool, bot) -> None:
         if not enabled():
             await asyncio.sleep(600)
             continue
-        day = _today()
-        interval = interval_s(settings()["interval_h"])
-        try:
-            state = await load_state(pool)
-            wait = 0.0 if state.get("running_since") or resume_plan(
-                state, _dt.datetime.now(_dt.UTC)) else wait_before_next(
-                state, _dt.datetime.now(_dt.UTC), interval)
-            claude, others = await _models()
-            await _notify(pool, bot, f"autodev:alive:{day}", alive_message(
-                token=bool(settings()["token"]), claude=claude, others=others,
-                state=state, wait_s=wait))
-            if wait > 0:
-                await asyncio.sleep(wait)
-                continue
-            result = await run_once(pool, bot)
-            log.info("autodev: такт: %s", json.dumps(result, ensure_ascii=False)[:500])
-            text = outcome_message(result)
-            if text:
-                await _notify(pool, bot, f"autodev:outcome:{day}:{len(text)}", text)
-        except Exception as exc:
-            log.exception("autodev: такт упал, продолжаем")
-            await _notify(pool, bot, f"autodev:error:{day}:{type(exc).__name__}", error_message(exc))
-        await asyncio.sleep(interval)
+        # No isolated model: do not start autonomous analysis or consume a run.
+        from services.ai_gateway import PRIVACY_MESSAGE
+        log.info("autodev: %s", PRIVACY_MESSAGE)
+        await asyncio.sleep(600)

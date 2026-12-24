@@ -95,6 +95,8 @@ def header(d: dict, params: dict) -> dict:
 # ── Исполнители: выбрано / допущено / реально участвовало ────────────────────
 
 def admission(d: dict) -> dict | None:
+    if d.get("executors_unavailable"):
+        return None
     ex = [e for e in (d.get("executors") or []) if isinstance(e, dict)]
     if not ex:
         return None

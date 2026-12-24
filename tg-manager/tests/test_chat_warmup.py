@@ -104,8 +104,9 @@ def test_loop_and_executor_wired():
     # ход диалога безопасен для сессий и осмыслен
     assert "try_claim_account" in src and "release_accounts" in src
     assert "content_safety" in src
-    # каскад провайдеров: Claude → бесплатный fallback Groq/OpenRouter/Gemini
-    assert "spintax_ai.complete" in src and "configured_providers" in src
+    # Переписка никогда не покидает этот контур через модель.
+    assert "spintax_ai.complete" not in src and "configured_providers" not in src
+    assert "privacy_reason()" in src
     assert "async def run(" in src
 
 
@@ -120,58 +121,28 @@ def test_generate_reply_none_without_any_ai(monkeypatch):
     assert out is None
 
 
-def test_generate_reply_uses_groq_fallback(monkeypatch):
-    """Claude выключен, но есть провайдер → генерируем через каскад (spintax_ai)."""
+def test_generate_reply_refuses_even_with_configured_provider(monkeypatch):
     import asyncio
     from services import ai_claude, ai_providers, spintax_ai, chat_warmup as cwm
+    calls = []
     monkeypatch.setattr(ai_claude, "enabled", lambda: False)
-    monkeypatch.setattr(ai_providers, "configured_providers",
-                        lambda: [object()])   # непустой, но не «groq» → идём в spintax
-    async def _fake_complete(system, user):
-        return "  ага, звучит норм  "
-    monkeypatch.setattr(spintax_ai, "complete", _fake_complete)
-    out = asyncio.run(cwm.generate_reply("персона", [], None, "болтовня", "seed"))
-    assert out == "ага, звучит норм"   # сгенерировано провайдером + очищено
+    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [object()])
+    async def fake_complete(*a, **kw):
+        calls.append("provider")
+        return "synthetic response"
+    monkeypatch.setattr(spintax_ai, "complete", fake_complete)
+    out = asyncio.run(cwm.generate_reply("персона", [], None, "тема", "seed"))
+    assert out is None and not calls
 
 
-def test_groq_model_uses_current_production_default():
-    from services import chat_warmup as cwm
-    assert cwm.GROQ_WARMUP_MODEL == "openai/gpt-oss-120b"
-    src = open(os.path.join(ROOT, "services", "chat_warmup.py"), encoding="utf-8").read()
-    # фиксированная модель передаётся в запрос Groq
-    assert 'normalize_models("groq", [GROQ_WARMUP_MODEL]' in src and "async def _groq_complete" in src
-
-
-def test_groq_path_preferred_over_spintax(monkeypatch):
-    """Когда Groq отвечает — используем его (фикс. llama-3.3-70b), spintax не нужен."""
+def test_legacy_direct_groq_does_not_select_model():
     import asyncio
-    from services import ai_claude, spintax_ai, chat_warmup as cwm
-    monkeypatch.setattr(ai_claude, "enabled", lambda: True)   # Claude «включён»…
-    async def _claude_fail(system, user, timeout=60.0):
-        raise RuntimeError("claude down")
-    monkeypatch.setattr(ai_claude, "complete", _claude_fail)  # …но падает
-    async def _groq_ok(system, user, timeout=45.0):
-        return "  норм тема, го  ", ""
-    # Шов переехал на _groq_complete_detailed: каскаду теперь нужен не только
-    # текст, но и ТЕКСТ ОШИБКИ провайдера — иначе «ключ неверный», «квота
-    # кончилась» и «модель перегружена» выглядят для владельца одинаково
-    # («реплики нет»), и разогрев молчит без объяснений. Поведение под
-    # проверкой то же; ниже дополнительно закреплено, что старое имя осталось
-    # рабочей обёрткой и с пути не исчезло.
-    monkeypatch.setattr(cwm, "_groq_complete_detailed", _groq_ok)
-    async def _spintax_boom(system, user):
-        raise AssertionError("spintax не должен вызываться, когда ответил Groq")
-    monkeypatch.setattr(spintax_ai, "complete", _spintax_boom)
-    out = asyncio.run(cwm.generate_reply("персона", [], None, "темы", "seed"))
-    assert out == "норм тема, го"
-    # Старое имя — по-прежнему рабочая обёртка с прежним контрактом (str|None).
-    assert asyncio.run(cwm._groq_complete("s", "u")).strip() == "норм тема, го"
-    # И подробная версия отдаёт причину, когда текста нет.
-    assert isinstance(
-        asyncio.run(cwm.generate_reply_detailed("персона", [], None, "темы", "seed")),
-        tuple)
+    from services import chat_warmup as cwm
+    assert asyncio.run(cwm._groq_complete("s", "u")) is None
+    text, why = asyncio.run(cwm.generate_reply_detailed("персона", [], None, "тема", "seed"))
+    assert text is None and why == cwm.privacy_reason()
     main = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
-    assert "chat_warmup.run" in main   # цикл зарегистрирован
+    assert "chat_warmup.run" in main
 
 
 def test_schema_defines_table():
@@ -269,8 +240,9 @@ def test_ambient_keyless_flag(monkeypatch):
 
 def test_ai_status_reports_claude_and_warmup_model():
     body = api_function("ai_status")
-    assert '"claude": claude_on' in body                # статус Claude
-    assert "warmup_groq_model" in body                  # какая Groq-модель у разогрева
+    assert '"claude": False' in body
+    assert '"inference_available": False' in body
+    assert '"warmup_groq_model": None' in body
     html = miniapp_source()
     assert 'id="cwAiStatus"' in html
     assert "async function cwAiStatus" in html and "/api/miniapp/ai/status" in html
