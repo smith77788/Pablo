@@ -1912,17 +1912,18 @@ async def run_campaign(
         if not op_id:
             return
         _journal_step += 1
-        try:
-            await pool.execute(
-                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
-                "VALUES($1,$2,$3,$4,$5,$6,$7)",
-                *dm_journal_row(int(op_id), _journal_step, tgt.get("user_id"),
-                                tgt.get("username"), kind, acc_id, error))
-        except asyncio.CancelledError:
-            raise
-        except Exception as _je:
-            log.warning("dm_engine campaign=%s: строка журнала операции %s не "
-                        "записалась: %s", campaign_id, op_id, str(_je)[:120])
+        # Громкий писатель журнала (повтор, затем log.error и счётчик), как у
+        # остальных исполнителей со своим журналом: пропавшая строка видна на
+        # графике, а не только в логе.
+        from services import op_worker as _ow
+        await _ow._journal_write(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6,$7)",
+            *dm_journal_row(int(op_id), _journal_step, tgt.get("user_id"),
+                            tgt.get("username"), kind, acc_id, error),
+            log_ctx=f"[dm_campaign op={op_id} campaign={campaign_id}]",
+            where="dm_campaign")
 
     for target in targets:
         # target is a dict: {user_id: int, username: str | None}
