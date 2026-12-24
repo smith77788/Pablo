@@ -19,7 +19,6 @@ function _diKit() {
   return DI_KIT;
 }
 async function openDirectInvites() { return _diKit().diOpenList(); }
-async function openDirectInvite(id) { return _diKit().diOpenOne(id); }
 async function diNextPage() { return _diKit().diMore(); }
 function diDo(name, ...args) { return _diKit()[name](...args); }
 
