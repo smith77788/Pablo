@@ -107,6 +107,12 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='params-availability'&&id===22){
+            const unavailable=mode!=='params-empty';
+            return route.fulfill({json:{id,label:'Проверка параметров',status:'done',
+              op_type:'check_accounts_health',params_view_unavailable:unavailable,
+              params_view:unavailable?[{label:'Статус параметров',value:'Не удалось подтвердить все параметры.'}]:[]}});
+          }
           if(holdDetail&&id===22){gotDetail();await detailRelease;}
           if(mode.startsWith('card-no-journal')){
             const st=mode.endsWith('-paused')?'paused':'failed';
@@ -148,6 +154,21 @@ try {
     if(packets){
       await page.evaluate(()=>openOpDetail(22));
       const review=page.locator('#opdetBody');
+      if(packets==='params-availability'){
+        await review.getByRole('tab',{name:'Параметры',exact:true}).click();
+        await review.getByText('Не удалось подтвердить все параметры.',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Параметров для показа нет.',{exact:true}).count(),0);
+        mode='params-empty';
+        await page.evaluate(()=>openOpDetail(22));
+        await review.getByRole('tab',{name:'Параметры',exact:true}).click();
+        await review.getByText('Параметров для показа нет.',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Не удалось подтвердить все параметры.',{exact:true}).count(),0);
+        assert.equal(writes,0);
+        assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+        console.log('verified parameter availability at '+width+'px');
+        await page.close();
+        continue;
+      }
       await page.getByRole('tab',{name:/^Цели/}).click();
       if(packets==='export-scope'){
         const journal=review.locator('#opdetJournal');

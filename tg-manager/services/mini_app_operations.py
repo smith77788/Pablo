@@ -777,12 +777,16 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             import json as _json_pv
             from services import op_params_view as _pv
-            _p = _prm_raw if isinstance(_prm_raw, dict) else _json_pv.loads(_prm_raw or "{}")
+            _p = _prm_raw if isinstance(_prm_raw, dict) else _json_pv.loads(_prm_raw)
+            if not isinstance(_p, dict):
+                raise ValueError("Operation parameters unavailable")
             # Операция DM-кампании несёт только campaign_id: текст, аудитория,
             # лимиты и отправители — в строке кампании. Без неё карточка
             # писала «Параметров для показа нет».
             if d.get("op_type") == "dm_campaign":
                 _dm_campaign = await _dm_campaign_for_op(uid, _p)
+                if _dm_campaign is None:
+                    d["params_view_unavailable"] = True
                 _p_names = _dm_campaign_params(_dm_campaign)
             else:
                 _p_names = _p
@@ -796,6 +800,10 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool,
                     f"SELECT {', '.join(_ref_cols)} FROM {_ref_table} "
                     "WHERE id=$1 AND owner_id=$2", _ref_id, uid)
+                if _ref_row is None:
+                    d["params_view_unavailable"] = True
+            elif d.get("op_type") in _pv.REF_VIEWS:
+                d["params_view_unavailable"] = True
             # Резолвим id аккаунтов → имена: владелец видит «Иван (@ivan)», а не
             # «#123». Карту строит хендлер (у describe нет БД). Скоуп по owner_id.
             _acc_names: dict[int, str] = {}
@@ -846,6 +854,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     })
         except Exception:
             d["params_view"] = []
+            d["params_view_unavailable"] = True
+        if d.get("params_view_unavailable"):
+            d["params_view"].append({
+                "label": "Статус параметров",
+                "value": "Не удалось подтвердить все параметры.",
+            })
         # This is recorded claim-to-finish time, not active handler time.
         # Only a current running attempt may use the observation clock.
         # Cancellation's finished_at can mark the request, not the stop.
