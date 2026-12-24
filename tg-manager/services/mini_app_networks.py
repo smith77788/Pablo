@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import json as _json
+
 import asyncpg
 from aiohttp import web
 
@@ -226,8 +228,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 )
             except Exception:
                 events = []
+            _meta = eco["meta"] if "meta" in eco.keys() else None
+            if isinstance(_meta, str):
+                try:
+                    _meta = _json.loads(_meta)
+                except ValueError:
+                    _meta = None
             return _json_resp({
                 "eco": dict(eco),
+                # Авто-управление (в боте «🤖 Автоуправление»): флаг в meta.
+                "auto_manage": isinstance(_meta, dict) and _meta.get("auto_manage") is True,
                 "members": members,
                 "members_total": int(members_total or len(members)),
                 "events": [dict(ev) for ev in events],
@@ -367,6 +377,35 @@ def setup_routes(app: web.Application, pool) -> None:
 
     _MEMBER_TYPE_RU = {"account": "аккаунт", "proxy": "прокси", "channel": "канал",
                        "group": "группа", "bot": "бот"}
+
+    async def ecosystem_auto_manage(request: web.Request) -> web.Response:
+        """Включить или выключить авто-управление экосистемой (как в боте).
+
+        Раз в 6 часов фоновый цикл добавляет в экосистему новые каналы
+        владельца и убирает каналы, которые давно не постят. body: {enabled}.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        eco_id = validate_integer(request.match_info.get("eco_id"))
+        if not eco_id:
+            return _err("Экосистема не найдена", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        enabled = body.get("enabled") if isinstance(body, dict) else None
+        if not isinstance(enabled, bool):
+            return _err("Укажите, включить или выключить", 400)
+        from services import ecosystem_brain as _eb
+        try:
+            ok = await _eb.set_auto_manage(pool, int(eco_id), uid, enabled)
+        except Exception:
+            log.exception("ecosystem_auto_manage uid=%d eco=%s", uid, eco_id)
+            return _err("Не удалось переключить авто-управление", 500)
+        if not ok:
+            return _err("Экосистема не найдена", 404)
+        return _json_resp({"ok": True, "auto_manage": enabled})
 
     async def ecosystem_resync(request: web.Request) -> web.Response:
         """Пересчитать метрики экосистемы и сверить её состав с реальностью.
@@ -1399,6 +1438,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_discover", ecosystem_auto_discover)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/resync", ecosystem_resync)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_manage", ecosystem_auto_manage)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/member/drop", ecosystem_member_drop)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}/drift", ecosystem_drift)
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)

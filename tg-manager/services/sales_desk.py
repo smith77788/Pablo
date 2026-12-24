@@ -58,6 +58,8 @@ AI_DOWN_NOTE = {
 
 def _handoff_note(by: str) -> str:
     """Почему клиент у людей: ИИ не ответил или тема владельца. ЧИСТАЯ."""
+    if by == "promise":
+        return "Бот пообещал клиенту позвать человека: ответьте ему здесь."
     if by.startswith("topic:"):
         from services import sales_topics
         return sales_topics.note(by[6:])
@@ -171,9 +173,16 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
                                          assigned_user_id=assigned_user_id)
     sid = None
     delivered = 0
+    label = f"{who(u, chat_id)} · {bot_label(bot_row, bot_id)}"
     for person in people:
+        where = {"chat_id": int(person)}
+        if int(person) == int(owner_id):
+            deal = await deal_target(pool, http, token, int(owner_id), int(bot_id),
+                                     int(chat_id), label)
+            if deal:
+                where = {"chat_id": deal.chat_id, "message_thread_id": deal.thread_id}
         try:
-            data = await bot_api._call(http, token, "sendMessage", chat_id=int(person),
+            data = await bot_api._call(http, token, "sendMessage", **where,
                                        text=body, parse_mode="HTML",
                                        reply_markup=markup(bot_id, chat_id, kind,
                                                            order_id))
@@ -218,11 +227,20 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
                                    text=text, bot_row=bot_row, assigned_user_id=assigned)
             return
         if res.get("handoff"):
-            from services import crm_passport
+            from services import crm_passport, sales_orders
+            # Что клиент уже выбрал: человек подхватывает разговор с полной картиной.
+            try:
+                order_line = await sales_orders.open_order_summary(
+                    pool, None, owner_id, bot_id, chat_id)
+            except Exception:
+                log.warning("sales_desk: состав заказа к передаче не собран", exc_info=True)
+                order_line = ""
+            note = "\n\n".join(x for x in (_handoff_note(res.get("handoff_by") or ""),
+                                            order_line) if x)
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="handoff", from_user=from_user,
                                text=text, bot_row=bot_row,
-                               summary=_handoff_note(res.get("handoff_by") or ""),
+                               summary=note,
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
         if res.get("order_confirmed") and res.get("order_id"):
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
@@ -281,6 +299,156 @@ async def take_dialog(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 RETURNING d.id",
         int(actor_id), int(bot_id), int(chat_id))
     return row is not None
+
+
+# ── Ответ клиенту аккаунта через бизнес-бота ────────────────────────────────
+# Менеджер на аккаунте (services/account_sales) передаёт клиента человеку
+# карточкой в главном боте. Если аккаунт подключён к Infragram как бизнес-бот
+# Telegram с правом отвечать, человек отвечает прямо из бота: сообщение уходит
+# клиенту от имени аккаунта официальным Bot API (business_connection_id).
+# Через сессию аккаунта (слушателя) отсюда не пишем — тогда отвечают с самого
+# аккаунта, как и раньше.
+
+async def account_reply_route(pool, owner_id: int, account_id: int) -> dict | None:
+    """{connection_id} бизнес-подключения аккаунта владельца с правом отвечать или None."""
+    row = await pool.fetchrow(
+        "SELECT ab.connection_id FROM account_business_bot ab "
+        "JOIN tg_accounts a ON a.id = ab.account_id "
+        "WHERE ab.account_id=$1 AND a.owner_id=$2 AND ab.can_reply "
+        "AND ab.status='connected' AND ab.connection_id IS NOT NULL "
+        "ORDER BY ab.updated_at DESC LIMIT 1", int(account_id), int(owner_id))
+    return {"connection_id": str(row["connection_id"])} if row else None
+
+
+NO_ROUTE_TEXT = ("Этот аккаунт подключён без бизнес-бота с правом отвечать, поэтому из бота "
+                 "ответ не уйдёт. Ответьте клиенту с самого аккаунта или подключите бизнес-бота "
+                 "на нём в разделе «Аккаунты».")
+
+
+TOPIC_WINDOW_HOURS = 2      # чьи передачи свежие для ответа из общей темы
+
+
+# Тема на сделку: у владельца с включёнными темами уведомлений каждый клиент
+# менеджера продаж получает свою тему («💬 @клиент · @бот»). Туда идут передача
+# человеку, сообщения клиента, пока диалог у человека, и заказ; всё, что владелец
+# пишет в этой теме, уходит именно этому клиенту.
+
+def deal_project(bot_id: int, customer: int, label: str) -> dict:
+    """Проект темы сделки для services/notify_topics. ЧИСТАЯ."""
+    return {"key": f"deal:{int(bot_id)}:{int(customer)}", "title": label}
+
+
+def parse_deal_key(key: str) -> tuple[int, int] | None:
+    """(bot_id, клиент) из ключа темы «p:deal:…» или None. ЧИСТАЯ."""
+    parts = (key or "").split(":")
+    if len(parts) != 4 or parts[:2] != ["p", "deal"]:
+        return None
+    try:
+        return int(parts[2]), int(parts[3])
+    except ValueError:
+        return None
+
+
+class _RawBot:
+    """Минимум aiogram-бота для services/notify_topics поверх Bot API по токену."""
+
+    def __init__(self, http, token: str):
+        self.http, self.token = http, token
+
+    async def create_forum_topic(self, chat_id: int, name: str, icon_color: int):
+        from types import SimpleNamespace
+        from services import bot_api
+        data = await bot_api._call(self.http, self.token, "createForumTopic",
+                                   chat_id=int(chat_id), name=name, icon_color=icon_color)
+        if not (data or {}).get("ok"):
+            raise RuntimeError((data or {}).get("description") or "createForumTopic failed")
+        return SimpleNamespace(message_thread_id=(data.get("result") or {}).get("message_thread_id"))
+
+
+async def deal_target(pool, http, token: str, owner_id: int, bot_id: int, customer: int,
+                      label: str):
+    """Тема сделки владельца (notify_topics.Target) или None, если темы выключены."""
+    from services import notify_topics
+    try:
+        t = await notify_topics.target_for(pool, _RawBot(http, token), int(owner_id), "leads",
+                                           project=deal_project(bot_id, customer, label))
+    except Exception:
+        log.warning("sales_desk: тема сделки не получена owner=%s", owner_id, exc_info=True)
+        return None
+    return t if t.thread_id else None
+
+
+async def topic_targets(pool, owner_id: int, chat_id: int, thread_id: int) -> list[dict] | None:
+    """Кому адресовано сообщение владельца в теме уведомлений.
+
+    None — это не тема уведомлений владельца (сообщение не наше). Иначе —
+    диалоги, переданные человеку за последние часы, свежие первыми."""
+    key = await pool.fetchval(
+        "SELECT topic_key FROM notification_topic_threads "
+        "WHERE owner_id=$1 AND chat_id=$2 AND thread_id=$3", int(owner_id), int(chat_id),
+        int(thread_id))
+    deal = parse_deal_key(str(key or ""))
+    if deal:
+        # Тема сделки: адресат известен точно, без окна в два часа.
+        b, u = deal
+        row = await pool.fetchrow(
+            "SELECT username, first_name FROM relay_sessions WHERE bot_id=$1 AND user_id=$2",
+            b, u) if b > 0 else None
+        return [{"bot_id": b, "customer_chat_id": u,
+                 "username": (row or {}).get("username"), "first_name": (row or {}).get("first_name")}]
+    # Общие темы торговли и магазинов: в «Операциях» или «Сбоях» владелец
+    # пишет не клиенту.
+    if not key or not (key == "c:sales" or str(key).startswith("p:")):
+        return None
+    rows = await pool.fetch(
+        "SELECT d.bot_id, d.customer_chat_id, rs.username, rs.first_name "
+        "FROM bot_sales_dialogs d LEFT JOIN relay_sessions rs "
+        "ON rs.bot_id = d.bot_id AND rs.user_id = d.customer_chat_id "
+        "WHERE d.owner_id=$1 AND d.handed_off "
+        "AND COALESCE(d.handed_off_at, d.last_at) > now() - make_interval(hours => $2) "
+        "ORDER BY COALESCE(d.handed_off_at, d.last_at) DESC LIMIT 5",
+        int(owner_id), TOPIC_WINDOW_HOURS)
+    return [dict(r) for r in rows]
+
+
+def target_label(t: dict) -> str:
+    """Подпись клиента для кнопки выбора. ЧИСТАЯ."""
+    who = ("@" + t["username"]) if t.get("username") else (t.get("first_name") or
+                                                            f"ID {t['customer_chat_id']}")
+    return (who + (" · аккаунт" if int(t["bot_id"]) < 0 else ""))[:40]
+
+
+async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, customer: int,
+                             text: str) -> str | None:
+    """Ответ человека клиенту от имени менеджера продаж. None — ушло, иначе причина.
+
+    Бот точки — сообщением этого бота. Аккаунт — через бизнес-бота Telegram от
+    имени аккаунта (account_reply_route); без него отсюда не пишем."""
+    if int(bot_id) > 0:
+        from database import db
+        row = await pool.fetchrow(
+            "SELECT bot_id, token FROM managed_bots WHERE bot_id=$1 AND added_by=$2",
+            int(bot_id), int(owner_id))
+        token = db._dec_bot_rows([row])[0].get("token") if row else None
+        if not token:
+            return "Бот этого диалога не найден среди ваших ботов."
+        from services import bot_api
+        ok, _ = await bot_api.send_message(http, token, int(customer), html.escape(text))
+        if not ok:
+            return "Telegram не принял сообщение: клиент мог заблокировать бота."
+    else:
+        route = await account_reply_route(pool, owner_id, -int(bot_id))
+        if not route:
+            return NO_ROUTE_TEXT
+        try:
+            await bot.send_message(chat_id=int(customer), text=text, parse_mode=None,
+                                   business_connection_id=route["connection_id"])
+        except Exception as exc:
+            log.warning("sales_desk: ответ через бизнес-бота не ушёл acc=%s: %s",
+                        -int(bot_id), exc)
+            return "Telegram не принял сообщение от имени аккаунта, попробуйте ещё раз."
+    await on_staff_reply(pool, int(bot_id), int(customer), text, int(owner_id))
+    return None
 
 
 async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,

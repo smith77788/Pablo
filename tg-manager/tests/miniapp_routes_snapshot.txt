@@ -54,6 +54,7 @@ DELETE /api/miniapp/persona/{persona_id}/peer/{peer_id}
 DELETE /api/miniapp/presence_pack/{pack_id}
 DELETE /api/miniapp/proxy/{proxy_id}
 DELETE /api/miniapp/relay/session/{session_id}
+DELETE /api/miniapp/resource_activity/{session_id}
 DELETE /api/miniapp/sales/delivery/{did}
 DELETE /api/miniapp/sales/example/{eid}
 DELETE /api/miniapp/sales/faq/{fid}
@@ -92,7 +93,9 @@ GET /api/miniapp/account/{acc_id}/channels
 GET /api/miniapp/account/{acc_id}/contacts
 GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
+GET /api/miniapp/account/{acc_id}/marks
 GET /api/miniapp/account/{acc_id}/sessions
+GET /api/miniapp/account/{acc_id}/stories
 GET /api/miniapp/accounts
 GET /api/miniapp/accounts/business_bot
 GET /api/miniapp/accounts/export
@@ -365,6 +368,7 @@ GET /api/miniapp/invite/segment_options
 GET /api/miniapp/keyword_hits
 GET /api/miniapp/keyword_watchers
 GET /api/miniapp/leads
+GET /api/miniapp/leads/manager_candidates
 GET /api/miniapp/links
 GET /api/miniapp/mailboxes
 GET /api/miniapp/mass_ops
@@ -603,6 +607,7 @@ GET /miniapp/
 GET /miniapp/lazy/{h}.js
 GET /miniapp/{path}
 GET /oauth/instagram/callback
+GET /p/{slug}
 GET /s/{code}
 GET /tonconnect-manifest.json
 GET /webhooks/instagram
@@ -617,7 +622,9 @@ HEAD /api/miniapp/account/{acc_id}/channels
 HEAD /api/miniapp/account/{acc_id}/contacts
 HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
+HEAD /api/miniapp/account/{acc_id}/marks
 HEAD /api/miniapp/account/{acc_id}/sessions
+HEAD /api/miniapp/account/{acc_id}/stories
 HEAD /api/miniapp/accounts
 HEAD /api/miniapp/accounts/business_bot
 HEAD /api/miniapp/accounts/export
@@ -888,6 +895,7 @@ HEAD /api/miniapp/invite/segment_options
 HEAD /api/miniapp/keyword_hits
 HEAD /api/miniapp/keyword_watchers
 HEAD /api/miniapp/leads
+HEAD /api/miniapp/leads/manager_candidates
 HEAD /api/miniapp/links
 HEAD /api/miniapp/mailboxes
 HEAD /api/miniapp/mass_ops
@@ -1124,6 +1132,7 @@ HEAD /miniapp/
 HEAD /miniapp/lazy/{h}.js
 HEAD /miniapp/{path}
 HEAD /oauth/instagram/callback
+HEAD /p/{slug}
 HEAD /s/{code}
 HEAD /tonconnect-manifest.json
 HEAD /webhooks/instagram
@@ -1157,6 +1166,7 @@ POST /api/miniapp/account/{acc_id}/check_restriction
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send_file
 POST /api/miniapp/account/{acc_id}/login_code
+POST /api/miniapp/account/{acc_id}/marks
 POST /api/miniapp/account/{acc_id}/meta
 POST /api/miniapp/account/{acc_id}/note
 POST /api/miniapp/account/{acc_id}/post_story
@@ -1168,6 +1178,8 @@ POST /api/miniapp/account/{acc_id}/security/{action}
 POST /api/miniapp/account/{acc_id}/session/close
 POST /api/miniapp/account/{acc_id}/session/trust
 POST /api/miniapp/account/{acc_id}/spamblock_appeal
+POST /api/miniapp/account/{acc_id}/stories/delete_all
+POST /api/miniapp/account/{acc_id}/stories/export
 POST /api/miniapp/account/{acc_id}/toggle
 POST /api/miniapp/account/{acc_id}/twofa_known
 POST /api/miniapp/account/{acc_id}/warmup/pause
@@ -1370,6 +1382,7 @@ POST /api/miniapp/dm_campaigns
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/alerts_snooze
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
+POST /api/miniapp/ecosystem/{eco_id}/auto_manage
 POST /api/miniapp/ecosystem/{eco_id}/clone
 POST /api/miniapp/ecosystem/{eco_id}/dna/apply
 POST /api/miniapp/ecosystem/{eco_id}/dna/capture
@@ -1478,6 +1491,12 @@ POST /api/miniapp/invite/parse_file
 POST /api/miniapp/invite/parse_list
 POST /api/miniapp/keyword_watcher
 POST /api/miniapp/keyword_watcher/{watcher_id}/status
+POST /api/miniapp/lead/{lead_id}/crm
+POST /api/miniapp/lead/{lead_id}/favorite
+POST /api/miniapp/lead/{lead_id}/note
+POST /api/miniapp/lead/{lead_id}/remind
+POST /api/miniapp/lead/{lead_id}/stage
+POST /api/miniapp/leads/manager
 POST /api/miniapp/leads/templates
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
@@ -1579,6 +1598,7 @@ POST /api/miniapp/pace_guard
 POST /api/miniapp/pair
 POST /api/miniapp/pair/exchange
 POST /api/miniapp/parser/audience/delete
+POST /api/miniapp/parser/audience/gender
 POST /api/miniapp/parser/runs/combine
 POST /api/miniapp/parser/submit
 POST /api/miniapp/persona
