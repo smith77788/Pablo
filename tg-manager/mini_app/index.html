@@ -10949,9 +10949,8 @@ function _editorAuth() {
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
-    globalThis._resetLoginBadge?.();
-    globalThis._resetAccSurvival?.();
-    globalThis._resetAccChPreview?.();
+    for(const name of ['_resetLoginBadge','_resetAccSurvival','_resetAccChPreview']) globalThis[name]?.();
+    globalThis._resetModuleLayouts?.(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
@@ -20281,11 +20280,6 @@ let _wfBotsPick = new Set();
 // ══════════════════════════════════════════════════════════════════════
 let _audSegFilter = null;
 
-async function openAudienceAnalytics() {
-  push('s-audience-analytics');
-  loadAudienceAnalytics();
-}
-
 async function loadAudienceAnalytics() {
   txt('audSegmentsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('audInsightsList', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -20463,6 +20457,7 @@ function renderAudSegChart(segments) {
 <script src="screens/summary.js"></script>
 <script src="screens/spintax.js"></script>
 <script src="screens/cmdcenter.js"></script>
+<script src="screens/module_layout.js"></script>
 <script src="screens/dashboard.js"></script>
 <script src="screens/fleet_live.js"></script>
 <script src="screens/invite.js"></script>
