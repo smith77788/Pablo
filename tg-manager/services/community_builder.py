@@ -519,7 +519,21 @@ def describe_tg_error(desc: str) -> str:
         return "без изменений"
     if "photo" in d and ("invalid" in d or "crop" in d):
         return "Telegram не принял картинку аватара"
-    return desc[:200] if desc else "ошибка Telegram"
+    # The Bot API's description can contain private input, URLs or credentials.
+    # Preserve known local explanations verbatim; never reflect unknown text.
+    if desc in (
+        "Неизвестен итог отправки Telegram",
+        "ссылка на загруженный аватар неверна — загрузите картинку заново",
+        "загруженный аватар больше не хранится — загрузите картинку заново",
+        "раздел ещё не создан",
+        "раздел для навигации ещё не создан",
+        "раздел уже создаётся другим прогоном или создание было прервано",
+        "сообщение уже публикуется другим прогоном или публикация была прервана",
+        "нет вариантов отправки",
+        "не удалось поставить аватар",
+    ):
+        return desc
+    return "Telegram вернул ошибку без доступного безопасного описания" if desc else "ошибка Telegram"
 
 
 async def inspect_chat(tg, chat_id: int | str, bot_id: int) -> dict[str, Any]:
@@ -584,8 +598,7 @@ async def _note_item(hooks: "Hooks", step: int, target: str, result: str, note: 
         await hooks.item(int(step), str(target)[:200],
                          _ITEM_JOURNAL.get(result, result), str(note or "")[:300])
     except Exception:  # noqa: BLE001 - журнал не важнее самого развёртывания
-        log.warning("community journal step=%s target=%s: запись не прошла", step, target,
-                    exc_info=True)
+        log.warning("community journal: запись не прошла")
 
 
 async def _claim(pool, community_id: int, it: Item, op_id: int) -> bool:
@@ -717,14 +730,14 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
                           thread_id=row.get("tg_thread_id"), message_id=row.get("tg_message_id"))
             report.append({"key": it.key, "label": it.label, "result": "failed", "note": msg})
             await _note_item(hooks, _step, it.label or it.key, "failed", msg)
-            log.warning("community_deploy op=%s item=%s: %s", op_id, it.key, e.description)
+            log.warning("community_deploy op=%s step=%s: %s", op_id, _step, msg)
         except Exception as e:  # noqa: BLE001 - один элемент не роняет весь прогон
             failed += 1
             report.append({"key": it.key, "label": it.label, "result": "failed",
                            "note": "внутренняя ошибка: " + type(e).__name__})
             await _note_item(hooks, _step, it.label or it.key, "failed",
                              "внутренняя ошибка: " + type(e).__name__)
-            log.exception("community_deploy op=%s item=%s", op_id, it.key)
+            log.warning("community_deploy op=%s step=%s: внутренняя ошибка", op_id, _step)
         await hooks.progress(done + failed)
         await hooks.pause(random.uniform(*_PAUSE))
 
@@ -1320,7 +1333,7 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
             await pool.execute("DELETE FROM cb_club_invites WHERE club_id=$1 AND tg_user_id=$2",
                                club_id, m["tg_user_id"])
             failed += 1
-            log.warning("club invite club=%s user=%s: %s", club_id, m["tg_user_id"], e.description)
+            log.warning("community club invite step=%s: %s", _step, describe_tg_error(e.description))
             await _note_item(hooks, _step, _who, "failed",
                              "ссылка не создана: " + describe_tg_error(e.description))
             continue

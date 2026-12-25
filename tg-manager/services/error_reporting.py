@@ -83,6 +83,7 @@ class ErrorReporter:
         proxy_id: int | None = None,
         extra: dict[str, Any] | None = None,
         log_level: int = logging.ERROR,
+        redact_details: bool = False,
     ) -> ErrorContext:
         """Report an error with full context.
         
@@ -94,6 +95,7 @@ class ErrorReporter:
             proxy_id: Proxy ID if available
             extra: Additional context
             log_level: Logging level (default: ERROR)
+            redact_details: Keep the classified error code, never exception text, traceback or arbitrary extra.
         
         Returns:
             ErrorContext with full error details
@@ -104,16 +106,16 @@ class ErrorReporter:
         
         context = ErrorContext(
             error_code=error_code,
-            message=str(exc),
+            message="Детали ошибки скрыты" if redact_details else str(exc),
             user_message=user_msg,
             user_id=user_id,
             operation_id=operation_id,
             account_id=account_id,
             proxy_id=proxy_id,
             correlation_id=cid,
-            exception_type=type(exc).__name__,
-            exception_traceback=traceback.format_exc(),
-            extra=extra or {},
+            exception_type="redacted" if redact_details else type(exc).__name__,
+            exception_traceback="" if redact_details else traceback.format_exc(),
+            extra={} if redact_details else (extra or {}),
         )
         
         # Track error counts
@@ -188,6 +190,7 @@ def report_error(
     account_id: int | None = None,
     proxy_id: int | None = None,
     extra: dict[str, Any] | None = None,
+    redact_details: bool = False,
 ) -> ErrorContext:
     """Convenience function to report an error.
     
@@ -207,6 +210,7 @@ def report_error(
         account_id=account_id,
         proxy_id=proxy_id,
         extra=extra,
+        redact_details=redact_details,
     )
 
 
