@@ -313,7 +313,7 @@ async def test_deleted_material_cannot_confirm_a_saved_receipt(monkeypatch, migr
             owner, json.dumps(params))
         hooks = cb.Hooks(is_cancelled=noop, progress=count_progress, declare_total=noop, pause=noop)
         result = await cb.run_publish(pool, Transport(), owner_id=owner, params=params, hooks=hooks, op_id=qid)
-        assert calls == [("sendMessage", -741)]
+        assert calls == [(_first_method("listing"), -741)]
         assert result["community_publication_unconfirmed"] is True
         assert op_status.classify_final(result["status"], result["ok"], done_items=0, total_items=1) == "partial"
         assert "нет записи" in result["summary"] and "message_id" not in result
@@ -321,7 +321,7 @@ async def test_deleted_material_cannot_confirm_a_saved_receipt(monkeypatch, migr
             pool, Transport(), owner_id=owner, params=params, hooks=hooks, op_id=qid)
         assert resubmission["status"] == "partial"
         assert await pool.fetchval("SELECT 1 FROM cb_listings WHERE id=$1", oid) is None
-        assert calls == [("sendMessage", -741)] and progress == []
+        assert calls == [(_first_method("listing"), -741)] and progress == []
 
 
 @pytest.mark.asyncio
