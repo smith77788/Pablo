@@ -1750,6 +1750,7 @@ textarea.ff-control{resize:vertical}
     <div id="summaryWrap"></div>
     <!-- «Продолжить: …» — последний открытый раздел (screens/ux_kit.js). -->
     <div id="homeResume"></div>
+    <div id="doorMoves"></div>
     <!-- Закреплённое владельцем: его собственные разделы выше наших плиток.
          Пусто, пока ничего не закреплено (screens/ux_kit.js). -->
     <div id="homePinned"></div>
@@ -12692,6 +12693,7 @@ async function loadHome() {
   loadOnboarding();
   if (typeof loadSummary === 'function') loadSummary();
   renderFrequent();
+  if (typeof doorMovesHome === 'function') doorMovesHome();
   if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
 
@@ -20512,6 +20514,7 @@ function renderAudSegChart(segments) {
 <script src="screens/quick_replies.js"></script>
 <script src="screens/vault_connect.js"></script>
 <script src="screens/vault_promo.js"></script>
+<script src="screens/door_moves.js"></script>
 <script src="screens/resource_actions.js"></script>
 <script src="screens/money_funnel.js"></script>
 <script src="screens/cohorts.js"></script>
