@@ -223,6 +223,7 @@ function _flwApi() {
       case 'trigger.schedule': return p.mode === 'every' ? 'каждые ' + p.minutes + ' мин' : 'каждый день в ' + (p.at || '');
       case 'trigger.webhook': return 'POST на адрес цепочки';
       case 'trigger.manual': return 'кнопкой «Выполнить»';
+      case 'trigger.operation': { const t = (cat.op_types || []).find(o => o.key === p.op_type); return (t ? t.label : 'любая операция') + ', ' + opt('outcome').toLowerCase(); }
       case 'logic.if': return (p.value || '') + ' ' + opt('op') + ' ' + (p.compare || '');
       case 'logic.delay': return p.minutes + ' мин';
       case 'logic.set': return (p.name || '') + ' = ' + (p.value || '');
@@ -469,6 +470,8 @@ function _flwApi() {
     const S = _flwState(), keys = ['chat_id', 'bot_id', 'deal_id', 'event_type'];
     const run = S.run && S.run.data;
     if (run && run.event) Object.keys(run.event).slice(0, 20).forEach(k => keys.push('event.' + k));
+    if (S.flow.graph.nodes.some(n => n.type === 'trigger.operation'))
+      ['op_name', 'status_ru', 'done', 'total', 'error'].forEach(k => keys.push('event.' + k));
     S.flow.graph.nodes.filter(n => n.type === 'logic.set' && n.params.name).forEach(n => keys.push('vars.' + n.params.name));
     S.flow.graph.nodes.filter(n => n.type === 'act.http').forEach(n => keys.push(n.id + '.body'));
     keys.push('error');
@@ -494,6 +497,9 @@ function _flwApi() {
         const list = f.kind === 'bot' ? (cat.bots || []) : f.kind === 'workflow' ? (cat.workflows || []) : (cat.operations || []);
         input = `<select class="inp-sm" id="flwF_${esc(f.key)}"><option value="">${f.kind === 'bot' && f.optional ? '— из события —' : '— выберите —'}</option>` +
           list.map(o => `<option value="${Number(o.id)}"${Number(v) === Number(o.id) ? ' selected' : ''}>${esc(o.label)}</option>`).join('') + '</select>';
+      } else if (f.kind === 'optype') {
+        input = `<select class="inp-sm" id="flwF_${esc(f.key)}"><option value="">— любая —</option>` +
+          (cat.op_types || []).map(o => `<option value="${esc(o.key)}"${String(v) === String(o.key) ? ' selected' : ''}>${esc(o.label)}</option>`).join('') + '</select>';
       } else if (f.kind === 'textarea') {
         input = `<textarea class="inp-sm" rows="4" id="flwF_${esc(f.key)}">${esc(v)}</textarea>`;
       } else {
@@ -611,8 +617,9 @@ function _flwApi() {
     S.run = r;
     _flwRender();
     _flwRunNote(r, note);
-    if ((r.status === 'running' || (r.status === 'waiting' && !r.node_log.length)) && n < 40) {
-      S.pollT = setTimeout(() => _flwPoll(runId, n + 1, note), 1200);
+    if (r.status === 'running' || (r.status === 'waiting' && !r.node_log.length)) {
+      if (n < 40) S.pollT = setTimeout(() => _flwPoll(runId, n + 1, note), 1200);
+      else _flwNote('⏳ Цепочка ещё выполняется. Итог появится в истории её запусков.');
     }
   }
 

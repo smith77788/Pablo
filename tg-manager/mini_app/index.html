@@ -15003,7 +15003,7 @@ function renderOpLog() {
   if (el) {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<button class="row tap" style="width:100%;border-width:0 0 1px;background:none;text-align:left;color:inherit" onclick="openOpLogRow(${i})"><span class="row-body" style="display:block;overflow-wrap:anywhere">
-          <span class="row-name" style="display:block">${esc(l.target)}</span>
+          <span class="row-name" style="display:block">${esc(l.target_label||l.target)}</span>
           <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${l.publication?'b-or':_opLogBadge(l.status)}">${esc(l.publication?.label||_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
         </span><span class="chev">›</span></button>`).join('')
       : `<div style="padding:14px;font-size:var(--fs-md);color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
