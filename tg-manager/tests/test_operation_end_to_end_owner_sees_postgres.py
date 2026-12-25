@@ -16,7 +16,8 @@
 Уже исправлено и проверяется обычными тестами: рассылка ботом из мини-аппа не
 уходила никому из-за зашифрованного токена (#924); отчёт показывал сводку
 операции вместо причин по целям и замечал умерший исполнитель только через
-часы (#926).
+часы (#926); рассылка ботом пишет журнал по подписчикам (#932), а цель,
+на которой умер исполнитель, не числится приглашённой.
 
 Данные синтетические: аккаунты двойника, выдуманный токен бота, Bot API не
 вызывается по сети.
@@ -255,10 +256,6 @@ async def test_bot_broadcast_explains_each_failure(migrated_local_dsn, monkeypat
     assert _report_row(seen["report"], "run_broadcast")["partial"] == 1, seen["report"]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "S1/R3, передано B 22.12.2026: рассылка ботом не пишет журнал по "
-    "подписчикам — карточка показывает «Обработаны без записи по цели 3», а "
-    "отчёт о сбоях считает «без итога» 0"))
 @pytest.mark.asyncio
 async def test_bot_broadcast_card_lists_each_subscriber(migrated_local_dsn, monkeypatch):
     seen = await _broadcast_scenario(migrated_local_dsn, monkeypatch)
@@ -351,10 +348,6 @@ async def test_dead_executor_shows_stuck_then_watchdog_finishes_without_double_i
     assert invited.count(p0.id) == 1 and p0.id in double.members[st["chat"].id]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "S1/S2, передано B 22.12.2026: цель, на которой умер исполнитель, после "
-    "восстановления числится «уже приглашённой» («Пропущено уже приглашённых: "
-    "2»), в журнале по ней нет строки, и в «без итога» отчёта она не попадает"))
 @pytest.mark.asyncio
 async def test_target_in_flight_when_the_executor_died_is_not_called_invited(
         migrated_local_dsn, monkeypatch, double):
