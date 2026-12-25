@@ -48,7 +48,7 @@ async def explain(pool, persona: dict, text: str, history: list[dict] | None) ->
                        "бот передаёт клиента вам и не зовёт ИИ.")
         else:
             why.append("🙋 Сработало слово-триггер передачи человеку: бот передаёт клиента вам.")
-        return {"reply": persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌",
+        return {"reply": persona.get("handoff_message") or bsp.HANDOFF_DEFAULT,
                 "why": why}
     if not bsp.is_within_hours(persona) and (persona.get("offhours_message") or "").strip():
         why.append("🌙 Сейчас нерабочее время: живой клиент получил бы ваш текст для нерабочих "
