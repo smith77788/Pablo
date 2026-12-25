@@ -63,12 +63,15 @@ def test_передача_сообщения_возврат_и_напомина�
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             assert d["handed_off"] and d["handed_off_at"] is not None
 
+            # Пока человек не взял диалог, менеджер может ответить сам
+            # (просьба 25.12.2026), но сообщение клиента всё равно уходит человеку.
             r2 = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "я жду, ответьте")
-            assert r2["silent"] and r2["forward_to_staff"]
+            assert r2["forward_to_staff"]
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
-            assert hist[-1] == {"role": "user", "content": "я жду, ответьте"}, \
+            assert {"role": "user", "content": "я жду, ответьте"} in hist[-2:], \
                 "сообщение при передаче не пропадает"
+            assert d["handed_off"], "ответ менеджера не снимает передачу"
 
             # 10 минут без ответа → напоминание, один раз
             await pool.execute("UPDATE bot_sales_dialogs SET handed_off_at=now() - "
