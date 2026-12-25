@@ -20,6 +20,7 @@ const server=http.createServer(async(req,res)=>{
     if(u.pathname==='/api/miniapp/auth')data={token:'stub-a'};
     if(u.pathname==='/api/miniapp/crm/contacts')data={contacts:[],total:0,all_tags:[]};
     if(u.pathname==='/api/miniapp/uch/crm/pipeline'){
+      if(phase==='empty')await new Promise(r=>setTimeout(r,150));
       data={...controls,stages:stages.map(stage=>({stage,count:0,by_currency:{}})),total:0};
       if(phase==='wish')data.wishes_waiting=3;
       if(phase==='lost')data.stages[5].count=2;
@@ -101,8 +102,19 @@ try{
       console.log(width,'GREEN wish/lost-only visible, passive owner retirement and late forecast isolation');
     }
     if(!process.env.CRM_SUMMARY_BASELINE){
+      const refresh = async nextPhase => {
+        phase=nextPhase;
+        await Promise.all([
+          page.waitForResponse(r=>new URL(r.url()).pathname==='/api/miniapp/uch/crm/pipeline' && r.ok()),
+          page.evaluate(()=>crmAct('tools')),
+        ]);
+      };
       for(const bad of ['truncated','missing','duplicate','mismatch','currency','invalidcount','badbot']){
-        phase=bad;await page.evaluate(()=>crmAct('tools'));
+        // Each invalid receipt must replace a confirmed nonempty view,
+        // rather than satisfy the assertion with the preceding warning.
+        await refresh('legacy');
+        await summary.locator('.crm-hero-val').getByText(/500 USD/).waitFor();
+        await refresh(bad);
         await summary.getByText('Сводка недоступна. Обновите.',{exact:true}).waitFor({timeout:1500});
         assert.equal(await summary.locator('.crm-hero').count(),0);
         assert.equal(await bar.getByRole('button',{name:/Лид 0/}).count(),0);
@@ -111,7 +123,10 @@ try{
       await summary.getByText('бот: не подтверждено',{exact:true}).waitFor();
       phase='legacy';await page.evaluate(()=>crmAct('tools'));
       await summary.locator('.crm-hero-val').getByText(/500 USD/).waitFor();
-      phase='empty';await page.evaluate(()=>crmAct('tools'));
+      // The legacy fixture already has a zero lead chip. Wait for the
+      // new receipt and the actual empty summary, not that old chip.
+      await refresh('empty');
+      await page.waitForFunction(()=>document.getElementById('crmSummary')?.textContent==='');
       await bar.getByRole('button',{name:'Лид 0',exact:true}).waitFor();
       assert.equal(await summary.textContent(),'');
       console.log(width,'GREEN malformed pipeline receipts rejected; valid legacy and zero receipts retained');
