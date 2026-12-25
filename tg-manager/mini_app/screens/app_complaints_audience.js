@@ -1341,11 +1341,15 @@ function cleanerSelectAll(on) {
 function cleanerUpdateBtn() {
   const btn = document.getElementById('cleanerBtn'); if (!btn) return;
   const n = CLEANER_SEL.size;
-  txt('cleanerSelCnt', n ? '· выбрано '+n : '');
+  const over = Math.max(0, n - CLEANER_MAX_ACCS);
+  txt('cleanerSelCnt', n ? '· выбрано ' + num(n)
+      + (over ? ' · это на ' + num(over) + ' больше предела в ' + num(CLEANER_MAX_ACCS) : '') : '');
   const dry = CLEANER_OP!=='read_all_dialogs' && document.getElementById('cleanerDry').checked;
-  btn.disabled = !n;
+  btn.disabled = !n || !!over;
   btn.className = 'btn ' + (dry || CLEANER_OP==='read_all_dialogs' ? 'btn-p' : 'btn-d');
-  btn.textContent = !n ? 'Выберите аккаунты' : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
+  btn.textContent = !n ? 'Выберите аккаунты'
+    : over ? 'Снимите ' + num(over) + ' ' + plural(over, 'аккаунт', 'аккаунта', 'аккаунтов')
+    : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
 }
 
 function cleanerBody() {

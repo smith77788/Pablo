@@ -1034,6 +1034,41 @@ def _publication_not_admitted() -> dict[str, Any]:
             "summary": "Итог публикации не подтверждён. В этой попытке отправки не было"}
 
 
+def _post_attempts(com: dict[str, Any], title: str, body: str) -> list[tuple[str, str, dict[str, Any]]]:
+    """Варианты отправки ИИ-публикации в оформлении из настроек сообщества."""
+    from services import community_ai as cai
+    from services import community_post_format as pf
+    s = cai.merge_settings(com.get("ai_settings"))
+    style = s.get("post_style") if s.get("post_style") in pf.STYLES else pf.DEFAULT_STYLE
+    signature = ""
+    if s.get("signature_on"):
+        signature = (s.get("signature") or "").strip() or (
+            ((com.get("config") or {}).get("group") or {}).get("title") or com.get("title") or "")
+    return pf.build_attempts(title, body, style=style, signature=signature)
+
+
+def _format_refused(e: TgError) -> bool:
+    """Telegram точно не создал сообщение и дело в его виде: 400 (разметка,
+    формат) или метод неизвестен серверу. Сетевой сбой (код 0) и 429 —
+    НЕ отказ: сообщение могло уйти, второй вид не отправляем."""
+    d = (e.description or "").lower()
+    return e.code == 400 or (e.code == 404 and ("not found" in d))
+
+
+async def _send_formatted(tg, hooks: Hooks, base: dict[str, Any],
+                          attempts: list[tuple[str, str, dict[str, Any]]]) -> tuple[Any, str]:
+    """Отправить лучший вариант, который примет Telegram: форматированное
+    сообщение → HTML → простой текст. Следующий — только после явного отказа."""
+    for i, (method, kind, params) in enumerate(attempts):
+        try:
+            return await _tg(tg, hooks, method, **base, **params), kind
+        except TgError as e:
+            if i == len(attempts) - 1 or not _format_refused(e):
+                raise
+            log.info("community publish: %s refused (%s), trying %s", kind, e.code, attempts[i + 1][1])
+    raise TgError("нет вариантов отправки")
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
                       hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
@@ -1087,6 +1122,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                     "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
+        formatted = _post_attempts(com, row["title"] or "", row["body"] or "")
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_ai_drafts", f"«{row['title'][:60]}»"
     elif target == "listing":
@@ -1117,10 +1153,13 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         if not row:
             return _publication_not_admitted()
         text = f"🧠 {row['title']}\n\n{row['body']}"[:ct.MAX_MESSAGE]
+        formatted = _post_attempts(com, f"🧠 {row['title']}", row["body"] or "")
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"] or "kb")
         table, what = "cb_kb_articles", f"«{row['title'][:60]}»"
     else:
         return {"status": "failed", "summary": "⚠️ Неизвестный вид публикации", "failed": 1}
+    if target not in ("draft", "kb"):
+        formatted = []
 
     async def _fail(msg: str) -> dict[str, Any]:
         if table == "cb_ai_drafts":
@@ -1146,6 +1185,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             opts = json.loads(opts) if isinstance(opts, str) else list(opts or [])
             msg = await _tg(tg, hooks, "sendPoll", **base, question=row["title"][:300],
                             options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False)
+        elif formatted:
+            msg, used = await _send_formatted(tg, hooks, base, formatted)
         else:
             msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
                             link_preview_options={"is_disabled": True})
@@ -1161,7 +1202,11 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                 "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
     await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
     await hooks.progress(1)
-    return {"status": "done", "summary": f"📣 Опубликовано {what}", "ok": 1, "message_id": mid}
+    note = ""
+    if formatted and used != formatted[0][1]:
+        note = (" обычной разметкой: Telegram не принял журнальное оформление" if used == "html"
+                else " простым текстом: Telegram не принял оформление")
+    return {"status": "done", "summary": f"📣 Опубликовано {what}{note}", "ok": 1, "message_id": mid}
 
 
 async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],

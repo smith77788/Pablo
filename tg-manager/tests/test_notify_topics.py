@@ -478,3 +478,157 @@ def test_topics_router_is_in_the_dispatcher_before_the_general_start():
     import pathlib
     main = (pathlib.Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert main.index("notify_topics_handler.router") < main.index("bm_handler.router")
+
+
+# ── Уведомления через Bot API (куратор, разбор диалогов, адрес агента, сбой ИИ) ──
+
+class _ApiCalls:
+    """Вызов Bot API `call(method, **params)`: отвечает как Telegram и всё запоминает."""
+
+    def __init__(self, fail_thread=False):
+        self.calls: list[tuple[str, dict]] = []
+        self.fail_thread = fail_thread
+        self._next = 300
+
+    async def __call__(self, method, **params):
+        self.calls.append((method, params))
+        if method == "createForumTopic":
+            self._next += 1
+            return {"ok": True, "result": {"message_thread_id": self._next}}
+        if method == "sendMessage" and self.fail_thread and params.get("message_thread_id"):
+            return {"ok": False, "description": "Bad Request: chat not found"}
+        return {"ok": True, "result": {"message_id": len(self.calls)}}
+
+    def sent(self):
+        return [p for m, p in self.calls
+                if m == "sendMessage" and not str(p.get("text", "")).startswith("📌")]
+
+
+def test_api_bot_routes_to_the_kind_topic_and_keeps_buttons():
+    pool = _Pool(mode="group", group=GROUP)
+    api = _ApiCalls()
+    kb = {"inline_keyboard": [[{"text": "🧠 Разобрать", "callback_data": "kbc:menu:0"}]]}
+    _run(T.send(pool, T.ApiBot(api), OWNER, "advice", "совет", reply_markup=kb))
+    (msg,) = api.sent()
+    assert msg["chat_id"] == GROUP and msg["message_thread_id"] == 301
+    assert msg["reply_markup"] == kb
+    assert ("createForumTopic", {"chat_id": GROUP, "name": T.CATEGORIES["advice"][0],
+                                 "icon_color": T.CATEGORIES["advice"][1]}) in api.calls
+
+
+def test_api_bot_turns_aiogram_markup_into_plain_json():
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    pool = _Pool(mode="group", group=GROUP)
+    api = _ApiCalls()
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Да", callback_data="y")]])
+    _run(T.send(pool, T.ApiBot(api), OWNER, "advice", "совет", reply_markup=kb))
+    (msg,) = api.sent()
+    (row,) = msg["reply_markup"]["inline_keyboard"]
+    (button,) = row
+    # Набор может добавить кнопке оформление (style), поэтому сверяем суть.
+    assert isinstance(button, dict)
+    assert button["text"] == "Да" and button["callback_data"] == "y"
+
+
+def test_group_drops_web_app_buttons_in_plain_json_markup():
+    kb = {"inline_keyboard": [[{"text": "Открыть", "web_app": {"url": "https://x"}},
+                               {"text": "Ок", "callback_data": "ok"}],
+                              [{"text": "Только приложение", "web_app": {"url": "https://y"}}]]}
+    assert T.group_safe_markup(kb) == {"inline_keyboard": [[{"text": "Ок", "callback_data": "ok"}]]}
+    only_app = {"inline_keyboard": [[{"text": "Открыть", "web_app": {"url": "https://x"}}]]}
+    assert T.group_safe_markup(only_app) is None
+    plain = {"inline_keyboard": [[{"text": "Ок", "callback_data": "ok"}]]}
+    assert T.group_safe_markup(plain) is plain
+
+
+def test_send_api_off_is_the_old_direct_message(monkeypatch):
+    from services import bot_api
+    calls = []
+
+    async def fake_call(http, token, method, **params):
+        calls.append((token, method, params))
+        return {"ok": True, "result": {"message_id": 1}}
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    ok = _run(T.send_api(_Pool(mode="off"), object(), "TOKEN", OWNER, "leads", "лид"))
+    assert ok is True
+    assert calls == [("TOKEN", "sendMessage",
+                      {"chat_id": OWNER, "text": "лид", "parse_mode": "HTML",
+                       "reply_markup": None, "message_thread_id": None,
+                       "link_preview_options": None})]
+
+
+def test_send_api_refusal_is_false_not_an_exception(monkeypatch):
+    from services import bot_api
+
+    async def fake_call(http, token, method, **params):
+        return {"ok": False, "description": "Forbidden: bot was blocked by the user"}
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    assert _run(T.send_api(_Pool(mode="off"), object(), "TOKEN", OWNER, "leads", "лид")) is False
+
+
+def test_send_api_gone_group_falls_back_to_the_private_chat(monkeypatch):
+    from services import bot_api
+    api = _ApiCalls(fail_thread=True)
+
+    async def fake_call(http, token, method, **params):
+        return await api(method, **params)
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    pool = _Pool(mode="group", group=GROUP)
+    assert _run(T.send_api(pool, object(), "TOKEN", OWNER, "deploy", "сбой ИИ",
+                           topic="alerts")) is True
+    last = api.sent()[-1]
+    assert last["chat_id"] == OWNER and last["message_thread_id"] is None
+    assert pool.errors, "причина видна на экране настроек"
+
+
+class _PhotoBot(_Bot):
+    def __init__(self, fail_photo=False):
+        super().__init__()
+        self.photos: list[tuple] = []
+        self.fail_photo = fail_photo
+
+    async def send_photo(self, chat_id, photo, caption=None, **kw):
+        if self.fail_photo and kw.get("message_thread_id"):
+            raise RuntimeError("Bad Request: not enough rights to send photos")
+        self.photos.append((chat_id, photo, kw.get("message_thread_id")))
+        return SimpleNamespace(message_id=1)
+
+
+def test_photo_goes_to_the_same_topic_as_its_text():
+    pool = _Pool(mode="group", group=GROUP)
+    bot = _PhotoBot()
+    _run(T.send_photo(pool, bot, OWNER, "op_complete", "FILE", caption="к черновику"))
+    _run(T.send(pool, bot, OWNER, "op_complete", "черновик"))
+    assert bot.photos == [(GROUP, "FILE", 101)]
+    assert bot.sent[-1][2]["message_thread_id"] == 101
+
+
+def test_photo_refused_in_topic_still_reaches_the_owner():
+    pool = _Pool(mode="group", group=GROUP)
+    bot = _PhotoBot(fail_photo=True)
+    _run(T.send_photo(pool, bot, OWNER, "op_complete", "FILE"))
+    assert bot.photos == [(OWNER, "FILE", None)]
+
+
+# ── Кто шлёт через темы (охранник: новый путь мимо тем виден в тесте) ─────────
+
+def test_owner_notifications_go_through_topics():
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    must = {
+        "services/sales_curator.py": "notify_topics.send_api(",
+        "services/sales_qc.py": "notify_topics.send_api(",
+        "services/agent_address.py": "notify_topics.send_api(",
+        "services/ai_watch.py": "notify_topics.send_api(",
+        "services/channel_admin.py": "notify_topics.send_photo(",
+        "services/mp_shop.py": "notify_topics.send(",
+        "bot/handlers/mp_shop_pay.py": 'pref="mp_shop"',
+        "services/deploy_notifier.py": "notify_topics.send(",
+        "services/payment_webhook.py": "notify_topics.send(",
+        "services/telegram_updates_watch.py": "notify_topics.send(",
+    }
+    missing = [f for f, mark in must.items() if mark not in (root / f).read_text("utf-8")]
+    assert not missing, missing

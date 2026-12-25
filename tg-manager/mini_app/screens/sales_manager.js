@@ -492,7 +492,7 @@ function _spRenderForm(persona, products) {
     h += '<div style="display:flex;gap:8px;margin:6px 0 4px">' +
       '<input type="text" id="np_name" placeholder="Товар" class="inp" style="flex:2">' +
       '<input type="number" id="np_price" placeholder="Цена" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddProduct()">➕</button></div>';
+      '<button class="btn btn-s" id="np_save" onclick="spAddProduct()">➕</button></div>';
     h += '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="number" id="np_min_qty" placeholder="Мин. заказ" class="inp" style="flex:1" min="1" value="1">' +
       '<input type="text" id="np_unit" placeholder="Ед. (шт, г, кг)" class="inp" style="flex:1" value="шт">' +
@@ -500,6 +500,15 @@ function _spRenderForm(persona, products) {
       '</div>' +
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_related" placeholder="С этим берут (через запятую)" class="inp" style="flex:1">' +
+      '</div>' +
+      // Артикул и описание сервер принимал и хранил всегда, а формы для них не
+      // было: «с этим берут» ссылалось на артикулы, которых завести было негде,
+      // а описание товара менеджер-бот брать было неоткуда.
+      '<div style="display:flex;gap:8px;margin:0 0 4px">' +
+      '<input type="text" id="np_sku" placeholder="Артикул" class="inp" style="flex:1">' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;margin:0 0 4px">' +
+      '<textarea id="np_desc" rows="2" placeholder="Описание товара (его пересказывает менеджер)" class="inp" style="flex:1;resize:none"></textarea>' +
       '</div>' +
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_variants" placeholder="Варианты: S:5.00, M:6.00" class="inp" style="flex:1">' +
@@ -521,7 +530,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="nf_kw" placeholder="Ключевые слова (через запятую)" class="inp" style="flex:2">' +
       '<input type="number" id="nf_prio" placeholder="Приоритет" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddFaq()">➕</button></div>' +
+      '<button class="btn btn-s" id="nf_save" onclick="spAddFaq()">➕</button></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Менеджер отвечает по базе знаний с приоритетом над догадками — меньше выдумывает.</div>';
 
@@ -544,7 +553,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="nd_eta" placeholder="Срок (1-2 дня)" class="inp" style="flex:1">' +
       '<input type="text" id="nd_zones" placeholder="Зоны (Москва, МО)" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddDelivery()">➕</button></div>' +
+      '<button class="btn btn-s" id="nd_save" onclick="spAddDelivery()">➕</button></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Менеджер называет только эти способы и цены — не выдумывает.</div>';
 
@@ -555,7 +564,7 @@ function _spRenderForm(persona, products) {
       '<input type="text" id="np_code" placeholder="Код (SALE10)" class="inp" style="flex:2">' +
       '<input type="number" min="1" max="100" id="np_percent" placeholder="%" class="inp" style="flex:1">' +
       '<input type="number" step="0.01" min="0" id="np_mintotal" placeholder="От суммы" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddPromo()">➕</button></div>' +
+      '<button class="btn btn-s" id="np2_save" onclick="spAddPromo()">➕</button></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Скидку по коду система применяет к заказу автоматически при совпадении.</div>';
   }
@@ -624,9 +633,13 @@ function _spRenderProducts(products) {
     let vs = pr.variants;
     if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
     const vNote = (Array.isArray(vs) && vs.length) ? ' · вариантов: ' + vs.length : '';
+    const skuNote = pr.sku ? ' · арт. ' + esc(String(pr.sku)) : '';
     return '<div class="row"><div class="row-body" onclick="spProduct(' + pr.id + ')"><div class="row-name">' + esc(pr.name) +
       '</div><div class="row-val">' + price + (pr.in_stock ? '' : ' · нет в наличии') +
-      minNote + stockNote + vNote + '</div></div><button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
+      minNote + stockNote + vNote + skuNote + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить товар" ' +
+      'onclick="spEditProduct(' + pr.id + ')">✏️</button>' +
+      '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelProduct(' + pr.id + ')">✕</button></div>';
   }).join('');
 }
@@ -640,6 +653,8 @@ function _spRenderFaqs(faqs) {
     const a = esc((f.answer || '').slice(0, 120));
     return '<div class="row"><div class="row-body"><div class="row-name">' + (q || '—') +
       '</div><div class="row-val" style="white-space:normal">' + a + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditFaq(' + f.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelFaq(' + f.id + ')">✕</button></div>';
   }).join('');
@@ -667,15 +682,20 @@ async function spAddFaq() {
   const kw = (document.getElementById('nf_kw').value || '').trim();
   const prio = parseInt((document.getElementById('nf_prio') || {}).value || '0', 10) || 0;
   if (!q && !a) { toast('Заполните вопрос или ответ'); return; }
+  const body = { question: q, answer: a, keywords: kw, priority: prio };
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/faq',
-      { method: 'POST', body: JSON.stringify({ question: q, answer: a, keywords: kw, priority: prio }) });
+    if (_SP_EDIT_FID !== null) {
+      await api('/api/miniapp/sales/faq/' + _SP_EDIT_FID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/faq',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._faqs = d.faqs || [];
     document.getElementById('spFaqs').innerHTML = _spRenderFaqs(_spCurrent._faqs);
-    ['nf_q', 'nf_a', 'nf_kw', 'nf_prio'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_FID !== null ? '💾 Вопрос изменён' : '➕ Вопрос добавлен');
+    _spEditResetFaq();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
@@ -684,6 +704,7 @@ async function spDelFaq(fid) {
   // Вопрос и ответ человек писал руками, а 🗑 стоит в строке списка: промах
   // пальцем стирал их без вопроса и без отмены.
   if (!await askConfirm('Удалить этот вопрос и ответ?')) return;
+  if (_SP_EDIT_FID !== null && Number(_SP_EDIT_FID) === Number(fid)) _spEditResetFaq();
   try {
     await api('/api/miniapp/sales/faq/' + fid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -730,6 +751,8 @@ function _spRenderDelivery(items) {
     const extra = [d.eta, d.zones].filter(Boolean).map(esc).join(' · ');
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(d.name) +
       '</div><div class="row-val">' + price + (extra ? ' · ' + extra : '') + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditDelivery(' + d.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelDelivery(' + d.id + ')">✕</button></div>';
   }).join('');
@@ -743,6 +766,8 @@ function _spRenderPromos(items) {
     const mt = p.min_total_cents ? (' · от ' + (p.min_total_cents / 100).toFixed(2)) : '';
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(p.code) +
       '</div><div class="row-val">−' + parseInt(p.percent, 10) + '%' + mt + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditPromo(' + p.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelPromo(' + p.id + ')">✕</button></div>';
   }).join('');
@@ -756,21 +781,27 @@ async function spAddDelivery() {
   const eta = (document.getElementById('nd_eta').value || '').trim();
   const zones = (document.getElementById('nd_zones').value || '').trim();
   if (!name) { toast('Название способа'); return; }
+  const body = { name: name, price: price || '0', eta: eta, zones: zones };
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/delivery',
-      { method: 'POST', body: JSON.stringify({ name: name, price: price || '0', eta: eta, zones: zones }) });
+    if (_SP_EDIT_DID !== null) {
+      await api('/api/miniapp/sales/delivery/' + _SP_EDIT_DID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/delivery',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._delivery = d.delivery || [];
     document.getElementById('spDelivery').innerHTML = _spRenderDelivery(_spCurrent._delivery);
-    ['nd_name', 'nd_price', 'nd_eta', 'nd_zones'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_DID !== null ? '💾 Способ изменён' : '➕ Способ добавлен');
+    _spEditResetDelivery();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spDelDelivery(did) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить способ доставки?')) return;
+  if (_SP_EDIT_DID !== null && Number(_SP_EDIT_DID) === Number(did)) _spEditResetDelivery();
   try {
     await api('/api/miniapp/sales/delivery/' + did, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -788,20 +819,27 @@ async function spAddPromo() {
   if (!code) { toast('Код промокода'); return; }
   if (percent < 1 || percent > 100) { toast('Процент 1–100'); return; }
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/promo',
-      { method: 'POST', body: JSON.stringify({ code: code, percent: percent, min_total: minTotal || '0' }) });
+    if (_SP_EDIT_PROMO !== null) {
+      // Код не трогаем: по нему клиенты уже могли получить скидку, а смена
+      // кода правкой выглядит как «тот же промокод», которым он не является.
+      await api('/api/miniapp/sales/promo/' + _SP_EDIT_PROMO,
+        { method: 'PATCH', body: JSON.stringify({ percent: percent, min_total: minTotal || '0' }) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/promo',
+        { method: 'POST', body: JSON.stringify({ code: code, percent: percent, min_total: minTotal || '0' }) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._promos = d.promos || [];
     document.getElementById('spPromos').innerHTML = _spRenderPromos(_spCurrent._promos);
-    ['np_code', 'np_percent', 'np_mintotal'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_PROMO !== null ? '💾 Промокод изменён' : '➕ Промокод добавлен');
+    _spEditResetPromo();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spDelPromo(prid) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить промокод? Он перестанет действовать сразу.')) return;
+  if (_SP_EDIT_PROMO !== null && Number(_SP_EDIT_PROMO) === Number(prid)) _spEditResetPromo();
   try {
     await api('/api/miniapp/sales/promo/' + prid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -1012,6 +1050,107 @@ async function spSave() {
   }
 }
 
+// Какой товар правим прямо сейчас (null — заводим новый). Правка жила только
+// на сервере: ручка PATCH была, а в приложении товар можно было лишь завести и
+// удалить, то есть опечатка в цене стоила артикула, вариантов и описания.
+let _SP_EDIT_PRID = null;
+// Правка вопроса, способа доставки и промокода. Раньше их можно было только
+// удалить и завести заново: ошибся в ответе — набирай вопрос, ответ, ключевые
+// слова и приоритет снова, а удаление промокода гасит его СРАЗУ, то есть
+// «удалить и завести» ради смены процента — это окно, в котором живой код
+// получает отказ. Движок правку умел (update_faq/update_delivery/
+// update_promo), двери к ней не было — механизм исправен и не выполняется ни
+// разу. Форма та же, что у добавления: второй формы правки не заводим.
+let _SP_EDIT_FID = null, _SP_EDIT_DID = null, _SP_EDIT_PROMO = null;
+
+function _spEditResetFaq() {
+  _SP_EDIT_FID = null;
+  ['nf_q', 'nf_a', 'nf_kw', 'nf_prio'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('nf_save'); if (b) b.textContent = '➕';
+}
+function _spEditResetDelivery() {
+  _SP_EDIT_DID = null;
+  ['nd_name', 'nd_price', 'nd_eta', 'nd_zones'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('nd_save'); if (b) b.textContent = '➕';
+}
+function _spEditResetPromo() {
+  _SP_EDIT_PROMO = null;
+  ['np_code', 'np_percent', 'np_mintotal'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('np2_save'); if (b) b.textContent = '➕';
+}
+
+function spEditFaq(fid) {
+  const f = ((_spCurrent && _spCurrent._faqs) || []).find(x => Number(x.id) === Number(fid));
+  if (!f) { toast('Вопрос не найден — обновите экран'); return; }
+  _SP_EDIT_FID = Number(fid);
+  _spVal('nf_q', f.question); _spVal('nf_a', f.answer);
+  _spVal('nf_kw', f.keywords); _spVal('nf_prio', f.priority || 0);
+  const b = document.getElementById('nf_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('nf_q'); if (el) el.focus();
+  toast('Правим вопрос. Сохранит 💾');
+}
+function spEditDelivery(did) {
+  const d = ((_spCurrent && _spCurrent._delivery) || []).find(x => Number(x.id) === Number(did));
+  if (!d) { toast('Способ не найден — обновите экран'); return; }
+  _SP_EDIT_DID = Number(did);
+  _spVal('nd_name', d.name);
+  _spVal('nd_price', ((d.price_cents || 0) / 100).toFixed(2));
+  _spVal('nd_eta', d.eta); _spVal('nd_zones', d.zones);
+  const b = document.getElementById('nd_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('nd_name'); if (el) el.focus();
+  toast('Правим способ доставки. Сохранит 💾');
+}
+function spEditPromo(prid) {
+  const p = ((_spCurrent && _spCurrent._promos) || []).find(x => Number(x.id) === Number(prid));
+  if (!p) { toast('Промокод не найден — обновите экран'); return; }
+  _SP_EDIT_PROMO = Number(prid);
+  _spVal('np_code', p.code);
+  _spVal('np_percent', parseInt(p.percent, 10) || 0);
+  _spVal('np_mintotal', ((p.min_total_cents || 0) / 100).toFixed(2));
+  const b = document.getElementById('np2_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('np_percent'); if (el) el.focus();
+  toast('Правим промокод. Код остаётся прежним');
+}
+
+function _spVal(id, v) {
+  const el = document.getElementById(id);
+  if (el) el.value = v === null || v === undefined ? '' : String(v);
+}
+
+function _spEditReset() {
+  _SP_EDIT_PRID = null;
+  ['np_name', 'np_price', 'np_stock', 'np_related', 'np_variants', 'np_sku', 'np_desc']
+    .forEach(id => _spVal(id, ''));
+  _spVal('np_min_qty', '1');
+  _spVal('np_unit', 'шт');
+  const b = document.getElementById('np_save');
+  if (b) b.textContent = '➕';
+}
+
+function spEditProduct(prid) {
+  const list = (_spCurrent && _spCurrent._products) || [];
+  const pr = list.find(x => Number(x.id) === Number(prid));
+  if (!pr) { toast('Товар не найден — обновите экран'); return; }
+  _SP_EDIT_PRID = Number(prid);
+  _spVal('np_name', pr.name);
+  _spVal('np_price', ((pr.price_cents || 0) / 100).toFixed(2));
+  _spVal('np_min_qty', pr.min_qty || 1);
+  _spVal('np_unit', pr.unit || 'шт');
+  _spVal('np_stock', pr.stock_qty);
+  _spVal('np_related', pr.related_skus);
+  _spVal('np_sku', pr.sku);
+  _spVal('np_desc', pr.description);
+  let vs = pr.variants;
+  if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
+  _spVal('np_variants', (Array.isArray(vs) ? vs : [])
+    .map(v => (v.name || '') + ':' + ((v.price_cents || 0) / 100).toFixed(2)).join(', '));
+  const b = document.getElementById('np_save');
+  if (b) b.textContent = '💾';
+  const n = document.getElementById('np_name');
+  if (n) n.focus();
+  toast('Правим «' + (pr.name || 'товар') + '». Пустое поле очищает значение');
+}
+
 async function spAddProduct() {
   const pid = _spCurrent && _spCurrent.id;
   if (!pid) return;
@@ -1030,19 +1169,28 @@ async function spAddProduct() {
     const pc = Math.round(parseFloat((parts[1] || '0').trim()) * 100) || 0;
     return nm ? { name: nm, price_cents: pc } : null;
   }).filter(Boolean) : [];
+  const sku = ((document.getElementById('np_sku') || {}).value || '').trim();
+  const desc = ((document.getElementById('np_desc') || {}).value || '').trim();
   const body = { name: name, price: price || '0', min_qty: (minQ > 0 ? minQ : 1),
-    unit: unit, related_skus: related, variants: variants };
-  if (stockRaw !== '') body.stock_qty = parseInt(stockRaw, 10);
+    unit: unit, related_skus: related, variants: variants, sku: sku, description: desc };
+  // Пустой остаток означает «неограниченно», и при ПРАВКЕ его надо уметь
+  // вернуть в это состояние, а не только задать числом.
+  if (stockRaw !== '' || _SP_EDIT_PRID !== null) {
+    body.stock_qty = stockRaw === '' ? '' : parseInt(stockRaw, 10);
+  }
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/product',
-      { method: 'POST', body: JSON.stringify(body) });
+    if (_SP_EDIT_PRID !== null) {
+      await api('/api/miniapp/sales/product/' + _SP_EDIT_PRID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/product',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
+    if (_spCurrent) _spCurrent._products = d.products || [];
     document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
-    ['np_name', 'np_price', 'np_stock', 'np_related', 'np_variants'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
-    if (document.getElementById('np_min_qty')) document.getElementById('np_min_qty').value = '1';
-    if (document.getElementById('np_unit')) document.getElementById('np_unit').value = 'шт';
+    toast(_SP_EDIT_PRID !== null ? '💾 Товар изменён' : '➕ Товар добавлен');
+    _spEditReset();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
@@ -1118,6 +1266,10 @@ async function spDelProduct(prid) {
   try {
     await api('/api/miniapp/sales/product/' + prid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
+    if (_spCurrent) _spCurrent._products = d.products || [];
+    // Удалили ровно тот товар, который правим, — форма обязана выйти из
+    // правки, иначе «Сохранить» ушло бы в несуществующий id.
+    if (_SP_EDIT_PRID !== null && Number(_SP_EDIT_PRID) === Number(prid)) _spEditReset();
     document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
@@ -1166,24 +1318,38 @@ let _spOrdersCache = [];
 // Экспорт шёл из того, что лежит на экране, — то есть из первой страницы.
 // В бухгалтерию уходили первые сто заказов, и файл не говорил, что он урезан.
 // Теперь экспорт сам доходит до конца списка, а если не дошёл — говорит.
+// Выгрузка идёт по ТОМУ ЖЕ срезу, что на экране. Раньше она начинала с
+// отфильтрованной страницы в кэше, а догружала БЕЗ состояния и поиска: в файле
+// оказывалась смесь отобранного с неотобранным, да ещё с повторами, и такой
+// файл уносили в бухгалтерию как «заказы по срезу».
+function _spOrdQuery() {
+  return (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
+    + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : '');
+}
+
 async function spExportOrdersCsv() {
   const out = document.getElementById('spCsvOut');
-  if (out) out.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">⏳ Собираю все заказы…</div>';
-  let all = (_spOrdersCache || []).slice(), total = SP_ORD_TOTAL || all.length, cut = false;
+  const slice = (SP_ORD_FILTER ? (SP_ORD_STATUSES[SP_ORD_FILTER] || SP_ORD_FILTER) : '')
+    + (SP_ORD_Q ? (SP_ORD_FILTER ? ', ' : '') + 'поиск «' + SP_ORD_Q + '»' : '');
+  if (out) out.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">⏳ Собираю заказы'
+    + (slice ? ' (' + esc(slice) + ')' : '') + '…</div>';
+  let all = [], total = SP_ORD_TOTAL || 0, cut = false;
   try {
     let guard = 0;
-    while (all.length < total && guard++ < 200) {
-      const d = await api('/api/miniapp/sales/orders?limit=500&offset=' + all.length);
+    do {
+      const d = await api('/api/miniapp/sales/orders?limit=500&offset=' + all.length
+        + _spOrdQuery());
       const page = listOf(d, 'orders');
+      total = totalOf(d, all.concat(page));
       if (!page.length) break;
       all = all.concat(page);
-      total = totalOf(d, all);
-    }
+    } while (all.length < total && guard++ < 200);
   } catch (e) {
     cut = true;
   }
   if (all.length < total) cut = true;
-  const rows = [['id', 'status', 'customer', 'phone', 'items', 'total', 'currency', 'promo']];
+  const rows = [['id', 'status', 'status_ru', 'customer', 'phone', 'items',
+                 'total', 'currency', 'promo', 'note']];
   all.forEach(o => {
     let contact = o.contact;
     if (typeof contact === 'string') { try { contact = JSON.parse(contact); } catch (_) { contact = {}; } }
@@ -1191,10 +1357,11 @@ async function spExportOrdersCsv() {
     if (typeof items === 'string') { try { items = JSON.parse(items); } catch (_) { items = []; } }
     const itemsStr = (Array.isArray(items) ? items : []).map(it =>
       (it.name || '') + (it.qty > 1 ? ' x' + it.qty : '')).join('; ');
-    rows.push([o.id, o.status || '',
+    rows.push([o.id, o.status || '', o.status_ru || '',
       o.customer_username ? '@' + o.customer_username : (o.customer_name || o.customer_chat_id),
       (contact && contact.phone) || '', itemsStr,
-      ((o.total_cents || 0) / 100).toFixed(2), o.currency || 'USD', o.promo_code || '']);
+      ((o.total_cents || 0) / 100).toFixed(2), o.currency || 'USD', o.promo_code || '',
+      o.note || '']);
   });
   const csv = rows.map(r => r.map(c => {
     const s = String(c == null ? '' : c);
@@ -1208,7 +1375,8 @@ async function spExportOrdersCsv() {
       : '';
     out.innerHTML = note +
       '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:4px">' +
-      'Скопируйте CSV · заказов: ' + num(all.length) +
+      'Скопируйте CSV · заказов: ' + num(all.length)
+      + (slice ? ' · срез: ' + esc(slice) : ' · весь список') +
       '</div><textarea class="inp" rows="6" style="width:100%;font-family:monospace;font-size:var(--fs-xs)" ' +
       'onclick="this.select()">' + esc(csv) + '</textarea>';
   }
@@ -1233,21 +1401,38 @@ async function spStats(pid) {
   try {
     const r = await api('/api/miniapp/sales/persona/' + pid + '/stats');
     const s = r.stats || {};
-    const rev = ((s.revenue_cents || 0) / 100).toFixed(2);
-    const avg = ((s.avg_order_cents || 0) / 100).toFixed(2);
     if (!out) return;
+    // Выручка приходит РАЗБИВКОЙ по валютам: у каждого заказа своя, и одно
+    // «итого» из рублей с долларами — красивое и неверное число. Одно число
+    // сервер даёт только когда валюта одна, и тогда оно идёт с её кодом:
+    // голая «Выручка: 1250.00» не говорила даже, в чём она.
+    const byCur = s.revenue_by_currency || [];
+    const money = c => (Number(c || 0) / 100).toFixed(2);
     const cell = (label, val) =>
       '<div style="flex:1;min-width:90px;padding:8px;background:var(--bg2);border-radius:8px">' +
       '<div style="font-size:18px;font-weight:600">' + esc(String(val)) + '</div>' +
       '<div style="font-size:var(--fs-xs);color:var(--hint)">' + esc(label) + '</div></div>';
+    let moneyCells = '';
+    if (byCur.length === 1) {
+      moneyCells = cell('Выручка, ' + byCur[0].currency, money(byCur[0].revenue_cents))
+        + cell('Средний чек, ' + byCur[0].currency, money(byCur[0].avg_order_cents));
+    } else if (byCur.length > 1) {
+      moneyCells = byCur.map(c => cell('Выручка, ' + c.currency, money(c.revenue_cents))).join('');
+    } else {
+      moneyCells = cell('Выручка', '—');
+    }
     out.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       cell('Диалогов', s.dialogs_total || 0) +
       cell('Заказов', s.orders_confirmed || 0) +
       cell('Конверсия', (s.conversion_pct || 0) + '%') +
-      cell('Выручка', rev) +
-      cell('Средний чек', avg) +
+      moneyCells +
       cell('К оператору', s.handoffs || 0) +
-      '</div>' + _spFunnel(r.funnel || {});
+      '</div>' + _spFunnel(r.funnel || {})
+      // Суммы сделок складываются ПО ВАЛЮТАМ: одной суммы у разных валют нет.
+      + (byCur.length > 1
+          ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">'
+            + 'Заказы в ' + byCur.length + ' валютах — одной суммы у них нет.</div>'
+          : '');
   } catch (e) {
     if (out) out.innerHTML = '<div style="color:var(--red)">' + esc(errRu(e)) + '</div>';
   }
@@ -1385,15 +1570,62 @@ async function spChatSend() {
 // Потолок стоял в значении по умолчанию движка (`list_orders(..., limit=100)`),
 // а не в тексте ручки, поэтому в запросе его было не видно.
 let SP_ORD_ROWS = [], SP_ORD_OFFSET = 0, SP_ORD_TOTAL = 0;
+// Подписи состояний приходят С СЕРВЕРА (bot_sales_persona.ORDER_STATUSES):
+// своя копия словаря печатала машинное слово всему, чего в ней не было.
+let SP_ORD_STATUSES = {}, SP_ORD_FILTER = '', SP_ORD_Q = '';
 
 async function spOrdersMore() {
   SP_ORD_OFFSET = SP_ORD_ROWS.length;
   await spOrders(null, true);
 }
 
-// Доска заказов. pid: статус для отбора ('new', 'confirmed', 'shipping', 'done',
-// 'cancelled'), пусто — все; 'set:<id>:<статус>' — сменить статус заказа
-// (клиент узнаёт о нём от бота). Отбор живёт в data-st тела экрана.
+// Срез по состоянию. Открытых заказов бывает десяток среди сотен выполненных,
+// и без него «что ещё не отгружено» приходилось искать прокруткой.
+async function spOrdFilter(st) {
+  SP_ORD_FILTER = st || '';
+  await spOrders(null);
+}
+
+// Найти заказ по покупателю, заметке или номеру. Номер — главный способ назвать
+// заказ: владелец видит «#128» в тосте и в переписке с клиентом.
+async function spOrdSearch() {
+  const el = document.getElementById('spOrdQ');
+  SP_ORD_Q = (el && el.value || '').trim();
+  await spOrders(null);
+  const again = document.getElementById('spOrdQ');
+  if (again) { again.value = SP_ORD_Q; again.focus(); }
+}
+
+// Перевести заказ в другое состояние. Список закрытый и приходит с сервера,
+// поэтому экран не может предложить то, чего база не примет.
+async function spOrdSetStatus(oid) {
+  const opts = Object.keys(SP_ORD_STATUSES).map(k => ({value: k, label: SP_ORD_STATUSES[k]}));
+  if (!opts.length) { toast('⚠️ Список состояний не загрузился — обновите экран'); return; }
+  const pick = await askChoice('Новое состояние заказа #' + oid, opts);
+  if (!pick) return;
+  try {
+    await api('/api/miniapp/sales/order/' + oid, {
+      method: 'PATCH', body: JSON.stringify({status: pick})});
+    toast('✅ ' + (SP_ORD_STATUSES[pick] || pick));
+    SP_ORD_OFFSET = 0;
+    await spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сменить состояние')); }
+}
+
+// Заметка владельца к заказу: куда везти, что обещали, чем закончился звонок.
+async function spOrdNote(oid) {
+  const cur = (SP_ORD_ROWS.find(o => String(o.id) === String(oid)) || {}).note || '';
+  const txtv = await askPrompt('Заметка к заказу #' + oid, cur);
+  if (txtv === null) return;
+  try {
+    await api('/api/miniapp/sales/order/' + oid, {
+      method: 'PATCH', body: JSON.stringify({note: txtv})});
+    toast('✅ Заметка сохранена');
+    SP_ORD_OFFSET = 0;
+    await spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сохранить заметку')); }
+}
+
 async function spOrders(pid, keep) {
   if (typeof pid === 'string' && pid.indexOf('set:') === 0) {
     const [, oid, to] = pid.split(':');
@@ -1416,30 +1648,52 @@ async function spOrders(pid, keep) {
   const flt = body.dataset.st || '';
   if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET +
-      (flt ? '&status=' + flt : ''));
+    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET
+      + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
+      + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : ''));
+    SP_ORD_STATUSES = (d && d.statuses) || SP_ORD_STATUSES;
+    const stCount = (d && d.status_counts) || {};
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
     SP_ORD_TOTAL = totalOf(d, SP_ORD_ROWS);
     const orders = SP_ORD_ROWS;
-    const chips = '<div class="ui-seg" style="display:flex;flex-wrap:wrap">' + [['', 'Все'], ['new', 'Новые'],
-      ['confirmed', 'Подтверждены'], ['shipping', 'В пути'], ['done', 'Выполнены'], ['cancelled', 'Отменены']]
-      .map(c => '<button type="button" class="ui-seg-btn' + (c[0] === flt ? ' on' : '') +
-        '" onclick="spOrders(\'' + c[0] + '\',1)">' + c[1] + '</button>').join('') + '</div>';
+    // Чипы состояний строятся ДО проверки на пустоту: пустой срез — это ответ
+    // «в этом состоянии заказов нет», и выйти из него должно быть чем.
+    const search = '<div style="display:flex;gap:6px;margin-bottom:8px">'
+      + '<input id="spOrdQ" class="inp" style="flex:1 1 auto;padding:8px;font-size:var(--fs-md)"'
+      + ' placeholder="Покупатель, заметка или #номер" value="' + escJs(SP_ORD_Q) + '"'
+      + ' onkeydown="if(event.key===\'Enter\')spOrdSearch()">'
+      + '<button class="btn btn-s" style="padding:8px 10px;font-size:var(--fs-md)" onclick="spOrdSearch()">🔍</button>'
+      + '</div>';
+    const chips = '<div class="seg" style="margin-bottom:8px">'
+      + ['', ...Object.keys(SP_ORD_STATUSES)].map(k =>
+          '<div class="seg-i' + (SP_ORD_FILTER === k ? ' on' : '') + '"'
+          + ' onclick="spOrdFilter(\'' + escJs(k) + '\')" role="button" tabindex="0">'
+          + esc(k ? SP_ORD_STATUSES[k] : 'Все')
+          + ((k ? stCount[k] : Object.keys(stCount).reduce((a, x) => a + (stCount[x] || 0), 0))
+              ? ' <b>' + num(k ? stCount[k]
+                  : Object.keys(stCount).reduce((a, x) => a + (stCount[x] || 0), 0)) + '</b>'
+              : '')
+          + '</div>').join('')
+      + '</div>';
     if (!orders.length) {
-      body.innerHTML = chips + '<div style="text-align:center;color:var(--hint);padding:30px">' +
-        (flt ? 'Таких заказов нет' : 'Заказов пока нет') + '</div>';
+      body.innerHTML = search + chips + '<div style="text-align:center;color:var(--hint);padding:30px">'
+        + (SP_ORD_Q ? 'По запросу «' + esc(SP_ORD_Q) + '» заказов нет'
+          : SP_ORD_FILTER ? 'В этом состоянии заказов нет' : 'Заказов пока нет') + '</div>';
       return;
     }
-    const st = { new: '🆕 собираем данные', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
-                 shipping: '🚚 в пути', cancelled: '❌ отменён', done: '📦 выполнен' };
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    const acts = { new: [['cancelled', 'Отменить']], confirmed: [['shipping', '🚚 В путь'], ['done', '✅ Выполнен'],
-      ['cancelled', 'Отменить']], shipping: [['done', '✅ Выполнен']] };
-    body.innerHTML = chips + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
-      + num(SP_ORD_TOTAL) + '</div>' +
+    // Сколько в этих заказах денег — по валютам среза. «Двенадцать заказов» не
+    // отвечает на вопрос, ради которого на экран и заходят.
+    const sums = (d && d.sums) || [];
+    const sumLine = sums.length
+      ? ' · ' + sums.map(c => (Number(c.cents || 0) / 100).toFixed(2) + ' ' + esc(c.currency)).join(' · ')
+      : '';
+    body.innerHTML = search + chips
+      + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
+      + num(SP_ORD_TOTAL) + sumLine + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
       '<div id="spCsvOut"></div>' + orders.map(o => {
@@ -1455,15 +1709,22 @@ async function spOrders(pid, keep) {
         ? '<div class="row-val">🛒 ' + esc(items.map(it =>
             (it.name || '') + (it.qty > 1 ? ' ×' + it.qty : '')).join(', ')) + '</div>'
         : '';
+      const noteLine = o.note
+        ? '<div class="row-val" style="white-space:normal;color:var(--hint)">📝 ' + esc(o.note) + '</div>'
+        : '';
       return '<div class="row"><div class="row-body">' +
         '<div class="row-name">#' + o.id + ' · ' + who + '</div>' +
-        '<div class="row-val">' + (st[o.status] || esc(o.status)) + ' · ' + total + phone + '</div>' +
-        itemsLine +
+        '<div class="row-val">' + esc(o.status_ru || o.status || '') + ' · ' + total + phone + '</div>' +
+        itemsLine + noteLine +
         ((contact && (contact.name || contact.address))
           ? '<div class="row-val">' + esc([contact.name, contact.address].filter(Boolean).join(' · ')) + '</div>'
-          : '') + ((acts[o.status] || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-          acts[o.status].map(a => '<button class="ui-btn" onclick="spOrders(\'set:' + o.id + ':' + a[0] +
-            '\')">' + a[1] + '</button>').join('') + '</div>' : '') +
+          : '') +
+        '<div style="display:flex;gap:6px;margin-top:6px">' +
+          '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:var(--fs-sm);min-width:0"'
+          + ' onclick="spOrdSetStatus(' + Number(o.id) + ')">🔄 Состояние</button>' +
+          '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:var(--fs-sm);min-width:0"'
+          + ' onclick="spOrdNote(' + Number(o.id) + ')">📝 Заметка</button>' +
+        '</div>' +
         // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
         '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
         '</div></div>';
@@ -1866,7 +2127,12 @@ async function spHome(arg) {
         'и тем, кто ждёт, менеджер напишет сам один раз.</div>';
     }
     if ((d.steps || []).length) {
-      h += '<div class="sec">Что улучшить</div>' + d.steps.map((s, i) =>
+      // Совет приезжает строкой или объектом {text|title|label}: объект,
+      // склеенный со строкой, печатался на экране как «[object Object]».
+      const _advice = v => (v && typeof v === 'object')
+        ? oneOf(v.text, v.title, v.label, v.name) : oneOf(v);
+      h += '<div class="sec">Что улучшить</div>' + d.steps
+        .map(_advice).filter(Boolean).map((s, i) =>
         '<div class="row"><div class="row-ico">' + (i + 1) + '</div><div class="row-body">' +
         '<div class="row-val" style="white-space:normal">' + esc(s) + '</div></div></div>').join('');
     }
@@ -1905,6 +2171,10 @@ async function spHome(arg) {
 // сохраняет сразу: закрыли на середине — менеджер уже есть, продолжить можно
 // из его настроек. act: 'next' — сохранить текущий шаг и идти дальше.
 async function spWiz(step, act) {
+  // Шаг приводится к числу и зажимается в 0..5: мастер открывали и без
+  // номера (из меню, из возврата), и тогда на экране стояло «Шаг NaN из 6»,
+  // а полоса прогресса уезжала в никуда.
+  step = Math.min(5, Math.max(0, Number.isFinite(Number(step)) ? Number(step) : 0));
   const w = (_spCurrent && _spCurrent._wiz) || { pid: 0 };
   // Запуск из карты спроса: товар и цена, которые ищут в городе, — сразу в прайс.
   if (act && act.indexOf('seed:') === 0) {
@@ -2178,11 +2448,24 @@ async function spCrash(pid) {
     '<div style="text-align:center;color:var(--hint)">Покупатели пишут менеджеру, это до минуты…</div>';
   try {
     const d = await api('/api/miniapp/sales/persona/' + pid + '/crash', { method: 'POST', body: '{}' });
-    const good = d.score >= 80;
+    // Оценка может не приехать (старый сервер, прерванный прогон): «Сдал
+    // undefined%» читается как поломка, прочерк — как «данных нет».
+    const _score = Number(d.score);
+    const known = Number.isFinite(_score);
+    const good = known && _score >= 80;
+    // Без оценки нельзя ни хвалить, ни ругать: красный прочерк и совет
+    // «поправьте отмеченное красным» обвиняли менеджера в провале там, где
+    // прогон просто не досчитался, а красного на экране не было вовсе.
+    const _tone = !known ? '' : (good ? 'ui-up' : 'ui-down');
+    const _sub = (d.passed == null && d.total == null)
+      ? 'покупатели не ответили'
+      : num(d.passed) + ' из ' + num(d.total) + ' покупателей';
     body.innerHTML = '<div class="ui-stats"><div class="ui-stat"><div class="ui-stat-lbl">Сдал</div>' +
-      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + d.score + '%</div>' +
-      '<div class="ui-stat-sub">' + d.passed + ' из ' + d.total + ' покупателей</div></div></div>' +
-      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (good
+      '<div class="ui-stat-val ' + _tone + '">' + num(d.score) + (known ? '%' : '') + '</div>' +
+      '<div class="ui-stat-sub">' + esc(_sub) + '</div></div></div>' +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (!known
+        ? 'Оценка не посчиталась: итог прогона не пришёл. Прогоните тест ещё раз — настройки менеджера при этом не менялись.'
+        : good
         ? 'Менеджер готов к клиентам. Запускайте тест после каждой правки настроек.'
         : 'Поправьте отмеченное красным и запустите тест ещё раз.') + '</div>' +
       (d.results || []).map(r => '<div class="ui-alert ' + (r.ok ? '' : 'is-high') + '"><div class="ui-alert-body">' +

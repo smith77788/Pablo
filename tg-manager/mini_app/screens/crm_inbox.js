@@ -355,13 +355,21 @@ async function inboxAiSummary() {
 // поле ответа. Подстановки ({name}, {username}) берутся из этого человека,
 // варианты {а|б} раскрываются: в личный ответ скобки уйти не должны.
 let _ibTpl = null;
+// Сколько шаблонов всего (ручка отдаёт total): «Все шаблоны · 100» на 240
+// шаблонах обещало весь набор, а показывало первую сотню.
+let _ibTplTotal = 0;
 async function _ibQuickReplies() {
   const box = _ibEl('ibQuick');
   if (!box) return;
   const epoch = _ibThreadEpoch;
   if (!_ibTpl) {
     let templates = [];
-    try { templates = (await api('/api/miniapp/templates?limit=100')).templates || []; }
+    try {
+      const r = await api('/api/miniapp/templates?limit=100');
+      templates = (r && r.templates) || [];
+      _ibTplTotal = Number(r && r.total);
+      if (!Number.isFinite(_ibTplTotal)) _ibTplTotal = templates.length;
+    }
     catch (e) {
       // Пустой catch означал, что при сбое строка быстрых ответов просто
       // пустела: владелец читает это как «шаблонов нет» и заводит их заново.
@@ -382,7 +390,7 @@ async function _ibQuickReplies() {
   box.innerHTML = head.map(function (t, k) {
     return '<span class="preset-chip" role="button" tabindex="0" onclick="inboxUseTpl(' + k + ')">' + esc(t.name || 'Шаблон') + '</span>';
   }).join('') +
-    (_ibTpl.length > head.length ? '<span class="preset-chip" role="button" tabindex="0" onclick="inboxPickTpl()">📝 Все шаблоны · ' + _ibTpl.length + '</span>' : '') +
+    (_ibTpl.length > head.length ? '<span class="preset-chip" role="button" tabindex="0" onclick="inboxPickTpl()">📝 Все шаблоны · ' + tplCapLabel(_ibTpl.length, _ibTplTotal) + '</span>' : '') +
     '<span class="preset-chip" role="button" tabindex="0" onclick="inboxSaveTpl()">💾 В шаблоны</span>';
 }
 function _ibFill(text) {
@@ -433,7 +441,7 @@ function inboxFilter(q) {
 }
 async function inboxPickTpl() {
   const epoch = _ibThreadEpoch, templates = _ibTpl;
-  const k = await tplPickFrom(templates);
+  const k = await tplPickFrom(templates, _ibTplTotal);
   if (k >= 0 && _ibThreadIsCurrent(epoch) && _ibTpl === templates) inboxUseTpl(k);
 }
 async function inboxSaveTpl() {

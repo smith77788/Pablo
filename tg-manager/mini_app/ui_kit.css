@@ -310,3 +310,23 @@
 /* Строка-галочка как зона нажатия: подпись поля (`label.field-note`) и <label>
    внутри <li> строчные, и `.chk-row{min-height:40px}` на них не действует. */
 .tap-label,label.field-note.chk-row{display:flex;align-items:center;gap:8px;cursor:pointer}
+
+/* ── Главные сценарии (экран «Разделы», #moreFocus, screens/more_focus.js) ── */
+/* Пять главных сценариев (экран «Разделы», screens/more_focus.js). Каталог
+   свёрнут, пока его не раскроют кнопкой «Все разделы» или не начнут искать
+   (класс lab-search): функции не удалены, у каждой остаётся дверь, а боковое
+   меню и поиск видят все плитки. Выбор помнит браузер зрителя
+   (localStorage['ig_all_sections']). */
+#s-more.focus:not(.lab-search) :is(#moreCatBar,.sec,.sec-desc,.mgmt-grid,.lab-toggle){display:none!important}
+#s-more.lab-search #moreFocus,#s-more.lab-search #moreAllToggle{display:none}
+.ui-scn-list{display:flex;flex-direction:column;gap:var(--ui-s2);padding:var(--ui-s2) var(--ui-s4) 0}
+.ui-sec-title{font-size:var(--ui-fs-sm);font-weight:var(--ui-fw-b);color:var(--ui-muted);margin:var(--ui-s1) 0 0}
+.ui-scn{display:flex;align-items:center;gap:var(--ui-s3);min-height:60px;padding:var(--ui-s3) var(--ui-s4);border-radius:var(--ui-r);background:var(--ui-surface);border:1px solid var(--ui-line);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.ui-scn:active{background:var(--ui-surface-2)}
+.ui-scn-ico{flex:0 0 auto;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:var(--ui-r-sm);background:var(--ui-surface-2);font-size:var(--ui-fs-xl)}
+.ui-scn-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ui-scn-body b{font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-text)}
+.ui-scn-body span{font-size:var(--ui-fs-sm);color:var(--ui-muted)}
+.ui-scn-go{flex:0 0 auto;font-size:var(--ui-fs-xl);color:var(--ui-muted)}
+.ui-scn-all{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin:var(--ui-s3) var(--ui-s4) var(--ui-s1);padding:0 var(--ui-s4);border-radius:var(--ui-r);border:1px dashed var(--ui-line);font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-accent);cursor:pointer}
+.ui-scn-cnt{font-size:var(--ui-fs-sm);font-weight:var(--ui-fw);color:var(--ui-muted)}

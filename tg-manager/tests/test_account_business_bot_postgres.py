@@ -345,7 +345,7 @@ def test_executor_writes_the_journal_and_statuses_on_a_real_base(monkeypatch):
     from services import op_worker as ow
     from services.op_drivers import business_bot as drv
 
-    async def _fake_connect(session, acc, username):
+    async def _fake_connect(session, acc, username, **kw):
         if acc["phone"].endswith("1"):
             return {"status": bb.CONNECTED, "reason": "", "flood_wait": 0}
         return {"status": bb.FLOOD, "reason": "Telegram попросил паузу 30 с.",

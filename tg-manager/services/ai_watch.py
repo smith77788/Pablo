@@ -103,7 +103,6 @@ def down_text() -> str:
 async def _send(pool, http, key: str, text: str) -> int:
     from bot.utils.subscription import platform_alert_recipients
     from database import db
-    from services import bot_api
     try:
         from config import BOT_TOKEN
     except Exception:
@@ -114,13 +113,12 @@ async def _send(pool, http, key: str, text: str) -> int:
     for aid in await platform_alert_recipients(pool):
         if not await db.notify_dedup_ok(pool, int(aid), key, REPEAT_S):
             continue
-        try:
-            data = await bot_api._call(http, BOT_TOKEN, "sendMessage", chat_id=int(aid),
-                                       text=text, parse_mode="HTML")
-        except Exception:
+        from services import notify_topics
+        if await notify_topics.send_api(pool, http, BOT_TOKEN, int(aid), "deploy", text,
+                                        topic="alerts"):
+            sent += 1
+        else:
             log.warning("ai_watch: тревога админу %s не ушла", aid)
-            continue
-        sent += 1 if (data or {}).get("ok") else 0
     return sent
 
 

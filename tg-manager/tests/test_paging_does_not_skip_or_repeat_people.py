@@ -151,7 +151,17 @@ def _normalise(lit: str) -> str:
 
 
 def _string_nodes(node):
-    """Строковые литералы, НЕ заходя внутрь f-строк.
+    """Строковые литералы, НЕ заходя внутрь f-строк и НЕ ломая склейку через `+`.
+
+    Запрос подписчиков собран как `"SELECT … WHERE bu.bot_id=$1" +
+    _subs_slice(2, 5, 6, 7) + " ORDER BY … LIMIT $4 OFFSET $3"`: кусок со
+    сдвигом — отдельный `Constant`, в нём есть и сортировка, и OFFSET, а SELECT
+    остался в соседнем куске. Самопроверка «SELECT в том же литерале» на этом и
+    покраснела — и была права: мерка судила обрывок, а довод о закреплённом
+    `bot_id=$1` относился к запросу, которого она больше не видела целиком.
+    Поэтому цепочка строковых литералов, склеенных `+`, считается ОДНИМ текстом
+    запроса (вставка в середине — пробел). Четвёртая правка этой мерки, и
+    снова её нашла её собственная самопроверка (14.12.2026).
 
     `ast.walk` выдаёт и саму f-строку, и её внутренние `Constant`-куски. Хвост
     вида «ORDER BY … LIMIT $2 OFFSET $3» — такой кусок: в нём есть и сдвиг, и
@@ -165,11 +175,50 @@ def _string_nodes(node):
     if isinstance(node, ast.JoinedStr):
         yield node
         return
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = list(_concat_parts(node))
+        if sum(1 for kind, _ in parts if kind == "str") > 1:
+            # Невидимый кусок склейки — не пробел, а ПОДСТАНОВКА: у
+            # `link_shortener.list_for_owner` порядок приходит переменной
+            # («clicks DESC, created_at DESC, code» или «created_at DESC,
+            # code»), и склейка пробелом давала «ORDER BY LIMIT $2», то есть
+            # мерка объявляла находкой запрос с полным порядком. Фигурные
+            # скобки — тот же знак, по которому `order_is_dynamic` отличает
+            # подставленный ключ в f-строке: такой порядок читают глазами.
+            yield _Joined(node.lineno, " ".join(
+                text if kind == "str" else "{выражение}" for kind, text in parts))
+            return
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         yield node
         return
     for child in ast.iter_child_nodes(node):
         yield from _string_nodes(child)
+
+
+class _Joined:
+    """Склеенный через `+` запрос: для мерки это один литерал."""
+
+    def __init__(self, lineno: int, text: str):
+        self.lineno = lineno
+        self.value = text
+
+
+def _concat_parts(node):
+    """Плоский список кусков склейки: ('str', текст) или ('expr', '')."""
+    import ast
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        yield from _concat_parts(node.left)
+        yield from _concat_parts(node.right)
+        return
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        yield ("str", node.value)
+        return
+    if isinstance(node, ast.JoinedStr):
+        yield ("str", "".join(v.value for v in node.values
+                              if isinstance(v, ast.Constant) and isinstance(v.value, str)))
+        return
+    yield ("expr", "")
 
 
 def _last_key(order: str) -> str:
@@ -429,7 +478,7 @@ def _paging_queries() -> list[tuple[str, int, str | None, str]]:
         except SyntaxError:
             continue
         for node in _string_nodes(tree):
-            lit = (node.value if isinstance(node, ast.Constant)
+            lit = (node.value if isinstance(node, (ast.Constant, _Joined))
                    else ast.get_source_segment(src, node) or "")
             if not _OFFSET.search(lit):
                 continue
@@ -568,7 +617,17 @@ OUTSIDE_CEILING = 0
 #     берётся только из словаря CATALOG_SORTS по ключу с экрана, не из
 #     ввода, и каждая из четырёх строк заканчивается `s.id` (или
 #     `s.id DESC`) — первичным ключом услуги, то есть порядок полный.
-DYNAMIC_CEILING = 4
+#   * link_shortener.list_for_owner (14.12.2026) — список коротких ссылок.
+#     Порядок приходит переменной, но ОБА его значения замкнуты `code`
+#     («clicks DESC, created_at DESC, code» и «created_at DESC, code»), а
+#     `code` — первичный ключ short_links (schema_v243), то есть порядок полон
+#     в любом случае. Запрос стал виден мерке только теперь: он собран
+#     склейкой через `+`, и раньше она разламывала его на куски и не считала
+#     запросом вовсе. Читано глазами, менять нечего.
+# 24.12.2026: 4 -> 5. Пятый — link_shortener выше: его запрос собран
+# склейкой через `+`, и мерка стала видеть такие запросы только после
+# правки этого же набора. Прочитан глазами, причина записана выше.
+DYNAMIC_CEILING = 5
 
 
 @functools.lru_cache(maxsize=1)
@@ -589,7 +648,7 @@ def _all_paging_queries() -> list[tuple[str, int, str, str]]:
         except SyntaxError:
             continue
         for node in _string_nodes(tree):
-            lit = (node.value if isinstance(node, ast.Constant)
+            lit = (node.value if isinstance(node, (ast.Constant, _Joined))
                    else ast.get_source_segment(src, node) or "")
             if not _OFFSET.search(lit) or "SELECT" not in lit.upper():
                 continue

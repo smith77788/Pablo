@@ -510,6 +510,9 @@ async function igCrmConnect() {
   const kind = window._igCrmKind;
   const btn = document.getElementById('ig-crm-save');
   const err = document.getElementById('ig-crm-err');
+  // Форма могла уже закрыться: без этой проверки подключение падало на
+  // записи в несуществующий узел, и владелец не получал ни CRM, ни ошибки.
+  if (!btn || !err) return;
   err.textContent = '';
   btn.disabled = true;
   const payload = { kind };

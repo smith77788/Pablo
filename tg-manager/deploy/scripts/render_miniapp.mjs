@@ -150,7 +150,7 @@ await page.addInitScript((mode) => {
   // Поэтому и `Telegram`, и `Telegram.WebApp` отдаются через getter с
   // глотающим setter: присваивание SDK молча проходит и ничего не меняет
   // (бросать нельзя — упадёт сам SDK, а с ним и загрузка страницы).
-  const WA = { ready(){}, expand(){}, initData:'stub-init-data', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme: TH === 'light' ? 'light' : 'dark', themeParams: TP, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(){}, showConfirm(){}, close(){}, setHeaderColor(){}, setBackgroundColor(){} };
+  const WA = { ready(){}, expand(){}, initData:'stub-init-data', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme: TH === 'light' ? 'light' : 'dark', themeParams: TP, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(_t, cb){ if (typeof cb === 'function') cb(); }, showConfirm(_t, cb){ if (typeof cb === 'function') cb(true); }, showPopup(_p, cb){ if (typeof cb === 'function') cb('ok'); }, close(){}, setHeaderColor(){}, setBackgroundColor(){} };
   const TGSTUB = {};
   Object.defineProperty(TGSTUB, 'WebApp', { get: () => WA, set: () => {}, configurable: true });
   Object.defineProperty(window, 'Telegram', { get: () => TGSTUB, set: () => {}, configurable: true });
@@ -1150,9 +1150,24 @@ const CLIPPED = () => {
     if (r.width < 2 || r.height < 2) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
-    // Свёрнутая `<details>` прячет нутро через `content-visibility: hidden`:
-    // коробки и прямоугольники у него остаются, а нарисовано не будет ничего.
-    // Три строковых свойства этого не видят, `checkVisibility()` видит.
+    // Содержимое свёрнутого `<details>` браузер не рисует, но прямоугольник у
+    // него есть, а `display`/`visibility` у самого элемента обычные — и обе
+    // мерки числили его «на экране». Так родились восемь находок подряд вида
+    // «span.sec-btn под span.tab-ico «Все →»»: все «Все →» лежат внутри
+    // свёрнутых блоков главной (`details.home-fold`), и владелец их не видит
+    // вовсе. Проверено 14.12.2026: у такой ссылки прямоугольник 855..889,
+    // `closest('details').open === false`, `checkVisibility()` → false.
+    //
+    // Спрашиваем ИМЕННО свёрнутый `details`, а не общий `checkVisibility()`:
+    // общий ответ оказался шире нужного и ослепил обе самопроверки — их
+    // подопытные элементы он тоже счёл невидимыми, а мерка, которая не умеет
+    // покраснеть, ничего не доказывает.
+    const _fold = el.closest && el.closest('details');
+    if (_fold && !_fold.open) continue;
+    // И общий ответ браузера о видимости (находка соседней ветки): под
+    // `content-visibility:hidden` прямоугольник настоящий, а нарисовано не
+    // будет ничего. Оставлены ОБА условия, и самопроверки ниже обязаны
+    // остаться зрячими — ради этого общий ответ однажды уже откатывали.
     if (el.checkVisibility && !el.checkVisibility()) continue;
     let scrollable = false;
     for (let a = el.parentElement; a && a !== scr; a = a.parentElement) {
@@ -1218,10 +1233,24 @@ const COVERED = () => {
     if (r.bottom <= 0 || r.top >= H || r.right <= 0 || r.left >= W) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
-    // Ненарисованное не бывает «закрыто»: свёрнутая `<details>` держит нутро
-    // под `content-visibility: hidden`, прямоугольник у него настоящий, и
-    // `elementFromPoint` возвращает то, что лежит сверху, — отсюда брались
-    // находки на названиях дней недели в свёрнутой сводке главной.
+    // Содержимое свёрнутого `<details>` браузер не рисует, но прямоугольник у
+    // него есть, а `display`/`visibility` у самого элемента обычные — и обе
+    // мерки числили его «на экране». Так родились восемь находок подряд вида
+    // «span.sec-btn под span.tab-ico «Все →»»: все «Все →» лежат внутри
+    // свёрнутых блоков главной (`details.home-fold`), и владелец их не видит
+    // вовсе. Проверено 14.12.2026: у такой ссылки прямоугольник 855..889,
+    // `closest('details').open === false`, `checkVisibility()` → false.
+    //
+    // Спрашиваем ИМЕННО свёрнутый `details`, а не общий `checkVisibility()`:
+    // общий ответ оказался шире нужного и ослепил обе самопроверки — их
+    // подопытные элементы он тоже счёл невидимыми, а мерка, которая не умеет
+    // покраснеть, ничего не доказывает.
+    const _fold = el.closest && el.closest('details');
+    if (_fold && !_fold.open) continue;
+    // И общий ответ браузера о видимости (находка соседней ветки): под
+    // `content-visibility:hidden` прямоугольник настоящий, а нарисовано не
+    // будет ничего. Оставлены ОБА условия, и самопроверки ниже обязаны
+    // остаться зрячими — ради этого общий ответ однажды уже откатывали.
     if (el.checkVisibility && !el.checkVisibility()) continue;
     const x = Math.min(Math.max(r.left + r.width / 2, 1), W - 2);
     const y = Math.min(Math.max(r.top + r.height / 2, 1), H - 2);
@@ -1234,6 +1263,26 @@ const COVERED = () => {
     // приходит на каждом экране с тостом, то есть сообщает о режиме обхода, а
     // не о вёрстке. Текст самого тоста читает мерка английского.
     if (top.closest && top.closest('#toast')) continue;
+    // То же и с подложкой модального окна (`.mbg`: position:fixed, inset:0,
+    // z-index 200). Она накрывает страницу ПО ЗАМЫСЛУ — ради этого её и
+    // сделали, — и закрытое ею достаётся не прокруткой, а закрытием окна.
+    // 14.12.2026, слияние с канонной веткой: без этого исключения обход по
+    // 316 открывашкам дал 66 «находок» одной формы («button.hdr-burger под
+    // div.mbg «☰»» на каждом экране, где открылось окно), то есть отчёт
+    // сообщал о режиме обхода, а не о вёрстке — ровно случай «десятки находок
+    // одной формы в зрелом коде = сломан измеритель» из CLAUDE.md. Исключение
+    // УЗКОЕ: накрытое самим окном (`.modal` внутри подложки) по-прежнему
+    // находка, потому что это настоящее наложение внутри открытого окна.
+    if (top.closest && top.closest('.mbg') && !(el.closest && el.closest('.mbg')))
+      continue;
+    // И нативное модальное окно `<dialog open>` (`#resourceActions`): браузер
+    // поднимает его в top layer поверх ВСЕЙ страницы, то есть накрытие —
+    // определение модального окна, а не дефект вёрстки. Отсюда приходили
+    // находки вида «div.hdr-title под h2. «Итоги»»: заголовок окна накрывал
+    // шапку, и выглядело это так, будто её перекрыл обычный h2 экрана.
+    // Исключение такое же узкое: накрытое ВНУТРИ самого окна — находка.
+    const _dlg = top.closest && top.closest('dialog[open]');
+    if (_dlg && !(el.closest && el.closest('dialog[open]'))) continue;
     // Геометрия в самой находке: без неё каждый разбор начинается с щупа в
     // браузере. «низ» — нижний край закрытого, «накрыт с» — верх накрывающего,
     // «запас» — собственный нижний отступ прокручиваемого ящика.
@@ -1274,7 +1323,27 @@ const SCROLL_END = () => {
   const cands = [scr, document.scrollingElement, ...scr.querySelectorAll('*')]
     .filter(el => el && el.scrollHeight - el.clientHeight > 4
                   && (el === document.scrollingElement || scrolls(el)));
-  for (const el of cands) el.scrollTop = el.scrollHeight;
+  // Крутим ДВАЖДЫ и между проходами отдаём приложению событие 'scroll'.
+  //
+  // Присваивание scrollTop не вызывает обработчик, который ждёт приложение:
+  // плавающая кнопка «наверх» показывается и выдаёт экрану запас снизу именно
+  // по этому событию. Без него мерка снималась в вёрстке БЕЗ запаса, и
+  // появлялись находки «button.ux-top закрывает последнюю строку» там, где в
+  // браузере не закрыто ничего (проверено на s-audience-analytics: класс
+  // ux-topspace стоит, запас 124px, пересечения с кнопкой нет). Детектор,
+  // дающий находку на заведомо здоровом примере, чинится сам, а не код.
+  //
+  // Второй проход обязателен: запас снизу УДЛИНЯЕТ содержимое на свою высоту,
+  // и после одного прохода прокрутка оказывается короче конца ровно на неё —
+  // тогда мерка закрытого текста не снимается вовсе («прокрутка не дошла»).
+  for (let pass = 0; pass < 2; pass++) {
+    for (const el of cands) {
+      el.scrollTop = el.scrollHeight;
+      if (!pass) {
+        try { el.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (_) {}
+      }
+    }
+  }
   const stuck = cands.filter(
     el => el.scrollTop + el.clientHeight < el.scrollHeight - 4);
   // Какой именно ящик не доехал — часть ответа, а не подробность: без имени
@@ -1422,8 +1491,21 @@ const ENGLISH = () => {
   // ДО разбора — из настоящей английской фразы они не выпадут: там признаки
   // есть и помимо них.
   const NAMES = /\b(Telegram For You|TON Connect|TON Space|Bitrix24|Infragram|Telegram|Instagram|WhatsApp|Bitrix|TON|SSL|DNS|API|CRM|SMS|URL|HTTPS?|IP|ID)\b/g;
+  // Ник — не фраза. `@my_shop_with_a_very_long_name1` содержит `with`, и три
+  // ника подряд в списке аккаунтов давали «АНГЛИЙСКИЙ» на экране, где русский
+  // текст безупречен: мерка читала чужое имя как английскую речь. Чинится
+  // мерка, а не экран — переименовать ник владельца нельзя.
+  const HANDLES = /@[A-Za-z0-9_.]+/g;
+  // КОДЫ ОШИБОК ТELEGRAM (PEER_FLOOD, FLOOD_WAIT, CHAT_WRITE_FORBIDDEN) —
+  // тоже не речь: это слово самого Telegram, и экран показывает его РЯДОМ с
+  // русским объяснением (WEBHOOK_WHY в mini_app/bot_delivery.js). Убрать код
+  // значит отнять у владельца строку, по которой ищется ответ; оставить —
+  // получать находку на каждой карточке ошибки. Вырезаем до разбора: в
+  // настоящей английской фразе признаки есть и помимо них.
+  const CODES = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g;
   const t = [scr, ...extra].map(el => el.innerText || '').join('  ')
-    .replace(/\s+/g, ' ').replace(NAMES, ' ');
+    .replace(/\s+/g, ' ').replace(HANDLES, ' ').replace(CODES, ' ')
+    .replace(NAMES, ' ');
   const hits = [];
   for (const chunk of t.split(/(?<=[.!?·|])\s+|\s{2,}/)) {
     const marks = new Set((chunk.match(MARK) || []).map(w => w.toLowerCase()));
@@ -1770,10 +1852,13 @@ async function selfCheck() {
 // ящик уже снова был не в упоре — ровно на высоту нового запаса. Так появились
 // три находки «закрыто под кнопкой наверх» уже ПОСЛЕ того, как запас завели:
 // чинилось приложение, а врала мерка.
+// Два прохода с паузой оказались слабее нужного: макет оседает не за один
+// такт, и «доехали» со второго прохода тоже бывало промежуточным. Поэтому
+// въезд в упор остался ОДИН на весь обход — `scrollSettled`, который крутит,
+// пока высота содержимого растёт (14.12.2026, слияние двух веток: двери было
+// две, и правка одной не трогала вторую).
 async function scrollToEnd() {
-  await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
-  await page.waitForTimeout(120);
-  return page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+  return scrollSettled(page);
 }
 
 // Окно прокручивается ВНУТРИ СЕБЯ: `.modal{max-height:85vh;overflow-y:auto}`.
@@ -1850,7 +1935,15 @@ async function coveredSelfCheck() {
     // и только потом строка под полосой.
     const base = covered().n;
     const line = document.createElement('div');
-    line.style.cssText = 'position:fixed;left:20px;bottom:200px;width:180px;height:24px';
+    // `position:fixed` внутри экрана НЕ привязан к окну: у `.screen` своё
+    // преобразование (слайд-анимация), и оно становится содержащим блоком —
+    // подопытная строка уезжала за край (замерено: прямоугольник −4484..−4460
+    // при окне 844), то есть никогда не попадала под полосу. Самопроверка при
+    // этом показывала «найдено=true», потому что полоса накрывала ДРУГОЕ, уже
+    // имевшееся на экране место. Считаем координату в системе самого экрана:
+    // 220 пикселей над нижним краем окна.
+    line.style.cssText = 'position:absolute;left:20px;width:180px;height:24px;z-index:1';
+    line.style.top = Math.round(scr.scrollTop + window.innerHeight - 220) + 'px';
     line.textContent = 'заведомо закрытая строка';
     scr.appendChild(line);
     const withLine = covered().n;
@@ -1865,6 +1958,46 @@ async function coveredSelfCheck() {
     const restored = covered().n === base;
     return { ran: true, caught, restored, base };
   }, COVERED.toString());
+}
+
+// Упор прокрутки берётся НЕ с одного прохода: содержимое экрана дорастает уже
+// после прокрутки (ленивые блоки главной, догрузка списков, запас снизу под
+// плавающую кнопку), и замер, снятый сразу, видит хвост, до которого просто
+// ещё не докрутили. Так родилась находка «span.sec-btn под span.tab-ico «Все
+// →»» на главной: в браузере на том же окне (390×844) при осевшем содержимом
+// `.sb` честно держит запас 74px, полоса начинается на 786, содержимое
+// кончается на 770 — закрытого нет ничего. Проверено руками 14.12.2026.
+//
+// Поэтому: крутим, ждём, крутим снова — пока высота содержимого растёт, и
+// находку засчитываем только если она пережила ВТОРОЙ замер на осевшем
+// макете. Один замер — это замер момента, а не вёрстки.
+async function scrollSettled(page) {
+  let se = null, prev = -1;
+  for (let round = 0; round < 4; round++) {
+    se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+    await page.waitForTimeout(120);
+    const h = await page.evaluate(() => {
+      const scr = document.querySelector('.screen.show');
+      return scr ? scr.scrollHeight + (document.scrollingElement ? document.scrollingElement.scrollHeight : 0) : 0;
+    });
+    if (h === prev) break;
+    prev = h;
+  }
+  return se || { ran: false, atEnd: false, boxes: 0, stuck: [] };
+}
+
+// Замер закрытого текста на осевшем макете, подтверждённый повтором.
+async function measureCovered(page) {
+  const se = await scrollSettled(page);
+  if (!se.atEnd) return { cv: { n: 0, worst: [], stuck: true }, se };
+  const first = await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString());
+  if (!first.n) return { cv: first, se };
+  await page.waitForTimeout(200);
+  await scrollSettled(page);
+  const second = await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString());
+  // Пережившие оба замера — и есть находка; остальное было состоянием момента.
+  const stay = (second.worst || []).filter(w => (first.worst || []).includes(w));
+  return { cv: { n: Math.min(first.n, second.n), worst: stay.length ? stay : (second.worst || []) }, se };
 }
 
 let selScreens = 0;                // на скольких экранах удалось выделить строки
@@ -2377,9 +2510,9 @@ if (sweepMode) {
     }
     // Не дошли до упора — мерка закрытого текста не имеет смысла, и молчать об
     // этом нельзя: «находок нет» и «мерить было негде» выглядят одинаково.
-    const cv = se.atEnd
-      ? await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString())
-      : { n: 0, worst: [], stuck: true };
+    // `se` уже получен выше тем же `scrollToEnd()` (он и есть `scrollSettled`);
+    // здесь берём только находки, иначе имя объявлялось бы дважды.
+    const { cv } = await measureCovered(page);
     if (cv.stuck) scrollStuck.push(fn + ' [' + (se.stuck || []).join(' ; ') + ']');
     const shownId = await page.evaluate(() => {
       const el = document.querySelector('.screen.show');
@@ -2654,11 +2787,7 @@ if (sweepMode) {
     // общий; равенство наборов теперь держит проверка
     // tests/test_the_layout_check_can_actually_fail.py.
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
-    const se = await scrollToEnd();
-    await page.waitForTimeout(80);
-    const cv = se.atEnd
-      ? await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString())
-      : { n: 0, worst: [], stuck: true };
+    const { cv, se } = await measureCovered(page);
     if (cv.stuck) scrollStuck.push('вкладка ' + t + ' [' + (se.stuck || []).join(' ; ') + ']');
     const problems = [];
     if (live.length) problems.push(...live.slice(0, 2));

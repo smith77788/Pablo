@@ -340,11 +340,25 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
                    items_total=sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0)
                                    for it in items or []))
         out.update(confirmed=True,
-                   note=persona.get("order_confirm_message") or "Заказ принят ✅",
+                   note=(persona.get("order_confirm_message") or "Заказ принят ✅")
+                   + readback(contact),
                    summary=summary(items or [], int(row["total_cents"] or 0),
                                    catalog_currency(persona), contact,
                                    tg_name, format_price))
     return out
+
+
+def readback(contact: dict) -> str:
+    """Телефон и адрес заказа клиенту для сверки: ничего не принимаем молча. ЧИСТАЯ.
+
+    Выдуманный, но правдоподобный адрес («ул. Выдуманная 5») по тексту не
+    отличить от настоящего, поэтому клиент видит, что именно записано, и может
+    поправить одним сообщением."""
+    lines = [f"{label}: {contact[key]}" for key, label in (("phone", "Телефон"), ("address", "Адрес"))
+             if str(contact.get(key) or "").strip()]
+    if not lines:
+        return ""
+    return "\n\nЗаписал так:\n" + "\n".join(lines) + "\nЕсли что-то не так, напишите, и я поправлю."
 
 
 # ── Зависшие заказы (Менеджер заказов) ──────────────────────────────────────

@@ -227,11 +227,11 @@ async def run_owner(pool, http, owner_id: int) -> dict:
         findings.append(await save(pool, owner_id, d, v))
     out = {"reviewed": reviewed, "findings": findings, "sent": False}
     if reviewed:
-        out["sent"] = await _notify(http, owner_id, findings, reviewed)
+        out["sent"] = await _notify(http, owner_id, findings, reviewed, pool=pool)
     return out
 
 
-async def _notify(http, owner_id: int, findings: list[dict], reviewed: int) -> bool:
+async def _notify(http, owner_id: int, findings: list[dict], reviewed: int, pool=None) -> bool:
     from services import bot_api
     from services.sales_desk import _main_token
     token = _main_token()
@@ -240,10 +240,13 @@ async def _notify(http, owner_id: int, findings: list[dict], reviewed: int) -> b
     cands = sum(1 for f in findings if f.get("candidate"))
     kb = ({"inline_keyboard": [[{"text": "🧠 Разобрать знания",
                                  "callback_data": "kbc:menu:0"}]]} if cands else None)
+    text = summary_text(findings, reviewed, cands)
+    if pool is not None:
+        from services import notify_topics
+        return await notify_topics.send_api(pool, http, token, int(owner_id), "advice", text,
+                                            reply_markup=kb)
     try:
-        ok, _ = await bot_api.send_message(http, token, int(owner_id),
-                                           summary_text(findings, reviewed, cands),
-                                           reply_markup=kb)
+        ok, _ = await bot_api.send_message(http, token, int(owner_id), text, reply_markup=kb)
     except Exception:
         log.warning("sales_qc: сводка владельцу %s не ушла", owner_id)
         return False

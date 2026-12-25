@@ -888,15 +888,13 @@ def _main_token() -> Optional[str]:
 
 
 async def _notify_owner(pool, http, addr: dict, req: dict, visitor: dict) -> None:
-    from services import bot_api
     token = _main_token()
     if not token:
         return
-    try:
-        await bot_api._call(http, token, "sendMessage", chat_id=int(addr["owner_id"]),
-                            text=owner_card(addr, req, visitor), parse_mode="HTML",
-                            reply_markup=owner_markup(req["id"]))
-    except Exception:
+    from services import notify_topics
+    if not await notify_topics.send_api(pool, http, token, int(addr["owner_id"]), "leads",
+                                        owner_card(addr, req, visitor),
+                                        reply_markup=owner_markup(req["id"])):
         log.warning("agent_address: карточка владельцу не ушла owner=%s", addr.get("owner_id"))
 
 
@@ -1031,18 +1029,17 @@ async def on_callback(pool, http, token: str, bot_id: int, cbq: dict) -> bool:
 
 
 async def _notify_admins(pool, http, address_id: int) -> None:
-    from services import bot_api
     token = _main_token()
     row = await pool.fetchrow("SELECT slug, owner_id FROM agent_addresses WHERE id=$1", int(address_id))
     if not (token and row):
         return
     text = (f"⚠️ Адрес a-{html.escape(row['slug'])} приостановлен: {REPORTS_TO_SUSPEND} жалобы "
             f"от разных людей. Владелец {row['owner_id']}.")
+    from services import notify_topics
     for aid in admin_ids() | {int(row["owner_id"])}:
-        try:
-            await bot_api._call(http, token, "sendMessage", chat_id=aid, text=text, parse_mode="HTML")
-        except Exception:
-            log.debug("agent_address: уведомление о жалобах", exc_info=True)
+        if not await notify_topics.send_api(pool, http, token, aid, "restriction", text,
+                                            topic="alerts"):
+            log.debug("agent_address: уведомление о жалобах не ушло %s", aid)
 
 
 # ── Решение владельца ────────────────────────────────────────────────────────

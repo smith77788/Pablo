@@ -48,11 +48,25 @@ async def explain(pool, persona: dict, text: str, history: list[dict] | None) ->
                        "бот передаёт клиента вам и не зовёт ИИ.")
         else:
             why.append("🙋 Сработало слово-триггер передачи человеку: бот передаёт клиента вам.")
-        return {"reply": persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌",
+        return {"reply": persona.get("handoff_message") or bsp.HANDOFF_DEFAULT,
                 "why": why}
     if not bsp.is_within_hours(persona) and (persona.get("offhours_message") or "").strip():
         why.append("🌙 Сейчас нерабочее время: живой клиент получил бы ваш текст для нерабочих "
                    "часов. Ниже ответ, как в рабочее время.")
+    hist = [{"role": t["role"], "content": str(t["content"])[:2000]}
+            for t in (history or [])[-20:]
+            if isinstance(t, dict) and t.get("role") in ("user", "assistant") and t.get("content")]
+    # Номер с ошибкой — как у живого клиента (handle_incoming): «911» или
+    # «704938385950» в ответ на просьбу о телефоне получают переспрос без ИИ.
+    # Раньше тест-чат отдавал такие сообщения модели, и проверить переспрос
+    # можно было только на живом аккаунте.
+    from services import sales_contact
+    if (persona.get("can_take_orders", True) and not acts.get("phone")
+            and (acts.get("phone_bad") or (sales_contact.looks_like_number(text)
+                                           and bsp.asked_for_phone({"history": hist})))):
+        why.append("☎️ Номер с ошибкой: бот вежливо просит прислать телефон полностью, "
+                   "без ИИ.")
+        return {"reply": sales_contact.BAD_PHONE_NOTE, "why": why}
     pid = persona["id"]
     faqs = await bsp.list_faq(pool, pid, active_only=True)
     from services import sales_cheap
@@ -64,9 +78,6 @@ async def explain(pool, persona: dict, text: str, history: list[dict] | None) ->
                                     else "вопрос точно совпал с ответом из базы знаний."))
         return {"reply": cheap[0], "why": why}
     products = await bsp.list_products(pool, pid, active_only=True)
-    hist = [{"role": t["role"], "content": str(t["content"])[:2000]}
-            for t in (history or [])[-20:]
-            if isinstance(t, dict) and t.get("role") in ("user", "assistant") and t.get("content")]
     dialog = {"history": hist, "customer_name": "", "greet_hint": bsp.greeting_prefix(persona)}
     matched = bsp.match_faq(text, faqs)
     if matched:
@@ -77,6 +88,11 @@ async def explain(pool, persona: dict, text: str, history: list[dict] | None) ->
         await bsp.list_delivery(pool, pid, active_only=True),
         await bsp.list_promos(pool, pid, active_only=True))
     why += ai_lines(dialog.get("_ai_meta") or {}, persona)
+    if sales_contact.promises_handoff(reply):
+        # Живому клиенту такое обещание становится настоящей передачей
+        # (handle_incoming): иначе клиент ждал бы человека, которого не звали.
+        why.append("🙋 В ответе обещание позвать человека: живому клиенту бот передал бы "
+                   "диалог вам и дальше в этом чате молчал бы.")
     if matched:
         why.append(f"📚 Опирался на вопрос из базы знаний: «{(matched.get('question') or '')[:80]}».")
     if dialog.get("kb_posts"):

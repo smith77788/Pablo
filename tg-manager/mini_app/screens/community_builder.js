@@ -27,7 +27,7 @@ function _cbk() {
   ['dash', '📊 Обзор'], ['deploy', '🚀 Развёртывание'], ['structure', '🧱 Структура'],
   ['templates', '📐 Шаблоны'], ['content', '✍️ Контент-студия'], ['ai', '🤖 ИИ-менеджер'],
   ['agents', '🧑‍💼 Администрация'], ['brain', '🧠 Коллективный разум'],
-  ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
+  ['core', '🏅 Ядро и статусы'], ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
   ['market', '🛒 Маркетплейс'], ['exchange', '🔁 Биржа и сделки'], ['trust', '🔐 Доверие'],
   ['ventures', '🚀 Проекты'],
   ['moderation', '🛡 Модерация'],
@@ -140,7 +140,7 @@ function cbWizardMode(m) { CB.wizard.mode = m; CB.wizard.check = null; cbWizardR
 function _cbAddBotLink() {
   const u = (CB.overview || {}).bot_username;
   if (!u) return '';
-  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics';
+  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics+manage_tags';
   return `https://t.me/${encodeURIComponent(u)}?startgroup=cb&admin=${rights}`;
 }
 
@@ -340,6 +340,7 @@ function cbRender() {
     case 'templates': return cbPaneTemplates();
     case 'content': return cbPaneContent();
     case 'ai': return cbPaneAi();
+    case 'core': return cbPaneCore();
     case 'members': return cbPaneMembers();
     case 'graph': return cbPaneGraph();
     case 'agents': return cbPaneAgents();
@@ -984,6 +985,12 @@ async function _cbDraftsHtml() {
   return h;
 }
 
+function _cbMarkupHint() {
+  return '<details><summary style="font-size:var(--fs-sm);color:var(--hint)">Как оформить пост</summary><div style="font-size:var(--fs-sm);color:var(--hint);white-space:pre-wrap">' +
+    esc('> крючок — цитата\n>> главная мысль — крупная цитата\n## подзаголовок\n- пункт списка\n**жирный**, __курсив__, ||спойлер||\n[текст](https://ссылка)\n![подпись](https://картинка)\n| шапка | таблицы |\n>>> Подробнее … <<< — раскрывающийся блок\n[[Текст кнопки|https://ссылка]] — кнопка\n--- — разделитель') +
+    '</div></details>';
+}
+
 function _cbDraftCard(x) {
   const fc = x.fact_check || {};
   let facts = '';
@@ -998,11 +1005,20 @@ function _cbDraftCard(x) {
   return _cbCard(`<div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(x.title || x.kind_label)}</b><span style="color:var(--hint);font-size:var(--fs-sm)">${esc(x.status_label)}</span></div>` +
     `<div style="font-size:var(--fs-sm);color:var(--hint)">${esc(x.kind_label)} · ${esc(_cbSecLabel(x.section_key))} · ${_cbDate(x.created_at)}${x.scheduled_for ? ' · выйдет ' + _cbDate(x.scheduled_for) : ''}</div>` +
     (editable ? `<input class="inp" id="cbd-t-${x.id}" value="${esc(x.title || '')}"><textarea class="inp" id="cbd-b-${x.id}" rows="8">${esc(x.body)}</textarea>` +
+      _cbMarkupHint() +
       `Раздел<select class="inp" id="cbd-s-${x.id}">${_cbSecOptions(x.section_key, true)}</select>`
       : `<div style="white-space:pre-wrap;margin-top:6px">${esc(x.body)}</div>`) +
+    (x.preview_html ? '<details><summary>👁 Как увидят участники</summary><div style="padding:6px 0">' + x.preview_html + '</div></details>' : '') +
     facts + src + (x.error ? `<div style="color:var(--red)">${esc(x.error)}</div>` : '') +
     (editable ? '<div style="margin-top:6px">' + UI.button('💾 Сохранить', 'cbDraftSave', x.id) + ' ' + UI.button('📣 Опубликовать', 'cbDraftPublish', x.id) + ' ' +
+      UI.button('🎨 Новая обложка', 'cbDraftCover', x.id) + ' ' +
       UI.button('🗓 Запланировать', 'cbDraftSchedule', x.id) + ' ' + UI.button('✖️ Отклонить', 'cbDraftReject', x.id) + '</div>' : ''));
+}
+
+async function cbDraftCover(did) {
+  toast('🎨 Рисую обложку, это до минуты…');
+  try { await api(_cbPath('/ai/draft/' + Number(did) + '/cover'), {method: 'POST', timeoutMs: 90000, body: '{}'}); toast('✅ Обложка готова'); cbPaneContent(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 
 async function cbDraftCreate() {
@@ -1146,7 +1162,7 @@ async function cbPaneAi() {
 async function cbAiGenerate() {
   toast('🤖 Готовлю черновик… это может занять до минуты');
   try {
-    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 180000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
       section_key: _cbVal('cb-ai-sec'), topic: _cbVal('cb-ai-topic')})});
     toast('✅ Черновик готов'); cbPaneAi();
   } catch (e) { toast('⚠️ ' + errRu(e, 'ИИ не ответил')); }
@@ -1164,7 +1180,7 @@ async function cbPlanDraft(i) {
   const p = CB.ins.content_plan[i];
   toast('🤖 Готовлю черновик…');
   try {
-    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic, kb_article_id: p.kb_article_id})});
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 180000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic, kb_article_id: p.kb_article_id})});
     toast('✅ Черновик готов'); cbPaneAi();
   } catch (e) { toast('⚠️ ' + errRu(e)); }
 }
@@ -1538,6 +1554,13 @@ async function cbPaneAutomation() {
     `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-fc" ${s.fact_check ? 'checked' : ''}> проверять факты по источникам</label>` +
     `Приоритетные темы (через запятую)<input id="cba-focus" class="inp" value="${esc((s.focus_topics || []).join(', '))}">` +
     `Запрещено<input id="cba-forb" class="inp" value="${esc(s.forbidden)}">` + _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
+  h += _cbCard('<div style="font-weight:600">Оформление публикаций</div>' +
+    Object.entries(ai.post_styles || {}).map(([k, l]) => `<label style="display:block;padding:4px 0"><input type="radio" name="cb-pstyle" value="${esc(k)}" ${s.post_style === k ? 'checked' : ''}> ${esc(l)}</label>`).join('') +
+    _cbHint('Если Telegram не примет журнальное оформление, пост уйдёт с обычной разметкой, а не потеряется.') +
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-cover" ${s.cover_images ? 'checked' : ''}> ИИ-обложка к каждому посту (бесплатные модели)</label>` +
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-sigon" ${s.signature_on ? 'checked' : ''}> подпись внизу поста</label>` +
+    `Текст подписи (пусто — название сообщества)<input id="cba-sig" class="inp" maxlength="120" value="${esc(s.signature || '')}">` +
+    _cbBtn('💾 Сохранить оформление', 'cbAiSettingsSave()'));
   h += cbLiveAgentCard(s);
   h += '<div class="sec">Источники новостей (RSS/Atom)</div>' + _cbCard(
     ((ai.sources || []).length ? ai.sources.map(x => `<div>• ${esc(x.title || x.url)} <span style="color:var(--hint)">${x.last_error ? '⚠️ ' + esc(x.last_error) : x.last_fetch_at ? 'ок, ' + _cbDate(x.last_fetch_at) : 'ещё не читался'}</span> ${UI.button('🗑', 'cbSourceDel', x.id)}</div>`).join('') : _cbHint('Источников нет.')) +
@@ -1548,12 +1571,14 @@ async function cbPaneAutomation() {
 }
 async function cbAiSettingsSave() {
   const aut = document.querySelector('input[name="cb-aut"]:checked');
-  const body = {autonomy: aut ? aut.value : 'review', daily_digest: _cbChk('cba-daily'), daily_hour: Number(_cbVal('cba-dh')),
+  const pstyle = document.querySelector('input[name="cb-pstyle"]:checked');
+  const body = {autonomy: aut ? aut.value : 'review', post_style: pstyle ? pstyle.value : 'rich', daily_digest: _cbChk('cba-daily'), daily_hour: Number(_cbVal('cba-dh')),
     weekly_digest: _cbChk('cba-weekly'), weekly_day: Number(_cbVal('cba-wd')), weekly_hour: Number(_cbVal('cba-wh')),
     digest_section: _cbVal('cba-sec'), tone: _cbVal('cba-tone'), audience: _cbVal('cba-aud'), length: _cbVal('cba-len'),
     emoji: _cbChk('cba-emoji'), fact_check: _cbChk('cba-fc'), forbidden: _cbVal('cba-forb'),
     live_answers: _cbChk('cba-live'), live_mode: _cbVal('cba-livemode'),
     live_relay: _cbChk('cba-relay'), relay_share: _cbChk('cba-share'),
+    signature_on: _cbChk('cba-sigon'), signature: _cbVal('cba-sig'), cover_images: _cbChk('cba-cover'),
     focus_topics: _cbVal('cba-focus').split(',').map(x => x.trim()).filter(Boolean)};
   try { await api(_cbPath('/ai/settings'), {method: 'PUT', body: JSON.stringify(body)}); toast('✅ Настройки сохранены'); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
