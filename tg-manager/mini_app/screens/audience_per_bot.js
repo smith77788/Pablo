@@ -79,14 +79,28 @@ function _apbNumbers(d) {
   return h;
 }
 
+function _apbBotName() {
+  const sel = document.getElementById('apbPicker');
+  const opt = sel && sel.options[sel.selectedIndex];
+  return (opt && opt.textContent) || ('Бот #' + APB_BOT);
+}
+
 function _apbSegments(d) {
   if (!Array.isArray(d?.segments)) throw new Error();
   const segments = d.segments;
   if (!segments.length) return '<div class="sec">Сегментов пока нет</div>';
-  return '<div class="lst">' + segments.map(s => `<div class="li">
+  // Сегмент — это люди, а не число: строка открывает именно тех, кто в нём,
+  // срезом ЭТОГО бота. Без этого экран заканчивался на «Спящие · 1 240», и
+  // забрать их для рассылки было нечем.
+  return '<div class="lst">' + segments.map(s => {
+    const open = s.key
+      ? ` class="li tap" role="button" tabindex="0" onclick="openAudSegmentForBot('${escJs(String(s.key))}', '${escJs(String(s.name || ''))}', ${Number(APB_BOT)}, '${escJs(_apbBotName())}')"`
+      : ' class="li"';
+    return `<div${open}>
     <div class="li-body">
       <div class="li-name">${esc(s.name || '')}</div>
       <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere">${apbNum(s.user_count)} чел. · ${apbPct(s.percentage)}${s.avg_engagement ? ' · в среднем ' + apbNum(s.avg_engagement) + ' сообщ.' : ''}</div>
       ${s.description ? '<div class="li-sub" style="white-space:normal;overflow-wrap:anywhere">' + esc(s.description) + '</div>' : ''}
-    </div></div>`).join('') + '</div>';
+    </div>${s.key ? '<span class="chev">\u203a</span>' : ''}</div>`;
+  }).join('') + '</div>';
 }

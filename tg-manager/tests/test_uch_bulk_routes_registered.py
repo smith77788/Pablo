@@ -29,6 +29,33 @@ def _load_source() -> str:
     return api_source()
 
 
+# Ручка бывает смонтирована ЧЕРЕЗ ФАБРИКУ: `make_handlers(pool)` возвращает
+# `get, post`, вызывающий раскладывает их по своим именам
+# (`crm_alert_get, crm_alert_post = …`) и регистрирует уже ЭТИ имена. Для скана
+# по именам функция `post` выглядела мёртвой, хотя маршрут живой — тот самый
+# класс «код уехал в одно место, измеритель остался смотреть на прежнюю форму»
+# из CLAUDE.md. Фабрику признаём монтированием, когда есть ОБА признака: её
+# результат разложен в имена и КАЖДОЕ из них зарегистрировано.
+_FACTORY_CALL = re.compile(r"^[ \t]*([\w,][\w, \t]*?)[ \t]*=[ \t]*[\w.]*make_handlers\(", re.M)
+_FACTORY_DEF = re.compile(r"^def make_handlers\(.*?(?:^(?=\S)|\Z)", re.M | re.S)
+_RETURN_TUPLE = re.compile(r"^\s{4}return ([\w,\s]+)$", re.M)
+
+
+def _factory_mounted(src: str, registered: set[str]) -> set[str]:
+    out: set[str] = set()
+    mounted = False
+    for m in _FACTORY_CALL.finditer(src):
+        names = [n.strip() for n in m.group(1).split(",") if n.strip()]
+        if names and all(n in registered for n in names):
+            mounted = True
+    if not mounted:
+        return out
+    for block in _FACTORY_DEF.finditer(src):
+        for ret in _RETURN_TUPLE.findall(block.group(0)):
+            out.update(n.strip() for n in ret.split(",") if n.strip())
+    return out
+
+
 def test_no_orphaned_route_handlers():
     src = _load_source()
 
@@ -38,6 +65,7 @@ def test_no_orphaned_route_handlers():
 
     # Всё, что зарегистрировано через app.router.add_get/post/put/delete(..., name)
     registered = set(re.findall(r"app\.router\.add_\w+\([^)]*?,\s*(\w+)\s*[,)]", src, re.S))
+    registered |= _factory_mounted(src, registered)
 
     # Приватные хелперы (ведущее подчёркивание) — намеренно не маршруты,
     # вызываются напрямую другими хендлерами (напр. _admin_target).
@@ -47,6 +75,28 @@ def test_no_orphaned_route_handlers():
         "хендлеры определены, но ни разу не зарегистрированы как маршрут "
         f"(мёртвый код, обращение к ним даёт 404): {orphans}"
     )
+
+
+def test_the_factory_rule_needs_both_halves():
+    """Пробник послабки: незарегистрированная фабрика ничего не оправдывает."""
+    half = """
+def make_handlers(pool):
+    async def get(request: web.Request) -> web.Response:
+        return None
+    return get, post
+"""
+    assert not _factory_mounted(half, set()), (
+        "фабрика без регистрации её результата объявляет живыми любые ручки")
+    whole = half + '\n    a, b = mod.make_handlers(pool)\n'
+    assert not _factory_mounted(whole, set()), "имена не зарегистрированы"
+    assert _factory_mounted(whole, {"a", "b"}) == {"get", "post"}
+    # И на живом слое: ровно две ручки CRM-уведомлений, не больше. Имена здесь
+    # НЕ «get/post»: фабрика возвращает уже говорящие `crm_alert_get` и
+    # `crm_alert_post`, и ровно их регистрирует вызывающий (14.12.2026 —
+    # проверка держала прежнюю форму имён и краснела на живом слое).
+    src = _load_source()
+    reg = set(re.findall(r"app\.router\.add_\w+\([^)]*?,\s*(\w+)\s*[,)]", src, re.S))
+    assert _factory_mounted(src, reg) == {"crm_alert_get", "crm_alert_post"}
 
 
 def test_uch_bulk_handlers_specifically_registered():

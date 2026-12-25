@@ -120,9 +120,16 @@ function _rlBuild() {
     document.getElementById('rl-list')?.scrollIntoView({block:'start'});
   }
   function rlVerifyAll() {
-    const refs=RL_SEEN.items.filter(i=>i.verdict==='unknown').slice(0,100).map(i=>i.ref);
+    // Потолок пачки называется ДО запуска: раньше экран молча брал первые сто
+    // и отчитывался только о них, а остаток выглядел пропавшим.
+    const all=RL_SEEN.items.filter(i=>i.verdict==='unknown').map(i=>i.ref);
+    const refs=all.slice(0,LIFECYCLE_VERIFY_MAX);
+    const rest=all.length-refs.length;
+    const tail=rest?' Осталось вне этой пачки: '+num(rest)
+      +' — за раз сверяется не больше '+num(LIFECYCLE_VERIFY_MAX)
+      +', запустите ещё раз.':'';
     return _rlSend('s-rl','/api/miniapp/lifecycle/verify',{origin:RL_ORIGIN,refs},
-      d=>d.queued?'На сверку поставлено: '+d.queued+'. До 20 за проход, проход раз в 15 минут.':'Эти ресурсы уже в очереди на сверку',rlOverview);
+      d=>(d.queued?'На сверку поставлено: '+d.queued+'. До 20 за проход, проход раз в 15 минут.':'Эти ресурсы уже в очереди на сверку')+tail,rlOverview);
   }
   function rlAll() { RL_FILTER=null; txt('s-rl-body',_rlOverviewHtml()); }
   function _rlOverviewHtml() {

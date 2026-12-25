@@ -333,8 +333,9 @@ function _flQuick(ico, label, fn) {
 async function flQueue(kind) {
   const ep = { pause: 'pause', resume: 'resume', retry: 'retry_failed' }[kind];
   if (!ep) return;
-  if (kind === 'retry' && typeof askConfirm === 'function' &&
-      !await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;
+  // Та же дверь, что у экрана «Операции»: предпросмотр числа и текст — общие.
+  if (kind === 'retry' && typeof confirmRetryAllFailed === 'function' &&
+      !await confirmRetryAllFailed()) return;
   try {
     const d = await api('/api/miniapp/operations/' + ep, { method: 'POST' });
     let t;

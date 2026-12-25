@@ -170,7 +170,12 @@ def setup_routes(app: web.Application, pool) -> None:
                    LEFT JOIN managed_bots mb ON mb.bot_id=bs.bot_id
                    WHERE bs.owner_id=$1 ORDER BY bs.created_at DESC LIMIT 20""",
                 uid) or []
+            # Сколько каналов затронет «Применить всем» — тем же условием,
+            # которым операция и пойдёт.
+            apply_all_channels = await _safe_count(
+                pool, "SELECT COUNT(DISTINCT mc.channel_id) " + _SEO_TARGETS_SQL, uid)
             return _json_resp({
+                "apply_all_channels": int(apply_all_channels or 0),
                 "suggestions": [
                     {**dict(s), "created_at": s["created_at"].isoformat() if s["created_at"] else None}
                     for s in suggestions
@@ -221,6 +226,19 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(res)
         return _err(res.get("error") or "Не удалось применить", 400)
 
+    # Цель массового применения SEO — ОДНО условие на счёт и на запуск.
+    # Экран показывает последние двадцать ПРЕДЛОЖЕНИЙ, а применение идёт по
+    # КАНАЛАМ: «обновить описания у 20 каналов» могло значить и двести каналов
+    # (предложений больше, чем влезает в ленту), и три (двадцать предложений на
+    # три канала). Это массовая правка настоящих каналов — число в
+    # подтверждении обязано быть тем же, по которому пойдёт операция.
+    _SEO_TARGETS_SQL = (
+        "FROM managed_channels mc"
+        " WHERE mc.owner_id=$1 AND mc.acc_id IS NOT NULL"
+        " AND EXISTS (SELECT 1 FROM seo_ai_suggestions s"
+        "             WHERE s.owner_id=$1 AND s.chan_id=mc.channel_id)"
+    )
+
     async def seo_apply_all(request: web.Request) -> web.Response:
         """Массовое применение SEO-предложений по ВСЕЙ сетке — в очередь (op_worker),
         т.к. правок много и инлайн упрётся в таймаут шлюза."""
@@ -230,11 +248,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # Каналы владельца, у которых есть хотя бы одно SEO-предложение и
         # управляющий аккаунт.
         rows = await _safe_fetch(pool,
-            "SELECT DISTINCT mc.channel_id FROM managed_channels mc "
-            "WHERE mc.owner_id=$1 AND mc.acc_id IS NOT NULL "
-            "AND EXISTS (SELECT 1 FROM seo_ai_suggestions s "
-            "            WHERE s.owner_id=$1 AND s.chan_id=mc.channel_id)",
-            uid)
+            "SELECT DISTINCT mc.channel_id " + _SEO_TARGETS_SQL, uid)
         chan_ids = [int(r["channel_id"]) for r in (rows or [])]
         if not chan_ids:
             return _err("Нет каналов с SEO-предложениями для применения", 400)

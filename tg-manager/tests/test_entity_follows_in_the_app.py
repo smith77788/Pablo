@@ -19,8 +19,9 @@ from services import mini_app_entity_follows as EF
 APP = Path(__file__).resolve().parents[1] / "mini_app"
 UID = 770081
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
-FOLLOW = {"entity_id": 777, "entity_type": "channel", "label": None, "username": "news",
-          "display_name": "Новости", "created_at": NOW, "last_checked_at": None}
+FOLLOW = {"id": 1, "entity_id": 777, "entity_type": "channel", "label": None,
+          "username": "news", "display_name": "Новости", "created_at": NOW,
+          "last_checked_at": None}
 
 
 class _Req:
@@ -52,9 +53,16 @@ def _call(monkeypatch, method, path, body=None, *, known=None, count=0,
           entity_id="777", removed=True):
     writes = []
 
-    async def _follows(pool, uid, limit=50):
+    async def _follows(pool, uid, limit=50, offset=0):
+        # Та же подпись, что у настоящей database.db.get_follows: список
+        # отдаётся страницами, и заглушка без `offset` делала бы стенд
+        # зелёным там, где дверь падает.
         assert uid == UID
-        return [FOLLOW]
+        return [FOLLOW] if not offset else []
+
+    async def _count(pool, uid):
+        assert uid == UID
+        return 1
 
     async def _follow(pool, uid, eid, etype, label=None):
         writes.append(("follow", uid, eid, etype, label))
@@ -65,6 +73,7 @@ def _call(monkeypatch, method, path, body=None, *, known=None, count=0,
         return removed
 
     monkeypatch.setattr(db, "get_follows", _follows)
+    monkeypatch.setattr(db, "count_follows", _count)
     monkeypatch.setattr(db, "follow_entity", _follow)
     monkeypatch.setattr(db, "unfollow_entity", _unfollow)
     monkeypatch.setattr(M, "_get_uid", lambda r: UID)
@@ -91,9 +100,16 @@ def test_targets_are_read_like_the_bot_reads_them():
 def test_the_list_shows_names_from_the_last_check(monkeypatch):
     st, d, _, _ = _call(monkeypatch, "GET", "/api/miniapp/follows")
     assert st == 200
+    # Один ответ обслуживает окно из разбора И вкладку «Наблюдение», поэтому
+    # у строки есть оба набора имён: иначе одна из дверей читала бы пустоту.
     assert d["items"] == [{"entity_id": 777, "entity_type": "channel", "label": "",
                            "username": "news", "name": "Новости",
-                           "since": NOW.isoformat(), "checked_at": None}]
+                           "since": NOW.isoformat(), "checked_at": None,
+                           "id": 1, "display_name": "Новости",
+                           "type_label": "Канал",
+                           "created_at": NOW.isoformat(),
+                           "last_checked_at": None}]
+    assert d["total"] == 1 and d["follows"] == d["items"]
 
 
 def test_an_analysed_object_is_followed_by_username(monkeypatch):

@@ -185,7 +185,11 @@ def test_bulk_retry_query_does_not_select_cancelled():
     from services import mini_app_operations as mo
 
     src = inspect.getsource(mo)
-    start = src.index("async def operations_retry_failed")
+    # Отбор уехал в общую дверь `_retry_failed_candidates`: её делят
+    # предпросмотр и сам массовый повтор, иначе подтверждение называло бы одно
+    # число, а операция делала другое. Измеритель смотрел на прежнее имя
+    # обработчика и перестал видеть запрос вовсе (14.12.2026).
+    start = src.index("async def _retry_failed_candidates")
     body = src[start:src.index("_oretry.pick_retryable(", start)]
     status_line = body.split("AND oq.status IN", 1)[1].split("\n", 1)[0]
     assert "'cancelled'" not in status_line, (

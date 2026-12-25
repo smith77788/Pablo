@@ -1257,6 +1257,13 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Разбор идентификатора — ДО общего try: его `except ... as exc`
+        # отдаёт экрану текст исключения, и мусор в адресе показал бы владельцу
+        # фразу Python вместо «неверный идентификатор».
+        plan_id = validate_integer(request.match_info.get("plan_id"),
+                                   min_val=1, max_val=2**31 - 1)
+        if plan_id is None:
+            return _err("Неверный идентификатор плана", 400)
         try:
             plan_id = int_field(request.match_info["plan_id"], "Идентификатор плана",
                                 min_val=1, max_val=2**31 - 1)

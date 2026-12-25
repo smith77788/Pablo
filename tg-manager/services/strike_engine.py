@@ -1251,6 +1251,32 @@ async def _one_account_strike(
                             log_exc_swallow(
                                 log, f"strike: mark_inactive failed acc={acc.get('id')}"
                             )
+                        # Аккаунт выбыл посреди волны — владельцу об этом
+                        # говорит та же единственная дверь, что и проверке
+                        # здоровья. Прежде был только лог: флот уменьшался
+                        # молча, и следующая операция честно брала меньше
+                        # целей без объяснения. Владельца берём из базы:
+                        # сюда он не передаётся, а скоуп обязан быть точным.
+                        try:
+                            from services import account_monitor as _amon
+
+                            _row = await pool.fetchrow(
+                                "SELECT owner_id, first_name, username, phone "
+                                "FROM tg_accounts WHERE id=$1", acc["id"])
+                            if _row and _row["owner_id"]:
+                                _label = (
+                                    f"@{_row['username']}" if _row["username"]
+                                    else (_row["first_name"] or _row["phone"]
+                                          or f"Аккаунт #{acc['id']}"))
+                                await _amon.account_dropped_out(
+                                    pool, int(_row["owner_id"]),
+                                    account_id=int(acc["id"]), label=_label,
+                                    reason="Telegram ограничил аккаунт во время "
+                                           "прогона (PeerFlood или бан)")
+                        except Exception:
+                            log_exc_swallow(
+                                log,
+                                f"strike: уведомление о выбывшем acc={acc.get('id')}")
                     try:
                         from services.infra_memory import record_account_op
 
@@ -1426,6 +1452,32 @@ async def _one_account_strike(
                             log_exc_swallow(
                                 log, f"strike: mark_inactive failed acc={acc.get('id')}"
                             )
+                        # Аккаунт выбыл посреди волны — владельцу об этом
+                        # говорит та же единственная дверь, что и проверке
+                        # здоровья. Прежде был только лог: флот уменьшался
+                        # молча, и следующая операция честно брала меньше
+                        # целей без объяснения. Владельца берём из базы:
+                        # сюда он не передаётся, а скоуп обязан быть точным.
+                        try:
+                            from services import account_monitor as _amon
+
+                            _row = await pool.fetchrow(
+                                "SELECT owner_id, first_name, username, phone "
+                                "FROM tg_accounts WHERE id=$1", acc["id"])
+                            if _row and _row["owner_id"]:
+                                _label = (
+                                    f"@{_row['username']}" if _row["username"]
+                                    else (_row["first_name"] or _row["phone"]
+                                          or f"Аккаунт #{acc['id']}"))
+                                await _amon.account_dropped_out(
+                                    pool, int(_row["owner_id"]),
+                                    account_id=int(acc["id"]), label=_label,
+                                    reason="Telegram ограничил аккаунт во время "
+                                           "прогона (PeerFlood или бан)")
+                        except Exception:
+                            log_exc_swallow(
+                                log,
+                                f"strike: уведомление о выбывшем acc={acc.get('id')}")
                     return {
                         "peer_reported": False,
                         "error": err_str,

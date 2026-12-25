@@ -93,7 +93,9 @@ function claGroupHtml(g) {
   if (s.langs === 'all') adapt.push('все языки'); else if ((s.langs || []).length) adapt.push('языки: ' + esc(s.langs.join(', ')));
   const btns = [];
   if (first.op_id && first.settings) btns.push(`<button class="btn btn-s" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="claRepeat(${Number(first.op_id)})">🔁 Повторить</button>`);
-  if (first.can_rollback) btns.push(`<button class="btn btn-d" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="claRollback(${Number(first.op_id)})">↩️ Вернуть как было</button>`);
+  // Кнопка называет, скольких ботов тронет: число откатываемых снимков сервер
+  // считал и выбрасывал, оставляя экрану только флаг «откат возможен».
+  if (first.can_rollback) btns.push(`<button class="btn btn-d" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="claRollback(${Number(first.op_id)},${Number(first.rollback_open) || 0})">↩️ Вернуть как было${Number(first.rollback_open) ? ' (' + num(first.rollback_open) + ')' : ''}</button>`);
   if (first.rolled_back) btns.push('<span class="badge b-gy">↩️ Откачено</span>');
   return `<div class="card" style="margin-bottom:10px">
     <div class="row-name">${esc(src)} → ${num(g.rows.length)} ${plural(g.rows.length, 'бот', 'бота', 'ботов')}</div>
@@ -127,8 +129,12 @@ function claToggleDet(id) {
   if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
 }
 
-async function claRollback(opId) {
-  const ok = await askConfirm('Вернуть ботам из этого клона прежние имя, описания, команды, кнопку меню и права? Фото Telegram вернуть не позволяет — оно останется новым.');
+async function claRollback(opId, count) {
+  const n = Number(count) || 0;
+  const ok = await askConfirm((n
+      ? `Вернуть ${num(n)} ${plural(n, 'боту', 'ботам', 'ботам')} из этого клона прежние имя, описания, команды, кнопку меню и права?`
+      : 'Вернуть ботам из этого клона прежние имя, описания, команды, кнопку меню и права?')
+    + ' Фото Telegram вернуть не позволяет — оно останется новым.');
   if (!ok) return;
   try {
     const r = await api('/api/miniapp/clone_adapt/rollback', {method: 'POST', body: JSON.stringify({op_id: opId})});
@@ -161,7 +167,10 @@ async function openCloneModal(prefill) {
   txt('claTargets', '<div class="spin-wrap"><div class="spin"></div></div>');
   showModal('mo-clone');
   try {
-    const d = await api('/api/miniapp/bots');
+    // Берём список ЦЕЛИКОМ (потолок ручки 5000): выбор целей и поиск по ним
+    // идут по загруженному, а ручка отдаёт по 500 — бот за потолком страницы
+    // не был бы целью вовсе, и «Никого не нашлось» было бы неправдой.
+    const d = await api('/api/miniapp/bots?limit=5000');
     CLA.bots = (d.bots || d || []).filter(b => b.bot_id);
     if (CLA.bots.length < 2) {
       srcEl.innerHTML = '<option value="">Нужно минимум два бота</option>';
@@ -225,7 +234,8 @@ function claRenderTargets() {
     <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md);padding:5px 0">
       <input type="checkbox" ${CLA.targets.has(Number(b.bot_id)) ? 'checked' : ''} onchange="claToggleTarget(${Number(b.bot_id)}, this.checked)">
       <span>${esc(claBotLabel(b))}${b.username && b.first_name ? ` <span style="color:var(--hint)">${esc(b.first_name)}</span>` : ''}</span>
-    </label>`).join('') : '<div style="font-size:var(--fs-sm);color:var(--hint)">Никого не нашлось</div>');
+    </label>`).join('') : '<div style="font-size:var(--fs-sm);color:var(--hint)">Среди ' + num(CLA.bots.length)
+      + ' ' + plural(CLA.bots.length, 'бота', 'ботов', 'ботов') + ' совпадений нет</div>');
   claTargetCount();
 }
 

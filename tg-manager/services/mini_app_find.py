@@ -103,6 +103,18 @@ def like_pattern(q: str) -> str:
     return f"%{esc}%"
 
 
+def like_or_all(q) -> str:
+    """Шаблон для условия «($N = '' ИЛИ col ILIKE $N ESCAPE \'\\\')».
+
+    Пустой запрос остаётся пустой строкой — ею условие и выключается, поэтому
+    один параметр держит и срез, и его отсутствие. Непустой экранируется:
+    без этого «_» совпадал бы с ЛЮБОЙ строкой, а «100%» — с «100» и чем
+    угодно после, то есть поиск врал бы молча.
+    """
+    q = str(q or "")
+    return like_pattern(q) if q else ""
+
+
 def clean_query(raw) -> str:
     return " ".join(str(raw or "").split())[:MAX_QUERY]
 

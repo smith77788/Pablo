@@ -79,6 +79,7 @@ function uxSyncTopButton(el) {
     document.body.style.setProperty('--ux-fab-room', need + 'px');
   }
   document.body.classList.toggle('ux-fab-room', show);
+  if (active && active.classList) active.classList.toggle('ux-topspace', show);
 }
 
 // ── «Нет сети» ─────────────────────────────────────────────────────────────

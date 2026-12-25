@@ -473,3 +473,82 @@ def test_the_hand_off_excuse_is_checkable():
         assert closer in body, (
             f"{rel}: `{fn_name}` гасит операцию, но строку `{closer}` больше "
             "не передаёт — исход останется необъявленным, а храповик молчит")
+
+
+# ── Пробники измерителя ────────────────────────────────────────────────────
+# Допуск к исполнению пишет статус ПАРАМЕТРОМ, и ровно нетерминальный. Правило
+# «параметр = закрытие» на нём ложно, а ослаблять его целиком нельзя: именно
+# переход на параметр и был бы способом обойти храповик. Поэтому у смягчения
+# есть два пробника — на здоровом и на больном примере.
+
+# 14.12.2026, слияние с канонной веткой. Пробник был написан под ПРЕЖНИЙ
+# измеритель (он смотрел, какие литералы функция кладёт в имя статуса, и
+# позиции параметра не сверял), поэтому связывал `status=$5` первым же
+# аргументом — в настоящем коде такой формы нет. Новый измеритель
+# (`_proven_wait_assignment`) требует точной позиции: иначе обойти храповик
+# хватило бы одного переставленного аргумента, и ровно это сторожит
+# `test_dynamic_status_exception_checks_values_and_bound_argument` на ЖИВЫХ
+# допусках. Пробник приведён к честной форме: статус связан той позицией, под
+# которой стоит в запросе.
+_ADMISSION = """
+async def f(pool, row):
+    if current["pause_requested"]:
+        next_status = "paused"
+    elif current["requires_approval"]:
+        next_status = "waiting_approval"
+    else:
+        next_status = "pending"
+    await conn.execute(
+        "UPDATE operation_queue SET status=$2,started_at=NULL WHERE id=$1",
+        op_id, next_status)
+"""
+
+# Тот же возврат попытки, записанный выражением CASE внутри запроса — форма
+# живого `_project_effect_gate`: параметра статуса нет вовсе, а все литералы
+# ветвей нетерминальные.
+_ADMISSION_BY_CASE = """
+async def f(pool, op_id):
+    state = ("CASE WHEN pause_requested THEN 'paused' "
+             "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END")
+    await conn.execute(
+        f"UPDATE operation_queue SET status={state}, started_at=NULL WHERE id=$1",
+        op_id)
+"""
+
+_CLOSE_BY_PARAM = """
+async def f(pool, op_id):
+    status = "failed"
+    await conn.execute(
+        "UPDATE operation_queue SET status=$2 WHERE id=$1", op_id, status)
+"""
+
+_CLOSE_WITHOUT_A_HINT = """
+async def f(pool, op_id, status):
+    await conn.execute(
+        "UPDATE operation_queue SET status=$2 WHERE id=$1", op_id, status)
+"""
+
+
+def test_the_probe_lets_the_admission_through():
+    assert not _writes_terminal_status(_ADMISSION), (
+        "возврат попытки в очередь принят за закрытие операции")
+    assert not _writes_terminal_status(_ADMISSION_BY_CASE), (
+        "возврат попытки выражением CASE принят за закрытие операции")
+    # И обратная сторона того же пробника: стоит одной ветви стать
+    # терминальной — храповик обязан укусить, иначе допуск станет дырой.
+    assert _writes_terminal_status(_ADMISSION.replace('"paused"', '"failed"', 1))
+    # Форму CASE измеритель по тексту не разбирает вовсе: `status={state}` —
+    # это подстановка, и терминальная ветвь внутри неё отсюда не видна. Это не
+    # дыра храповика, а его граница, и сторожит её пробник на ЖИВОМ коде
+    # (`test_dynamic_status_exception_checks_values_and_bound_argument`): он
+    # подменяет литерал прямо в `_admit_claimed_dispatch` и
+    # `_project_effect_gate` и требует укуса. Проверено 14.12.2026 — синтетика
+    # эту половину доказать не может, поэтому здесь её и не утверждаем.
+
+
+def test_the_probe_still_bites_a_close_written_by_parameter():
+    assert _writes_terminal_status(_CLOSE_BY_PARAM), (
+        "закрытие через параметр снова обходит храповик")
+    assert _writes_terminal_status(_CLOSE_WITHOUT_A_HINT), (
+        "запись статуса параметром без видимых литералов обязана считаться "
+        "закрытием: иначе обойти храповик хватит одного аргумента функции")
