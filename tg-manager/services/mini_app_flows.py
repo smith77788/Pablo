@@ -52,7 +52,8 @@ def _run_out(row) -> dict:
 def setup_routes(app: web.Application, pool) -> None:
     from services import flow_engine as fe
     from services import flow_runtime as fr
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
     from services.mini_app_integrations import _public_base
 
     def _fid(request) -> int | None:
@@ -291,9 +292,10 @@ def setup_routes(app: web.Application, pool) -> None:
             rid = await fr.start_run(pool, flow, node["id"],
                                      fr.initial_ctx(ev_type, ev, bot_id, chat_id),
                                      kind="test", is_test=True)
-        except Exception:
+        except Exception as exc:
             log.exception("flow_run uid=%s fid=%s", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Сценарий не запущен.")
         return _json_resp({"ok": True, "run_id": rid, "note": note})
 
     async def flow_runs(request):

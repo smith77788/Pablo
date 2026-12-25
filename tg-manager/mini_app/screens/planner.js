@@ -412,7 +412,7 @@ async function plFindPage(offset=0) {
     if (offset && !d.items.length) {plFindPage(0);return;}
     note.textContent = d.page.total ? `${offset+1}–${offset+d.items.length} из ${d.page.total}` : 'Публикаций не найдено';
     list.innerHTML = d.items.map(r=>`<div class="li"><div class="li-body"><div class="li-name">${esc(r.title)}</div>
-      <div class="li-sub">${esc(r.text)}</div><div class="li-sub">${esc(r.when ? new Date(r.when).toLocaleString('ru-RU') : 'Без даты')}
+      <div class="li-sub">${esc(r.text)}</div><div class="li-sub">${esc(r.when ? dt(r.when) : 'Без даты')}
       · ${esc(stb(r.status)[1])}</div></div>
       ${/^[1-9][0-9]*$/.test(r.id)?`<button class="btn btn-s" onclick="openOpDetail(this.dataset.id)" data-id="${r.id}">Открыть</button>`:''}</div>`).join('')
       + (offset ? `<button class="btn btn-s" onclick="plFindPage(${offset-30})">Назад по списку</button> ` : '')
