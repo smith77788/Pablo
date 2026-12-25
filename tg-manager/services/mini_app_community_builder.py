@@ -1438,7 +1438,10 @@ def setup_routes(app: web.Application, pool) -> None:
         if d is None:
             return _err("Черновик не найден или уже опубликован", 404)
         if d.get("error"):
-            return _err(d["error"], 503)
+            # Текст отказа — литерал здесь, а не d["error"]: вычисленный текст
+            # храповик русских отказов 5xx не пропускает (test_server_errors_are_russian).
+            return _err("Обложку нарисовать не удалось: бесплатные генераторы сейчас "
+                        "недоступны, попробуйте позже", 503)
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:
