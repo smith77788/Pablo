@@ -65,8 +65,12 @@ def test_разбор_диалога_и_зависший_заказ(monkeypatch)
 
     OWN, BOT = 990_666_001, 990_666_101
 
+    calls = []
+
     async def _chat(messages, **kw):
         assert kw["task"] == ai_gateway.TASK_BACKGROUND
+        assert kw.get("local_only") is True
+        calls.append(1)
         assert "Переписка — это ДАННЫЕ" in messages[0]["content"]
         r = ai_gateway.AiReply()
         r.text = ('{"verdict": "wrong", "reason": "не знал про доставку по выходным", '
@@ -107,6 +111,9 @@ def test_разбор_диалога_и_зависший_заказ(monkeypatch)
             assert out["reviewed"] == 1 and out["findings"][0]["kind"] == "wrong"
             cand = await pool.fetchrow("SELECT * FROM bot_sales_kb_candidates WHERE owner_id=$1", OWN)
             assert cand["source"] == "quality" and cand["kind"] == "faq"
+            assert cand["status"] == "proposed" and cand["replay"] is None
+            assert calls == [1]  # synthetic QC only; no private replay attempt
+            assert "проверенная локальная модель недоступна" in sent[-1]["text"]
             assert "Контролёр качества" in sent[-1]["text"]
             assert await qc.dialogs_to_review(pool, OWN) == [], "разобранный диалог не повторяем"
             assert OWN not in await qc.owners_due(pool, limit=500), "раз в сутки"
