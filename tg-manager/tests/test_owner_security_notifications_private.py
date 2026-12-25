@@ -25,7 +25,6 @@ class _SecurityPool(_Pool):
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     from database import db
-    from services import quiet_hours
 
     async def settings(*a, **kw):
         return {p: True for p in db.NOTIFY_PREFS}
