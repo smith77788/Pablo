@@ -218,7 +218,11 @@ function _ccRender(d) {
         // композера («Вставить шаблон» в кампании).
         return `<div${tap} style="${cur}display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);margin:0;padding:9px 0;min-height:34px;box-sizing:border-box">` +
           `<span style="width:10px;height:10px;border-radius:3px;background:${st.c};flex:0 0 auto"></span>` +
-          `<span style="color:var(--hint);flex:1">${esc(st.label)}</span>` +
+          // `flex:1` без `min-width:0` не даёт строке сжиматься: на экране 320 точек
+          // длинная подпись выталкивала шеврон за правый край (обход 25.12.2026
+          // видел его обрезанным на 9 точек). Подпись урезается многоточием —
+          // шеврон остаётся на экране.
+          `<span style="color:var(--hint);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(st.label)}</span>` +
           `<span style="font-weight:700;color:var(--fg)">${a.count}</span>` +
           (st.go ? '<span style="color:var(--hint)">\u203a</span>' : '') + '</div>';
       }).join('')
