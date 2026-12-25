@@ -1991,8 +1991,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if owns["journal_pruned"]:
             return _err("Срок хранения журнала истёк. CSV недоступен.", 410)
         rows = [row for row in exported if row["entry_id"] is not None]
-        st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
-                 "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
+        # Слова итогов — из того же словаря, которым подписан журнал действий
+        # на экране (services/infra_hub.RESULT_RU). Свой набор здесь говорил
+        # то же самое ровно до первой правки одного из двух: выгрузка CSV и
+        # экран начали бы называть один и тот же итог по-разному, а владелец
+        # сверяет их глазами. Короткие формы и «запрос подготовлен» в общем
+        # словаре не живут — они только здесь.
+        from services.infra_hub import RESULT_RU as _result_ru
+
+        st_ru = {**_result_ru, "fail": _result_ru["failed"],
+                 "skip": _result_ru["skipped"], "started": "Запрос подготовлен"}
         header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время", "Итог", "Код итога"]
         geo = owns.get("op_type") in GEO_CHANNEL_OPERATIONS
         if geo:

@@ -323,14 +323,39 @@ function refShare() {
   try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(REF_LINK, 'Ссылка скопирована'); }
 }
 
+// Первое действие: короткий выбор вместо одного инвайта — инвайту нужна
+// собранная аудитория и своя группа, у новичка их нет.
+function _onboardFirstList() {
+  return [
+    {value:'openWarmup',     label:'🔥 Прогреть аккаунт',    sub:'Безопасный старт: аккаунт ведёт себя как живой, первый день — сегодня'},
+    {value:'openParser',     label:'🎯 Собрать аудиторию',   sub:'Участники группы или канала конкурента — база для инвайта и рассылки'},
+    {value:'openMassInvite', label:'📨 Пригласить в группу', sub:'Если аудитория уже собрана'},
+  ];
+}
+
+// Магазин открывается в чате с ботом: туда проще прислать ссылку на канал или фото прайса.
+function openShopInBot() {
+  const u = (window._botUsername||'').replace(/^@/,'');
+  if (!u) { toast('Откройте чат с ботом и отправьте /shop'); return; }
+  const url = `https://t.me/${u}?start=sell`;
+  try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(url, 'Ссылка скопирована'); }
+}
+
 function refRenderList() {
   // Три состояния, а показывали два: ждали 'paid', который сервер не отдавал
   // никогда, и оплативший реферал выглядел как просто зарегистрированный.
   const REF_ST = {paid:'✅ Оплатил', active:'🚀 Активен', pending:'📋 Зарегистрирован'};
   const chip = (k, lbl) => `<span class="lf-chip${REF_ST_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${REF_ST_FILTER===k}" onclick="refFilter('${k}')">${lbl}</span>`;
+  // У каждого чипа — своё число. Два из трёх срезов стояли без него, и было
+  // не понять, стоит ли туда заходить. Пустой срез не показываем вовсе, кроме
+  // того, что сейчас включён: иначе чипа, которым его снять, не осталось бы.
+  const _refChip = (k, lbl, n) => ((n > 0 || REF_ST_FILTER === k)
+    ? chip(k, lbl + ' ' + num(n || 0)) : '');
   txt('referralChips', REF_COUNTS.all > 0
-    ? chip('', 'Все ' + num(REF_COUNTS.all)) + chip('paid', '✅ Оплатили ' + num(REF_COUNTS.paid||0))
-      + chip('active', '🚀 Активны') + chip('pending', '📋 Без активности') : '');
+    ? chip('', 'Все ' + num(REF_COUNTS.all))
+      + _refChip('paid', '✅ Оплатили', REF_COUNTS.paid)
+      + _refChip('active', '🚀 Активны', REF_COUNTS.active)
+      + _refChip('pending', '📋 Без активности', REF_COUNTS.pending) : '');
   txt('referralList', REF_ROWS.length ? REF_ROWS.map(r=>`
       <div class="row">
         <div class="row-ico" style="background:var(--bg-green-16)">👤</div>
@@ -420,7 +445,8 @@ async function openReferral() {
     loadRefPayouts();
     REF_ROWS = d.referrals||[];
     REF_SHOWN = d.shown_total != null ? d.shown_total : REF_ROWS.length;
-    REF_COUNTS = {all: d.referral_count||0, paid: d.paid_count||0};
+    REF_COUNTS = {all: d.referral_count||0, paid: d.paid_count||0,
+                  active: d.active_count||0, pending: d.pending_count||0};
     REF_ST_FILTER = '';
     const refs = REF_ROWS;
     if (!refs.length) {

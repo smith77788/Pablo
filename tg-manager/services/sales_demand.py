@@ -162,10 +162,11 @@ async def top(pool, owner_id: int, *, days: int = TOP_DAYS, limit: int = 10) -> 
 
 async def sweep(pool, http, *, limit: int = 200) -> int:
     """Товар появился в прайсе → одно сообщение тем, кто просил сообщить."""
+    from services import sales_points
     from services.auto_responder import _deliver_sales_reply
     rows = await pool.fetch(
-        "SELECT d.id, d.persona_id, d.chat_id, d.phrase, mb.token FROM bot_sales_demand d "
-        "JOIN managed_bots mb ON mb.bot_id = d.bot_id AND mb.is_active "
+        "SELECT d.id, d.bot_id, d.persona_id, d.chat_id, d.phrase, mb.token FROM bot_sales_demand d "
+        f"JOIN {sales_points.SQL} mb ON mb.bot_id = d.bot_id AND mb.is_active "
         "JOIN bot_sales_personas p ON p.id = d.persona_id AND p.is_active "
         "WHERE d.wants_notify AND d.notified_at IS NULL "
         "AND d.created_at > now() - make_interval(days => $1) ORDER BY d.id LIMIT $2",
@@ -183,7 +184,7 @@ async def sweep(pool, http, *, limit: int = 200) -> int:
         await pool.execute("UPDATE bot_sales_demand SET notified_at=now() WHERE id=$1", r["id"])
         try:
             ok = await _deliver_sales_reply(
-                http, r["token"], r["chat_id"],
+                http, sales_points.token_of(r["bot_id"], r["token"]), r["chat_id"],
                 f"Появилось: {hit['name']}. Вы просили сообщить. Хотите заказать?")
         except Exception:
             log.warning("sales_demand: сообщение о поступлении %s не ушло", r["id"])

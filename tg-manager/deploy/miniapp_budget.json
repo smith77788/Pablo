@@ -25,7 +25,7 @@
   "screens/app_operations.js": 21920,
   "screens/app_presence.js": 22413,
   "screens/app_settings.js": 20063,
-  "screens/app_shell.js": 18979,
+  "screens/app_shell.js": 19100,
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
   "screens/bot_detail.js": 15648,
@@ -55,6 +55,7 @@
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
   "screens/direct_invite.js": 9100,
+  "screens/door_moves.js": 2260,
   "screens/eco_overlaps.js": 3564,
   "screens/editorial.js": 5346,
   "screens/farm_job_controls.js": 2389,
@@ -64,6 +65,7 @@
   "screens/fleet_tools.js": 8000,
   "screens/flood_guard.js": 5786,
   "screens/flows.js": 10422,
+  "screens/follows.js": 3010,
   "screens/funnel_edit.js": 2029,
   "screens/geo_os.js": 10702,
   "screens/geo_os_design.js": 8942,
@@ -81,6 +83,7 @@
   "screens/integrations.js": 10408,
   "screens/invite.js": 16852,
   "screens/lead_desk.js": 3776,
+  "screens/leads.js": 4617,
   "screens/live_dictation.js": 4239,
   "screens/mailboxes.js": 3564,
   "screens/main_button.js": 1928,
@@ -88,7 +91,7 @@
   "screens/module_panel.js": 4168,
   "screens/money_funnel.js": 4271,
   "screens/more_focus.js": 2174,
-  "screens/mp_market.js": 17654,
+  "screens/mp_market.js": 17900,
   "screens/net_schemes.js": 3892,
   "screens/niche.js": 6154,
   "screens/notifications_feed.js": 2808,
@@ -133,9 +136,7 @@
   "screens/vault_dialogs.js": 9999,
   "screens/vault_promo.js": 1826,
   "screens/widgets.js": 7779,
-  "screens/workflow_map.js": 4567,
-  "screens/follows.js": 3010,
-  "screens/leads.js": 4617
+  "screens/workflow_map.js": 4567
  },
- "total": 1254000
+ "total": 1258000
 }

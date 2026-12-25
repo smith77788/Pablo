@@ -106,6 +106,9 @@ async def on_message(pool, http, token: str, bot_id: int, chat_id: int, text: st
         "UPDATE bot_sales_orders SET contact=$2::jsonb, status=$3, updated_at=now() WHERE id=$1",
         int(row["order_id"]), json.dumps(contact), status)
     await pool.execute("UPDATE sales_gift_claims SET done_at=now() WHERE token=$1", row["token"])
+    # Заказ подтверждён в обход разговора: склад и кошелёк догоняют статус здесь же.
+    from services import sales_cart
+    await sales_cart.follow(pool, int(row["order_id"]))
     await bot_api.send_message(http, token, int(chat_id),
                                "Спасибо! Адрес записали, подарок скоро будет у вас 🎁")
     await bot_api.send_message(http, token, int(row["customer_chat_id"]),

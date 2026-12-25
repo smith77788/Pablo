@@ -45,8 +45,14 @@ def test_wildcards_in_the_query_stay_characters():
 def test_every_group_takes_the_owner_in_its_own_query():
     from services import mini_app_global_search as G
 
+    # Столбец владельца называется по-разному в разных таблицах, и это
+    # закрытый список: добавить сюда имя — значит сознательно сказать, что
+    # оно означает «этот человек», а не «кто угодно».
+    owner_columns = r"(owner_id|added_by|b\.created_by|buyer_id)"
     for key, label, icon, sql, fn in G._GROUPS:
-        assert re.search(r"(owner_id|added_by|b\.created_by)\s*=\s*\$1", sql), key
+        assert re.search(owner_columns + r"\s*=\s*\$1", sql), key
+        assert not re.search(r"\$1", sql.split("WHERE", 1)[0]), (
+            f"{key}: владелец подставляется до WHERE — проверить скоуп нечем")
         assert "ILIKE $2" in sql, key
         assert "LIMIT $3" in sql, key
 
@@ -173,3 +179,49 @@ def test_every_group_has_a_door_that_exists():
         else:
             assert found, f"группа ведёт в функцию {fn}, которой нет во фронте"
     assert len(F._GROUPS) <= len(G._GROUPS)
+
+
+# ── Круг 31: дверь, к которой никто не приходит ─────────────────────────
+# `_FM_OPEN` в строке каталога — это ДВА маршрутизатора сразу: по находкам
+# поиска и по ссылкам из бота (`obj:<ключ>.<id>`). Дверь без группы поиска
+# законна, если по ней ходят ссылки бота; мёртвой она становится, когда к ней
+# не приходят ни оттуда, ни оттуда. Заказы площадки были ровно таким случаем,
+# пока у них не появилась группа.
+
+
+def _doors():
+    js = (ROOT / "mini_app" / "screens" / "find_mine.js").read_text(encoding="utf-8")
+    block = js[js.index("const _FM_OPEN"):js.index("const _FM_MORE")]
+    return set(re.findall(r"^\s*(\w+):", block, re.M))
+
+
+def test_no_door_is_left_without_anyone_coming_to_it():
+    from services import mini_app_find as F
+
+    doors = _doors()
+    assert doors, "дверей не нашлось — мерка читает не тот кусок"
+    groups = {g[0] for g in F._GROUPS}
+    bot = "".join(p.read_text(encoding="utf-8", errors="replace")
+                  for p in (ROOT / "bot").rglob("*.py"))
+    dead = sorted(d for d in doors - groups if f"obj:{d}." not in bot)
+    assert not dead, (
+        f"дверь, к которой никто не приходит: {dead} — ни группы поиска, "
+        "ни ссылки из бота")
+    assert "mp" in groups, "заказы площадки снова не ищутся"
+
+
+def test_the_order_status_words_come_from_one_place():
+    from services import mini_app_find as F
+    from services import mini_app_global_search as G
+    from services.mp_shop import STATUS_RU
+
+    for groups in (F._GROUPS, G._GROUPS):
+        sql = [g for g in groups if g[0] == "mp"][0][2 if groups is F._GROUPS else 3]
+        for word in ("ждёт оплаты", "в работе"):
+            assert word in sql, f"состояние заказа печатается не по-русски: нет «{word}»"
+        assert "awaiting_payment' THEN" in sql
+    # Слова не переписаны руками: новое состояние в mp_shop обязано доехать сюда.
+    assert len(STATUS_RU) >= 9
+    sql = [g for g in G._GROUPS if g[0] == "mp"][0][3]
+    for key, word in STATUS_RU.items():
+        assert word in sql, f"состояние {key} потеряло русское слово"

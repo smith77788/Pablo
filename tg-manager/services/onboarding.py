@@ -68,8 +68,8 @@ _DEAD = tuple(sorted(DEAD_STATUSES))
 # Порядок — порядок кнопок выбора. «outreach» — исходный путь: он же
 # действует, пока цель не выбрана, чтобы старые клиенты и бот не ломались.
 GOALS: tuple[tuple[str, str, str], ...] = (
-    ("sell_bot", "🤖 Продавать через бота",
-     "ИИ-менеджер отвечает клиентам в вашем боте и принимает заказы"),
+    ("sell_bot", "🛍 Продавать в Telegram",
+     "Магазин из вашего канала за минуту: бот отвечает и принимает заказы"),
     ("crm", "📇 Вести клиентов в CRM",
      "Контакты из ваших аккаунтов, стадии сделок, напоминания"),
     ("outreach", "📨 Собрать аудиторию и написать ей",
@@ -171,6 +171,7 @@ def build_checklist(
     goal: Optional[str] = None,
     bots: int = 0,
     personas_bound: int = 0,
+    shops: int = 0,
     sales_dialogs: int = 0,
     sales_orders: int = 0,
     contacts: int = 0,
@@ -264,6 +265,9 @@ def build_checklist(
     stored = ({"op_id": first_result.get("id"), "title": _op_title(first_result),
                "ok": _n(first_result.get("ok"))} if first_result else None)
     if chosen == "sell_bot":
+        if shops or not _n(bots):
+            return _shop_checklist(shops=shops, dialogs=sales_dialogs, orders=sales_orders,
+                                   activated_at=activated_at, trial=trial, stored=stored, vault_state=vault_state)
         return _sell_bot_checklist(plan_step, bots=bots, personas_bound=personas_bound,
                                    dialogs=sales_dialogs, orders=sales_orders,
                                    activated_at=activated_at, trial=trial, stored=stored,
@@ -381,6 +385,35 @@ def _finish(goal: str, steps: list, has_result: bool, first_result, activated_at
         "activated_at": _iso(activated_at),
         "trial": _trial_out(trial),
     }
+
+
+def _shop_checklist(*, shops, dialogs, orders, activated_at, trial, stored=None, vault_state=None) -> dict:
+    """Путь продавца без своего бота (services/sales_shop): магазин → первый заказ.
+
+    Раньше первым шагом был бот из @BotFather с токеном, и продавец терялся на нём."""
+    shops, orders, dialogs = _n(shops), _n(orders), _n(dialogs)
+    has_result = orders > 0 or dialogs > 0 or activated_at is not None
+    steps = [
+        {"id": "shop", "title": "Открыть магазин" if not shops else f"Магазин открыт: {shops}",
+         "hint": "Пришлите боту ссылку на свой канал, прайс или его фото. Витрина соберётся сама, "
+                 "свой бот не нужен.",
+         "done": shops > 0, "optional": False, "cta": "Открыть", "action": {"kind": "open_shop"}},
+        {"id": "first_result", "title": "Первый покупатель",
+         "hint": "Выложите ссылку на магазин в канал и ответьте тем, кто уже спрашивал цену: "
+                 "бот найдёт их в переписке.",
+         "done": has_result, "optional": False, "cta": "К магазину" if shops else None,
+         "action": {"kind": "open_shop"} if shops else None},
+    ]
+    fr = None
+    if orders or dialogs:
+        steps[-1]["title"] = f"Первый заказ получен — {orders}" if orders else "Первый покупатель написал"
+        fr = {"op_id": None, "title": "Первый заказ в магазине" if orders else "Первый покупатель в магазине",
+              "ok": orders or dialogs}
+    elif activated_at is not None:
+        fr = stored
+    if has_result:
+        steps[-1]["cta"] = steps[-1]["action"] = None
+    return _finish("sell_bot", _with_vault(steps, vault_state, after="shop"), has_result, fr, activated_at, trial)
 
 
 def _sell_bot_checklist(plan_step: dict, *, bots, personas_bound, dialogs, orders,
@@ -532,6 +565,8 @@ async def _goal_counts(pool, uid: int, goal: Optional[str]) -> dict:
     if goal == "sell_bot":
         sql = {
             "bots": "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1",
+            "shops": "SELECT COUNT(*) FROM sales_shops s JOIN bot_sales_personas p ON p.id=s.persona_id "
+                     "WHERE p.owner_id=$1",
             "personas_bound": "SELECT COUNT(*) FROM bot_sales_personas "
                               "WHERE owner_id=$1 AND bot_id IS NOT NULL",
             "sales_dialogs": "SELECT COUNT(*) FROM bot_sales_dialogs WHERE owner_id=$1",

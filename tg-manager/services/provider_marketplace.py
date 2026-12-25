@@ -31,6 +31,30 @@ RESOURCE_KINDS = (
     "proxy", "accounts", "channel", "bot", "content", "sms_number",
     "design", "subscribers", "views", "reactions", "compute", "other", "",
 )
+
+# По-русски — одной дверью: поставщик выбирает это в мини-аппе, а владелец
+# видит в карточке услуги. Раньше поля «что закрывает» в форме не было вовсе
+# (экран слал пустую строку из несуществующего поля), и весь срез каталога по
+# потребности стоял мёртвым, хотя ручка его принимает.
+RESOURCE_KIND_RU = {
+    "proxy": "Прокси",
+    "accounts": "Аккаунты",
+    "channel": "Каналы",
+    "bot": "Боты",
+    "content": "Контент",
+    "sms_number": "Номера для SMS",
+    "design": "Дизайн",
+    "subscribers": "Подписчики",
+    "views": "Просмотры",
+    "reactions": "Реакции",
+    "compute": "Вычисления и хостинг",
+    "other": "Прочее",
+    "": "Не указано",
+}
+
+
+def resource_kind_ru(kind) -> str:
+    return RESOURCE_KIND_RU.get(str(kind or ""), str(kind or ""))
 _API_KEY_PREFIX = "mpk_"
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 

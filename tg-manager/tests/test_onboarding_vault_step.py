@@ -34,7 +34,7 @@ def _step(r, sid):
 
 
 @pytest.mark.parametrize("goal,after", [
-    (None, "accounts"), ("outreach", "accounts"), ("crm", "accounts"), ("sell_bot", "bot"),
+    (None, "accounts"), ("outreach", "accounts"), ("crm", "accounts"), ("sell_bot", "shop"),
 ])
 def test_vault_step_is_in_every_goal_path_right_after_the_first_step(goal, after):
     r = onboarding.build_checklist(accounts=0, accounts_alive=0, plan_paid=False,
@@ -154,7 +154,7 @@ def test_connect_sheet_copies_bot_and_rechecks_status():
 def test_start_offers_vault_button_while_not_connected():
     src = _read("bot/handlers/start.py")
     assert 'VaultCb(a="how")' in src
-    assert 'st["id"] == "vault"' in src
+    assert '("vault", "🗄 Подключить Хранилище диалогов"' in src and "if step in todo" in src
     assert "рекомендуем" in src
 
 

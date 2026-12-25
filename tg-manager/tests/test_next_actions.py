@@ -318,8 +318,8 @@ def test_bot_seller_is_not_told_to_add_an_account():
     assert "add_first_account" not in _ids(with_bot)
     no_bot = build_suggestions(_base(acc_active=0, bots=0, goal="sell_bot"))
     assert "add_first_account" not in _ids(no_bot)
-    assert no_bot[0]["id"] == "add_first_bot"
-    assert no_bot[0]["fn"] == "openBotAddModal"
+    assert no_bot[0]["id"] == "open_first_shop"
+    assert no_bot[0]["fn"] == "openShopInBot"
 
 
 def test_other_goals_still_start_with_an_account():

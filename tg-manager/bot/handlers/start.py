@@ -182,16 +182,13 @@ async def _onboarding_message(pool: asyncpg.Pool, uid: int):
     url = _valid_mini_app_url(MINI_APP_URL)
     if url:
         kb.button(text="🚀 Открыть быстрый старт", web_app=WebAppInfo(url=app_route(url, "onboarding")))
-    acc_step = next((st for st in d["steps"] if st["id"] == "accounts"), None)
-    if acc_step and not acc_step["done"]:
-        kb.button(text="📱 Подключить аккаунт здесь", callback_data=AccCb(action="add"))
-    bot_step = next((st for st in d["steps"] if st["id"] == "bot"), None)
-    if bot_step and not bot_step["done"]:
-        kb.button(text="🤖 Подключить бота здесь", callback_data=BotCb(action="add"))
-    vault_step = next((st for st in d["steps"] if st["id"] == "vault"), None)
-    if vault_step and not vault_step["done"]:
-        kb.button(text="🗄 Подключить Хранилище диалогов",
-                  callback_data=VaultCb(a="how"))
+    todo = {st["id"] for st in d["steps"] if not st["done"]}
+    for step, label, cb in (("shop", "🛍 Открыть магазин здесь", "sh:new"),
+                            ("accounts", "📱 Подключить аккаунт здесь", AccCb(action="add")),
+                            ("bot", "🤖 Подключить бота здесь", BotCb(action="add")),
+                            ("vault", "🗄 Подключить Хранилище диалогов", VaultCb(a="how"))):
+        if step in todo:
+            kb.button(text=label, callback_data=cb)
     plan_step = next((st for st in d["steps"] if st["id"] == "plan"), None)
     if plan_step and not plan_step["done"] and plan_step.get("action"):
         kb.button(text="💳 Подписка", callback_data=SubCb(action="menu"))

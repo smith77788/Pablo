@@ -1293,7 +1293,7 @@ async function openWfBotsModal() {
   // 5000).
   if (!BOTS.length || BOTS_TOTAL > BOTS.length) {
     try {
-      const d = await api('/api/miniapp/bots?limit=5000');
+      const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
       BOTS = listOf(d, 'bots');
       BOTS_TOTAL = Number(totalOf(d, BOTS));
     } catch (e) {

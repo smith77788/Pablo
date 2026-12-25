@@ -24,7 +24,10 @@
     (`banned`/`deactivated`/`session_expired` ПЛЮС auth_error от Telegram).
     `spamblock` сессию не убивает, и деактивировать по нему аккаунт нельзя;
   * `account_rehab._DEAD_STATUSES` — кого реабилитация не берёт. Она как раз
-    лечит `spamblock`, поэтому мёртвым он здесь быть не может;
+    лечит `spamblock`, поэтому мёртвым он здесь быть не может. Исключение
+    СНЯТО: набор больше не переписывается руками, он собирается из групп
+    самого словаря (`LOST_STATUSES | SESSION_STATUSES`), и седьмой статус
+    словаря теперь не выпадет из реабилитации молча;
   * `budget_radar.DEAD_STATUSES` — «деньги на прокси уже не окупятся», то есть
     безвозвратно; временные `spamblock`/`cooldown` намеренно не входят;
   * `warmup_status.DEAD_STATUSES`, `account_warmer` — чего прогрев не греет;
@@ -181,9 +184,6 @@ _ALLOWED: dict[str, str] = {
         "а не кого не берут операции",
     "services/account_monitor.py::_check_dead_sessions":
         "та же проверка мёртвой сессии по auth_error",
-    "services/account_rehab.py::<module>":
-        "кого не берёт реабилитация: она как раз лечит spamblock, поэтому "
-        "мёртвым он здесь быть не может",
     "services/budget_radar.py::<module>":
         "«деньги на прокси уже не окупятся» — безвозвратно; временные "
         "spamblock/cooldown намеренно не входят",
