@@ -225,3 +225,21 @@ def test_путь_покупателя_через_диспетчер(monkeypatch
         assert any("Сравнение" in (getattr(x, "text", "") or "") for x in out)
     asyncio.run(go())
     h._seen.clear()
+
+
+def test_открытая_продавцом_история_говорит_в_его_пользу(monkeypatch):
+    """/check и /seller отвечают на один вопрос, поэтому история продаж видна в обоих."""
+    from services import seller_check
+
+    async def _profile(_pool, uid):
+        return {"done": 12, "buyers": 9, "cancelled": 0, "since": "01.2026"} if uid == 555 else None
+    monkeypatch.setattr(seller_check, "profile", _profile)
+    ok = asyncio.run(pc.check(object(), "Торт 1500 ₽", {"user_id": 555, "who": "Анна"}))["ok"]
+    assert any("заказов: 12" in t and "покупателей: 9" in t for t in ok)
+    ok = asyncio.run(pc.check(object(), "Торт 1500 ₽", {"user_id": 556, "who": "Олег"}))["ok"]
+    assert not any("историю" in t for t in ok)
+
+    async def _boom(_pool, _uid):
+        raise RuntimeError("база недоступна")
+    monkeypatch.setattr(seller_check, "profile", _boom)
+    assert asyncio.run(pc.check(object(), "Торт 1500 ₽", {"user_id": 555, "who": "Анна"}))

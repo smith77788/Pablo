@@ -65,6 +65,10 @@ def test_друг_купил_доля_пришла_и_потратилась_с�
             return r
         await pool.execute("INSERT INTO bot_users(bot_id, user_id) VALUES($1, 7) ON CONFLICT DO NOTHING", BOT)
         # Друг 8 открыл товар по ссылке клиента 7 и нажал «Заказать».
+        # Тот же товар, найденный поиском в чатах: ссылка net<товар> открывает ту же карточку.
+        from services import auto_responder
+        assert await auto_responder._crm_start(pool, None, "t", BOT, {"added_by": OWN}, 8, f"net{prod['id']}")
+        assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"sp:buy:{prod['id']}"
         assert await show.on_start(pool, None, "t", BOT, 8, f"p-{prod['id']}-7")
         assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"sp:buy:{prod['id']}"
         await show.on_button(pool, None, "t", BOT, {"id": 8, "first_name": "Оля"}, f"sp:buy:{prod['id']}")

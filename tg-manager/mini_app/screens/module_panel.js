@@ -20,6 +20,7 @@ function _mpS() {
     if (!S.loading) {
       S.loading = api('/api/miniapp/screen_panels').then(d => {
         S.data = (d && d.panels && d.catalog) ? d : {panels: {}, catalog: {tiles: [], actions: [], flows: [], max: 8}};
+        try { localStorage.setItem('mpHas', Object.keys(S.data.panels).length ? '1' : ''); } catch (_) {}
         return S.data;
       }).catch(() => null).finally(() => { S.loading = null; });
     }
@@ -120,7 +121,20 @@ async function mpOnPush(sid) {
     }
   } catch (_) {}
   const d = await S.load();
-  if (d && S.sid === sid) S.render(sid);
+  if (S.sid !== sid) return;
+  if (d) { S.render(sid); return; }
+  // Свои кнопки есть, а загрузить их не вышло — сказать об этом на экране,
+  // а не молча показать экран без них.
+  let has = '';
+  try { has = localStorage.getItem('mpHas') || ''; } catch (_) {}
+  const scr = document.getElementById(sid);
+  if (!has || !scr || scr.querySelector(':scope > .mp-strip')) return;
+  const strip = document.createElement('div');
+  strip.className = 'filter-chips mp-strip';
+  strip.style.cssText = 'display:flex;gap:6px;padding:6px 16px';
+  strip.innerHTML = `<span class="chip" role="button" tabindex="0" onclick="this.parentNode.remove();mpOnPush('${escJs(sid)}')">⚠️ Мои кнопки не загрузились · повторить</span>`;
+  const hdr = scr.querySelector(':scope > .hdr');
+  if (hdr) hdr.after(strip); else scr.prepend(strip);
 }
 
 async function mpRun(i) {

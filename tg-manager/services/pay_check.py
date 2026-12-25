@@ -227,6 +227,10 @@ def seller_facts(seller: dict, page: dict, text_names: list[str], now: datetime)
     if own and other and page.get("kind") == "channel":
         bad.append(("yellow", f"Писать просят @{other[0]}, а в описании канала этого контакта нет. "
                               "Спросите в самом канале, их ли это человек"))
+    if seller.get("history"):
+        h = seller["history"]
+        good.append(f"Продавец сам открыл историю в Infragram: за полгода выполнено заказов: {h['done']}, "
+                    f"разных покупателей: {h['buyers']}")
     if seller.get("shop_orders") is not None:
         good.append("Магазин подтверждён в Infragram: ссылка на него стоит в самом канале" + (
             f", заказов: {seller['shop_orders']}" if seller["shop_orders"] else ""))
@@ -352,6 +356,18 @@ async def _shop_of(pool, channel: str) -> Optional[int]:
         "FROM sales_shops s WHERE lower(s.channel)=lower($1) AND s.channel_ok LIMIT 1", channel)
 
 
+async def _history_of(pool, user_id: Optional[int]) -> Optional[dict]:
+    """История продаж, которую продавец сам открыл покупателям (services/seller_check)."""
+    if pool is None or not user_id:
+        return None
+    from services import seller_check
+    try:
+        return await seller_check.profile(pool, int(user_id))
+    except Exception:
+        log.warning("pay_check: история продавца не прочиталась", exc_info=True)
+        return None
+
+
 async def check(pool, text: str, seller: dict) -> dict:
     """Проверить одно объявление.
 
@@ -367,6 +383,7 @@ async def check(pool, text: str, seller: dict) -> dict:
     if name:
         page = await look(name)
         seller["shop_orders"] = await _shop_of(pool, name)
+    seller["history"] = await _history_of(pool, seller.get("user_id"))
     bad, good = seller_facts(seller, page, names, now)
     got = read_text(text)
     channel = page.get("kind") == "channel"

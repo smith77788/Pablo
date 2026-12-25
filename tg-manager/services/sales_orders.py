@@ -493,6 +493,12 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
             if field_key(miss[0]) == "address" and _named_address(model_actions):
                 from services import sales_contact
                 ask = sales_contact.BAD_ADDRESS_NOTE
+            if [field_key(m) for m in miss] == ["address"] and not lack:
+                # «Это подарок»: адрес укажет получатель по своей ссылке. Получатель
+                # заказ сразу подтверждает, поэтому минимальная сумма уже набрана.
+                from services import sales_gift
+                if sales_gift.is_gift(text):
+                    ask = await sales_gift.offer(pool, bot_id, oid) or ask
             notes.append(ask)
         elif lack:
             notes.append("Минимальная сумма заказа — "

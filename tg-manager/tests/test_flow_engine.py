@@ -19,7 +19,7 @@ def _node(nid, ntype, **params):
 
 
 def test_every_node_has_russian_label_and_known_field_kinds():
-    kinds = {"text", "textarea", "number", "select", "bot", "workflow", "operation"}
+    kinds = {"text", "textarea", "number", "select", "bot", "workflow", "operation", "optype"}
     for key, spec in fe.NODE_TYPES.items():
         assert spec["group"] in fe.GROUPS, key
         assert spec["label"] and spec["ico"], key
@@ -145,3 +145,22 @@ def test_queue_waits_for_delay():
     assert fr._next_at(q[:1]).isoformat() == later
     ctx = fr.initial_ctx("deal.created", {"deal_id": 5}, 1, 2)
     assert ctx["deal_id"] == 5 and ctx["bot_id"] == 1 and ctx["vars"] == {}
+
+
+def test_operation_trigger_matches_type_and_outcome():
+    g = fe.validate_graph({"nodes": [
+        {"id": "n1", "type": "trigger.operation", "x": 0, "y": 0,
+         "params": {"op_type": "mass_invite", "outcome": "problem"}},
+        {"id": "n2", "type": "trigger.operation", "x": 0, "y": 0,
+         "params": {"op_type": "DROP TABLE", "outcome": "чужое"}},
+    ], "edges": []})
+    picky, loose = g["nodes"]
+    assert fe.operation_trigger_matches(picky, "mass_invite", "failed")
+    assert fe.operation_trigger_matches(picky, "mass_invite", "partial")
+    assert not fe.operation_trigger_matches(picky, "mass_invite", "done")
+    assert not fe.operation_trigger_matches(picky, "parse_audience", "failed")
+    # Мусор в параметрах сводится к «любая операция, любой итог».
+    assert loose["params"] == {"op_type": "", "outcome": "any"}
+    assert fe.operation_trigger_matches(loose, "parse_audience", "cancelled")
+    assert not fe.operation_trigger_matches(loose, "parse_audience", "running")
+    assert fe.outcome_statuses("done") == {"done"}
