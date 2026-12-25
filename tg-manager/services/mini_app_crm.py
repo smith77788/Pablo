@@ -53,7 +53,8 @@ def setup_routes(app: web.Application, pool) -> None:
             offset = 0
         try:
             out = await _ui.list_threads(pool, uid, only_waiting=waiting,
-                                         limit=limit, offset=offset)
+                                         limit=limit, offset=offset,
+                                         source=request.query.get("source"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
             from services.ai_inbox_assist import label_threads

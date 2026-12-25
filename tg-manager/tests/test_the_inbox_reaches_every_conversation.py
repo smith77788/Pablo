@@ -108,3 +108,37 @@ def test_a_loaded_row_opens_its_own_conversation():
     assert "const from = Number(base || 0)" in src and "const i = from + k" in src, (
         "индекс строки считается от нуля на каждой странице — тап по "
         "догруженной строке откроет ЧУЖОЙ разговор")
+
+
+def test_the_inbox_can_be_sliced_by_source(monkeypatch):
+    """«Покажи тех, кто пишет ботам-продавцам» — теперь есть чем.
+
+    Источник лежал в каждом разговоре и показывался подписью, а отобрать по
+    нему было нечем: четыре источника валились одним списком. Срез идёт по
+    ВСЕМ разговорам (слияние и так полное), а не по загруженной странице.
+    """
+    monkeypatch.setattr(ui, "_decrypt", lambda e: (e or "")[2:])
+    d = _page(0, source=ui.SRC_VAULT)
+    assert d["source"] == ui.SRC_VAULT
+    assert d["shown_total"] == 250, d["shown_total"]
+    assert all(any(c["source"] == ui.SRC_VAULT for c in t["channels"])
+               for t in d["threads"]), "в срезе есть разговоры из другого источника"
+    # Источника без разговоров в этом стенде нет — срез обязан быть пустым, а
+    # не «весь ящик»: иначе чип врал бы числом.
+    empty = _page(0, source=ui.SRC_BOT)
+    assert empty["shown_total"] == 0 and not empty["threads"]
+    # Чужое слово в source — не фильтр и не падение.
+    assert _page(0, source="нет такого")["source"] == ""
+    counts = d["by_source"]
+    assert counts[ui.SRC_VAULT] == 250 and counts[ui.SRC_BOT] == 0, counts
+    assert set(d["source_labels"]) == set(ui.SOURCE_LABEL)
+
+
+def test_the_screen_has_the_source_chips():
+    chips = js_function("_ibSourceChips")
+    assert "_ibBySource" in chips and "_ibSourceLabels" in chips, (
+        "чипы рисуются не по числам и словам с сервера — появится второй словарь")
+    assert "inboxSource(" in chips, "нажать на срез негде"
+    assert "source=" in js_function("openInbox"), "срез не уходит на сервер"
+    assert "source=" in js_function("loadMoreInbox"), (
+        "догрузка идёт без среза — привезёт чужие разговоры")
