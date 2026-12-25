@@ -687,6 +687,9 @@ async def _exec_community_liven(
         # пропускаем, а не открываем на нём вторую сессию (AUTH_KEY_DUPLICATED).
         if not await _w.try_claim_account(int(acc["id"])):
             busy += 1
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=False, skipped=True,
+                message="занят другой операцией")
             continue
         _claimed_acc = int(acc["id"])
         try:
@@ -694,6 +697,9 @@ async def _exec_community_liven(
                 acc["session_str"], invite_link, _acc=dict(acc))
         except Exception as e:
             _w.log.debug("_exec_community_liven join op=%d acc=%s: %s", op_id, acc["id"], e)
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=False,
+                message=f"не вступил: {str(e)[:200] or type(e).__name__}")
             continue
         finally:
             # join_channel закрывает сессию сам — держать аккаунт дольше незачем.
@@ -702,7 +708,15 @@ async def _exec_community_liven(
             # «Уже в чате» — тоже член сообщества: засчитываем, не теряем аккаунт.
             await nodes_engine.add_node_member(pool, node_id, int(acc["id"]), "member")
             joined += 1
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=True,
+                message=("уже в ноде" if res.get("already_member") else "вступил в ноду"))
             await _w._governed_sleep(pool, owner_id, random.uniform(20, 45))
+        else:
+            _err = res.get("error") if isinstance(res, dict) else None
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=False,
+                message=f"не вступил: {str(_err or 'нет ответа')[:200]}")
     await _w._mark_progress(pool, op_id, _done_n)
     # Просили N аккаунтов, а свободных нашлось меньше — операция закончится с
     # полосой ниже ста процентов, и владелец должен прочитать почему, а не
@@ -786,6 +800,9 @@ async def _exec_community_set_staff(
             uid_tg = target["tg_user_id"] if target else None
             if not uid_tg:
                 failed_n += 1
+                await _w._journal_account_outcome(
+                    pool, op_id, _done_n, {"id": aid}, ok=False,
+                    message="у аккаунта нет Telegram id — не найден у владельца")
                 continue
             try:
                 ok = await account_manager.promote_to_admin(
@@ -795,11 +812,20 @@ async def _exec_community_set_staff(
                 if ok:
                     await nodes_engine.add_node_member(pool, node_id, aid, role)
                     promoted += 1
+                    await _w._journal_account_outcome(
+                        pool, op_id, _done_n, {"id": aid}, ok=True,
+                        message=f"назначен: {role}")
                     await _w._governed_sleep(pool, owner_id, random.uniform(10, 25))
                 else:
                     failed_n += 1
+                    await _w._journal_account_outcome(
+                        pool, op_id, _done_n, {"id": aid}, ok=False,
+                        message="промоут не прошёл: у промоутера нет прав или он ограничен")
             except Exception as e:
                 failed_n += 1
+                await _w._journal_account_outcome(
+                    pool, op_id, _done_n, {"id": aid}, ok=False,
+                    message=f"промоут не прошёл: {str(e)[:200] or type(e).__name__}")
                 # Не debug: отказ промоута — это либо нет прав у промоутера,
                 # либо ограничение на аккаунте, и оба случая нужно видеть.
                 _w.log.warning("_exec_community_set_staff op=%d acc=%s: %s", op_id, aid, e)
