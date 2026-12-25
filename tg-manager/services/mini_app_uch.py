@@ -1752,7 +1752,7 @@ def setup_routes(app: web.Application, pool) -> None:
             out = await crm_card.card(pool, uid, cid)
             return _json_resp(out)
         except Exception as exc:
-            log.exception("uch_crm_get")
+            log.warning("uch_crm_get: карточка недоступна")
             return _owner_reason.response(exc)
 
     async def uch_crm_next_step(request: web.Request) -> web.Response:

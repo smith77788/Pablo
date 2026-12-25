@@ -2,6 +2,8 @@
 import asyncio
 import time
 
+import pytest
+
 from services import crm_card
 from services.contacts_hub import crm_engine
 
@@ -64,3 +66,60 @@ def test_handler_uses_the_card():
     s = (Path(__file__).resolve().parents[1] / "services/mini_app_uch.py").read_text(encoding="utf-8")
     body = s[s.index("async def uch_crm_get"):s.index("async def uch_crm_next_step")]
     assert "crm_card.card(pool, uid, cid)" in body
+
+
+def test_private_optional_section_failure_never_logs_raw_exception(monkeypatch, caplog):
+    from services import client_profile, crm_evidence, crm_promises, deal_pacts, crm_client_cost
+    secret = "SYNTHETIC_PRIVATE_CRM_VALUE"
+
+    async def fail(*args, **kwargs):
+        raise ValueError(secret)
+
+    _patch(monkeypatch, delay=0)
+    monkeypatch.setattr(crm_engine, "get_stage_history", fail)
+    monkeypatch.setattr(crm_promises, "list_for_contact", fail)
+    monkeypatch.setattr(deal_pacts, "for_contact", fail)
+    monkeypatch.setattr(crm_client_cost, "economics", fail)
+    monkeypatch.setattr(crm_evidence, "for_contact", fail)
+    monkeypatch.setattr(client_profile, "enabled", lambda: True)
+
+    class Pool:
+        async def fetchval(self, *args):
+            raise ValueError(secret)
+
+    out = asyncio.run(crm_card.card(Pool(), 1, "c1"))
+    assert out["crm"] == {"stage": "lead"}
+    assert out["promises"] == out["pacts"] == out["history"] == []
+    assert secret not in caplog.text
+    receipts = [r for r in caplog.records if r.name == crm_card.__name__]
+    assert len(receipts) == 6
+    assert all(not r.exc_info for r in receipts)
+
+
+@pytest.mark.asyncio
+async def test_signed_card_failure_response_and_logs_do_not_include_private_data(monkeypatch, caplog):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_uch
+    from services.mini_app_auth import make_token
+    secret = "SYNTHETIC_PRIVATE_CARD_ERROR"
+    calls = []
+    async def fail(pool, uid, cid):
+        calls.append((uid, cid))
+        raise ConnectionError(secret)
+
+    token = "1:synthetic-card"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: token)
+    monkeypatch.setattr(crm_card, "card", fail)
+    app = web.Application()
+    mini_app_uch.setup_routes(app, None)
+    cid = "11111111-2222-3333-4444-555555555555"
+    path = f"/api/miniapp/uch/contacts/{cid}/crm"
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.get(path)).status == 401
+        response = await client.get(path, headers={"Authorization": "Bearer " + make_token(42, token)})
+        assert response.status == 503
+        assert secret not in await response.text()
+    assert calls == [(42, cid)]
+    assert "uch_crm_get: карточка недоступна" in caplog.text
+    assert secret not in caplog.text
