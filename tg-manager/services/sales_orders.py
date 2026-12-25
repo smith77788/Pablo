@@ -303,7 +303,7 @@ async def capture_answer(pool, bot_id: int, chat_id: int, owner_id: int,
 
 async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: int,
                    delivery: list[dict] | None, tg_name: str, model_actions: dict,
-                   reply: str) -> dict:
+                   reply: str, text: str = "") -> dict:
     """После хода продавца: подтвердить заказ, если всё собрано, или спросить
     недостающее. {order_id, confirmed, note, summary}; {} — открытого заказа нет."""
     row = await _open_new(pool, bot_id, chat_id, owner_id)
@@ -324,6 +324,13 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
             if field_key(miss[0]) == "address" and _named_address(model_actions):
                 from services import sales_contact
                 out["note"] = sales_contact.BAD_ADDRESS_NOTE
+            if [field_key(m) for m in miss] == ["address"]:
+                # «Это подарок»: адрес укажет получатель по своей ссылке.
+                from services import sales_gift
+                if sales_gift.is_gift(text):
+                    gift_note = await sales_gift.offer(pool, bot_id, oid)
+                    if gift_note:
+                        out["note"] = gift_note
         else:
             contact.pop(AWAIT_KEY, None)
             status = "confirmed"

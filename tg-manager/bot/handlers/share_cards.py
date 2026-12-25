@@ -238,6 +238,13 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
         except Exception as exc:
             log.warning("inline crm results unavailable: %s", type(exc).__name__)
             crm_results = []
+    if not explicitly_sharing and pool is not None and query.query.strip():
+        # Покупки из любого чата: товары продавцов сети, включивших показ в поиске.
+        from services import net_search
+        try:
+            crm_results = crm_results + await net_search.inline_results(pool, query.query)
+        except Exception as exc:
+            log.warning("inline net search unavailable: %s", type(exc).__name__)
     if not explicitly_sharing and pool is not None:
         # Операционный пульт: живой список своих операций, флота и действий
         # флотом. Не собрался (база, таймаут) — прежний ответ ниже, без пульта.
