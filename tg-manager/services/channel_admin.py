@@ -1874,7 +1874,9 @@ async def snapshot(pool, owner_id: int, channel_id: int, *, msg_ids: Optional[li
     """Снимок канала из Telegram через аккаунт канала. None — прочитать не удалось."""
     acc = await channel_account(pool, owner_id, channel_id)
     if not acc:
-        return None
+        from services import va_bot_door
+        return await va_bot_door.snapshot(pool, owner_id, channel_id, msg_ids=msg_ids,
+                                          recent_limit=recent_limit)
     from services import account_manager
     return await account_manager.read_channel_snapshot(
         acc["session_str"], int(channel_id), _acc=acc,
@@ -2567,7 +2569,7 @@ async def prewrite(pool, owner_id: int, channel_id: int, *,
 async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, *,
                   media_id: int | None = None, select_media: bool = True) -> int:
     """Опубликовать пост в канал штатной операцией (mass_publish на один канал)."""
-    from services import operation_bus, va_control, va_media
+    from services import operation_bus, va_bot_door, va_control, va_media
 
     # Финальная защита на единственной двери публикации: ни служебная преамбула
     # модели, ни код-ограждение, ни spintax-символы не должны уйти в канал, каким
@@ -2577,7 +2579,8 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
         raise ChannelAdminError("После чистки текст поста оказался пустым")
 
     acc_ids = await va_control.eligible_accounts(pool, owner_id, channel_id)
-    if not acc_ids:
+    via_bot = not acc_ids and await va_bot_door.ready(pool, owner_id, channel_id)
+    if not acc_ids and not via_bot:
         raise PublishSafetyBlocked(
             "Нет доступного аккаунта для публикации: действует пауза, есть ограничения "
             "или не удалось проверить допуск. Попробуйте позже."
@@ -2637,7 +2640,7 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
     try:
         op_id = await operation_bus.submit(
             pool, owner_id, "mass_publish",
-            {"text": text, "channel_ids": [int(channel_id)], "account_ids": acc_ids,
+            {"text": text, "channel_ids": [int(channel_id)], "account_ids": acc_ids, **({"via_bot": True} if via_bot else {}),
              "delay_seconds": 0, "pillar": pillar or None, "source": "virtual_admin", **media_params},
             total_items=1,
             label=f"🧠 Администратор: {(ch.get('title') or channel_id)}"[:120],
