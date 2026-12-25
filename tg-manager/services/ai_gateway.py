@@ -156,7 +156,7 @@ class AiReply:
         на паузе по лимиту или фон исчерпал свою дневную долю. Это не сбой, а
         штатное «ИИ на сегодня кончился» — запросов наружу не было."""
         return (not self.ok and bool(self.errors)
-                and all(e.endswith(_PAUSED) or e.endswith(llm_share.REFUSED)
+                and all(e.endswith(_PAUSED) or e.endswith(llm_share.REFUSALS)
                         for e in self.errors))
 
 
@@ -284,7 +284,7 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
 async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: int,
                                  temperature: float, prefer_provider: str,
                                  prefer_model: str, timeout: float,
-                                 reply: AiReply) -> bool:
+                                 reply: AiReply, share: str = "") -> bool:
     from services import ai_providers
     # Список бесплатных моделей OpenRouter — из живого каталога (раз в 6 часов).
     await ai_providers.refresh_openrouter_models()
@@ -322,12 +322,12 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
             # OpenRouter десятки бесплатных моделей, и каждая давала запрос в базу.
             if prov.name in shared_out:
                 continue
-            if not await llm_share.room(prov.name):
-                if prov.name not in shared_out:
-                    shared_out.add(prov.name)
-                    reply.errors.append(f"{prov.name}: {llm_share.REFUSED}")
+            refused = await llm_share.refusal(prov.name, share)
+            if refused:
+                shared_out.add(prov.name)
+                reply.errors.append(f"{prov.name}: {refused}")
                 continue
-            await llm_share.note(prov.name)
+            await llm_share.note(prov.name, share)
         tries[prov.name] = tries.get(prov.name, 0) + 1
         try:
             client = clients.get(prov.name)
@@ -366,9 +366,12 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
 async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
-               prefer_model: str = "", timeout: float = 25.0) -> AiReply:
+               prefer_model: str = "", timeout: float = 25.0, share: str = "") -> AiReply:
     """Один ответ модели на диалог в формате OpenAI ([{role, content}], первым —
-    system). Никогда не кидает: неудача — AiReply с text=None и причинами."""
+    system). Никогда не кидает: неудача — AiReply с text=None и причинами.
+
+    share — полоса фона внутри его дневной доли (llm_share.FARM для фермы
+    каналов): у полосы своя меньшая доля, чтобы CRM хватало всегда."""
     if task not in TASKS:
         raise ValueError(f"неизвестная задача ИИ: {task}")
     started = time.monotonic()
@@ -393,7 +396,7 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         if not done:
             done = await _try_openai_compatible(
                 messages, task, max_tokens, temperature, prefer_provider,
-                prefer_model, timeout, reply)
+                prefer_model, timeout, reply, share)
         if not done and not claude_first:
             await _try_claude(system, history, max_tokens, reply, timeout)
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
@@ -519,14 +522,15 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
 
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
-                   temperature: float = 0.7, timeout: float = 25.0) -> Optional[str]:
+                   temperature: float = 0.7, timeout: float = 25.0,
+                   share: str = "") -> Optional[str]:
     """Один промпт → текст или None. Для генераторов без диалога."""
     messages: list[dict] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     r = await chat(messages, task=task, owner_id=owner_id, max_tokens=max_tokens,
-                   temperature=temperature, timeout=timeout)
+                   temperature=temperature, timeout=timeout, share=share)
     if not r.ok:
         _warn_no_answer(task, r)
     return r.text

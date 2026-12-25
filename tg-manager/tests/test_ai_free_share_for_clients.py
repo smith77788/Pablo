@@ -44,6 +44,7 @@ def pool(monkeypatch):
     monkeypatch.setitem(llm_gate._STATE, "pool", p)
     for name in ("GROQ", "GEMINI", "OPENROUTER", "OPENAI"):
         monkeypatch.delenv(f"LLM_BG_DAILY_{name}", raising=False)
+        monkeypatch.delenv(f"LLM_BG_FARM_DAILY_{name}", raising=False)
     return p
 
 
@@ -194,13 +195,78 @@ def test_a_used_share_is_read_once_per_call_not_per_model(gateway, pool, monkeyp
     monkeypatch.setattr(ai_providers, "configured_providers", lambda: [
         ai_providers.AiProvider("openrouter", "k", "http://x", [f"m{i}:free" for i in range(30)])])
     reads = []
-    real_room = llm_share.room
+    real_refusal = llm_share.refusal
 
-    async def counting_room(provider):
+    async def counting_refusal(provider, lane=""):
         reads.append(provider)
-        return await real_room(provider)
-    monkeypatch.setattr(llm_share, "room", counting_room)
+        return await real_refusal(provider, lane)
+    monkeypatch.setattr(llm_share, "refusal", counting_refusal)
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
     assert not r.ok and r.rationed
     assert reads == ["openrouter"], f"доля перечитана {len(reads)} раз"
     assert gateway == []
+
+
+# ── Своя доля фермы каналов (решение владельца 25.12.2026) ────────────────────
+#
+# Ферма к утру съедала всю долю фона, и выжимкам CRM ИИ не оставалось. Ферма
+# берёт только из своей полосы внутри доли фона; остаток остаётся CRM.
+
+def test_the_farm_lane_is_smaller_than_the_whole_background_share(pool, monkeypatch):
+    for prov in ("groq", "gemini", "openrouter"):
+        assert 0 < llm_share.cap(prov, llm_share.FARM) < llm_share.cap(prov)
+    assert llm_share.cap("openai", llm_share.FARM) is None, "у платного полосы нет"
+    monkeypatch.setenv("LLM_BG_FARM_DAILY_GROQ", "7")
+    assert llm_share.cap("groq", llm_share.FARM) == 7
+
+
+def test_a_used_farm_lane_leaves_the_rest_for_crm(pool, monkeypatch):
+    monkeypatch.setenv("LLM_BG_FARM_DAILY_GROQ", "2")
+    for _ in range(2):
+        assert _run(llm_share.room("groq", llm_share.FARM))
+        _run(llm_share.note("groq", llm_share.FARM))
+    assert pool.used["groq:bg"] == 2 and pool.used["groq:bg:farm"] == 2
+    assert not _run(llm_share.room("groq", llm_share.FARM)), "ферма упёрлась в свою полосу"
+    assert _run(llm_share.room("groq")), "а остальной фон (CRM) ещё может"
+    assert _run(llm_share.refusal("groq", llm_share.FARM)) == llm_share.REFUSED_LANE[llm_share.FARM]
+
+
+def test_the_farm_also_stops_on_the_whole_background_share(pool, monkeypatch):
+    monkeypatch.setenv("LLM_BG_DAILY_GROQ", "1")
+    _run(llm_share.note("groq"))
+    assert _run(llm_share.refusal("groq", llm_share.FARM)) == llm_share.REFUSED
+
+
+def test_gateway_routes_the_farm_through_its_lane(gateway, pool, monkeypatch):
+    monkeypatch.setenv("LLM_BG_FARM_DAILY_OPENROUTER", "1")
+    msgs = [{"role": "user", "content": "u"}]
+    r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
+    assert r.model == "f1:free" and pool.used["openrouter:bg:farm"] == 1
+    r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
+    assert r.model == "o1", "полоса фермы исчерпана — бесплатный не зовём"
+    assert any(e.endswith(llm_share.REFUSED_LANE[llm_share.FARM]) for e in r.errors)
+    r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND))
+    assert r.model == "f1:free", "фон без полосы (CRM) бесплатный ещё получает"
+
+
+def test_farm_posts_ask_the_ai_for_one_phrase_through_the_farm_lane(monkeypatch):
+    from services import resource_farm as rf
+    from services import resource_farm_ops as ops
+    system, _ = rf.ai_post_prompt({"topic": "кофе"}, "Кофейня", [])
+    assert "одной" in system and str(rf.FARM_POST_MAX_CHARS) in system
+    seen = {}
+
+    async def fake_complete(prompt, **kw):
+        seen.update(kw)
+        return "Утро начинается с запаха свежей обжарки."
+
+    class P:
+        async def fetch(self, *a):
+            return []
+    monkeypatch.setattr(ai_gateway, "complete", fake_complete)
+    import random as _r
+    text, src = _run(ops._make_text(P(), 1, {"id": 1, "title": "Кофейня"},
+                                    {"ai_share": 100}, _r.Random(1)))
+    assert src == "ai" and text.startswith("Утро")
+    assert seen["share"] == llm_share.FARM
+    assert seen["max_tokens"] == rf.FARM_POST_MAX_TOKENS
