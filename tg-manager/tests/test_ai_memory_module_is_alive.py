@@ -13,9 +13,9 @@
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
-import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -25,9 +25,20 @@ def _src(rel: str) -> str:
 
 
 def _func(src: str, name: str) -> str:
-    i = src.index(f"def {name}(")
-    m = re.search(r"\n(?:async def |def |    async def |# ── )", src[i + 10:])
-    return src[i:i + 10 + (m.start() if m else len(src))]
+    """Тело функции по дереву разбора, а не по следующему «def» в тексте.
+
+    Прежняя версия резала исходник по первому же `# ──` или вложенному
+    `    async def` после заголовка. 25.12.2026 это сломало проверку
+    ИИ-продавца: в `handle_incoming` добавили комментарий-разделитель ВЫШЕ
+    вызова памяти, тело «кончилось» на нём, и сторож отчитался, что продавец
+    перестал ходить в память, — а он ходит. Мерка, которая режет по виду
+    строки, рано или поздно обязательно соврёт; `ast` знает границы точно.
+    """
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return ast.get_source_segment(src, node) or ""
+    raise AssertionError(f"функция {name} не найдена")
 
 
 def _run(coro):
@@ -51,6 +62,14 @@ def test_ai_reply_rule_reads_and_writes_memory():
 
 
 def test_sales_persona_reads_and_writes_memory():
+    """Ход менеджера ходит в память — где бы ни лежало его тело.
+
+    24.12.2026 `handle_incoming` стал тонкой обёрткой: сам ход переехал в
+    `_handle_turn`, а обёртка только добавляет пересылку человеку. Проверка
+    обязана идти по ЦЕПОЧКЕ, иначе она либо соврёт «память отключили» на
+    обычном переносе, либо (если смотреть только на внутреннюю функцию)
+    промолчит, когда обёртка перестанет её звать.
+    """
     src = _src("services/bot_sales_persona.py")
     entry = _func(src, "handle_incoming")
     assert "res = await _handle_turn(" in entry and "return res" in entry

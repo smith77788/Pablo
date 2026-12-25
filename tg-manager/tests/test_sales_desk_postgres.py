@@ -68,6 +68,10 @@ def test_передача_сообщения_возврат_и_напомина�
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             assert d["handed_off"] and d["handed_off_at"] is not None
 
+            # Человек ЕЩЁ НЕ ВЗЯЛ диалог (assigned_user_id пуст): менеджер
+            # отвечает сам, а сообщение уходит и человеку (правило 25.12.2026).
+            # Молчать, пока никто не взял, значило бы оставить клиента без
+            # ответа вовсе.
             r2 = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "я жду, ответьте")
             # Ожидание без назначенного человека: локальный ответ и
             # пересылка в пульт, а не ложное молчание после передачи.
@@ -89,6 +93,17 @@ def test_передача_сообщения_возврат_и_напомина�
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
             assert hist[-1] == {"role": "user", "content": "у меня ещё один вопрос"}
             monkeypatch.setattr(bsp, "_run_completion", _fake)
+            # А как только человек ВЗЯЛ диалог, бот молчит: говорить поверх
+            # живого оператора нельзя, но сообщение ему всё равно уходит.
+            await pool.execute("UPDATE bot_sales_dialogs SET assigned_user_id=$2 WHERE id=$1",
+                               d["id"], _OWNER)
+            taken = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "и ещё вопрос")
+            assert taken["silent"] and taken["forward_to_staff"]
+            d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
+            hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
+            assert hist[-1] == {"role": "user", "content": "и ещё вопрос"}, \
+                "сообщение при передаче не пропадает"
+            assert completions == ["synthetic_local"] and not external_calls
 
             # 10 минут без ответа → напоминание, один раз
             await pool.execute("UPDATE bot_sales_dialogs SET handed_off_at=now() - "

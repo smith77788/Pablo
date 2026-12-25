@@ -985,9 +985,8 @@ function _accSessWhen(ts) {
   // владелец читал это как время входа.
   const n = Number(ts);
   if (!n || !Number.isFinite(n)) return '';
-  const dt = new Date(n * 1000);
-  if (isNaN(dt.getTime())) return '';
-  try { return dt.toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+  // Печатает общая дверь `dt`: секунды эпохи она понимает сама.
+  try { return dt(n, {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 

@@ -346,7 +346,13 @@ async function engAutotag(btn) {
   try {
     const d = await api('/api/miniapp/bot/'+bot+'/engagement/autotag', {method:'POST', body:'{}'});
     if (bot !== ENG_BOT_ID || !box.isConnected) return;
-    if (d.locked) { box.innerHTML = '<div style="font-size:var(--fs-md)">🔒 Теги по активности доступны с тарифа Enterprise.</div>'; return; }
+    if (d.locked) {
+      // Текст про тариф без кнопки — тупик: читать некуда нажать.
+      box.innerHTML = UI.alert({severity:'medium', title:'🔒 Теги по активности — с тарифа Enterprise',
+        detail:'Данные по активности копятся и сейчас, откроются после смены тарифа.',
+        buttonHtml: UI.button('Тарифы и оплата', 'openBilling')});
+      return;
+    }
     box.innerHTML = '<div style="font-size:var(--fs-md);font-weight:600">✅ Теги расставлены</div>'
       + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">'
       + ENG_SEGS.map(s => s.ico+' activity:'+s.key+' — '+num(d[s.key]||0)).join('<br>') + '</div>';

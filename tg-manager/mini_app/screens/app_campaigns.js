@@ -1032,7 +1032,7 @@ function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
   const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
   const date = Number.isFinite(dateValue)
-    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
+    ? (c.lower_bound_only ? 'не раньше ' : '') + dt(dateValue,'d')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');

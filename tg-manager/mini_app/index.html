@@ -1170,8 +1170,13 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    «Готово» уезжали за край без единого намёка, что они есть. Теперь вкладки
    берут ширину по надписи и переносятся на следующую строку: полоса выше на
    один ряд, зато виден весь набор фильтров. */
-.seg:has(> :nth-child(5)){flex-wrap:wrap;row-gap:2px}
-.seg:has(> :nth-child(5)) > .seg-opt{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:20px;max-width:100%;padding-left:10px;padding-right:10px}
+/* Четыре вкладки со значком ломались ПО ПРОБЕЛУ между значком и словом:
+   на «Поиске по прокси» кружок «🔴» оставался на одной строке, а «Мёртвые»
+   уезжало на вторую — вкладка становилась вдвое выше соседних, и полоса
+   выглядела сломанной (снимок обхода 25.12.2026). Четыре вкладки ведут себя
+   как пять: ширина по надписи, перенос рядом, многоточие вместо разрыва. */
+.seg:has(> :nth-child(4)){flex-wrap:wrap;row-gap:2px}
+.seg:has(> :nth-child(4)) > .seg-opt{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:20px;max-width:100%;padding-left:10px;padding-right:10px}
 .seg-opt.on{background:var(--accent-soft-2);color:var(--accent);font-weight:600}
 .seg-btn{flex:1;padding:7px 10px;text-align:center;font-size:var(--fs-md);font-weight:600;color:var(--hint);cursor:pointer;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg2);transition:all .2s var(--ease)}
 .seg-btn.on{background:var(--btn-solid);color:var(--btn-text);border-color:transparent;box-shadow:0 2px 10px rgba(var(--accent-rgb),.25)}
@@ -12939,7 +12944,7 @@ function _cwSettingsHtml(p, s){
   s = s || {};
   const hours=[['','круглосуточно']].concat([...Array(24).keys()].map(h=>[String(h),String(h).padStart(2,'0')+':00']));
   const from = s.active_from==null?'':String(s.active_from), to = s.active_to==null?'':String(s.active_to);
-  const days = p==='cwE' ? [['keep', s.ends_at?('Как сейчас — до '+new Date(s.ends_at).toLocaleString('ru-RU')):'Как сейчас — без срока']].concat(CW_DAYS) : CW_DAYS;
+  const days = p==='cwE' ? [['keep', s.ends_at?('Как сейчас — до '+dt(s.ends_at)):'Как сейчас — без срока']].concat(CW_DAYS) : CW_DAYS;
   const row = (lbl, html, hint) => `<div class="field" style="margin-bottom:8px"><label>${esc(lbl)}</label>${html}${hint?`<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:3px">${esc(hint)}</div>`:''}</div>`;
   return row('Язык реплик', _cwSel(p+'Lang', CW_LANGS, s.lang||'ru'))
     + `<div class="field" style="margin-bottom:8px"><label>Часы работы (по вашему поясу)</label><div style="display:flex;gap:6px;align-items:center">`
@@ -14370,7 +14375,7 @@ function _opDetTime(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) return '';
   const ms = Date.parse(value);
   if (!(ms > Date.now())) return '';
-  return new Date(ms).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+  return dt(ms, {dateStyle:'short',timeStyle:'short'});
 }
 function _opSnapshotStamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
@@ -14424,7 +14429,7 @@ function _opIsLive(o) {
     .indexOf(String((o && o.status) || '')) >= 0;
 }
 function _opClock(iso) {
-  try { return new Date(iso).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}); }
+  try { return dt(iso, {hour:'2-digit', minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 // Одна строка «что происходит сейчас» — словами, по реальному состоянию.
@@ -14700,8 +14705,8 @@ async function openOpDetail(opId) {
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}" data-op-spaced>${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span></div><div class="field-note">${_opQueueScope(o)}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
-        ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
+        <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?dt(o.created_at):''}</div></div></div>
+        ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${dt(finished)}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
         ${o.error_msg?`<div class="row"><div class="row-body"><div class="row-name">${o.status==='failed'?'Причина ошибки':o.status==='partial'?'Итог':o.status==='paused'?'Причина паузы':(o.status==='pending'||o.status==='running')?'Последнее событие':'Ошибка'}</div><div class="row-val" style="color:${o.status==='partial'?'var(--orange,#e0a040)':(o.status==='pending'||o.status==='running'||o.status==='paused')?'var(--hint)':'var(--red)'};white-space:pre-line">${o.error_msg===o.summary?opSummaryHtml(o.error_msg,o.op_type):esc(o.error_msg)}</div></div></div>`:''}
       </div>
@@ -15420,7 +15425,7 @@ async function loadSub() {
 
 function updatePlan(plan, exp) {
   let t = plan==='paid'?'Платный — без ограничений':'Бесплатный — до 5 ботов';
-  if (plan==='paid' && exp) { const d=new Date(exp); t+=' · до '+d.toLocaleDateString('ru-RU'); }
+  if (plan==='paid' && exp) { const _upTo = dt(exp, 'd'); if (_upTo) t+=' · до '+_upTo; }
   txt('planVal', t);
 }
 
@@ -16854,7 +16859,7 @@ async function openAiMemory(keep, inPlace) {
         <div class="row-body">
           <div class="row-name">${m.pinned?'📌 ':''}${esc(m.title||m.body.slice(0,60))}</div>
           <div class="row-val wrap">${m.title?esc(m.body.slice(0,140)):''}${m.body.length>(m.title?140:60)?'…':''}</div>
-          <div class="row-val" style="font-size:var(--fs-xs);color:var(--hint)">${esc(MEM_KIND_RU[m.kind]||'Заметка')}${m.source==='ai'||m.source==='ai_tool'?' · добавил ассистент':''} · ${m.updated_at?new Date(m.updated_at).toLocaleDateString('ru-RU'):''} ${(m.tags||[]).map(t=>'#'+esc(t)).join(' ')}</div>
+          <div class="row-val" style="font-size:var(--fs-xs);color:var(--hint)">${esc(MEM_KIND_RU[m.kind]||'Заметка')}${m.source==='ai'||m.source==='ai_tool'?' · добавил ассистент':''} · ${m.updated_at?dt(m.updated_at,'d'):''} ${(m.tags||[]).map(t=>'#'+esc(t)).join(' ')}</div>
         </div>
         <div class="row-right" style="display:flex;gap:4px">
           <button class="icon-btn sm" onclick="event.stopPropagation();toggleAiMemPin(${Number(m.id)}, this)" aria-label="${m.pinned?'Открепить':'Закрепить'}" title="${m.pinned?'Открепить':'Закрепить'}">${m.pinned?'📍':'📌'}</button>
@@ -17466,7 +17471,7 @@ async function openVLayer() {
         const who = e.entity_id ? (e.name || _vlWho(e)) : '';
         return `<div class="row"${open}>
         <div class="row-body"><div class="row-name">${esc(e.label)}</div>
-          <div class="row-val">${who?esc(who)+' · ':''}${e.at?new Date(e.at).toLocaleString('ru-RU'):''}</div></div>
+          <div class="row-val">${who?esc(who)+' · ':''}${e.at?dt(e.at):''}</div></div>
       </div>`; }).join('') + '</div>';
     }
     html += '<div style="height:16px"></div>';
@@ -17763,7 +17768,7 @@ const SHIELD_MODE_SHORT = {pause:'Пауза и охлаждение', cool:'Т�
 function shieldPct(v) { return Math.round((Number(v)||0)*100) + '%'; }
 function shieldWhen(ts) {
   if (!ts) return '';
-  try { return new Date(ts).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); }
+  try { return dt(ts, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 
@@ -17890,7 +17895,7 @@ async function openShield() {
         <div class="row-ico" style="background:var(--bg2)">🚨</div>
         <div class="row-body" onclick="openAccount(${Number(x.account_id)})" role="button" tabindex="0">
           <div class="row-name">${esc(x.name||'Аккаунт')}</div>
-          <div class="row-val" style="color:var(--red)">${x.reset_until?('Сбрасывают пароль 2FA — сработает '+new Date(x.reset_until).toLocaleString('ru-RU')):'Пароль 2FA сменили не через Infragram'}</div>
+          <div class="row-val" style="color:var(--red)">${x.reset_until?('Сбрасывают пароль 2FA — сработает '+dt(x.reset_until)):'Пароль 2FA сменили не через Infragram'}</div>
         </div>
         <button class="btn btn-o" style="font-size:var(--fs-sm);padding:6px 10px" onclick="accSecAction(${Number(x.account_id)}, '${x.reset_until?'decline_reset':'close_foreign'}', this)">${x.reset_until?'🛡 Отменить сброс':'🚪 Закрыть чужих'}</button>
       </div>`).join(''));
@@ -18481,7 +18486,7 @@ async function openGpDetail(planId, planName, more = false) {
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
       ${d.rollout?.length ? `<div class="card">
-        <strong>Задание: ${d.rollout.reduce((n,w)=>n+Number(w.targets),0).toLocaleString('ru-RU')} каналов · ${d.rollout.length} партий</strong>
+        <strong>Задание: ${exactNum(d.rollout.reduce((n,w)=>n+(Number(w.targets)||0),0))} каналов · ${d.rollout.length} партий</strong>
         <select class="inp" aria-label="Партия задания" style="min-height:44px" onchange="openGpDetail(this.value,this.selectedOptions[0].textContent)">
           ${d.rollout.filter(w=>_gpOperationId(w.id)).map(w=>`<option value="${w.id}" ${String(w.id)===String(planId)?'selected':''}>
           Партия ${Number(w.wave)} · ${num(w.targets)} · ${esc(stb(w.status)[1])}</option>`).join('')}
@@ -19226,7 +19231,7 @@ async function openSemanticMemory(more) {
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
     txt('semList', rows.map(r => {
       const on = r.enabled !== false;
-      const last = r.last_at ? ' · последний диалог '+new Date(r.last_at).toLocaleDateString('ru-RU') : '';
+      const last = r.last_at ? ' · последний диалог '+dt(r.last_at,'d') : '';
       return `
       <div class="row tap" onclick="openSemFacts(${Number(r.bot_id)},'${escJs(r.first_name||r.username||'Бот')}')">
         <div class="row-ico" style="background:var(--bg-purple-16)">🤖</div>
@@ -19375,6 +19380,15 @@ function num(v) {
 function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' : ''; }
 
 // Счётчик над списком каналов: «1 каналов» и «3 каналов» не склонялись.
+// Точное число, со всеми разрядами: цена, оборот, население. `num` для
+// таких мест не годится — он сокращает (12,8К), а в цене сокращение это
+// потеря. Не число — прочерк, а не «NaN»: сырой `Number(x).toLocaleString`
+// печатал NaN на пустой цене и на цене строкой.
+function exactNum(v, miss) {
+  const n = Number(v);
+  if (v === null || v === undefined || v === '' || !isFinite(n)) return miss === undefined ? '—' : miss;
+  return n.toLocaleString('ru-RU');
+}
 function plural(n, one, few, many) {
   n = Math.abs(Math.trunc(Number(n) || 0));
   const d = n % 10, h = n % 100;
@@ -19493,9 +19507,31 @@ function listOf(d, key) {
 function totalOf(d, rows) {
   return (d && !Array.isArray(d) && d.total != null) ? d.total : rows.length;
 }
+// Время, пришедшее с сервера, бывает не временем: пустая строка, 0, «—»,
+// строка с таймзоной, которую Safari не читает. `new Date` на таком даёт
+// Invalid Date, а арифметика с ним — NaN, и владелец видел «NaN дн назад»
+// и «Invalid Date» вместо даты. Разбор живёт в ОДНОМ месте: `dt` печатает
+// дату, `ago` — давность, и оба молчат, когда времени на самом деле нет.
+function dtOf(ts) {
+  // Ноль — это не 1 января 1970 года, а «времени нет»: так его присылают
+  // и база, и Telegram. Печатать 01.01.1970 значит врать уверенно.
+  if (ts === null || ts === undefined || ts === '' || ts === 0 || ts === '0') return null;
+  const d = (ts instanceof Date) ? ts : new Date(typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts);
+  return isNaN(d.getTime()) ? null : d;
+}
+// dt(ts) — дата и время по-русски; dt(ts, 'd') — только дата; dt(ts, {…}) —
+// свой набор полей, как у toLocaleString. Пусто, если времени нет; третий
+// довод — что печатать вместо пустоты (например «—»).
+function dt(ts, kind, miss) {
+  const d = dtOf(ts);
+  if (!d) return miss === undefined ? '' : miss;
+  if (kind && typeof kind === 'object') return d.toLocaleString('ru-RU', kind);
+  return kind === 'd' ? d.toLocaleDateString('ru-RU') : d.toLocaleString('ru-RU');
+}
 function ago(ts) {
-  if (!ts) return '';
-  const s=(Date.now()-new Date(ts))/1000;
+  const _d = dtOf(ts);
+  if (!_d) return '';
+  const s=(Date.now()-_d)/1000;
   if(s<60) return 'только что';
   if(s<3600) return Math.floor(s/60)+' мин назад';
   if(s<86400) return Math.floor(s/3600)+' ч назад';
