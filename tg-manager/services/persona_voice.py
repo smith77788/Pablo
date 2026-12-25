@@ -316,7 +316,7 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
     try:
         r = await ai_gateway.chat(
             [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
-            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
+            local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
             temperature=0.1)
     except Exception as exc:  # noqa: BLE001 - судья необязателен
         log.warning("persona_voice.pick_best: судья недоступен: %s", exc)
@@ -549,10 +549,14 @@ async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) 
             + "\nСообщения:\n" + "\n".join(f"- {t[:300]}" for t in said))
     r = await ai_gateway.chat(
         [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
+        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
         max_tokens=400, temperature=0.2)
-    facts = " ".join((r.text or "").split()).strip(' "«»')
-    if facts.upper().rstrip(".") in ("НЕТ", "NONE") or not r.text:
+    if not r.text:
+        # No local model/result means no consolidation, not an empty finding.
+        # Do not advance freshness or prune the unprocessed memory.
+        return None
+    facts = " ".join(r.text.split()).strip(' "«»')
+    if facts.upper().rstrip(".") in ("НЕТ", "NONE"):
         facts = ""
     facts = facts[:SELF_FACTS_MAX]
     try:
@@ -751,7 +755,7 @@ async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
             + "\nПоследние реплики:\n" + "\n".join(str(x) for x in row["lines"]))
     r = await ai_gateway.chat(
         [{"role": "system", "content": _PEER_SYSTEM}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
+        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
         temperature=0.2)
     notes = " ".join((r.text or "").split())[:PEER_NOTES_MAX]
     if not notes:
