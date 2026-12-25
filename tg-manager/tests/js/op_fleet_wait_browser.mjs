@@ -22,6 +22,7 @@ try {
     const _opLifeBadge = o => ['fixture', o.lifecycle];
     // Значок постоянной операции фермы: у строк стенда его нет.
     const _opFarmBadge = () => null;
+    const _opFarmLine = () => '';
     const _opDetTime = s => s;
     const _opSnapshotTiming = () => ({wall:null,stopping:false});
     const opCanRetry = () => false, opCanRetryTargets = () => false;
