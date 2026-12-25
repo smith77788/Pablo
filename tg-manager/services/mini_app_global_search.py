@@ -116,6 +116,36 @@ _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
          WHERE b.created_by = $1 AND b.message_text ILIKE $2 ESCAPE '\\'
          ORDER BY b.created_at DESC LIMIT $3
     """, "openBroadcastSearch"),
+    # Сделки и ИИ-менеджеры искались ТОЛЬКО из строки каталога
+    # (services/mini_app_find.py), а на отдельном экране поиска их не было:
+    # владелец, набравший имя сделки там, получал «Совпадений нет» — при том
+    # что сделка у него есть. Два поиска по своему хозяйству с разным охватом
+    # хуже одного: человек не обязан помнить, какой из них что знает.
+    ("deals", "Сделки", "💼", """
+        SELECT id AS arg,
+               COALESCE(NULLIF(title,''), 'Сделка #'||id) AS title,
+               CONCAT_WS(' · ', NULLIF(contact,''),
+                         CASE stage WHEN 'lead' THEN 'Лид' WHEN 'contact' THEN 'Контакт'
+                                    WHEN 'proposal' THEN 'Предложение'
+                                    WHEN 'negotiation' THEN 'Переговоры'
+                                    WHEN 'won' THEN 'Выиграно' WHEN 'lost' THEN 'Проиграно'
+                                    ELSE stage END,
+                         CASE WHEN COALESCE(value,0) > 0
+                              THEN TRIM(TO_CHAR(value, 'FM999999999990.00'))
+                                   || ' ' || COALESCE(NULLIF(currency,''), 'RUB') END) AS subtitle
+          FROM crm_deals
+         WHERE owner_id = $1
+           AND (title ILIKE $2 ESCAPE '\\' OR contact ILIKE $2 ESCAPE '\\'
+                OR notes ILIKE $2 ESCAPE '\\')
+         ORDER BY updated_at DESC, id DESC LIMIT $3
+    """, "_fmOpenDeal"),
+    ("personas", "ИИ-менеджеры", "🧑‍💼", """
+        SELECT id AS arg, COALESCE(NULLIF(name,''), 'Менеджер #'||id) AS title,
+               '' AS subtitle
+          FROM bot_sales_personas
+         WHERE owner_id = $1 AND name ILIKE $2 ESCAPE '\\'
+         ORDER BY id DESC LIMIT $3
+    """, "openPersonaEditor"),
     ("operations", "Операции", "⚙️", """
         SELECT id AS arg,
                COALESCE(NULLIF(label,''), op_type) AS title,
