@@ -517,6 +517,15 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "🌍",
     },
+    # Проект Гео-сети (services/geo_os/sync.py): правки созданных каналов и
+    # групп и проверка в Telegram. Повтор безопасен: меняется только то, что
+    # ещё отличается от подтверждённого.
+    "geo_sync": {
+        "description": "Проект сети: правки и проверка",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🧭",
+    },
     "gp_bulk_apply": {
         "description": "Проект — пакетное применение оформления",
         "min_plan": "pro",
@@ -792,6 +801,16 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "pro",
         "max_retries": 2,
         "icon": "📨",
+    },
+    # Контракты и журнал событий (services/direct_invite). Повтор не нужен:
+    # следующий запуск сам решает по журналу, сверять или отправлять.
+    "direct_invite": {
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+        "description": "Прямые приглашения",
+        "min_plan": "pro",
+        "max_retries": 0,
+        "icon": "🤝",
+        "timeout_sec": 2 * 3600,
     },
     "create_chatlist_folder": {
         "description": "Сборка общей папки и экспорт chatlist-ссылки",
@@ -1088,6 +1107,14 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🔐",
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
     },
+    "community_core": {
+        "description": "Ядро сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏅",
+        # Повтор после таймаута исключил бы людей вторым прогоном подряд.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "community_liven": {
         "description": "Оживление ноды флотом",
         "min_plan": "starter",
@@ -1177,6 +1204,30 @@ PROJECT_PUBLISH_REVIEW_MESSAGE = "Заново откройте предпрос
 CATALOG_PUBLICATION_TYPES = frozenset({"mass_publish", "quick_post", "bulk_post_chans"})
 CATALOG_PUBLISH_REVIEW_MESSAGE = "Заново откройте публикацию и подтвердите актуальный список каналов."
 
+# Причина отказа «нужна сверка» бывает РАЗНОЙ, и подменять её одной фразой
+# значит называть владельцу неверную причину. `ProjectPublishReviewRequired`
+# несёт текст той проверки, которая отказала: список каналов изменился, работа
+# восстановлена из резервной копии, копия уже идёт. Обработчики повтора и копии
+# раньше отвечали ОДНОЙ константой «по типу, а не по тексту» — осторожность
+# была верной (вычисленный текст однажды окажется англоязычным сообщением
+# библиотеки), а цена — неверная причина на экране: человек шёл в предпросмотр
+# публикации проекта, которого у операции нет вовсе. Поэтому текст берётся
+# свой, но только из ЗАКРЫТОГО списка русских констант движка
+# (14.12.2026, найдено сверкой /editable и /clone: одна ручка называла причину
+# честно, вторая — нет).
+def review_refusal_message(exc: BaseException) -> str:
+    """Русская причина отказа «нужна сверка» — своя, если она известна."""
+    from services import op_status as _ost
+
+    known = {
+        PROJECT_PUBLISH_REVIEW_MESSAGE,
+        CATALOG_PUBLISH_REVIEW_MESSAGE,
+        _ost.RESTORE_REVIEW_MESSAGE,
+        "Копия или повтор этой операции уже идёт. Дождитесь итога.",
+    }
+    text = str(exc)
+    return text if text in known else PROJECT_PUBLISH_REVIEW_MESSAGE
+
 
 DEAD_LETTER_RECEIPT_PENDING_MESSAGE = (
     "Операция остановлена, но её итог ещё не сохранён. Дождитесь результата."
@@ -1196,6 +1247,18 @@ DEAD_LETTER_SOURCE_BUSY_MESSAGE = (
 class DeadLetterSourceBusy(RuntimeError):
     def __init__(self) -> None:
         super().__init__(DEAD_LETTER_SOURCE_BUSY_MESSAGE)
+
+
+# Одна дверь на всех, кто ловит оба отказа сразу. Текст берётся по ТИПУ
+# исключения, а не из `str(exc)`: через текст исключения однажды придёт
+# английская фраза библиотеки с `<…>`, и Telegram отвергнет HTML целиком
+# (храповик tests/test_no_raw_exception_text_in_bot_replies.py). Раньше выбор
+# из двух констант повторялся в каждом месте — и расходился при правке.
+def dead_letter_message(exc: BaseException) -> str:
+    """Русская причина отказа мёртвого письма по типу исключения."""
+    return (DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+            if isinstance(exc, DeadLetterReceiptPending)
+            else DEAD_LETTER_SOURCE_BUSY_MESSAGE)
 
 
 # Only consulted after observing an exact owner's pending receipt. Walking
@@ -1280,6 +1343,11 @@ async def _guard_observed_retry_holds(
     except Exception as exc:
         log.warning("operation bus: retry receipt preflight unavailable (%s)", type(exc).__name__)
         raise DeadLetterSourceBusy() from None
+
+
+COMMUNITY_PUBLICATION_REVIEW_MESSAGE = (
+    "Итог публикации не подтверждён. Сверьте публикацию в сообществе перед новым запуском."
+)
 
 
 class ProjectPublishReviewRequired(PermissionError):
@@ -1560,6 +1628,24 @@ async def submit(
             if not retry_sources:
                 raise DeadLetterReceiptPending()
             await _guard_observed_retry_holds(pool, owner_id, lineage, retry_sources)
+
+    if lineage and op_type == "community_publish":
+        # Do not let a generic retry or clone treat unconfirmed publication as
+        # missing work. A deliberate new publication still uses its normal path.
+        try:
+            async with asyncio.timeout(_PENDING_RECEIPT_LOOKUP_S):
+                held = await pool.fetchval(
+                    """SELECT EXISTS (
+                         SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+                           AND op_type='community_publish'
+                           AND result->'community_publication_unconfirmed'='true'::jsonb
+                       )""", owner_id, lineage,
+                )
+        except Exception as exc:
+            log.warning("operation bus: community receipt lookup unavailable (%s)", type(exc).__name__)
+            raise DeadLetterSourceBusy() from None
+        if held:
+            raise ProjectPublishReviewRequired(COMMUNITY_PUBLICATION_REVIEW_MESSAGE)
 
     if lineage and await pool.fetchval(
         """SELECT EXISTS (
@@ -3106,24 +3192,49 @@ async def _retry_total_items(pool: asyncpg.Pool, op_id: int, src_total) -> int:
 
 
 async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bool:
-    return bool(await pool.fetchval(
-        """SELECT EXISTS (
-            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
-              AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
-              AND created_at > now() - ($2 * INTERVAL '1 hour')
-        )""", owner_id, hours,
-    ))
+    """Есть ли у владельца сорвавшаяся операция, чей разбор ещё не пришёл.
+
+    Фейлится ЗАКРЫТО (False) намеренно: это подсказка к ответу «повторять
+    нечего», а не замок перед необратимым действием. Блип базы здесь ронял весь
+    `resubmit_unfinished` уже ПОСЛЕ того, как повторять было нечего, — и
+    владелец получал «не удалось повторить» там, где верный ответ «нечего
+    повторять». Наоборот — объявить разбор ожидающимся на сбое — хуже: это
+    запрещает повтор, которого никто не запрещал.
+    """
+    try:
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+                  AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
+                  AND created_at > now() - ($2 * INTERVAL '1 hour')
+            )""", owner_id, hours,
+        ))
+    except Exception as exc:
+        log.warning("has_pending_dead_letter_receipt owner=%s: %s", owner_id, exc)
+        return False
 
 
 async def has_restore_review_hold(pool, owner_id: int, hours: int) -> bool:
-    """Explain an existing hold without making the restored work eligible."""
-    return bool(await pool.fetchval(
-        """SELECT EXISTS (
-            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
-              AND created_at > now() - ($2 * INTERVAL '1 hour')
-              AND starts_with(COALESCE(error_msg, ''), $3::text)
-        )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
-    ))
+    """Объяснить уже стоящий замок, не делая восстановленное пригодным.
+
+    Фейлится ЗАКРЫТО (False) ровно по той же причине, что соседняя подсказка
+    `has_pending_dead_letter_receipt`: её спрашивают, когда повторять УЖЕ
+    нечего, и блип базы здесь ронял весь `resubmit_unfinished` — владелец
+    получал «не удалось повторить» там, где верный ответ «нечего повторять».
+    Наоборот (объявить замок на сбое) хуже: это запрещает повтор, которого
+    никто не запрещал.
+    """
+    try:
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+                  AND created_at > now() - ($2 * INTERVAL '1 hour')
+                  AND starts_with(COALESCE(error_msg, ''), $3::text)
+            )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
+        ))
+    except Exception as exc:
+        log.warning("has_restore_review_hold owner=%s: %s", owner_id, exc)
+        return False
 
 
 async def resubmit_unfinished(
@@ -3153,6 +3264,8 @@ async def resubmit_unfinished(
     rows = await pool.fetch(
         f"""SELECT id, op_type, params, label, total_items FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
+             AND NOT (op_type='community_publish' AND
+               result->'community_publication_unconfirmed' IS NOT DISTINCT FROM 'true'::jsonb)
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
              AND NOT starts_with(COALESCE(error_msg, ''), $3::text)
@@ -3258,6 +3371,8 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
             "Исходная операция ещё не завершена или её итог не подтверждён. "
             "Дождитесь результата перед повтором."
         )}
+    if evidence.get("op_type") == "community_publish" and evidence.get("publication_hold") is True:
+        return {"reason": COMMUNITY_PUBLICATION_REVIEW_MESSAGE}
     if evidence.get("review_required"):
         return {"reason": PROJECT_PUBLISH_REVIEW_MESSAGE}
     if operation["op_type"] == "deploy_network":
@@ -3373,6 +3488,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+        "       (result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold, "
         "       (SELECT COUNT(*) FROM operation_log ol "
         "          WHERE ol.op_id = operation_queue.id AND ol.status='error'"
         + REAL_TARGET_SQL + ") AS err_cnt "

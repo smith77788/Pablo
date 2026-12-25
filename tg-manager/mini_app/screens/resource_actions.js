@@ -151,9 +151,8 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
 }
 
 function openSelectedResourceActions(type, trigger) {
-  const selectors = {account: () => ACC_SEL, bot: () => BOT_SEL, channel: () => CH_SEL};
-  if (!Object.hasOwn(selectors, type)) return;
-  const current = selectors[type];
+  const current = type === 'account' ? () => ACC_SEL : type === 'bot' ? () => BOT_SEL : type === 'channel' ? () => CH_SEL : null;
+  if (!current) return;
   const ids = [...current()];
   const accountScope = type === 'account' ? JSON.stringify(_massSel()) : '';
   const all = type === 'account' && ACC_SEL_ALL_FILTERED;
@@ -191,7 +190,7 @@ function openSelectedResourceActions(type, trigger) {
         ['Снять прокси', guarded(() => runAccMass('detach_proxy'))],
         ['Выйти из всех чатов', guarded(() => runAccMass('leave_all')), danger],
         ['Удалить аккаунты из Infragram', guarded(() => runAccMass('delete')), danger],
-      ]],
+      ].slice(0, exact ? undefined : -1)],
     ];
   } else if (type === 'bot') {
     actions.groups = [['Управление ботами', [
@@ -417,6 +416,9 @@ async function farmSaveProfile(id) {
       name: v('name'), preset: v('preset'), activity: v('act'),
       topic: v('topic'), ai_prompt: v('prompt'), ai_share: parseInt(v('share') || '50', 10),
       schedule_days: parseInt(v('sched') || '0', 10),
+      purpose: v('purpose') || null, language: v('lang') || 'ru',
+      backup_admin: document.getElementById('farm-p-backup')?.checked || null,
+      base_rev: FARM_PROFILE_EDIT?.id ? FARM_PROFILE_EDIT.rev : undefined,
       templates: v('tpl').split(/\n-{3,}\n/).map(s => s.trim()).filter(Boolean),
     });
   }
@@ -431,8 +433,13 @@ async function farmSaveProfile(id) {
     const opts={editorScope,editorActive,noAuthReplay:true};
     const unconfirmed='Результат не подтверждён. Проверьте профили.';
     if(remove){
-      if(!await askConfirm('Удалить профиль? Ресурсы перейдут на средний пресет без заготовок.')||!editorActive())return;
-      const d=await api('/api/miniapp/farm/profiles/'+id,{method:'DELETE',...opts});
+      const heir=row.querySelector('[data-heir]');
+      if(heir&&!heir.value){
+        heir.hidden=false; heir.focus();
+        return toast('Выберите, какой профиль получат ресурсы, и нажмите 🗑 ещё раз');
+      }
+      if(!await askConfirm(heir?'Удалить профиль? Его ресурсы перейдут на «'+heir.selectedOptions[0].text+'».':'Удалить профиль?')||!editorActive())return;
+      const d=await api('/api/miniapp/farm/profiles/'+id+(heir?'?move_to='+heir.value:''),{method:'DELETE',...opts});
       if(!editorActive())return;
       if(d?.ok!==true)throw Error(unconfirmed);
       row.remove();
@@ -449,12 +456,12 @@ async function farmSaveProfile(id) {
     if(!Number.isSafeInteger(saved)||saved<=0||(previous&&previous!==saved))throw Error(unconfirmed);
     if(body!==values()){
       // Keep new edits, but do not create another profile on the next save.
-      if(!previous) FARM_PROFILE_EDIT=r.profile;
+      FARM_PROFILE_EDIT=r.profile;
     }else{
       FARM_PROFILE_EDIT=null;
       farmRender();
     }
-    toast('Профиль сохранён');
+    toast(r.merged?'Профиль сохранён вместе с правками из другого окна':'Профиль сохранён');
     return r;
   } catch(e){if(editorActive())toast(errRu(e,'Изменение не подтверждено. Проверьте профили.'));}
   finally{delete name.dataset.writing;}

@@ -6,7 +6,7 @@
   знания» (`ai_settings.brain_sections`), и хранит их `RETENTION_DAYS` дней;
 * извлекает из обсуждений кандидатов в базу знаний (вопрос-ответ, приём,
   инструкция) — каждый со ссылками на исходные сообщения; в базу кандидат
-  попадает только решением владельца или куратора знаний (`community_agents`);
+  попадает только решением куратора знаний (`community_curator`) или владельца;
 * ищет по базе знаний и сохранённым обсуждениям (лексический поиск по
   основам слов, без внешних сервисов) и отвечает на вопрос участника
   ТОЛЬКО по найденному, с номерами источников;
@@ -164,7 +164,7 @@ async def extract(pool: asyncpg.Pool, com: dict[str, Any], *, max_messages: int 
         data = "\n".join(f"[{n}] {m['author_name'] or 'участник'}: {m['text'][:700]}" for n, m in numbered.items())
         text = await ai_gateway.complete(_EXTRACT.format(section=section, data=data[:14000]),
                                          system="Ты — куратор базы знаний сообщества. Пишешь по-русски, точно, без воды.",
-                                         task=ai_gateway.TASK_BACKGROUND, owner_id=com["owner_id"],
+                                         local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=com["owner_id"],
                                          max_tokens=2500, temperature=0.2, timeout=90)
         if text is None:
             continue
@@ -297,7 +297,7 @@ async def answer(pool: asyncpg.Pool, com: dict[str, Any], question: str, *,
         return {"answer": "", "sources": [], "found": False}
     text = await ai_gateway.complete(_ANSWER.format(q=question[:500], src=_sources_block(found)),
                                      system="Ты — справочная сообщества. Отвечаешь только по источникам.",
-                                     task=task or ai_gateway.TASK_ASSISTANT, owner_id=com["owner_id"],
+                                     local_only=True, task=task or ai_gateway.TASK_ASSISTANT, owner_id=com["owner_id"],
                                      max_tokens=ANSWER_TOKENS, temperature=0.1, timeout=60)
     if not text:
         return {"answer": "", "sources": found, "found": True, "ai": False}
@@ -424,7 +424,7 @@ async def check_conflicts(pool: asyncpg.Pool, com: dict[str, Any], *, limit: int
                   "рекомендациях? Ответь JSON: {\"conflict\": true|false, \"note\": \"в чём именно\"}.\n\n"
                   f"ДАННЫЕ:\n<<<\nА: {p['a']['title']}\n{p['a']['body'][:1500]}\n\n"
                   f"Б: {p['b']['title']}\n{p['b']['body'][:1500]}\n>>>")
-        text = await ai_gateway.complete(prompt, task=ai_gateway.TASK_BACKGROUND, owner_id=com["owner_id"],
+        text = await ai_gateway.complete(prompt, local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=com["owner_id"],
                                          max_tokens=300, temperature=0.0, timeout=40)
         m = re.search(r"\{.*\}", text or "", re.S)
         try:

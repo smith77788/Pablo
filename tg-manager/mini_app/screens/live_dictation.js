@@ -1,5 +1,5 @@
-// Web Speech API: распознавание браузером, только по явному нажатию.
-// Источник: https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition
+// Web Speech API: только подтверждённое локальное распознавание.
+// https://w3c.github.io/speech-api/ — processLocally + available()
 // Маленький держатель состояния остаётся в старте, ядро загружается по обращению.
 function _liveDictationStore() {
   return _liveDictationStore.state || (_liveDictationStore.state = {api:null});
@@ -23,7 +23,7 @@ function liveDictationCancel(text) {
 function liveDictationSpeak(name) {
   const editor = name === 'vault' ? document.getElementById('vchatInput')
     : name === 'inbox' ? _ibEl('ibReplyText') : null;
-  if (editor) { liveDictationCancel(); return openMimvox(editor.value); }
+  if (editor) { liveDictationCancel(); return openMimvox(); }
 }
 window.liveDictationControls = liveDictationControls;
 window.liveDictationStart = liveDictationStart;
@@ -32,13 +32,15 @@ window.liveDictationCancel = liveDictationCancel;
 
 function createLiveDictationCore() {
   'use strict';
-  let active = null;
+  let active = null, pending = null, epoch = 0;
   function recognitionClass() {
     const policy = document.permissionsPolicy || document.featurePolicy;
     try {
       if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('microphone')) return null;
     } catch (_) { /* Старый/неизвестный Policy API не определяет доступность. */ }
-    return window.SpeechRecognition || window.webkitSpeechRecognition;
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    return Recognition && Recognition.prototype && "processLocally" in Recognition.prototype &&
+      typeof Recognition.available === "function" ? Recognition : null;
   }
   function context(name) {
     if (name !== 'vault' && name !== 'inbox') return null;
@@ -52,6 +54,7 @@ function createLiveDictationCore() {
     const now = context(s.name);
     return active === s && now && !now.readonly && now.peer === s.peer &&
       now.editor === s.editor && now.el(s.name + 'Dictation') === s.host &&
+      (typeof TK === 'undefined' ? null : TK) === s.proof &&
       s.editor.isConnected && s.editor.getClientRects().length > 0 &&
       !s.editor.disabled && !s.editor.readOnly && s.editor.value === s.expected;
   }
@@ -79,15 +82,20 @@ function createLiveDictationCore() {
     if (abort) { try { s.rec.abort(); } catch (_) {} }
   }
   function cancel(text) {
+    epoch++;
+    if (pending) {
+      const check = pending; pending = null;
+      buttons(check, false); status(check, text || 'Проверка локальной диктовки отменена.');
+    }
     if (active) finish(active, text || 'Диктовка отменена. Уже добавленный текст можно редактировать.', true);
   }
   function controls(name) {
     if (name !== 'vault' && name !== 'inbox') return '';
-    const available = !!recognitionClass() && window.isSecureContext !== false;
+    const available = !!recognitionClass() && window.isSecureContext === true;
     return `<div id="${name}Dictation" style="min-width:0;max-width:100%;margin-top:6px;overflow-wrap:anywhere">
       <div style="font-size:var(--fs-xs);color:var(--hint)">${available
-        ? 'Диктовка браузера, не Telegram AI. Звук может обрабатывать внешняя служба браузера; доступ к микрофону запросит браузер. Текст остаётся черновиком.'
-        : 'Диктовка недоступна в этом браузере. Введите текст или используйте голосовой ввод клавиатуры.'}</div>
+        ? 'Диктовка только на устройстве, если установлен локальный русский язык. Проверим наличие перед микрофоном. Текст остаётся черновиком.'
+        : 'Локальная диктовка недоступна в этом браузере. Введите текст вручную.'}</div>
       ${available ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
       <button type="button" class="btn btn-s" data-dictation-start style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationStart('${name}')">🎙 Диктовать</button>
       <button type="button" class="btn btn-s" data-dictation-session hidden style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationStop()">Остановить</button>
@@ -96,18 +104,49 @@ function createLiveDictationCore() {
       <button type="button" class="btn btn-s" style="min-height:44px;margin-top:4px" onclick="liveDictationSpeak('${name}')">🎙 Озвучить черновик</button>
       <div data-dictation-interim aria-label="Промежуточный текст диктовки" style="font-size:var(--fs-sm);color:var(--hint);white-space:pre-wrap"></div></div>`;
   };
-  function start(name) {
+  async function start(name) {
     cancel();
+    const request = epoch;
     const c = context(name), Recognition = recognitionClass();
     if (!c || !c.editor || !c.peer || c.readonly) return;
     const host = c.el(name + 'Dictation');
     if (!host) return;
     const hint = text => { const n = host.querySelector('[data-dictation-status]'); if (n) n.textContent = text; };
-    if (!Recognition || window.isSecureContext === false) { hint('Диктовка недоступна в этом браузере. Введите текст вручную.'); return; }
-    if (navigator.onLine === false) { hint('Нет сети. Диктовка браузера может требовать подключение. Введите текст вручную.'); return; }
+    if (!Recognition || window.isSecureContext !== true) { hint('Локальная диктовка недоступна. Введите текст вручную.'); return; }
+    const expected = c.editor.value;
+    const proof = typeof TK === 'undefined' ? null : TK;
+    const current = () => {
+      const now = context(name);
+      return request === epoch && now && !now.readonly && now.peer === c.peer && now.editor === c.editor &&
+        now.el(name + 'Dictation') === host && c.editor.isConnected && c.editor.getClientRects().length > 0 &&
+        !c.editor.disabled && !c.editor.readOnly && c.editor.value === expected && !document.hidden &&
+        (typeof TK === 'undefined' ? null : TK) === proof;
+    };
+    if (!current()) return;
+    const check = pending = {host};
+    buttons(check, true); hint('Проверяем наличие локальной модели…');
+    let local, checkTimer;
+    try {
+      local = await Promise.race([Recognition.available({langs:['ru-RU'],processLocally:true}),
+        new Promise(resolve => {checkTimer = setTimeout(() => resolve(null), 5000);})]);
+    } catch (_) { if (current()) hint('Не удалось подтвердить локальную модель. Введите текст вручную.'); return; }
+    finally {
+      clearTimeout(checkTimer);
+      if (pending === check) { pending = null; buttons(check, false); }
+    }
+    if (!current()) {
+      if (request === epoch && context(name)?.el(name + 'Dictation') === host) hint('Проверка отменена: редактор или черновик изменился.');
+      return;
+    }
+    if (local !== 'available') { hint('Локальная модель русского языка недоступна. Введите текст вручную.'); return; }
     let rec;
-    try { rec = new Recognition(); } catch (_) { hint('Не удалось запустить диктовку браузера. Введите текст вручную.'); return; }
-    const s = {name, editor: c.editor, peer: c.peer, host, expected: c.editor.value, rec, listening: false, timer: null, finalIndexes: new Set()};
+    try {
+      rec = new Recognition();
+      rec.processLocally = true;
+      if (rec.processLocally !== true) throw new Error('local recognition unavailable');
+    } catch (_) { hint('Не удалось подтвердить локальную диктовку. Введите текст вручную.'); return; }
+    if (!current()) return;
+    const s = {name, editor: c.editor, peer: c.peer, host, proof, expected: c.editor.value, rec, listening: false, timer: null, finalIndexes: new Set()};
     s.observer = new MutationObserver(() => { if (!valid(s)) finish(s, 'Диктовка остановлена: редактор или диалог изменился.', true); });
     s.onInput = () => { if (!valid(s)) finish(s, 'Диктовка остановлена: черновик изменился.', true); };
     active = s;
@@ -141,16 +180,20 @@ function createLiveDictationCore() {
     rec.onerror = event => {
       const messages = {'not-allowed':'Нет разрешения на микрофон. Разрешите доступ в настройках браузера или введите текст.',
         'service-not-allowed':'Служба распознавания недоступна в этом браузере.', 'audio-capture':'Микрофон недоступен.',
-        'network':'Не удалось связаться со службой распознавания браузера.', 'no-speech':'Речь не распознана. Можно повторить диктовку.',
+        'network':'Локальное распознавание недоступно. Внешняя передача запрещена.', 'no-speech':'Речь не распознана. Можно повторить диктовку.',
         'language-not-supported':'Браузер не поддерживает распознавание русского языка.'};
       finish(s, messages[event.error] || 'Диктовка прервана браузером. Введите текст или повторите.', true);
     };
     rec.onend = () => finish(s, 'Диктовка завершена. Проверьте и отредактируйте черновик перед отправкой.', false);
     // Не оставляем незавершённый запрос разрешения или микрофон без ограничения.
     s.timer = setTimeout(() => finish(s, 'Диктовка остановлена по времени. При необходимости запустите снова.', true), 120000);
-    try { rec.start(); } catch (_) { finish(s, 'Не удалось запустить диктовку браузера. Введите текст вручную.', true); }
+    try {
+      if (rec.processLocally !== true) throw new Error('local recognition unavailable');
+      rec.start();
+    } catch (_) { finish(s, 'Не удалось запустить локальную диктовку. Введите текст вручную.', true); }
   };
   function stop() {
+    if (pending) { cancel(); return; }
     const s = active;
     if (!s) return;
     if (!valid(s)) { cancel(); return; }
@@ -161,8 +204,7 @@ function createLiveDictationCore() {
   };
   window.addEventListener('pagehide', () => cancel());
   // Системное окно разрешения может забрать фокус до onstart.
-  window.addEventListener('blur', () => { if (active && active.listening) cancel(); });
-  window.addEventListener('offline', () => cancel('Диктовка остановлена: нет сети.'));
+  window.addEventListener('blur', () => { if (pending || (active && active.listening)) cancel(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
   return {controls, start, stop, cancel};
 }

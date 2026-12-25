@@ -35,6 +35,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _obus, _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _warmup_bulk_core, alive_accounts, bad_body_response, log,
     )
+    from services.mini_app_find import like_or_all
     from services import account_status as _acc_status
     from services.security import (
         validate_integer, validate_string,
@@ -789,22 +790,8 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 return None
 
-        # Подсказка на случай пустого журнала: сразу после обновления записей
-        # ещё нет, а вопрос «почему флот молчит» уже есть. Самая частая причина
-        # отвечается без единого хода — писать нечем, ключа ИИ нет.
-        hint = ""
-        if not any(r["status"] == "ok" for r in rows):
-            try:
-                from services import ai_claude
-                from services.ai_providers import configured_providers
-
-                if not (ai_claude.enabled() or configured_providers()):
-                    from services.ai_providers import ai_missing_hint
-                    from services.mini_app_api import _is_admin
-                    hint = ai_missing_hint("флот вступает в чат, но писать ему нечем",
-                                           admin=_is_admin(uid))
-            except Exception:
-                log.debug("chatwarmup_detail: статус ИИ недоступен", exc_info=True)
+        # Старые успешные ходы не доказывают, что сейчас локальная модель доступна.
+        hint = chat_warmup.privacy_reason()
 
         # Живая проверка тех же гейтов, что отказывают ходу: ответ нужен в ту
         # секунду, когда владелец открыл экран, а не после следующего хода.
@@ -878,11 +865,11 @@ def setup_routes(app: web.Application, pool) -> None:
             SELECT id, phone, first_name, username FROM tg_accounts
              WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL
                AND {_acc_status.sql_not_dead()}
-               AND ($4 = '' OR first_name ILIKE '%' || $4 || '%'
-                            OR username ILIKE '%' || $4 || '%'
-                            OR phone ILIKE '%' || $4 || '%')
+               AND ($4 = '' OR first_name ILIKE $4 ESCAPE '\\'
+                            OR username ILIKE $4 ESCAPE '\\'
+                            OR phone ILIKE $4 ESCAPE '\\')
              ORDER BY trust_score DESC NULLS LAST, added_at, id
-             LIMIT $2 OFFSET $3""", uid, limit, offset, q)
+             LIMIT $2 OFFSET $3""", uid, limit, offset, like_or_all(q))
         rows = rows or []
         # Итог считается ПОД ТЕМ ЖЕ запросом: иначе «найдено 3 из 412»
         # отвечало бы на другой вопрос, чем список под ним.
@@ -890,9 +877,9 @@ def setup_routes(app: web.Application, pool) -> None:
             "SELECT COUNT(*) FROM tg_accounts "
             "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
             "AND " + _acc_status.sql_not_dead() + " "
-            "AND ($2 = '' OR first_name ILIKE '%' || $2 || '%' "
-            "             OR username ILIKE '%' || $2 || '%' "
-            "             OR phone ILIKE '%' || $2 || '%')", uid, q)
+            "AND ($2 = '' OR first_name ILIKE $2 ESCAPE '\\' "
+            "             OR username ILIKE $2 ESCAPE '\\' "
+            "             OR phone ILIKE $2 ESCAPE '\\')", uid, like_or_all(q))
         total = max(int(total or 0), offset + len(rows))
         from services import chat_warmup
         avail = await chat_warmup.fleet_availability(

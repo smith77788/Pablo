@@ -143,8 +143,16 @@ def test_history_export_speaks_russian():
 def test_card_screen_shows_what_was_launched():
     body = js_function("openOpDetail")
     assert "params_view" in body and "Параметры запуска" in body
-    assert "_opDetLiveHtml(o)" in body
-    # The card delegates both export buttons to the proof-scoped module.
+    # 13.12.2026: время карточка считает сама (отмена пишет finished_at до
+    # завершения исполнителя, и серверный duration_s такую операцию
+    # подписывал бы неверно) — счёт переехал в `_opSnapshotTiming`, а
+    # проверка искала его в теле openOpDetail и перестала видеть живой код.
+    assert "_opDetLiveHtml(o)" in body, "живая часть карточки больше не собирается"
+    assert "_opSnapshotTiming(" in js_function("_opDetLiveHtml"), (
+        "карточка больше не считает время")
+    timing = js_function("_opSnapshotTiming")
+    assert "started_at" in timing and "finished_at" in timing
+    # Обе кнопки выгрузки журнала делегированы модулю со скоупом доказательства.
     assert 'data-journal-csv="all"' in body and 'data-journal-csv="errors"' in body
     assert "_opJournalExports(panel, scope)" in body
     journal_export = js_function("_opJournalExports")

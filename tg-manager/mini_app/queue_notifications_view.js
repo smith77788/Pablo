@@ -157,7 +157,21 @@ export async function renderWarmupSummary(revision) {
     if (sel) sel.value = 'chat_warmup';
     window.onOpsType('chat_warmup');
   };
-  const nodes = ((d && d.sessions) || []).map(s => warmupRow(s, open));
+  const sessions = (d && d.sessions) || [];
+  const nodes = sessions.map(s => warmupRow(s, open));
   if (nodes.length) nodes.unshift(wEl('p', 'Прогрев в чатах за сутки', 'sub'));
+  // Сводка нарочно короткая — пять строк над списком. Но молчать про остальные
+  // нельзя: при десятке активных сессий экран показывал пять и выглядел как
+  // «вот все». Остаток назван, и тап по нему открывает ходы прогрева целиком.
+  const total = Number((d && d.total) || sessions.length);
+  if (total > sessions.length) {
+    const rest = wEl('div', 'Ещё сессий: ' + wnf.format(total - sessions.length)
+                            + ' — открыть все ходы прогрева', 'li-sub');
+    rest.style.cssText = 'padding:9px 14px;cursor:pointer;color:var(--link,#3b82f6)';
+    rest.setAttribute('role', 'button');
+    rest.tabIndex = 0;
+    rest.addEventListener('click', open);
+    nodes.push(rest);
+  }
   box.replaceChildren(...nodes);
 }

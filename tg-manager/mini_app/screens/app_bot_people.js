@@ -441,7 +441,7 @@ async function openReferral() {
 // ── Выплата заработанной комиссии ───────────────────────────────
 function refPayoutRender() {
   const b = (REF_PAYOUT && REF_PAYOUT.balance) || {};
-  const reqs = (REF_PAYOUT && REF_PAYOUT.requests) || [];
+  const reqs = REF_PAY_ROWS;
   const usd = v => '$' + Number(v || 0).toFixed(2).replace('.', ',');
   const avail = Number(b.available || 0), minUsd = Number(b.min_usd || 10);
   const open = reqs.find(r => r.status === 'pending' || r.status === 'approved');
@@ -466,20 +466,27 @@ function refPayoutRender() {
   }
   const done = reqs.filter(r => r.status === 'paid' || r.status === 'rejected');
   if (done.length) {
-    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок</div><div class="lst">`
-      + done.slice(0, 10).map(r => `<div class="row"><div class="row-body">
+    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок · ${num(done.length)} из ${num(REF_PAY_TOTAL)}</div><div class="lst">`
+      + done.map(r => `<div class="row"><div class="row-body">
           <div class="row-name">${usd(r.amount_usd)} · ${esc(r.status_ru || '')}</div>
           <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')}${
             r.processed_at ? ' · ' + ago(r.processed_at) : ''}${
             r.admin_note ? ' · ' + esc(r.admin_note) : ''}</div></div></div>`).join('')
-      + `</div>`;
+      + `</div>`
+      + moreBtn(REF_PAY_ROWS.length, REF_PAY_TOTAL, 'loadRefPayouts(true)');
   }
   txt('referralPayout', h);
 }
 
-async function loadRefPayouts() {
+async function loadRefPayouts(more) {
+  // Долистывание идёт смещением, а не растущим limit: потолок ручки — 200,
+  // и «показать ещё» ростом предела молча упёрлось бы в него навсегда.
+  if (!more) { REF_PAY_ROWS = []; REF_PAY_TOTAL = 0; }
   try {
-    REF_PAYOUT = await api('/api/miniapp/referral/payouts');
+    const d = await api('/api/miniapp/referral/payouts?limit=20&offset=' + REF_PAY_ROWS.length);
+    REF_PAYOUT = d;
+    REF_PAY_ROWS = REF_PAY_ROWS.concat(listOf(d, 'requests'));
+    REF_PAY_TOTAL = Number(totalOf(d, REF_PAY_ROWS));
     refPayoutRender();
   } catch(e) { txt('referralPayout', errHtml(errRu(e), 'loadRefPayouts()')); }
 }
@@ -996,11 +1003,13 @@ function giftsTransferStart() {
   gtLoadSaved();
 }
 
-async function gtLoadSaved() {
+async function gtLoadSaved(more) {
+  if (!more) { GIFT_RECIPS = []; GIFT_RECIPS_TOTAL = 0; }
   try {
-    const d = await api('/api/miniapp/gifts/recipients?limit=' + GIFT_RECIPS_LIMIT);
-    GIFT_RECIPS = listOf(d,'recipients');
-    const gtTotal = totalOf(d, GIFT_RECIPS);
+    const d = await api('/api/miniapp/gifts/recipients?limit=100&offset=' + GIFT_RECIPS.length);
+    GIFT_RECIPS = GIFT_RECIPS.concat(listOf(d,'recipients'));
+    GIFT_RECIPS_TOTAL = Number(totalOf(d, GIFT_RECIPS));
+    const gtTotal = GIFT_RECIPS_TOTAL;
     if (!GIFT_RECIPS.length) { txt('gtSaved',''); return; }
     // `moreBtn` сам печатает «показать ещё · N из M» — число владелец видит,
     // а не догадывается, что список кончился.
@@ -1039,8 +1048,7 @@ async function gtDelSaved(n, el) {
 function gtShowAllSaved() {
   // Передача подарка необратима: выбрать не того получателя из-за того, что
   // нужный не влез в страницу, дороже лишнего запроса.
-  GIFT_RECIPS_LIMIT = 500;
-  gtLoadSaved();
+  gtLoadSaved(true);
 }
 
 function gtPickSaved(n) {

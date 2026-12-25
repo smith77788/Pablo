@@ -20,7 +20,7 @@ from services.app_links import app_route
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from services import channel_admin as ca
 
@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 _POLL_INTERVAL_S = 60.0
 _BATCH = 20  # каналов на шаг за такт: ИИ и Telegram медленные, не держим цикл
 _NEWS_SCAN_BATCH = 12
+_NEWS_CANDIDATES = 300
 _NEWS_SCAN_CONCURRENCY = 4
 # Каналов, которым за такт пишутся посты впрок (каждому — одно обращение к ИИ
 # на пачку из ca._PREWRITE_BATCH постов). Очередь — по срочности: первым идёт
@@ -52,7 +53,9 @@ async def _rows(pool, where: str, *args) -> list[dict]:
     rows = await pool.fetch(
         f"SELECT {ca._ADMIN_COLS} FROM va_channel_admin WHERE enabled "
         f"AND {_NOT_TG_BLOCKED} AND {where} "
-        f"LIMIT {_BATCH}", *args)
+        # Самые просроченные первыми: без порядка при сотнях каналов одни и те же
+        # могли ждать очереди неограниченно долго.
+        f"ORDER BY next_post_at NULLS FIRST, id LIMIT {_BATCH}", *args)
     return [dict(r) for r in rows or []]
 
 
@@ -70,7 +73,8 @@ async def _draft_live_news(pool, bot, admin: dict) -> bool:
         "SELECT count(*) FROM va_admin_drafts WHERE owner_id=$1 AND channel_id=$2 AND status='pending'",
         owner_id, channel_id,
     )
-    if pending:
+    is_auto = str(admin.get("publish_mode")) == "auto"
+    if pending and not is_auto:
         return False
     # Прошлый пост канала ещё в очереди публикации. Антидубль и дневной
     # предел смотрят только на ВЫШЕДШИЕ посты, а один сюжет приходит из
@@ -86,7 +90,8 @@ async def _draft_live_news(pool, bot, admin: dict) -> bool:
             return False
     published = await pool.fetchval(
         "SELECT count(*) FROM va_channel_posts WHERE owner_id=$1 AND channel_key=$2 "
-        "AND published_at > now() - interval '24 hours'", owner_id, str(channel_id),
+        "AND published_at >= $3", owner_id, str(channel_id),
+        ca.local_day_start(admin, datetime.now(timezone.utc)),
     )
     if int(published or 0) >= int(admin.get("posts_per_day") or 1):
         return False
@@ -103,7 +108,6 @@ async def _draft_live_news(pool, bot, admin: dict) -> bool:
     if not events:
         return False
     event_ids = [int(event["id"]) for event in events]
-    is_auto = str(admin.get("publish_mode")) == "auto"
     try:
         draft = await ca.write_post(pool, owner_id, channel_id,
                                     news_events=list(events), autonomous=is_auto)
@@ -147,6 +151,15 @@ async def _draft_live_news(pool, bot, admin: dict) -> bool:
                                f"Новостной пост из {len(events)} сигналов опубликован "
                                f"автономно, операция №{op_id}{src_note}")
             return True
+        if is_auto and pending:
+            # Автономный канал не копит стопку забракованных черновиков.
+            await pool.execute(
+                "UPDATE va_news_inbox SET status='expired', claimed_at=NULL, updated_at=now() "
+                "WHERE id=ANY($1::bigint[]) AND owner_id=$2 AND channel_id=$3",
+                event_ids, owner_id, channel_id)
+            await ca.log_event(pool, owner_id, channel_id, "skipped",
+                               "Новость не прошла редактора и пропущена: " + "; ".join(draft.reasons[:3]))
+            return False
         if sources:
             draft.reasons.append("Сигналы для проверки: " + "; ".join(sources[:3]))
         # Draft and consumed inbox rows commit together: a crash cannot make the
@@ -163,6 +176,15 @@ async def _draft_live_news(pool, bot, admin: dict) -> bool:
         await ca.log_event(pool, owner_id, channel_id, "draft",
                            f"Новостной черновик из {len(events)} новых сигналов отправлен владельцу")
         return True
+    except (ca.AiBusy, ca.AiPrivacyBlocked) as exc:
+        # Лимит или приватность — не попытка: сигнал вернётся в очередь и не сгорит за три минуты.
+        await pool.execute(
+            "UPDATE va_news_inbox SET status='pending', attempts=GREATEST(attempts-1,0), "
+            "claimed_at=NULL, updated_at=now() WHERE id=ANY($1::bigint[]) AND owner_id=$2 "
+            "AND channel_id=$3 AND status='drafting'", event_ids, owner_id, channel_id)
+        if isinstance(exc, ca.AiPrivacyBlocked):
+            await ca._privacy_hold(pool, admin, str(exc))
+        return False
     except Exception:
         log.exception("channel_admin_runner: live news draft failed ch=%s", channel_id)
         await pool.execute(
@@ -197,8 +219,10 @@ async def _scan_live_news(pool, bot) -> dict:
         "FROM va_reference_channels r WHERE r.owner_id=a.owner_id "
         "AND r.channel_id=a.channel_id AND r.kind='competitor') NULLS FIRST, "
         "a.owner_id, a.channel_id "
-        f"LIMIT {_NEWS_SCAN_BATCH}"
+        f"LIMIT {_NEWS_CANDIDATES}"
     )
+    # SQL отбирает грубо, решает общее правило: «новостройки» — не новости.
+    rows = [row for row in rows if ca.is_news_channel(dict(row))][:_NEWS_SCAN_BATCH]
     if not rows:
         return {"scanned": 0, "drafts": 0}
 
@@ -216,6 +240,9 @@ async def _scan_live_news(pool, bot) -> dict:
                     pool, admin["owner_id"], admin["channel_id"], refs,
                     force=True, enqueue_events=True,
                 )
+                now = datetime.now(timezone.utc)
+                if ca.into_window(now, admin) != now:
+                    return 1, 0  # часы публикаций канала действуют и для новостей
                 return 1, int(await _draft_live_news(pool, bot, admin))
             except Exception:
                 log.exception("channel_admin_runner: news scan failed ch=%s", admin["channel_id"])
@@ -249,6 +276,8 @@ async def run_once(pool, bot, *, now: datetime | None = None) -> dict:
         try:
             await ca.setup_channel(pool, a["owner_id"], a["channel_id"])
             stats["setup"] += 1
+        except ca.AiPrivacyBlocked as e:
+            await _safe("setup privacy hold", ca._privacy_hold(pool, a, str(e)))
         except ca.AiBusy as e:
             # Лимит ИИ — не сбой канала: без счётчика неудач и тревоги владельцу,
             # настройка повторится, когда отметка устареет (условие выше).
@@ -259,6 +288,9 @@ async def run_once(pool, bot, *, now: datetime | None = None) -> dict:
             reason = str(e) if isinstance(e, ca.ChannelAdminError) else f"настройка не удалась: {e}"
             await _safe("setup fail", ca._fail(pool, bot, a, reason[:300],
                                                retry_in=_td(minutes=30)))
+
+    from services import channel_checkup
+    await _safe("channel checkups", channel_checkup.tick(pool, bot))
 
     try:
         news_stats = await _scan_live_news(pool, bot)
@@ -271,6 +303,13 @@ async def run_once(pool, bot, *, now: datetime | None = None) -> dict:
         await _safe("check publish", ca.check_last_publish(pool, bot, a))
 
     for a in await _rows(pool, "setup_done AND next_post_at IS NOT NULL AND next_post_at <= $1", now):
+        opens = ca.into_window(now, a, grace=timedelta(minutes=30))
+        if opens != now:
+            # Простой процесса дотянул слот до ночи — ждём начала дня публикаций.
+            await _safe("wait window", pool.execute(
+                "UPDATE va_channel_admin SET next_post_at=$2 WHERE id=$1 "
+                "AND next_post_at IS NOT DISTINCT FROM $3", a["id"], opens, a["next_post_at"]))
+            continue
         if not await _claim(pool, a, now):
             continue
         try:
@@ -334,7 +373,6 @@ async def _prewrite_pass(pool, now: datetime) -> int:
     моделей делится между каналами по срочности, а не «кто первый в цикле».
     Все модели на паузе — проход останавливается до следующего такта.
     """
-    from datetime import timedelta
     rows = await pool.fetch(
         "SELECT p.owner_id, p.channel_id, MIN(p.slot_at) AS first_slot "
         "FROM va_admin_plan p JOIN va_channel_admin a "
@@ -349,7 +387,7 @@ async def _prewrite_pass(pool, now: datetime) -> int:
     for r in rows or []:
         try:
             written += await ca.prewrite(pool, int(r["owner_id"]), int(r["channel_id"]), now=now)
-        except ca.AiBusy:
+        except (ca.AiBusy, ca.AiPrivacyBlocked):
             break
         except Exception:
             log.exception("channel_admin_runner: посты впрок для канала %s", r["channel_id"])
@@ -357,7 +395,6 @@ async def _prewrite_pass(pool, now: datetime) -> int:
 
 
 def _td(**kw):
-    from datetime import timedelta
     return timedelta(**kw)
 
 
@@ -399,7 +436,9 @@ async def _daily_reports(pool, bot) -> int:
         rows = await pool.fetch(
             "SELECT a.channel_id, a.last_error, "
             "(SELECT MAX(title) FROM managed_channels mc WHERE mc.owner_id=a.owner_id "
-            " AND mc.channel_id=a.channel_id) AS title "
+            " AND mc.channel_id=a.channel_id) AS title, "
+            "(SELECT count(*) FROM va_admin_drafts d WHERE d.owner_id=a.owner_id "
+            " AND d.channel_id=a.channel_id AND d.status='pending') AS pending_drafts "
             "FROM va_channel_admin a WHERE a.owner_id=$1 AND a.enabled AND a.setup_done",
             owner_id)
         items = []
@@ -410,6 +449,7 @@ async def _daily_reports(pool, bot) -> int:
                 log.debug("daily report item failed", exc_info=True)
                 continue
             rep["last_error"] = r["last_error"] or ""
+            rep["pending_drafts"] = int(r.get("pending_drafts") or 0)
             items.append((r["title"] or str(r["channel_id"]), rep))
         if not items:
             # Слать нечего — помечаем на сутки, чтобы не перебирать каждую минуту.

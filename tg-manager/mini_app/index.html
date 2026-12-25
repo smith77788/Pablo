@@ -426,6 +426,10 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
 @keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .sb{padding-bottom:calc(var(--tab-h) + var(--safe-b) + 16px)}
 .sub-sb{padding-bottom:28px}
+/* Пока видна плавающая кнопка «наверх» (42px над таббаром), экрану нужен
+   запас снизу: иначе последняя строка списка лежит под ней. */
+.screen.ux-topspace .sb{padding-bottom:calc(var(--tab-h) + var(--safe-b) + 72px)}
+.screen.ux-topspace .sub-sb{padding-bottom:124px} /* вложенный экран прячет таббар, поэтому запас считается от низа окна: кнопка стоит на 72px и сама 42px высотой */
 /* Содержимое не должно начинаться вплотную к шапке: замер по всем экранам
    показал разброс от 0 до 40px. Восемь пикселей сверху телу экрана и
    вдвое меньший верхний отступ у первого заголовка раздела выравнивают ритм. */
@@ -453,6 +457,13 @@ html.tg-back .hdr > .back{display:none}
 /* На совсем узких экранах этот запас не по карману: заголовку остаётся меньше
    его минимума и шапка вылезает за край. Там кнопка ужимается как обычная. */
 @media (max-width:319px){.hdr-meta > .btn{min-width:88px}}
+/* ДВЕ кнопки в шапке — запас в 112px на каждую не влезает ни в какой телефон:
+   на экране «Шаблоны» («📚 Библиотека» + «+ Создать») правый край уезжал на
+   376px при ширине 360, то есть главное действие было обрезано. Поймано
+   измерителем зон нажатия 14.12.2026 — он эти переполнения СЧИТАЛ и не
+   печатал, поэтому их никто не видел. Там, где кнопок больше одной, запас
+   снимается: подпись умещается в две строки, а экран — в экран. */
+.hdr-meta:has(> .btn + .btn) > .btn{min-width:0;padding-left:10px;padding-right:10px;white-space:normal}
 /* 360px: две текстовые кнопки в шапке («📚 Библиотека» + «+ Создать»)
    вылезали за вьюпорт (right=376). Сжимаем padding/min-width, иначе
    хаптическая зона и горизонтальный скролл на узком телефоне. */
@@ -1092,7 +1103,15 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;flex:0 0 auto}
    ряды выбора, что и фильтры, — там перенос уже сделан. */
 .lf-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 8px}
 .lf-chips::-webkit-scrollbar{display:none}
-.lf-chip{flex:none;cursor:pointer;font-size:var(--fs-sm);min-height:34px;display:inline-flex;align-items:center;padding:6px 12px;border-radius:20px;border:1.5px solid rgba(var(--fg-rgb),.12);background:rgba(var(--fg-rgb),.04);color:var(--text);white-space:nowrap}
+/* Длинная подпись чипа РАНЬШЕ уезжала за правый край экрана: `flex:none` +
+   `white-space:nowrap` не давали ему ни сжаться, ни перенестись, а полоса
+   чипов не прокручивается (`flex-wrap:wrap`), поэтому хвост текста просто
+   пропадал — и не как «…», а бесследно. Подписи приходят С СЕРВЕРА (срез
+   списка каналов, исходы шага операции, источники в «Новых людях»), так что
+   их длину фронт не знает. Теперь чип не шире экрана и при нужде переносит
+   текст: он становится выше, зато виден целиком. Обрезать молча нельзя —
+   это то же «часть выдана за целое». */
+.lf-chip{flex:none;max-width:100%;cursor:pointer;font-size:var(--fs-sm);min-height:34px;display:inline-flex;align-items:center;padding:6px 12px;border-radius:20px;border:1.5px solid rgba(var(--fg-rgb),.12);background:rgba(var(--fg-rgb),.04);color:var(--text);white-space:normal;overflow-wrap:anywhere;text-align:center}
 .lf-chip.on{border-color:var(--accent);background:var(--accent-soft-2)}
 .lst-more{padding:2px 16px 10px}
 .lst-more-note{font-size:var(--fs-sm);color:var(--hint);text-align:center;padding:6px 8px 8px;line-height:1.45}
@@ -1111,8 +1130,6 @@ input,select,textarea{font-family:inherit}
 select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%237a8ba1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px;padding-right:32px}
 .sel{width:100%;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-base);-webkit-appearance:none;appearance:none}
 .sel:focus{border-color:var(--accent)}
-.btn-mini{padding:5px 10px;font-size:var(--fs-sm);min-width:0}
-.btn-mini-s{padding:5px 8px;font-size:var(--fs-sm)}
 /* Один вид поля на всё приложение: var(--radius), рамка 1px --border-input,
    заливка --bg3. Раньше видов было пять (.field input, .inp, .sel, .input-bc,
    .inp-s) — разный радиус, разная толщина рамки и три разные заливки.
@@ -1213,11 +1230,11 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:var(--fs-md);color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
-.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;transition:transform .18s var(--spring),box-shadow .2s var(--ease),border-color .2s,background .2s;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
-.mgmt-tile:active{transform:translateY(1px) scale(.95);box-shadow:var(--shadow-lg);border-color:var(--border-strong);background:var(--bg3)}
+.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
+.mgmt-tile:active{border-color:var(--border-strong)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
-.mgmt-tile-ico{position:relative;font-size:21px;line-height:1;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;color:var(--c-teal);box-shadow:inset 0 0 0 1px rgba(var(--fg-rgb),.05)}
+.mgmt-tile-ico{position:relative;font-size:21px;line-height:1;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;color:var(--c-teal)}
 .mgmt-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .mgmt-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
 .mgmt-tile-ico>*:not(svg){position:relative;z-index:1}
@@ -1379,12 +1396,14 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .filter-chips{display:flex;flex-wrap:wrap;gap:6px;padding:4px 16px 6px}
 .filter-chips::-webkit-scrollbar{display:none}
 /* Вкладки модуля из нескольких экранов (SCREEN_MODULES): одной строкой с прокруткой, а не переносом. */
-.mod-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-top:2px;padding-bottom:8px}
+/* Край ленты тает: видно, что вкладки продолжаются. Отступ справа 40px — чтобы
+   докрученная до конца последняя вкладка читалась целиком. */
+.mod-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;mask:linear-gradient(90deg,#000 90%,#0000)}
 /* Вкладки модуля — как папки в Telegram: текст без плашек, у выбранной —
    цвет акцента и скруглённая полоса снизу, под рядом тонкий разделитель.
    Чипы-плашки здесь путались с фильтрами, которые стоят строкой ниже:
    было не понять, где переключение раздела, а где отбор внутри него. */
-.mod-tabs{gap:0;padding:0 8px;margin:0 0 8px;border-bottom:1px solid var(--sep)}
+.mod-tabs{gap:0;padding:0 40px 0 8px;margin:0 0 8px;border-bottom:1px solid var(--sep)}
 .mod-tabs .chip{background:none;border:0;border-radius:0;box-shadow:none;min-height:42px;padding:10px 12px;font-size:var(--fs-base);font-weight:600;color:var(--hint);position:relative;overflow:visible}
 .mod-tabs .chip.on{background:none;border:0;box-shadow:none;color:var(--accent)}
 .mod-tabs .chip.on::after{content:'';position:absolute;left:10px;right:10px;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:var(--accent)}
@@ -1460,7 +1479,7 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 /* ─── Quick action tiles ─────────────────────────────────── */
 .qa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:0 16px 4px}
 .qa-tile{background:var(--bg2);border-radius:var(--radius-lg);padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:transform .12s,opacity .12s;text-align:center}
-.qa-tile:active{transform:scale(.93);opacity:.7}
+.qa-tile:active{opacity:.7}
 .qa-tile-ico{position:relative;font-size:21px;line-height:1;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:13px;margin:0 auto;color:var(--c-teal)}
 .qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
@@ -1573,7 +1592,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .mgmt-tile{transition:background .16s var(--ease),border-color .16s var(--ease)}
 .mgmt-tile:active,.qa-tile:active{transform:none;box-shadow:none;background:var(--bg3)}
 .mgmt-tile-ico,.qa-tile-ico{background:transparent;box-shadow:inset 0 0 0 1px rgba(var(--fg-rgb),.05)}
-.mgmt-tile-val{color:var(--accent)}
 .ava-teal{background:rgba(var(--accent-rgb),.14);color:var(--teal)}
 .ava-green{background:var(--bg-green-16);color:var(--green)}
 /* Инициалы на цветном аватаре — всегда белые: на светлой теме var(--text)
@@ -1589,7 +1607,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
    Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
    Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
 .sec{text-transform:none;letter-spacing:0;font-size:var(--fs-sm);font-weight:700;color:var(--hint-strong)}
-.hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
 .prog-fill{background:linear-gradient(90deg,var(--accent-3),var(--accent))}
@@ -1739,6 +1756,13 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="freq-row" id="freqList"></div>
     </div>
+    <!-- Предложение подключить Хранилище живёт ВНУТРИ секции проектов, и
+         загружается оно при её раскрытии (`screens/home_screen.js`:
+         ['homeProjectsFold', … vaultPromoHome()]). Прежняя редакция держала
+         его снаружи, рассуждая, что в сложенной секции предложения нет вовсе;
+         рассуждение закрыто именно этой загрузкой по раскрытию, а место
+         рядом с «Хранилищем» в сетке разделов — то, где его ищут.
+         Сторож на обе половины: tests/test_vault_is_offered_where_it_is_seen.py. -->
     <details class="home-fold" id="homeProjectsFold">
       <summary><span class="home-fold-title">Проекты и другие разделы</span>
         <span class="home-fold-hint">Контакты, хранилище, рассылки и инструменты</span></summary>
@@ -1788,7 +1812,11 @@ textarea.ff-control{resize:vertical}
         <!-- Recent activity -->
         <div class="sec-row" style="margin-top:8px">
           <div class="sec"><span class="ld" style="margin-right:5px"></span>Последние события</div>
-          <span class="sec-btn" onclick="goTab('more')">Все →</span>
+          <!-- Лента событий — это последние ДЕСЯТЬ ОПЕРАЦИЙ владельца (сервер
+               берёт их из operation_queue). Значит «Все →» обязано вести в
+               журнал операций, а не на вкладку «Все функции»: та открывала
+               каталог разделов, и владелец искал свой журнал руками. -->
+          <span class="sec-btn" onclick="openOps()">Все →</span>
         </div>
         <div class="lst" id="actList"><div class="spin-wrap"><div class="spin"></div></div></div>
       </div>
@@ -2076,8 +2104,6 @@ textarea.ff-control{resize:vertical}
     </div>
     <!-- Выживаемость флота: доля потерь за 7 и 30 дней и что их вызывает. -->
     <div id="accSurvival" style="display:none;margin:4px 0 8px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2);font-size:var(--fs-md);line-height:1.45"></div>
-    <!-- Быстрое удаление невоскрешаемых (появляется, когда есть мёртвые) -->
-    <button id="purgeDeadBtn" onclick="purgeDeadAccounts()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(248,113,113,.14);color:var(--red);font-size:var(--fs-md);font-weight:600;cursor:pointer">🗑 Удалить мёртвые аккаунты (<span id="purgeDeadN">0</span>)</button>
     <!-- Снять кулдаун со всех остывающих (появляется, когда есть остывающие) -->
     <button id="resetCooledBtn" onclick="resetAllCooled()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(96,165,250,.14);color:var(--blue);font-size:var(--fs-md);font-weight:600;cursor:pointer">⚡ Снять кулдаун со всех остывающих (<span id="resetCooledN">0</span>)</button>
     <!-- Массовые действия по аккаунтам -->
@@ -2086,6 +2112,7 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-s" onclick="openMassOps()" style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px">🕓 История</button>
       <button class="btn btn-s" id="accSelToggle" onclick="toggleAccSelMode()" style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px">☑️ Выбрать</button>
       <button class="btn btn-s" onclick="exportAccountsXlsx()" title="Список аккаунтов в Excel (без секретов)" style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px">📤 Выгрузить список</button>
+      <button class="btn btn-s" onclick="exportAccountsCsv()" title="Таблица флота: доверие, состояние, кулдаун, последнее использование" style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px">📊 Таблица CSV</button>
     </div>
     <!-- Поднять флот: снять залипшие блокировки с недавно переподключённых аккаунтов -->
     <button class="btn btn-g" onclick="reviveFleet()" title="Снять залипшие блокировки (in_operation/кулдаун/траст) с переподключённого флота, чтобы он сразу заработал" style="width:100%;margin:0 0 8px">🚀 Поднять флот</button>
@@ -2414,6 +2441,8 @@ textarea.ff-control{resize:vertical}
     <span class="vfilter" data-f="media_only" onclick="setVaultFilter('media_only')">📎 Медиа</span>
     <span class="vfilter" data-f="deleted_only" onclick="setVaultFilter('deleted_only')">🗑 Удалённые</span>
     <span class="vfilter" data-f="edited_only" onclick="setVaultFilter('edited_only')">✏️ Изменённые</span>
+    <span class="vfilter" data-f="in" onclick="setVaultFilter('in')">⬇️ Входящие</span>
+    <span class="vfilter" data-f="out" onclick="setVaultFilter('out')">⬆️ Исходящие</span>
   </div>
   <div id="vchatBody" style="flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px"></div>
   <!-- Быстрые ответы: шаблоны одним касанием (screens/quick_replies.js) -->
@@ -2783,6 +2812,7 @@ textarea.ff-control{resize:vertical}
     <div id="moreCatBar" style="display:flex;gap:8px;overflow-x:auto;padding:8px 16px 4px;-ms-overflow-style:none;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)"></div>
     <div id="moreNoResult"  class="empty-inline" style="display:none">Ничего не найдено</div>
 
+
     <!-- 📊 Итоги — состав раздела: services/task_sections.py -->
     <div class="sec" data-section="overview">📊 Итоги</div>
     <div class="sec-desc" data-section="overview">Результат за неделю, операции, аудитория и конкуренты.</div>
@@ -2829,6 +2859,12 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Журнал действий</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <!-- Наблюдение за объектами: раздел был только в боте. -->
+      <div class="mgmt-tile" onclick="openFollows()">
+        <div class="mgmt-tile-ico">👀</div>
+        <div class="mgmt-tile-lbl">Наблюдение</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
     </div>
 
     <!-- 👥 Аудитория — состав раздела: services/task_sections.py -->
@@ -2857,7 +2893,7 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="mgmt-tile" onclick="openMassInvite()">
         <div class="mgmt-tile-ico">📨</div>
-        <div class="mgmt-tile-lbl">Массовый инвайт</div>
+        <div class="mgmt-tile-lbl">Приглашения</div>
         <div class="mgmt-tile-val"></div>
       </div>
       <div class="mgmt-tile" onclick="openFolders()">
@@ -3066,10 +3102,22 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">CRM</div>
         <div class="mgmt-tile-val" id="m-crm-cnt"></div>
       </div>
+      <!-- Лиды из уведомлений: модуль был построен целиком и жил только в
+           переписке с ботом. -->
+      <div class="mgmt-tile" onclick="openLeads()">
+        <div class="mgmt-tile-ico">🆕</div>
+        <div class="mgmt-tile-lbl">Новые люди</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <div class="mgmt-tile" onclick="openInbox(_ibWaitingCount > 0)">
         <div class="mgmt-tile-ico">📥</div>
         <div class="mgmt-tile-lbl">Входящие</div>
         <div class="mgmt-tile-val" id="m-inbox-cnt"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openVault()" role="button" tabindex="0">
+        <div class="mgmt-tile-ico">🗄</div>
+        <div class="mgmt-tile-lbl">Хранилище</div>
+        <div class="mgmt-tile-val"></div>
       </div>
       <div class="mgmt-tile" onclick="openSalesManager()">
         <div class="mgmt-tile-ico">🧑‍💼</div>
@@ -3562,7 +3610,12 @@ textarea.ff-control{resize:vertical}
   <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div><div class="hdr-title">❤️ Здоровье</div></div>
   <div class="filter-chips mod-tabs" data-module="health" data-tab="infra" role="tablist" aria-label="Вкладки модуля «Здоровье»"></div>
   <div class="sub-sb">
-    <div class="sec">Активные оповещения</div>
+    <!-- Оценка здоровья и ручной прогон самопочинки. И число, и кнопка были
+         только в боте: на экране владелец видел находки, но не видел оценки и
+         не мог попросить движок пройтись сейчас, а ждал следующего цикла. -->
+    <div class="sec">Оценка здоровья</div>
+    <div id="ihScore"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div class="sec" style="margin-top:8px">Активные оповещения</div>
     <div class="lst" id="ihAlerts"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:8px">Предохранитель</div>
     <div id="ihImmunity"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -4485,6 +4538,10 @@ textarea.ff-control{resize:vertical}
       <label>Ссылка кнопки (CTA URL)</label>
       <input type="text" id="spCtaUrl" placeholder="https://t.me/MyBot" class="inp">
     </div>
+    <div class="field">
+      <label class="chk-row" style="cursor:pointer;display:block"><input type="checkbox" id="spAddRef" checked style="vertical-align:middle"> Добавлять реферальную ссылку</label>
+      <div class="hint" style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">Если своей ссылки у кнопки нет, подставится ваша реферальная — по ней считаются приглашённые.</div>
+    </div>
     <div class="field-err" id="spCreateErr"></div>
     <button class="btn btn-p" data-main id="spCreateBtn" onclick="submitSelfPromoCreate()" style="width:100%">📣 Создать шаблон</button>
   </div>
@@ -4883,13 +4940,12 @@ textarea.ff-control{resize:vertical}
     </select></div>
     <div class="field"><label>Распределить за (часов)</label><input id="nc-hours" type="number" min="1" max="168" value="4" class="inp"></div>
     <div class="sec" style="margin-top:4px">Каналы кампании</div>
-    <div style="color:var(--hint);font-size:var(--fs-sm);padding:2px 0 6px">Каждый выбранный канал получит уникальный пост со своим углом подачи.</div>
-    <div class="lst" id="nc-channels" style="max-height:200px;overflow-y:auto"><div class="spin-wrap"><div class="spin"></div></div></div>
-    <div style="padding:6px 0;color:var(--purple-light);font-size:var(--fs-md)" id="nc-selcount">Выбрано: 0 каналов</div>
+    <div style="color:var(--hint);font-size:var(--fs-sm);padding:2px 0 6px">Автогенерация недоступна.</div>
+    <div class="lst" id="nc-channels">Недоступно</div>
     <div class="field-err" id="nc-err"></div>
     <div style="display:flex;gap:8px">
       <button class="btn btn-d" onclick="closeModal('mo-narrative')" style="flex:1 1 auto">Отмена</button>
-      <button class="btn btn-p" onclick="submitNarrativeCreate()" style="flex:2">Создать</button>
+      <button class="btn btn-p" onclick="submitNarrativeCreate()" style="flex:2" disabled>Недоступно</button>
     </div>
   </div>
 </div>
@@ -5224,6 +5280,18 @@ textarea.ff-control{resize:vertical}
       <div id="opsTimingMessage" role="status"></div>
       <div id="opsTimingReport" style="overflow-wrap:anywhere"></div>
     </details>
+    <!-- «Что чаще всего срывается»: журнал печатал причину поштучно, в
+         карточке, поэтому одна беда третий день подряд и три разные беды по
+         разу выглядели одинаково. Группы считает services/error_digest. -->
+    <details id="opsFailures" class="card" style="margin:8px 0" ontoggle="if(this.open) loadOpsFailures()">
+      <summary style="min-height:44px;align-content:center;cursor:pointer;font-weight:600">Что чаще всего срывается</summary>
+      <label>Период
+        <select class="inp" id="opsFailDays" onchange="loadOpsFailures()">
+          <option value="1">24 часа</option><option value="7" selected>7 дней</option><option value="30">30 дней</option>
+        </select>
+      </label>
+      <div id="opsFailBody" role="status"></div>
+    </details>
     <input class="inp lst-search" id="opsSearch" type="text" oninput="onOpsSearch(this.value)"
            placeholder="🔍 Поиск: название или тип операции" autocomplete="off"
            aria-label="Поиск по операциям">
@@ -5337,6 +5405,7 @@ textarea.ff-control{resize:vertical}
       <div class="seg-opt" data-f="mutual" onclick="filterContacts('mutual',this)">↔ Взаимные</div>
       <div class="seg-opt" data-f="phone" onclick="filterContacts('phone',this)">📱 С телефоном</div>
       <div class="seg-opt" data-f="username" onclick="filterContacts('username',this)">С ником</div>
+      <div class="seg-opt" data-f="excluded" onclick="filterContacts('excluded',this)">🙈 Личные</div>
     </div>
     <!-- Доп. оси сегмента: пол и CRM-стадия (комбинируются с фильтром выше) -->
     <div style="display:flex;gap:6px;padding:4px 0 2px;overflow-x:auto;-webkit-overflow-scrolling:touch">
@@ -5544,6 +5613,19 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-meta"><div class="hdr-user" id="bs-cnt"></div></div>
   </div>
   <div class="sub-sb">
+    <div style="padding:8px 16px 0;display:flex;gap:6px;align-items:center">
+      <input id="bsSearch" class="inp" maxlength="64" style="flex:1 1 auto"
+        placeholder="Имя, @ник или ID подписчика" oninput="bsSearchChanged()">
+      <button class="btn btn-s" style="flex:0 0 auto;padding:10px 10px"
+        title="Скачать CSV тем же срезом, что на экране"
+        onclick="exportBotSubs()">⬇️ CSV</button>
+    </div>
+    <div style="display:flex;gap:6px;padding:8px 16px 0;overflow-x:auto">
+      <span class="vfilter on" data-bsact="" onclick="setBsActive('')">Все</span>
+      <span class="vfilter" data-bsact="yes" onclick="setBsActive('yes')">🟢 Получат рассылку</span>
+      <span class="vfilter" data-bsact="no" onclick="setBsActive('no')">🚫 Не получат</span>
+      <span class="vfilter" onclick="bsTagAll()" title="Поставить или снять тег всем, кто сейчас в срезе">🏷 Пометить срез</span>
+    </div>
     <div class="lst" id="bsList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="bs-more" style="padding:12px 16px;display:none">
       <button class="btn btn-s" style="width:100%" onclick="uxMoreGuard(this,()=>(loadMoreSubs()))">Загрузить ещё</button>
@@ -7634,8 +7716,9 @@ textarea.ff-control{resize:vertical}
 <div class="screen" id="s-massinvite">
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
-    <div class="hdr-title">📨 Массовый инвайт</div>
+    <div class="hdr-title">📨 Приглашения</div>
   </div>
+  <div class="filter-chips mod-tabs" data-module="invites" data-tab="mass" role="tablist" aria-label="Вкладки модуля «Приглашения»"></div>
   <div class="sub-sb">
     <button class="btn btn-s" style="width:100%;margin:6px 0 4px;font-size:var(--fs-md)" onclick="openCampaignPlanner()">🎯 Планировщик: цель → план по ёмкости флота</button>
     <div id="governorBar" style="display:none;margin:6px 16px 8px;padding:9px 12px;border-radius:10px;font-size:var(--fs-md);line-height:1.4"></div>
@@ -8020,6 +8103,35 @@ textarea.ff-control{resize:vertical}
     <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="regCheckPager" aria-live="polite"></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: НОВЫЕ ЛЮДИ ══════════════════════ -->
+<!-- Модуль нового пользователя (lead_desk) был построен целиком и в мини-аппе
+     отсутствовал полностью. Экран — в screens/leads.js. -->
+<div class="screen" id="s-leads">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🆕 Новые люди</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 14px;font-size:var(--fs-md)" aria-label="Обновить лиды" title="Обновить лиды" onclick="loadLeads()">🔄</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="ldBody"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: НАБЛЮДЕНИЕ ══════════════════════ -->
+<!-- Слежение за объектами было построено целиком (таблицы, фоновый сторож,
+     кнопка и список в боте) и в мини-аппе отсутствовало полностью. Экран —
+     в screens/follows.js. -->
+<div class="screen" id="s-follows">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">👀 Наблюдение</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 14px;font-size:var(--fs-md)" aria-label="Обновить касания" title="Обновить касания" onclick="loadFollows()">🔄</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="fwBody"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -9230,6 +9342,7 @@ textarea.ff-control{resize:vertical}
         <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','DATE')">Дата</span>
         <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','TIME')">Время</span>
       </div>
+      <div class="field-note" style="margin-top:4px">Можно подставить и своё поле подписчика (их пишут сценарии): <b>{{CITY}}</b>, <b>{{SOURCE}}</b> — как названо поле. У кого поля нет, место останется пустым.</div>
     </div>
     <div class="field">
       <label>Второй вариант текста — A/B-тест (необязательно)</label>
@@ -9766,7 +9879,8 @@ textarea.ff-control{resize:vertical}
     <div class="modal-x" onclick="closeAdIntelModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title">📡 Каналы на разведку</div>
     <div class="field"><label for="adIntelCh">Каналы — по одному в строке, до 20 за раз</label>
-      <textarea id="adIntelCh" class="inp" rows="4" placeholder="@durov&#10;t.me/telegram&#10;https://t.me/s/tginfo"></textarea>
+      <textarea id="adIntelCh" class="inp" rows="4" oninput="adIntelCountCh()" placeholder="@durov&#10;t.me/telegram&#10;https://t.me/s/tginfo"></textarea>
+      <div class="field-note" id="adIntelCount" role="status"></div>
       <div class="field-note">Подойдут @имя, имя или ссылка t.me/имя. Закрытые каналы по ссылке-приглашению не сканируются. Каждый канал — отдельная операция: аккаунт только читает последние 100 постов, ничего не отправляет.</div>
     </div>
     <div class="field-err" id="adIntelErr"></div>
@@ -10609,6 +10723,9 @@ let _moduleTabVisit=0, _cfDraftLoad=null, _cfDraftRetry=0;
 let LOADED = {};       // which tabs loaded
 let SSE = null;
 let BOTS = [];         // cached bot list
+// Сколько ботов у владельца ВСЕГО по ответу сервера: по нему видно, что в
+// кэше лежит лишь страница, и выбор по кэшу был бы неполным.
+let BOTS_TOTAL = 0;
 let CUR_BOT = null;    // bot for sub-screens
 let CUR_ACCS = [];     // cached accounts
 let CUR_CHANNELS = []; // cached channels
@@ -10949,7 +11066,9 @@ function _editorAuth() {
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
-    for(const name of ['_resetLoginBadge','_resetAccSurvival','_resetAccChPreview']) globalThis[name]?.();
+    globalThis._resetLoginBadge?.();
+    globalThis._resetAccSurvival?.();
+    globalThis._resetAccChPreview?.();
     globalThis._resetModuleLayouts?.(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
@@ -11506,7 +11625,7 @@ function showOpComplete(op) {
     <div class="od-title">${head}</div>
     <div class="od-sum">${esc(body)}</div>
     <div class="od-actions" style="display:flex;gap:8px;align-items:center;margin-top:8px">
-      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:var(--fs-md)" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
+      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required || op.publication_hold ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:var(--fs-md)" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
       <span style="font-size:var(--fs-sm);color:var(--accent)">Открыть детали →</span>
     </div>`;
   el.onclick = () => { hideOpDone(); openOpDetail(op.id); };
@@ -11935,23 +12054,6 @@ document.addEventListener('lz:fill', e => { try { igModernize(e.target); } catch
 })();
 
 // ── Категории действий на экране «Ещё» ──────────────────
-function buildMoreCategories() {
-  const more = document.getElementById('s-more');
-  const bar = document.getElementById('moreCatBar');
-  if (!more || !bar || bar.dataset.built) return;
-  const secs = Array.from(more.querySelectorAll('.sec'));
-  let html = '<span class="chip on" onclick="moreCategory(\'all\',this)">📂 Все</span>';
-  const labOn = labEnabled();
-  secs.forEach((s,i)=>{
-    s.dataset.catIdx = String(i);
-    // Выключенная Лаборатория не получает и чипа: иначе чип вёл бы в пустоту.
-    if (s.dataset.section === 'lab' && !labOn) return;
-    html += `<span class="chip" data-section="${esc(s.dataset.section||'')}" onclick="moreCategory('${i}',this)">${esc(s.textContent)}</span>`;
-  });
-  bar.innerHTML = html;
-  bar.dataset.built = '1';
-  modernizeIcons(more);
-}
 function moreCategory(cat, el) {
   const more = document.getElementById('s-more');
   if (!more) return;
@@ -11974,19 +12076,6 @@ function moreCategory(cat, el) {
       g.querySelectorAll('.mgmt-tile').forEach(t=>t.style.display='');  // сброс фильтра поиска
     }
   });
-}
-// Открыть раздел по ключу карты (services/task_sections.py): из плиток главной,
-// из бокового меню и из диплинка бота #section:<key>.
-function openSection(key) {
-  goTab('more');
-  buildMoreCategories();
-  const more = document.getElementById('s-more');
-  const sec = more && more.querySelector('.sec[data-section="' + key + '"]');
-  if (!sec) { toast('⚠️ Нет такого раздела'); return false; }
-  if (key === 'lab' && !labEnabled()) setLab(true);
-  const chip = document.querySelector('#moreCatBar .chip[data-section="' + key + '"]');
-  moreCategory(sec.dataset.catIdx, chip);
-  return true;
 }
 // ── Лаборатория: экспериментальные хабы, выключены по умолчанию ─────────
 // Выбор помнит браузер зрителя: это удобство одного человека, а не данные
@@ -12022,6 +12111,7 @@ const MODULE_KEYWORDS = {
   'Профили':'персоны персона личность аватар имя описание оформление аккаунтов',
   'Интеграции':'api ключи ключ api-ключ токен вебхук webhook sheets amocrm bitrix',
   'Сеть ботов':'задачи между ботами связки бот каналы пакет mesh рой кластер',
+  'Хранилище':'архив переписка история диалоги личка личные сообщения удалённые изменённые бизнес vault echo',
   
   'Реферальная программа':'реферал приглашение код партнёрка',
   'Рабочие пространства':'воркспейс команда доступ участники контур',
@@ -12034,7 +12124,7 @@ const MODULE_KEYWORDS = {
   'Инфра':'топология карта связей ноды узлы форум-группы пулы аудит инфраструктура',
   'Гео-сеть':'мультигео гео города страны языки локализация присутствие создать',
   'Массовые жалобы':'strike страйк жалоба репорт снос бан заблокировать report abuse удалить конкурента',
-  'Массовый инвайт':'пригласить добавить участников инвайтинг invite',
+  'Приглашения':'массовый инвайт прямые пригласить добавить участников инвайтинг invite',
   'Парсер':'собрать спарсить аудиторию участников подписчиков выгрузить парсинг',
   'Поиск по нику':'osint осинт найти человека аккаунты соцсети ник username почта email профили пробить blackbird',
   'Перехват ключей':'лиды лидогенерация ключевые слова перехват мониторинг чатов ищу нужен заказ keyword watcher',
@@ -12116,6 +12206,8 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Наблюдение':'Объекты под присмотром: что изменилось в названии, описании, ссылке и доступности',
+  'Новые люди':'Кто подписался и отписался за период, с разбивкой по дням',
   'Конструктор':'Цепочки из модулей: событие → условие → действия',
   'Конструктор сообществ':'Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер',
   'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
@@ -12148,7 +12240,7 @@ const MODULE_DESCS = {
   'Фабрика':'Массовое создание ботов, каналов и групп','Создать ботов':'Массовое создание ботов',
   'Создать каналы':'Массовое создание каналов',
   'Массовая публикация':'Пост во все каналы/аккаунты разом','Массопубликация':'Пост во все каналы/аккаунты разом',
-  'Массовый инвайт':'Приглашение пользователей в каналы/группы','Парсер':'Сбор аудитории из чатов и каналов',
+  'Приглашения':'Много людей темпом флота или один человек с доказанным итогом','Парсер':'Сбор аудитории из чатов и каналов',
   'Поиск по нику':'Аккаунты человека по нику или почте на 600 сайтах',
   'Перехват ключей':'Лиды из чужих чатов: аккаунт ловит ваши ключевые слова',
   'Поиск Telegram':'Позиции ботов и каналов, живая выдача, SEO и вывод в топ — в одном месте',
@@ -12519,6 +12611,15 @@ const SCREEN_MODULES = {
       {key:'langs',  label:'🗣 Языки бота',  sid:'s-multigeo',       open: () => openMultigeo()},
     ],
   },
+  // Разные задачи одного дела: много людей темпом флота или один человек,
+  // который ждёт приглашения, с доказанным итогом (screens/direct_invite.js).
+  invites: {
+    title: '📨 Приглашения',
+    tabs: [
+      {key:'mass',   label:'👥 Массовый инвайт', sid:'s-massinvite',   open: () => openMassInvite()},
+      {key:'direct', label:'🎯 Прямые',          sid:'s-directinvite', open: () => openDirectInvites()},
+    ],
+  },
   // Перенос постов из канала-источника в свои каналы: разово или постоянно.
   content: {
     title: '📋 Клонер контента',
@@ -12536,7 +12637,8 @@ function _markModTab(mod, key) {
   document.querySelectorAll(`.mod-tabs[data-module="${mod}"] .chip`).forEach(c => {
     const on = c.dataset.key === key;
     c.classList.toggle('on', on);
-    c.setAttribute('aria-selected', String(on));
+    c.setAttribute('aria-selected', on);
+    if (on) c.scrollIntoView({inline: 'center', block: 'nearest'});
   });
 }
 
@@ -12961,11 +13063,6 @@ const FD_STEP_TITLE = {
   operable_invite:'Не прошли порог инвайта',
 };
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
-function pulseActionLabel(a) {
-  return ({vault:'Открыть Хранилище', governor:'Открыть инвайт', operation:'Открыть операцию',
-    segment_hot:'Написать оффер', intents:'Сигналы намерения', purge_dead:'Удалить мёртвые',
-    campaign:'Планировщик', invite:'Запустить инвайт', geo:'Гео-сеть', growth:'Мотор роста', bots:'Сеть ботов', community:'Комьюнити', chatwarmup:'Разогрев чата', seo:'Оптимизировать SEO', retention:'Удержание приглашённых', health:'Открыть здоровье', vlayer:'Дожать горячих'})[a&&a.kind] || 'Открыть';
-}
 // Действие подсказки Пульса — ОБЪЕКТ {kind, param}, и param бывает строкой.
 // Класть его в атрибут через JSON.stringify нельзя: свои кавычки JSON и
 // неэкранированный апостроф рвут разметку. Держим действия в карте, в атрибут
@@ -13615,6 +13712,7 @@ let _accMassPending = null;
 // увидеть историю, ответить. Тексты/имена — внешние данные, всегда через esc().
 let ACC_CONSOLE_ID = null;   // аккаунт, чью консоль сейчас смотрим
 let ACC_SESS_ID = 0;         // аккаунт, чьи сеансы (устройства) сейчас открыты
+let ACC_SESS_FOREIGN = 0;   // сколько чужих сеансов в открытом списке (кнопка «все чужие» называет это число)
 let ACC_CHAT_TARGET = null; // exact account, peer and auth scope of this composer
 let ACC_DIALOG_ORIGIN = null, ACC_CONTACT_ORIGIN = null;
 let ACC_DIALOGS = {};        // peer id → имя (чтобы не тащить имя через onclick)
@@ -13809,7 +13907,7 @@ function renderChannels() {
   }
   renderChLoadMore();
   txt('chList', list.map(c=>{
-    const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
+    const name = chanName(c);
     const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
     const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
@@ -13898,6 +13996,10 @@ function renderFuns() {
 
 // ── Broadcast modal ────────────────────────────────────
 
+
+
+
+
 async function updateBcastRecip() {
   const sel = document.getElementById('bcastBot');
   const opt = sel.selectedOptions[0];
@@ -13957,14 +14059,6 @@ function buildCmpPresets() {
     `<span class="preset-chip" onclick="cmpPreset('${p.k}')">${esc(p.t)}</span>`).join('');
   row.dataset.built = '1';
 }
-
-// Пресеты безопасности инвайта — заполняют темп+батч+лимит на аккаунт разом
-// (инвайт — самая баноопасная операция; консервативные значения по умолчанию).
-const INVITE_PRESETS = [
-  {k:'safe',   t:'🛡️ Безопасный', pace:'slow',   batch:3,  perAcc:15},
-  {k:'normal', t:'⚖️ Обычный',    pace:'normal', batch:5,  perAcc:30},
-  {k:'fast',   t:'🚀 Быстрый',    pace:'fast',   batch:10, perAcc:50},
-];
 
 document.getElementById('bcastBot').addEventListener('change', updateBcastRecip);
 
@@ -14029,6 +14123,7 @@ const OP_CREATE_CATS = [
   {title:'👥 Аудитория', items:[
     {ico:'🔍', name:'Парсер аудитории', sub:'Сбор участников', fn:'openParser'},
     {ico:'👥', name:'Масс-инвайт', sub:'Приглашение в группу', fn:'openMassInvite'},
+    {ico:'🤝', name:'Прямые приглашения', sub:'Тем, кто ждёт', fn:'openDirectInvites'},
     {ico:'📨', name:'Кампании в ЛС', sub:'Личные сообщения', fn:'openDmCampaigns'},
   ]},
   {title:'🏭 Создание инфраструктуры', items:[
@@ -14403,12 +14498,13 @@ function _opDetControlsHtml(o) {
 const OPDET_NO_ACCOUNTS = ['run_broadcast', 'network_broadcast'];
 function _opDetExecutorsHtml(o) {
   const ex = Array.isArray(o.executors) ? o.executors : [];
-  if (!ex.length) return '';
+  const note = '<div class="field-note" style="padding:12px 16px">' + (o.executors_unavailable ? 'Данные об исполнителях неполные.' : 'Нет подтверждённых данных об исполнителях.') + '</div>';
+  if (!ex.length) return note;
   const live = _opIsLive(o) && ['stopping','stopped'].indexOf(String(o.lifecycle||'')) < 0;
   const canStop = live && OPDET_NO_ACCOUNTS.indexOf(String(o.op_type||'')) < 0;
   const active = ex.filter(e => !e.stopped).length;
   const _bad = ex.filter(e => e.outcome && e.outcome.err && !e.outcome.ok).length;
-  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, не снято ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
+  let h = (o.executors_unavailable ? note : '') + `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, не снято ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
     + (_bad ? `<div style="margin:0 16px 6px;font-size:var(--fs-md);color:var(--red)">${num(_bad)} ${plural(_bad,'аккаунт','аккаунта','аккаунтов')} не сделали ни одной цели, только ошибки — они вверху списка</div>` : '')
     + `
     <div class="lst" style="margin:0 16px" id="opdetExec">` + ex.map(e => {
@@ -14656,8 +14752,8 @@ async function openOpDetail(opId) {
     // «Повторить с правками» — та же операция ЗАНОВО, с поправленным текстом,
     // паузой или количеством. Есть у любой завершённой: успешный пост тоже
     // хотят выпустить ещё раз с другим текстом.
-    if (o.project_review_required) {
-      const project = o.review_project_id;
+    if (o.project_review_required || o.publication_hold) {
+      const project = o.publication_hold ? null : o.review_project_id;
       html += `<div style="padding:8px 16px 0">
         <div class="field-note">${esc(o.project_review_message || 'Нужен новый предпросмотр публикации.')}</div>
         ${Number.isSafeInteger(project) && project > 0
@@ -14711,7 +14807,6 @@ async function openOpDetail(opId) {
         </div>`;
     }
     if (typeof opDetTabsHtml === 'function') {
-      if (!ex) ex = '<div class="field-note" style="padding:12px 16px">Аккаунты этой операции не назначались по одному — исполнителей подбирал флот.</div>';
       pr = (pr || '<div class="field-note" style="padding:12px 16px">Параметров для показа нет.</div>') + opDetParamsPolicyHtml(o)
         + (o.journal_unavailable || !['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
       // Телефон: одна колонка, управление закреплено снизу. Широкий экран:
@@ -14942,23 +15037,6 @@ function renderOpLogMore() {
   const t = _opLogShownTotal();
   if (OPLOG_ROWS.length >= t || !t) { box.innerHTML=''; return; }
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreOpLog()))">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
-}
-// «Упавшая» для человека — это не статус в базе, а недоведённая работа.
-// Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
-// кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
-function opCanRetry(o) {
-  if (o.project_review_required || o.journal_unavailable || o.journal_pruned) return false;
-  const st = String(o.status||'').toLowerCase();
-  if (['pending','running','paused','scheduled'].includes(st)) return false;
-  if (o.lifecycle === 'stopping') return false;
-  if (st === 'cancelled') return o.lifecycle === 'stopped';
-  if (st === 'failed') return true;
-  if (st === 'done') {
-    const done = +(o.done_items||0), total = +(o.total_items||0);
-    if (total > 0 && done < total) return true;      // цель не добрана
-    return (+(o.err_cnt||0)) > 0;                    // завершилась с ошибками
-  }
-  return true;   // неизвестный статус — не запираем работу
 }
 // Точечный повтор: НОВАЯ операция того же типа, ограниченная целями со
 // status='error'. Отличается от retryOp (он ставит операцию заново целиком) и
@@ -15405,6 +15483,7 @@ let BSTATS_SUBS = 0;
 // проба на одном → запуск. Шаблоны раскрываются у КАЖДОГО аккаунта отдельно.
 let SETTER_OP = 'name';
 let SETTER_ACCS = [];
+let SETTER_TOTAL = 0;
 let SETTER_PICKED = new Set();
 let SETTER_PICK_MODE = 'top';
 const SETTER_POOLS = {
@@ -15424,6 +15503,10 @@ async function openProfileSetter() {
     const d = await api('/api/miniapp/profile_setter/status');
     document.getElementById('setterAvail').textContent = d.available_accounts;
     SETTER_ACCS = d.accounts || [];
+    // Список приходит страницей (на сервере потолок 500), а выбор и поиск идут
+    // по нему: когда аккаунтов больше, об этом надо СКАЗАТЬ, иначе «Поиск
+    // ничего не нашёл» и «Выбрано 0 из 500» — неправда.
+    SETTER_TOTAL = Number(d.available_accounts || SETTER_ACCS.length);
     const ids = new Set(SETTER_ACCS.map(a=>a.id));
     SETTER_PICKED = new Set([...SETTER_PICKED].filter(i=>ids.has(i)));
     const n2 = d.twofa_saved || 0;
@@ -15466,9 +15549,12 @@ function renderSetterAccounts() {
       <input type="checkbox" ${SETTER_PICKED.has(a.id)?'checked':''} onchange="setterToggleAcc(${a.id}, this.checked)" style="width:20px;height:20px;margin-right:10px">
       <div class="row-body"><div class="row-name">${esc(a.first_name||a.phone||('#'+a.id))}${a.username?' · @'+esc(a.username):''}</div>
       <div class="row-val">${esc(a.phone||'')}${a.persona?' · 🎭 '+esc(a.persona):''}${a.twofa_saved?' · 🔐':''}</div></div>
-    </label>`).join('') : empty('📱','Нет аккаунтов', q ? 'Поиск ничего не нашёл' : 'Нет живых аккаунтов с сессией'));
-  txt('setterPickedN', `Выбрано: ${num(SETTER_PICKED.size)} из ${num(SETTER_ACCS.length)}`);
+    </label>`).join('') : empty('📱','Нет аккаунтов', q
+      ? 'Среди ' + num(SETTER_ACCS.length) + ' загруженных совпадений нет'
+      : 'Нет живых аккаунтов с сессией'));
+  txt('setterPickedN', _setterPickedLine());
 }
+
 
 // Топология, «Пулы и аудит» и журнал аудита — в screens/infra.js.
 
@@ -15770,7 +15856,7 @@ async function growthHubLoad() {
     }).join(''));
     const chs = d.channels||[];
     txt('growthHubChannels', chs.length ? chs.map(c=>{
-      const nm = esc(c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id));
+      const nm = esc(chanName(c));
       const dl = c.delta==null ? '<span style="color:var(--hint)">нет данных</span>'
         : (c.delta>0?`<span style="color:var(--green)">+${num(c.delta)}</span>`
           : c.delta<0?`<span style="color:var(--red)">${num(c.delta)}</span>`:'0');
@@ -15795,6 +15881,11 @@ const GROWTH_FIELDS = ['growthNiche','growthGeo','growthPromo','growthAccCount',
 const GROWTH_SEGS = ['growthGroupsSeg','growthPaceSeg','aicPostsSeg','aicPickSeg','aicLenSeg'];
 const GROWTH_CHECKS = ['aicJoin','aicSkipDone'];
 // Паузы темпа в минутах — те же числа, что в growth_agent_settings.GROWTH_PACES.
+// Темпы — КОПИЯ `services/growth_agent_settings.GROWTH_PACES` в минутах (там
+// секунды). Копия нужна, потому что оценку длительности показывают ДО запроса,
+// в подтверждении запуска. Расхождение означало бы, что владельцу назвали
+// время, которого операция не держит, поэтому таблицы сверяет
+// tests/test_the_growth_pace_is_one_table.py — правка на сервере краснит его.
 const GROWTH_PACE_MIN = {standard:{jp:[3,8], bw:[10,20]}, careful:{jp:[6,15], bw:[20,40]}};
 let _growthTab = 'promo';
 
@@ -15809,6 +15900,9 @@ let AIC_FP = [], AIC_FP_TOTAL = null;
 // <script src="screens/spintax.js"> перед закрывающим </body>) ───────────
 
 // ── SEO ──────────────────────────────────────────────────
+// Сколько каналов ждут применения описания — для подтверждения «Применить всё».
+let SEO_SUG_N = 0;
+let SEO_APPLY_N = 0;   // каналов под «Применить всем» — число СЕРВЕРА
 async function openSeo() {
   push('s-seo');
   txt('seoKeywords','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -15824,6 +15918,12 @@ async function openSeo() {
       </div>
     `).join('') : empty('🔍','Нет ключевых слов','Добавьте слово во вкладке «Позиции ботов»',{label:'🤖 К позициям ботов', fn:'openRanking()'}));
     const sug = d.suggestions||[];
+    SEO_SUG_N = sug.length;
+    // Сколько каналов затронет «Применить всем» — считает СЕРВЕР тем же
+    // условием, которым пойдёт операция. Лента показывает последние двадцать
+    // предложений, и её длина отвечала на другой вопрос: предложений могло
+    // быть больше, чем влезло, или двадцать штук на три канала.
+    SEO_APPLY_N = Number(d.apply_all_channels || 0);
     txt('seoSuggestions', sug.length ? sug.map(s=>`
       <div class="row">
         <div class="row-ico" style="background:var(--bg-purple-16)">✨</div>
@@ -15856,8 +15956,14 @@ async function openSeo() {
 let CONTACT_FILTER = null;
 let CONTACT_GENDER = null;     // 'm' | 'f' | 'unknown' | null — доп. ось сегмента
 let CONTACT_STAGE = null;      // CRM-стадия | null
+// Просмотр состава СОХРАНЁННОГО сегмента: {id, name} | null. Пока он включён,
+// список и массовое действие берут фильтры сегмента С СЕРВЕРА, а не чипы экрана —
+// иначе «вижу состав сегмента, пишу по чипам» разошлись бы снова.
+let CONTACT_SEGMENT = null;
 let SEGMENT_WHOLE = false;     // действие по всему срезу (а не по галочкам)
 let SEGMENT_TARGET = null;     // {mode:'whole',filters} | {mode:'ids',ids} — для модалок
+let SEG_ADDRESSABLE = null;    // адресуемых в ЛС по последнему предпросмотру
+let SEG_INVITABLE = null;      // кого можно пригласить по последнему предпросмотру
 
 // Числа на чипах стадий. Фильтр по стадии был, а числа — нет: чтобы понять,
 // где лежат сделки, владелец нажимал по очереди все шесть чипов. Считает их
@@ -16081,6 +16187,8 @@ function lastSeenLabel(t, at) {
 // первой правке фильтра.
 function contactFilterParams() {
   const params = new URLSearchParams();
+  // Смотрим состав сохранённого сегмента — отбор целиком задаёт он сам.
+  if (CONTACT_SEGMENT) { params.set('segment_id', CONTACT_SEGMENT.id); return params; }
   const q = (document.getElementById('contactSearch')?.value||'').trim();
   if (q) params.set('search', q);
   if (CONTACT_FILTER === 'favorite') params.set('favorite', '1');
@@ -16089,6 +16197,10 @@ function contactFilterParams() {
   if (CONTACT_FILTER === 'mutual') params.set('mutual', '1');
   if (CONTACT_FILTER === 'phone') params.set('with_phone', '1');
   if (CONTACT_FILTER === 'username') params.set('with_username', '1');
+  // Срез «личные» (вне рассылок и инвайтов). Пометить контакт личным экран умел,
+  // а список личных существовал только в репозитории: снять пометку можно было
+  // лишь с того, кого удалось найти поиском по имени.
+  if (CONTACT_FILTER === 'excluded') params.set('excluded_only', '1');
   if (CONTACT_GENDER) params.set('gender', CONTACT_GENDER);
   if (CONTACT_STAGE) params.set('crm_stage', CONTACT_STAGE);
   if (CONTACT_GROUP) params.set('group_id', CONTACT_GROUP.id);
@@ -16457,13 +16569,14 @@ let CONTACT_GROUPS = [];         // последний прочитанный с
 function cgRenderBanner() {
   const el = document.getElementById('contactGroupBar');
   if (!el) return;
-  const what = CONTACT_GROUP ? {ico:'📁', lbl:'Группа', name:CONTACT_GROUP.name}
-             : CONTACT_ACCOUNT ? {ico:'📡', lbl:'Аккаунт', name:CONTACT_ACCOUNT.name}
+  const what = CONTACT_SEGMENT ? {ico:'📂', lbl:'Сегмент', name:CONTACT_SEGMENT.name, off:'contactClearSegment()'}
+             : CONTACT_GROUP ? {ico:'📁', lbl:'Группа', name:CONTACT_GROUP.name, off:'cgClearGroup()'}
+             : CONTACT_ACCOUNT ? {ico:'📡', lbl:'Аккаунт', name:CONTACT_ACCOUNT.name, off:'cgClearGroup()'}
              : null;
   if (!what) { el.style.display = 'none'; el.innerHTML = ''; return; }
   el.style.display = 'block';
   el.innerHTML = `<span>${what.ico} ${what.lbl}: <b>${esc(what.name)}</b></span>`
-    + `<span class="icon-tap" onclick="cgClearGroup()" role="button" tabindex="0" aria-label="Снять фильтр" style="float:right">✕</span>`;
+    + `<span class="icon-tap" onclick="${what.off}" role="button" tabindex="0" aria-label="Снять фильтр" style="float:right">✕</span>`;
 }
 
 const UCH_BULK_PENDING = new Map();
@@ -16654,7 +16767,32 @@ let REF_ROWS = [], REF_SHOWN = 0, REF_ST_FILTER = '', REF_COUNTS = {};
 // Комиссия начислялась и показывалась числом «Заработано $N», а получить её
 // было нельзя: заявки на выплату никто не создавал и никто не читал. Здесь
 // обе половины — своя заявка и её состояние.
+// Потолок разового отбора прогрева — то же число, что у сервера
+// (`_WARMUP_MANY_MAX` в services/mini_app_warmup.py).
+const WARMUP_MANY_MAX = 5000;
+// Потолок пачки сверки готовности ресурсов — тот же, что у сервера
+// (`_MAX_VERIFY` в services/mini_app_resource_lifecycle.py): экран брал
+// ровно сто первых молча, и владелец не знал, что остальные остались.
+const LIFECYCLE_VERIFY_MAX = 100;
+// Снимок масштаба пула прокси (counts из /api/miniapp/proxies): им
+// подписываются кнопки failover, переселения, чистки и ротации. Объявлен
+// ЗДЕСЬ, а не в модуле экрана: модули идут в strict mode, и присваивание
+// необъявленному имени роняло загрузку всего экрана прокси.
+let PROXY_SCALE = {};
+// Потолок пачки разведки — тот же, что у сервера (`_AD_INTEL_BATCH`): экран
+// обязан называть то же число, иначе владелец узнаёт об остатке из отказа.
+const AD_INTEL_BATCH = 20;
+// Потолок разового отбора чистильщика — то же число, что у сервера
+// (`_CLEANER_MAX_ACCOUNTS`). Сервер отбивает ВЕСЬ запрос, если выбрано больше.
+const CLEANER_MAX_ACCS = 200;
+// Сколько профилей призрака включено сейчас — число с того же экрана, что и
+// кнопка, чтобы подтверждение не обещало «всех».
+let GHOST_BULK_ON = 0;
 let REF_PAYOUT = null;
+// Заявки копятся здесь: страница с сервера приходит по двадцать, а история
+// выплат — это как раз то, за чем на экран возвращаются через полгода.
+let REF_PAY_ROWS = [];
+let REF_PAY_TOTAL = 0;
 
 // ── Журнал попыток зайти в закрытый раздел ──────────────────────────────
 // Таблица нарушений писалась никем: функция записи была, её не звал ни один
@@ -16811,8 +16949,11 @@ let GIFT_ONLY = '', GIFT_ACC = 0, GIFT_SHOWN = 0, GIFT_ACCS = [];
 let GIFT_PAY = 'auto';
 let GIFT_RECIPS = [];
 // Потолки страниц: первая страница короткая, «показать всё» просит больше.
-let GIFT_RECIPS_LIMIT = 100;
-let CROSSPOST_LIMIT = 100;
+// Долистывание обоих списков идёт СМЕЩЕНИЕМ: «показать всё» ростом предела
+// упиралось в потолок ручки (500) и дальше возвращало ту же страницу, а
+// кнопка продолжала обещать остальных.
+let GIFT_RECIPS_TOTAL = 0;
+let CROSSPOST_ROWS = [], CROSSPOST_TOTAL = 0;
 
 // ── Шаг получателя ──────────────────────────────────────
 
@@ -16835,38 +16976,6 @@ const ADV_STYLE = {
 
 // Карточка аккаунта: почему движок даёт ему именно такой лимит и такую паузу.
 // Без неё «аккаунт пропущен» и «лимит 12» выглядели произволом системы.
-
-// Быстрое действие с экрана канала. Сам экран инвайтинга вынесен в
-// screens/invite.js; вызов идёт в момент клика, когда файл уже загружен.
-// Быстрое действие с экрана канала: тот же запуск, что и обычный «Массовый
-// инвайт», только группа уже подставлена — не нужно искать канал заново.
-async function openMassInviteForChannel(chId) {
-  const c = CUR_CHANNELS.find(x=>x.channel_id==chId);
-  await openMassInvite();  // сбрасывает поля — заполняем ПОСЛЕ
-  const g = document.getElementById('massInviteGroup');
-  // Подставляем ПРИГОДНОЕ для инвайта: @username, иначе инвайт-ссылку. Голый
-  // числовой id инвайту бесполезен (его не разрезолвить) — именно из-за него
-  // в поле появлялись «цифры». Ссылку берём с бэка (у приватных/без @).
-  let ref = (c && c.username) ? '@'+c.username : '';
-  if (g) g.value = ref || 'Получаю ссылку…';
-  if (!ref) {
-    try {
-      const r = await api('/api/miniapp/channel/'+chId+'/invite_link');
-      if (r && r.invite_link) ref = r.invite_link;
-    } catch(_) {}
-    // Последний фолбэк — id в формате -100…, который аккаунт-админ разрешает.
-    if (!ref) ref = '-100' + String(chId).replace(/^-?100/, '');
-    if (g) g.value = ref;
-  }
-  checkInviteRights();
-  // Канал из своего списка — сразу показываем готовность флота: кто в канале,
-  // кто админ, кому нужно вступить. Раньше она шла только по кнопке, и экран
-  // выглядел так, будто флот не виден вовсе.
-  loadFleetReadiness();
-  toast(ref.startsWith('@')||ref.startsWith('http')
-    ? '🎯 Канал подставлен — выберите источник аудитории и запустите'
-    : '🎯 Канал подставлен по ID (у него нет @ и ссылки) — проверьте права аккаунта');
-}
 
 // Прошлые запуски парсера (конкуренты/поиск) как выбор источника инвайта.
 
@@ -16921,64 +17030,6 @@ function openCampaignPlanner() { push('s-campaign'); }
 // это и выглядит как «инвайтинг не работает совсем».
 
 // Предполётная проверка: флот, прокси, оценка проходов — ДО запуска инвайта.
-// Проверка прав ДО запуска: есть ли аккаунт-админ целевого чата, способный
-// раздать право приглашать. Живой Telegram-вызов → только по blur поля группы.
-let _rightsT = null;
-function checkInviteRights() {
-  const g = document.getElementById('massInviteGroup');
-  const el = document.getElementById('massInviteRights');
-  if (!g || !el) return;
-  const group = g.value.trim();
-  if (!group) { el.innerHTML=''; return; }
-  clearTimeout(_rightsT);
-  el.innerHTML = '<span style="color:var(--hint)">Проверяю права в чате…</span>';
-  _rightsT = setTimeout(async () => {
-    try {
-      // Отмеченные аккаунты уходят в проверку первыми: живьём проверяется
-      // горсть, и без подсказки владельца его аккаунт-админ мог в неё не попасть.
-      const _tk = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')]
-        .map(c=>parseInt(c.value)).filter(n=>!isNaN(n));
-      const d = await api('/api/miniapp/invite/rights_check?group=' + encodeURIComponent(group)
-        + (_tk.length ? '&account_ids=' + _tk.join(',') : ''));
-      const _sc = d.scanned || d.usable || 0, _fl = d.fleet || _sc;
-      const _ofAll = _fl > _sc ? ` из ${num(_fl)}` : '';
-      const _pickHint = _fl > _sc
-        ? ' Проверены не все: отметьте ниже аккаунт, который админ этого чата, и проверка пойдёт с него.'
-        : '';
-      const box = (bg, col, html) => `<div style="padding:7px 9px;background:${bg};border-left:3px solid ${col};border-radius:8px;line-height:1.4">${html}</div>`;
-      if (d.has_promoter) {
-        el.innerHTML = box('rgba(52,211,153,.10)', 'var(--green)',
-          `<span style="color:var(--green)">✓ Есть аккаунт-админ${d.promoter_label?' ('+esc(d.promoter_label)+')':''}</span> — право приглашать раздастся остальным автоматически.`
-          + `<div style="margin-top:6px"><button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="massInviteGrantAdmin()">🛡 Выдать право приглашать всем сейчас</button></div>`);
-      } else if (d.has_inviter) {
-        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
-          `⚠️ Есть аккаунт с правом приглашать, но нет админа с правом «Назначать администраторов» — остальные инвайтеры право <b>не получат</b>. Сделайте один аккаунт админом чата с этим правом, чтобы работал весь флот.`);
-      } else if (!d.usable) {
-        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)', '⚠️ Нет доступных аккаунтов для проверки.');
-      } else if (!d.checked) {
-        // Ни один аккаунт не ответил о правах: не в чате или не подключился.
-        // Это НЕ «админа нет» — проверить было некому.
-        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
-          `⚠️ Права проверить не удалось: ни один из ${num(_sc)}${_ofAll} проверенных аккаунтов не состоит в чате или не подключился. Нажмите «Вступить всеми», затем проверьте готовность флота.`);
-      } else {
-        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)',
-          `⚠️ Среди проверенных аккаунтов (${num(_sc)}${_ofAll}) нет админа этого чата. Инвайтеры <b>вступят, но не смогут приглашать</b>. Сделайте один свой аккаунт админом чата с правом «Назначать администраторов» и включите его в операцию.${_pickHint}`);
-      }
-    } catch (e) {
-      // Пустота здесь обходилась дороже всего: владелец читал её как
-      // «права в порядке» и запускал инвайт флотом без админа — аккаунты
-      // вступают, приглашать не могут, а Telegram видит заход толпы.
-      // Запуску не мешаем (проверка не предохранитель), но молчать нельзя.
-      el.innerHTML = '<div style="padding:7px 9px;background:rgba(251,191,36,.10);'
-        + 'border-left:3px solid var(--orange);border-radius:8px;line-height:1.4">'
-        + '⚠️ Права в чате проверить не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
-        + '. Запуск не заблокирован, но админа среди инвайтеров никто не '
-        + 'подтвердил. <button class="btn btn-s" onclick="checkInviteRights()">'
-        + 'Проверить снова</button></div>';
-    }
-  }, 400);
-}
-
 // Пре-флайт готовности флота к группе (паритет с ботом): кто подключится, кто в
 // группе, кто админ. Живой вызов — только по кнопке.
 async function loadFleetReadiness() {
@@ -17072,7 +17123,7 @@ function accPickerNote(r) {
   if (!r) return '';
   if (r.more) {
     return '⚠️ Показаны ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов')
-         + ' из ' + r.total + ' — это предел одного пикера. Остальные достанет поиск.';
+         + ' из ' + num(r.total) + ' — это предел одного пикера. Остальные достанет поиск.';
   }
   if (r.q) {
     return 'Найдено: ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов') + '.';
@@ -17518,6 +17569,8 @@ const REHAB_COLOR = {appeal:'var(--blue,#3b82f6)', warming:'var(--green)',
 // было ни поторопить, ни остановить, а плитка сверху при этом честно писала
 // «Восстанавливаются: 143» над списком из ста.
 let RHB_ROWS = [], RHB_OFFSET = 0, RHB_TOTAL = 0, RHB_VIEW = 'all', RHB_SET = null, RHB_PACES = {};
+// Сколько аккаунтов реально можно перезапустить — честное число с сервера.
+let RHB_RESTARTABLE = 0;
 let RHB_DEFAULTS = null;
 // Журнал прогрева: показывает, что аккаунт делал на самом деле. Раньше эти
 // записи копились в базе и не были видны нигде — на вопрос «он греется?»
@@ -18229,146 +18282,28 @@ const IH_ACTION = {
   escalate:'передано владельцу', retry:'перезапущено', pause:'приостановлено',
   report_unfinished:'требует проверки',
 };
-function ihAnomalyName(t) { return (IH_ANOMALY[t] || [])[0] || (t || 'находка'); }
-function ihAnomalyGo(t) { return (IH_ANOMALY[t] || [])[1] || ''; }
-function ihAnomalyAct(t) { return (IH_ANOMALY[t] || [])[2] || 'Открыть'; }
-function ihRecoveryRu(t) { return IH_RECOVERY[t] || (t || '—'); }
-function ihActionRu(a) { return IH_ACTION[a] || (a || '—'); }
+
+
+
+
+
+
+
 
 // Журнал самопочинок листается смещением: двадцать записей за сутки и
 // двадцать за месяц выглядели одинаково, а починка старше двадцатой была
 // недостижима.
 let IH_REC = [];
-async function openInfraHealth(keep) {
-  if (!keep) {
-    IH_REC = [];
-    push('s-infrahealth');
-    txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
-    txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
-    loadImmunity();
-  }
-  try {
-    const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
-    const alerts = d.alerts||[];
-    const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
-    if (!alerts.length) {
-      txt('ihAlerts', empty('✅','Оповещений нет','Детектор проверяет ошибки, очередь, флуд и доверие аккаунтов каждые пять минут',
-        {label:'⚙️ Посмотреть операции', fn:'openOps()'}));
-    } else {
-      // Одна карточка на эпизод (см. anomaly_detector.get_active_anomalies).
-      txt('ihAlerts', alerts.map(a=>{
-        const go = ihAnomalyGo(a.alert_type);
-        const t = esc(String(a.alert_type||'').replace(/[^a-z_]/g,''));
-        const occ = Number(a.occurrences||1);
-        const since = a.first_seen_at ? 'длится с '+ago(a.first_seen_at) : '';
-        const last = (occ > 1 && a.last_seen_at) ? ` · подтверждено ${num(occ)} ${plural(occ,'раз','раза','раз')}, последний — ${ago(a.last_seen_at)}` : '';
-        const muted = !!a.muted_until;
-        return `
-        <div class="row"${go?` onclick="${go}" role="button" tabindex="0" style="cursor:pointer"`:''}>
-          <div class="row-ico" style="background:var(--bg-red-16)">⚠️</div>
-          <div class="row-body">
-            <div class="row-name"><span class="badge ${sevCls[a.severity]||'b-gy'}">${esc(sevRu(a.severity))}</span> ${esc(a.title)}</div>
-            ${a.description?`<div class="row-val" style="white-space:normal;line-height:1.35">${esc(a.description)}</div>`:''}
-            <div class="row-val">${esc(ihAnomalyName(a.alert_type))}${a.affected_count?' · затронуто: '+num(a.affected_count):''}</div>
-            <div class="row-val" style="color:var(--hint);white-space:normal">${since}${last}${muted?' · 🔕 в Telegram не присылаю':''}</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
-              ${go?`<button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="event.stopPropagation();${go}">${esc(ihAnomalyAct(a.alert_type))}</button>`:''}
-              <button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="event.stopPropagation();ihMute('${t}',${muted})">${muted?'🔔 Присылать снова':'🔕 Не присылать'}</button>
-              ${a.id?`<button class="btn btn-g" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="event.stopPropagation();ihResolve(${Number(a.id)},this)">Снять</button>`:''}
-            </div>
-          </div>
-        </div>`;
-      }).join(''));
-      // Раньше каждое оповещение снималось своим подтверждением.
-      const box = document.getElementById('ihAlerts');
-      if (box && alerts.length > 1) box.insertAdjacentHTML('afterbegin',
-        `<div style="display:flex;justify-content:flex-end;padding:8px 14px"><button class="btn btn-g" style="padding:5px 12px;font-size:var(--fs-sm);min-width:0" onclick="ihResolveAll(${alerts.length})">Снять все</button></div>`);
-    }
-    // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
-    // голый getElementById на снятой плитке ронял экран.
-    txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
-    IH_REC = IH_REC.concat(listOf(d,'recovery'));
-    const recovery = IH_REC;
-    // Итог называет сервер по всей таблице.
-    const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
-    if (!recovery.length) {
-      txt('ihRecovery', empty('🔄','История пока пуста','Здесь будут действия восстановления и операции, требующие проверки'));
-    } else {
-      txt('ihRecovery', recovery.map(r=>`
-        <div class="row">
-          <div class="row-body">
-            <div class="row-name">${esc(ihRecoveryRu(r.recovery_type))} · ${esc(ihActionRu(r.action))}</div>
-            <div class="row-val"><span class="badge ${sevCls[r.severity]||'b-gy'}">${esc(sevRu(r.severity))}</span> · ${r.status==='observed'?'Не восстановлена':stb(r.status)[1]}</div>
-            <div class="row-val" style="color:var(--hint)">${ago(r.created_at)}</div>
-          </div>
-        </div>
-      `).join('') + moreBtn(recovery.length, recTotal, 'openInfraHealthMore()'));
-    }
-  } catch(e) {
-    txt('ihAlerts', errHtml(errRu(e), 'openInfraHealth()'));
-    txt('ihRecovery','');
-  }
-}
+
+
+
 
 // Предохранитель Ban Weather. Он умеет приостановить тип операций владельца
 // на срок, и узнать об этом владелец мог ЕДИНСТВЕННЫМ способом: запустить
 // операцию и получить отказ. Теперь приостановки, их причины и срок видны
 // заранее, вместе с роллапом «что именно убивает аккаунты».
 let IMM_PAUSED = [], IMM_PAUSED_TOTAL = null;
-async function loadImmunity(more) {
-  try {
-    const off = more ? IMM_PAUSED.length : 0;
-    const d = await api('/api/miniapp/immunity?limit=50&offset=' + off);
-    const page = (d && d.paused) || [], sigs = (d && d.signatures) || [];
-    IMM_PAUSED = more ? IMM_PAUSED.concat(page) : page;
-    IMM_PAUSED_TOTAL = (d && d.paused_total != null) ? d.paused_total : IMM_PAUSED.length;
-    const paused = IMM_PAUSED;
-    let out = '';
-    if (d && d.enabled === false) {
-      out += `<div class="lst"><div class="row"><div class="row-body">
-        <div class="row-name">⚪ Предохранитель выключен</div>
-        <div class="row-val" style="white-space:normal">Серии банов не останавливают операции автоматически — следите за оповещениями выше сами.</div>
-      </div></div></div>`;
-    } else if (!paused.length) {
-      out += `<div class="lst"><div class="row"><div class="row-body">
-        <div class="row-name">✅ Ничего не приостановлено</div>
-        <div class="row-val" style="white-space:normal">Операции ставятся как обычно. Предохранитель остановит их сам, если аккаунты начнут умирать серией.</div>
-      </div></div></div>`;
-    } else {
-      out += '<div class="lst">' + paused.map(r => `
-        <div class="row">
-          <div class="row-ico" style="background:var(--bg-orange-16,var(--bg-red-16))">⏸</div>
-          <div class="row-body">
-            <div class="row-name">${esc(r.action_label||'⚠️ Ограничение')}</div>
-            <div class="row-val" style="white-space:normal">${esc(r.op_type_label||opRu(r.op_type)||'Все типы операций')}</div>
-            <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
-            <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
-          </div>
-        </div>`).join('') + '</div>'
-        + moreBtn(paused.length, IMM_PAUSED_TOTAL, 'loadImmunity(true)');
-    }
-    if (sigs.length) {
-      const hot = sigs.filter(x => (x.threat_level||'calm') !== 'calm');
-      const show = hot.length ? hot : sigs.slice(0, 3);
-      out += `<div class="sec" style="margin-top:8px">Что убивает аккаунты</div><div class="lst">`
-        + show.map(x => `
-        <div class="row"><div class="row-body">
-          <div class="row-name">${esc(x.threat_label||'')} ${esc(String(x.signature||'').substring(0,48))}</div>
-          <div class="row-val">за сутки потеряно ${num(x.deaths_24h||0)} из ${num(x.exposures_24h||0)} · за час ${num(x.deaths_1h||0)}</div>
-          <div class="row-val" style="color:var(--hint)">обновлено ${ago(x.updated_at)}</div>
-        </div></div>`).join('') + '</div>'
-        + (Number(d && d.signatures_total) > show.length
-            ? `<p class="hint">Показаны ${num(show.length)} из ${num(d.signatures_total)} связок — остальные спокойны.</p>`
-            : '');
-    }
-    txt('ihImmunity', out);
-  } catch (e) {
-    // Пустой блок читается как «ничего не приостановлено» — а приостановка
-    // держит ТИП ОПЕРАЦИЙ, то есть ровно обратное тому, что человек увидит.
-    txt('ihImmunity', errHtml(errRu(e, 'Не удалось узнать, что приостановлено'),
-                              retryCall('loadImmunity')));
-  }
-}
+
 
 // ── Перехват ключей ─────────────────────────────────────
 // Лидогенерация: аккаунт, уже состоящий в чужом чате, читает новые сообщения и
@@ -18560,7 +18495,7 @@ async function openGpDetail(planId, planName, more = false) {
         <button class="btn" onclick="gpBulkApply(${p.id},'avatar')">🖼 Аватары</button>
         <button class="btn" onclick="gpBulkApply(${p.id},'both')">🎨 Оформить всё</button>
       </div>
-      <div class="hint" style="padding:6px 16px 0">С учётом города и тематики каждого канала.</div>
+      <div class="hint" style="padding:6px 16px 0">С учётом города и тематики каждого канала. «📝 Описания» спросят ваш текст — в нём работает {{CITY_NAME}}.</div>
       ` : ''}
       ${va?.enabled && vaCoverage.eligible > vaCoverage.installed ? `<div style="padding:8px 16px"><button class="btn" onclick="gpRetryVa(${p.id})">Повторить подключение администратора</button></div>` : ''}
       <div class="sec" style="margin-top:8px">Цели (показаны ${num(targets.length)} из ${num(targetsTotal)})</div>
@@ -19215,8 +19150,6 @@ let MT_MESH_ID = null;
 let NARR_ROWS = [], NARR_OFFSET = 0;
 let _NARRD_POSTS = [], _NARRD_PAGE = null, _NARRD_CID = 0;   // посты одной нарратив-кампании
 
-let NC_CHANNELS_SELECTED = new Set();
-
 // ── Self Promo ─────────────────────────────────────────
 let _SP_ROWS = [];
 async function openSelfPromo() {
@@ -19243,6 +19176,7 @@ async function openSelfPromo() {
           <div class="row-name">${styleLabel[r.style]||esc(r.style||'')} · ${esc(r.title)}</div>
           <div class="row-val">${esc(cut ? full.slice(0,90)+'…' : full)}${cut?' <span style="color:var(--accent)">читать</span>':''}</div>
           ${r.cta_text?`<div class="row-val" style="color:var(--accent)">Кнопка: ${esc(r.cta_text)}</div>`:''}
+          ${r.add_referral?'<div class="row-val" style="color:var(--hint)">🔗 Реферальная ссылка добавляется</div>':''}
           <div class="row-val" style="color:var(--hint)">${r.use_count?('Разослан '+num(r.use_count)+' '+plural(r.use_count,'раз','раза','раз')):'Ещё ни разу не рассылался'} · ${r.is_active?'🟢 Включён':'🔴 Выключен'}${r.is_mine?' · ✏️ Мой':''}</div>
         </div>
         <div class="row-right" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
@@ -19487,6 +19421,35 @@ function esc(s) {
   const t = (s === null || s === undefined) ? '' : String(s);
   return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
+// Первое непустое значение, иначе пусто. Дверь против слова «undefined» на экране.
+//
+// esc() обезвреживает null и undefined, но СКЛЕЙКА делает это раньше неё:
+// `'@' + c.username` и `'🎯 ' + g.name` превращают отсутствующее поле в слово
+// «undefined» ещё до esc, и владелец читает его как название. Обход экранов
+// 14.12.2026 нашёл пять таких мест: «📺 @undefined» (канал рекламной разведки),
+// «🏢 @undefined» (рекламодатель), «Контакт #undefined» (отчёт кампании
+// Instagram) и дважды подпись цели роста. Отбрасываются и сами слова
+// «undefined»/«null»/«NaN»: с сервера они приезжают уже склеенными внутри
+// строки, и тогда виноват не фронт, но показывать это всё равно нельзя.
+function oneOf(...vals) {
+  for (const v of vals) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    const t = String(v).trim();
+    if (!t || t === 'undefined' || t === 'null' || t === 'NaN') continue;
+    return t;
+  }
+  return '';
+}
+// @ник — или ничего, если ника нет. Именно здесь рождалось «@undefined».
+function atName(u) { const v = oneOf(u); return v ? '@' + v : ''; }
+// Название канала одним правилом. Эта цепочка была переписана семь раз подряд
+// («заголовок, иначе @ник, иначе «Канал #id»»), и каждая копия расходится с
+// остальными на первой же правке — одна уже расходилась, печатая «@undefined».
+function chanName(c, id) {
+  return oneOf(c && c.title, atName(c && c.username),
+               'Канал #' + (id != null ? id : (c && c.channel_id) || ''));
+}
 // Строка для JS-литерала ВНУТРИ обработчика в разметке (атрибут on…="…('${escJs(x)}')").
 //
 // esc() тут НЕ защищает: браузер раскодирует &#39; в атрибуте обратно в ' ДО
@@ -19607,7 +19570,7 @@ function objRu(v) {
 const OP_RU = {
   instagram_sync:'Синхронизация истории Instagram',
   instagram_campaign:'Рассылка в диалоги Instagram',
-  mass_invite:'Массовый инвайт', mass_publish:'Публикация / рассылка',
+  direct_invite:'Прямые приглашения', mass_invite:'Массовый инвайт', mass_publish:'Публикация / рассылка',
   mass_report:'Массовые жалобы', report_peer:'Жалоба',
   run_broadcast:'Рассылка', network_broadcast:'Рассылка по сети',
   dm_campaign:'Кампания в личные', bulk_dm_adhoc:'Разовая рассылка в личные',
@@ -19654,6 +19617,7 @@ const OP_RU = {
   community_deploy:'Развёртывание сообщества',
   community_publish:'Публикация в сообщество',
   community_club_invites:'Приглашения в закрытый клуб',
+  community_core:'Ядро сообщества',
   community_liven:'Оживление ноды флотом',
   community_set_staff:'Роли ноды-сообщества',
   connect_discovered_bots:'Подключение найденных на флоте ботов',
@@ -19675,7 +19639,7 @@ const OP_RU = {
   global_presence_full_package:'Глобальное присутствие — полный пакет',
   global_presence_group:'Глобальное присутствие — группы',
   global_presence_package:'Глобальное присутствие — пакет',
-  gp_bulk_apply:'Проект — пакетное применение оформления',
+  gp_bulk_apply:'Проект — пакетное применение оформления', geo_sync:'Проект сети',
   group_import_all:'Импорт групп со всех аккаунтов',
   promote_presence_pack:'Назначение бота администратором Presence Pack',
   read_all_dialogs:'Прочитать все диалоги',
@@ -20452,6 +20416,7 @@ function renderAudSegChart(segments) {
 <script src="screens/crm_clients.js"></script>
 <script src="screens/instagram_campaigns.js"></script>
 <script src="screens/instagram_tools.js"></script>
+<script src="screens/spaces.js"></script>
 <script src="screens/instagram_sync.js"></script>
 <script src="screens/contact_agent.js"></script>
 <script src="screens/summary.js"></script>
@@ -20461,12 +20426,15 @@ function renderAudSegChart(segments) {
 <script src="screens/dashboard.js"></script>
 <script src="screens/fleet_live.js"></script>
 <script src="screens/invite.js"></script>
+<script src="screens/direct_invite.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
 <script src="screens/sales_autopilot.js"></script>
 <script src="screens/flood_guard.js"></script>
 <script src="screens/resource_farm.js"></script>
 <script src="screens/farm_job_controls.js"></script>
+<script src="screens/resource_passport.js"></script>
+<script src="screens/resource_lab.js"></script>
 <script src="screens/eco_overlaps.js"></script>
 <script src="screens/retention.js"></script>
 <script src="screens/editorial.js"></script>
@@ -20477,6 +20445,8 @@ function renderAudSegChart(segments) {
 <script src="screens/notify_routes.js"></script>
 <script src="screens/notify_topics.js"></script>
 <script src="screens/lead_desk.js"></script>
+<script src="screens/leads.js"></script>
+<script src="screens/follows.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/pace_guard.js"></script>
 <script src="screens/op_cleanup.js"></script>
@@ -20544,9 +20514,7 @@ function renderAudSegChart(segments) {
 <!-- История позиций слова и ручная запись замера:
      screens/ranking_history.js — ranking/history/{id} + ranking/record. -->
 <script src="screens/ranking_history.js"></script>
-<!-- screens/proxy_history.js — proxy/{id}/history: когда прокси падал и
-     насколько медленный. Журнал проверок копился 30 дней, а дверь к нему
-     у владельца отсутствовала. -->
+<!-- proxy_history.js — proxy/{id}/history: журнал проверок прокси за 30 дней. -->
 <script src="screens/proxy_history.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
@@ -20555,5 +20523,12 @@ function renderAudSegChart(segments) {
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
+<script src="screens/community_core.js"></script>
+<script src="screens/geo_os.js"></script>
+<script src="screens/geo_os_design.js"></script>
+<script src="screens/geo_os_plan.js"></script>
+<script src="screens/community_questions.js"></script>
+<script src="screens/community_from_link.js"></script>
+<script src="screens/more_focus.js"></script>
 </body>
 </html>

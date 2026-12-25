@@ -948,7 +948,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
     """
     from services import ai_gateway
     reply = await ai_gateway.chat(
-        messages, task=ai_gateway.TASK_CUSTOMER,
+        messages, task=ai_gateway.TASK_CUSTOMER, local_only=True,
         owner_id=persona.get("owner_id"),
         max_tokens=_clamp(persona.get("max_tokens", 400), 64, 1200),
         temperature=float(persona.get("temperature") or 0.7),
@@ -956,7 +956,8 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
         prefer_model=persona.get("model") or "")
     info = {"providers": reply.providers, "provider": reply.provider,
             "model": reply.model, "errors": reply.errors,
-            "latency_ms": reply.latency_ms, "limited": reply.limited}
+            "latency_ms": reply.latency_ms, "limited": reply.limited,
+            "privacy_blocked": reply.privacy_blocked}
     return reply.text, info
 
 
@@ -1052,6 +1053,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
             "latency_ms": 0}
     if isinstance(dialog, dict):
         dialog["_ai_meta"] = meta
+        # A blocked/failed generation must not reuse actions from an earlier turn.
+        dialog.pop("_ai_actions", None)
     extra = []
     if isinstance(dialog, dict) and dialog.get("order_total_cents"):
         extra.append(int(dialog["order_total_cents"]))
@@ -1065,7 +1068,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
             log.warning("bot_sales_persona: generation failed (%s) — fallback",
                         "; ".join(info["errors"])[:300] or "нет провайдеров")
             # Модель не ответила вовсе: клиента ведут люди (handle_incoming).
-            meta["ai_down"] = "limit" if info.get("limited") else "error"
+            meta["ai_down"] = ("privacy" if info.get("privacy_blocked") else
+                               "limit" if info.get("limited") else "error")
             return _fallback
         txt, model_actions = parse_actions(txt)
         if isinstance(dialog, dict):
@@ -1093,15 +1097,17 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
 
 
 async def diagnose_generation(persona: dict, products: list[dict] | None = None) -> dict:
-    """Диагностика: прогоняет ТОТ ЖЕ failover, что и боевой ответ, и честно
-    сообщает — какой провайдер сработал (ok) или почему НЕ сработал ни один."""
+    """Диагностика проходит ту же local-only границу, что и ответ клиенту.
+    Не отправляет настройки владельца для проверки внешнего провайдера."""
     messages = [{"role": "system", "content": build_system_prompt(persona, products or [])},
                 {"role": "user", "content": "Привет! Что у вас есть?"}]
     txt, info = await _run_completion(persona, messages)
     out = {"ok": bool(txt), "providers": info["providers"], "provider": info["provider"],
            "model": info["model"], "reply": txt, "error": None}
     if not txt:
-        if not info["providers"]:
+        if info.get("privacy_blocked"):
+            out["error"] = "Локальная модель недоступна; передача внешним моделям запрещена."
+        elif not info["providers"]:
             out["error"] = ("Не настроен ни один AI-провайдер. Задайте ключ в "
                             "админ-настройках AI (OpenAI/OpenRouter/Groq/Gemini).")
         elif info["errors"]:
@@ -1129,7 +1135,7 @@ async def extract_prefs_summary(persona: dict, dialog: dict) -> dict | None:
     reply = await ai_gateway.chat(
         [{"role": "system", "content": sys},
          {"role": "user", "content": convo[:4000]}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"),
+        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"), local_only=True,
         max_tokens=250, temperature=0.2, timeout=20.0)
     if not reply.text:
         return None
@@ -1821,7 +1827,35 @@ async def open_order_for_dialog(pool, owner_id: int, bot_id: int,
     return await create_order(pool, owner_id, bot_id, persona_id, customer_chat_id, **kw)
 
 
+# Состояния заказа и их русские подписи — ОДИН список, и он на сервере.
+# Экран заказов держал свою копию в JS, то есть незнакомое состояние он печатал
+# машинным словом («handoff»), а бот и мини-апп могли разойтись в названиях.
+ORDER_STATUSES: dict[str, str] = {
+    "new": "🆕 новый",
+    "confirmed": "✅ подтверждён",
+    "handoff": "🆘 передан оператору",
+    # «в пути» ставит человек из команды продавца (sales_orders.STAFF_STATUSES),
+    # и деньги по нему уже считаются оплаченными (money_funnel.PAID_ORDER_STATUSES).
+    # Без него закрытый список запирал обычную отправку заказа.
+    "shipping": "🚚 в пути",
+    "cancelled": "❌ отменён",
+    "done": "📦 выполнен",
+}
+
+
+def order_status_ru(status: str | None) -> str:
+    """Русская подпись состояния. Незнакомое не придумываем, а называем как есть."""
+    key = str(status or "")
+    return ORDER_STATUSES.get(key, f"⚪ {key}" if key else "⚪ без состояния")
+
+
 async def update_order(pool, order_id: int, owner_id: int, **fields) -> dict | None:
+    # Состояние — закрытый список: в колонке нет ни CHECK, ни enum (schema_v204),
+    # поэтому непроверенная строка легла бы в базу и выпала из всего, что о
+    # состояниях знает — из чипов фильтра, из сигнала покупки, из сводки.
+    st = fields.get("status")
+    if st is not None and str(st) not in ORDER_STATUSES:
+        raise ValueError("unknown order status")
     sets, args = [], []
     for k, v in fields.items():
         if v is None:
@@ -1856,21 +1890,39 @@ async def update_order(pool, order_id: int, owner_id: int, **fields) -> dict | N
 
 
 def _order_conds(owner_id: int, bot_id: int | None,
-                 status: str | None) -> tuple[list[str], list]:
+                 status: str | None,
+                 search: str | None = None) -> tuple[list[str], list]:
+    """Условия среза заказов — ОДНА дверь для списка, итога и сумм.
+
+    Поиск здесь, а не в списке, ровно поэтому: иначе «показано 3 из 128» под
+    найденной тройкой, а деньги под ней — от всех ста двадцати восьми.
+    """
     conds, args = ["owner_id=$1"], [owner_id]
     if bot_id is not None:
         args.append(bot_id); conds.append(f"bot_id=${len(args)}")
     if status:
         args.append(status); conds.append(f"status=${len(args)}")
+    q = (search or "").strip().lstrip("@#")
+    if q:
+        # Номер заказа — главный способ его назвать: владелец видит «#128» в
+        # тосте и в переписке с клиентом. Поэтому цифры ищем И как id.
+        args.append(f"%{q.lower()}%")
+        like = len(args)
+        parts = [f"lower(COALESCE(customer_username,'')) LIKE ${like}",
+                 f"lower(COALESCE(customer_name,'')) LIKE ${like}",
+                 f"lower(COALESCE(note,'')) LIKE ${like}"]
+        if q.isdigit() and len(q) <= 18:
+            args.append(int(q)); parts.append(f"id=${len(args)}")
+        conds.append("(" + " OR ".join(parts) + ")")
     return conds, args
 
 
 async def list_orders(pool, owner_id: int, *, bot_id: int | None = None,
-                      status: str | None = None, limit: int = 100,
-                      offset: int = 0) -> list[dict]:
+                      status: str | None = None, search: str | None = None,
+                      limit: int = 100, offset: int = 0) -> list[dict]:
     """Страница заказов. `created_at` не уникален, поэтому в порядке есть `id`:
     без разрыва ничьих соседние страницы теряли бы и повторяли заказы."""
-    conds, args = _order_conds(owner_id, bot_id, status)
+    conds, args = _order_conds(owner_id, bot_id, status, search)
     args.append(max(1, min(500, limit)))
     _lim = len(args)
     args.append(max(0, int(offset or 0)))
@@ -1881,17 +1933,55 @@ async def list_orders(pool, owner_id: int, *, bot_id: int | None = None,
 
 
 async def count_orders(pool, owner_id: int, *, bot_id: int | None = None,
-                       status: str | None = None) -> int:
+                       status: str | None = None,
+                       search: str | None = None) -> int:
     """Сколько заказов всего при ТЕХ ЖЕ условиях, что у страницы.
 
     Экран показывал длину страницы как число заказов, а потолок стоял в
     значении по умолчанию `list_orders` — сотый заказ был последним, который
     владелец мог увидеть, и экспорт CSV уходил в бухгалтерию такой же урезанный.
     """
-    conds, args = _order_conds(owner_id, bot_id, status)
+    conds, args = _order_conds(owner_id, bot_id, status, search)
     return int(await pool.fetchval(
         f"SELECT COUNT(*) FROM bot_sales_orders WHERE {' AND '.join(conds)}",
         *args) or 0)
+
+
+async def order_totals(pool, owner_id: int, *, bot_id: int | None = None,
+                       status: str | None = None,
+                       search: str | None = None) -> list[dict]:
+    """Сколько денег в ТОМ ЖЕ срезе, что видит экран — по валютам.
+
+    Экран заказов показывал только их число. «Двенадцать заказов» не отвечает на
+    вопрос, ради которого на него и заходят: сколько в них денег и сколько из
+    этого ещё не отгружено. Складывать в одно число нельзя — валюта у каждого
+    заказа своя (`currency`), поэтому здесь разбивка, как и в сводке менеджера.
+    """
+    conds, args = _order_conds(owner_id, bot_id, status, search)
+    rows = await pool.fetch(
+        f"""SELECT COALESCE(NULLIF(currency,''),'USD') AS currency,
+                   count(*) AS orders,
+                   COALESCE(SUM(total_cents),0) AS cents
+              FROM bot_sales_orders WHERE {' AND '.join(conds)}
+             GROUP BY 1 ORDER BY 3 DESC""", *args)
+    return [{"currency": str(r["currency"]), "orders": int(r["orders"] or 0),
+             "cents": int(r["cents"] or 0)} for r in rows]
+
+
+async def order_status_counts(pool, owner_id: int, *, bot_id: int | None = None,
+                              search: str | None = None) -> dict[str, int]:
+    """Сколько заказов в каждом состоянии — для чипов среза.
+
+    Первый вопрос на экране заказов — «сколько новых ждёт», и ответа на него не
+    было: чипы состояний стояли без чисел, и узнать, пуст ли срез, можно было
+    только ткнув в него. Фильтр состояния здесь НЕ применяется намеренно: чипы
+    обязаны показывать всю картину, в том числе из открытого среза.
+    """
+    conds, args = _order_conds(owner_id, bot_id, None, search)
+    rows = await pool.fetch(
+        f"""SELECT status, count(*) AS n FROM bot_sales_orders
+             WHERE {' AND '.join(conds)} GROUP BY 1""", *args)
+    return {str(r["status"] or ""): int(r["n"] or 0) for r in rows}
 
 
 # ── Фоллоуап: дожим замолчавшего клиента ─────────────────────────────────────
@@ -1936,18 +2026,39 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
                   COALESCE(SUM(total_cents) FILTER (WHERE status IN ('confirmed','shipping','done')),0) AS revenue
            FROM bot_sales_orders WHERE persona_id=$1 AND owner_id=$2""",
         persona_id, owner_id)
+    # Выручка складывается ПО ВАЛЮТАМ: у каждого заказа своя (`currency`), и
+    # одно «итого» из рублей с долларами — красивое и неверное число. Тот же
+    # разрыв был у воронки сделок (`pipeline()` отдаёт `by_currency`).
+    cur = await pool.fetch(
+        """SELECT COALESCE(NULLIF(currency,''),'USD') AS currency,
+                  count(*) AS orders,
+                  COALESCE(SUM(total_cents),0) AS revenue
+           FROM bot_sales_orders
+          WHERE persona_id=$1 AND owner_id=$2 AND status='confirmed'
+          GROUP BY 1 ORDER BY 3 DESC""",
+        persona_id, owner_id)
+    by_currency = [{"currency": str(r["currency"]),
+                    "orders": int(r["orders"] or 0),
+                    "revenue_cents": int(r["revenue"] or 0),
+                    "avg_order_cents": (int(int(r["revenue"] or 0) / int(r["orders"]))
+                                        if int(r["orders"] or 0) else 0)}
+                   for r in cur]
     dialogs_total = int(d["total"] or 0)
     confirmed = int(o["confirmed"] or 0)
     conv = round(100.0 * confirmed / dialogs_total, 1) if dialogs_total else 0.0
-    avg = int(int(o["revenue"] or 0) / confirmed) if confirmed else 0
+    # Одно число отдаём ТОЛЬКО когда валюта одна. При нескольких — None: экран
+    # обязан показать разбивку, а не сумму, которой не существует.
+    one = by_currency[0] if len(by_currency) == 1 else None
     return {
         "dialogs_total": dialogs_total,
         "handoffs": int(d["handoffs"] or 0),
         "orders_total": int(o["total"] or 0),
         "orders_confirmed": confirmed,
-        "revenue_cents": int(o["revenue"] or 0),
+        "revenue_by_currency": by_currency,
+        "revenue_currency": one["currency"] if one else None,
+        "revenue_cents": one["revenue_cents"] if one else None,
         "conversion_pct": conv,
-        "avg_order_cents": avg,
+        "avg_order_cents": one["avg_order_cents"] if one else None,
     }
 
 
@@ -2046,9 +2157,31 @@ def asked_for_phone(dialog: dict | None) -> bool:
     return False
 
 
+HANDOFF_DEFAULT = ("Передал ваш вопрос человеку, он скоро подключится. "
+                   "А пока могу помочь сам: спрашивайте.")
+
+
 async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                           text: str, *, username: str = "", name: str = "",
                           persona: dict | None = None) -> dict | None:
+    """Ход менеджера; пока диалог ждёт человека, сообщение клиента идёт и ему."""
+    res = await _handle_turn(pool, bot_id, owner_id, chat_id, text, username=username,
+                             name=name, persona=persona)
+    if res and not res.get("silent") and not res.get("handoff"):
+        try:
+            waiting = await pool.fetchval(
+                "SELECT handed_off FROM bot_sales_dialogs WHERE bot_id=$1 "
+                "AND customer_chat_id=$2 AND assigned_user_id IS NULL", int(bot_id), int(chat_id))
+        except Exception:
+            waiting = False
+        if waiting:
+            res["forward_to_staff"] = True
+    return res
+
+
+async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
+                       text: str, *, username: str = "", name: str = "",
+                       persona: dict | None = None) -> dict | None:
     """Полный ход: клиент написал боту → ответ менеджера + побочные действия.
 
     Возвращает None, если у бота нет активной персоны (тогда работает обычный
@@ -2084,7 +2217,9 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # человека). Возврат «silent» гасит и обычные авто-правила.
     # Сообщение сохраняется в истории, а auto_responder пересылает его
     # человеку (services/sales_desk): раньше оно не доходило никуда.
-    if dialog.get("handed_off"):
+    # Пока человек не взял диалог и не ответил (assigned_user_id пуст), менеджер
+    # не молчит: отвечает сам, а сообщение уходит и человеку (просьба 25.12.2026).
+    if dialog.get("handed_off") and dialog.get("assigned_user_id"):
         try:
             await record_customer_message(pool, dialog["id"], text)
         except Exception:
@@ -2170,7 +2305,7 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # позвать человека тонула — бот продолжал отвечать сам.
     has_operator = True
     if actions["handoff"] and has_operator:
-        reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
+        reply = persona.get("handoff_message") or HANDOFF_DEFAULT
         try:
             await append_turn(pool, dialog["id"], text, reply,
                               stage="handoff", handed_off=True)
@@ -2345,9 +2480,19 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # Открытый заказ ведёт и без модели разбор по прайсу и телефону: его не
     # прерываем, владелец всё равно получит заказ.
     ai_down = None if order_id else (meta or {}).get("ai_down")
+    if ai_down and dialog.get("handed_off"):
+        # Диалог уже ждёт человека, а ИИ молчит: второе «зову коллегу» клиенту
+        # ничего не даст — сообщение уходит человеку.
+        try:
+            await record_customer_message(pool, dialog["id"], text)
+        except Exception:
+            log.warning("bsp handle_incoming: сообщение при сбое ИИ не записано")
+        return {"reply": None, "silent": True, "handoff": True, "operator": None,
+                "order_id": None, "channels": [], "persona_id": pid,
+                "forward_to_staff": True}
     if ai_down:
         model_acts["handoff"] = True
-        reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
+        reply = persona.get("handoff_message") or HANDOFF_DEFAULT
     if model_acts["handoff"] and has_operator and not order_confirmed:
         try:
             await append_turn(pool, dialog["id"], text, reply,
@@ -2408,7 +2553,10 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
              else "consult")
     try:
         await append_turn(pool, dialog["id"], text, reply,
-                          stage="handoff" if promised else stage, handed_off=promised)
+                          stage="handoff" if promised else stage,
+                          # None, а не False: ход, пока диалог ждёт человека, не
+                          # снимает передачу (менеджер отвечает, но человек в курсе).
+                          handed_off=True if promised else None)
     except Exception:
         log.warning("bsp handle_incoming: append_turn failed")
     from services import semantic_memory
@@ -2444,7 +2592,21 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             "handoff_by": "promise" if promised else None,
             "order_id": order_id, "order_confirmed": order_confirmed,
             "order_summary": order_summary, "order_operator": order_operator,
-            "channels": channels or [], "persona_id": pid}
+            "channels": channels or [], "persona_id": pid,
+            "photos": _turn_photos(persona, products, text, reply)}
+
+
+def _turn_photos(persona: dict, products: list[dict], text: str, reply: str) -> list[dict]:
+    """Фото товаров, о которых спросил клиент (services/sales_photos). Fail-soft."""
+    from services import sales_photos
+    try:
+        cur = catalog_currency(persona)
+        fmt = ((lambda pr: format_price(int(pr.get("price_cents") or 0), cur))
+               if persona.get("disclose_prices", True) else None)
+        return sales_photos.pick(products, text, reply or "", fmt)
+    except Exception:
+        log.debug("bsp: фото товара не выбрано", exc_info=True)
+        return []
 
 
 # ── Оплата заказа в чате (Telegram Payments / Звёзды) ─────────────────────────

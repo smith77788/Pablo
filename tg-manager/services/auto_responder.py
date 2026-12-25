@@ -681,6 +681,24 @@ async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) ->
     return ok_any
 
 
+async def _send_product_photos(pool, http, token, owner_id, chat_id, photos) -> None:
+    """Фото товаров после ответа менеджера (services/sales_photos). Fail-soft."""
+    import html as _html
+    from services import sales_photos
+    for ph in (photos or [])[:2]:
+        caption = _html.escape((ph.get("caption") or "")[:900])
+        try:
+            if ph.get("product_id"):
+                got = await sales_photos.load_upload(pool, ph["product_id"], owner_id)
+                if got:
+                    await bot_api.send_photo_file(http, token, chat_id, got[1], got[0], caption)
+                continue
+            await bot_api._call(http, token, "sendPhoto", chat_id=chat_id, photo=ph["url"],
+                                caption=caption, parse_mode="HTML")
+        except Exception:
+            log_exc_swallow(log, f"auto_responder: фото товара не ушло chat={chat_id}")
+
+
 async def _maybe_handle_mesh(pool, http, token, bot_id: int, msg: dict) -> bool:
     """Приём сообщения Bot Mesh от другого бота. Возвращает True, если это была
     задача сети (обработана), иначе False (пусть идёт обычным путём).
@@ -914,6 +932,9 @@ async def _answer_pre_checkout(pool, http, token, bot_id: int, pcq: dict) -> Non
         elif payload.startswith("order:"):
             from services import bot_sales_persona as _bsp
             ok, error = await _bsp.check_order_pre_checkout(pool, bot_id, pcq)
+        elif payload.startswith("cbcore:"):
+            from services import community_core as _core
+            ok, error = await _core.check_pre_checkout(pool, bot_id, pcq)
     except Exception:
         log_exc_swallow(log, f"auto_responder: pre_checkout bot={bot_id}")
         ok, error = False, "Не удалось проверить счёт. Попробуйте ещё раз."
@@ -938,6 +959,11 @@ async def _handle_successful_payment(pool, http, token, bot_id: int, chat_id,
         elif payload.startswith("order:"):
             from services import bot_sales_persona as _bsp
             await _bsp.mark_order_paid(pool, http, token, bot_id, int(chat_id), payment)
+        elif payload.startswith("cbcore:"):
+            from services import community_core as _core
+            res = await _core.on_payment(pool, bot_id, payment, int(chat_id))
+            if res:
+                await _core.after_payment(pool, http, token, res)
     except Exception:
         log_exc_swallow(log, f"auto_responder: оплата bot={bot_id}")
 
@@ -971,7 +997,7 @@ async def _send_ai_reply(http, token: str, chat_id: int, text: str,
     reply = await ai_gateway.chat(
         [{"role": "system", "content": system}, *history,
          {"role": "user", "content": text or ""}],
-        task=ai_gateway.TASK_CUSTOMER, owner_id=owner_id, max_tokens=300)
+        task=ai_gateway.TASK_CUSTOMER, owner_id=owner_id, max_tokens=300, local_only=True)
     if not reply.text:
         log.warning("send_ai_reply: ИИ не ответил bot=%s: %s", bot_id,
                     "; ".join(reply.errors)[:300] or "нет провайдеров")
@@ -1767,6 +1793,7 @@ async def _process_bot(
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                        await _send_product_photos(pool, http, token, int(_owner), chat_id, _res.get("photos"))
                     if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
                         await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
                     if _res.get("handoff") and _res.get("operator"):

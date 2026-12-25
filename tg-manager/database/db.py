@@ -2273,8 +2273,8 @@ async def get_bot_stats(pool: asyncpg.Pool, bot_id: int) -> dict:
             ("SELECT COUNT(*) FROM broadcasts WHERE bot_id=$1", (bot_id,)),
             ("SELECT COALESCE(SUM(sent_count), 0) FROM broadcasts WHERE bot_id=$1", (bot_id,)),
         ]
-        results = await run_queries_on_one_connection(pool, queries)
-        _v = lambda r: (r[0][0] if r else 0) or 0
+        results = await run_queries_on_one_connection(pool, queries, strict=True)
+        _v = lambda r: r[0][0]
     return {
         "relay_sessions": _v(results[0]),
         "msg_in": _v(results[1]),
@@ -7757,8 +7757,14 @@ async def get_follows(
     pool: asyncpg.Pool,
     owner_id: int,
     limit: int = 50,
+    offset: int = 0,
 ) -> list[asyncpg.Record]:
-    """Return all entities owner is following, newest first."""
+    """Return entities owner is following, newest first.
+
+    Порядок дополнен первичным ключом: `created_at` у двух слежений,
+    поставленных в одну секунду, равен, и страницы без уникального ключа
+    теряли бы и повторяли объекты.
+    """
     try:
         return await pool.fetch(
             """SELECT f.id, f.entity_id, f.entity_type, f.label, f.created_at, f.last_checked_at,
@@ -7766,12 +7772,61 @@ async def get_follows(
                FROM entity_follows f
                LEFT JOIN entity_last_known lk ON lk.entity_id = f.entity_id
                WHERE f.owner_id = $1
-               ORDER BY f.created_at DESC
-               LIMIT $2""",
-            owner_id, limit,
+               ORDER BY f.created_at DESC, f.id DESC
+               LIMIT $2 OFFSET $3""",
+            owner_id, limit, offset,
         )
     except Exception:
         return []
+
+
+async def count_follows(pool: asyncpg.Pool, owner_id: int) -> int:
+    """Сколько объектов владелец держит под наблюдением."""
+    try:
+        return int(await pool.fetchval(
+            "SELECT COUNT(*) FROM entity_follows WHERE owner_id=$1",
+            owner_id) or 0)
+    except Exception:
+        return 0
+
+
+async def get_follow_changes(
+    pool: asyncpg.Pool,
+    owner_id: int,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[asyncpg.Record]:
+    """История замеченных изменений по объектам владельца.
+
+    Событие изменения существовало ровно один раз — уведомлением в бот, после
+    чего помечалось `notified=TRUE` и больше не показывалось нигде. Владелец,
+    не открывший бот вовремя, узнать о смене юзернейма конкурента не мог
+    ниоткуда, хотя запись о ней лежала в базе.
+    """
+    try:
+        return await pool.fetch(
+            """SELECT e.id, e.entity_id, e.change_type, e.old_username,
+                      e.new_username, e.old_name, e.new_name, e.detected_at,
+                      f.entity_type, f.label
+               FROM entity_follow_events e
+               LEFT JOIN entity_follows f ON f.id = e.follow_id
+               WHERE e.owner_id = $1
+               ORDER BY e.detected_at DESC, e.id DESC
+               LIMIT $2 OFFSET $3""",
+            owner_id, limit, offset,
+        )
+    except Exception:
+        return []
+
+
+async def count_follow_changes(pool: asyncpg.Pool, owner_id: int) -> int:
+    """Сколько изменений замечено по объектам владельца."""
+    try:
+        return int(await pool.fetchval(
+            "SELECT COUNT(*) FROM entity_follow_events WHERE owner_id=$1",
+            owner_id) or 0)
+    except Exception:
+        return 0
 
 
 async def record_follow_change(

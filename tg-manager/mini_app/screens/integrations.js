@@ -53,7 +53,7 @@ function _igRender(d) {
     '<div>Подключите совместимый ИИ-клиент через MCP с ключом только для чтения.</div>' +
     '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openAgentBridge()">Настроить подключение ИИ-агента</button>');
   h += '<div class="sec">Голос и озвучка</div>' + _igBox(
-    '<div>Озвучивайте тексты и черновики через свой сервер Mimvox. Результат можно прослушать и скачать.</div>' +
+    '<div>Озвучка Mimvox недоступна до подтверждения локальной обработки. Черновики не передаются внешнему серверу.</div>' +
     '<button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="openMimvox()">🎙 Открыть озвучку Mimvox</button>');
   const keys = (d.keys || []).filter(k => k.is_active);
   h += '<div class="sec">🔑 Публичный API</div>';
@@ -510,6 +510,9 @@ async function igCrmConnect() {
   const kind = window._igCrmKind;
   const btn = document.getElementById('ig-crm-save');
   const err = document.getElementById('ig-crm-err');
+  // Форма могла уже закрыться: без этой проверки подключение падало на
+  // записи в несуществующий узел, и владелец не получал ни CRM, ни ошибки.
+  if (!btn || !err) return;
   err.textContent = '';
   btn.disabled = true;
   const payload = { kind };

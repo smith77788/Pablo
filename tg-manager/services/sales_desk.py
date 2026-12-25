@@ -49,6 +49,7 @@ KIND_HEAD = {
 # Почему продавец сам передал клиента: ИИ не ответил (services/ai_watch).
 AI_DOWN_NOTE = {
     "ai_error": "⚠️ ИИ сейчас не отвечает, поэтому бот передал клиента вам.",
+    "ai_privacy": "🔒 Локальная модель недоступна; для этого ответа внешний вызов заблокирован. Диалог передан вам.",
     "ai_limit": "⚠️ Лимит ИИ по тарифу на сегодня исчерпан, поэтому бот передал "
                 "клиента вам.",
 }
@@ -176,7 +177,7 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
     label = f"{who(u, chat_id)} · {bot_label(bot_row, bot_id)}"
     for person in people:
         where = {"chat_id": int(person)}
-        if int(person) == int(owner_id):
+        if int(person) == int(owner_id) and not (kind == "message" and not assigned_user_id):
             deal = await deal_target(pool, http, token, int(owner_id), int(bot_id),
                                      int(chat_id), label)
             if deal:
@@ -217,14 +218,16 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
     * заказ подтверждён — уведомление о заказе и сделка в CRM.
     Fail-soft: ни один сбой здесь не роняет поллер."""
     try:
+        # Диалог у человека или ждёт его: сообщение клиента — человеку, даже
+        # когда менеджер ответил сам (он молчит, только когда человек взял диалог).
+        if res.get("forward_to_staff"):
+            assigned = await pool.fetchval(
+                "SELECT assigned_user_id FROM bot_sales_dialogs "
+                "WHERE bot_id=$1 AND customer_chat_id=$2", int(bot_id), int(chat_id))
+            await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
+                               chat_id=chat_id, kind="message", from_user=from_user,
+                               text=text, bot_row=bot_row, assigned_user_id=assigned)
         if res.get("silent"):
-            if res.get("forward_to_staff"):
-                assigned = await pool.fetchval(
-                    "SELECT assigned_user_id FROM bot_sales_dialogs "
-                    "WHERE bot_id=$1 AND customer_chat_id=$2", int(bot_id), int(chat_id))
-                await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
-                                   chat_id=chat_id, kind="message", from_user=from_user,
-                                   text=text, bot_row=bot_row, assigned_user_id=assigned)
             return
         if res.get("handoff"):
             from services import crm_passport, sales_orders
@@ -300,7 +303,19 @@ async def return_to_bot(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
 
 
 async def take_dialog(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
-    """Человек забирает диалог себе: бот замолкает, дальше сообщения — ему."""
+    """Человек забирает диалог себе: бот замолкает, дальше сообщения — ему.
+
+    Отрицательный bot_id — менеджер на аккаунте флота: забрать может владелец аккаунта."""
+    if int(bot_id) < 0:
+        row = await pool.fetchrow(
+            "UPDATE bot_sales_dialogs d SET handed_off=TRUE, "
+            "handed_off_at=COALESCE(d.handed_off_at, now()), "
+            "handoff_reminded_at=COALESCE(d.handoff_reminded_at, now()), last_at=now(), "
+            "assigned_user_id=$1, stage='handoff' "
+            "FROM tg_accounts a WHERE a.id=$2 AND a.owner_id=$1 "
+            "AND d.bot_id=$3 AND d.customer_chat_id=$4 RETURNING d.id",
+            int(actor_id), abs(int(bot_id)), int(bot_id), int(chat_id))
+        return row is not None
     row = await pool.fetchrow(
         "UPDATE bot_sales_dialogs d SET handed_off=TRUE, "
         "handed_off_at=COALESCE(d.handed_off_at, now()), "
@@ -452,8 +467,17 @@ async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, custom
         if not route:
             return NO_ROUTE_TEXT
         try:
-            await bot.send_message(chat_id=int(customer), text=text, parse_mode=None,
-                                   business_connection_id=route["connection_id"])
+            if bot is None:
+                # Из мини-аппа aiogram-бота нет: тот же вызов Bot API токеном главного бота.
+                from config import BOT_TOKEN
+                from services import bot_api
+                res = await bot_api._call(http, BOT_TOKEN, "sendMessage", chat_id=int(customer),
+                                          text=text, business_connection_id=route["connection_id"])
+                if not (res or {}).get("ok"):
+                    raise RuntimeError(str((res or {}).get("description") or "not ok")[:120])
+            else:
+                await bot.send_message(chat_id=int(customer), text=text, parse_mode=None,
+                                       business_connection_id=route["connection_id"])
         except Exception as exc:
             log.warning("sales_desk: ответ через бизнес-бота не ушёл acc=%s: %s",
                         -int(bot_id), exc)

@@ -894,7 +894,8 @@ for(const width of [320,390]){
     await p.evaluate(()=>{
       window.askConfirm=()=>new Promise(resolve=>window.allowFarmDelete=resolve);
       const run=farmDeleteProfile;
-      window.farmDeleteProfile=id=>window.delayedFarmDelete=run(id);
+      // Подгрузчик зовёт функцию по имени: без возврата имени обёртка вызвала бы сама себя.
+      window.farmDeleteProfile=id=>{window.farmDeleteProfile=run;return window.delayedFarmDelete=run(id);};
     });
     await p.locator('#farm-body .row').filter({hasText:'Профиль А'}).getByRole('button',{name:'🗑'}).click();
     await p.waitForFunction(()=>typeof window.allowFarmDelete==='function');

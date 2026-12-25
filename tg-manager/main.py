@@ -620,6 +620,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
     dp.include_router(inline_crm_handler.router)
+    # Вопрос-приглашение сообщества: ссылка /start cbq_<токен> раньше общего /start.
+    from bot.handlers import community_live_handler
+    dp.include_router(community_live_handler.guest_router)
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)
@@ -643,6 +646,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
     from bot.handlers import sales_team as sales_team_handler
     dp.include_router(sales_team_handler.router)
+    # Разбор канала по @имени и ссылка на разбор (/start ck_…) — раньше общего /start.
+    from bot.handlers import channel_checkup as channel_checkup_handler
+    dp.include_router(channel_checkup_handler.router)
     dp.include_router(start.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
@@ -696,9 +702,11 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(chat_guard_handler.router)
     # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
+    # Ядро сообщества — раньше общих команд и заявок: чего не обслуживает, отдаёт дальше.
+    from bot.handlers import community_core as community_core_handler
+    dp.include_router(community_core_handler.router)
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
-    from bot.handlers import community_live_handler
     dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).

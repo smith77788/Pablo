@@ -183,6 +183,15 @@ function _accListUnique(rows, known = []) {
   });
 }
 
+function _accPageValid(ad, offset) {
+  const page = ad?.page;
+  return Array.isArray(ad?.accounts) && page?.offset === offset
+    && Number.isSafeInteger(page.limit) && page.limit > 0
+    && Number.isSafeInteger(page.filtered_total) && page.filtered_total >= 0
+    && page.has_more === (offset + ad.accounts.length < page.filtered_total)
+    && (ad.accounts.length > 0 || !page.has_more);
+}
+
 function _accListMetadata(page) {
   ACC_HAS_MORE = page?.has_more === true;
   ACC_FILTERED_TOTAL = Number.isSafeInteger(page?.filtered_total) && page.filtered_total >= 0
@@ -198,7 +207,15 @@ function _accListCacheKey() {
 async function _accLoadFirst() {
   const last = _accListState;
   const query = _accQuery(0), session = TK, editorScope = _editorAuth();
-  const same = last?.session === session && last.editorScope === editorScope && last.query === query;
+  // `last?.session === session && last.query === query` падало на ПЕРВОЙ
+  // загрузке, когда сессии ещё нет: при `last === null` и пустом `session`
+  // первое сравнение давало `undefined === undefined`, то есть правду, и
+  // второе читало `.query` у null. Экран аккаунтов оставался спиннером
+  // навсегда — вся вкладка «Аккаунты» не открывалась (поймано живым
+  // прогоном в Chromium 13.12.2026). Опциональная цепочка защищает только
+  // своё звено: проверка самого `last` обязана стоять первой.
+  const same = !!last && last.session === session
+    && last.editorScope === editorScope && last.query === query;
   const keep = same && last.ready;
   const state = {query,session,editorScope,ready:keep,pending:true,firstFailed:false};
   _accListState = state;
@@ -251,7 +268,7 @@ async function _accLoadFirst() {
   try {
     const ad = await api(query);
     if (!_accListCurrent(state)) return;
-    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+    if (!_accPageValid(ad, 0)) {
       throw new Error('Получена неполная страница');
     }
     catalogResourceMenus.account = ad.resource_menu === true;
@@ -451,7 +468,7 @@ async function loadMoreAccounts() {
   try {
     const ad = await api(request);
     if (!_accListCurrent(state) || offset !== ACC_OFFSET) return;
-    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+    if (!_accPageValid(ad, offset)) {
       throw new Error('Получена неполная страница');
     }
     const more = _accListUnique(ad.accounts,CUR_ACCS);
@@ -733,40 +750,6 @@ function accSelWholeFilter() {
   updateAccSelBar();
 }
 
-// Один тап: удалить ВСЕ невоскрешаемые аккаунты (бан/деактивация/отозванная сессия).
-async function purgeDeadAccounts() {
-  let cnt = null;
-  try {
-    const st = await api('/api/miniapp/accounts?filter=dead&limit=1');
-    // Итог под фильтром лежит в st.page, а не в корне ответа: запасной путь
-    // читал st.filtered_total, то есть всегда undefined. И сам запасной путь
-    // нужен: stats приходит пустым, когда сводный запрос не сложился, —
-    // тогда «0» означает «не знаю», а не «мёртвых нет».
-    const _ft = (st.page && st.page.filtered_total != null) ? st.page.filtered_total : null;
-    cnt = (st.stats && st.stats.dead != null) ? st.stats.dead : _ft;
-  } catch(e) {
-    // Не удалось СПРОСИТЬ — значит мы не знаем ответа. Раньше здесь оставался
-    // cnt=0, и приложение утверждало «Мёртвых аккаунтов нет 👍»: упавший запрос
-    // выдавался за проверенный факт, и владелец переставал чистить парк.
-    toast('⚠️ Не удалось проверить: ' + errRu(e,'ошибка связи'));
-    return;
-  }
-  if (cnt == null) {
-    // Ни сводки, ни итога под фильтром — ответ есть, а числа в нём нет.
-    // Сказать «мёртвых нет» значило бы выдать незнание за проверенный факт.
-    toast('⚠️ Не удалось узнать, сколько мёртвых аккаунтов — попробуйте ещё раз');
-    return;
-  }
-  if (!cnt) { toast('✅ Мёртвых аккаунтов нет 👍'); return; }
-  if (!await askConfirm(`🗑 Удалить ${cnt} невоскрешаемых аккаунтов (бан / деактивация / отозванная сессия)?\n\nБезвозвратно. Конфликтные (два IP, «Кулдаун») НЕ входят — их лечит перезалив.`)) return;
-  try {
-    const r = await api('/api/miniapp/accounts/mass', {method:'POST',
-      body: JSON.stringify({op:'delete', select_all_filtered:true, filter:'dead'})});
-    toast(`🗑 Удалено мёртвых аккаунтов: ${r.count||0}`);
-    loadAccounts();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка удаления')); }
-}
-
 // Список аккаунтов в Excel (без секретов) — скачивание файла. Эндпоинт под
 // Bearer-токеном, поэтому fetch+blob: переход по ссылке заголовок не шлёт.
 async function exportAccountsXlsx(_retry) {
@@ -790,6 +773,16 @@ async function exportAccountsXlsx(_retry) {
     setTimeout(()=>URL.revokeObjectURL(url), 4000);
     toast('📤 Список аккаунтов выгружен в Excel');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка выгрузки')); }
+}
+
+// Выгрузка флота таблицей (CSV). Это НЕ дубль выгрузки JSON: там учётная
+// карточка (кластер, прогрев, есть ли прокси), а здесь рабочие факты —
+// доверие, состояние, кулдаун и когда аккаунт использовали в последний раз.
+// Ручка жила в продукте без единой двери: её путь оказался НАЧАЛОМ пути
+// соседней выгрузки, и сторож достижимости считал её вызванной (мерка
+// исправлена в tests/test_every_route_has_a_door.py).
+async function exportAccountsCsv() {
+  await openTicketLink('/api/miniapp/accounts/export', '⬇️ Таблица флота готова');
 }
 
 // ── Account Detail ─────────────────────────────────────
@@ -987,8 +980,14 @@ async function openAccSessions(accId) {
 }
 
 function _accSessWhen(ts) {
-  if (!ts) return '';
-  try { return new Date(ts*1000).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+  // Отметка времени приходит числом секунд. Нечисло давало Invalid Date, и
+  // toLocaleString не бросает, а ПЕЧАТАЕТ «Invalid Date» — на экране сеансов
+  // владелец читал это как время входа.
+  const n = Number(ts);
+  if (!n || !Number.isFinite(n)) return '';
+  const dt = new Date(n * 1000);
+  if (isNaN(dt.getTime())) return '';
+  try { return dt.toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 
@@ -1030,9 +1029,15 @@ function buildAccSessions(d) {
       </div>
     </div>`;
   }).join('');
-  const closeAll = canClose ? `
+  // Кнопка «все чужие» называет, сколько сеансов закроет, и исчезает, когда
+  // чужих нет: при полностью доверенном списке она запускала действие, которое
+  // закрывать нечего (сервер отвечал «Закрыто 0 из 0»), и выглядела как угроза
+  // для помеченных «это я».
+  const foreign = list.filter(s => !s.trusted).length;
+  ACC_SESS_FOREIGN = foreign;
+  const closeAll = (canClose && foreign) ? `
     <div class="actions" style="padding:10px 14px 4px">
-      <button class="btn btn-o" onclick="accSessCloseAll(this)" style="width:100%">🛡 Завершить все чужие сеансы</button>
+      <button class="btn btn-o" onclick="accSessCloseAll(this)" style="width:100%">🛡 Завершить все чужие сеансы (${num(foreign)})</button>
     </div>` : '';
   return head + freshNote + `<div class="lst" style="margin:6px 14px 0">${rows}</div>` + closeAll;
 }
@@ -1413,7 +1418,15 @@ async function fsSetCamo(cb) {
 // кнопку в бота, где массовый сброс был. Счёт берём с сервера — ровно тот
 // набор, который он и сбросит (`services/account_reset.cooled_account_ids`).
 async function resetAllCooled() {
-  if (!await askConfirm('⚡ Снять кулдаун и риск-карантин со всех остывающих аккаунтов?\n\nПосле этого они снова попадут в выбор аккаунтов для операций. Остывание назначено защитой от флуда — снимайте, когда знаете, что причина ушла.')) return;
+  // Число остывающих — с сервера и тем же списком, который кнопка сбросит.
+  let _cd = null;
+  try { _cd = await api('/api/miniapp/accounts/cooled'); } catch (e) { _cd = null; }
+  if (_cd && !_cd.cooled) { toast('⚡ Остывающих аккаунтов нет — сбрасывать нечего'); return; }
+  const _cn = _cd ? Number(_cd.cooled || 0) : null;
+  if (!await askConfirm((_cn != null
+      ? '⚡ Снять кулдаун и риск-карантин с ' + num(_cn) + ' ' + plural(_cn,'остывающего аккаунта','остывающих аккаунтов','остывающих аккаунтов') + '?'
+      : '⚡ Снять кулдаун и риск-карантин со всех остывающих аккаунтов?')
+    + '\n\nПосле этого они снова попадут в выбор аккаунтов для операций. Остывание назначено защитой от флуда — снимайте, когда знаете, что причина ушла.')) return;
   try {
     const r = await api('/api/miniapp/accounts/reset_cooled', {method:'POST'});
     // Текст — серверный: он один знает, сколько строк реально обновилось и
@@ -1910,8 +1923,17 @@ async function _accSessAct(kind, hash, trust, btn) {
   };
   let sent=false;
   try {
+    // Масштаб называется ДО запуска: «все чужие» без числа читается как «весь
+    // список», а их может быть один из двенадцати. Число берём из того же
+    // снимка `view`, по которому действие и пойдёт, а не из глобала: иначе
+    // подтверждение назовёт одно, а сервер сделает другое.
+    const foreignN = all
+      ? [...view.hashes.values()].filter(t => !t).length
+      : 0;
+    if (all && !foreignN) { toast('✅ Чужих сеансов нет'); return; }
     if (close && !await askConfirm(all
-      ? 'Завершить все чужие сеансы этого аккаунта? «Это я» и запасной ключ останутся.'
+      ? `Завершить ${num(foreignN)} ${plural(foreignN, 'чужой сеанс', 'чужих сеанса', 'чужих сеансов')} этого аккаунта?`
+        + '\n\nСеансы, помеченные «это я», и наш запасной ключ останутся.'
       : 'Завершить этот сеанс? Устройство выйдет из аккаунта.')) return;
     if (!live()) return;
     const path=all?'/security/close_foreign':close?'/session/close':'/session/trust';

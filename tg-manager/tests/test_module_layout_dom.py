@@ -46,5 +46,5 @@ def test_module_layout_designer_in_mobile_miniapp():
                          "audience-recover-back", "audience-recover-proof",
                          "body-read-timeout", "body-write-timeout", "body-write-repeat",
                          "wrong-reset", "audience-wrong-reset", "audience-reset",
-                         "unverified-proof", "audience-unverified-proof"):
+                         "unverified-proof", "audience-unverified-proof", "malformed-analytics"):
             assert f"OK {width} {scenario}" in result.stdout

@@ -4891,7 +4891,7 @@ def effective_account_status(
     return normalized
 
 
-async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
+async def authorizations_snapshot(client, *, require_complete: bool = False) -> tuple[list[dict], int] | None:
     """Чужие авторизации и время создания НАШЕЙ — одним запросом.
 
     Время нашей нужно автозащите: Telegram не даёт закрывать чужие сеансы из
@@ -4925,16 +4925,28 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
 
     out: list[dict] = []
     own_created = 0
+    current_count = 0
+    seen: set[int] = set()
     for a in auths:
         if getattr(a, "current", False):
+            current_count += 1
             own_created = _ts(getattr(a, "date_created", 0))
             continue
+        raw_hash = getattr(a, "hash", 0)
         try:
-            h = int(getattr(a, "hash", 0) or 0)
+            h = int(raw_hash or 0)
         except (TypeError, ValueError):
+            if require_complete:
+                return None
             continue
+        if require_complete and (type(raw_hash) is not int or not -(2**63) <= h < 2**63 or h in seen):
+            return None
         if not h:
+            if require_complete:
+                return None
             continue
+        if require_complete:
+            seen.add(h)
         app = " ".join(str(x) for x in (getattr(a, "app_name", ""), getattr(a, "app_version", ""))
                        if x).strip()
         out.append({
@@ -4948,6 +4960,9 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
             "created": _ts(getattr(a, "date_created", 0)),
             "active": _ts(getattr(a, "date_active", 0)),
         })
+    # Owner-facing reads must not label an incomplete snapshot as a clear list.
+    if require_complete and current_count != 1:
+        return None
     return out, own_created
 
 
@@ -5274,6 +5289,15 @@ async def check_account_status_full(
             "profile": profile,
         }
 
+    except OSError as exc:
+        # Local transport diagnostics can quote an RPC error without receiving one.
+        log.warning("check_account_status_full: transport unavailable (%s)", type(exc).__name__)
+        return {
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Связь с Telegram не подтверждена, состояние ограничений неизвестно.",
+            "display_name": "",
+        }
     except Exception as e:
         from telethon.errors import (
             AuthKeyUnregisteredError,
@@ -5316,6 +5340,7 @@ async def check_account_status_full(
                 "display_name": "",
                 "session_conflict": True,
             }
+        typed_auth_expiry = client is not None and isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError))
         if isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError)) or (
             "AUTH_KEY_UNREGISTERED" in err
             or "key is not registered" in err_low
@@ -5330,6 +5355,7 @@ async def check_account_status_full(
                 "reason": "Ключ сессии отозван Telegram — требуется переавторизация.",
                 "display_name": "",
                 "auth_error": True,
+                "typed_auth_expiry": typed_auth_expiry,
             }
         if isinstance(e, UserDeactivatedBanError) or "USER_DEACTIVATED_BAN" in err:
             log.warning("check_account_status_full: account banned — %s", e)
@@ -7036,7 +7062,7 @@ async def set_channel_photo(
         return ""
     except Exception as e:
         log.warning("set_channel_photo error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__  # у таймаута пустой текст: «» значило бы успех
     finally:
         try:
             await safe_disconnect(client)
@@ -7064,7 +7090,7 @@ async def set_channel_username(
         return ""
     except Exception as e:
         log.exception("set_channel_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__  # у таймаута пустой текст: «» значило бы успех
     finally:
         try:
             await safe_disconnect(client)
@@ -7637,8 +7663,9 @@ async def invite_users_to_channel(
     считал бы его спокойным). max_invites — сколько аккаунту ещё можно
     пригласить сегодня по умному суточному лимиту.
 
-    Возвращает {invited, invited_list, failed, untried, batches, error?,
-    limit_reached?}. `untried` — до кого не дошло: флуд, нет прав, исчерпан
+    Возвращает {invited, already_in, unproven, invited_list, failed, untried, unconfirmed,
+    batches, error?, limit_reached?}. already_in/unproven — см. services/invite_proof. `unconfirmed` — запрос ушёл, ответ потерян: человек
+    мог быть добавлен, поэтому второй раз его не зовут. `untried` — до кого не дошло: флуд, нет прав, исчерпан
     лимит. Их никто не отклонял, в ошибки они не входят — вызывающий отдаёт их
     другому аккаунту или следующему запуску (контракт тот же, что у движков
     services/mass_inviter_engine).
@@ -7654,7 +7681,9 @@ async def invite_users_to_channel(
         UserChannelsTooMuchError,
     )
     from services import flood_engine, session_simulator
+    from services.invite_proof import InviteProof
 
+    proof = InviteProof()
     batch_size = max(1, min(batch_size, 200))
     invited = 0
     # Кого именно пригласили — вызывающий пишет их в журнал приглашений
@@ -7662,6 +7691,7 @@ async def invite_users_to_channel(
     invited_list: list[str] = []
     failed: list[str] = []
     untried: list[str] = []
+    unconfirmed: list[str] = []
     batches_done = 0
     acc_id = (_acc or {}).get("id")
     cap = None if max_invites is None else max(0, int(max_invites))
@@ -7670,8 +7700,9 @@ async def invite_users_to_channel(
     pos = 0          # индекс следующей цели в usernames
 
     def _result(**extra) -> dict:
-        out = {"invited": invited, "invited_list": invited_list,
-               "failed": failed, "untried": untried, "batches": batches_done}
+        out = {"invited": invited, "already_in": 0, "unproven": invited, "invited_list": invited_list,
+               "failed": failed, "untried": untried, "unconfirmed": unconfirmed,
+               "batches": batches_done}
         out.update(extra)
         return out
 
@@ -7706,10 +7737,18 @@ async def invite_users_to_channel(
             flood_retried = False
             while True:
                 try:
+                    sent = False
                     user = await asyncio.wait_for(client.get_entity(uname), timeout=10.0)
-                    await client(InviteToChannelRequest(channel=channel_peer, users=[user]))
-                    invited += 1
-                    invited_list.append(uname)
+                    sent = True
+                    res = await client(InviteToChannelRequest(channel=channel_peer, users=[user]))
+                    if getattr(res, "missing_invitees", None):
+                        # Ответ без исключения ещё не успех: кого Telegram не
+                        # добавил (приватность, Premium), он называет в ответе.
+                        failed.append(f"{uname}: настройки конфиденциальности")
+                    else:
+                        invited += 1
+                        invited_list.append(uname)
+                        proof.accepted([(uname, user)], res)
                 except ChatAdminRequiredError:
                     _stop(pos)
                     return _result(error="Нет прав администратора. Назначьте аккаунт "
@@ -7751,6 +7790,13 @@ async def invite_users_to_channel(
                     failed.append(f"{uname}: слишком много каналов")
                 except asyncio.CancelledError:
                     raise
+                except OSError as e:
+                    # Связь, а не человек. Запрос ушёл, ответа нет — он мог быть
+                    # выполнен: ни «ошибка», ни «не пробовали» про него неправда.
+                    if sent:
+                        unconfirmed.append(uname)
+                    _stop(pos + 1 if sent else pos)
+                    return _result(error=f"Связь с Telegram оборвалась ({type(e).__name__})")
                 except Exception as e:
                     failed.append(f"{uname}: {str(e)[:60]}")
                     await asyncio.sleep(random.uniform(3, 8))
@@ -7772,7 +7818,8 @@ async def invite_users_to_channel(
                 await progress_cb(total, total, invited, len(failed))
             except Exception as e:
                 log.debug("invite_users_to_channel: final progress_cb error: %s", e)
-        return _result()
+        proven = await proof.settle(client, channel_peer, {"ok": invited})
+        return _result(invited=proven["ok"], already_in=proven["already_in"], unproven=proven["unproven"])
 
     except asyncio.CancelledError:
         raise
@@ -10757,7 +10804,7 @@ async def update_account_username(
         if isinstance(e, FloodWaitError):
             return f"FloodWait {e.seconds}с — подождите перед изменением username"
         log.exception("update_account_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__
     finally:
         try:
             await safe_disconnect(client)

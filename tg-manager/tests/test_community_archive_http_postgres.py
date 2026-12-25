@@ -46,6 +46,7 @@ def test_archive_http_workflow_and_foreign_access(pool, community, monkeypatch):
             assert (await client.post(root + "/schedule", json={}, headers=owner)).status == 400
             r = await client.post(root + "/schedule", json={"consent": True}, headers=owner)
             assert r.status == 200, await r.text()
+            assert (await r.json())["waiting_local_model"] is True
             assert await pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL", sid) == 6
             agent = await pool.fetchrow("SELECT enabled,autonomy,last_run_at FROM cb_agents WHERE community_id=$1 AND agent_key='knowledge_curator'", cid)
             assert agent["enabled"] and agent["autonomy"] == "review" and agent["last_run_at"] is None

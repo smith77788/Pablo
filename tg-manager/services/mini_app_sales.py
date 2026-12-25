@@ -25,9 +25,11 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import provider_marketplace as _mp
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
+        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
+        _list_offset,
         int_field, log,
     )
+    from services.security import validate_string
 
     def _with_platform(uid, out):
         """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
@@ -245,6 +247,22 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if d.get("price") is not None and d.get("price_cents") is None:
                 d["price_cents"] = _mp.to_cents(d.pop("price"))
+            if "photo" in d:
+                # Фото товара — ссылка https в attributes.photo (services/sales_photos).
+                from services import sales_photos
+                raw = str(d.pop("photo") or "").strip()
+                url = sales_photos.clean_url(raw)
+                if raw and not url:
+                    return _err("Ссылка на фото должна начинаться с https://", 400)
+                attrs = await pool.fetchval(
+                    "SELECT attributes FROM bot_sales_products WHERE id=$1 AND owner_id=$2",
+                    prid, uid)
+                if isinstance(attrs, str):
+                    import json as _json
+                    attrs = _json.loads(attrs or "{}")
+                attrs = dict(attrs or {})
+                attrs["photo"] = url
+                d["attributes"] = attrs
             r = await _bsp.update_product(pool, prid, uid, **d)
             if not r:
                 return _err("Не найдено", 404)
@@ -254,6 +272,39 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("sp_product_update uid=%s prid=%s", uid, prid)
             return _owner_reason.response(exc)
+
+    async def sp_product_photo(request):
+        """Фото товара с устройства: multipart, поле file (services/sales_photos)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            prid = int(request.match_info["prid"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        from services import sales_photos
+        from services.mini_app_api import read_upload
+        try:
+            reader = await request.multipart()
+            data = b""
+            async for part in reader:
+                if part.name == "file":
+                    data = await read_upload(part, sales_photos.MAX_UPLOAD)
+                    break
+        except ValueError:
+            return _err("Фото больше 5 МБ", 413)
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not data:
+            return _err("Файл не пришёл", 400)
+        try:
+            why = await sales_photos.save_upload(pool, prid, uid, data)
+        except Exception as exc:
+            log.exception("sp_product_photo uid=%s prid=%s", uid, prid)
+            return _owner_reason.response(exc)
+        if why:
+            return _err(why, 404 if why == "Товар не найден" else 400)
+        return _json_resp({"ok": True})
 
     async def sp_product_delete(request):
         uid = _get_uid(request)
@@ -289,7 +340,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор", 400)
         if not await _sp_owned(uid, pid):
             return _err("Не найдено", 404)
-        return _json_resp({"stats": await _bsp.persona_stats(pool, pid, uid)})
+        from services import sales_funnel
+        return _json_resp({"stats": await _bsp.persona_stats(pool, pid, uid),
+                           "funnel": await sales_funnel.funnel(pool, pid, uid)})
 
     async def sp_chat(request):
         """Песочница: владелец тестирует бота, история — на клиенте."""
@@ -420,6 +473,32 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("sp_delivery_add uid=%s pid=%s", uid, pid)
             return _owner_reason.response(exc)
 
+    async def sp_delivery_update(request):
+        """Правка способа доставки. Раньше его можно было только удалить и
+        завести заново: поднял цену — набирай название, срок и зоны снова.
+        Движок правку умел (`update_delivery`), ручки к нему не было, то есть
+        механизм был исправен и не выполнялся ни разу."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            did = int(request.match_info["did"])
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            if d.get("price") is not None and d.get("price_cents") is None:
+                d["price_cents"] = _mp.to_cents(d.pop("price"))
+            r = await _bsp.update_delivery(pool, did, uid, **d)
+            if not r:
+                return _err("Не найдено", 404)
+            return _json_resp({"ok": True, "delivery": r})
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
+            log.exception("sp_delivery_update uid=%s did=%s", uid, did)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить доставку")
+
     async def sp_delivery_delete(request):
         uid = _get_uid(request)
         if not uid:
@@ -456,6 +535,36 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("sp_promo_add uid=%s pid=%s", uid, pid)
             return _owner_reason.response(exc)
 
+    async def sp_promo_update(request):
+        """Правка промокода: процент и минимальная сумма заказа.
+
+        Удаление промокода гасит его СРАЗУ (о чём честно предупреждает экран),
+        поэтому «удалить и завести заново» ради смены процента — это окно, в
+        котором клиент получает отказ по живому коду.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            prid = int(request.match_info["prid"])
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            if d.get("min_total") is not None and d.get("min_total_cents") is None:
+                d["min_total_cents"] = _mp.to_cents(d.pop("min_total"))
+            if d.get("percent") is not None:
+                d["percent"] = int_field(d.get("percent"), "Процент скидки", default=0)
+            r = await _bsp.update_promo(pool, prid, uid, **d)
+            if not r:
+                return _err("Не найдено", 404)
+            return _json_resp({"ok": True, "promo": r})
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
+            log.exception("sp_promo_update uid=%s prid=%s", uid, prid)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить акцию")
+
     async def sp_promo_delete(request):
         uid = _get_uid(request)
         if not uid:
@@ -478,10 +587,26 @@ def setup_routes(app: web.Application, pool) -> None:
         _st = q.get("status") or None
         lim = _list_limit(request, 100, 500)
         off = _list_offset(request)
+        if _st is not None and _st not in _bsp.ORDER_STATUSES:
+            return _err("Неизвестное состояние заказа", 400)
+        # Поиск идёт в ТЕ ЖЕ условия, что список, итог и суммы: иначе «показано
+        # 3 из 128» под найденной тройкой, а деньги под ней — от всех ста
+        # двадцати восьми (тот же разрыв «вижу одно — считаю другое»).
+        _q = validate_string(q.get("q"), max_len=64, required=False) or ""
         orders = await _bsp.list_orders(pool, uid, bot_id=bid, status=_st,
-                                        limit=lim, offset=off)
-        total = await _bsp.count_orders(pool, uid, bot_id=bid, status=_st)
-        return _json_resp({"orders": orders, "total": total,
+                                        search=_q, limit=lim, offset=off)
+        total = await _bsp.count_orders(pool, uid, bot_id=bid, status=_st,
+                                        search=_q)
+        # Подпись состояния — С СЕРВЕРА: своя копия словаря на экране печатала
+        # машинное слово всему, чего в ней не было.
+        for o in orders:
+            o["status_ru"] = _bsp.order_status_ru(o.get("status"))
+        return _json_resp({"orders": orders, "total": total, "q": _q,
+                           "status_counts": await _bsp.order_status_counts(
+                               pool, uid, bot_id=bid, search=_q),
+                           "sums": await _bsp.order_totals(
+                               pool, uid, bot_id=bid, status=_st, search=_q),
+                           "statuses": _bsp.ORDER_STATUSES,
                            "page": {"limit": lim, "offset": off,
                                     "has_more": off + len(orders) < total}})
 
@@ -496,11 +621,31 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный запрос", 400)
         if not isinstance(d, dict):
             return _err("Неверный запрос", 400)
+        # Экран правит ровно две вещи: состояние заказа и заметку к нему.
+        # Остальные поля (сумма, состав, скидка) — это то, о чём договорился
+        # бот с покупателем; правка их отсюда сделала бы заказ и переписку
+        # разными документами. Раньше тело запроса уходило в движок целиком,
+        # то есть дверь принимала любое поле его белого списка и обещала
+        # больше, чем экран умеет показать.
+        fields: dict = {}
+        if "status" in d:
+            st = validate_string(d.get("status"), max_len=32)
+            if st not in _bsp.ORDER_STATUSES:
+                return _err("Неизвестное состояние заказа", 400)
+            fields["status"] = st
+        if "note" in d:
+            fields["note"] = validate_string(d.get("note"), max_len=500,
+                                             required=False) or ""
+        if not fields:
+            return _err("Нечего менять: передайте состояние или заметку", 400)
+        # Состояние ДО правки: сообщение клиенту уходит только на смену, иначе
+        # повторное сохранение заметки слало бы ему то же самое второй раз.
         before = await pool.fetchval(
             "SELECT status FROM bot_sales_orders WHERE id=$1 AND owner_id=$2", oid, uid)
-        r = await _bsp.update_order(pool, oid, uid, **d)
+        r = await _bsp.update_order(pool, oid, uid, **fields)
         if not r:
-            return _err("Не найдено", 404)
+            return _err("Заказ не найден", 404)
+        r["status_ru"] = _bsp.order_status_ru(r.get("status"))
         # Новый статус (в пути, выполнен, отменён) клиент узнаёт от бота.
         from services import sales_orders
         notified = False
@@ -689,6 +834,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/persona/{pid}/product", sp_product_add)
     app.router.add_patch("/api/miniapp/sales/product/{prid}", sp_product_update)
     app.router.add_delete("/api/miniapp/sales/product/{prid}", sp_product_delete)
+    app.router.add_post("/api/miniapp/sales/product/{prid}/photo", sp_product_photo)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/test", sp_test)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/stats", sp_stats)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/chat", sp_chat)
@@ -698,8 +844,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/persona/{pid}/example", sp_example_add)
     app.router.add_delete("/api/miniapp/sales/example/{eid}", sp_example_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/delivery", sp_delivery_add)
+    app.router.add_patch("/api/miniapp/sales/delivery/{did}", sp_delivery_update)
     app.router.add_delete("/api/miniapp/sales/delivery/{did}", sp_delivery_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/promo", sp_promo_add)
+    app.router.add_patch("/api/miniapp/sales/promo/{prid}", sp_promo_update)
     app.router.add_delete("/api/miniapp/sales/promo/{prid}", sp_promo_delete)
     app.router.add_get("/api/miniapp/sales/orders", sp_orders)
     app.router.add_patch("/api/miniapp/sales/order/{oid}", sp_order_update)

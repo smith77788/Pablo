@@ -171,6 +171,8 @@ def setup_routes(app: web.Application, pool) -> None:
             result = await va_strategy.save_strategy(pool, uid, await _va_body(request))
         except va_strategy.StrategyError as exc:
             return _err(str(exc), 400)
+        from services import channel_admin as _ca
+        await _ca.drop_prewritten(pool, uid)
         return _json_resp({"ok": True, **result})
 
     async def _va_payload(uid: int, cid: int) -> dict | None:
@@ -240,6 +242,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 max_streak=prev.max_streak if prev else 2,
                 dup_threshold=prev.dup_threshold if prev else 0.6,
             )
+            if prev and list(prev.pillars) != list(pillars):
+                # Рубрики сменились — слоты плана со старыми больше не нужны.
+                await _ca.skip_planned(pool, uid, cid)
         return await va_channel_get_for(uid, cid)
 
     async def va_channel_save(request: web.Request) -> web.Response:

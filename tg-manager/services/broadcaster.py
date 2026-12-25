@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime
 
@@ -179,6 +180,10 @@ async def _set_note(pool, broadcast_id: int, note: str | None) -> None:
         logger.debug("Broadcast %d: причина не записана", broadcast_id, exc_info=True)
 
 
+# Остаток вида {{ЧТО_ТО}} после всех подстановок.
+_LEFTOVER_PLACEHOLDER = re.compile(r"\{\{\w+\}\}")
+
+
 def _render_for_user(text: str, user_info: dict, bot_name: str = "") -> str:
     """Render {{PLACEHOLDER}} tokens for a specific user."""
     if not text or "{{" not in text:
@@ -190,19 +195,34 @@ def _render_for_user(text: str, user_info: dict, bot_name: str = "") -> str:
     from services import recipient_time
     now = recipient_time.now_for(user_info.get("fields") if isinstance(
         user_info.get("fields"), dict) else None, user_info.get("language_code"))
-    return replace_placeholders(
-        text,
-        {
-            "USERNAME": f"@{username}" if username else first_name,
-            "FIRST_NAME": first_name,
-            "LAST_NAME": last_name,
-            "FULL_NAME": f"{first_name} {last_name}".strip(),
-            "BOT_NAME": bot_name,
-            "DATE": now.strftime("%d.%m.%Y"),
-            "DATE_SHORT": now.strftime("%d.%m"),
-            "TIME": now.strftime("%H:%M"),
-        },
-    )
+    values = {
+        "USERNAME": f"@{username}" if username else first_name,
+        "FIRST_NAME": first_name,
+        "LAST_NAME": last_name,
+        "FULL_NAME": f"{first_name} {last_name}".strip(),
+        "BOT_NAME": bot_name,
+        "DATE": now.strftime("%d.%m.%Y"),
+        "DATE_SHORT": now.strftime("%d.%m"),
+        "TIME": now.strftime("%H:%M"),
+    }
+    # Поля самого подписчика (`bot_users.fields`) — их пишет автоматизация
+    # (город, источник, что угодно по сценарию), и подстановка их НЕ ЗНАЛА:
+    # `{{CITY}}` уходил живому человеку буквально, двумя фигурными скобками.
+    # Свои поля не перебивают системные имена выше: иначе поле «FIRST_NAME»
+    # из сценария молча заменило бы настоящее имя получателя.
+    own = user_info.get("fields")
+    if isinstance(own, dict):
+        for k, v in own.items():
+            key = str(k).strip().upper()
+            if not key or key in values or not re.fullmatch(r"\w+", key, re.ASCII):
+                continue
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+                values[key] = str(v)[:200]
+    text = replace_placeholders(text, values)
+    # Что не подставилось — УБИРАЕМ. Оставлять «{{CITY}}» в сообщении живому
+    # человеку хуже пустого места: это выглядит как сломанный бот, а
+    # предупреждение об этом экран показывает ещё до отправки.
+    return _LEFTOVER_PLACEHOLDER.sub("", text)
 
 
 async def _load_user_map(pool, bot_id: int, user_ids) -> dict[int, dict]:
@@ -1167,7 +1187,7 @@ async def mass_broadcast_with_scheduling(
     segment = (schedule.get("segment") or "all")
     # Общий список условий, а не своя копия: иначе «Спящие» в расписании и
     # «Спящие» в отправке — две разные аудитории.
-    _seg_sql = BROADCAST_SEGMENTS.get(segment, "")
+    _seg_sql, _seg_args = segment_clause(segment)
 
     # safe_count: сегментный фильтр по last_seen может ссылаться на колонку,
     # которой ещё нет при миграционном лаге — тогда COUNT падает UndefinedColumn.
@@ -1176,7 +1196,7 @@ async def mass_broadcast_with_scheduling(
         pool,
         "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
         "AND suspect=false AND is_blocked=false" + _seg_sql,
-        bot_id,
+        bot_id, *_seg_args,
     )
 
     buttons = []
@@ -1386,12 +1406,61 @@ BROADCAST_SEGMENTS = {
 }
 
 
+# Сегмент по ТЕГУ подписчика. Теги у бота есть давно (их пишет автоматизация,
+# по ним работает срез списка и выгрузка), а рассылке они были недоступны: ни
+# одна аудитория продукта не умела «только те, у кого стоит #опт». Тег — это
+# текст владельца, поэтому он идёт ПАРАМЕТРОМ, а не склейкой в запрос, и
+# условие собирает одна дверь на счётчик, предпросмотр и отправку.
+SEGMENT_TAG_PREFIX = "tag:"
+SEGMENT_TAG_MAX = 64
+
+
+def segment_tag(segment) -> str:
+    """Тег сегмента «tag:опт» → «опт». Не тег-сегмент → пустая строка."""
+    s = str(segment or "")
+    if not s.startswith(SEGMENT_TAG_PREFIX):
+        return ""
+    return s[len(SEGMENT_TAG_PREFIX):].strip().lstrip("#").strip()[:SEGMENT_TAG_MAX]
+
+
+def segment_clause(segment, next_ph: int = 2) -> tuple[str, list]:
+    """Условие сегмента и его параметры ПОСЛЕ bot_id ($1).
+
+    Запрос обязан брать таблицу `bot_users` под её именем (без псевдонима) —
+    условие ссылается на её колонки напрямую.
+    """
+    raw = str(segment or "")
+    tag = segment_tag(segment)
+    if raw.startswith(SEGMENT_TAG_PREFIX) and not tag:
+        # Сломанный тег-сегмент фейлится ЗАКРЫТО: пустое условие означало бы
+        # «вся аудитория», то есть сообщение всем подписчикам вместо среза.
+        return " AND FALSE", []
+    if tag:
+        return (" AND EXISTS (SELECT 1 FROM user_tags ut"
+                "             WHERE ut.bot_id=bot_users.bot_id"
+                f"               AND ut.user_id=bot_users.user_id AND ut.tag=${next_ph})",
+                [tag])
+    return BROADCAST_SEGMENTS.get(str(segment or "all"), ""), []
+
+
+def is_known_segment(segment) -> bool:
+    """«all», известное временное окно или непустой тег."""
+    s = str(segment or "all")
+    return s == "all" or s in BROADCAST_SEGMENTS or bool(segment_tag(s))
+
+
+def is_subset_segment(segment) -> bool:
+    """Сегмент сужает аудиторию (а значит, рассылка идёт по подмножеству)."""
+    s = str(segment or "all")
+    return bool(BROADCAST_SEGMENTS.get(s)) or bool(segment_tag(s))
+
+
 async def broadcast_audience_ids(pool, bot_id: int, segment: str | None = None) -> list[int]:
     """Активные подписчики бота, суженные сегментом. Пустой/незнакомый — все."""
-    cond = BROADCAST_SEGMENTS.get(str(segment or "all"), "")
+    cond, args = segment_clause(segment)
     rows = await pool.fetch(
         "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE "
-        "AND is_blocked=FALSE AND suspect=FALSE" + cond, int(bot_id))
+        "AND is_blocked=FALSE AND suspect=FALSE" + cond, int(bot_id), *args)
     return [int(r["user_id"]) for r in (rows or [])]
 
 

@@ -114,7 +114,7 @@ def _patch_client(monkeypatch, client):
     async def _connect(session, acc, action):
         return client
     monkeypatch.setattr(account_manager, "connect_client", _connect)
-    monkeypatch.setattr(bb, "_connect_request", lambda peer: ("REQ", peer))
+    monkeypatch.setattr(bb, "_connect_request", lambda peer, *a, **k: ("REQ", peer))
 
 
 def test_account_without_premium_is_still_asked(monkeypatch):
@@ -235,7 +235,7 @@ def _worker(monkeypatch, *, statuses: dict[int, str], business=True, quarantined
         return None
     monkeypatch.setattr(drv, "_business_bot_pause", _no_pause)
 
-    async def _connect(session, acc, username):
+    async def _connect(session, acc, username, **kw):
         connected.append(acc["id"])
         st = statuses[acc["id"]]
         return {"status": st, "reason": bb._DEFAULT_REASON.get(st, ""), "flood_wait": 0}

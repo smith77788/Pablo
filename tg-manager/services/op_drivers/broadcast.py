@@ -367,6 +367,15 @@ async def _exec_mass_publish(
     if not mp_text:
         return {"status": "failed", "summary": "⚠️ Текст сообщения не указан"}
 
+    # Канал без аккаунта ведёт сам бот; все проверки содержания выше уже пройдены.
+    if params.get("via_bot"):
+        from services.op_drivers import bot_channel
+        if len(explicit_channel_ids) != 1:
+            return {"status": "failed", "summary": "⚠️ Бот публикует только в один канал за раз"}
+        return await bot_channel._deliver_by_bot(
+            pool, bot, op_id, owner_id, explicit_channel_ids[0], mp_text,
+            photo=media_bytes if media_type == "photo" else None, pillar=params.get("pillar"))
+
     # Анти-детект ссылок. Если в тексте есть ссылка/упоминание канала, публикация
     # его «бустит»: та же ссылка в десятки каналов залпом = сигнатура накрутки,
     # за которую Telegram сносит ЦЕЛЕВОЙ канал. Поднимаем межканальный разнос до
@@ -2108,8 +2117,14 @@ async def _exec_run_broadcast(
     # рассылки не попадал вовсе.
     # «Это подмножество аудитории?» — спрашиваем у того же списка сегментов,
     # что и выборка: иначе ответ разъедется с тем, кого реально выбрали.
-    from services.broadcaster import BROADCAST_SEGMENTS as _SEG
-    _is_subset = bool(_SEG.get(segment)) or bool(isinstance(explicit_ids, list) and explicit_ids)
+    # Спрашиваем ОБЩУЮ дверь, а не словарь сегментов: `is_subset_segment`
+    # считает подмножеством и сегмент-ТЕГ (`tag:vip`), которого в
+    # BROADCAST_SEGMENTS нет вовсе. Без этого рассылка по тегу считалась «всей
+    # аудиторией», target_user_ids не записывался, и докатка после рестарта
+    # уходила ВСЕМ подписчикам бота.
+    from services.broadcaster import is_subset_segment as _is_subset_segment
+    _is_subset = _is_subset_segment(segment) or bool(
+        isinstance(explicit_ids, list) and explicit_ids)
 
     # Create/reuse broadcast record
     if not broadcast_id:

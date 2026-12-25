@@ -351,7 +351,7 @@ async def _retrying_execute(
     return "ERROR"
 
 
-async def _maintenance_step(name: str, step) -> None:
+async def _maintenance_step(name: str, step, *, recurring: bool = False) -> None:
     """Выполнить ОДИН шаг обслуживания, не утащив за собой остальные.
 
     Шесть сторожей воркера стояли в одном try: сброс зависших, уборка залипших
@@ -368,14 +368,61 @@ async def _maintenance_step(name: str, step) -> None:
     отключёнными».
 
     Отмену пробрасываем: остановка воркера — не ошибка шага.
+
+    ОДИНОЧНЫЙ ТАЙМАУТ — НЕ СБОЙ. Часть шагов ограничена коротким
+    `asyncio.wait_for` (секунды), чтобы медленный запрос не держал круг. Если
+    база на миг притормозила (контрольная точка, сетевой блип), такой шаг
+    упадёт по таймауту и просто повторится на следующем круге. Раньше каждый
+    такой блип считался сбоем сторожа и через час приходил владельцу тревогой
+    «сброс зависших операций, уборка занятых аккаунтов или оповещения могли не
+    сработать» — хотя ничего не сломалось (в проде 23.12.2026: таймаут шага
+    geo_channel_series, 3 с на чтении из базы, следующий круг прошёл чисто).
+    Тревога, которая врёт раз в день, приучает её не читать. Поэтому у частого
+    шага круга (`recurring=True`: каждый круг, раз в 3, 6 или 30 кругов)
+    таймаут идёт в счётчик тревоги только с
+    `_MAINTENANCE_TIMEOUT_STREAK`-го подряд: это уже не блип, а шаг, который не
+    проходит. Разовый шаг (закрытие конкретной операции, уборка на старте)
+    следующего круга не получит, поэтому его таймаут считается сразу — по
+    умолчанию `recurring=False`, и забытая пометка даёт лишнюю тревогу, а не
+    потерянную. Любое другое исключение — ошибка кода или данных — считается
+    сразу, как раньше. Часовые сторожа пометки не носят: блип на них почти не
+    попадает, а три часа ждать тревоги о них слишком долго.
     """
     try:
         await step()
     except asyncio.CancelledError:
         raise
+    except TimeoutError as e:
+        if not recurring:
+            log.exception("op_worker: шаг обслуживания %s упал по таймауту: %s", name, e)
+            _reliability_metric("infragram_maintenance_step_failures_total", where=name)
+            return
+        streak = _maintenance_timeouts.get(name, 0) + 1
+        _maintenance_timeouts[name] = streak
+        if streak < _MAINTENANCE_TIMEOUT_STREAK:
+            log.warning(
+                "op_worker: шаг обслуживания %s не уложился во время "
+                "(%d-й раз подряд), повторится на следующем круге", name, streak)
+            return
+        log.exception(
+            "op_worker: шаг обслуживания %s упал по таймауту %d-й раз подряд: %s",
+            name, streak, e)
+        _reliability_metric("infragram_maintenance_step_failures_total", where=name)
     except Exception as e:
+        _maintenance_timeouts.pop(name, None)
         log.exception("op_worker: шаг обслуживания %s упал: %s", name, e)
         _reliability_metric("infragram_maintenance_step_failures_total", where=name)
+    else:
+        _maintenance_timeouts.pop(name, None)
+
+
+# Сколько таймаутов подряд у одного шага обслуживания уже сбой, а не блип базы
+# (см. _maintenance_step). Шаги с коротким таймаутом ходят раз в 3–6 кругов
+# (30–60 с), так что три подряд — это минута и больше, когда шаг не проходит:
+# такое владелец должен узнать.
+_MAINTENANCE_TIMEOUT_STREAK = 3
+# Таймауты подряд по имени шага; живёт в памяти процесса, как и сами счётчики.
+_maintenance_timeouts: dict[str, int] = {}
 
 
 async def _op_closed_by_us(
@@ -4835,6 +4882,7 @@ async def _park_stale_health_owner_intent(pool, filter_sql: str, *args) -> None:
     await _maintenance_step(
         "park_stale_health_owner_intent",
         lambda: asyncio.wait_for(pool.execute(sql, *args), timeout=3.0),
+        recurring=True,
     )
 
 
@@ -5687,7 +5735,8 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # разбираем — у каждой есть хозяин (claimed_by), и сторожа
                 # лидера живые операции этого процесса не трогают. Сторожей
                 # очереди и уборку на старте ведёт лидер; здесь только свои.
-                await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
+                await _maintenance_step("private_factory_lease_handoff",
+                    factory_wake.advance_ready_waits, recurring=True)
                 await _follower_round(pool, bot, _watchdog_tick, _protective_seen)
                 await asyncio.sleep(_POLL_INTERVAL)
                 continue
@@ -5714,7 +5763,8 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             # заново, и уборка повторится — как было до аренды.
             await _reset_stale_running(pool, bot)
             _did_startup_reset = True
-        await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
+        await _maintenance_step("private_factory_lease_handoff",
+            factory_wake.advance_ready_waits, recurring=True)
         if health_recovery is not None:
             if await _restore_unconfirmed_health_claim(pool, health_recovery):
                 health_recovery = None
@@ -5748,51 +5798,52 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # Свои операции, которые уже числятся за другим процессом, —
                 # погасить (см. _fence_lost_ops).
                 await _maintenance_step(
-                    "fence_lost_ops", lambda: _fence_lost_ops(pool))
+                    "fence_lost_ops", lambda: _fence_lost_ops(pool), recurring=True)
             # Кнопки владельца, которые обязаны ОСТАНОВИТЬ идущий проход, а не
             # ждать его конца: пауза, снятие аккаунта, отмена, на которую
             # исполнитель не ответил. Каждый круг — это и есть скорость реакции
             # на кнопку (см. _enforce_owner_stops).
             await _maintenance_step(
-                "enforce_owner_stops", lambda: _enforce_owner_stops(pool))
+                "enforce_owner_stops", lambda: _enforce_owner_stops(pool), recurring=True)
             if _watchdog_tick % 3 == 0:
-                await _maintenance_step("renew_leases", renew_leases)
+                await _maintenance_step("renew_leases", renew_leases, recurring=True)
                 # Признак жизни самого поллера: единственный способ узнать
                 # снаружи, что очередь ещё кто-то разбирает
                 # (operation_bus.queue_frozen).
                 await _maintenance_step(
                     "poller_alive",
-                    lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID))
+                    lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID), recurring=True)
             # Run stale-running watchdog every 6 poll cycles (~1 minute)
             if _watchdog_tick % 6 == 0:
                 await _maintenance_step(
-                    "watchdog_stale", lambda: _watchdog_stale(pool, bot))
+                    "watchdog_stale", lambda: _watchdog_stale(pool, bot), recurring=True)
                 if sharded_mode():
                     # Операции умерших исполнителей — сразу, а не через час.
                     await _maintenance_step(
                         "sweep_dead_executor_ops",
-                        lambda: _sweep_dead_executor_ops(pool, bot))
+                        lambda: _sweep_dead_executor_ops(pool, bot), recurring=True)
                 # Сразу после сброса зависших op снимаем их залипшие in_operation-флаги
                 # (аккаунты-«зомби» иначе молча выпадают из warmup/ghost/rotation).
                 await _maintenance_step(
-                    "reconcile_in_operation", lambda: _reconcile_in_operation(pool))
+                    "reconcile_in_operation", lambda: _reconcile_in_operation(pool), recurring=True)
                 # Там же — отмены, закрыть которые было некому: сторож выше
                 # лечит только 'running', а отменённая на ходу операция
                 # терминальна и не чинится ни рестартом, ни временем.
                 await _maintenance_step(
                     "watchdog_cancelled_orphans",
-                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan))
+                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan),
+                    recurring=True)
             if _watchdog_tick % 3 == 0:
                 async def advance_geo_series():
                     from services.geo_channel_series import advance_due
 
                     await asyncio.wait_for(advance_due(pool), timeout=3)
 
-                await _maintenance_step("geo_channel_series", advance_geo_series)
+                await _maintenance_step("geo_channel_series", advance_geo_series, recurring=True)
             # Alert admins about stuck operations every ~5 minutes (30 cycles)
             if _watchdog_tick % 30 == 0:
                 await _maintenance_step(
-                    "watchdog_alerts", lambda: _watchdog_alerts(pool, bot))
+                    "watchdog_alerts", lambda: _watchdog_alerts(pool, bot), recurring=True)
             # Раз в ~час: предупредить, пока предупреждать ещё есть кому, что
             # получатель защитных тревог скоро истечёт (см. докстринг сторожа).
             if _watchdog_tick % 360 == 0:
@@ -5854,14 +5905,16 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                                     pool, bot, health_hint_ids=hints)
 
                 await asyncio.gather(
-                    _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
-                    _maintenance_step("owner_health_dispatch_hint", dispatch_owner_health_hint),
-                    _maintenance_step("submit_wake", dispatch_submit_wake),
+                    _maintenance_step("factory_dispatch_hint",
+                        dispatch_factory_hint, recurring=True),
+                    _maintenance_step("owner_health_dispatch_hint",
+                        dispatch_owner_health_hint, recurring=True),
+                    _maintenance_step("submit_wake", dispatch_submit_wake, recurring=True),
                 )
         else:
             await asyncio.gather(
-                _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
-                _maintenance_step("submit_wake", dispatch_submit_wake),
+                _maintenance_step("factory_dispatch_hint", dispatch_factory_hint, recurring=True),
+                _maintenance_step("submit_wake", dispatch_submit_wake, recurring=True),
             )
         await _nap_with_pickup(pool, bot, deadline - time.monotonic(), _role, claims)
 
@@ -5879,9 +5932,9 @@ async def _follower_round(
 
     Каждый шаг в своей защите (`_maintenance_step`), как в круге лидера.
     """
-    await _maintenance_step("fence_lost_ops", lambda: _fence_lost_ops(pool))
+    await _maintenance_step("fence_lost_ops", lambda: _fence_lost_ops(pool), recurring=True)
     await _maintenance_step(
-        "enforce_owner_stops", lambda: _enforce_owner_stops(pool))
+        "enforce_owner_stops", lambda: _enforce_owner_stops(pool), recurring=True)
     try:
         # Канарейка по объёму: не-лидер берёт не больше потолка из
         # mass_rollout (по умолчанию 1; 0 — не брать новых, доиграть текущие).
@@ -5893,14 +5946,14 @@ async def _follower_round(
     except Exception as e:
         log.exception("op_worker error: %s", e)
     if tick % 3 == 0:
-        await _maintenance_step("renew_leases", renew_leases)
+        await _maintenance_step("renew_leases", renew_leases, recurring=True)
         await _maintenance_step(
-            "poller_alive", lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID))
+            "poller_alive", lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID), recurring=True)
     if tick % 6 == 0:
         await _maintenance_step(
-            "watchdog_stale_mine", lambda: _watchdog_stale_mine(pool, bot))
+            "watchdog_stale_mine", lambda: _watchdog_stale_mine(pool, bot), recurring=True)
         await _maintenance_step(
-            "reconcile_in_operation", lambda: _reconcile_in_operation(pool))
+            "reconcile_in_operation", lambda: _reconcile_in_operation(pool), recurring=True)
     if tick % 360 == 0:
         await _maintenance_step(
             "watchdog_protective_failures",
@@ -6881,6 +6934,20 @@ async def _dispatch_resource_activity(pool, bot, op_id, owner_id, params) -> dic
     return await exec_resource_activity(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_geo_sync(pool, bot, op_id, owner_id, params) -> dict:
+    """Проект сети: подтверждённые правки созданных ресурсов и проверка в Telegram."""
+    from services.geo_os.sync import execute
+
+    return await execute(pool, op_id, owner_id, params)
+
+
+async def _dispatch_direct_invite(pool, bot, op_id, owner_id, params) -> dict:
+    """Прямые приглашения: контракт и журнал событий на каждого человека."""
+    from services.direct_invite.operation import execute
+
+    return await execute(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_content_mesh(pool, bot, op_id, owner_id, params) -> dict:
     """Доставки сетки контента (S1): одна операция — созревшие доставки сетки."""
     from services.content_mesh_turn import exec_content_mesh
@@ -7020,6 +7087,7 @@ def _build_dispatch() -> dict:
         "community_deploy": _exec_community_deploy,
         "community_publish": _exec_community_publish,
         "community_club_invites": _exec_community_club_invites,
+        "community_core": _exec_community_core,
         "community_set_staff": _exec_community_set_staff,
         # ── Аккаунты ──────────────────────────────────────────────────────────
         "bulk_update_profile": _exec_bulk_update_profile,
@@ -7052,6 +7120,7 @@ def _build_dispatch() -> dict:
         "bulk_dm_adhoc": _exec_bulk_dm_adhoc,
         "run_broadcast": _exec_run_broadcast,
         "mass_invite": _exec_mass_invite,
+        "direct_invite": _dispatch_direct_invite,
         "create_chatlist_folder": _exec_create_chatlist_folder,
         "self_promo_blast": _exec_self_promo_blast,
         # ── Накрутка ──────────────────────────────────────────────────────────
@@ -7086,6 +7155,7 @@ def _build_dispatch() -> dict:
         "scheduled_fill": _dispatch_scheduled_fill,
         "chat_warmup": _dispatch_chat_warmup,
         "content_mesh": _dispatch_content_mesh,
+        "geo_sync": _dispatch_geo_sync,
         "resource_activity": _dispatch_resource_activity,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
@@ -8174,23 +8244,28 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         callback_data=MassOpCb(action="retry_targets", op_id=op_id),
                     )
                 elif _final_status == op_status.PARTIAL:
-                    # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
-                    # до того, как дошла до остальных (кончились аккаунты, флуд,
-                    # лимит). Кнопки повтора упавших здесь быть не может, и без этой
-                    # ветки владелец читал «частично выполнена» вообще без выхода —
-                    # продолжить можно было только через меню. Повтор безопасен:
-                    # уже взятые цели исполнитель пропустит.
-                    _left_items = 0
-                    try:
-                        _total_items = int((_progress["total_items"] if _progress else 0) or 0)
-                        _left_items = max(0, _total_items - _done_n)
-                    except (TypeError, ValueError):
-                        _left_items = 0
-                    kb.button(
-                        text=("▶️ Продолжить"
-                              + (f" (осталось {_left_items})" if _left_items else "")),
-                        callback_data=MassOpCb(action="retry_op", op_id=op_id),
+                    _publication_held = (
+                        op_type == "community_publish"
+                        and result.get("community_publication_unconfirmed") is True
                     )
+                    if not _publication_held:
+                        # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
+                        # до того, как дошла до остальных (кончились аккаунты, флуд,
+                        # лимит). Кнопки повтора упавших здесь быть не может, и без этой
+                        # ветки владелец читал «частично выполнена» вообще без выхода —
+                        # продолжить можно было только через меню. Повтор безопасен:
+                        # уже взятые цели исполнитель пропустит.
+                        _left_items = 0
+                        try:
+                            _total_items = int((_progress["total_items"] if _progress else 0) or 0)
+                            _left_items = max(0, _total_items - _done_n)
+                        except (TypeError, ValueError):
+                            _left_items = 0
+                        kb.button(
+                            text=("▶️ Продолжить"
+                                  + (f" (осталось {_left_items})" if _left_items else "")),
+                            callback_data=MassOpCb(action="retry_op", op_id=op_id),
+                        )
                 # Связка модулей: следующий шаг по тому, что операция произвела
                 # (база → инвайт, новые аккаунты → прогрев, каналы → папка/админ).
                 # Тот же источник шагов, что у плашки итога в мини-аппе.
@@ -9626,7 +9701,9 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
 
 
 async def _journal_error(pool, op_id: int, step_num: int, target,
-                         message: str, log_ctx: str = "", where: str = "") -> None:
+                         message: str, log_ctx: str = "", where: str = "",
+                         acc_id: "int | None" = None,
+                         outcome: "str | None" = None) -> None:
     """Записать УПАВШУЮ цель в журнал операции.
 
     Зачем отдельная дверь рядом с `_journal_done`: до неё в журнал попадали
@@ -9640,17 +9717,21 @@ async def _journal_error(pool, op_id: int, step_num: int, target,
     пропустил бы объект, который как раз и НЕ исправлен. Поэтому здесь
     `_journal_write` (громкая потеря, но без закрытия цели) и замок
     `WHERE NOT EXISTS`: докатка оборвавшейся операции иначе удвоила бы строки.
+
+    acc_id — кто обрабатывал цель (вкладка «Исполнители»); outcome — код
+    итога, если исполнитель знает его точнее текста (класс исключения).
     """
     await _journal_write(
         pool,
-        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
-           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text WHERE NOT EXISTS (
+        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome, acc_id)
+           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text,$6::int WHERE NOT EXISTS (
                SELECT 1 FROM operation_log
                 WHERE op_id=$1 AND step_num=$2 AND target=$3
                   AND status='error' AND message=$4)""",
         int(op_id), int(step_num), (None if target is None else str(target)),
         (_jm := str(message).lstrip("❌ ").strip()[:500] or "ошибка без описания"),
-        _outcomes.classify_message(_jm),
+        outcome or _outcomes.classify_message(_jm),
+        (int(acc_id) if acc_id else None),
         log_ctx=log_ctx or f"[op={op_id}]", where=where or "journal_error",
     )
 
@@ -10644,6 +10725,7 @@ async def _exec_mass_invite(
 
     total_ok, total_fail = 0, 0
     _already_in_total = 0   # уже были в чате — показываем отдельно, не как инвайт
+    _unproven_total = 0     # часть total_ok: Telegram принял, вступление не проверено
     all_users = list(user_refs)
     all_phones = list(phones)
 
@@ -12038,6 +12120,7 @@ async def _exec_mass_invite(
             ok_n = int(res.get("ok") or 0)
             fail_n = int(res.get("failed") or 0)
             _already_in_total += int(res.get("already_in") or 0)
+            _unproven_total += int(res.get("unproven") or 0)
             # Движок обрывает батч на флуде/закрытой группе — хвост НЕ пробовали.
             # Кого именно не пробовали, движок говорит поимённо (untried): цель,
             # на которой пришёл флуд, Telegram не добавлял и не отклонял. Раньше
@@ -12878,8 +12961,10 @@ async def _exec_mass_invite(
         + _acc_line
         # «Уже в чате» — не новый инвайт: показываем отдельно, чтобы счётчик
         # «добавлено» не был завышен теми, кто и так состоял в чате (жалоба).
-        + (f"\n👥 Уже были в чате: {_already_in_total} — это не новый инвайт, "
-           "лимиты аккаунтов на них не тратились" if _already_in_total else "")
+        + (f"\n👥 Уже были в чате: {_already_in_total} — это не новый инвайт" if _already_in_total else "")
+        + (f"\n❔ Из добавленных не проверено: {_unproven_total}. Telegram принял "
+           "приглашение, но дату вступления показать не смог: человек мог состоять "
+           "в чате и раньше" if _unproven_total else "")
         # «Мать-Дочка» была не видна в отчёте ВООБЩЕ: ни строки о том, что инвайт
         # шёл в расходную группу, ни счётчика ротаций. Ссылка выше при этом —
         # дочерней группы, а подписана как обычная цель, то есть отчёт выглядел
@@ -13254,6 +13339,9 @@ from services.op_drivers.boost import (  # noqa: E402,F401  (после всех
 from services.op_drivers.account_cleanup import (  # noqa: E402,F401  (после всех определений — циклический импорт)
     _cleaner_dry_summary,
     _cleaner_opts,
+    _cleanup_error_kw,
+    _cleanup_error_row,
+    _dialog_target,
     _exec_delete_contacts,
     _exec_delete_private_dialogs,
     _exec_leave_all_chats,
@@ -13285,10 +13373,13 @@ from services.op_drivers.profile import (  # noqa: E402,F401  (после все
     _exec_account_warmup,
     _exec_bulk_set_profile,
     _exec_bulk_update_profile,
+    _journal_account_outcome,
     _remember_twofa,
     _restore_twofa_enc,
     _stored_twofa,
     _warmup_day_now,
+    account_outcome_row,
+    account_target,
 )
 
 
@@ -13421,6 +13512,7 @@ from services.op_drivers.fleet_checks import (  # noqa: E402,F401  (после �
 from services.op_drivers.community import (  # noqa: E402,F401  (после всех определений — циклический импорт)
     _exec_community_add_channel,
     _exec_community_club_invites,
+    _exec_community_core,
     _exec_community_create_group,
     _exec_community_deploy,
     _exec_community_liven,
@@ -13478,4 +13570,12 @@ from services.op_drivers.requeue import (  # noqa: E402,F401  (после все
     _requeue_op_no_accounts,
     _reschedule_recurring,
     _stand_down_after_lease_loss,
+)
+
+# Публикация ботом в канал без аккаунта живёт в services/op_drivers/bot_channel.py;
+# имена остаются доступны отсюда, как и у остальных драйверов.
+from services.op_drivers.bot_channel import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _bot_done,
+    _bot_refusal,
+    _deliver_by_bot,
 )

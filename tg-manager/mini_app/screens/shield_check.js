@@ -111,13 +111,19 @@ function _shMonSavedInterval() {
   const v = Number(p.interval_min);
   return Number.isFinite(v) && v > 0 ? v : null;
 }
-function _shMonInitialInterval(monitors, saved) {
+// Интервал по умолчанию держит СЕРВЕР (`default_interval_min`), он же им и
+// подставляет при включении. Своя константа 720 жила в двух местах экрана:
+// правка на сервере молча расходилась бы с тем, что выбрано в списке.
+let _SH_MON_DEFAULT = 720;
+function _shMonInitialInterval(monitors, saved, dflt) {
   const on = ['health', 'restrictions', 'geoban']
     .map(k => monitors && monitors[k])
     .find(it => it && it.enabled && Number(it.interval_min) > 0);
   if (on) return Number(on.interval_min);
   if (Number(saved) > 0) return Number(saved);
-  return 720;
+  // Серверный default приходит аргументом: функция остаётся проверяемой
+  // по одному своему тексту, без глобалов экрана.
+  return Number(dflt) > 0 ? Number(dflt) : 720;
 }
 function _shMonIntervalOptions(selected) {
   const opts = _SH_MON_INTERVALS.slice();
@@ -129,13 +135,22 @@ function _shMonIntervalOptions(selected) {
 
 function _shMonRender(mon) {
   if (!mon || !mon.monitors) return '';
+  if (Number(mon.default_interval_min) > 0) _SH_MON_DEFAULT = Number(mon.default_interval_min);
   const m = mon.monitors;
   const kinds = ['health', 'restrictions', 'geoban'];
   let rows = '';
   kinds.forEach(function (k) {
     const it = m[k]; if (!it) return;
     const on = !!it.enabled;
-    const sub = on ? ('✅ Вкл · ' + _shMonFmtInterval(it.interval_min)) : 'Выкл';
+    // Когда ближайшая проверка — сервер отдавал это всегда (next_run_at), а
+    // экран печатал только интервал: «каждые 12 часов» не отвечает на вопрос
+    // «а сейчас-то когда?», особенно сразу после включения.
+    let when = '';
+    if (on && it.next_run_at) {
+      const left = (new Date(it.next_run_at) - Date.now()) / 1000;
+      when = ' · ' + (left <= 60 ? 'ближайшая вот-вот' : 'ближайшая через ' + humanDur(left));
+    }
+    const sub = on ? ('✅ Вкл · ' + _shMonFmtInterval(it.interval_min) + when) : 'Выкл';
     const btn = on
       ? '<button class="btn btn-s" onclick="shMonToggle(\'' + k + '\',false)" style="flex:0 0 auto;font-size:var(--fs-sm);padding:8px 12px">Выключить</button>'
       : '<button class="btn btn-p" onclick="shMonToggle(\'' + k + '\',true)" style="flex:0 0 auto;font-size:var(--fs-sm);padding:8px 12px">Включить</button>';
@@ -144,6 +159,11 @@ function _shMonRender(mon) {
         '<div style="flex:1 1 auto;min-width:0">' +
           '<div style="font-size:var(--fs-base);font-weight:600">' + esc(it.label || k) + '</div>' +
           '<div style="font-size:var(--fs-sm);color:' + (on ? 'var(--green)' : 'var(--hint)') + '">' + sub + '</div>' +
+          // Из строки — в саму операцию: её id сервер отдавал, а открыть круг
+          // (посмотреть журнал, снять паузу) было нечем.
+          (on && it.op_id
+            ? '<button class="btn btn-s" style="padding:4px 8px;font-size:var(--fs-xs);margin-top:4px;min-width:0" onclick="openOpDetail(\'' + String(Number(it.op_id)) + '\')">Открыть круг</button>'
+            : '') +
         '</div>' + btn +
       '</div>';
   });
@@ -156,7 +176,7 @@ function _shMonRender(mon) {
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">' +
         '<span style="font-size:var(--fs-md);color:var(--hint)">Интервал:</span>' +
         '<select id="shMonInterval" class="sel" style="flex:1 1 auto;padding:8px;font-size:var(--fs-md)">' +
-          _shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval())) +
+          _shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval(), _SH_MON_DEFAULT)) +
         '</select>' +
       '</div>' +
       rows +
@@ -164,7 +184,7 @@ function _shMonRender(mon) {
 }
 
 async function shMonToggle(kind, enabled) {
-  let interval = 720;
+  let interval = _SH_MON_DEFAULT;
   const sel = document.getElementById('shMonInterval');
   if (sel && enabled) { const v = parseInt(sel.value, 10); if (Number.isFinite(v)) interval = v; }
   if (enabled && typeof saveFormPrefs === 'function') saveFormPrefs('shield_monitor', { interval_min: interval });

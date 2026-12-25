@@ -48,14 +48,44 @@ CATEGORIES: dict[str, tuple[str, int]] = {
 }
 PROJECT_COLOR = 7322096
 
+# Internal delivery marker, not a selectable group category. The existing
+# notification_outbox.topic column preserves it through transport retries.
+OWNER_SECURITY_DM = "owner_security_dm"
+
+# Older queued receipts have no marker. Match generated headings or the
+# fixed anti-phishing suffix, never the actual owner's phrase or device data.
+_LEGACY_OWNER_SECURITY_HEADS = (
+    "🔐 <b>Вход в Infragram с нового устройства</b>",
+    "🌍 <b>Вход в Infragram из новой страны</b>",
+    "🧯 <b>Важное действие в Infragram</b>",
+    "⚠️ <b>Кто-то пытался войти в аккаунт</b>",
+    "🚨 <b>Вход на my.telegram.org</b>",
+    "🚨 <b>Запрошено удаление аккаунта</b>",
+    "🛡 <b>Чужой сброс пароля 2FA отменён</b>",
+    "🚨 <b>Кто-то сбрасывает пароль 2FA</b>",
+    "🚨 <b>Пароль 2FA сменили не через Infragram</b>",
+    "🚨 <b>С аккаунта сняли пароль 2FA</b>",
+    "⚠️ <b>Почта восстановления пароля</b>",
+    "⚠️ Событие безопасности на аккаунте <b>",
+)
+
+
+def security_outbox_topic(pref: str, text: str, topic: str | None) -> str | None:
+    if pref == "restriction" and ("\n\n🔑 Ваше слово:" in text
+                                  or text.startswith(_LEGACY_OWNER_SECURITY_HEADS)):
+        return OWNER_SECURITY_DM
+    return topic
+
 # Что приходит в каждую тему — подпись для экрана настроек.
 CATEGORY_HINTS: dict[str, str] = {
-    "sales": "новые лиды и заказы, ответы клиентов, напоминания CRM, подписчики ботов",
-    "ops": "итоги и ход операций",
-    "alerts": "ограничения и защита аккаунтов, паузы Telegram, мёртвые прокси, входы в аккаунт",
+    "sales": "новые лиды и заказы магазина, ответы клиентов, напоминания CRM, "
+             "посетители адреса агента, подписчики ботов",
+    "ops": "итоги и ход операций, черновики постов администратора канала",
+    "alerts": "ограничения и защита аккаунтов, паузы Telegram, мёртвые прокси, входы в аккаунт, "
+              "сбои администратора канала и ИИ",
     "stats": "ежедневные и недельные сводки, позиции в поиске, изменения у отслеживаемых",
-    "advice": "советы и подсказки",
-    "system": "выпуски сервиса, подписка и всё остальное",
+    "advice": "советы, куратор знаний и разбор диалогов ботов-продавцов",
+    "system": "выпуски сервиса и Telegram, подписка и всё остальное",
 }
 
 # Ключ настройки уведомления → тема. Неизвестный ключ — «Сервис», а не потеря.
@@ -495,6 +525,8 @@ async def target_for(pool, bot, owner_id: int, pref: str, *, project=None, link=
     идёт по тумблеру «Операции», но это сбой). `private_only` — уведомление
     обещано только в личку владельца: в группу тем оно не уходит."""
     uid = int(owner_id)
+    if topic == OWNER_SECURITY_DM:
+        return Target(chat_id=uid)
     if settings is None:
         settings = await load_settings(pool, uid)
     if not settings or bot is None:
@@ -589,6 +621,16 @@ def group_safe_markup(markup):
     в группе такое сообщение он отклонит целиком. Убираем их, остальное как было."""
     if markup is None:
         return None
+    if isinstance(markup, dict):  # разметка Bot API как есть (services/bot_api.py)
+        rows = markup.get("inline_keyboard")
+        if not isinstance(rows, list):
+            return markup
+        kept = [[b for b in row if not (isinstance(b, dict) and b.get("web_app"))]
+                for row in rows if isinstance(row, list)]
+        kept = [row for row in kept if row]
+        if not kept:
+            return None
+        return markup if kept == rows else {**markup, "inline_keyboard": kept}
     rows = getattr(markup, "inline_keyboard", None)
     if rows is None:
         return markup
@@ -619,6 +661,9 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     ошибки самих тем лечатся здесь: тема удалена — новая, группа недоступна —
     личка."""
     uid = int(owner_id)
+    if topic == OWNER_SECURITY_DM:
+        # Even a precomputed group target cannot override this recipient.
+        target = Target(chat_id=uid)
     if target is None:
         target = await target_for(pool, bot, uid, pref, project=project, link=link,
                                   topic=topic, private_only=private_only)
@@ -662,6 +707,99 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
             break
     return await bot.send_message(uid, text, parse_mode=parse_mode,
                                   reply_markup=reply_markup, **kwargs)
+
+
+async def send_photo(pool, bot, owner_id: int, pref: str, photo, *, caption=None,
+                     topic: str | None = None, project=None, link=None, **kwargs):
+    """Картинка владельцу в ту же тему, что и текст рядом с ней.
+
+    Тема не вышла — та же картинка в личку: без неё текст ниже теряет смысл."""
+    uid = int(owner_id)
+    target = await target_for(pool, bot, uid, pref, project=project, link=link, topic=topic)
+    if target.thread_id is not None:
+        try:
+            return await bot.send_photo(target.chat_id, photo, caption=caption,
+                                        message_thread_id=target.thread_id, **kwargs)
+        except Exception as exc:
+            if is_transient(exc):
+                raise
+            log.warning("notify_topics: картинка в тему не ушла owner=%s: %s — в личку",
+                        uid, str(exc)[:160])
+    return await bot.send_photo(uid, photo, caption=caption, **kwargs)
+
+
+# ── Главный бот через Bot API (aiohttp + токен), без aiogram ──────────────
+
+class TopicApiError(Exception):
+    """Отказ Bot API: текст — описание Telegram (по нему судим о причине)."""
+
+
+def _api_markup(markup):
+    if markup is None or isinstance(markup, dict):
+        return markup
+    dump = getattr(markup, "model_dump", None)
+    return dump(exclude_none=True) if dump else markup
+
+
+class ApiBot:
+    """Те методы бота, что зовёт этот модуль, поверх вызова Bot API `call(method, **params)`."""
+
+    def __init__(self, call):
+        self._call = call
+
+    async def _ok(self, method: str, **params) -> dict:
+        r = await self._call(method, **params)
+        if not (r or {}).get("ok"):
+            raise TopicApiError(str((r or {}).get("description") or "ошибка Telegram"))
+        return r.get("result") or {}
+
+    async def create_forum_topic(self, chat_id, name, icon_color=None):
+        from types import SimpleNamespace
+        res = await self._ok("createForumTopic", chat_id=chat_id, name=name, icon_color=icon_color)
+        return SimpleNamespace(message_thread_id=int(res.get("message_thread_id") or 0))
+
+    async def reopen_forum_topic(self, chat_id, message_thread_id):
+        return await self._ok("reopenForumTopic", chat_id=chat_id,
+                              message_thread_id=message_thread_id)
+
+    async def pin_chat_message(self, chat_id, message_id, disable_notification=None):
+        return await self._ok("pinChatMessage", chat_id=chat_id, message_id=message_id,
+                              disable_notification=disable_notification)
+
+    async def edit_forum_topic(self, chat_id, message_thread_id, name=None):
+        return await self._ok("editForumTopic", chat_id=chat_id,
+                              message_thread_id=message_thread_id, name=name)
+
+    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None,
+                           message_thread_id=None, disable_web_page_preview=None, **_):
+        from types import SimpleNamespace
+        lp = {"is_disabled": True} if disable_web_page_preview else None
+        res = await self._ok("sendMessage", chat_id=chat_id, text=text, parse_mode=parse_mode,
+                             reply_markup=_api_markup(reply_markup),
+                             message_thread_id=message_thread_id, link_preview_options=lp)
+        return SimpleNamespace(message_id=int(res.get("message_id") or 0))
+
+
+async def send_api(pool, http, token: str, owner_id: int, pref: str, text: str, *,
+                   reply_markup=None, parse_mode: str | None = "HTML", topic: str | None = None,
+                   project=None, link=None, private_only: bool = False) -> bool:
+    """`send` для кода, что шлёт главным ботом через services/bot_api. True — доставлено.
+
+    Сбой — False, как у bot_api.send_message: решение о повторе у вызывающего."""
+    from services import bot_api
+
+    async def call(method, **params):
+        return await bot_api._call(http, token, method, **params)
+
+    try:
+        await send(pool, ApiBot(call), owner_id, pref, text, reply_markup=reply_markup,
+                   parse_mode=parse_mode, topic=topic, project=project, link=link,
+                   private_only=private_only)
+        return True
+    except Exception as exc:
+        log.warning("notify_topics: владельцу %s не ушло (%s): %s", owner_id, pref,
+                    str(exc)[:160])
+        return False
 
 
 # ── Подключение группы тем из самой группы ─────────────────────────────────

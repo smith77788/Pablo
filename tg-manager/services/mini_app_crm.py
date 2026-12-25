@@ -25,9 +25,10 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import money_funnel as _mf
     from services import owner_currency as _oc
     from services import unified_inbox as _ui
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
+        _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
     def _peer(request):
@@ -53,9 +54,14 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.ai_inbox_assist import label_threads
             label_threads(out.get("threads") or [])
             return _json_resp(out)
-        except Exception:
-            log.exception("inbox_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+        except _ui.InboxUnavailable:
+            log.warning("inbox_list: unavailable")
+            return _err("Входящие временно недоступны. Обновите список.", 503)
+        except Exception as exc:
+            log.warning("inbox_list: failed")
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать входящие.")
+
 
     async def inbox_thread(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -66,9 +72,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный собеседник", 400)
         try:
             return _json_resp(await _ui.get_thread(pool, uid, pid, limit=200))
-        except Exception:
+        except Exception as exc:
             log.exception("inbox_thread uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать переписку.")
 
     async def inbox_read(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -79,9 +86,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный собеседник", 400)
         try:
             return _json_resp({"ok": True, "marked": await _ui.mark_read(pool, uid, pid)})
-        except Exception:
+        except Exception as exc:
             log.exception("inbox_read uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось отметить переписку прочитанной.")
 
     async def inbox_reply(request: web.Request) -> web.Response:
         """Ответить человеку через релей бота, которому он написал.
@@ -133,9 +141,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Не удалось отправить: человек мог заблокировать бота", 409)
             await _db.save_relay_message(pool, sess["id"], "out", text)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("inbox_reply uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Ответ не отправлен.")
 
     @_cached_user(ttl=30, stale=300)
     async def money_funnel_get(request: web.Request) -> web.Response:
@@ -148,9 +157,10 @@ def setup_routes(app: web.Application, pool) -> None:
             days = 30
         try:
             return _json_resp(await _mf.build(pool, uid, days))
-        except Exception:
+        except Exception as exc:
             log.exception("money_funnel uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать воронку денег.")
 
     async def money_funnel_spend(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -175,9 +185,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 404)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("money_funnel_spend uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Расход не сохранён.")
 
     @_cached_user(ttl=30, stale=300)
     async def cohorts_get(request: web.Request) -> web.Response:
@@ -191,9 +202,10 @@ def setup_routes(app: web.Application, pool) -> None:
             periods = None
         try:
             return _json_resp(await _co.report(pool, uid, grain=grain, periods=periods))
-        except Exception:
+        except Exception as exc:
             log.exception("cohorts uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать когорты.")
 
     async def money_settings_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -205,9 +217,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 c: conv.rate(c) for c in (*_oc.MAIN_CURRENCIES, "XTR")
                 if c != conv.main and conv.rate(c) is not None}
             return _json_resp(money)
-        except Exception:
+        except Exception as exc:
             log.exception("money_settings uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать денежные настройки.")
 
     async def money_settings_set(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -226,9 +239,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, **res})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("money_settings_set uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Денежные настройки не сохранены.")
 
     app.router.add_get("/api/miniapp/inbox", inbox_list)
     app.router.add_get("/api/miniapp/inbox/{peer_user_id}", inbox_thread)

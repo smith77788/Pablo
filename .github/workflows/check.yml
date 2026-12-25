@@ -14,13 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: check (scripts/check.sh)
+  # How many runners this change needs. A small change takes one or two parts; one that touches mini_app_api.py
+  # or index.html selects most of the suite, which does not fit the time limit in one process.
+  plan:
     runs-on: ubuntu-24.04
-    # A broad Mini App composition change selected 665 test files; the
-    # previous 25-minute deadline cancelled pytest before it reported a result.
-    # Keep every selected test and a bounded deadline, with live pytest progress.
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: parts
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || 'origin/claude/telegram-bot-services-xfAh6' }}
+        run: |
+          set -euo pipefail
+          parts=$(bash scripts/check.sh --parts)
+          echo "$parts"
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+
+  part:
+    needs: plan
+    name: check part ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    timeout-minutes: 25
     env:
       CI: "1"
     steps:
@@ -78,4 +100,21 @@ jobs:
       - name: scripts/check.sh
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || 'origin/claude/telegram-bot-services-xfAh6' }}
+          CHECK_PART: ${{ matrix.part }}
         run: bash scripts/check.sh
+
+  # One result for the whole check, under the old name. Anything but success in a part (failure, cancelled by the
+  # time limit, skipped because `plan` broke) is a failure here, so an unfinished run can't look like a pass.
+  check:
+    needs: [plan, part]
+    if: always()
+    name: check (scripts/check.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          PARTS: ${{ needs.part.result }}
+        run: |
+          echo "plan: $PLAN, parts: $PARTS"
+          [ "$PLAN" = success ] && [ "$PARTS" = success ]

@@ -379,10 +379,11 @@ async def _mark_human_took_over(pool, owner_id: int, account_id: int,
     key = account_key(account_id)
     await pool.execute(
         "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-        "  handed_off, handed_off_at, stage) "
+        "  handed_off, handed_off_at, stage, assigned_user_id) "
         "VALUES ($1, $2, $3, (SELECT id FROM bot_sales_personas WHERE account_id=$4 "
-        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff') "
+        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff', $3) "
         "ON CONFLICT (bot_id, customer_chat_id) DO UPDATE SET handed_off=TRUE, "
+        "  assigned_user_id=COALESCE(bot_sales_dialogs.assigned_user_id, $3), "
         "  handed_off_at=COALESCE(CASE WHEN bot_sales_dialogs.handed_off "
         "    THEN bot_sales_dialogs.handed_off_at END, now()), "
         "  stage='handoff', last_at=now() "
@@ -898,6 +899,8 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
                 sent = await _deliver_business(bot, account_id, conn_id, chat_id, reply,
                                                failed=failed)
                 if sent:
+                    await _business_photos(pool, bot, owner_id, account_id, conn_id, chat_id,
+                                           res.get("photos"))
                     await note_outcome(pool, owner_id, account_id, "ok", oc.OK)
                 else:
                     why = failed[0] if failed else "пауза или потолок ответов"
@@ -919,6 +922,26 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
             return None
 
 
+async def _business_photos(pool, bot, owner_id: int, account_id: int, conn_id: str, chat_id: int,
+                           photos) -> None:
+    """Фото товаров после ответа через бизнес-бота (services/sales_photos). Fail-soft."""
+    from services import sales_photos
+    for ph in (photos or [])[:2]:
+        try:
+            photo = ph.get("url")
+            if ph.get("product_id"):
+                got = await sales_photos.load_upload(pool, ph["product_id"], owner_id)
+                if not got:
+                    continue
+                from aiogram.types import BufferedInputFile
+                photo = BufferedInputFile(got[1], filename="photo." + got[0].split("/")[-1])
+            await asyncio.wait_for(bot.send_photo(
+                chat_id=chat_id, photo=photo, business_connection_id=conn_id,
+                caption=html.escape((ph.get("caption") or "")[:900])), timeout=SEND_TIMEOUT_S)
+        except Exception:
+            log.info("account_sales: фото товара не ушло acc=%s", account_id)
+
+
 async def _deliver_business(bot, account_id: int, conn_id: str, chat_id: int, reply: str,
                             *, failed: list | None = None) -> int:
     """«Печатает…» → короткие реплики через бизнес-бота. Сколько ушло."""
@@ -936,7 +959,8 @@ async def _deliver_business(bot, account_id: int, conn_id: str, chat_id: int, re
         _mark_sending(account_id, chat_id)
         try:
             await asyncio.wait_for(
-                bot.send_message(chat_id=chat_id, text=chunk, business_connection_id=conn_id),
+                bot.send_message(chat_id=chat_id, text=bsp.to_telegram_html(chunk),
+                                 business_connection_id=conn_id),
                 timeout=SEND_TIMEOUT_S)
         except Exception as exc:
             name = type(exc).__name__

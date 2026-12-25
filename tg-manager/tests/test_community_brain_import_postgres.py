@@ -161,13 +161,14 @@ def test_extraction_anonymous_sourced_and_retry_safe(pool, community, monkeypatc
 
 
 def test_curator_proposes_once_and_apply_saves(pool, community, monkeypatch):
-    from services import community_agents as ag
+    from services import community_agents as ag, ai_gateway
     from services import community_brain_import as bi
     cid = community["id"]
     _run(bi.import_export(pool, cid, _export()))
     answer = json.dumps([{"title": "Прогрев аккаунта перед рекламой", "body": "Три дня обычной "
                           "активности, затем бюджет с минимальной ставки и рост примерно на 20% в сутки.",
                           "tags": ["прогрев"], "kind": "howto", "sources": [1, 2]}], ensure_ascii=False)
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)  # synthetic local model only
     _fake_ai(monkeypatch, answer)
     _run(ag._knowledge_curator(pool, community))
     rows = _run(pool.fetch("SELECT id FROM cb_agent_actions WHERE community_id=$1 AND kind='kb_candidate'", cid))
@@ -347,10 +348,9 @@ def test_archive_pass_is_bounded_and_resumes_all_remaining_chunks(pool, communit
     assert rounds > 1 and len(calls) == len(set(calls))
 
 
-def test_curator_self_starts_and_drains_continuously(pool, community, monkeypatch):
-    """Куратор знаний работает постоянно, пока есть что разбирать: заводится
-    сам (без ручного включения), вычёрпывает архив на каждом тике (минуты, а
-    не раз в 12 часов), и уважает явный выбор владельца «только по кнопке»."""
+def test_curator_self_starts_local_review_without_hot_retry(pool, community, monkeypatch):
+    """Куратор готовит локальные предложения, сохраняя ожидающие тексты,
+    и не запускает частые повторы при отсутствии локальной модели."""
     from services import community_agents as cag
     from services import community_brain_import as bi
     cid = community["id"]
@@ -358,7 +358,7 @@ def test_curator_self_starts_and_drains_continuously(pool, community, monkeypatc
 
     # Архив на удержании (hold) НЕ запускает разбор: ждёт разрешения владельца.
     _run(bi.import_export(pool, cid, _export(), hold=True))
-    _fake_ai(monkeypatch, None)
+    calls = _fake_ai(monkeypatch, None)
     assert _run(cag.tick(pool))["ran"] == 0
     assert _run(pool.fetchrow("SELECT 1 FROM cb_agents WHERE community_id=$1 "
                               "AND agent_key='knowledge_curator'", cid)) is None
@@ -368,7 +368,7 @@ def test_curator_self_starts_and_drains_continuously(pool, community, monkeypatc
     assert _run(cag.tick(pool))["ran"] >= 1
     row = _run(pool.fetchrow("SELECT enabled, autonomy FROM cb_agents WHERE community_id=$1 "
                              "AND agent_key='knowledge_curator'", cid))
-    assert row and row["enabled"] and row["autonomy"] == "review"   # только предлагает
+    assert row and row["enabled"] and row["autonomy"] == "review" and not calls
 
     # Модель была недоступна — нити остались неразобранными, разбор продолжается.
     pend = _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_imported i JOIN cb_brain_sources s "
@@ -379,7 +379,7 @@ def test_curator_self_starts_and_drains_continuously(pool, community, monkeypatc
     # Через три минуты снова пора — срок минутами, а не 12 часов.
     _run(pool.execute("UPDATE cb_agents SET last_run_at = now() - interval '3 minutes' "
                       "WHERE community_id=$1 AND agent_key='knowledge_curator'", cid))
-    assert _run(cag.tick(pool))["ran"] >= 1
+    assert _run(cag.tick(pool))["ran"] == 0 and not calls
 
     # Владелец перевёл «только по кнопке» — по расписанию не ходит даже при архиве.
     _run(cag.configure(pool, cid, "knowledge_curator", {"enabled": True, "autonomy": "manual", "every_hours": 12}))

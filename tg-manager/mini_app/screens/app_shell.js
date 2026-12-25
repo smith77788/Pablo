@@ -300,19 +300,30 @@ function syncSelBarGap(wrapId) {
     const oy = getComputedStyle(el).overflowY;
     return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
   };
-  const box = [scr, ...scr.querySelectorAll('*')]
-    .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el))
-    || scr.querySelector('.sb') || scr;
+  const scrolled = [scr, ...scr.querySelectorAll('*')]
+    .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el));
+  const holder = scr.querySelector('.sb') || scr;
+  // Запас нужен ОБОИМ, когда это разные элементы, и вот почему. На вкладке
+  // «Боты» прокручивается сам список, а «Загрузить ещё» лежит СЛЕДОМ за ним,
+  // внутри общего `.sb`: запас, выданный только прокручиваемому ящику,
+  // оказывался ВНУТРИ списка, а кнопка под полосой — обход экранов находил её
+  // там даже после того, как запас «уже выдали» (14.12.2026,
+  // «button.btn под button.mini-btn «Загрузить ещё · показано 25»»).
+  // Лишний отступ у непрокручиваемого контейнера ничего не портит: он просто
+  // кончается ниже последней строки.
+  const boxes = [scrolled, holder].filter((el, i, a) => el && a.indexOf(el) === i);
   // Свой запас сначала снимаем: иначе базовый отступ прочитается вместе с ним
   // и сложится сам с собой на каждом переключении.
-  box.style.paddingBottom = '';
+  for (const b of boxes) b.style.paddingBottom = '';
   if (!open) return;
-  const base = getComputedStyle(box).paddingBottom || '0px';
   // Высоту берём у самой полосы, а не числом: она зависит от того, сколько
   // кнопок действий и в сколько рядов они легли, и на 320 это не то же, что
   // на 390. Двенадцать пикселей — зазор между полосой и последней строкой.
   const h = Math.round(bar.getBoundingClientRect().height) + 12;
-  box.style.paddingBottom = `calc(${base} + ${h}px)`;
+  for (const b of boxes) {
+    const base = getComputedStyle(b).paddingBottom || '0px';
+    b.style.paddingBottom = `calc(${base} + ${h}px)`;
+  }
 }
 
 // ── Модули из нескольких экранов ────────────────────────────────
@@ -506,6 +517,12 @@ function _digStat(st) {
     <span style="font-size:var(--fs-md);min-width:0">${esc(st.label)}
       <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(g.sub)}</span></span>
     <span style="display:flex;align-items:center;gap:4px;white-space:nowrap">${val}<span class="chev">›</span></span></div>`;
+}
+
+function pulseActionLabel(a) {
+  return ({vault:'Открыть Хранилище', governor:'Открыть инвайт', operation:'Открыть операцию',
+    segment_hot:'Написать оффер', intents:'Сигналы намерения', purge_dead:'Проверить проблемные аккаунты',
+    campaign:'Планировщик', invite:'Запустить инвайт', geo:'Гео-сеть', growth:'Мотор роста', bots:'Сеть ботов', community:'Комьюнити', chatwarmup:'Разогрев чата', seo:'Оптимизировать SEO', retention:'Удержание приглашённых', health:'Открыть здоровье', vlayer:'Дожать горячих'})[a&&a.kind] || 'Открыть';
 }
 
 async function openDigest() {
@@ -1219,8 +1236,8 @@ async function loadAiStatus() {
   if (!box) return;
   try {
     const d = await api('/api/miniapp/ai/status');
-    if (!d.configured) {
-      box.innerHTML = `<div class="li" style="cursor:default"><div class="ava ava-orange">⚠️</div><div class="li-body"><div class="li-name">ИИ не настроен</div><div class="li-sub">${esc(d.hint||'Авто-ответы с ИИ работать не будут.')}</div></div></div>`;
+    if (d.inference_available !== true) {
+      box.innerHTML = `<div class="li" style="cursor:default"><div class="ava ava-orange">⚠️</div><div class="li-body"><div class="li-name">ИИ недоступен</div><div class="li-sub">${esc(d.hint||'Доступность модели не подтверждена.')}</div></div></div>`;
       return;
     }
     // Claude — основной путь ИИ, но в списке providers его нет (он не
@@ -1236,6 +1253,11 @@ async function testAi(btn) {
   if (btn) btn.textContent = 'Проверяю…';
   try {
     const d = await api('/api/miniapp/ai/test', {method:'POST'});
+    if(d.inference_available !== true){
+      box.innerHTML = empty('🧠','ИИ недоступен',d.hint||'Доступность модели не подтверждена.');
+      toast('ИИ недоступен');
+      return;
+    }
     const provs = d.providers||[];
     box.innerHTML = provs.length ? provs.map(p=>`<div class="li" style="cursor:default"><div class="ava ${p.ok?'ava-green':'ava-red'}">${p.ok?'✅':'❌'}</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${p.ok ? p.ms+' мс' : esc(p.reason||'сбой')}${(p.models||[p.model]).filter(Boolean).length ? ' · '+esc((p.models||[p.model]).filter(Boolean).join(', ')) : ''}</div></div><span class="badge ${p.ok?'b-gr':'b-rd'}">${p.ok?'работает':'сбой'}</span></div>`).join('') : empty('🧠','ИИ не настроен','Задайте ключи провайдеров ИИ');
     toast(d.any_ok ? '✅ ИИ отвечает' : '⚠️ ИИ не отвечает');

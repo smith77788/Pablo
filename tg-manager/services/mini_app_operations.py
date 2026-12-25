@@ -69,10 +69,10 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        OPERATION_STATUSES, _csv_resp, _err, _get_uid,
-        _json, _json_resp, _obus, _retry_sources, _safe_fetch,
-        _safe_fetchval, bad_body_response, log, op_status,
-        _list_limit, _list_offset, _page_meta,
+        _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
+        _json, _json_resp, _list_limit, _list_offset, _mark_degraded, _obus, _page_meta,
+        _retry_sources, _safe_fetch, _safe_fetchrow, _safe_fetchval,
+        bad_body_response, log, op_status,
     )
     from services.security import validate_integer
 
@@ -412,6 +412,8 @@ def setup_routes(app: web.Application, pool) -> None:
                           oq.scheduled_for,
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
+                          (oq.op_type = 'community_publish' AND
+                           oq.result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold,
                           {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
@@ -733,6 +735,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 d.get("op_type"), d.get("status"), _res, op_id=op_id, params=_prm)
             if not has_evidence:
                 d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
+            if (d.get("op_type") == "community_publish" and isinstance(_res, dict)
+                    and _res.get("community_publication_unconfirmed") is True):
+                d["publication_hold"] = True
+                d["project_review_message"] = _obus.COMMUNITY_PUBLICATION_REVIEW_MESSAGE
+                d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
             if _qa.project_review_required(_res):
                 d["project_review_required"] = True
                 from services.network_builder import project_pilot_enabled
@@ -762,20 +769,48 @@ def setup_routes(app: web.Application, pool) -> None:
                 "export": str(_res.get("export") or "")[:8000],
                 "partial": bool(_res.get("partial")),
             }
+        _dm_campaign = None
+        _ref_row = None
         # С КАКИМИ настройками запускали: текст, цели, аккаунты, пауза.
         # Карточка этого не показывала вовсе — params до экрана не доходили, и
         # на вопрос «что я тогда запустил?» ответа не было.
         try:
             import json as _json_pv
             from services import op_params_view as _pv
-            _p = _prm_raw if isinstance(_prm_raw, dict) else _json_pv.loads(_prm_raw or "{}")
+            _p = _prm_raw if isinstance(_prm_raw, dict) else _json_pv.loads(_prm_raw)
+            if not isinstance(_p, dict):
+                raise ValueError("Operation parameters unavailable")
+            # Операция DM-кампании несёт только campaign_id: текст, аудитория,
+            # лимиты и отправители — в строке кампании. Без неё карточка
+            # писала «Параметров для показа нет».
+            if d.get("op_type") == "dm_campaign":
+                _dm_campaign = await _dm_campaign_for_op(uid, _p)
+                if _dm_campaign is None:
+                    d["params_view_unavailable"] = True
+                _p_names = _dm_campaign_params(_dm_campaign)
+            else:
+                _p_names = _p
+            # Операция, которая хранит только ссылку на свой объект (сессию
+            # прогрева, сетку, кампанию ниши, план подарков): настройки — в
+            # строке объекта. Таблица и колонки — из реестра, не из params.
+            _ref = _pv.ref_lookup(d.get("op_type"), _p)
+            if _ref:
+                _ref_table, _ref_cols, _ref_id = _ref
+                _ref_row = await _safe_fetchrow(
+                    pool,
+                    f"SELECT {', '.join(_ref_cols)} FROM {_ref_table} "
+                    "WHERE id=$1 AND owner_id=$2", _ref_id, uid)
+                if _ref_row is None:
+                    d["params_view_unavailable"] = True
+            elif d.get("op_type") in _pv.REF_VIEWS:
+                d["params_view_unavailable"] = True
             # Резолвим id аккаунтов → имена: владелец видит «Иван (@ivan)», а не
             # «#123». Карту строит хендлер (у describe нет БД). Скоуп по owner_id.
             _acc_names: dict[int, str] = {}
             try:
-                _ids: set[int] = set()
+                _ids: set[int] = set(_pv.ref_account_ids(d.get("op_type"), _ref_row))
                 for _k in ("account_ids",):
-                    _v = _p.get(_k)
+                    _v = _p_names.get(_k)
                     if isinstance(_v, (list, tuple)):
                         for _x in _v:
                             try:
@@ -784,7 +819,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                 pass
                 for _k in ("acc_id", "account_id"):
                     try:
-                        _ids.add(int(_p.get(_k)))
+                        _ids.add(int(_p_names.get(_k)))
                     except (TypeError, ValueError):
                         pass
                 _ids.discard(0)
@@ -800,7 +835,16 @@ def setup_routes(app: web.Application, pool) -> None:
                         _acc_names[int(_r["id"])] = _nm
             except Exception:
                 _acc_names = {}
-            d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
+            if d.get("op_type") == "dm_campaign":
+                from services.dm_engine import DM_DAILY_CAP_DEFAULT
+                d["params_view"] = _pv.describe_dm_campaign(
+                    _dm_campaign, _acc_names, DM_DAILY_CAP_DEFAULT)
+            else:
+                d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
+            if _ref_row:
+                _seen = {r["label"] for r in d["params_view"]}
+                d["params_view"] += [r for r in _pv.describe_ref(
+                    d.get("op_type"), _ref_row, _acc_names) if r["label"] not in _seen]
             if d.get("op_type") == "strike":
                 _count = _res.get("accounts_used") if isinstance(_res, dict) else None
                 if type(_count) is int and _count >= 0:
@@ -810,6 +854,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     })
         except Exception:
             d["params_view"] = []
+            d["params_view_unavailable"] = True
+        if d.get("params_view_unavailable"):
+            d["params_view"].append({
+                "label": "Статус параметров",
+                "value": "Не удалось подтвердить все параметры.",
+            })
         # This is recorded claim-to-finish time, not active handler time.
         # Only a current running attempt may use the observation clock.
         # Cancellation's finished_at can mark the request, not the stop.
@@ -831,7 +881,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # операцию (account_flood_log.operation_id). Замыкает петлю «операция → её
         # след на аккаунтах». Owner-scoped через join. Fail-soft.
         try:
-            imp = await _safe_fetch(pool,
+            imp = await pool.fetch(
                 """SELECT a.id, a.phone, a.first_name, a.acc_status,
                           COUNT(*) AS floods, MAX(f.actual_wait) AS max_wait
                    FROM account_flood_log f
@@ -840,9 +890,12 @@ def setup_routes(app: web.Application, pool) -> None:
                    GROUP BY a.id, a.phone, a.first_name, a.acc_status
                    ORDER BY floods DESC LIMIT 20""", op_id, uid)
             d["accounts_impact"] = [dict(r) for r in (imp or [])]
+            impact_incomplete = len(d["accounts_impact"]) >= 20
         except Exception as _e:
-            log.debug("operation_status impact op=%s: %s", op_id, _e)
+            _mark_degraded()
+            log.debug("operation_status impact op=%s: %s", op_id, type(_e).__name__)
             d["accounts_impact"] = []
+            impact_incomplete = True
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
@@ -874,12 +927,24 @@ def setup_routes(app: web.Application, pool) -> None:
         # (stop_operation_accounts) — до этого ручка была, а двери к ней не
         # было ни на одном экране.
         try:
-            d["executors"] = await _op_executors(
-                uid, _prm_raw, d.get("stopped_account_ids") or [],
+            # Отправителей DM-кампании выбирают в самой кампании, а не в
+            # операции: их и показываем как выбранных. Так же — аккаунты,
+            # выбранные в объекте операции (сессии прогрева, сетке).
+            _ex_params = _prm_raw
+            _ref_accs = _pv.ref_account_ids(d.get("op_type"), _ref_row) if _ref_row else set()
+            if d.get("op_type") == "dm_campaign":
+                _ex_params = _dm_campaign_params(_dm_campaign)
+            elif _ref_accs:
+                _ex_params = {**_row_params({"params": _prm_raw}),
+                              "account_ids": sorted(_ref_accs)}
+            d["executors"], incomplete = await _op_executors(
+                uid, _ex_params, d.get("stopped_account_ids") or [],
                 d.get("accounts_impact") or [], op_id if has_evidence else None)
+            d["executors_unavailable"] = incomplete or impact_incomplete or bool(d.get("params_view_unavailable"))
         except Exception as _e:
-            log.debug("operation_status executors op=%s: %s", op_id, _e)
+            log.debug("operation_status executors op=%s: %s", op_id, type(_e).__name__)
             d["executors"] = []
+            d["executors_unavailable"] = True
         # Экран операции (ТЗ владельца): шапка, допуск исполнителей,
         # подтверждение остановки с целями и последствиями, история событий,
         # «Факты системы» отдельно от рекомендации, итог «Что получилось?».
@@ -895,8 +960,30 @@ def setup_routes(app: web.Application, pool) -> None:
             d["screen"] = None
         return _json_resp(d)
 
+    async def _dm_campaign_for_op(uid, params) -> dict | None:
+        """Строка DM-кампании операции (скоуп владельца) или None."""
+        cid = validate_integer(str((params or {}).get("campaign_id")), min_val=1) \
+            if isinstance(params, dict) else None
+        if not cid:
+            return None
+        row = await _safe_fetchrow(
+            pool,
+            "SELECT id, name, text_template, target_type, total_targets, params "
+            "FROM dm_campaigns WHERE id=$1 AND owner_id=$2", cid, uid)
+        return dict(row) if row else None
+
+    def _dm_campaign_params(campaign) -> dict:
+        """params строки кампании словарём (jsonb приходит строкой)."""
+        p = (campaign or {}).get("params") or {}
+        if isinstance(p, str):
+            try:
+                p = _json.loads(p)
+            except (TypeError, ValueError):
+                p = {}
+        return p if isinstance(p, dict) else {}
+
     async def _op_executors(uid, params_raw, stopped_ids, impact,
-                            op_id: int | None = None) -> list[dict]:
+                            op_id: int | None = None) -> tuple[list[dict], bool]:
         """Аккаунты операции для экрана: имя, состояние, снят ли, флуды и итог.
 
         Итог по аккаунту (сделано / ошибок / последняя причина) берётся из
@@ -905,28 +992,50 @@ def setup_routes(app: web.Application, pool) -> None:
         операций итога нет, и экран его не рисует, а не показывает нули.
         """
         import json as _json_ex
+        incomplete = op_id is None
+
+        async def read(query, *args):
+            nonlocal incomplete
+            try:
+                return [dict(row) for row in await pool.fetch(query, *args)]
+            except Exception as exc:
+                incomplete = True
+                _mark_degraded()
+                log.warning("operation executors read unavailable: %s", type(exc).__name__)
+                return []
+
         try:
             _p = (params_raw if isinstance(params_raw, dict)
-                  else _json_ex.loads(params_raw or "{}"))
+                  else _json_ex.loads(params_raw))
         except (TypeError, ValueError):
+            incomplete = True
             _p = {}
         if not isinstance(_p, dict):
+            incomplete = True
             _p = {}
         chosen: list[int] = []
 
         def _add(v):
+            nonlocal incomplete
             try:
                 i = int(v)
             except (TypeError, ValueError):
+                incomplete = True
                 return
+            if i <= 0 or type(v) not in (int, str):
+                incomplete = True
             if i > 0 and i not in chosen:
                 chosen.append(i)
 
-        for _x in (_p.get("account_ids") or []) if isinstance(
-                _p.get("account_ids"), (list, tuple)) else []:
-            _add(_x)
+        _account_ids = _p.get("account_ids")
+        if isinstance(_account_ids, (list, tuple)):
+            for _x in _account_ids:
+                _add(_x)
+        elif _account_ids is not None:
+            incomplete = True
         for _k in ("acc_id", "account_id"):
-            _add(_p.get(_k))
+            if _p.get(_k) is not None:
+                _add(_p[_k])
         floods = {int(a["id"]): a for a in impact if a.get("id") is not None}
         outcome: dict[int, dict] = {}
         if op_id:
@@ -935,7 +1044,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # One conclusive result per (executor, target). Keep the raw
             # history separately; a later retry/started event is not an outcome.
             # Use the journal id to break same-transaction timestamp ties.
-            _rows = await _safe_fetch(pool,
+            _rows = await read(
                 "WITH latest AS ("
                 " SELECT DISTINCT ON (ol.acc_id, ol.target) ol.acc_id, ol.id,"
                 "   lower(ol.status) IN ('ok','success','sent','done') AS succeeded"
@@ -958,8 +1067,10 @@ def setup_routes(app: web.Application, pool) -> None:
         ids = list(chosen) + [i for i in floods if i not in chosen]
         ids += [i for i in outcome if i not in ids]
         if not ids:
-            return []
-        rows = await _safe_fetch(pool,
+            return [], incomplete
+        if len(ids) > 500:
+            incomplete = True
+        rows = await read(
             "SELECT id, first_name, username, phone, acc_status "
             "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
             uid, ids[:500])
@@ -969,6 +1080,7 @@ def setup_routes(app: web.Application, pool) -> None:
         for i in ids[:500]:
             r = by_id.get(i)
             if r is None:
+                incomplete = True
                 continue
             name = ((r["first_name"] or "").strip()
                     or (("@" + r["username"]) if r["username"] else "")
@@ -985,7 +1097,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if outcome:
             out.sort(key=lambda e: (-(e["outcome"] or {}).get("err", 0),
                                     (e["outcome"] or {}).get("ok", 0)))
-        return out
+        return out, incomplete
 
     async def operation_log(request: web.Request) -> web.Response:
         """Read one owned journal page and its counters from the same snapshot."""
@@ -1456,6 +1568,41 @@ def setup_routes(app: web.Application, pool) -> None:
             log.warning("resume_operations uid=%d: %s", uid, e)
             return _owner_reason.response(e, fallback="Не удалось возобновить")
 
+    async def operations_failures(request: web.Request) -> web.Response:
+        """Что чаще всего срывается у ВЛАДЕЛЬЦА — группами «вид + причина».
+
+        Журнал операций печатает причину поштучно, в карточке. Поэтому «одна и
+        та же беда третий день подряд» и «три разные беды по разу» выглядели
+        одинаково, и чинили то, что попалось на глаза последним. Движок
+        группировки (`services/error_digest`) в продукте был, но его единственная
+        дверь считала по всей платформе и жила в админке.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        days = validate_integer(request.query.get("days", 7), min_val=1, max_val=90)
+        if days is None:
+            return _err("Период — от 1 до 90 суток")
+        limit = _list_limit(request, 15, 50)
+        try:
+            from services import error_digest
+
+            d = await error_digest.owner_failures(pool, uid, days=days, limit=limit)
+            # Итог называем ЗДЕСЬ, а не только в движке: обрезанный список
+            # причин читается как «вот все мои беды», и невидимая третья
+            # причина означает, что чинят не её.
+            return _json_resp({
+                "days": d["days"],
+                "finished": d["finished"],
+                "failed": d["failed"],
+                "groups": d["groups"],
+                "groups_total": d["groups_total"],
+                "has_more": d["has_more"],
+            })
+        except Exception:
+            log.exception("operations_failures uid=%d", uid)
+            return _err("Не удалось собрать сводку сбоев", 500)
+
     async def retry_operation(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1481,6 +1628,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+                "(result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold, "
                 f"{_err_cnt} "
                 f"FROM operation_queue WHERE id=$1 AND owner_id=$2",
                 op_id, uid)
@@ -1598,11 +1746,26 @@ def setup_routes(app: web.Application, pool) -> None:
                 _resp["note"] = ("Повтор запущен один раз — расписание исходной "
                                  "операции не копируется.")
             return _json_resp(_resp)
-        except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
-            return _err(str(exc), 409)
+        except (_obus.ProjectPublishReviewRequired,
+                _obus.DeadLetterReceiptPending) as exc:
+            # Текст НЕ берётся сырым: дверь `review_refusal_message` пропускает
+            # только русские константы движка, а всё прочее сводит к общей
+            # фразе. Прежняя редакция сводила к ней ВСЁ — и копия публикации
+            # отвечала «откройте предпросмотр публикации проекта» там, где
+            # изменился список каналов.
+            log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)
+            return _err(
+                _obus.review_refusal_message(exc)
+                if isinstance(exc, _obus.ProjectPublishReviewRequired)
+                else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         except _obus.DeadLetterSourceBusy:
-            log.warning("retry_operation: источник повтора занят")
-            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
+            # Текст отказа — КОНСТАНТА движка, а не текст исключения: сторож
+            # русских отказов не может знать, что внутри всегда русская фраза,
+            # и однажды вычисленным текстом окажется англоязычное сообщение
+            # библиотеки. Плюс строка в журнал: отказ 5xx без следа — это
+            # поломка, о которой не узнает никто.
+            log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) или предохранитель
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
@@ -1611,6 +1774,82 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("retry_operation op_id=%d uid=%d", op_id, uid)
             return _owner_reason.response(exc, fallback="Не удалось повторить")
+
+    # Потолок массового повтора — один и для отбора, и для предпросмотра:
+    # кнопка называется «перезапустить все», а за нажатие ставится не больше.
+    _RETRY_BULK_CAP = 25
+
+    async def _retry_failed_candidates(uid: int) -> list:
+        """Недоведённые операции владельца за неделю — ОДНА дверь.
+
+        Отбор и предпросмотр обязаны считать одно и то же: иначе
+        подтверждение называет одно число, а операция делает другое.
+        Исключение чтения наружу — вызывающий решает, чем отвечать.
+        """
+        from services import operation_retry as _oretry
+
+        # Подзапрос отдельной строкой — см. комментарий в retry_operation:
+        # склейка через `+` прячет owner_id от храповика скоупа.
+        _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
+                    " WHERE ol.op_id=oq.id AND ol.status='error'"
+                    + _obus.REAL_TARGET_SQL + ") AS err_cnt")
+        rows = await pool.fetch(
+            f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
+                      oq.done_items, oq.total_items,
+                      {_err_cnt}
+                 FROM operation_queue oq
+                WHERE oq.owner_id=$1
+                  -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
+                  -- сам, и массовый повтор запускал его снова (см.
+                  -- operation_retry.pick_retryable). 'partial' — входит:
+                  -- это и есть недоведённая работа, а раньше её не брали.
+                  AND oq.status IN ('failed','partial','done')
+                  -- Неподтверждённая публикация сообщества повтору не
+                  -- подлежит: прежний исход неизвестен (условие канона,
+                  -- перенесено сюда вместе с выносом отбора в общую дверь).
+                  AND NOT (oq.op_type='community_publish' AND
+                    oq.result->'community_publication_unconfirmed' IS NOT DISTINCT FROM 'true'::jsonb)
+                  AND oq.created_at > now() - INTERVAL '7 days'
+                  AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
+                  -- Операции, ждущие сверки после восстановления, повторять
+                  -- нельзя: прежний исход неизвестен (правило рабочей ветки,
+                  -- перенесено сюда вместе с выносом отбора в общую дверь).
+                  AND NOT starts_with(COALESCE(oq.error_msg, ''), $2::text)
+                  -- Уже перезапущенные из выборки исключаются, иначе каждое
+                  -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
+                  -- превращал их в ничто, остальные недоведённые не брались
+                  -- никогда, и «нажмите ещё раз» было бы неправдой.
+                  AND NOT EXISTS (
+                        SELECT 1 FROM operation_queue r
+                         WHERE r.owner_id=$1
+                           AND r.params->>'retry_of_op' = oq.id::text)
+                ORDER BY oq.created_at DESC, oq.id DESC
+                LIMIT 300""", uid, op_status.RESTORE_REVIEW_MESSAGE)
+        return _oretry.pick_retryable([dict(r) for r in (rows or [])])
+
+    async def operations_retry_failed_preview(request: web.Request) -> web.Response:
+        """Сколько операций возьмёт массовый повтор — ТЕМ ЖЕ отбором.
+
+        Кнопка называлась «Перезапустить все недоведённые операции за неделю»,
+        а ставит за нажатие не больше `_RETRY_BULK_CAP`: владелец соглашался
+        на «все», получал двадцать пять и узнавал об остатке из ответа. Теперь
+        число и потолок видны ДО тапа, и считает их та же дверь, что и сам
+        повтор, — разойтись они не могут.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            candidates = await _retry_failed_candidates(uid)
+        except Exception:
+            log.warning("bulk retry preview: could not read candidates", exc_info=True)
+            return _err("Не удалось прочитать список операций", 503)
+        return _json_resp({
+            "ok": True,
+            "candidates": len(candidates),
+            "cap": _RETRY_BULK_CAP,
+            "left": max(0, len(candidates) - _RETRY_BULK_CAP),
+        })
 
     async def operations_retry_failed(request: web.Request) -> web.Response:
         """Перезапустить все недоведённые операции разом.
@@ -1622,39 +1861,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        from services import operation_retry as _oretry
-
-        # Подзапрос отдельной строкой — см. комментарий в retry_operation:
-        # склейка через `+` прячет owner_id от храповика скоупа.
-        _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
-                    " WHERE ol.op_id=oq.id AND ol.status='error'"
-                    + _obus.REAL_TARGET_SQL + ") AS err_cnt")
         try:
-            rows = await pool.fetch(
-                f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
-                          oq.done_items, oq.total_items,
-                          {_err_cnt}
-                     FROM operation_queue oq
-                    WHERE oq.owner_id=$1
-                      -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
-                      -- сам, и массовый повтор запускал его снова (см.
-                      -- operation_retry.pick_retryable). 'partial' — входит:
-                      -- это и есть недоведённая работа, а раньше её не брали.
-                      AND oq.status IN ('failed','partial','done')
-                      AND oq.created_at > now() - INTERVAL '7 days'
-                      AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
-                      AND NOT starts_with(COALESCE(oq.error_msg, ''), $2::text)
-                      -- Уже перезапущенные из выборки исключаются, иначе каждое
-                      -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
-                      -- превращал их в ничто, остальные недоведённые не брались
-                      -- никогда, и «нажмите ещё раз» было бы неправдой.
-                      AND NOT EXISTS (
-                            SELECT 1 FROM operation_queue r
-                             WHERE r.owner_id=$1
-                               AND r.params->>'retry_of_op' = oq.id::text)
-                    ORDER BY oq.created_at DESC, oq.id DESC
-                    LIMIT 300""", uid, op_status.RESTORE_REVIEW_MESSAGE)
-            candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
+            candidates = await _retry_failed_candidates(uid)
             if not candidates:
                 if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
                     return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
@@ -1671,7 +1879,7 @@ def setup_routes(app: web.Application, pool) -> None:
         dropped_schedules = 0
         review_required = 0
         receipts_pending = sources_busy = 0
-        chosen = candidates[:25]    # потолок: не заваливаем очередь одним нажатием
+        chosen = candidates[:_RETRY_BULK_CAP]  # потолок: не заваливаем очередь одним нажатием
         # Параметры всех выбранных операций — ОДНИМ запросом. Раньше здесь был
         # отдельный запрос на каждую: до 25 обращений к базе подряд, и владелец
         # ждал их все, прежде чем увидеть результат нажатия.
@@ -2105,7 +2313,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
-            " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
+            " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+            "(result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
         if not row:
             return None, _err("Не найдено", 404)
@@ -2114,6 +2323,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return None, _err(stop, 409)
         if row["op_type"] == "deploy_network" and "topology_digest" in _row_params(row):
             return None, _err("Сверьте результат и заново откройте план развёртывания проекта", 409)
+        if row["op_type"] == "community_publish" and dict(row).get("publication_hold") is True:
+            return None, _err(_obus.COMMUNITY_PUBLICATION_REVIEW_MESSAGE, 409)
         if dict(row).get("review_required"):
             return None, _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         return (uid, op_id, row), None
@@ -2225,11 +2436,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 new_id = await _obus.submit(pool, uid, row["op_type"], params,
                                             total_items=int(row["total_items"] or 0),
                                             label=label)
-            except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
-                return _err(str(exc), 409)
+            except (_obus.ProjectPublishReviewRequired,
+                    _obus.DeadLetterReceiptPending) as exc:
+                log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)
+                return _err(
+                    _obus.review_refusal_message(exc)
+                    if isinstance(exc, _obus.ProjectPublishReviewRequired)
+                    else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
             except _obus.DeadLetterSourceBusy:
-                log.warning("copy_operation: источник повтора занят")
-                return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
+                log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+                return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
             except PermissionError as exc:
                 # Отказ по тарифу или предохранителю — не сбой: честный 403.
                 return _err(str(exc) or "Требуется подписка", 403)
@@ -2315,6 +2531,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/operations/pause", pause_operations)
     app.router.add_post("/api/miniapp/operations/resume", resume_operations)
     app.router.add_post("/api/miniapp/operations/retry_failed", operations_retry_failed)
+    app.router.add_get("/api/miniapp/operations/retry_failed/preview",
+                       operations_retry_failed_preview)
+    # Литеральный путь — ДО шаблонного /operations/{op_id}/cleanup ниже.
+    app.router.add_get("/api/miniapp/operations/failures", operations_failures)
     app.router.add_get("/api/miniapp/operations/export", operation_export)
     app.router.add_get("/api/miniapp/operations/{op_id}/cleanup", restriction_cleanup)
     app.router.add_post("/api/miniapp/operations/{op_id}/cleanup", restriction_cleanup)

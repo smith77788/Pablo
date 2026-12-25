@@ -5,10 +5,14 @@
 from __future__ import annotations
 
 import inspect
+import time
 
 import pytest
 
 from services import op_worker, payment_webhook, poller_pulse
+
+# Часы monotonic на Linux идут с загрузки машины: на свежем раннере ноль — это ещё не «давно».
+LONG_AGO = time.monotonic() - 10**6
 
 
 class OkPool:
@@ -50,7 +54,7 @@ def test_default_threshold_is_the_shared_poller_silence():
 
 @pytest.mark.asyncio
 async def test_worker_with_dead_loop_is_not_ready(monkeypatch):
-    poller_pulse.beat(now=0.0)  # последний круг — давным-давно
+    poller_pulse.beat(now=LONG_AGO)
     body = await payment_webhook.readiness(OkPool(), role="worker")
     assert body["db"]["ok"] is True
     assert body["poller"]["ok"] is False
@@ -67,7 +71,7 @@ async def test_worker_with_live_loop_is_ready():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["all", "web"])
 async def test_web_roles_do_not_depend_on_the_executor_loop(role):
-    poller_pulse.beat(now=0.0)
+    poller_pulse.beat(now=LONG_AGO)
     body = await payment_webhook.readiness(OkPool(), role=role)
     assert "poller" not in body
     assert body["ok"] is True
@@ -77,7 +81,7 @@ async def test_web_roles_do_not_depend_on_the_executor_loop(role):
 async def test_worker_http_probe_answers_503_when_loop_is_dead():
     from aiohttp.test_utils import TestClient, TestServer
 
-    poller_pulse.beat(now=0.0)
+    poller_pulse.beat(now=LONG_AGO)
     app = payment_webhook.make_app(OkPool(), None, role="worker")
     async with TestClient(TestServer(app)) as client:
         resp = await client.get("/health/ready")

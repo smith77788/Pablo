@@ -43,6 +43,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -68,6 +69,23 @@ _KNOWN_DOORLESS = frozenset({
     # API оставлен для совместимости с ранее загруженной мини-апп; возвращать
     # вторую кнопку/второй список ради него не нужно.
     "/api/miniapp/fleet/pulse",
+    # Совместимость со старой Mini App: генерация обложки теперь отвечает
+    # 503 после проверки владельца, до чтения черновика или обращения к ИИ.
+    # Новая Mini App показывает причину недоступности без вызова. Убрать
+    # запись при появлении безопасной локальной генерации; договор проверяют
+    # test_community_cover_privacy_route и test_community_cover_privacy_dom.
+    "/api/miniapp/cb/community/{cid}/ai/draft/{did}/cover",
+    # Telegram-native ИИ также внешняя модель: старые клиенты получают 503
+    # после проверки авторизации/owner_id, до чтения тела и истории. UI
+    # показывает причину без передачи текста; тесты telegram_ai_compose.
+    # Удалить записи при реализации безопасной локальной обработки.
+    "/api/miniapp/inbox/{peer_user_id}/telegram-compose",
+    "/api/miniapp/vault/chat/{chat_id}/telegram-compose",
+    # Mimvox: адрес в настройках не доказывает изолированную локальную модель.
+    # Старые клиенты получают честный статус или 503 до чтения тела;
+    # новый экран объясняет отказ без сетевого запроса и копирования черновика.
+    "/api/miniapp/mimvox",
+    "/api/miniapp/mimvox/speech",
     # 06.12.2026: запись про stop_accounts убрана — вкладка «Исполнители» на
     # экране одной операции собрана, кнопка «Снять отмеченные с операции»
     # зовёт эту ручку. Протухшую запись держит сторож ниже.
@@ -82,6 +100,11 @@ _ASSEMBLED_TAILS = frozenset({
     # где action — publish | reject | regenerate, и все три кнопки на экране
     # есть (_vaDraftButtons, vaDraftWhy).
     "/api/miniapp/va/drafts/{did}/regenerate",
+    # index.html, saveAccEditor:
+    #   api('/api/miniapp/account/' + id + '/' + kind, {method:'POST'})
+    # где kind — meta | note | tags, и форма каждого вида на экране есть
+    # (openAccMeta/submitAccMeta, openAccNote, теги аккаунта).
+    "/api/miniapp/account/{acc_id}/meta",
 })
 
 
@@ -109,19 +132,86 @@ def _tail(path: str) -> str:
     return path.rsplit("}", 1)[1] if "}" in path else ""
 
 
+def _assembled_from_prefix(path: str, front: str) -> bool:
+    """Дверь, собранная из префикса и ИМЕНИ ручки.
+
+    `api('/api/miniapp/bots/' + endpoint, …)` и
+    `api('/api/miniapp/account/' + id + '/' + kind, …)` — настоящие двери,
+    которых мерка «путь написан буквально» не видит. Докстринг файла раньше
+    утверждал, что такого в слое нет; теперь есть, и обещание заменено
+    проверкой.
+
+    Требуем ОБА признака, иначе проверка выродится в «последний сегмент
+    где-нибудь встречается»:
+      * фронт действительно склеивает путь под этим префиксом
+        (`'<префикс>/'+`), и
+      * имя ручки стоит во фронте строковым литералом.
+    """
+    head, _, last = path.rpartition("/")
+    if not last or "{" in last or "}" in last or "{" in head:
+        return False
+    flat = front.replace(" ", "")
+    glued = (f"'{head}/'+" in flat or f'"{head}/"+' in flat
+             or f"'{head}/'}}" in flat or f"`{head}/" in flat)
+    named = f"'{last}'" in flat or f'"{last}"' in flat or f"`{last}`" in flat
+    return glued and named
+
+
+# ПОДСТРОКА — НЕ ВЫЗОВ. Префикс ручки искался обычным `in`, а путь одной ручки
+# бывает началом пути другой: `/api/miniapp/sales/order` — это начало живого
+# `/api/miniapp/sales/orders`. Поэтому правка заказа (PATCH .../order/{oid}) всю
+# жизнь считалась достижимой, хотя её не звал ни один экран: бот принимал
+# заказы, а владелец мог только смотреть. Требуем, чтобы сразу за префиксом шёл
+# разделитель, а не продолжение слова.
+def _prefix_called(prefix: str, front: str) -> bool:
+    return re.search(re.escape(prefix) + r"(?![A-Za-z0-9_-])", front) is not None
+
+
 def _doorless(front: str | None = None) -> list[str]:
     front = _front_source() if front is None else front
     out = []
     for p in _miniapp_paths():
-        if p.split("{")[0].rstrip("/") not in front:
+        if not _prefix_called(p.split("{")[0].rstrip("/"), front):
+            if _assembled_from_prefix(p, front):
+                continue
             out.append(p)
             continue
         if p in _ASSEMBLED_TAILS:
             continue
         t = _tail(p)
         if t not in ("", "/") and t not in front:
+            if _assembled_from_prefix(p, front):
+                continue
             out.append(p)
     return out
+
+
+def test_an_assembled_door_needs_both_halves():
+    """Пробник самой послабки: одного признака не хватает.
+
+    Иначе любая ручка, чьё последнее слово где-то встречается в кавычках,
+    объявлялась бы достижимой.
+    """
+    glued_only = "api('/api/miniapp/bots/' + endpoint)"
+    assert not _assembled_from_prefix("/api/miniapp/bots/nosuchname", glued_only)
+    named_only = "const kind = 'profile_preview';"
+    assert not _assembled_from_prefix("/api/miniapp/bots/profile_preview",
+                                      named_only)
+    both = glued_only + named_only
+    assert _assembled_from_prefix("/api/miniapp/bots/profile_preview", both)
+    # и живой фронт: сборка, которую я прочитал глазами.
+    # 14.12.2026: предпросмотр профиля ботов из этого пробника убран — он
+    # БОЛЬШЕ НЕ собирается, `screens/bots_list.js` зовёт его полным литералом
+    # (`start('/api/miniapp/bots/profile_preview')`). Пробник на живом коде
+    # обязан называть живую форму, иначе краснеет на здоровом коде, и проверять
+    # нечего. Прямой вызов сторожит общая мерка (`test_the_measure_sees_a_door_
+    # and_its_absence`), а послабку — синтетика выше.
+    front = _front_source()
+    assert _prefix_called("/api/miniapp/bots/profile_preview", front), (
+        "предпросмотр профиля ботов зовётся полным литералом из "
+        "screens/bots_list.js")
+    assert "/api/miniapp/account/{acc_id}/meta" in _ASSEMBLED_TAILS, (
+        "правка метки аккаунта зовётся из saveAccEditor сборкой из префикса")
 
 
 # ── Мерка видит оба случая ──────────────────────────────────────────────────
@@ -173,8 +263,6 @@ def test_no_path_is_assembled_from_the_prefix():
     Путь, собранный из префикса и переменной, был бы дверью, которой мерка не
     видит, — и тогда живая ручка попала бы в опись долга.
     """
-    import re
-
     front = _front_source()
     bad = re.findall(r"""['"`]/api/miniapp/?['"`]\s*\+|`/api/miniapp/\$\{""", front)
     assert not bad, (
@@ -248,14 +336,31 @@ def test_assembled_tails_registry_is_not_rotting():
     """Список собираемых хвостов — опись, а не оправдание.
 
     Каждая запись обязана быть зарегистрированным маршрутом И обязана быть
-    нужной: если хвост появился в исходнике литералом, запись лишняя.
+    нужной: если ПУТЬ появился в исходнике литералом, запись лишняя.
+
+    14.12.2026: «лишняя» искалась одним хвостом (`_tail(p) in front`), а хвост
+    — это обычное слово вроде `/meta`. Слияние с канонной веткой принесло
+    `api('/api/miniapp/farm/meta', …)`, и запись про метку аккаунта объявилась
+    лишней, хотя `saveAccEditor` по-прежнему собирает свой путь из префикса.
+    Это ровно случай «правится измеритель, а не код» из CLAUDE.md: литералом
+    считается путь, у которого в ОДНОЙ строке-литерале стоят и префикс записи,
+    и её хвост, а не любое совпадение хвоста где угодно во фронте.
     """
     paths = set(_miniapp_paths())
     ghosts = sorted(p for p in _ASSEMBLED_TAILS if p not in paths)
     assert not ghosts, ("в _ASSEMBLED_TAILS пути, которых нет среди маршрутов:"
                         "\n  " + "\n  ".join(ghosts))
     front = _front_source()
-    useless = sorted(p for p in _ASSEMBLED_TAILS if _tail(p) in front)
+
+    def _called_as_one_literal(path: str) -> bool:
+        pref, tail = path.split("{")[0], _tail(path)
+        if not tail:
+            return False
+        q = "['\"`]"
+        return bool(re.search(q + re.escape(pref) + "[^'\"`]*?" + re.escape(tail)
+                              + q, front))
+
+    useless = sorted(p for p in _ASSEMBLED_TAILS if _called_as_one_literal(p))
     assert not useless, ("хвост этих путей есть на фронте литералом — запись в "
                          "_ASSEMBLED_TAILS больше ничего не прикрывает:\n  "
                          + "\n  ".join(useless))

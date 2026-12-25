@@ -16,7 +16,7 @@ try {
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
     if (process.env.LAYOUT_WIDTH && Number(process.env.LAYOUT_WIDTH) !== width) continue;
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','wrong-reset','audience-wrong-reset','audience-reset','retired','audience','audience-focus-keep','audience-focus-moved','audience-focus-block','audience-focus-reorder','audience-focus-hidden','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat','unverified-proof','audience-unverified-proof']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','wrong-reset','audience-wrong-reset','audience-reset','retired','audience','audience-focus-keep','audience-focus-moved','audience-focus-block','audience-focus-reorder','audience-focus-hidden','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat','unverified-proof','audience-unverified-proof','malformed-analytics']) {
       const staleWrite = mode.endsWith('-stale-write');
       const unverified = mode.endsWith('unverified-proof');
       if (process.env.LAYOUT_MODE && process.env.LAYOUT_MODE !== mode) continue;
@@ -127,9 +127,15 @@ try {
         if (p === '/api/miniapp/auth') return r.fulfill({json:{token:'fixture-token',user_id:1}});
         if (p === '/api/miniapp/audience_analytics') return r.fulfill({json:{
           total_users:18,active_users:7,avg_engagement:3.0,segments:retainedFocus ? [{name:'Тестовый сегмент',count:4,percentage:20}] : [],insights:[],heatmap:[]}});
-        if (p === '/api/miniapp/dashboard_realtime') return r.fulfill({json:{total_channels:14,
-          top_channels:[{name:'Синтетический канал',subscribers:5}],seo:{tracked_keywords:3},
-          geo:{plans:1},account_health:{healthy:1},recent_activity:[{text:'Синтетическое событие'}]}});
+        if (p === '/api/miniapp/dashboard_realtime') {
+          const range = u.searchParams.get('range');
+          const history = Array.from({length:parseInt(range,10)}, (_,i) => ({value:i}));
+          return r.fulfill({json:{range,total_channels:14,total_subscribers:9,total_posts:6,
+            total_accounts:4,growth_7d:3,subs_history:history,views_history:history,
+            engagement_history:mode === 'malformed-analytics' ? [] : history,
+            top_channels:[{name:'Синтетический канал',subscribers:5}],seo:{tracked_keywords:3},
+            geo:{plans:1},account_health:{healthy:1},recent_activity:[{text:'Синтетическое событие'}]}});
+        }
         if (p.startsWith('/api/')) {
           if (req.method() !== 'GET' && !['/api/miniapp/url_ticket', '/api/miniapp/organism/pending_open'].includes(p))
             otherWrites.push([p,req.method()]);
@@ -156,6 +162,21 @@ try {
       const shown = () => page.locator('#udLayoutBlocks>[data-layout-block]:not([hidden])')
         .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
       const removeOverview = () => editor.getByRole('button',{name:'Убрать: Сводка',exact:true}).click();
+
+      if (mode === 'malformed-analytics') {
+        await page.evaluate(() => { void window.openUnifiedDashboard(); });
+        await analytics.click();
+        await page.getByText('Данные аналитики не подтверждены', {exact:false}).waitFor();
+        assert.equal(await edit.count(),0);
+        assert.equal(await page.locator('#udLayoutBlocks').count(),0);
+        assert.equal(reads,0);
+        assert.deepEqual(writes,[]);
+        assert.deepEqual(otherWrites,[]);
+        assert.deepEqual(errors,[]);
+        console.log('OK ' + width + ' ' + mode);
+        await page.close();
+        continue;
+      }
 
       if (unverified) {
         const root = audience ? page.locator('[data-audience-layout-editor]') : editor;
@@ -193,9 +214,16 @@ try {
         },audience);
         await page.waitForTimeout(700);
         assert.deepEqual(retiredOrder,defaultBlocks,'old owner preference must retire immediately');
-        assert.deepEqual(await visible(),defaultBlocks);
+        // Dashboard already refuses its whole data receipt on an unverified
+        // proof; do not restore old-owner content merely to show the editor.
+        assert.deepEqual(await visible(),audience ? defaultBlocks : []);
+        if (!audience) {
+          assert.equal(await root.count(),0);
+          assert.equal(await page.getByText('Скопировать сводку').count(),0);
+        }
         assert.equal(reads,1,'no layout request before matching proof is verified');
-        const retry = root.getByRole('button',{name:'Проверить сохранённое'});
+        const retry = audience ? root.getByRole('button',{name:'Проверить сохранённое'})
+          : page.locator('#udBody .err-retry');
         await retry.click();
         await page.waitForTimeout(150);
         assert.equal(reads,1,'explicit retry cannot use an unverified proof');

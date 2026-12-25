@@ -113,7 +113,7 @@ async def upsert_connection(pool, connection_id: str, owner_id: int,
     try:
         fleet = await _bb.note_connection(pool, owner_id, is_enabled=bool(is_enabled),
                                           can_reply=bool(can_reply),
-                                          connection_id=connection_id)
+                                          connection_id=connection_id, rights=rights)
         # Аккаунт удалили из Infragram, а бот на нём остался: его переписка —
         # не Хранилище этой личности.
         if not fleet and await _bb.is_fleet_identity(pool, owner_id):

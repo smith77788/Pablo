@@ -68,6 +68,13 @@ window.addEventListener('storage', e => {
 });
 
 
+// Ключ кэша списка ботов — на владельца. При входе через браузер владелец
+// Telegram неизвестен, и общего кэша тогда нет вовсе.
+function _botListCacheKey() {
+  const owner = String(tg?.initDataUnsafe?.user?.id || '');
+  return /^\d+$/.test(owner) ? 'infragram_cache_bots:' + owner : null;
+}
+
 async function loadBots() {
   const scope = _botListSession();
   if (!scope) return;
@@ -78,13 +85,38 @@ async function loadBots() {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // The old unscoped disk snapshot may belong to a previous app launch.
-  // Keep the current in-memory pages during a refresh instead of replacing
-  // them with the old first-page cache or changing their paging offset.
+  const query = '/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort;
+  // Тёплый старт: пока идёт запрос, показываем прежние строки из кэша и
+  // честно помечаем их полосой «последние данные» (`uxStale`). Кэш
+  // ПОИМЁННЫЙ — ключ с id владельца, как у списка аккаунтов: прежний общий
+  // ключ `infragram_cache_bots` показал бы чужой флот после входа другим
+  // владельцем, поэтому его и выбрасывали при каждом открытии, а вместе с
+  // ним пропал и тёплый старт — экран ботов открывался пустым всегда.
+  //
+  // Снимок сверяется с ТЕКУЩИМ запросом (порядок/лимит): иначе строки из
+  // кэша выглядели бы ответом на другой срез. Итогового числа и кнопки
+  // «Загрузить ещё» у снимка нет — догружать страницу поверх непроверенного
+  // среза нельзя, поэтому `_botListSort` остаётся null, и `renderBotLoadMore`
+  // говорит «Показан сохранённый список» с кнопкой повтора.
+  const cacheKey = _botListCacheKey();
+  if (!BOTS.length) {
+    const cached = cacheKey ? getCached(cacheKey) : null;
+    if (cached && cached.query === query && (cached.bots || []).length) {
+      BOTS = cached.bots;
+      BOT_OFFSET = BOTS.length;
+      BOT_TOTAL = BOTS.length;
+      renderBotFilterChips();
+      renderBots();
+      renderBotLoadMore(_botsFiltered().length);
+      if (typeof uxStale === 'function') uxStale('botList', true);
+    }
+  }
+  // Прежний ОБЩИЙ ключ убираем здесь же: `infragram_cache_bots` без id
+  // владельца мог показать чужой флот.
   try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
   if (BOTS.length && typeof uxStale === 'function') uxStale('botList', true);
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort, {editorScope:scope});
+    const d = await api(query, {editorScope:scope});
     if (_botListSession() !== scope || gen!==_botListGen) return;
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
@@ -95,6 +127,7 @@ async function loadBots() {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     renderBots();
+    if (cacheKey) setCache(cacheKey, {query, bots: BOTS.slice(0, 60), total: BOT_TOTAL});
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
     if (_botListSession() !== scope || gen!==_botListGen) return;
@@ -166,6 +199,12 @@ async function loadMoreBots(wasFocused = false) {
   } finally { if (gen===_botListGen) BOT_LOADING = false; }
 }
 
+// Поиск спрашивает СЕРВЕР и ДОГРУЖАЕТ найденных в общий набор. Раньше он шёл
+// по загруженным строкам: у владельца с большим парком «ничего не найдено»
+// означало «нет среди загруженных», а добраться до остальных можно было только
+// кнопкой «загрузить ещё». Догрузка (а не замена) оставляет `BOTS` полным —
+// из него берут выбор бота другие экраны и рассылка по сети ботов.
+let BOT_SEARCH_SERVER = '';
 function onBotSearch(v) {
   handleBotSearch(v);
 }
@@ -175,9 +214,34 @@ function handleBotSearch(v) {
   if (!scope || previous && previous !== scope) return;
   BOT_SEARCH = (v||'').trim().toLowerCase();
   clearTimeout(_botSearchT);
-  _botSearchT = setTimeout(()=>{
-    if (_botListSession() === scope) { renderBotFilterChips(); renderBots(); }
-  }, 200);
+  _botSearchT = setTimeout(async () => {
+    if (_botListSession() !== scope) return;
+    renderBotFilterChips(); renderBots();
+    const needle = BOT_SEARCH;
+    // Одна буква на большом парке — это почти весь парк: ждём двух.
+    if (needle.length < 2 || BOT_SEARCH_SERVER === needle) return;
+    // Спрашиваем сервер, только если среди загруженных НЕ НАШЛОСЬ: иначе
+    // владелец уже видит ответ, а запрос только тратит его трафик.
+    if (_botsFiltered().length) return;
+    // И только когда страница не в пути: второй запрос списка поверх идущей
+    // догрузки затирает её страницу (deploy/scripts/check_bot_catalogue_session_dom.mjs
+    // «search keeps the in-flight bot page visible»). Молчать об этом нельзя,
+    // поэтому оговорка «среди загруженных» в renderBotLoadMore остаётся: она
+    // честна ровно тогда, когда на сервер мы не ходили.
+    if (_botListBusy || BOT_LOADING) return;
+    try {
+      const d = await api('/api/miniapp/bots?limit=200&q=' + encodeURIComponent(needle),
+                          {editorScope:scope});
+      if (BOT_SEARCH !== needle || _botListSession() !== scope) return;
+      BOT_SEARCH_SERVER = needle;
+      const known = new Set(BOTS.map(b => String(b.bot_id)));
+      let added = 0;
+      for (const b of listOf(d, 'bots')) {
+        if (!known.has(String(b.bot_id))) { BOTS.push(b); added++; }
+      }
+      if (added) { renderBotFilterChips(); renderBots(); }
+    } catch(_) { /* поиск на сервере — уточнение, список уже показан */ }
+  }, 300);
 }
 
 function filterBots(mode) {
@@ -188,7 +252,7 @@ function filterBots(mode) {
 }
 
 function resetBotFilters() {
-  BOT_SEARCH = ''; BOT_FILTER = 'all';
+  BOT_SEARCH = ''; BOT_FILTER = 'all'; BOT_SEARCH_SERVER = '';
   const i = document.getElementById('botSearch'); if (i) i.value = '';
   renderBotFilterChips(); renderBots();
 }
@@ -241,18 +305,48 @@ function renderBotLoadMore(shownCount) {
   // поиск», — которая появлялась на потолке 5000. Выполнить этот совет было
   // нельзя: поиск шёл по тем же загруженным строкам, и остальные боты не
   // доставались никак. Потолка больше нет, страницы идут по offset до конца.
+  // Если поиск уже сходил на сервер, «среди загруженных» — неправда: искали по
+  // ВСЕМ ботам, а найденные догружены сюда. Неверная оговорка хуже её
+  // отсутствия: она отправляет владельца жать «загрузить ещё» без причины.
   const note = filtering
-    ? `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`
+    ? (BOT_SEARCH && BOT_SEARCH_SERVER === BOT_SEARCH
+        ? `Найдено ${shownCount!=null?shownCount:0} — искали по всем ботам.`
+        : `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`)
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="loadMoreBotsFromButton(this)" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
+}
+
+// Масштаб массовых действий вкладки «Боты» — один снимок с сервера.
+//
+// Три кнопки запускали работу, не называя её объёма: скан флота молчал о числе
+// аккаунтов (и запускался на пустом флоте), «Подключить найденных» обещала всех
+// при пачке в `connect_cap` за раз, а проверка токенов молчала и о числе ботов,
+// и о том, что боты на паузе проверки не проверяются. Снимок берётся В МОМЕНТ
+// нажатия: цифра из кэша экрана через полчаса — такая же неправда, как её
+// отсутствие.
+async function botsMassScale() {
+  try { return await api('/api/miniapp/bots/mass/preview'); }
+  catch (e) { return null; }
 }
 
 // Скан флота на ботов: спрашивает @BotFather от лица каждого аккаунта.
 // Токены при этом не добываются — это отдельный диалог на каждого бота;
 // задача скана быстро показать, ЧТО есть и на каком аккаунте.
 async function scanFleetBots() {
-  if (!await askConfirm('Спросить @BotFather на каждом аккаунте флота, какие боты им принадлежат?\nЭто займёт время: обращения к BotFather разносятся, чтобы не ловить лимиты.')) return;
+  const sc = await botsMassScale();
+  if (sc && typeof sc.scan_accounts === 'number' && !sc.scan_accounts) {
+    toast('❗ Сканировать нечем: нет активных аккаунтов с сессией');
+    return;
+  }
+  const n = sc ? sc.scan_accounts : 0;
+  const busy = sc ? (sc.scan_busy || 0) : 0;
+  const ask = (n
+      ? `Спросить @BotFather на ${num(n)} ${plural(n, 'аккаунте', 'аккаунтах', 'аккаунтах')} флота, какие боты им принадлежат?`
+      : 'Спросить @BotFather на каждом аккаунте флота, какие боты им принадлежат?')
+    + (busy ? `\n\n⏳ Из них заняты другой операцией: ${num(busy)} — их скан пропустит.` : '')
+    + '\nЭто займёт время: обращения к BotFather разносятся, чтобы не ловить лимиты.';
+  if (!await askConfirm(ask)) return;
   try {
     const r = await api('/api/miniapp/bots/scan_fleet', {method:'POST', body:'{}'});
     toast('🔍 Скан запущен' + (r.op_id ? ' · операция #'+r.op_id : ''));
@@ -264,7 +358,20 @@ async function scanFleetBots() {
 // только по токену — его отдаёт сам @BotFather по кнопке «API Token».
 // Без этого список найденных был бы тупиком: видно, но сделать нельзя.
 async function connectDiscoveredBots() {
-  if (!await askConfirm('Подключить найденных ботов?\nInfragram спросит их токены у @BotFather от лица аккаунтов-владельцев. Это займёт время: обращения разносятся, чтобы не ловить лимиты.')) return;
+  const sc = await botsMassScale();
+  if (sc && typeof sc.connect_pending === 'number' && !sc.connect_pending) {
+    toast('❗ Подключать нечего: все найденные боты уже подключены');
+    return;
+  }
+  const pend = sc ? sc.connect_pending : 0;
+  const cap = sc ? (sc.connect_cap || 0) : 0;
+  const take = cap && pend ? Math.min(pend, cap) : pend;
+  const ask = (pend
+      ? `Подключить ${num(take)} из ${num(pend)} ${plural(pend, 'найденного бота', 'найденных ботов', 'найденных ботов')}?`
+        + (pend > take ? `\nЗа один запуск подключается не больше ${num(cap)} — остальных подключите повторным запуском.` : '')
+      : 'Подключить найденных ботов?')
+    + '\nInfragram спросит их токены у @BotFather от лица аккаунтов-владельцев. Это займёт время: обращения разносятся, чтобы не ловить лимиты.';
+  if (!await askConfirm(ask)) return;
   try {
     const r = await api('/api/miniapp/bots/connect_discovered', {method:'POST', body:'{}'});
     toast('🔌 Подключение запущено' + (r.op_id ? ' · операция #'+r.op_id : ''));
@@ -416,6 +523,9 @@ function renderBots() {
       wrap.innerHTML = empty('⚠️', 'Не удалось показать ботов', 'Попробуйте ещё раз', {label:'Повторить',fn:'renderBots()'});
   });
   renderBotLoadMore(_list.length);
+  // Список перерисован — «Загрузить ещё» мог появиться или исчезнуть, а
+  // значит изменилась и высота содержимого под полосой выделения.
+  if (BOT_SEL_MODE && typeof syncSelBarGap === 'function') syncSelBarGap('botSelBar');
 }
 
 function toggleBotSelMode() {
@@ -424,9 +534,9 @@ function toggleBotSelMode() {
   const btn = document.getElementById('botSelToggle');
   if (btn) btn.textContent = BOT_SEL_MODE ? '✖️ Отмена' : '☑️ Выбрать';
   document.getElementById('botSelBar').style.display = BOT_SEL_MODE ? '' : 'none';
-  syncSelBarGap('botSelBar');
   renderBots();
-  updateBotSelBar();
+  updateBotSelBar();   // он же пересчитывает запас под полосу — уже по готовому виду
+  syncSelBarGap('botSelBar');
 }
 
 function toggleBotSel(id, ev) {
@@ -454,6 +564,11 @@ function botSelClear() { BOT_SEL.clear(); renderBots(); updateBotSelBar(); }
 function updateBotSelBar() {
   const el = document.getElementById('botSelCount');
   if (el) el.textContent = 'Выбрано: '+BOT_SEL.size;
+  // Запас под полосу пересчитывается ПОСЛЕ того, как полоса и список приняли
+  // свой окончательный вид: «Выбрать» → «Все» перерисовывает список и меняет
+  // подпись полосы, а запас был снят один раз, до этого. Обход экранов нашёл
+  // «Загрузить ещё · показано 25» под кнопками полосы именно в этом порядке.
+  if (typeof syncSelBarGap === 'function') syncSelBarGap('botSelBar');
 }
 
 // ── Проверка живости и удаление из списка ─────────────────────────────────
@@ -536,6 +651,18 @@ async function bulkDeleteBots() {
 }
 
 async function cleanupDeadBots() {
+  // Масштаб называется ДО запуска, и «проверять нечего» — это отказ, а не
+  // операция, которая ничего не сделает.
+  const sc = await botsMassScale();
+  // Отказ по снимку — только когда сервер ВПРАВДУ назвал ноль. Ответ без
+  // поля (старый сервер, урезанный ответ) значит «не знаю», и молча
+  // запирать действие по незнанию нельзя.
+  if (sc && typeof sc.cleanup_checked === 'number' && !sc.cleanup_checked) {
+    toast(sc.cleanup_paused
+      ? `❗ Проверять нечего: все ${num(sc.cleanup_paused)} ${plural(sc.cleanup_paused, 'бот', 'бота', 'ботов')} на паузе проверки`
+      : '❗ Проверять нечего: подключённых ботов нет');
+    return;
+  }
   const btn=document.getElementById('botCleanupBtn'), label=btn?.textContent;
   let busy=false;
   const prompt=_botConfirmInCatalogue(()=>btn?.isConnected,()=>{
@@ -546,7 +673,17 @@ async function cleanupDeadBots() {
   if(!prompt)return;
   const {active,release,send}=prompt;
   try {
-    if(!active()||!await askConfirm('Проверить ботов и убрать из Infragram тех, у кого отозван токен?\n\nПодписчики и история сохранятся.')||!active())return;
+    // «Проверить ботов» без числа не отличает трёх от двухсот, а ботов на
+    // паузе проверки эта операция не трогает вовсе — об этом надо сказать
+    // прямо, иначе их отсутствие в итоге читается как сбой.
+    const n = sc ? sc.cleanup_checked : 0;
+    const paused = sc ? (sc.cleanup_paused || 0) : 0;
+    const ask = (n
+        ? `Проверить ${num(n)} ${plural(n, 'бота', 'ботов', 'ботов')} и убрать из Infragram тех, у кого отозван токен?`
+        : 'Проверить ботов и убрать из Infragram тех, у кого отозван токен?')
+      + (paused ? `\n\n⏸ На паузе проверки: ${num(paused)} — их проверка не трогает.` : '')
+      + '\n\nПодписчики и история сохранятся.';
+    if(!active()||!await askConfirm(ask)||!active())return;
     btn.disabled=true; btn.textContent='Проверяю…'; busy=true;
     const r=await send('/api/miniapp/bots/cleanup_dead','{}');
     if(!active())return;
@@ -655,7 +792,15 @@ async function submitBotProfileEdit() {
 // Откат массового изменения профиля — «вернуть как было». Вызывается кнопкой
 // «↩️ Откатить профиль» в быстрых действиях по итогу операции (op_id применения).
 async function rollbackBulkProfile(opId) {
-  if(!await askConfirm('Вернуть прежние имя/описание/приветствие у изменённых ботов?')) return;
+  // Число откатываемых ботов приходило ТОЛЬКО в тосте после запуска. Откат
+  // профиля виден подписчикам каждого бота, поэтому объём называется до него.
+  let _n = null;
+  try { _n = (await api('/api/miniapp/bots/bulk_profile_rollback/preview?op_id=' + Number(opId))).count; }
+  catch (e) { _n = null; }
+  if (_n === 0) { toast('❗ Откатывать нечего: снимок не найден или уже откачен'); return; }
+  if(!await askConfirm(_n
+      ? `Вернуть прежние имя, описание и приветствие ${num(_n)} ${plural(_n,'боту','ботам','ботам')}?\n\nИзменения увидят их подписчики.`
+      : 'Вернуть прежние имя/описание/приветствие у изменённых ботов?')) return;
   try {
     const r=await api('/api/miniapp/bots/bulk_profile_rollback',{method:'POST',body:JSON.stringify({op_id:opId})});
     toast(`↩️ Откат запущен: ${r.count||''} ${plural(r.count||0,'бот','бота','ботов')}`);

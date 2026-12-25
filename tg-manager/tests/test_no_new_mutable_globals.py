@@ -356,7 +356,6 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/broadcaster.py:_running": "asyncio.Task запущенных рассылок",
     "services/deploy_notifier.py:_REPO_ROOT": "путь на диске этого контейнера",
     "services/error_monitor.py:_default_monitor": "синглтон процесса",
-    "services/error_recovery.py:_default_manager": "синглтон процесса",
     "services/error_reporting.py:_default_reporter": "синглтон процесса",
     "services/managed_bot_webhooks.py:_locks": (
         "asyncio.Lock на бота: обновления одного бота разбираются по одному в "
@@ -374,6 +373,9 @@ PROCESS_LOCAL: dict[str, str] = {
         "застоя, и оба живут в одном процессе с самой задачей операции. "
         "Делить не с кем и нечего: после рестарта ни задачи, ни паузы нет."),
     "services/op_worker.py:_active_op_tasks": "asyncio.Task этого процесса",
+    "services/op_worker.py:_maintenance_timeouts": (
+        "серия таймаутов шагов обслуживания ЭТОГО процесса: сторожей водит "
+        "только держатель аренды, а счётчик тревоги тоже в памяти процесса"),
     "services/op_worker.py:_op_awaiting_child_cleanup": (
         "свои задачи дочерней очистки, ждущие завершения; "
         "после рестарта процесса их нет и делить нечего"),
@@ -492,9 +494,6 @@ CACHE: dict[str, str] = {
     "services/mass_rollout.py:_settings_cache": (
         "ключи канарейки из platform_settings на 30 секунд; источник правды — "
         "база, расхождение между процессами не дольше TTL"),
-    "services/chat_warmup.py:_SEEN_PHOTOS": (
-        "описания уже просмотренных фото чата; другая реплика посмотрит ту же "
-        "картинку ещё раз — лишний вызов модели, а не ошибка"),
     "services/bot_widgets.py:_main_missing_until": (
         "отметка «основной Bot API ещё без методов виджетов» на 10 минут, чтобы "
         "не стучаться дважды; другая реплика сама получит 404 и уйдёт на бету"),

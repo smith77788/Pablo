@@ -54,7 +54,8 @@ def trial_days() -> int:
         return 7
 
 
-async def is_eligible(pool, owner_id: int, *, need_account: bool = True) -> bool:
+async def is_eligible(pool, owner_id: int, *, need_account: bool = True,
+                      channel_id: Optional[int] = None) -> bool:
     """Может ли владелец получить триал прямо сейчас.
 
     need_account=False — проверка «триал ещё не использован» без требования
@@ -89,10 +90,18 @@ async def is_eligible(pool, owner_id: int, *, need_account: bool = True) -> bool
         owner_id, list(_DEAD))
     if not row or row["had_trial"] or row["had_sub"] or row["had_grant"] or row["reused"]:
         return False
+    if channel_id is not None and not row["has_alive"]:
+        # Вместо аккаунта — канал, который ведёт бот. Один канал открывает один
+        # триал, а свежий Telegram-аккаунт владельца триал так не получает:
+        # иначе неделю можно было бы продлевать новыми профилями.
+        from services import referral_guard
+        return referral_guard.bonus_allowed(owner_id) and not await pool.fetchval(
+            "SELECT 1 FROM va_bot_channels c JOIN subscription_trials t ON t.owner_id=c.owner_id "
+            "WHERE c.channel_id=$1 AND c.owner_id<>$2 LIMIT 1", int(channel_id), int(owner_id))
     return bool(row["has_alive"]) or not need_account
 
 
-async def maybe_grant(pool, owner_id: int) -> Optional[datetime]:
+async def maybe_grant(pool, owner_id: int, *, channel_id: Optional[int] = None) -> Optional[datetime]:
     """Выдать триал, если положен. Возвращает срок окончания или None.
 
     Идемпотентно и безопасно при гонке: строка триала и строка подписки
@@ -103,7 +112,7 @@ async def maybe_grant(pool, owner_id: int) -> Optional[datetime]:
     if days <= 0:
         return None
     try:
-        if not await is_eligible(pool, owner_id):
+        if not await is_eligible(pool, owner_id, channel_id=channel_id):
             return None
         async with pool.acquire() as conn:
             async with conn.transaction():

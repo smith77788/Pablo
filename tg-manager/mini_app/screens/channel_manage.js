@@ -374,6 +374,8 @@ async function loadChScheduled(chId, boxId) {
   let d;
   try {
     d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total) ||
+        d.total < d.items.length || (d.total && !d.items.length)) throw new Error('Отложенные публикации не загрузились');
   } catch (e) {
     box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
                             retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
@@ -421,7 +423,16 @@ function _cmWhen(iso) {
 // Действующие цепочки автопостинга: видно, что публикуется и когда следующий
 // круг, и любую можно остановить. chId=null — все цепочки владельца.
 const _chAutopostCards = new WeakMap();
-async function loadChAutoposts(chId, boxId, origin) {
+// Накопленные страницы по боксу: ручка отдаёт страницу, а не весь список, и
+// потолок у неё 500 — то есть «попросить побольше» упирается в стену, за
+// которой цепочки владельцу не видно вовсе. Долистываем смещением.
+//
+// `more` — ЧЕТВЁРТЫЙ довод, а не третий: третий занят `origin` (снимок скоупа
+// редактора, по которому проверяется, что экран всё ещё тот же). Две ветки
+// заняли один и тот же слот, и сложить их в один довод нельзя: один про
+// право читать, другой про то, какую страницу читать.
+var _CM_AP_ROWS = {};
+async function loadChAutoposts(chId, boxId, origin, more) {
   const box = document.getElementById(boxId);
   if (!box) return;
   let card;
@@ -435,12 +446,12 @@ async function loadChAutoposts(chId, boxId, origin) {
   }
   const current = () => !card || (box.isConnected && card.matches());
   if (!current() || (card && !card.active())) return;
+  if (!more) _CM_AP_ROWS[boxId] = [];
+  const got = _CM_AP_ROWS[boxId] || (_CM_AP_ROWS[boxId] = []);
   let d;
   try {
-    // Потолок был 50 и молчал: пятьдесят первая цепочка публикаций на экране
-    // не существовала, а остановить невидимое нельзя. Просим просторную
-    // страницу и называем итог.
-    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''),
+    d = await api('/api/miniapp/channels/autoposts?limit=100&offset=' + got.length
+                  + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''),
       card ? {editorScope: card.session, editorActive: current} : undefined);
   } catch (e) {
     if (!current()) return;
@@ -454,7 +465,8 @@ async function loadChAutoposts(chId, boxId, origin) {
     return;
   }
   if (!current()) return;
-  const rows = d.autoposts || [];
+  _CM_AP_ROWS[boxId] = got.concat(d.autoposts || []);
+  const rows = _CM_AP_ROWS[boxId];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
   const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
     + (total > rows.length
@@ -490,7 +502,10 @@ async function loadChAutoposts(chId, boxId, origin) {
       <div style="display:flex;gap:6px;flex:0 0 auto">${nowBtn}${pauseBtn}
       <button class="btn btn-s" style="${sb}" title="Остановить совсем" onclick="event.stopPropagation();stopChAutopost(${id}, ${ch}, '${boxId}')">⏹</button></div>
     </div>`;
-  }).join('') + '</div>';
+  }).join('') + '</div>'
+    + moreBtn(rows.length, total,
+              'loadChAutoposts(' + (chId ? Number(chId) : 'null') + ', '
+              + "'" + escJs(String(boxId)) + "', null, true)");
 }
 
 const _CH_AP_ACT = {
