@@ -12,7 +12,8 @@ from aiohttp import web
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetchval, log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, _safe_fetchval, log
     from services import community_builder as cb
     from services import community_core as core
 
@@ -70,9 +71,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return bad
         try:
             return _json_resp(await core.overview(pool, uid, cid))
-        except Exception:
+        except Exception as exc:
             log.exception("cb_core_get community=%s", cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сообщество.")
 
     async def cb_core_settings(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -92,9 +94,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(await core.overview(pool, uid, cid))
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_core_settings community=%s", cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Настройки сообщества не сохранены.")
 
     async def cb_core_launch(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -104,9 +107,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, **await core.seat_everyone(pool, cid)})
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_core_launch community=%s", cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Сообщество не запущено.")
 
     async def cb_core_member(request: web.Request) -> web.Response:
         """Решение по одному человеку: место или статус."""
@@ -132,9 +136,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Уже решено — обновите экран", 409)
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_core_member community=%s", cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать карточку участника.")
         await _retag(uid, cid, tg)
         return _json_resp({"ok": True})
 
@@ -147,9 +152,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "added": n})
         except ValueError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_core_returnees community=%s", cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать список вернувшихся.")
 
     async def cb_core_run(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)

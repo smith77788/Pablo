@@ -308,7 +308,7 @@ function crmAct(op, a, b) {
         followup='напоминание';
         await write('/reminder',{remind_at:reminderAt(s.remind_days).toISOString(),text:'Вернуться к клиенту: расстались на хорошей ноте'});
       }
-      if (active()) toast('Этап: '+(s.stage_label||label(stage)));
+      if (active()) toast('Этап: '+oneOf(s.stage_label, label(stage), 'сохранён'));
     } catch(e) {
       if (active()) toast(followup ? 'Этап сохранён. Не подтверждено: '+followup : 'Сделка не подтверждена: '+errRu(e));
     } finally {
@@ -338,7 +338,10 @@ function crmAct(op, a, b) {
     // Лента: касания и смены этапа вместе, новые сверху — что было с клиентом.
     const when = x => new Date(x.created_at || x.changed_at || 0);
     const acts = [...(deal.activity || []),
-      ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '') + h.to_label,
+      // Подпись нового этапа может не приехать (запись старого формата):
+      // «Этап: undefined» в ленте читается как название этапа.
+      ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '')
+        + oneOf(h.to_label, h.to_stage, 'этап не назван'),
         created_at: h.changed_at}))]
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
     return `${chatHtml(deal.fromChat)}

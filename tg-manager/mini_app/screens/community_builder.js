@@ -1011,7 +1011,12 @@ function _cbDraftCard(x) {
     (x.preview_html ? '<details><summary>👁 Как увидят участники</summary><div style="padding:6px 0">' + x.preview_html + '</div></details>' : '') +
     facts + src + (x.error ? `<div style="color:var(--red)">${esc(x.error)}</div>` : '') +
     (editable ? '<div style="margin-top:6px">' + UI.button('💾 Сохранить', 'cbDraftSave', x.id) + ' ' + UI.button('📣 Опубликовать', 'cbDraftPublish', x.id) + ' ' +
+      '<button class="btn" disabled>🎨 Обложка недоступна</button> ' +
       UI.button('🗓 Запланировать', 'cbDraftSchedule', x.id) + ' ' + UI.button('✖️ Отклонить', 'cbDraftReject', x.id) + '</div>' : ''));
+}
+
+function cbDraftCover() {
+  toast('Локальная модель обложек недоступна');
 }
 
 async function cbDraftCreate() {
@@ -1155,7 +1160,7 @@ async function cbPaneAi() {
 async function cbAiGenerate() {
   toast('🤖 Готовлю черновик… это может занять до минуты');
   try {
-    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 180000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
       section_key: _cbVal('cb-ai-sec'), topic: _cbVal('cb-ai-topic')})});
     toast('✅ Черновик готов'); cbPaneAi();
   } catch (e) { toast('⚠️ ' + errRu(e, 'ИИ не ответил')); }
@@ -1173,7 +1178,7 @@ async function cbPlanDraft(i) {
   const p = CB.ins.content_plan[i];
   toast('🤖 Готовлю черновик…');
   try {
-    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic, kb_article_id: p.kb_article_id})});
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 180000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic, kb_article_id: p.kb_article_id})});
     toast('✅ Черновик готов'); cbPaneAi();
   } catch (e) { toast('⚠️ ' + errRu(e)); }
 }
@@ -1550,6 +1555,7 @@ async function cbPaneAutomation() {
   h += _cbCard('<div style="font-weight:600">Оформление публикаций</div>' +
     Object.entries(ai.post_styles || {}).map(([k, l]) => `<label style="display:block;padding:4px 0"><input type="radio" name="cb-pstyle" value="${esc(k)}" ${s.post_style === k ? 'checked' : ''}> ${esc(l)}</label>`).join('') +
     _cbHint('Если Telegram не примет журнальное оформление, пост уйдёт с обычной разметкой, а не потеряется.') +
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-cover" ${s.cover_images ? 'checked' : ''} disabled> ИИ-обложки ждут локальную модель</label>` +
     `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-sigon" ${s.signature_on ? 'checked' : ''}> подпись внизу поста</label>` +
     `Текст подписи (пусто — название сообщества)<input id="cba-sig" class="inp" maxlength="120" value="${esc(s.signature || '')}">` +
     _cbBtn('💾 Сохранить оформление', 'cbAiSettingsSave()'));

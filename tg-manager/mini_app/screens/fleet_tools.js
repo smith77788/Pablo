@@ -331,15 +331,31 @@ async function runPpMass(op) {
 // ── Теги аккаунтов ─────────────────────────────────────────────────
 let ACC_TAG_FILTER = '';
 let ACC_TAGS = [];
+// Сбой загрузки тегов: прежний список стирать нельзя. Пустой ряд значков
+// читается как «тегов нет», а при включённом фильтре он ещё и прячет сам
+// фильтр — список остаётся срезанным, а снять срез нечем.
+let ACC_TAGS_FAILED = false;
 async function loadAccTags() {
-  try { ACC_TAGS = (await api('/api/miniapp/accounts/tags')).tags || []; } catch (_) { ACC_TAGS = []; }
+  try {
+    ACC_TAGS = (await api('/api/miniapp/accounts/tags')).tags || [];
+    ACC_TAGS_FAILED = false;
+  } catch (_) {
+    ACC_TAGS_FAILED = true;
+  }
   renderAccTagChips();
 }
 function renderAccTagChips() {
   const box = document.getElementById('accTagChips');
   if (!box) return;
-  if (!ACC_TAGS.length && !ACC_TAG_FILTER) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  if (!ACC_TAGS.length && !ACC_TAG_FILTER && !ACC_TAGS_FAILED) {
+    box.style.display = 'none'; box.innerHTML = ''; return;
+  }
   box.style.display = 'flex';
+  if (ACC_TAGS_FAILED && !ACC_TAGS.length) {
+    box.innerHTML = '<span class="lf-chip" role="button" tabindex="0" '
+      + 'onclick="loadAccTags()">⚠️ Теги не загрузились · повторить</span>';
+    return;
+  }
   box.innerHTML = ACC_TAGS.map(t =>
     `<span class="lf-chip${ACC_TAG_FILTER === t.tag ? ' on' : ''}" role="button" tabindex="0" `
     + `aria-pressed="${ACC_TAG_FILTER === t.tag}" onclick="filterAccTag('${escJs(t.tag)}')">#${esc(t.tag)} ${num(t.count)}</span>`).join('');

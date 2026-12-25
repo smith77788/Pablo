@@ -379,10 +379,11 @@ async def _mark_human_took_over(pool, owner_id: int, account_id: int,
     key = account_key(account_id)
     await pool.execute(
         "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-        "  handed_off, handed_off_at, stage) "
+        "  handed_off, handed_off_at, stage, assigned_user_id) "
         "VALUES ($1, $2, $3, (SELECT id FROM bot_sales_personas WHERE account_id=$4 "
-        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff') "
+        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff', $3) "
         "ON CONFLICT (bot_id, customer_chat_id) DO UPDATE SET handed_off=TRUE, "
+        "  assigned_user_id=COALESCE(bot_sales_dialogs.assigned_user_id, $3), "
         "  handed_off_at=COALESCE(CASE WHEN bot_sales_dialogs.handed_off "
         "    THEN bot_sales_dialogs.handed_off_at END, now()), "
         "  stage='handoff', last_at=now() "

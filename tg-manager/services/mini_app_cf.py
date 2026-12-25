@@ -23,8 +23,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты пула релеев Cloudflare."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, cf_resolve_creds, log,
+        _err, _get_uid, _json_resp, cf_resolve_creds, log,
     )
     from services.security import validate_string
 
@@ -50,9 +51,10 @@ def setup_routes(app: web.Application, pool) -> None:
             if last:
                 status["last_deploy"] = last
             return _json_resp(status)
-        except Exception:
+        except Exception as exc:
             log.exception("cf_pool_status uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние пула Cloudflare.")
 
     async def cf_credentials_save(request: web.Request) -> web.Response:
         """Сохранить доступы CF в приложении (без Railway). Токен шифруется в БД.
@@ -72,9 +74,10 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db
             await db.set_cf_credentials(pool, uid, api_token or None, account_id, subdomain)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("cf_credentials_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Ключи не сохранены.")
 
     async def cf_pool_deploy(request: web.Request) -> web.Response:
         """Деплой пула CF Workers. Долгая операция (N×2 запросов к CF API) → НЕ
@@ -153,9 +156,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.cf_pool_manager import check_pool
             return _json_resp(await check_pool(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("cf_pool_check uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Проверка пула не выполнена.")
 
     async def cf_pool_assign(request: web.Request) -> web.Response:
         """Раздать существующий пул аккаунтам без релея (напр. добавленным после
@@ -165,9 +169,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.cf_pool_manager import sync_relay_assignment
             return _json_resp(await sync_relay_assignment(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("cf_pool_assign uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Адрес не назначен.")
 
     async def cf_pool_clear(request: web.Request) -> web.Response:
         """Снести пул: удалить воркеры в CF, очистить БД, снять cf_relay_url."""
@@ -178,9 +183,10 @@ def setup_routes(app: web.Application, pool) -> None:
             c = await cf_resolve_creds(pool, uid)
             return _json_resp(await clear_pool(pool, uid, c["api_token"],
                                                c["account_id"]))
-        except Exception:
+        except Exception as exc:
             log.exception("cf_pool_clear uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Пул не очищен.")
 
     app.router.add_get("/api/miniapp/cf/pool/status", cf_pool_status)
     app.router.add_post("/api/miniapp/cf/pool/deploy", cf_pool_deploy)

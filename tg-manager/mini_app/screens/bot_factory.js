@@ -110,9 +110,16 @@ async function _bfLoadEcosystems(generation) {
     if (generation!==_bfReadGeneration) return;
     const options=listOf(data,'ecosystems').filter(e=>_bfId(e.id));
     const unavailable=previous&&!options.some(e=>String(e.id)===previous);
+    // Список обрезан потолком запроса (300). Молчаливая обрезка здесь дороже
+    // обычного: владелец листает выпадашку, не находит экосистему и решает,
+    // что она удалена, — а она просто не поместилась. Число всего набора
+    // ручка отдаёт сама (page.total).
+    const _ecoTotal=Number(data&&data.page&&data.page.total);
+    const _ecoCut=Number.isFinite(_ecoTotal)&&_ecoTotal>options.length;
     sel.innerHTML='<option value="">Не привязывать</option>'+
       (unavailable?`<option value="${esc(previous)}" data-unavailable="1">Прежняя экосистема недоступна</option>`:'')+
-      options.map(e=>`<option value="${esc(e.id)}">${esc(e.name||'Экосистема #'+e.id)}</option>`).join('');
+      options.map(e=>`<option value="${esc(e.id)}">${esc(e.name||'Экосистема #'+e.id)}</option>`).join('')+
+      (_ecoCut?`<option value="" disabled>Показаны первые ${options.length} из ${_ecoTotal} — остальные привяжете в карточке бота</option>`:'');
     sel.value=previous;
   } catch(e) {
     if (generation!==_bfReadGeneration) return;

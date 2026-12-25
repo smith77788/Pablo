@@ -177,7 +177,7 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
     label = f"{who(u, chat_id)} · {bot_label(bot_row, bot_id)}"
     for person in people:
         where = {"chat_id": int(person)}
-        if int(person) == int(owner_id):
+        if int(person) == int(owner_id) and not (kind == "message" and not assigned_user_id):
             deal = await deal_target(pool, http, token, int(owner_id), int(bot_id),
                                      int(chat_id), label)
             if deal:
@@ -218,14 +218,16 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
     * заказ подтверждён — уведомление о заказе и сделка в CRM.
     Fail-soft: ни один сбой здесь не роняет поллер."""
     try:
+        # Диалог у человека или ждёт его: сообщение клиента — человеку, даже
+        # когда менеджер ответил сам (он молчит, только когда человек взял диалог).
+        if res.get("forward_to_staff"):
+            assigned = await pool.fetchval(
+                "SELECT assigned_user_id FROM bot_sales_dialogs "
+                "WHERE bot_id=$1 AND customer_chat_id=$2", int(bot_id), int(chat_id))
+            await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
+                               chat_id=chat_id, kind="message", from_user=from_user,
+                               text=text, bot_row=bot_row, assigned_user_id=assigned)
         if res.get("silent"):
-            if res.get("forward_to_staff"):
-                assigned = await pool.fetchval(
-                    "SELECT assigned_user_id FROM bot_sales_dialogs "
-                    "WHERE bot_id=$1 AND customer_chat_id=$2", int(bot_id), int(chat_id))
-                await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
-                                   chat_id=chat_id, kind="message", from_user=from_user,
-                                   text=text, bot_row=bot_row, assigned_user_id=assigned)
             return
         if res.get("handoff"):
             from services import crm_passport, sales_orders
