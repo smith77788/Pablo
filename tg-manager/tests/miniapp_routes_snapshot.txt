@@ -1371,6 +1371,7 @@ POST /api/miniapp/cb/community/{cid}/agent/{key}/run
 POST /api/miniapp/cb/community/{cid}/agent_action/{aid}
 POST /api/miniapp/cb/community/{cid}/ai/digest
 POST /api/miniapp/cb/community/{cid}/ai/draft
+POST /api/miniapp/cb/community/{cid}/ai/draft/{did}/cover
 POST /api/miniapp/cb/community/{cid}/ai/draft/{did}/publish
 POST /api/miniapp/cb/community/{cid}/ai/draft/{did}/reject
 POST /api/miniapp/cb/community/{cid}/ai/generate
