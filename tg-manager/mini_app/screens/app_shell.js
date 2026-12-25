@@ -317,10 +317,25 @@ function syncSelBarGap(wrapId) {
   // Лишний отступ у непрокручиваемого контейнера ничего не портит: он просто
   // кончается ниже последней строки.
   const boxes = [scrolled, holder].filter((el, i, a) => el && a.indexOf(el) === i);
-  // Свой запас сначала снимаем: иначе базовый отступ прочитается вместе с ним
-  // и сложится сам с собой на каждом переключении.
-  for (const b of boxes) b.style.paddingBottom = '';
-  if (!open) return;
+  // Базовый отступ ящика запоминаем ОДИН раз, пока запаса ещё нет. Раньше
+  // на каждом расчёте запас снимался (`paddingBottom = ''`), чтобы прочитать
+  // базу заново, — и это само по себе ломало прокрутку: без запаса ящик
+  // становится короче, браузер прижимает scrollTop к новому пределу, а когда
+  // запас возвращается, прокрутка остаётся прижатой. Наблюдатель за размером
+  // полосы срабатывает и после того, как список докручен до упора, поэтому
+  // содержимое съезжало обратно под полосу — обход в режиме сбоя видел под
+  // ней пустое состояние пула прокси и кнопку «➕ Добавить» даже с запасом в
+  // 190 точек (26.12.2026).
+  for (const b of boxes) {
+    if (b._selGapBase === undefined) {
+      b.style.paddingBottom = '';
+      b._selGapBase = getComputedStyle(b).paddingBottom || '0px';
+    }
+  }
+  if (!open) {
+    for (const b of boxes) b.style.paddingBottom = '';
+    return;
+  }
   // Запас — это НЕ высота полосы. Полоса прибита на `bottom:60px`, то есть
   // между ней и низом ящика есть ещё зазор, и его тоже надо отыграть: иначе
   // при докрученной до упора прокрутке последняя строка встаёт ровно под
@@ -351,8 +366,11 @@ function syncSelBarGap(wrapId) {
     const rect = b.getBoundingClientRect();
     const bottom = Math.min(rect.bottom, window.innerHeight);
     const h = Math.max(0, Math.round(bottom - barTop)) + twelve;
-    const base = getComputedStyle(b).paddingBottom || '0px';
-    b.style.paddingBottom = `calc(${base} + ${h}px)`;
+    const want = `calc(${b._selGapBase} + ${h}px)`;
+    // Пишем, только если значение ДРУГОЕ: запись той же строки всё равно
+    // пересчитывает раскладку, наблюдатель срабатывает снова, и расчёт
+    // гоняет сам себя, сбивая прокрутку на каждом круге.
+    if (b.style.paddingBottom !== want) b.style.paddingBottom = want;
   }
 }
 
