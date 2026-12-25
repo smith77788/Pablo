@@ -124,9 +124,18 @@ def summary_text(findings: list[dict], reviewed: int, candidates: int) -> str:
         lines.append(f"— {html.escape(str(who))}: {html.escape(f.get('reason') or KIND_LABEL[f['kind']])}")
     if len(bad) > 5:
         lines.append(f"…и ещё {len(bad) - 5}.")
-    if candidates:
-        lines += ["", f"Куратору знаний ушло исправлений: {candidates}. В базу они попадут "
-                      "после вашего одобрения."]
+    wins = sum(1 for f in bad if f.get("replay") == "win")
+    fails = sum(1 for f in bad if f.get("replay") == "fail")
+    if wins or fails:
+        lines += ["", f"Историческая симуляция: положительных вариантов {wins}, "
+                      f"отрицательных {fails}. Реальные покупки не подтверждены."]
+    if any(f.get("replay_status") == "local_unavailable" for f in bad):
+        lines += ["", "Переигровка не выполнена: проверенная локальная модель недоступна."]
+    if candidates > 0:
+        label = ("Предложений Куратору знаний сформировано" if wins or fails
+                 else "Куратору знаний ушло исправлений")
+        lines += ["", f"{label}: {candidates}. "
+                      "В базу они попадут только после вашего одобрения."]
     return "\n".join(lines)
 
 
@@ -206,7 +215,9 @@ async def save(pool, owner_id: int, d: dict, v: dict) -> dict:
         int(owner_id), d.get("persona_id"), int(d["id"]), int(d["bot_id"]),
         int(d["customer_chat_id"]), v["kind"], v["reason"], cand, d["last_at"])
     return {"kind": v["kind"], "reason": v["reason"], "candidate": cand,
-            "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"]}
+            "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"],
+            "replay_status": ("local_unavailable" if cand and v["answer"]
+                              and v["kind"] in ("lost", "wrong") else None)}
 
 
 async def run_owner(pool, http, owner_id: int) -> dict:
@@ -224,7 +235,8 @@ async def run_owner(pool, http, owner_id: int) -> dict:
         if not v:
             continue
         reviewed += 1
-        findings.append(await save(pool, owner_id, d, v))
+        f = await save(pool, owner_id, d, v)
+        findings.append(f)
     out = {"reviewed": reviewed, "findings": findings, "sent": False}
     if reviewed:
         out["sent"] = await _notify(http, owner_id, findings, reviewed, pool=pool)

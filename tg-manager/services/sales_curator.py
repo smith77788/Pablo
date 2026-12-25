@@ -34,7 +34,7 @@ NOTICE_HOURS = 12
 
 SOURCE_LABEL = {"staff": "ответ сотрудника", "gap": "бот не знал ответа",
                 "import": "из вашей переписки", "site": "с вашего сайта или канала",
-                "rival": "у конкурента"}
+                "rival": "у конкурента", "quality": "Контролёр качества"}
 
 _PII = (
     (re.compile(r"https?://\S+|t\.me/\S+|www\.\S+", re.I), "[ссылка]"),
@@ -163,7 +163,8 @@ async def propose(pool, owner_id: int, persona_id: int, kind: str, question: str
         return None
     return await pool.fetchval(
         "INSERT INTO bot_sales_kb_candidates(owner_id, persona_id, kind, question, answer, "
-        "source, dedup_key) VALUES($1,$2,$3,$4,$5,$6,$7) "
+        "source, dedup_key) SELECT $1,$2,$3,$4,$5,$6,$7 "
+        "FROM bot_sales_personas p WHERE p.id=$2 AND p.owner_id=$1 "
         "ON CONFLICT (persona_id, dedup_key) DO NOTHING RETURNING id",
         int(owner_id), int(persona_id), kind, q, a, source, dedup_key(kind, q))
 
@@ -210,18 +211,21 @@ async def import_export(pool, owner_id: int, persona_id: int, data: Any,
 
 async def pending(pool, owner_id: int, *, limit: int = 1, offset: int = 0) -> list[dict]:
     rows = await pool.fetch(
-        "SELECT c.id, c.kind, c.question, c.answer, c.source, p.name AS persona "
+        "SELECT c.id, c.kind, c.question, c.answer, c.source, c.replay, p.name AS persona "
         "FROM bot_sales_kb_candidates c JOIN bot_sales_personas p ON p.id = c.persona_id "
-        "WHERE c.owner_id=$1 AND c.status='proposed' ORDER BY c.created_at, c.id "
+        "AND p.owner_id = c.owner_id "
+        "WHERE c.owner_id=$1 AND c.status='proposed' "
+        "ORDER BY c.created_at, c.id "
         "LIMIT $2 OFFSET $3", int(owner_id), int(limit), int(offset))
     return [dict(r) for r in rows]
 
 
 async def counts(pool, owner_id: int) -> dict:
     row = await pool.fetchrow(
-        "SELECT count(*) FILTER (WHERE kind='faq') AS faq, "
-        "count(*) FILTER (WHERE kind='gap') AS gap FROM bot_sales_kb_candidates "
-        "WHERE owner_id=$1 AND status='proposed'", int(owner_id))
+        "SELECT count(*) FILTER (WHERE c.kind='faq') AS faq, "
+        "count(*) FILTER (WHERE c.kind='gap') AS gap FROM bot_sales_kb_candidates c "
+        "JOIN bot_sales_personas p ON p.id=c.persona_id AND p.owner_id=c.owner_id "
+        "WHERE c.owner_id=$1 AND c.status='proposed'", int(owner_id))
     return {"faq": int(row["faq"] or 0), "gap": int(row["gap"] or 0)}
 
 
@@ -232,8 +236,10 @@ async def approve(pool, owner_id: int, cand_id: int, actor_id: int,
     async with pool.acquire() as conn:
         async with conn.transaction():
             c = await conn.fetchrow(
-                "SELECT id, persona_id, kind, question, answer FROM bot_sales_kb_candidates "
-                "WHERE id=$1 AND owner_id=$2 AND status='proposed' FOR UPDATE",
+                "SELECT c.id, c.persona_id, c.kind, c.question, c.answer "
+                "FROM bot_sales_kb_candidates c "
+                "JOIN bot_sales_personas p ON p.id=c.persona_id AND p.owner_id=c.owner_id "
+                "WHERE c.id=$1 AND c.owner_id=$2 AND c.status='proposed' FOR UPDATE OF c, p",
                 int(cand_id), int(owner_id))
             if not c:
                 return False
@@ -252,8 +258,10 @@ async def approve(pool, owner_id: int, cand_id: int, actor_id: int,
 async def approve_all(pool, owner_id: int, actor_id: int) -> int:
     """Все кандидаты с готовым ответом → в базу."""
     ids = [r["id"] for r in await pool.fetch(
-        "SELECT id FROM bot_sales_kb_candidates WHERE owner_id=$1 AND status='proposed' "
-        "AND kind='faq' AND answer <> '' ORDER BY id", int(owner_id))]
+        "SELECT c.id FROM bot_sales_kb_candidates c "
+        "JOIN bot_sales_personas p ON p.id=c.persona_id AND p.owner_id=c.owner_id "
+        "WHERE c.owner_id=$1 AND c.status='proposed' "
+        "AND c.kind='faq' AND c.answer <> '' ORDER BY c.id", int(owner_id))]
     n = 0
     for cid in ids:
         if await approve(pool, owner_id, cid, actor_id):
@@ -263,8 +271,10 @@ async def approve_all(pool, owner_id: int, actor_id: int) -> int:
 
 async def reject(pool, owner_id: int, cand_id: int, actor_id: int) -> bool:
     res = await pool.execute(
-        "UPDATE bot_sales_kb_candidates SET status='rejected', decided_at=now(), "
-        "decided_by=$3 WHERE id=$1 AND owner_id=$2 AND status='proposed'",
+        "UPDATE bot_sales_kb_candidates c SET status='rejected', decided_at=now(), "
+        "decided_by=$3 WHERE c.id=$1 AND c.owner_id=$2 AND c.status='proposed' "
+        "AND EXISTS (SELECT 1 FROM bot_sales_personas p "
+        "WHERE p.id=c.persona_id AND p.owner_id=c.owner_id)",
         int(cand_id), int(owner_id), int(actor_id))
     return str(res).endswith(" 1")
 
@@ -273,6 +283,7 @@ async def owners_to_notify(pool, *, hours: int = NOTICE_HOURS) -> list[dict]:
     """Владельцы с новыми кандидатами, которым не писали `hours` часов."""
     rows = await pool.fetch(
         "SELECT c.owner_id, count(*) AS n FROM bot_sales_kb_candidates c "
+        "JOIN bot_sales_personas p ON p.id=c.persona_id AND p.owner_id=c.owner_id "
         "LEFT JOIN bot_sales_curator_notice n ON n.owner_id = c.owner_id "
         "WHERE c.status='proposed' AND (n.notified_at IS NULL OR "
         "(n.notified_at < now() - ($1 * INTERVAL '1 hour') AND c.created_at > n.notified_at)) "
@@ -307,7 +318,7 @@ async def notify_owners(pool, http) -> int:
         kb = {"inline_keyboard": [[{"text": "🧠 Разобрать", "callback_data": "kbc:menu:0"}]]}
         from services import notify_topics
         ok = await notify_topics.send_api(pool, http, token, int(row["owner_id"]), "advice",
-                                          text, reply_markup=kb)
+                                          text, reply_markup=kb, private_only=True)
         await mark_notified(pool, row["owner_id"])
         sent += 1 if ok else 0
     return sent
