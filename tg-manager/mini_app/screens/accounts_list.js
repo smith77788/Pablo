@@ -836,6 +836,7 @@ async function openAccount(accId) {
     const {first_name,username,phone} = d.account;
     txt('acd-name', esc(first_name || (username ? '@'+username : phone || 'Аккаунт #'+id)));
     txt('acd-body', buildAccDetail(d)
+        + '<div id="acdKeepOnline" style="padding:0 16px 10px"></div>'
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
     const body = document.getElementById('acd-body');
@@ -866,6 +867,7 @@ async function openAccount(accId) {
     const retained = () => seq === _accCardSequence &&
       STACK[cardDepth-1] === 's-accdetail' && authority();
     loadAccBanRisk(id, retained, session);
+    loadAccKeepOnline(id, retained, session);
     const photo = document.querySelector('#acd-body .profile-ava');
     _pruneAccAvatarPaint();
     if (photo && d.avatar_eligible === true) {
