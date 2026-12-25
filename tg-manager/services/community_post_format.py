@@ -584,6 +584,41 @@ def event_post(title: str, when: str, details: str) -> Post:
     return Post(title=Raw("📅 " + title), blocks=blocks + _raw_paragraphs(details), buttons=[])
 
 
+# ── Служебные сообщения конструктора (правила, описания разделов, навигация) ─
+
+# Меняется, когда меняется вид служебных сообщений: отпечаток пункта плана
+# становится другим, и следующее развёртывание обновит уже опубликованные.
+BUILDER_FORMAT = "html-1"
+_LABEL = re.compile(r"^([^\s:][^:\n]{0,40}):\s+(\S.*)$")
+
+
+def builder_html(text: str, *, nav: bool = False) -> str:
+    """Готовый простой текст конструктора → HTML для parse_mode=HTML.
+
+    Первая строка — заголовок жирным; строка «Подпись:» — жирная; в строке
+    «Метка: текст» жирная метка; в навигации «Раздел — описание» жирный раздел.
+    Весь текст экранирован: это тексты владельца и шаблонов, не разметка."""
+    out = []
+    lines = (text or "").split("\n")
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if not s:
+            out.append("")
+        elif i == 0:
+            out.append(f"<b>{_esc(s)}</b>")
+        elif s.endswith(":") and len(s) <= 80:
+            out.append(f"<b>{_esc(s)}</b>")
+        elif nav and " — " in s:
+            head, tail = s.split(" — ", 1)
+            out.append(f"<b>{_esc(head)}</b> — {_esc(tail)}" if tail else f"<b>{_esc(head)}</b>")
+        elif not nav and _LABEL.match(s) and not s.startswith(("•", "-", "http")) and not s[0].isdigit():
+            m = _LABEL.match(s)
+            out.append(f"<b>{_esc(m.group(1))}:</b> {_esc(m.group(2))}")
+        else:
+            out.append(_esc(s))
+    return "\n".join(out).strip()
+
+
 # ── Защита от выдуманных адресов ─────────────────────────────────────────────
 
 def keep_known_links(body: str, allowed: set[str]) -> str:
