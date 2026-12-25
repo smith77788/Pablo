@@ -142,7 +142,12 @@
 .crm-x .dk-add{background:var(--bg2);box-shadow:var(--shadow)}
 
 /* ── Входящие: разговоры карточками ── */
-.crm-x .ib-row{border-radius:var(--radius);margin:0 0 6px}
+.crm-x .ib-row{position:relative;padding-left:16px}
+.crm-x .ib-row:before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:transparent}
+.crm-x .ib-row.ib-unread:before{background:var(--accent)}
+.crm-x .ib-row.ib-wait:before{background:var(--orange)}
+.crm-x .ib-row.ib-unread .row-name{font-weight:800}
+.crm-x .ib-pane-hdr{font-weight:800;font-size:var(--fs-lg)}
 .crm-x .preset-chip{border-radius:999px}
 
 /* ── Блок сделки в карточке: этапы-капсулы, лента событий с точками ── */
