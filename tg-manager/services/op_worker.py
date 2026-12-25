@@ -13583,6 +13583,8 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
     _exec_contacts_push,
     _exec_contacts_sync,
     _fleet_ids_with_session,
+    _sync_acc,
+    _sync_message,
 )
 
 

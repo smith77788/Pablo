@@ -260,6 +260,18 @@ async def _exec_contacts_push(
             "ok": total_imp, "failed": failed, "summary": summary}
 
 
+def _sync_acc(d: dict) -> dict:
+    """Аккаунт из детали синхронизации: имя без «#id»-заглушки."""
+    lbl = str(d.get("account") or "")
+    return {"id": d.get("account_id"), "first_name": None if lbl.startswith("#") else lbl}
+
+
+def _sync_message(d: dict) -> str:
+    if d.get("ok"):
+        return f"контактов собрано: {int(d.get('synced') or 0)}"
+    return f"не синхронизирован: {str(d.get('reason') or 'причина неизвестна')[:200]}"
+
+
 async def _exec_contacts_sync(
     pool: asyncpg.Pool, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -296,13 +308,17 @@ async def _exec_contacts_sync(
                 "summary": "⏳ Синхронизация прервана по таймауту (20 мин) — часть "
                            "контактов сохранена. Запустите ещё раз, чтобы дособрать."}
     # Журнал целей: строка на аккаунт — кто сколько контактов отдал и почему нет.
-    for _step, d in enumerate(res.get("details") or [], 1):
-        _lbl = str(d.get("account") or "")
-        _acc = {"id": d.get("account_id"), "first_name": None if _lbl.startswith("#") else _lbl}
-        await _w._journal_account_outcome(
-            pool, op_id, _step, _acc, ok=bool(d.get("ok")),
-            message=(f"контактов собрано: {int(d.get('synced') or 0)}" if d.get("ok")
-                     else f"не синхронизирован: {str(d.get('reason') or 'причина неизвестна')[:200]}"))
+    # Пачкой и после сбора: работа уже сделана, здесь только её запись.
+    _details = list(res.get("details") or [])
+    if _details:
+        await _w._journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6,$7)",
+            [_w.account_outcome_row(op_id, _step, _sync_acc(d), bool(d.get("ok")),
+                                    _sync_message(d))
+             for _step, d in enumerate(_details, 1)],
+            log_ctx=f"[contacts_sync op={op_id}]", where="contacts_sync")
     synced = int(res.get("total_synced", 0) or 0)
     created = int(res.get("total_created", 0) or 0)
     found = int(res.get("accounts_found", 0) or 0)

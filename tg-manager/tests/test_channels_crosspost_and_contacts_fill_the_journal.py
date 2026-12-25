@@ -27,6 +27,10 @@ class _Pool:
             return "INSERT 0 1"
         return "UPDATE 1"
 
+    async def executemany(self, sql, rows):
+        for r in rows:
+            await self.execute(sql, *r)
+
     async def fetch(self, sql, *args):
         return []
 
