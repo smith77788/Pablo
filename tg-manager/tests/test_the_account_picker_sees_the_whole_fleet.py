@@ -82,7 +82,11 @@ def test_no_picker_asks_for_more_than_the_cap():
 def test_the_note_tells_the_truth_about_the_cap():
     fn = _fn(HTML, "accPickerNote")
     assert "предел одного пикера" in fn
-    assert "из ' + r.total" in fn, "приписка не называет итог по флоту"
+    # Итог печатается через общий `num()` — он отдаёт «—» вместо «undefined»,
+    # если итога в ответе нет. Сторож на точной строке `r.total` краснел на
+    # этой правке, хотя приписка итог по-прежнему называет.
+    assert re.search(r"из '\s*\+\s*(?:num\()?r\.total", fn), (
+        "приписка не называет итог по флоту")
 
 
 def test_the_shield_exemptions_use_the_shared_picker():

@@ -42,6 +42,21 @@ API = (ROOT / "services" / "mini_app_accounts.py").read_text(encoding="utf-8")
 SCREEN = (ROOT / "mini_app" / "screens" / "accounts_list.js").read_text(encoding="utf-8")
 
 
+def _js_body(src: str, name: str) -> str:
+    """Тело JS-функции по настоящим фигурным скобкам, а не по окну длины."""
+    i = src.index("function " + name + "(")
+    start = src.index("{", i)
+    depth = 0
+    for j in range(start, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start:j + 1]
+    raise AssertionError("не закрыта функция " + name)
+
+
 def _predict_src() -> str:
     body = ENGINE[ENGINE.index("async def predict_ban_risk("):]
     return body[:body.index("\nasync def predict_campaign_success(")]

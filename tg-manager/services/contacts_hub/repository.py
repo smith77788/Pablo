@@ -608,6 +608,10 @@ async def get_contact_stats(pool, owner_id) -> dict:
     # Сводка хаба грузилась 3,5–5,7 секунды (логи прода, 16.12.2026): каждый
     # счётчик читал всю базу владельца заново. Условия «с телефоном»/«с ником»
     # те же HAS_*_SQL, что у среза: плитка открывает ровно то, что посчитала.
+    # Личные («вне работы») считаются ЗДЕСЬ ЖЕ: пометить контакт личным экран
+    # умел, а СРЕЗ личных существовал только в репозитории (excluded_only) —
+    # найти помеченных среди тысяч контактов и снять пометку было нечем. Тот же
+    # класс, что «📱 Телефон» и «С ником»: число есть, открыть некуда.
     row = await pool.fetchrow(
         'SELECT COUNT(*) AS total, '
         'COUNT(*) FILTER (WHERE is_premium=TRUE) AS premium, '
@@ -615,6 +619,7 @@ async def get_contact_stats(pool, owner_id) -> dict:
         f'COUNT(*) FILTER (WHERE {HAS_PHONE_SQL}) AS with_phone, '
         'COUNT(*) FILTER (WHERE is_favorite=TRUE) AS favorites, '
         'COUNT(*) FILTER (WHERE is_mutual=TRUE) AS mutual, '
+        'COUNT(*) FILTER (WHERE excluded=TRUE) AS excluded, '
         "COUNT(*) FILTER (WHERE notes != '' AND notes IS NOT NULL) AS notes, "
         'MAX(last_synced_at) AS last_sync '
         'FROM unified_contacts WHERE owner_id=$1', owner_id)
@@ -628,7 +633,8 @@ async def get_contact_stats(pool, owner_id) -> dict:
         'total': r.get('total') or 0, 'premium': r.get('premium') or 0,
         'with_username': r.get('with_username') or 0,
         'with_phone': with_phone, 'favorites': r.get('favorites') or 0,
-        'mutual': mutual, 'notes': r.get('notes') or 0,
+        'mutual': mutual, 'excluded': r.get('excluded') or 0,
+        'notes': r.get('notes') or 0,
         'tags': tag_count, 'groups': group_count, 'last_sync': r.get('last_sync'),
         'by_account': [{'account_id': a['account_id'], 'count': a['cnt']} for a in accounts],
     }

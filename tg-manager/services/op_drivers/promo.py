@@ -44,7 +44,7 @@ async def _exec_self_promo_blast(
 
     try:
         tpl = await pool.fetchrow(
-            "SELECT id, title, content, cta_text, cta_url FROM self_promo_templates "
+            "SELECT id, title, content, cta_text, cta_url, add_referral FROM self_promo_templates "
             "WHERE id=$1 AND is_active=TRUE AND (owner_id=$2 OR owner_id IS NULL)",
             int(template_id), owner_id,
         )
@@ -77,8 +77,11 @@ async def _exec_self_promo_blast(
 
     content = _fix_link(tpl["content"])
     cta_url = _fix_link(tpl["cta_url"])
-    # Если в шаблоне вообще нет ссылки — добавим реальную реф-ссылку как CTA
-    if not cta_url and correct_link:
+    # Если в шаблоне вообще нет ссылки — добавим реальную реф-ссылку как CTA,
+    # но ТОЛЬКО когда шаблон этого просит. Столбец `add_referral` существовал с
+    # самого начала (бот его и показывает, и уважает), а здесь не читался
+    # вовсе: выключенный в боте флаг рассылка из мини-аппа переворачивала.
+    if not cta_url and correct_link and tpl["add_referral"]:
         cta_url = correct_link
 
     # Build message text

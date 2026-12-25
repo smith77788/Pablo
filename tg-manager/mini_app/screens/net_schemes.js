@@ -112,10 +112,16 @@ function _nsStats() {
   return UI.stats([
     // Плитка показывает ЧИСЛО: `|| 0` пропускал дальше что угодно, и список,
     // пришедший вместо счёта, печатался как «[object Object],[object Object]».
+    // И отдельно — ИМЕНА полей: сервер отдаёт `total_nodes`/`total_edges`
+    // (`network_builder.get_network_stats`), а экран читал `nodes`/`edges`, то
+    // есть обе плитки показывали ноль при любой реальной сети. Ноль здесь не
+    // «пусто», а неверное число: по нему владелец решал, что связка не
+    // развернулась. Старые имена оставлены на случай, если ручку когда-то
+    // приводили к ним.
     { ico: '🧩', label: 'Схемы', value: Number(s.templates) || 0 },
     { ico: '🌐', label: 'Экземпляры', value: Number(s.instances) || 0 },
-    { ico: '📍', label: 'Узлы', value: Number(s.nodes) || 0 },
-    { ico: '🔗', label: 'Связи', value: Number(s.edges) || 0 },
+    { ico: '📍', label: 'Узлы', value: Number(s.total_nodes != null ? s.total_nodes : s.nodes) || 0 },
+    { ico: '🔗', label: 'Связи', value: Number(s.total_edges != null ? s.total_edges : s.edges) || 0 },
   ]);
 }
 

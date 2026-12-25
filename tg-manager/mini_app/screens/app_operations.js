@@ -607,8 +607,28 @@ async function retryOpTargets(id, errCnt) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить повтор').substring(0,120)); }
 }
 
+// Подтверждение массового повтора — ОДНА дверь на экран «Операции» и на
+// вкладку «Флот»: формулировка и предпросмотр числа обязаны совпадать, а
+// раньше это были две копии одного текста, расходившиеся при правке.
+async function confirmRetryAllFailed() {
+  // Кнопка говорит «все», а за нажатие ставится не больше потолка сервера:
+  // владелец соглашался на «все», получал двадцать пять и узнавал об остатке
+  // из ответа. Предпросмотр считает ТЕМ ЖЕ отбором, что и сам повтор.
+  let _rf = null;
+  try { _rf = await api('/api/miniapp/operations/retry_failed/preview'); } catch(e) { _rf = null; }
+  if (_rf && !_rf.candidates) { toast('↺ Недоведённых операций за неделю нет'); return false; }
+  const _rc = _rf ? Number(_rf.candidates||0) : null, _rcap = _rf ? Number(_rf.cap||0) : 0;
+  if (!await askConfirm((_rc!=null
+      ? `Перезапустить недоведённые операции за неделю: ${num(_rc)} ${plural(_rc,'операция','операции','операций')}?`
+      : 'Перезапустить все недоведённые операции за последнюю неделю?')
+    + (_rc!=null && _rcap && _rc > _rcap
+        ? `\nЗа одно нажатие поставим ${num(_rcap)}, остальные ${num(_rc-_rcap)} — следующим нажатием.` : '')
+    + '\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return false;
+  return true;
+}
+
 async function retryAllFailed() {
-  if (!await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;
+  if (!await confirmRetryAllFailed()) return;
   try {
     const d = await api('/api/miniapp/operations/retry_failed', {method:'POST'});
     toast(d.retried ? ('↺ ' + (d.note||('Перезапущено: '+d.retried))) : (d.note||'Нечего перезапускать'));
@@ -1297,6 +1317,16 @@ async function loadAudience(botId, botName) {
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/audience');
     AUD_ACTIVE = Number(d.total) || 0;
+    // Теги — отдельной ручкой и ЦЕЛИКОМ: в сводке аудитории их десять самых
+    // частых, и тега, которым помечены пятеро, на экране не было вовсе —
+    // ни посмотреть людей, ни переименовать, ни снять. Сводку этим не
+    // перегружаем: сбой тегов оставляет экран с её собственным списком.
+    try {
+      const t = await api('/api/miniapp/bot/'+botId+'/tags');
+      if (t && Array.isArray(t.tags)) {
+        d.tags = t.tags.map(x => ({tag: x.tag, cnt: x.count}));
+      }
+    } catch(_) {}
     txt('aud-body', buildAudience(d, botId, botName));
   } catch(e) {
     txt('aud-body', errHtml(errRu(e), `loadAudience(${botId},'${escJs(botName)}')`));
@@ -1331,6 +1361,8 @@ function buildAudience(d, botId, botName) {
       <div class="li-body"><div class="li-name">#${esc(t.tag||'')}</div>
         <div class="li-sub">показать подписчиков с этим тегом</div></div>
       <span class="badge b-bl">${num(t.cnt||0)}</span>
+      <span class="icon-btn" role="button" tabindex="0" title="Переименовать или снять тег у всех"
+        onclick="event.stopPropagation();botTagMenu(${botId},'${escJs(t.tag||'')}',${Number(t.cnt||0)})">⚙️</span>
     </div>`).join('')}</div>` : '';
   const tile = (val, lbl, fn, hint) => `<div class="s2col" role="button" tabindex="0"
       style="cursor:pointer" onclick="${fn}">
@@ -1731,4 +1763,59 @@ async function filterOpLog(status) {
   } finally {
     if (retained()) OPLOG_LOADING = false;
   }
+}
+
+// Сводка «что чаще всего срывается». Группы (вид операции + причина без
+// номеров и имён) считает services/error_digest — тот же код, которым это
+// печатает админка, но в срезе владельца. Открывается по раскрытию блока,
+// а не на каждом входе в журнал: лишний запрос на каждом открытии экрана.
+async function loadOpsFailures() {
+  const host = document.getElementById('opsFailBody');
+  if (!host) return;
+  const days = Number((document.getElementById('opsFailDays') || {}).value || 7);
+  host.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/operations/failures?days=' + days);
+    const groups = (d && d.groups) || [];
+    const failed = Number(d && d.failed || 0), fin = Number(d && d.finished || 0);
+    if (!groups.length) {
+      // Собираем в переменную и присваиваем одной строкой — так же, как
+      // остальные экраны: подстановки в строке с innerHTML считает сторож
+      // tests/test_innerhtml_interpolations_are_escaped.py.
+      const none = fin
+        ? `<p>За период сорвавшихся операций нет — завершилось ${num(fin)} ${plural(fin,'операция','операции','операций')}.</p>`
+        : '<p>За период не завершилось ни одной операции, считать нечего.</p>';
+      host.innerHTML = none;
+      return;
+    }
+    // Доля от завершившихся: «120 сбоев» без неё не прочитать — это процент
+    // или половина.
+    const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
+    // Причин бывает больше, чем приехало: без этой подписи обрезанный список
+    // читается как «вот все мои беды», и чинят не ту причину.
+    const gt = Number(d && d.groups_total || groups.length);
+    const cut = gt > groups.length
+      ? `<p style="color:var(--hint);font-size:var(--fs-sm)">Показаны ${num(groups.length)} частых причин из ${num(gt)}</p>`
+      : '';
+    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + cut;
+    host.innerHTML = head + groups.map(g => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(opRu(g.op_type) || 'операция')} · ${num(g.count)} ${plural(Number(g.count)||0,'сбой','сбоя','сбоев')}</div>
+          <div class="row-val" style="white-space:normal;line-height:1.35">${esc(g.error || 'без текста ошибки')}</div>
+          <div class="row-val" style="color:var(--hint)">последний раз ${ago(g.last_at)}</div>
+          <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="opsFailOpen('${escJs(String(g.op_type||''))}')">Показать такие операции</button></div>
+        </div>
+      </div>`).join('');
+  } catch(e) { host.innerHTML = errHtml(errRu(e), 'loadOpsFailures()'); }
+}
+
+// Из группы — в журнал по этому типу и статусу «ошибки»: раньше причину
+// читали в карточке, а вернуться к «всем таким» было нечем.
+function opsFailOpen(type) {
+  // opsGo сам снимает поиск, проект и подсвечивает нужный сегмент — своим
+  // querySelector по номеру чипа это ломалось бы от любой перестановки.
+  opsGo('failed');
+  const sel = document.getElementById('opsType');
+  if (sel && type) { sel.value = type; onOpsType(type); }
 }

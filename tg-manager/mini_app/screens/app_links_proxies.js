@@ -879,6 +879,7 @@ async function loadProxies() {
     // агрегат недоступен (лаг миграции — сервер тогда отдаёт только total),
     // честно падаем на страницу.
     const _pc = (d && d.counts) || {};
+    PROXY_SCALE = _pc;
     const backupCount = _pc.backup != null ? Number(_pc.backup)
       : items.filter(p=>p.is_backup).length;
     // Переселение показываем, только когда есть куда и откуда: failover умеет
@@ -890,7 +891,7 @@ async function loadProxies() {
       : items.filter(p=>p.is_alive!==false).length;
     const failoverBar = `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="btn btn-p" style="flex:1 1 45%" onclick="runProxyFailover()">🛟 Failover (резерв: ${backupCount})</button>
-        ${(deadCount&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${deadCount})</button>`:''}
+        ${((_pc.evacuable!=null?_pc.evacuable:(deadCount&&liveCount?1:0))&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${num(_pc.evacuable!=null?_pc.evacuable:deadCount)} ${_pc.evacuable!=null?plural(_pc.evacuable,'аккаунт','аккаунта','аккаунтов'):'прокси'})</button>`:''}
       </div>`;
     txt('proxyList', failoverBar + items.map(p=>{
       const alive = p.is_alive===true?'🟢':p.is_alive===false?'🔴':'⚪';
@@ -945,7 +946,14 @@ async function toggleProxyBackup(id){
 }
 
 async function runProxyFailover(){
-  if(!await askConfirm('Проверить все прокси и перевести аккаунты с мёртвым прокси на резервные?')) return;
+  // Failover умеет только прокси, помеченные резервными: без единого резерва
+  // он проверит парк и не переведёт никого. Отказ до тапа честнее отчёта «0».
+  const _fbk = Number(PROXY_SCALE.backup||0);
+  if (!_fbk) { toast('🛟 Нет резервных прокси — переводить не на что. Пометьте прокси резервным (🛟 в строке).'); return; }
+  const _fstr = Number(PROXY_SCALE.evacuable||0);
+  if(!await askConfirm(`Проверить все прокси (${num(PROXY_SCALE.total||0)}) и перевести аккаунты с мёртвым прокси на резервные?\n\nРезервных прокси: ${num(_fbk)}.`
+    + (_fstr?`\nСейчас на мёртвых прокси: ${num(_fstr)} ${plural(_fstr,'аккаунт','аккаунта','аккаунтов')}.`
+            :'\nСейчас аккаунтов на мёртвых прокси нет — проверка может их найти.'))) return;
   toast('🛟 Проверяю прокси…');
   try{
     const r=await api('/api/miniapp/proxy/failover',{method:'POST'});
@@ -960,7 +968,14 @@ async function runProxyFailover(){
 }
 
 async function evacuateDeadProxies(){
-  if(!await askConfirm('Перевести аккаунты с мёртвых прокси на живые?\nАккаунт на мёртвом прокси не работает вообще, поэтому переезд лучше простоя — но если живых прокси мало, изоляция по IP станет неполной.')) return;
+  // Переселяются АККАУНТЫ, а не прокси, и только те, чей прокси сторож
+  // подтвердил мёртвым стриком отказов. Называем это число до запуска.
+  const _ev = PROXY_SCALE.evacuable;
+  if (_ev === 0) { toast('🚚 Аккаунтов на подтверждённо мёртвых прокси нет — переселять некого.'); return; }
+  if(!await askConfirm((_ev!=null?`Переселить ${num(_ev)} ${plural(_ev,'аккаунт','аккаунта','аккаунтов')} с мёртвых прокси на живые?`
+                                 :'Перевести аккаунты с мёртвых прокси на живые?')
+    + (_ev!=null?`\nЖивых прокси в пуле: ${num(PROXY_SCALE.pool_live||0)}.`:'')
+    + '\n\nАккаунт на мёртвом прокси не работает вообще, поэтому переезд лучше простоя — но если живых прокси мало, изоляция по IP станет неполной.')) return;
   toast('🚚 Переселяю…');
   try{
     const r=await api('/api/miniapp/proxy/evacuate',{method:'POST'});
@@ -1189,7 +1204,19 @@ async function exportProxies() {
 }
 
 async function cleanupDeadProxies() {
-  if (!await askConfirm('Удалить подтверждённо мёртвые прокси? Назначенные аккаунтам и непроверенные НЕ трогаются. Сначала стоит «Проверить все».')) return;
+  // Удаляются только мёртвые И НЕ назначенные: подпись называла всех мёртвых,
+  // а у владельца, чьи мёртвые прокси все заняты аккаунтами, операция ничего
+  // не делала и объясняла это уже постфактум.
+  const _df = PROXY_SCALE.dead_free, _da = Number(PROXY_SCALE.dead_assigned||0);
+  if (_df === 0) {
+    toast(_da ? `🧹 Все мёртвые прокси (${num(_da)}) назначены аккаунтам — удалять нечего. Сначала «Переселить с мёртвых».`
+              : '🧹 Подтверждённо мёртвых прокси нет. Сначала стоит «Проверить все».');
+    return;
+  }
+  if (!await askConfirm((_df!=null?`Удалить ${num(_df)} подтверждённо ${plural(_df,'мёртвый прокси','мёртвых прокси','мёртвых прокси')}?`
+                                 :'Удалить подтверждённо мёртвые прокси?')
+    + (_da?`\nЕщё ${num(_da)} мёртвых назначены аккаунтам и НЕ трогаются.`:'\nНазначенные аккаунтам и непроверенные НЕ трогаются.')
+    + '\nСначала стоит «Проверить все».')) return;
   try {
     const r = await api('/api/miniapp/proxy/cleanup_dead', {method:'POST'});
     let msg = `🧹 Удалено: ${r.removed||0}`;
@@ -1225,7 +1252,17 @@ async function toggleProxyStats() {
 }
 
 async function rotateProxies() {
-  if (!await askConfirm('Перемешать назначения прокси по всем активным аккаунтам?\n\nИзоляция (1 аккаунт = 1 прокси) сохраняется; занятые операцией аккаунты пропускаются, а прокси, которые не отвечают, в пул не берутся.')) return;
+  // Ротация имеет смысл только когда в пуле есть куда перемешивать: на одном
+  // живом прокси она честно вернёт «Ротировано: 0», и понять почему нельзя.
+  const _rn = PROXY_SCALE.rotatable, _rp = Number(PROXY_SCALE.pool_live||0);
+  if (_rn === 0) { toast('🔁 Свободных активных аккаунтов нет — все заняты операциями или выключены.'); return; }
+  if (PROXY_SCALE.pool_live != null && _rp < 2) {
+    toast('🔁 В пуле '+(_rp?'один живой прокси':'нет живых прокси')+' — перемешивать не между чем. Добавьте прокси или проверьте парк.');
+    return;
+  }
+  if (!await askConfirm((_rn!=null?`Перемешать назначения прокси у ${num(_rn)} ${plural(_rn,'аккаунта','аккаунтов','аккаунтов')} по ${num(_rp)} ${plural(_rp,'живому прокси','живым прокси','живым прокси')}?`
+                                 :'Перемешать назначения прокси по всем активным аккаунтам?')
+    + '\n\nИзоляция (1 аккаунт = 1 прокси) сохраняется; занятые операцией аккаунты пропускаются, а прокси, которые не отвечают, в пул не берутся.')) return;
   try {
     const r = await api('/api/miniapp/proxy/rotate', {method:'POST', body: JSON.stringify({})});
     let msg = `🔁 Ротировано: ${r.rotated}`;

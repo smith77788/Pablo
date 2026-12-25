@@ -737,10 +737,10 @@ async def cb_mpub_retry_failed(
             receipt_source_op_id=src_op_id,
         )
     except (operation_bus.DeadLetterReceiptPending, operation_bus.DeadLetterSourceBusy) as exc:
-        message = (operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE
-                   if isinstance(exc, operation_bus.DeadLetterReceiptPending)
-                   else operation_bus.DEAD_LETTER_SOURCE_BUSY_MESSAGE)
-        await callback.message.edit_text(message, reply_markup=_back_menu_kb().as_markup())
+        # Причина — общей дверью движка, по типу исключения, не из str(exc).
+        log.warning("повтор не поставлен в очередь: %s", type(exc).__name__)
+        await callback.message.edit_text(operation_bus.dead_letter_message(exc),
+                                         reply_markup=_back_menu_kb().as_markup())
         return
     except Exception as exc:
         log.exception("mass_publish retry submit error: %s", exc)
