@@ -971,3 +971,9 @@ class KeepOnlineCb(CallbackData, prefix="kon"):
     scope: str = ""
     gi: int = 0
     mask: int = 0
+
+
+class SellerCb(CallbackData, prefix="slc"):
+    """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
+
+    action: str      # again | pub | unpub | search | unsearch | join | unjoin

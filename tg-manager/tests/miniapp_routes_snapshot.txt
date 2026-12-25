@@ -1841,6 +1841,7 @@ POST /api/miniapp/sales/persona/{pid}/example
 POST /api/miniapp/sales/persona/{pid}/faq
 POST /api/miniapp/sales/persona/{pid}/learn
 POST /api/miniapp/sales/persona/{pid}/learn/file
+POST /api/miniapp/sales/persona/{pid}/niche
 POST /api/miniapp/sales/persona/{pid}/price/apply
 POST /api/miniapp/sales/persona/{pid}/price/preview
 POST /api/miniapp/sales/persona/{pid}/product

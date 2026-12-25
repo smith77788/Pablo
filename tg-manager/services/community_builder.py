@@ -452,11 +452,14 @@ def plan(cfg: dict[str, Any], ledger: dict[str, dict[str, Any]], *,
 # ── Telegram ────────────────────────────────────────────────────────────────
 
 class TgError(Exception):
-    def __init__(self, description: str, code: int = 0, retry_after: int | None = None):
+    def __init__(self, description: str, code: int = 0, retry_after: int | None = None,
+                 *, outcome_unknown: bool = False):
         super().__init__(description)
         self.description = description
         self.code = code
         self.retry_after = retry_after
+        # Сеть оборвалась после отправки: Telegram мог создать сообщение.
+        self.outcome_unknown = outcome_unknown
 
 
 class BotApiTelegram:
@@ -469,11 +472,16 @@ class BotApiTelegram:
         self._session = session
         self._token = token
 
-    async def call(self, method: str, **params: Any) -> Any:
+    async def call(self, method: str, *, publication_send: bool = False, **params: Any) -> Any:
         from services import bot_api
-        data = await bot_api._call(self._session, self._token, method, **params)
+        # Публикация не идемпотентна: повтор POST после обрыва может выложить
+        # пост дважды, поэтому сетевые повторы для неё выключены.
+        options = {"retry_ambiguous": False} if publication_send else {}
+        data = await bot_api._call(self._session, self._token, method, **options, **params)
         if data.get("ok"):
             return data.get("result")
+        if publication_send and data.get("outcome_unknown") is True:
+            raise TgError("Неизвестен итог отправки Telegram", outcome_unknown=True)
         raise TgError(str(data.get("description") or "ошибка Telegram"),
                       int(data.get("error_code") or 0), bot_api.retry_after_of(data))
 
@@ -727,6 +735,8 @@ async def _tg(tg, hooks: Hooks, method: str, **params: Any) -> Any:
     except TgError as e:
         if e.retry_after and e.retry_after <= _MAX_RETRY_AFTER:
             await hooks.pause(float(e.retry_after) + 1)
+            if params.get("publication_send") is True and await hooks.is_cancelled():
+                raise
             return await tg.call(method, **params)
         raise
 
@@ -1034,12 +1044,25 @@ def _publication_not_admitted() -> dict[str, Any]:
             "summary": "Итог публикации не подтверждён. В этой попытке отправки не было"}
 
 
+def _post_style(com: dict[str, Any]) -> str:
+    from services import community_ai as cai
+    from services import community_post_format as pf
+    style = cai.merge_settings(com.get("ai_settings")).get("post_style")
+    return style if style in pf.STYLES else pf.DEFAULT_STYLE
+
+
+def _styled_attempts(com: dict[str, Any], post) -> list[tuple[str, str, dict[str, Any]]]:
+    """Объявление или событие участника в оформлении из настроек сообщества."""
+    from services import community_post_format as pf
+    return pf.attempts_for(post, _post_style(com))
+
+
 def _post_attempts(com: dict[str, Any], title: str, body: str) -> list[tuple[str, str, dict[str, Any]]]:
     """Варианты отправки ИИ-публикации в оформлении из настроек сообщества."""
     from services import community_ai as cai
     from services import community_post_format as pf
     s = cai.merge_settings(com.get("ai_settings"))
-    style = s.get("post_style") if s.get("post_style") in pf.STYLES else pf.DEFAULT_STYLE
+    style = _post_style(com)
     signature = ""
     if s.get("signature_on"):
         signature = (s.get("signature") or "").strip() or (
@@ -1061,7 +1084,7 @@ async def _send_formatted(tg, hooks: Hooks, base: dict[str, Any],
     сообщение → HTML → простой текст. Следующий — только после явного отказа."""
     for i, (method, kind, params) in enumerate(attempts):
         try:
-            return await _tg(tg, hooks, method, **base, **params), kind
+            return await _tg(tg, hooks, method, **base, **params, publication_send=True), kind
         except TgError as e:
             if i == len(attempts) - 1 or not _format_refused(e):
                 raise
@@ -1134,6 +1157,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         if not row:
             return _publication_not_admitted()
         text = soc.listing_text(dict(row), verified=bool(row["author_verified"]))
+        formatted = _styled_attempts(com, soc.listing_post(dict(row), verified=bool(row["author_verified"])))
         found, tid = await _publish_thread(pool, community_id, cfg,
                                            soc.section_for_listing(cfg, row["kind"]) or "")
         table, what = "cb_listings", f"«{row['title'][:60]}»"
@@ -1144,6 +1168,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         if not row:
             return _publication_not_admitted()
         text = soc.event_text(dict(row))
+        formatted = [] if row["kind"] == "poll" else _styled_attempts(com, soc.event_post(dict(row)))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_events", f"«{row['title'][:60]}»"
     elif target == "kb":
@@ -1158,9 +1183,6 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         table, what = "cb_kb_articles", f"«{row['title'][:60]}»"
     else:
         return {"status": "failed", "summary": "⚠️ Неизвестный вид публикации", "failed": 1}
-    if target not in ("draft", "kb"):
-        formatted = []
-
     async def _fail(msg: str) -> dict[str, Any]:
         if table == "cb_ai_drafts":
             await pool.execute("UPDATE cb_ai_drafts SET status='failed', error=$2, published_at=NULL WHERE id=$1",
@@ -1184,13 +1206,19 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             opts = row["options"]
             opts = json.loads(opts) if isinstance(opts, str) else list(opts or [])
             msg = await _tg(tg, hooks, "sendPoll", **base, question=row["title"][:300],
-                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False)
+                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False,
+                            publication_send=True)
         elif formatted:
             msg, used = await _send_formatted(tg, hooks, base, formatted)
         else:
             msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
-                            link_preview_options={"is_disabled": True})
+                            link_preview_options={"is_disabled": True}, publication_send=True)
     except TgError as e:
+        if e.outcome_unknown:
+            # Пост мог уйти: занятость материала не снимаем, повтор не запускаем.
+            return {"status": "partial", "ok": 0, "skipped": 1,
+                    "community_publication_unconfirmed": True,
+                    "summary": "Итог отправки не подтверждён. Повтор не запускался"}
         return await _fail(describe_tg_error(e.description))
     mid = msg.get("message_id") if isinstance(msg, dict) else None
     if type(mid) is not int or not 0 < mid < (1 << 63):
@@ -1200,7 +1228,26 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         return {"status": "partial", "ok": 0, "skipped": 1,
                 "community_publication_unconfirmed": True,
                 "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
-    await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
+    receipt_sql = {
+        "cb_ai_drafts": "UPDATE cb_ai_drafts SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_listings": "UPDATE cb_listings SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_events": "UPDATE cb_events SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_kb_articles": "UPDATE cb_kb_articles SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+    }[table]
+    try:
+        saved = await pool.execute(receipt_sql, obj_id, mid, community_id)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        # Telegram returned an ID but the write could have committed before
+        # losing the acknowledgement. Do not clear the claim or resend.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но сохранение подтверждения не проверено"}
+    if saved != "UPDATE 1":
+        # The provider accepted the send, but the material (e.g. deleted
+        # during the request) did not persist that receipt. Never replay it.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но в материале нет записи о публикации"}
     await hooks.progress(1)
     note = ""
     if formatted and used != formatted[0][1]:

@@ -10713,7 +10713,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import anomaly_detector
         n = await anomaly_detector.resolve_all_anomalies(pool, uid)
         if n < 0:
-            return _err(_INTERNAL_ERROR, 500)
+            # Отказ движка, а не исключение: «Повторите позже» здесь неверно —
+            # повтор ничего не изменит, пока не ответит база.
+            return _err("Отметки не сняты: не удалось записать в базу.", 500)
         return _json_resp({"ok": True, "resolved": n})
 
     async def infra_health_mute(request: web.Request) -> web.Response:
@@ -10738,7 +10740,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if hours is None:
             return _err("Срок — от 0 до 720 часов")
         if not await anomaly_detector.mute(pool, uid, a_type, hours):
-            return _err(_INTERNAL_ERROR, 500)
+            return _err("Напоминание не отложено: не удалось записать в базу.", 500)
         return _json_resp({"ok": True, "hours": hours})
 
     async def infra_health_overview(request: web.Request) -> web.Response:

@@ -1747,75 +1747,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             cid = request.match_info['contact_id']
-            from services.contacts_hub.crm_engine import get_crm_data, get_crm_activity
-            crm = await get_crm_data(pool, uid, cid)
-            activity = await get_crm_activity(pool, uid, cid)
-            out = {'crm': crm, 'activity': activity}
-            # История этапов — для ленты карточки. Сбой истории не прячет
-            # саму сделку: лента просто будет без переходов.
-            try:
-                from services.contacts_hub.crm_engine import get_stage_history
-                out['history'] = await get_stage_history(pool, uid, cid) if crm else []
-            except Exception:
-                log.warning("uch_crm_get: история этапов недоступна", exc_info=True)
-                out['history'] = []
-            # Обещания клиента — блок карточки. Сбой не прячет сделку.
-            try:
-                from services.crm_promises import list_for_contact
-                out['promises'] = await list_for_contact(pool, uid, cid)
-                from services.crm_promises import list_wishes
-                out['wishes'] = await list_wishes(pool, uid, cid)
-            except Exception:
-                log.warning("uch_crm_get: обещания недоступны", exc_info=True)
-                out['promises'] = []
-            # Договорённости из переписки (services/deal_pacts): предложенные
-            # и зафиксированные. Сбой не прячет сделку.
-            try:
-                from services import deal_pacts
-                out['pacts'] = await deal_pacts.for_contact(pool, uid, cid)
-                out['pact_send'] = deal_pacts.send_enabled()
-                from services import pact_reputation
-                out['pact_word'] = (await pact_reputation.safe_for_owner(pool, uid) or {}).get('line')
-            except Exception:
-                log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
-                out['pacts'] = []
-            # Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
-            try:
-                from services import client_profile
-                out['shared_profile'] = None
-                if client_profile.enabled():
-                    tg = await pool.fetchval(
-                        "SELECT telegram_user_id FROM unified_contacts WHERE id = $1::uuid AND owner_id = $2",
-                        str(cid), int(uid))
-                    if tg:
-                        out['shared_profile'] = await client_profile.shared_with(pool, uid, int(tg)) or None
-            except Exception:
-                log.warning("uch_crm_get: профиль клиента недоступен", exc_info=True)
-                out['shared_profile'] = None
-            # Убыточный клиент: строка в карточке, только когда он в минусе
-            # и владелец задал цену минуты (services/crm_client_cost).
-            try:
-                from services.crm_client_cost import economics
-                eco = await economics(pool, uid, cid)
-                if eco and eco.get('losing'):
-                    out['economics'] = eco
-            except Exception:
-                log.warning("uch_crm_get: расчёт клиента недоступен", exc_info=True)
-            # «Из переписки»: факты о сделке с цитатами и подсказка этапа,
-            # суммы и исхода (services/crm_evidence). Без ИИ, только чтение;
-            # сбой не прячет сделку.
-            try:
-                from services import crm_evidence
-                ev = await crm_evidence.for_contact(pool, uid, cid, crm)
-                if ev and (ev.get('facts') or ev.get('suggestion')):
-                    out['from_chat'] = ev
-            except Exception:
-                log.warning("uch_crm_get: разбор переписки недоступен", exc_info=True)
-            if not crm:
-                # Валюта, в которой ляжет новая сделка, — чтобы экран не
-                # предлагал рубли, когда сервер запишет другую.
-                from services.contacts_hub.crm_engine import _owner_currency
-                out['currency_default'] = await _owner_currency(pool, uid)
+            # Части карточки читаются одновременно (services/crm_card).
+            from services import crm_card
+            out = await crm_card.card(pool, uid, cid)
             return _json_resp(out)
         except Exception as exc:
             log.exception("uch_crm_get")

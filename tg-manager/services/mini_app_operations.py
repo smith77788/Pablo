@@ -69,7 +69,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
+        OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _list_limit, _list_offset, _obus, _page_meta,
         _retry_sources, _safe_fetch, _safe_fetchrow, _safe_fetchval,
         bad_body_response, log, op_status,
@@ -1199,6 +1199,11 @@ def setup_routes(app: web.Application, pool) -> None:
             row.pop("id")
             row.pop("target_key")
             row["target"] = labels.get(target_id) or row["target"]
+            service = _obus.SERVICE_TARGET_LABELS.get((row["target"] or "").strip())
+            if service:
+                # Строка о работе (флуд аккаунта, сверка), а не о человеке:
+                # target остаётся служебным именем, подпись — отдельно.
+                row["target_label"], row["service"] = service, True
             acc_id = row["acc_id"]
             row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None
             receipt = publication_evidence(entry.get("op_type"), row["status"], row["message"])

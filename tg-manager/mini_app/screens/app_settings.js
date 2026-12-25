@@ -211,6 +211,11 @@ function showInfo(msg) {
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
 function askChoice(title, options, lifecycle) {
+  // С какого размера списку нужен поиск: пять-шесть строк видно сразу, и поле
+  // над ними только отняло бы место. Объявление живёт ВНУТРИ функции: в
+  // модуле экранов исполняемый при загрузке код запрещён — порядок
+  // подключения снова стал бы важен (tests/test_miniapp_app_modules_load_order).
+  const ASK_CHOICE_FIND_FROM = 8;
   options = options || [];
   return new Promise(res => {
     const bg = document.createElement('div');
@@ -223,7 +228,20 @@ function askChoice(title, options, lifecycle) {
       + esc(o.label || String(o.value))
       + (o.sub ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">' + esc(o.sub) + '</div>' : '')
       + '</button>').join('');
+    // Длинный список руками не пролистывают: в окне помещается пять-шесть
+    // строк, а шаблонов, аккаунтов или каналов бывает сотня. Поле поиска
+    // появляется только там, где листать действительно долго: на списке из
+    // пяти строк оно само стало бы лишней строкой. Отбор идёт по тому, что
+    // УЖЕ пришло, — новый запрос к серверу отсюда не уходит, поэтому и
+    // обещать «найдено всё» нельзя: сколько строк пришло, столько и ищем.
+    const withFind = options.length > ASK_CHOICE_FIND_FROM;
     bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="_act"><div class="modal-title" id="_act">' + esc(title || 'Выберите') + '</div>'
+      + (withFind
+         ? '<input class="input-l" id="_acq" type="search" autocomplete="off"'
+           + ' placeholder="Поиск среди ' + options.length + '"'
+           + ' aria-label="Поиск по списку" style="margin-top:8px">'
+           + '<div id="_acn" class="hint" role="status" hidden>Ничего не подошло</div>'
+         : '')
       + '<div style="max-height:52vh;overflow-y:auto;margin-top:8px">' + rows + '</div>'
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
@@ -236,16 +254,71 @@ function askChoice(title, options, lifecycle) {
     if (lifecycle?.dismissOnNavigation) {
       bg.setAttribute('data-dismiss-choice-on-back','');
       bg.dismissChoiceOnNavigation = () => done(null);
+      lifecycle.captureDismiss?.(bg.dismissChoiceOnNavigation);
     }
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
+    const find = bg.querySelector('#_acq');
+    if (find) {
+      // Поле НЕ получает фокус само: на телефоне это выкинуло бы клавиатуру
+      // поверх списка, который человек открыл, чтобы посмотреть.
+      const none = bg.querySelector('#_acn');
+      const hay = options.map(o => ((o.label || String(o.value)) + ' ' + (o.sub || '')).toLowerCase());
+      find.addEventListener('input', () => {
+        const q = find.value.trim().toLowerCase();
+        let shown = 0;
+        bg.querySelectorAll('._acr').forEach(b => {
+          const ok = !q || hay[Number(b.dataset.i)].includes(q);
+          b.hidden = !ok;
+          if (ok) shown++;
+        });
+        if (none) none.hidden = shown > 0;
+      });
+    }
     const cancel=bg.querySelector('#_acc');
     cancel.onclick=()=>done(null);
     cancel.focus();
     bg.onkeydown=e=>{if(e.key==='Escape')done(null);};
     bg.onclick = e => { if (e.target === bg) done(null); };
   });
+}
+
+async function addCatalogResourceToProject(type, id, label, editorActive, trigger) {
+  const visit = editorActive ? STACK_REV : null;
+  const active = () => !editorActive || visit === STACK_REV && editorActive();
+  if (!active()) return;
+  // Unscoped channel and bot cards still use the default API options.
+  const opts = editorActive ? {editorScope:_editorAuth(),editorActive:active} : undefined;
+  let dismiss;
+  try {
+    const data = await api('/api/miniapp/networks', opts);
+    if (!active()) return;
+    const projects = data.networks || [];
+    if (!projects.length) { toast('Сначала создайте проект'); return; }
+    const projectId = await askChoice('Добавить ресурс в проект', projects.map(project => ({
+      value: project.id, label: project.name, sub: '#' + project.id,
+    })), opts && {
+      dismissOnNavigation:true,
+      captureDismiss: cancel => {
+        dismiss = cancel;
+        trigger.projectPickerDismiss?.();
+        trigger.projectPickerDismiss = cancel;
+      },
+    });
+    if (projectId == null || !active()) return;
+    const project = projects.find(item => item.id === projectId);
+    if (!project) return;
+    const result = await api('/api/miniapp/networks/' + project.id + '/nodes', {
+      ...opts, ...(opts && {noAuthReplay:true}),
+      method: 'POST', body: JSON.stringify({type, object_id: id, label: Array.from(label).slice(0, 200).join('')}),
+    });
+    if (active()) toast(result.already_linked ? 'Ресурс уже в проекте' : 'Ресурс добавлен в проект');
+  } catch (error) {
+    if (active()) toast(errRu(error, 'Не удалось добавить ресурс в проект'));
+  } finally {
+    if (dismiss && trigger.projectPickerDismiss === dismiss) delete trigger.projectPickerDismiss;
+  }
 }
 
 function showModal(id) {
@@ -945,7 +1018,7 @@ async function openAdminActions(more = false) {
     const who = (id, un) => un ? '@' + esc(un) : esc(String(id || '—'));
     const html = ADM_ACT_ROWS.length ? '<div class="lst">' + ADM_ACT_ROWS.map(a => `<div class="row"><div class="row-body">
         <div class="row-name">${esc(a.action_ru || a.action)}</div>
-        <div class="row-val" style="white-space:normal">Кто: ${who(a.admin_id, a.admin_username)}${a.target_user_id?' · над: '+who(a.target_user_id, a.target_username):''} · ${a.created_at?new Date(a.created_at).toLocaleString('ru-RU'):''}</div>
+        <div class="row-val" style="white-space:normal">Кто: ${who(a.admin_id, a.admin_username)}${a.target_user_id?' · над: '+who(a.target_user_id, a.target_username):''} · ${a.created_at?dt(a.created_at):''}</div>
       </div></div>`).join('') + '</div>' + moreBtn(ADM_ACT_ROWS.length, d.total, 'openAdminActions(true)')
       : empty('📜', 'Действий админов ещё не было');
     txt('adm-actions-body', html);
@@ -966,7 +1039,7 @@ async function openAdminPayments(more = false) {
     const who = p => p.username ? '@' + esc(p.username) : esc(p.first_name || String(p.user_id));
     const rows = ADM_PAY_ROWS.map(p => `<div class="row" role="button" tabindex="0" onclick="openAdminUserDetail(${Number(p.user_id)})"><div class="row-body">
         <div class="row-name">${who(p)} · ${esc(p.tier_name || p.tier || p.plan)}${p.period_months ? ' · ' + num(p.period_months) + ' мес' : ''}</div>
-        <div class="row-val" style="white-space:normal">${usd(p.amount_usd)} · ${esc(String(p.amount_crypto))} ${esc(p.currency)} · ${esc(p.status_ru)} · ${p.created_at ? new Date(p.created_at).toLocaleString('ru-RU') : ''}</div>
+        <div class="row-val" style="white-space:normal">${usd(p.amount_usd)} · ${esc(String(p.amount_crypto))} ${esc(p.currency)} · ${esc(p.status_ru)} · ${p.created_at ? dt(p.created_at) : ''}</div>
       </div><span class="chev">›</span></div>`).join('');
     txt('adm-pay-body',
       `<div class="kpi-row" style="padding:6px 16px 10px">
@@ -996,7 +1069,7 @@ async function openAdminReports(more = false) {
     const who = r => r.username ? '@' + esc(r.username) : esc(r.first_name || String(r.user_id));
     const opts = cur => Object.keys(sts).map(k => `<option value="${esc(k)}"${k===cur?' selected':''}>${esc(sts[k])}</option>`).join('');
     const rows = ADM_REP_ROWS.map(r => `<div class="row" style="align-items:flex-start"><div class="row-body">
-        <div class="row-name">#${Number(r.id)} · ${who(r)} · ${r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+        <div class="row-name">#${Number(r.id)} · ${who(r)} · ${r.created_at ? dt(r.created_at) : ''}</div>
         <div class="row-val" style="white-space:pre-wrap;color:var(--text)">${esc(r.description)}</div>
         ${r.has_screenshot ? '<div class="row-val">📸 Есть скриншот — откройте отчёт в боте (/admin)</div>' : ''}
         ${r.notes ? '<div class="row-val">📝 ' + esc(r.notes) + '</div>' : ''}
@@ -1125,7 +1198,7 @@ async function openAdminUsers(keep) {
         <div class="mgmt-tile-ico">👤</div>
         <div class="mgmt-tile-body">
           <div class="mgmt-tile-lbl">${esc(u.first_name||u.username||u.user_id)}</div>
-          <div class="mgmt-tile-val">${esc(u.plan_ru || u.current_plan || 'Бесплатный')} · ${u.created_at?new Date(u.created_at).toLocaleDateString('ru-RU'):''}</div>
+          <div class="mgmt-tile-val">${esc(u.plan_ru || u.current_plan || 'Бесплатный')} · ${u.created_at?dt(u.created_at,'d'):''}</div>
         </div>
       </div>`;
     }
@@ -1149,7 +1222,7 @@ async function openAdminUserDetail(userId) {
     let html = `<div class="sec">Пользователь ${u.user_id}</div>`;
     html += `<div style="padding:12px 16px;background:var(--bg);border-radius:14px">`;
     html += `<div>👤 ${esc(u.first_name||'')} ${esc(u.username?'@'+u.username:'')}</div>`;
-    html += `<div>💳 Подписка: <b>${esc(u.plan_ru || u.current_plan || 'Бесплатный')}</b>${u.plan_expires_at?' до '+new Date(u.plan_expires_at).toLocaleDateString('ru-RU'):''}</div>`;
+    html += `<div>💳 Подписка: <b>${esc(u.plan_ru || u.current_plan || 'Бесплатный')}</b>${u.plan_expires_at?' до '+dt(u.plan_expires_at,'d'):''}</div>`;
     html += `<div>${banned?'🚫 <b style="color:var(--red)">Забанен</b>':'✅ Активен'}</div>`;
     // Три числа были тупиком: в поддержке («мой бот перестал отвечать»)
     // владелец видел счётчик и шёл в базу руками. Теперь каждое — дверь в
@@ -1163,7 +1236,7 @@ async function openAdminUserDetail(userId) {
     html += udCnt('🤖', 'Ботов', d.bots, 'bots');
     html += udCnt('📡', 'Каналов', d.channels, 'channels');
     html += udCnt('📱', 'Аккаунтов', d.accounts, 'accounts');
-    html += `<div>📅 Регистрация: ${u.created_at?new Date(u.created_at).toLocaleDateString('ru-RU'):'—'}</div>`;
+    html += `<div>📅 Регистрация: ${u.created_at?dt(u.created_at,'d'):'—'}</div>`;
     html += '</div>';
     // Действия админа
     html += `<div class="sec" style="margin-top:12px">Действия</div><div style="display:flex;flex-direction:column;gap:8px">`;
@@ -1224,7 +1297,7 @@ async function loadAdminUserAssets() {
       h += `<div class="hint" style="padding:0 16px 10px">Показаны первые `
         + `${num(shown)} из ${num(all)} — остальные на этом экране не видны.</div>`;
     }
-    const when = v => v ? new Date(v).toLocaleDateString('ru-RU') : '—';
+    const when = v => v ? dt(v,'d') : '—';
     let rows = '';
     if (ADM_UA_KIND === 'bots') {
       rows = (d.bots||[]).map(b => `<div class="row"><div class="row-body">
@@ -1315,7 +1388,7 @@ async function loadAdminBroadcastLast() {
     const rowsHtml = rows.map(r => {
       const head = esc(String(r.text || '').slice(0, 80))
         + (String(r.text || '').length > 80 ? '…' : '');
-      const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '';
+      const when = r.created_at ? dt(r.created_at) : '';
       // «Не дошло до конца» — это незакрытая запись: рассылку оборвал
       // передеплой или таймаут шлюза, и часть людей письмо не получила.
       const tail = when + ' · ушло ' + num(r.sent || 0) + ' из ' + num(r.recipients || 0)
@@ -1397,7 +1470,7 @@ function _aiaMount() {
 }
 
 function _aiaTime(iso) {
-  try { return new Date(iso).toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); }
+  try { return dt(iso, {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); }
   catch (_) { return String(iso || ''); }
 }
 

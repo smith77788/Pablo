@@ -40,7 +40,7 @@ export async function openAccountStories(accId) {
     + '<div class="lst" style="max-height:44vh;overflow-y:auto">' + list.slice(0, 50).map(st =>
       '<div class="row"><div class="row-body"><div class="row-name">'
       + (st.pinned ? '📌 ' : '') + '№' + Number(st.id) + ' · ' + esc(MEDIA[st.media_type] || st.media_type || 'медиа')
-      + (st.date ? ' · ' + esc(new Date(st.date).toLocaleString('ru-RU')) : '')
+      + (st.date ? ' · ' + esc(dt(st.date)) : '')
       + '</div><div class="row-val">' + (st.caption ? esc(String(st.caption).slice(0, 120)) : 'без подписи')
       + '</div></div></div>').join('') + '</div>'
     + '<div style="display:flex;gap:8px;margin-top:10px">'

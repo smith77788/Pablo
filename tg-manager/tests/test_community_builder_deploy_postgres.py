@@ -104,12 +104,13 @@ class FakeForum:
                 raise TgError("Bad Request: TOPIC_ID_INVALID")
             self.topics[p["message_thread_id"]]["closed"] = method.startswith("close")
             return True
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendRichMessage"):
             tid = p.get("message_thread_id")
             if tid is not None and tid not in self.topics:
                 raise TgError("Bad Request: message thread not found")
             mid = self._id()
-            self.messages[mid] = {"thread": tid, "text": p["text"]}
+            text = p["text"] if method == "sendMessage" else p["rich_message"]["html"]
+            self.messages[mid] = {"thread": tid, "text": text}
             return {"message_id": mid}
         if method == "editMessageText":
             if p["message_id"] not in self.messages:

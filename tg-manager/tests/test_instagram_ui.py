@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.miniapp_source import shared_helpers_js
+
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = r"""
 const fs=require('fs'), vm=require('vm');
@@ -20,6 +22,9 @@ function harness() {
     push(){},toast(){},errRu:e=>e.message,askConfirm:async()=>true,
     api:async()=>({})};
   vm.createContext(context);
+  // Общие двери разбора времени и чисел объявлены в index.html: экран зовёт
+  // их по имени, и без них проба падала бы там, где в браузере всё работает.
+  vm.runInContext(process.argv[3],context);
   vm.runInContext(fs.readFileSync(process.argv[2]+'/mini_app/screens/ui_kit.js','utf8'),context);
   vm.runInContext(fs.readFileSync(process.argv[2]+'/mini_app/screens/instagram.js','utf8'),context);
   vm.runInContext(fs.readFileSync(process.argv[2]+'/mini_app/screens/instagram_crm.js','utf8'),context);
@@ -158,7 +163,8 @@ def test_instagram_screen_behaviour(tmp_path):
     probe = tmp_path / "instagram_probe.js"
     probe.write_text(PROBE, encoding="utf-8")
     result = subprocess.run(
-        [node, str(probe), str(ROOT)], check=False, text=True, capture_output=True, timeout=30,
+        [node, str(probe), str(ROOT), shared_helpers_js()],
+        check=False, text=True, capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
     outcomes = json.loads(result.stdout.strip().splitlines()[-1])
