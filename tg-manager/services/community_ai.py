@@ -420,9 +420,13 @@ async def edit_draft(pool: asyncpg.Pool, community_id: int, draft_id: int, *, ti
     return draft_out(r) if r else None
 
 
+# Единый отказ до доступа к черновику или внешнему генератору.
+COVER_FAILED_MESSAGE = "Обложка недоступна: локальная модель не подключена. Внешняя передача запрещена."
+
+
 async def redraw_cover(pool: asyncpg.Pool, com: dict[str, Any], draft_id: int) -> Optional[dict[str, Any]]:
     """Локальный генератор не подключён; существующий черновик не читаем и не меняем."""
-    return {"error": "Обложка недоступна: локальная модель не подключена. Внешняя передача запрещена."}
+    return {"error": COVER_FAILED_MESSAGE}
 
 
 async def create_manual_draft(pool: asyncpg.Pool, community_id: int, *, kind: str, section_key: str,

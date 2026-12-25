@@ -1858,7 +1858,7 @@ function _spAiRender() {
     return;
   }
   h += SP_AI_ROWS.map(r => {
-    const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '';
+    const when = r.created_at ? dt(r.created_at) : '';
     const guard = r.guard ? '<div class="row-val" style="color:var(--red)">' +
       esc(SP_AI_GUARD[r.guard] || r.guard) +
       (r.guard_detail && r.guard !== 'injection' ? ': ' + esc(r.guard_detail) : '') +

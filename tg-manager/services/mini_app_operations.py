@@ -69,7 +69,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
+        OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _list_limit, _list_offset, _mark_degraded, _obus, _page_meta,
         _retry_sources, _safe_fetch, _safe_fetchrow, _safe_fetchval,
         bad_body_response, log, op_status,

@@ -505,7 +505,7 @@ async function mpShopLoad(pid) {
     h += `<div class="card" style="margin:10px 16px;padding:12px">
       <div style="font-size:var(--fs-sm);color:var(--hint)">За 30 дней: ${esc(mpPrice(st.cents_30d, 'USD', ''))} · ${num(st.orders_30d)} заказов</div>
       <div style="display:flex;align-items:flex-end;gap:3px;height:56px;margin-top:8px" role="img" aria-label="Выручка по дням">`
-      + days.map(x => `<div title="${esc(new Date(x.day).toLocaleDateString('ru-RU') + ': ' + mpPrice(x.cents, 'USD', ''))}"
+      + days.map(x => `<div title="${esc(dt(x.day,'d') + ': ' + mpPrice(x.cents, 'USD', ''))}"
           style="flex:1;min-width:3px;background:var(--accent);border-radius:3px 3px 0 0;height:${Math.max(4, Math.round(56 * (Number(x.cents) || 0) / max))}px"></div>`).join('')
       + `</div>` + listOf(st, 'top').map(t => `<div style="font-size:var(--fs-sm);margin-top:6px">${esc(String(t.title || ''))} — ${num(t.orders)} · ${esc(mpPrice(t.cents, 'USD', ''))}</div>`).join('')
       + `</div>`;
@@ -676,7 +676,7 @@ function _mpV() {
       <div>${esc(String(o.title || ''))} × ${num(o.qty)} · ${esc(mpPrice(o.role === 'provider' ? o.provider_cents : o.total_cents, 'USD', ''))}</div>
       <div style="font-size:var(--fs-sm);color:var(--hint)">${esc([o.provider_name, o.pay_method === 'test' ? '🧪 тестовая покупка' : (o.pay_amount ? mpStars(o.pay_amount) : ''),
         o.created_at ? ago(o.created_at) : ''].filter(Boolean).join(' · '))}</div>
-      ${o.status === 'delivered' && o.release_at ? `<div style="font-size:var(--fs-sm);color:var(--hint)">Если что-то не так, откройте спор до ${esc(new Date(o.release_at).toLocaleString('ru-RU'))}. Потом заказ закроется сам.</div>` : ''}
+      ${o.status === 'delivered' && o.release_at ? `<div style="font-size:var(--fs-sm);color:var(--hint)">Если что-то не так, откройте спор до ${esc(dt(o.release_at))}. Потом заказ закроется сам.</div>` : ''}
       ${o.dispute_reason ? `<div style="font-size:var(--fs-sm);color:var(--orange)">Спор: ${esc(String(o.dispute_reason))}</div>` : ''}
       ${o.overdue ? `<div style="font-size:var(--fs-sm);color:var(--orange)">⏰ Срок выдачи (${num(o.sla_hours)} ч) прошёл.${o.role === 'buyer' ? ' Можно написать поставщику или открыть спор.' : ' Покупатель может открыть спор.'}</div>` : ''}
       ${Object.keys(o.params || {}).map(k => `<div style="font-size:var(--fs-md)"><span style="color:var(--hint)">${esc(k)}:</span> ${esc(String(o.params[k]))}</div>`).join('')}

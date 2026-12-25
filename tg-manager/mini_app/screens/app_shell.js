@@ -302,6 +302,11 @@ function syncSelBarGap(wrapId) {
   };
   const scrolled = [scr, ...scr.querySelectorAll('*')]
     .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el));
+  // Ящик-держатель: `.sb`, а на вложенных экранах его нет — там прокручивается
+  // сам `.screen` (`overflow-y:auto`), а `.sub-sb` внутри него с
+  // `overflow:visible`. Давать запас `.sub-sb` бесполезно: прокручивают не
+  // его. Проверено замером 25.12.2026, после того как такая правка СНЯЛА
+  // запас на пуле прокси (было 134, стало 0).
   const holder = scr.querySelector('.sb') || scr;
   // Запас нужен ОБОИМ, когда это разные элементы, и вот почему. На вкладке
   // «Боты» прокручивается сам список, а «Загрузить ещё» лежит СЛЕДОМ за ним,
@@ -316,11 +321,36 @@ function syncSelBarGap(wrapId) {
   // и сложится сам с собой на каждом переключении.
   for (const b of boxes) b.style.paddingBottom = '';
   if (!open) return;
-  // Высоту берём у самой полосы, а не числом: она зависит от того, сколько
-  // кнопок действий и в сколько рядов они легли, и на 320 это не то же, что
-  // на 390. Двенадцать пикселей — зазор между полосой и последней строкой.
-  const h = Math.round(bar.getBoundingClientRect().height) + 12;
+  // Запас — это НЕ высота полосы. Полоса прибита на `bottom:60px`, то есть
+  // между ней и низом ящика есть ещё зазор, и его тоже надо отыграть: иначе
+  // при докрученной до упора прокрутке последняя строка встаёт ровно под
+  // полосу. Так и было на пуле прокси: запас 136 (высота + 12) при
+  // необходимых 238 — обход в режиме сбоя нашёл под полосой пустое состояние
+  // и его кнопку «➕ Добавить» (25.12.2026).
+  //
+  // Считаем перекрытие: сколько видимой высоты ящика съедает полоса. Числом
+  // не задать — высота полосы зависит от числа кнопок и ширины экрана, а
+  // нижний зазор у вкладки и у вложенного экрана разный (таббар).
+  // Полоса МЕНЯЕТ высоту, пока ей пользуются: «Выбрано: 0» и «Выбрано: 25» —
+  // разная длина строки, кнопки действий переносятся во второй ряд, и на
+  // узком экране полоса растёт на полсотни пикселей. Запас считался ОДИН раз,
+  // при открытии полосы, и после «Все» снова не хватал: обход в режиме сбоя
+  // видел кнопку «➕ Добавить» под подросшей полосой даже с запасом 190.
+  // Следим за размером самой полосы — один наблюдатель на полосу, заводится
+  // при первом же расчёте.
+  if (typeof ResizeObserver === 'function' && !wrap._selBarWatch) {
+    wrap._selBarWatch = new ResizeObserver(() => {
+      // Перерасчёт идёт тем же путём: ветка «полоса закрыта» снимет запас.
+      syncSelBarGap(wrapId);
+    });
+    wrap._selBarWatch.observe(bar);
+  }
+  const barTop = bar.getBoundingClientRect().top;
+  const twelve = 12;
   for (const b of boxes) {
+    const rect = b.getBoundingClientRect();
+    const bottom = Math.min(rect.bottom, window.innerHeight);
+    const h = Math.max(0, Math.round(bottom - barTop)) + twelve;
     const base = getComputedStyle(b).paddingBottom || '0px';
     b.style.paddingBottom = `calc(${base} + ${h}px)`;
   }
@@ -856,7 +886,7 @@ function _cwSettingsLine(s){
   else parts.push('круглосуточно');
   if(s.daily_limit) parts.push(`до ${s.daily_limit} в сутки`);
   if(s.per_account_daily) parts.push(`до ${s.per_account_daily} на аккаунт`);
-  if(s.ends_at) parts.push('до '+new Date(s.ends_at).toLocaleDateString('ru-RU'));
+  if(s.ends_at) parts.push('до '+dt(s.ends_at,'d'));
   if(s.max_messages) parts.push(`стоп после ${s.max_messages}`);
   return '⚙️ '+parts.join(' · ');
 }

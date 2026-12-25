@@ -308,7 +308,7 @@ function compRender() {
 function compShow(i) {
   const r = COMP_ROWS[i];
   if (!r) return;
-  const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '—';
+  const when = r.created_at ? dt(r.created_at) : '—';
   const lines = [
     opRu(r.op_type),
     'Исход: ' + outRu(r.outcome),
@@ -1178,12 +1178,11 @@ async function launchSelfPromo(id,btn) {
   let msg;
   // Числа здесь — точные, без сокращений num(): «1,0К людям» в подтверждении
   // необратимой рассылки скрывает ровно то, ради чего его показывают.
-  const exact = n => Number(n).toLocaleString('ru-RU');
   if (aud && aud.people) {
-    msg = `Разослать ${exact(aud.will_send)} ${plural(aud.will_send,'человеку','людям','людям')}`
-        + (aud.bots ? `, подписанным на ${exact(aud.bots)} ${plural(aud.bots,'вашего бота','ваших ботов','ваших ботов')}` : '')
+    msg = `Разослать ${exactNum(aud.will_send)} ${plural(aud.will_send,'человеку','людям','людям')}`
+        + (aud.bots ? `, подписанным на ${exactNum(aud.bots)} ${plural(aud.bots,'вашего бота','ваших ботов','ваших ботов')}` : '')
         + '?\n\nСообщение придёт им в личку от имени бота. Отозвать рассылку нельзя.'
-        + (aud.people > aud.cap ? `\n\nВсего подписчиков ${exact(aud.people)}, за один запуск уйдёт не больше ${exact(aud.cap)}.` : '');
+        + (aud.people > aud.cap ? `\n\nВсего подписчиков ${exactNum(aud.people)}, за один запуск уйдёт не больше ${exactNum(aud.cap)}.` : '');
   } else if (aud) {
     msg = 'Подписчиков у ваших ботов сейчас нет — рассылать некому. Всё равно поставить в очередь?';
   } else {
@@ -1193,7 +1192,7 @@ async function launchSelfPromo(id,btn) {
   btn.disabled=true; btn.textContent='…';
   try {
     const r = await api(`/api/miniapp/self_promo/${id}/launch`,{method:'POST'});
-    toast(r.recipients ? `🚀 Рассылка запущена: ${exact(r.recipients)} ${plural(r.recipients,'получатель','получателя','получателей')}`
+    toast(r.recipients ? `🚀 Рассылка запущена: ${exactNum(r.recipients)} ${plural(r.recipients,'получатель','получателя','получателей')}`
                        : '🚀 Рассылка запущена');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
   finally { btn.disabled=false; btn.textContent='▶ Разослать'; }
@@ -1490,7 +1489,7 @@ async function openSemPerson(userId, inPlace) {
     const hist = (d.history||[]).slice().reverse().map(h => `
       <div style="display:flex;justify-content:${h.role==='user'?'flex-start':'flex-end'};margin:4px 0">
         <div style="max-width:85%;padding:7px 10px;border-radius:12px;font-size:var(--fs-md);white-space:pre-wrap;word-break:break-word;background:${h.role==='user'?'var(--bg-input)':'var(--bg-purple-16)'}">
-          ${esc(h.text)}<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${h.role==='user'?'Собеседник':'Бот'} · ${h.created_at?new Date(h.created_at).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</div>
+          ${esc(h.text)}<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${h.role==='user'?'Собеседник':'Бот'} · ${h.created_at?dt(h.created_at, {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</div>
         </div>
       </div>`).join('');
     const shown = (d.history||[]).length, total = Number(d.messages_total||0);

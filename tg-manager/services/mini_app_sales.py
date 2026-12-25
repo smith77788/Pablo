@@ -25,7 +25,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import provider_marketplace as _mp
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit,
         _list_offset,
         int_field, log,
     )
