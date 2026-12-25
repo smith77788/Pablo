@@ -452,9 +452,13 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
     days = 1 if period == "daily" else 7
     cid = com["id"]
     since = datetime.now(timezone.utc) - timedelta(days=days)
+    # Publishable drafts may end up in a public chat. The member-only and
+    # administrator-only profile scopes are not permission to include names
+    # or profile fields in this material, even if an owner can read them.
     new_members = await pool.fetch(
         """SELECT full_name, username, specialization, company FROM cb_members
-           WHERE community_id=$1 AND joined_at > $2 AND in_chat AND (specialization<>'' OR company<>'')
+           WHERE community_id=$1 AND joined_at > $2 AND in_chat AND NOT banned
+             AND visibility='public' AND (specialization<>'' OR company<>'')
            ORDER BY joined_at DESC LIMIT 10""", cid, since)
     listings = await pool.fetch(
         """SELECT kind, title FROM cb_listings WHERE community_id=$1 AND status='published' AND updated_at > $2
@@ -493,7 +497,7 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
         lines += [f"• {ci.listing_kind(lg, r['kind']) or soc.LISTING_KINDS.get(r['kind'], '')}: {r['title']}"
                   for r in listings]
         lines.append("")
-    if new_members:
+    if new_members or joined:
         lines.append("## " + ci.t(lg, "digest_members", joined=joined, profiles=len(new_members)).rstrip(":"))
         for r in new_members:
             who = r["full_name"] or ("@" + r["username"] if r["username"] else ci.t(lg, "digest_member"))
@@ -719,7 +723,7 @@ async def schedule_tick(pool: asyncpg.Pool, now: datetime | None = None) -> dict
     черновику), а при autonomy=auto сразу ставится на публикацию."""
     now = now or datetime.now(timezone.utc)
     msk = now.astimezone(_MSK)
-    made = published = 0
+    made = queued = draft_unconfirmed = queue_unconfirmed = 0
     rows = await pool.fetch(
         "SELECT * FROM cb_communities WHERE status IN ('deployed','partial') ORDER BY id LIMIT 500")
     from services import community_builder as cb
@@ -742,18 +746,26 @@ async def schedule_tick(pool: asyncpg.Pool, now: datetime | None = None) -> dict
             try:
                 d = await build_digest(pool, com, period)
             except Exception:  # noqa: BLE001
-                log.exception("community_ai digest community=%s", com["id"])
+                # The draft write may already have committed. Neither its
+                # outcome nor the exception's private payload is evidence.
+                draft_unconfirmed += 1
+                log.warning("community_ai: digest receipt unconfirmed")
                 continue
             if not d:
                 continue
             made += 1
             if s.get("autonomy") == "auto" and d["kind"] in AUTO_KINDS:
                 try:
-                    await approve_and_publish(pool, com, d["id"], actor="ИИ-менеджер (автопубликация)")
-                    published += 1
+                    op_id = await approve_and_publish(pool, com, d["id"], actor="ИИ-менеджер (автопубликация)")
+                    if type(op_id) is not int or op_id <= 0:
+                        raise RuntimeError("invalid queue receipt")
+                    # submit confirms admission, not a Telegram publication.
+                    queued += 1
                 except Exception:  # noqa: BLE001
-                    log.exception("community_ai autopublish community=%s draft=%s", com["id"], d["id"])
-    return {"drafts": made, "published": published}
+                    queue_unconfirmed += 1
+                    log.warning("community_ai: publication queue receipt unconfirmed")
+    return {"drafts": made, "queued_publications": queued,
+            "draft_unconfirmed": draft_unconfirmed, "queue_unconfirmed": queue_unconfirmed}
 
 
 async def approve_and_publish(pool: asyncpg.Pool, com: dict[str, Any], draft_id: int, *,
@@ -773,32 +785,35 @@ async def run_loop(pool: asyncpg.Pool, interval: float = 600.0) -> None:
     while True:
         try:
             res = await schedule_tick(pool)
-            if res["drafts"]:
-                log.info("community_ai: дайджестов %d, автопубликаций %d", res["drafts"], res["published"])
+            if any(res.values()):
+                log.info("community_ai: черновиков %d, постановок публикации подтверждено %d, "
+                         "черновиков без подтверждения %d, постановок без подтверждения %d",
+                         res["drafts"], res["queued_publications"],
+                         res["draft_unconfirmed"], res["queue_unconfirmed"])
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            log.exception("community_ai.run_loop")
+            log.warning("community_ai.run_loop: stage unconfirmed")
         try:
             await graph_tick(pool)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            log.exception("community_ai.graph_tick")
+            log.warning("community_ai.graph_tick: stage unconfirmed")
         try:
             from services import community_agents
             await community_agents.tick(pool)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            log.exception("community_ai.agents_tick")
+            log.warning("community_ai.agents_tick: stage unconfirmed")
         try:
             from services import community_core
             await community_core.run_tick(pool)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            log.exception("community_ai.core_tick")
+            log.warning("community_ai.core_tick: stage unconfirmed")
         await asyncio.sleep(interval)
 
 
