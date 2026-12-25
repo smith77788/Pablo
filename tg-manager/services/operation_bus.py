@@ -159,6 +159,17 @@ def _dedup_identity_params(stored: dict[str, Any],
 # целью, а повтор пробовал пригласить пользователя с таким именем.
 SERVICE_TARGETS: tuple[str, ...] = (
     "promote", "promote_trick", "link_fallback", "reconcile", "overflow", "account_error")
+# Подписи служебных строк для владельца: в журнале операции он видит не
+# внутреннее имя («account_error»), а что это за строка.
+SERVICE_TARGET_LABELS: dict[str, str] = {
+    "promote": "Повышение до администратора",
+    "promote_trick": "Повышение до администратора (обходной путь)",
+    "link_fallback": "Приглашение ссылкой",
+    "reconcile": "Сверка администраторов",
+    "overflow": "Переход в резервный канал",
+    "account_error": "Отказ аккаунту",
+}
+assert set(SERVICE_TARGET_LABELS) == set(SERVICE_TARGETS)
 # Готовый фрагмент для SQL: без параметров, чтобы вставлять в любой запрос, не
 # перенумеровывая $1..$N у вызывающего.
 REAL_TARGET_SQL = (
