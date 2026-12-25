@@ -9286,8 +9286,26 @@ def _community_hooks(pool: asyncpg.Pool, op_id: int):
     async def _pause(sec: float):
         return await cancellable_pause(pool, op_id, sec, where="community")
 
+    async def _item(step: int, target: str, status: str, note: str) -> None:
+        # Журнал целей операции: вкладка «Цели» видит каждый элемент сообщества.
+        if status == "error":
+            await _journal_error(pool, op_id, step, target, note or "ошибка",
+                                 where="community")
+        elif status == "ok":
+            await _journal_done(pool, op_id, step, target, note or None)
+        else:
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                int(op_id), int(step), target, status, note or None,
+                # «без изменений» — уже сделано прошлым развёртыванием;
+                # «прервано» — Telegram мог успеть, исход неизвестен.
+                (_outcomes.SKIPPED_DEDUP if status == "skip" else _outcomes.OUTCOME_UNKNOWN),
+                log_ctx=f"[community_journal op={op_id}]", where="community")
+
     return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
-                    declare_total=_total, pause=_pause)
+                    declare_total=_total, pause=_pause, item=_item)
 
 
 async def _community_tg():

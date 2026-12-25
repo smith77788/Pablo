@@ -18,14 +18,17 @@ let _ibHost = null;
 // разговоров иначе листался глазами.
 let _ibQuery = '';
 let _ibListEpoch = 0;
-let _ibThreadEpoch = 0;
+let _ibThreadEpoch = 0, _ibThreadScope = null;
+function _ibScopeCurrent(scope) {
+  return !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth();
+}
 let _ibAiEpoch = 0;
 const _ibSending = new Set();
 function _ibListIsCurrent(epoch) {
   return epoch === _ibListEpoch && document.getElementById('s-inbox')?.classList.contains('show');
 }
 function _ibThreadIsCurrent(epoch) {
-  return epoch === _ibThreadEpoch && !!_ibHost?.closest('.screen.show')
+  return epoch === _ibThreadEpoch && _ibScopeCurrent(_ibThreadScope) && !!_ibHost?.closest('.screen.show')
     && _ibHost.getClientRects().length > 0;
 }
 function _ibShowPaused(body, refreshFn) {
@@ -91,7 +94,7 @@ async function openInbox(waiting) {
   const epoch = ++_ibListEpoch;
   const previousPeer = _ibPeer?.peer_user_id;
   ++_ibThreadEpoch;
-  _ibPeer = _ibHost = null;
+  _ibPeer = _ibHost = _ibThreadScope = null;
   _ibRows = [];
   if (waiting !== undefined) _ibWaiting = !!waiting;
   const waitingOnly = _ibWaiting;
@@ -188,8 +191,10 @@ async function inboxReadAll() {
 
 async function openInboxThread(i) {
   if (typeof liveDictationCancel === 'function') liveDictationCancel();
-  const t = _ibRows[i];
+  const t = _ibRows[i], scope = _editorAuth();
   if (!t) return;
+  if (!_ibScopeCurrent(scope)) { toast('⚠️ Сеанс изменился. Обновите экран.'); return; }
+  _ibThreadScope = scope;
   const epoch = ++_ibThreadEpoch;
   _ibPeer = t;
   const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
@@ -222,13 +227,15 @@ async function openInboxThread(i) {
   _ibHost = body;
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/inbox/' + t.peer_user_id);
+    const d = await api('/api/miniapp/inbox/' + t.peer_user_id,
+      {editorScope:scope, editorActive:()=>_ibScopeCurrent(scope)});
     if (!_ibThreadIsCurrent(epoch)) {
       if (epoch === _ibThreadEpoch) _ibShowPaused(body, 'refreshInboxThread()');
       return;
     }
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
-    api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
+    api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST',
+      editorScope:scope, editorActive:()=>_ibThreadIsCurrent(epoch), noAuthReplay:true}).catch(function () {});
     const msgs = d.messages || [];
     let out = '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
@@ -318,10 +325,11 @@ async function inboxAiDraft() {
   const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
-  const initialReply = _ibEl('ibReplyText')?.value;
+  const initialReply = _ibEl('ibReplyText')?.value, scope = _ibThreadScope;
   box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ ИИ пишет черновик…</div>';
   try {
-    const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST'});
+    const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST', editorScope:scope,
+      editorActive:current, noAuthReplay:true});
     if (!current()) return;
     if (!d.draft) {
       box.innerHTML = _ibAiIntent(d.intent) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">' + esc(d.reason || 'Черновика нет') + '</div>';
@@ -350,9 +358,11 @@ async function inboxAiSummary() {
   const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
+  const scope = _ibThreadScope;
   box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ ИИ сводит разговор…</div>';
   try {
-    const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
+    const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST', editorScope:scope,
+      editorActive:current, noAuthReplay:true});
     if (!current()) return;
     box.innerHTML = _ibAiIntent(d.intent) + (d.summary
       ? '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
@@ -474,18 +484,24 @@ function inboxNextWaiting(rows, from) {
 }
 
 async function sendInboxReply() {
-  const t = _ibPeer;
+  const t = _ibPeer, scope = _ibThreadScope;
+  const sameOwner = () => _ibScopeCurrent(scope);
+  if (t && !sameOwner()) { toast('⚠️ Сеанс изменился. Обновите экран.'); return; }
   const el = _ibEl('ibReplyText');
   const original = el?.value || '';
   const text = original.trim();
   if (!t || !el || !text) { toast('Напишите ответ'); return; }
   if (_ibSending.has(t.peer_user_id)) return;
+  const uncertain = () => toast('⚠️ Отправка не подтверждена. Проверьте переписку перед повтором.');
   const epoch = _ibThreadEpoch;
   _ibSending.add(t.peer_user_id);
   const relay = (t.channels || []).find(function (c) { return c.source === 'relay'; }) || {};
   try {
-    await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
-      method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0})});
+    const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
+      method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0}),
+      editorScope: scope, editorActive: sameOwner, noAuthReplay: true});
+    if (!sameOwner()) return;
+    if (d?.ok !== true) { uncertain(); return; }
     toast('✅ Отправлено');
     if (loadDraft(_ibDraftKey(t)) === original) clearDraft(_ibDraftKey(t));
     // Ответили — разговор больше не ждёт; без этого «Следующий ждущий»
@@ -493,8 +509,8 @@ async function sendInboxReply() {
     t.waiting = false;
     const i = _ibRows.indexOf(t);
     if (i >= 0 && _ibThreadIsCurrent(epoch) && el.value === original) openInboxThread(i);
-  } catch (e) {
-    toast('⚠️ ' + errRu(e, 'Не удалось отправить'));
+  } catch (_) {
+    if (sameOwner()) uncertain();
   } finally {
     _ibSending.delete(t.peer_user_id);
   }

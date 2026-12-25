@@ -1,5 +1,6 @@
 """Delivery details supplied by a gift recipient never belong in a shared notice."""
 import json
+from contextlib import asynccontextmanager
 
 import pytest
 from services import bot_api, notify_topics, sales_contact, sales_desk, sales_gift
@@ -15,10 +16,22 @@ async def test_gift_delivery_receipt_keeps_address_in_order_only(monkeypatch, mo
     addresses, bot_messages, notices = [], [], []
 
     class Pool:
-        async def fetchrow(self, sql, *args):
-            assert args == (7, recipient)
-            return {"token": "fixture", "order_id": 9, "contact": {},
-                    "customer_chat_id": buyer, "status": "new", "owner_id": owner}
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchval(self, sql, *args):
+            assert "FOR UPDATE" in sql and args == (7,)
+            return 7
+
+        async def fetch(self, sql, *args):
+            assert args == (7, recipient, sales_gift.TTL_DAYS)
+            return [{"token": "fixture", "order_id": 9, "contact": {},
+                     "customer_chat_id": buyer, "status": "new", "owner_id": owner}]
 
         async def execute(self, sql, *args):
             if "UPDATE bot_sales_orders" in sql:
@@ -85,6 +98,7 @@ async def test_real_saved_gift_contact_has_no_address_in_notification(monkeypatc
     monkeypatch.setattr(bot_api, "send_message", message)
     monkeypatch.setattr(bot_api, "_call", call)
     async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        await pool.execute("INSERT INTO managed_bots(token,bot_id,added_by) VALUES('synthetic-gift',7,$1)", owner)
         oid = await pool.fetchval(
             "INSERT INTO bot_sales_orders(owner_id,bot_id,customer_chat_id,status,contact) "
             "VALUES ($1,7,$2,'new','{}'::jsonb) RETURNING id", owner, buyer)

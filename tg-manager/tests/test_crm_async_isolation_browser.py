@@ -13,6 +13,8 @@ CHROME = os.getenv("INFRAGRAM_CHROMIUM") or shutil.which("chromium")
 
 HARNESS = r"""
 let records=[], drafts={}, calls=[], requests=[], notices=[];
+let _deviceProof='fixture-proof', authScope={token:'fixture',proof:_deviceProof,pending:new Map()};
+function _editorAuth(){return authScope;}
 function api(url,opt={}) {
   calls.push([url,opt]);
   return new Promise((resolve,reject)=>requests.push({url,opt,resolve,reject}));
@@ -51,7 +53,7 @@ window.setupInbox = function() {
 CASES = {
     "list": r"""
     const all=openInbox(false), waiting=openInbox(true);
-    answer('/api/miniapp/inbox?waiting=1',{threads:[thread(2)],waiting:1,total:2});
+    answer('/api/miniapp/inbox?waiting=1',{threads:[thread(2)],waiting:1,total:2,unread:0});
     await waiting;
     fail('/api/miniapp/inbox'); await all;
     const list=document.getElementById('s-inbox-body');
@@ -86,11 +88,34 @@ CASES = {
       throw Error('AI overwrote typing');
     if(!_ibEl('ibAiOut').textContent.includes('Предложение ИИ')) throw Error('AI draft lost');
 """,
+    "private_draft": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[{direction:'in',text:'Проверочный вопрос'}]}); await a;
+    _ibEl('ibReplyText').value='Ручной черновик'; _ibKeepDraft();
+    const d=inboxAiDraft();
+    answer('/api/miniapp/inbox/1/ai-draft',{draft:null,reason:'Локальная модель недоступна; переписка не передаётся внешнему ИИ. Можно ответить вручную.'},'POST'); await d;
+    if(_ibEl('ibReplyText').value!=='Ручной черновик'||drafts.inbox_1!=='Ручной черновик')
+      throw Error('private refusal destroyed draft');
+    if(!_ibEl('ibAiOut').textContent.includes('переписка не передаётся внешнему ИИ')
+       || _ibEl('ibAiOut').textContent.includes('Проверьте черновик'))
+      throw Error('private refusal did not remain explicit');
+    if(calls.some(([url,opt])=>url.endsWith('/reply')&&opt.method==='POST')) throw Error('refusal sent a reply');
+""",
+    "private_draft_late": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[{direction:'in',text:'Проверочный вопрос'}]}); await a;
+    const d=inboxAiDraft();
+    const b=openInboxThread(1); answer('/api/miniapp/inbox/2',{messages:[]}); await b;
+    _ibEl('ibReplyText').value='Черновик B'; _ibKeepDraft();
+    answer('/api/miniapp/inbox/1/ai-draft',{draft:null,reason:'Локальная модель недоступна; переписка не передаётся внешнему ИИ. Можно ответить вручную.'},'POST'); await d;
+    if(_ibEl('ibReplyText').value!=='Черновик B'||drafts.inbox_2!=='Черновик B'||_ibEl('ibAiOut').textContent)
+      throw Error('stale private refusal crossed thread boundary');
+""",
     "wide": r"""
     document.body.classList.add('wide');
     _ibQuery='Клиент 2';
     const list=openInbox(false);
-    answer('/api/miniapp/inbox',{threads:[thread(1),thread(2)],total:2}); await list;
+    answer('/api/miniapp/inbox',{threads:[thread(1),thread(2)],total:2,waiting:0,unread:0}); await list;
     if(!pending('/api/miniapp/inbox/2','GET') || pending('/api/miniapp/inbox/1','GET'))
       throw Error('wide list opened a hidden conversation');
     answer('/api/miniapp/inbox/2',{messages:[]});
@@ -106,11 +131,68 @@ CASES = {
     _ibEl('ibReplyText').value='Новый черновик'; _ibKeepDraft();
     const another=sendInboxReply();
     const b=openInboxThread(1); answer('/api/miniapp/inbox/2',{messages:[]}); await b;
-    answer('/api/miniapp/inbox/1/reply',{},'POST'); await send; await another;
+    answer('/api/miniapp/inbox/1/reply',{ok:true},'POST'); await send; await another;
     if(calls.filter(([url])=>url==='/api/miniapp/inbox/1/reply').length!==1)
       throw Error('duplicate send while pending');
     if(drafts.inbox_1!=='Новый черновик'||_ibPeer.peer_user_id!==2)
       throw Error('send completion destroyed new draft or moved operator');
+""",
+    "reply_unknown": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await a;
+    for(const receipt of [{},{ok:false},{ok:1},null]) {
+      _ibEl('ibReplyText').value='Проверочный текст'; _ibKeepDraft();
+      const send=sendInboxReply();
+      answer('/api/miniapp/inbox/1/reply',receipt,'POST'); await send;
+      if(drafts.inbox_1!=='Проверочный текст'||_ibEl('ibReplyText').value!=='Проверочный текст')
+        throw Error('unknown receipt discarded draft');
+      if(notices.some(t=>t.includes('✅ Отправлено'))||pending('/api/miniapp/inbox/1','GET'))
+        throw Error('unknown receipt looked successful');
+      if(!notices.at(-1)?.includes('Проверьте переписку перед повтором'))
+        throw Error('unknown receipt did not request verification');
+    }
+    if(calls.filter(([url])=>url==='/api/miniapp/inbox/1/reply').length!==4)
+      throw Error('unexpected retry');
+""",
+    "reply_scope_retired": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await a;
+    _ibEl('ibReplyText').value='Одинаковый текст'; _ibKeepDraft();
+    const send=sendInboxReply();
+    const req=pending('/api/miniapp/inbox/1/reply','POST');
+    _deviceProof='fixture-proof-B'; authScope={token:'fixture-B',proof:_deviceProof,pending:new Map()};
+    drafts.inbox_1='Одинаковый текст';
+    answer('/api/miniapp/inbox/1/reply',{ok:true},'POST'); await send;
+    if(drafts.inbox_1!=='Одинаковый текст'||notices.some(t=>t.includes('✅ Отправлено')))
+      throw Error('receipt modified or acknowledged a retired owner context');
+    if(!req.opt.noAuthReplay||!req.opt.editorScope||req.opt.editorActive())
+      throw Error('mutation not fenced from auth replay');
+""",
+    "reply_stale_thread": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await a;
+    _ibEl('ibReplyText').value='Старый черновик'; _ibKeepDraft();
+    _deviceProof='fixture-proof-B'; authScope={token:'fixture-B',proof:_deviceProof,pending:new Map()};
+    const send=sendInboxReply();
+    // A stale already-painted reply must not be submitted as the new owner.
+    if(pending('/api/miniapp/inbox/1/reply','POST')) {
+      answer('/api/miniapp/inbox/1/reply',{ok:true},'POST'); await send;
+      throw Error('stale rendered thread admitted a write as new owner');
+    }
+    await send;
+    if(!notices.at(-1)?.includes('Сеанс изменился'))
+      throw Error('stale rendered thread did not request reload');
+""",
+    "reply_failure": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await a;
+    _ibEl('ibReplyText').value='Ручной текст'; _ibKeepDraft();
+    const send=sendInboxReply();
+    fail('/api/miniapp/inbox/1/reply','POST'); await send;
+    if(drafts.inbox_1!=='Ручной текст'||_ibEl('ibReplyText').value!=='Ручной текст'
+        ||notices.some(t=>t.includes('✅ Отправлено'))||!notices.at(-1)?.includes('Проверьте переписку перед повтором'))
+       throw Error('uncertain transport response lost draft or claimed success');
+    if(calls.filter(([url])=>url==='/api/miniapp/inbox/1/reply').length!==1)throw Error('unexpected retry');
 """,
     "return_after_load": r"""
     setupInbox();
@@ -140,12 +222,14 @@ CASES = {
     "crm_save": r"""
     const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', path='/api/miniapp/uch/contacts/'+id;
     const a=openCrmClient(id); answer(path+'?view=crm-card',{contact:{first_name:'Анна',notes:'сейчас',updated_at:'old'}}); await a;
+    if(pending(path+'/crm','GET')) { answer(path+'/crm',{crm:null,activity:[],history:[],promises:[],wishes:[],unavailable_sections:[]}); await Promise.resolve(); }
     editCrmClient();
     const notes=document.getElementById('crm-client-notes'); notes.value='Правка';
     const saving=saveCrmClient(new Event('submit',{cancelable:true}));
     if(!notes.readOnly) throw Error('save still allows editing a draft about to be discarded');
     fail(path,'POST'); await saving;
     if(notes.readOnly||notes.value!=='Правка') throw Error('failed save did not restore editor and draft');
+    if(notices.some(t=>t.includes('✅'))||records.includes('crm refresh')) throw Error('failed save looked successful');
 """,
 }
 
@@ -155,10 +239,10 @@ const {chromium} = await import(process.argv[2]);
 const root=process.argv[3], executablePath=process.argv[4], data=JSON.parse(fs.readFileSync(process.argv[5],'utf8'));
 const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
 try {
-  const page=await browser.newPage({viewport:{width:390,height:844}});
+  const page=await browser.newPage({viewport:{width:Number(data.width),height:844}});
   await page.setContent('<div class="screen show" id="home"></div><div class="screen" id="s-crm-client"><div id="crmClientBody"></div></div>');
   await page.addScriptTag({content:data.harness});
-  for(const name of ['crm_inbox','crm_clients']) {
+  for(const name of ['app_settings','crm_inbox','crm_clients']) {
     await page.addScriptTag({path:root+'/mini_app/screens/'+name+'.js'});
   }
   await page.evaluate(source=>eval('(async()=>{'+source+'})()'), data.test);
@@ -169,13 +253,14 @@ try {
 @pytest.mark.skipif(not (shutil.which("node") and CHROME and PLAYWRIGHT.is_file()),
                     reason="requires Node Playwright and Chromium")
 @pytest.mark.parametrize("name", CASES)
-def test_crm_response_is_scoped_to_current_view(name, tmp_path):
+@pytest.mark.parametrize("width", [320,390])
+def test_crm_response_is_scoped_to_current_view(name, width, tmp_path):
     import json
 
     runner = tmp_path / "crm-regression.mjs"
     runner.write_text(RUNNER, encoding="utf-8")
     fixture = tmp_path / "data.json"
-    fixture.write_text(json.dumps({"harness": HARNESS, "test": CASES[name]}), encoding="utf-8")
+    fixture.write_text(json.dumps({"harness": HARNESS, "test": CASES[name], "width": width}), encoding="utf-8")
     result = subprocess.run(["node", str(runner), str(PLAYWRIGHT), str(ROOT), CHROME, str(fixture)],
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr
