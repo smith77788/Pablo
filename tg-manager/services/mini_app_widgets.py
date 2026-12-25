@@ -15,14 +15,18 @@ import re
 
 from aiohttp import web
 
+from services.broadcaster import BROADCAST_SEGMENTS as _CANON_SEGMENTS
+
 LIST_MAX = 100
-# Аудитории рассылки — те же, что у рассылки текста (mini_app_broadcast).
-BROADCAST_SEGMENTS = {
-    "all": "",
-    "active_7d": " AND last_seen >= now() - interval '7 days'",
-    "active_30d": " AND last_seen >= now() - interval '30 days'",
-    "inactive_14d": " AND (last_seen IS NULL OR last_seen < now() - interval '14 days')",
-}
+# Аудитории рассылки виджета — ТА ЖЕ таблица, что у рассылки текста, а не её
+# копия. Копия здесь лежала со словами «те же, что у рассылки текста», и
+# именно про такую копию предупреждает докстринг `broadcaster`: поправь порог
+# «спящих» в одном месте, и «Спящие» в продукте станут двумя разными
+# аудиториями — у рассылки текста одной, у рассылки виджета другой. Ключ
+# «all» добавляем здесь: канонная таблица его не держит, потому что остальные
+# её читатели берут пустое условие через `.get(segment, "")`, а этой ручке
+# нужно отличать «вся аудитория» от неизвестного ключа.
+BROADCAST_SEGMENTS = {"all": "", **_CANON_SEGMENTS}
 _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{3,31}$")
 _CHAT_ID = re.compile(r"^-?\d{1,20}$")
 

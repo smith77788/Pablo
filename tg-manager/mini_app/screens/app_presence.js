@@ -499,9 +499,25 @@ async function gpRetryVa(planId) {
 async function gpBulkApply(planId, action) {
   const label = GP_BULK_LABELS[action] || action;
   if (!await askConfirm(`Применить ${label} ко всем созданным объектам проекта?`)) return;
+  // Свой шаблон описания. Ручка принимала `about_template` с самого начала
+  // (исполнитель раскрывает в нём {{CITY_NAME}} и прочие плейсхолдеры по
+  // каждому объекту), но спросить его было негде: «📝 Описания» всегда
+  // ставили АВТОМАТИЧЕСКОЕ описание, и переписать сеть своими словами
+  // владелец не мог вовсе. Пустой ответ = прежнее поведение.
+  let about = '';
+  if (action === 'about' || action === 'both') {
+    const raw = await askPrompt('Своё описание (необязательно)', {
+      multiline: true,
+      placeholder: 'Например: Новости {{CITY_NAME}} — главное за день. Пусто — описание соберётся автоматически.',
+    });
+    if (raw === null) return;
+    about = String(raw).trim().slice(0, 500);
+  }
   try {
+    const body = {action};
+    if (about) body.about_template = about;
     const r = await api(`/api/miniapp/global_presence/${planId}/bulk_apply`,
-                        {method:'POST', body: JSON.stringify({action})});
+                        {method:'POST', body: JSON.stringify(body)});
     toast(`🧰 Операция #${r.op_id}: ${label} для ${r.targets} объектов`);
     openGpDetail(planId);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -1136,6 +1152,20 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
+      <!-- Авто-управление: opt-in флаг, который читает фоновый цикл
+           ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
+           то есть из приложения нельзя было ни включить его, ни узнать, включён
+           ли он. Подпись честно называет, что именно цикл делает. -->
+      <div class="lst" style="margin:8px 16px 0"><div class="row"><div class="row-body">
+        <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-base)">
+          <input type="checkbox" id="ecoAutoManage" ${d.auto_manage ? 'checked' : ''}
+                 onchange="ecoSetAutoManage(this)"> Вести экосистему самостоятельно
+        </label>
+        <div class="row-val" style="white-space:normal;line-height:1.4;color:var(--hint)">
+          Раз в шесть часов система сама добавит сюда ваши новые каналы и уберёт те,
+          что перестали публиковать. Ничего не публикует и операций не создаёт.
+        </div>
+      </div></div></div>
       <div class="lst" style="margin:12px 16px 0"><div class="row"><div class="row-body">
         <div class="row-name">🤖 Авто-управление: ${d.auto_manage?'включено':'выключено'}</div>
         <div class="row-val">Раз в 6 часов добавляет ваши новые каналы и убирает из экосистемы те, что не постят больше 30 дней (сами каналы не удаляются)</div></div>
@@ -1475,8 +1505,12 @@ async function loadChannelRanks(offset=0,focus=false) {
     if(offset && !rows.length) return loadChannelRanks();
     txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
     const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
-    const crTotal=Number.isFinite(Number(p.total))?num(Number(p.total)):null;
-    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`+(crTotal?` из ${crTotal}`:'')
+    // «из ${p.total}» печатало «из undefined»: общий конверт страницы
+    // (`_page_meta`) НАМЕРЕННО не кладёт total, когда счёт по всей выборке
+    // дорог, и это законная форма ответа. Неизвестный итог не выдумываем и
+    // не превращаем в ноль — просто не обещаем его. Найдено рендером.
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`
+      +(p && p.total!=null ? ` из ${num(p.total)}` : '')
       +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
     if(focus) document.getElementById('crPage').focus();
   } catch(e) {
@@ -1529,4 +1563,22 @@ async function checkChannelRanks() {
     toast('🔄 Замер запущен · операция #'+(r.op_id||''));
     if (r.op_id) pollOpResult(r.op_id, 'Замер позиций');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Включить/выключить авто-ведение экосистемы. Флажок возвращаем на место при
+// отказе: иначе экран показывал бы включённым то, что сервер не принял.
+async function ecoSetAutoManage(box) {
+  if (!box || CUR_ECO_ID == null) return;
+  const want = !!box.checked;
+  box.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/auto_manage`,
+      {method:'POST', body:JSON.stringify({enabled: want})});
+    box.checked = !!(r && r.auto_manage);
+    toast(box.checked ? '✅ Система будет вести экосистему сама'
+                      : '⏹ Сама вести не буду');
+  } catch(e) {
+    box.checked = !want;
+    toast('⚠️ ' + errRu(e, 'Ошибка'));
+  } finally { box.disabled = false; }
 }

@@ -2143,7 +2143,10 @@ def _list_limit(request: web.Request, default: int, maximum: int,
     получателей): с общим `limit` нажатие «показать ещё» у одного списка
     раздувало бы и второй, а страницы разъезжались бы.
     """
-    raw = request.rel_url.query.get(key)
+    # `request.query` — это и есть `rel_url.query` у aiohttp, но его отдают и
+    # лёгкие подделки запроса в тестах; через rel_url помощник падал на них
+    # AttributeError, то есть общая дверь была недоступна соседним модулям.
+    raw = request.query.get(key)
     if raw is None:
         return default
     return min(validate_integer(raw, min_val=1, max_val=maximum) or default, maximum)
@@ -2282,7 +2285,7 @@ def _list_offset(request: web.Request, maximum: int = 10_000_000,
     `key` — имя параметра в адресе, для ручки с двумя независимыми списками
     (см. `_list_limit`).
     """
-    raw = request.rel_url.query.get(key)
+    raw = request.query.get(key)
     if raw is None:
         return 0
     return validate_integer(raw, min_val=0, max_val=maximum) or 0
@@ -3914,8 +3917,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "twofa_saved": bool(r["twofa_saved"]),
             "persona": r["persona_name"] or "",
         } for r in rows]
+        # «Доступно» считалось как len(accounts), а список обрезан пятью
+        # сотнями: у владельца с большим флотом число было МЕНЬШЕ правды и
+        # подавалось как факт. Считаем теми же условиями, что и страницу.
+        total = await _safe_count(
+            pool,
+            "SELECT COUNT(*) FROM tg_accounts a "
+            "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+            "AND (a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
+            uid,
+        )
+        total = max(int(total or 0), len(accounts))
         return _json_resp({
-            "available_accounts": len(accounts),
+            "available_accounts": total,
+            "shown_accounts": len(accounts),
+            "has_more": total > len(accounts),
             "accounts": accounts,
             "twofa_saved": sum(1 for a in accounts if a["twofa_saved"]),
         })
@@ -4370,7 +4386,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Аккаунт не ответил за 40с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("global_search uid=%d q=%r", uid, query)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            # Поиск исполняет живой аккаунт, поэтому сюда прилетает сырой текст
+            # telethon («The key is not registered in the system»). Владелец
+            # английского не читает, а разбор этих форм в продукте уже есть.
+            from services.mini_app_accounts import _console_error_ru
+            return _err(_console_error_ru(exc), 400)
 
     async def find_contact(request: web.Request) -> web.Response:
         """Поиск потерянного контакта по имени профиля + началу @username.
@@ -7589,17 +7609,22 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
-                """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at, participants_count,
-                          verified, scam, fake, premium,
-                          confidence_lo, confidence_hi, confidence_score, dc_id
-                   FROM reg_check_cache WHERE checked_by=$1
-                   ORDER BY checked_at DESC, entity_id DESC, entity_type
+                """SELECT v.entity_id, v.entity_type, c.entity_name, c.username,
+                          c.reg_date, c.method, v.checked_at, c.participants_count,
+                          c.verified, c.scam, c.fake, c.premium,
+                          c.confidence_lo, c.confidence_hi, c.confidence_score,
+                          c.dc_id
+                   FROM reg_check_views v
+                   JOIN reg_check_cache c
+                     ON c.entity_id = v.entity_id
+                    AND c.entity_type = v.entity_type
+                   WHERE v.owner_id=$1
+                   ORDER BY v.checked_at DESC, v.entity_id DESC, v.entity_type
                    LIMIT $2 OFFSET $3""",
                 uid, _list_limit(request, 30, 1000), _list_offset(request),
             )
             total = await _safe_count(pool,
-                "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
+                "SELECT COUNT(*) FROM reg_check_views WHERE owner_id=$1", uid)
             checks = []
             for r in rows:
                 d = dict(r)
@@ -9719,7 +9744,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if _postbot.has_explicit_intent(text):
                 return _err("У поста @PostBot свои вложения: уберите описание картинки", 400)
             if not _ai_image_available():
-                return _err("Генерация картинок не подключена: нужен ключ OpenAI или Gemini", 400)
+                from services import va_image
+                return _err(va_image.privacy_reason(), 400)
             params["media_prompt"] = _mprompt
             params["media_type"] = "photo"
             # «Без картинки не публиковать»: иначе при сбое генерации пост
@@ -10774,13 +10800,91 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # починок за сутки» выглядели одинаково.
         rec_total = await _safe_count(
             pool, "SELECT COUNT(*) FROM recovery_events WHERE owner_id=$1", uid)
+        # Оценка здоровья 0–100 и её тренд. Это число считает
+        # `recovery_engine.take_health_snapshot`, бот печатает его первой
+        # строкой «Здоровья инфраструктуры» — а на экране его не было вовсе:
+        # владелец видел список находок, но не видел, стало лучше или хуже.
+        # Считаем только на первой странице: «показать ещё» листает журнал
+        # починок, и пересчитывать из-за него снимок незачем.
+        health: dict = {}
+        if not rec_offset:
+            try:
+                from services import recovery_engine as _rec
+
+                cur = await _rec.get_current_health(pool, uid)
+                score = cur.get("health_score")
+                trend = await _safe_fetch(
+                    pool,
+                    "SELECT health_score, snapshot_at FROM system_health_snapshots "
+                    "WHERE owner_id=$1 ORDER BY snapshot_at DESC LIMIT 24", uid)
+                points = [
+                    {"score": int(r["health_score"] or 0), "at": r["snapshot_at"]}
+                    for r in reversed(trend or []) if r["health_score"] is not None
+                ]
+                scores = [p["score"] for p in points]
+                health = {
+                    "score": int(score) if score is not None else None,
+                    "trend": points,
+                    "min": min(scores) if scores else None,
+                    "max": max(scores) if scores else None,
+                    "avg": round(sum(scores) / len(scores)) if scores else None,
+                }
+            except Exception:
+                log.exception("infra_health_overview health uid=%d", uid)
+                health = {}
         return _json_resp({
             "alerts": alerts,
+            "health": health,
             "recovery": [dict(r) for r in recovery],
             "recovery_total": rec_total,
             "recovery_page": _page_meta(rec_offset, rec_limit,
                                         len(recovery), rec_total),
         })
+
+    async def infra_health_recover(request: web.Request) -> web.Response:
+        """Запустить самопочинку сейчас — то, что в боте делает «🔄 Запустить».
+
+        Движок самовосстановления (`recovery_engine`) чинит аккаунты, прокси,
+        очередь и зависшие операции сам раз в пятнадцать минут, и ПРОСИТЬ его
+        пройтись сейчас можно было только из бота. Владельцу, который смотрит
+        на оповещение в мини-аппе, оставалось ждать следующего цикла.
+
+        Два тапа подряд не дают двух прогонов: прогон идёт под
+        `pg_try_advisory_xact_lock` по владельцу, и второй получает честный
+        отказ, а не вторую попытку чинить то же самое (переназначение прокси и
+        охлаждение аккаунта идемпотентны не везде).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import recovery_engine as _rec
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    got = await conn.fetchval(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"infra-recover:{uid}")
+                    if not got:
+                        return _err("Самопочинка уже идёт — подождите, она вот-вот "
+                                    "закончится", 409)
+                    actions = await _rec.recover_now(pool, uid)
+        except Exception:
+            log.exception("infra_health_recover uid=%d", uid)
+            return _err("Не удалось запустить самопочинку", 500)
+        rows = [{
+            "recovery_type": a.recovery_type,
+            "target_type": a.target_type,
+            "target_id": a.target_id,
+            "action": a.action,
+            "status": a.status,
+            "severity": a.severity,
+            "label": str((a.details or {}).get("label") or "")[:120],
+        } for a in actions]
+        counts: dict[str, int] = {}
+        for a in actions:
+            counts[a.status] = counts.get(a.status, 0) + 1
+        return _json_resp({"ok": True, "total": len(rows),
+                           "counts": counts, "actions": rows[:20]})
 
     # ── Swarm ─────────────────────────────────────────────────────────────────
 
@@ -11782,6 +11886,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Прокси ───────────────────────────────────────────────────────────────
     from services import mini_app_community_builder
     mini_app_community_builder.setup_routes(app, pool)
+    from services import mini_app_community_core
+    mini_app_community_core.setup_routes(app, pool)
     mini_app_proxies.setup_routes(app, pool)
     mini_app_uch.setup_routes(app, pool)
     from services import mini_app_contact_agent
@@ -12156,6 +12262,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Bot Webhook
     # Reg Checker
     app.router.add_get("/api/miniapp/reg_check/history", reg_check_history)
+    # Наблюдение за объектами живёт одной дверью в
+    # services/mini_app_entity_follows.py: ветка продукта и эта ветка завели
+    # одни и те же маршруты независимо, а два набора на один путь — это
+    # «последний побеждает», то есть молчаливая поломка одного из экранов.
     app.router.add_post("/api/miniapp/reg_check", reg_check_submit)
     app.router.add_post("/api/miniapp/entity_analysis", entity_analysis_submit)
     # Asset Templates
@@ -12164,6 +12274,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/infra_health", infra_health_overview)
     app.router.add_post("/api/miniapp/infra_health/anomaly/{anomaly_id}/resolve", infra_health_resolve)
     app.router.add_post("/api/miniapp/infra_health/resolve_all", infra_health_resolve_all)
+    app.router.add_post("/api/miniapp/infra_health/recover", infra_health_recover)
     app.router.add_post("/api/miniapp/infra_health/mute/{anomaly_type}", infra_health_mute)
     # Swarm
     app.router.add_get("/api/miniapp/swarm", swarm_metrics)
@@ -12283,10 +12394,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
         except _obus.DeadLetterSourceBusy:
-            log.warning("next_actions: источник повтора занят")
-            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
-        except _obus.DeadLetterReceiptPending as exc:
-            return _err(str(exc), 409)
+            # Текст отказа — КОНСТАНТА движка, а не текст исключения: сторож
+            # русских отказов не может знать, что внутри всегда русская фраза,
+            # и однажды вычисленным текстом окажется англоязычное сообщение
+            # библиотеки. Плюс строка в журнал: отказ 5xx без следа — это
+            # поломка, о которой не узнает никто.
+            log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+        except _obus.DeadLetterReceiptPending:
+            log.warning("повтор не подтверждён: квитанция в пути uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».
@@ -12465,6 +12582,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "timestamp": r["occurred_at"].isoformat() if r["occurred_at"] else None,
             } for r in (act_rows or [])]
 
+            # An incomplete primary read is not an empty workspace. The optional
+            # health/SEO/geo sections below retain their separate fail-soft policy.
+            if (_DEGRADED.get() or [0])[0]:
+                return _err("Часть данных аналитики не загрузилась. Повторите запрос.", 503)
             return _json_resp({
                 # KPI (реальные) — фронт-плитки перелейблены под них
                 "total_subscribers": aud_total,      # 👥 Аудитория
@@ -12645,11 +12766,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if key not in _aa.SEGMENT_PREDICATES:
             return _err("Неизвестный сегмент", 400)
         limit = _list_limit(request, 100, 500)
-        rows = await _aa.segment_members(pool, uid, key, limit)
+        # Сужение по боту: экран аудитории одного бота показывал сегменты и
+        # заканчивался на числе, а эта ручка умела считать по боту с самого
+        # начала — просто бот до неё не доезжал. Чужой бот = 404, а не тихий
+        # платформенный срез под видом бота.
+        bot_id = None
+        _raw_bot = request.query.get("bot_id")
+        if _raw_bot:
+            try:
+                bot_id = int(_raw_bot)
+            except (TypeError, ValueError):
+                return _err("Неверный идентификатор бота", 400)
+            if not await _owns_bot(uid, bot_id):
+                return _err("Бот не найден", 404)
+        rows = await _aa.segment_members(pool, uid, key, limit, bot_id)
         # Экран существует, чтобы забрать номера сегмента для рассылки. Без
         # полного числа и список, и кнопка «Скопировать номера» молчали о
         # потолке: в буфер уезжала первая сотня из тысячи с лишним.
-        total = await _aa.segment_member_count(pool, uid, key)
+        total = await _aa.segment_member_count(pool, uid, key, bot_id)
         ids = [int(r["user_id"]) for r in rows if r.get("user_id") is not None]
         names: dict[int, dict] = {}
         if ids:
@@ -13328,6 +13462,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"segments": [
                 {
                     "name": s.name,
+                    "key": s.key,
                     "user_count": s.user_count,
                     "percentage": s.percentage,
                     "avg_engagement": s.avg_engagement,

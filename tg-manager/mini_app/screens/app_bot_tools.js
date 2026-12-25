@@ -1470,7 +1470,11 @@ async function submitGrowth(dryRun) {
   btn.disabled=true; btn.textContent=dryRun?'Ищу группы…':'Запускаю…';
   try {
     const r=await api('/api/miniapp/growth',{method:'POST',body:JSON.stringify(body)});
-    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})`);
+    // Оценку после запуска берём С СЕРВЕРА (eta_min/eta_max): она посчитана по
+    // тем же паузам, которыми операция реально живёт, и это последнее число,
+    // которое владелец видит перед тем, как закрыть экран.
+    const eta = (r.eta_max ? ' · займёт ~' + num(r.eta_min||0) + '–' + num(r.eta_max) + ' мин' : '');
+    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})${eta}`);
     growthTab('history');
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent=label; }
@@ -1542,6 +1546,7 @@ async function openAbResults() {
     if (champ) {
       h += `<div style="margin-top:12px;padding:10px;background:var(--bg2);border-radius:10px">
         <div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.5;margin-bottom:8px">Дослать текст «<b>${esc(champ)}</b>» получателям проигравших вариантов (они получили худшую копию). Победителей не трогаем.</div>
+        <label class="chk-row" style="font-size:var(--fs-sm);color:var(--hint);cursor:pointer;display:block;margin-bottom:8px"><input type="checkbox" id="abFollowupStrict" ${d.winner?'':'checked'} style="vertical-align:middle"> Только при статзначимом победителе</label>
         <button class="btn btn-p" id="abFollowupBtn" onclick="runAbFollowup(${d.batch})" style="width:100%">📨 Дослать победителем${d.winner?'':' (по лидеру)'}</button>
         <div id="abFollowupMsg" style="font-size:var(--fs-sm);margin-top:8px"></div>
       </div>`;
@@ -1565,7 +1570,14 @@ async function runAbFollowup(batch){
   if(btn){ btn.disabled=true; btn.textContent='⏳ Запускаю…'; }
   if(msg) msg.textContent='';
   try{
-    const r=await api('/api/miniapp/ab/followup',{method:'POST',body:JSON.stringify({batch})});
+    // Строгость — ОСОЗНАННЫЙ выбор владельца, а не умолчание сервера. Дослать
+    // «победителя» на двадцати отправках значит разослать живым людям текст,
+    // выигравший случайно: follow-up идёт тем же bulk_dm_adhoc, то есть это
+    // массовая ЛС. Без этой галочки ручка всегда работала по лидеру, хотя
+    // умеет требовать статзначимость (require_confident).
+    const strict = !!document.getElementById('abFollowupStrict')?.checked;
+    const r=await api('/api/miniapp/ab/followup',{method:'POST',
+      body:JSON.stringify({batch, require_confident: strict})});
     if(r&&r.ok){
       tg.HapticFeedback?.notificationOccurred?.('success');
       if(msg){ msg.style.color='var(--green)';
@@ -1652,10 +1664,28 @@ async function applySeo(chanId, btn) {
 
 // Массовое применение SEO по всей сетке (в очередь — результат в боте/операциях)
 async function applySeoAll() {
-  if (!await askConfirm('Обновить SEO-описания всех каналов с готовыми предложениями? Названия и username не изменятся.')) return;
+  // «Всех каналов» без числа читается как «всей сетки»: предложений может быть
+  // три из двухсот каналов. И ноль предложений — это не повод подтверждать
+  // операцию, которая ничего не сделает.
+  if (!SEO_APPLY_N) {
+    toast(SEO_SUG_N
+      ? 'Предложения есть, но ни у одного канала нет управляющего аккаунта'
+      : 'Готовых SEO-предложений нет — запустите SEO-анализ в боте');
+    return;
+  }
+  if (!await askConfirm('Обновить описания у ' + num(SEO_APPLY_N) + ' '
+      + plural(SEO_APPLY_N, 'канала', 'каналов', 'каналов')
+      + ' с готовыми предложениями? Названия и username не изменятся.')) return;
   try {
     const r = await api('/api/miniapp/seo/apply_all', {method:'POST'});
-    toast(`✅ Поставлено в очередь: ${r.count||0} каналов. Результат — в операциях/боте.`);
+    const n = Number(r.count || 0);
+    // Если сервер взял другое число каналов, чем обещало подтверждение, это
+    // надо СКАЗАТЬ: иначе владелец запомнит своё число, а операция пойдёт по
+    // другому, и расхождение всплывёт только в журнале.
+    toast('✅ Поставлено в очередь: ' + num(n) + ' '
+      + plural(n, 'канал', 'канала', 'каналов')
+      + (n !== SEO_APPLY_N ? ' (не ' + num(SEO_APPLY_N) + ' — список изменился)' : '')
+      + '. Результат — в операциях/боте.');
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   }
@@ -1731,4 +1761,82 @@ async function botCatalogGo(b) {
     if(ok()){if(_toastLast.msg===e)hideToast();c.openBotCatalog(BOT_SEARCH);}}
   catch{if(ok()){b.dataset.retry='?retry='+Date.now();toast(e);}}
   finally{b.disabled=false;}
+}
+
+// Теги подписчиков как АУДИТОРИЯ рассылки. Теги у бота были давно (их пишет
+// автоматизация, по ним работает срез списка и выгрузка), а рассылке они были
+// недоступны: «только тем, у кого стоит #опт» продукт не умел нигде. Условие
+// собирает общая дверь сервера (broadcaster.segment_clause), поэтому счётчик
+// получателей, предпросмотр и отправка берут ОДНУ аудиторию.
+async function loadBcastTagOptions() {
+  const sel = document.getElementById('bcastSegment');
+  const bot = document.getElementById('bcastBot');
+  if (!sel || !bot || !bot.value) return;
+  // Прошлые теги убираем: они от прошлого бота, а тег чужого бота — пустая
+  // аудитория, и рассылка «никому» выглядела бы как поломка.
+  sel.querySelectorAll('option[data-tagopt]').forEach(o => o.remove());
+  try {
+    const d = await api('/api/miniapp/bot/'+encodeURIComponent(bot.value)+'/tags');
+    for (const t of (d.tags || [])) {
+      // Пустой тег — пустая аудитория, а подпись «С тегом #undefined» ещё и
+      // предлагает её выбрать. Строка без имени тега пропускается целиком:
+      // выбирать в ней нечего (14.12.2026, найдено обходом экранов).
+      const _tag = oneOf(t.tag);
+      if (!_tag) continue;
+      const o = document.createElement('option');
+      o.value = 'tag:' + _tag;
+      o.textContent = 'С тегом #' + _tag + ' (' + num(t.count) + ')';
+      o.setAttribute('data-tagopt', '1');
+      sel.appendChild(o);
+    }
+  } catch(_) { /* теги — уточнение выбора, а не условие его работы */ }
+}
+
+// Управление тегом целиком: переименовать у всех или снять у всех.
+// Переименования не было нигде — ни в мини-аппе, ни в боте (там только
+// удаление), поэтому опечатка в теге, который уже раздала автоматизация,
+// лечилась снятием у всех и расстановкой заново, то есть никак.
+async function botTagMenu(botId, tag, cnt) {
+  const act = await askChoice('Тег #' + tag + ' · ' + num(cnt) + ' '
+    + plural(cnt, 'человек', 'человека', 'человек'), [
+      {value:'rename', label:'✏️ Переименовать у всех'},
+      {value:'delete', label:'🗑 Снять у всех'}]);
+  if (!act) return;
+  try {
+    if (act === 'rename') {
+      const raw = await askPrompt('Новое имя тега', {value: tag, placeholder:'например: опт'});
+      if (raw === null) return;
+      const next = String(raw).trim().replace(/^#/, '').slice(0, 64);
+      if (!next || next === tag) { toast('Имя не изменилось'); return; }
+      const r = await api('/api/miniapp/bot/'+botId+'/tag',
+        {method:'PATCH', body: JSON.stringify({tag: tag, new_tag: next})});
+      // Говорим и «было», и «перенесено»: у кого новый тег уже стоял, второй
+      // строки не появилось, и числа законно расходятся.
+      toast('✅ #' + tag + ' → #' + next + ': ' + num(Number(r.moved||0)) + ' из '
+        + num(Number(r.had||0)));
+    } else {
+      if (!await askConfirm('Снять тег #' + tag + ' у ' + num(cnt) + ' '
+          + plural(cnt, 'подписчика', 'подписчиков', 'подписчиков')
+          + '? Срезы и рассылки по этому тегу перестанут кого-либо находить.')) return;
+      const r = await api('/api/miniapp/bot/'+botId+'/tag?tag='+encodeURIComponent(tag),
+        {method:'DELETE'});
+      toast('✅ Тег снят у ' + num(Number(r.removed||0)));
+    }
+    // Перерисовываем ТОТ экран, на котором стоит список тегов (аудитория
+    // бота), а не статистику: перерисовка чужого экрана оставила бы старые
+    // числа под новым тостом.
+    if (typeof loadAudience === 'function') {
+      loadAudience(botId, typeof AUD_NAME !== 'undefined' ? AUD_NAME : '');
+    }
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить тег')); }
+}
+
+// Подпись одна на оба места: и у списка, и у переключателя галочки. Когда
+// страница короче флота, она прямо называет оба числа — иначе «из 500»
+// читалось как «это все аккаунты».
+function _setterPickedLine() {
+  const shown = SETTER_ACCS.length;
+  const total = Math.max(Number(SETTER_TOTAL || 0), shown);
+  return 'Выбрано: ' + num(SETTER_PICKED.size) + ' из ' + num(shown)
+    + (total > shown ? ' · показаны первые ' + num(shown) + ' из ' + num(total) : '');
 }

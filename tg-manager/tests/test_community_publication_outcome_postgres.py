@@ -8,6 +8,12 @@ import pytest
 from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
 
 
+def _first_method(target):
+    # ИИ-публикации и материалы базы знаний сначала идут форматированным
+    # сообщением Telegram (services/community_post_format.py).
+    return "sendRichMessage" if target in ("kb", "draft") else "sendMessage"
+
+
 def _table(target):
     return {"listing": "cb_listings", "event": "cb_events", "kb": "cb_kb_articles"}[target]
 
@@ -115,12 +121,12 @@ async def test_community_publication_needs_current_receipt(monkeypatch, migrated
         finally:
             release.set()
             sent = await first
-        assert calls == [("sendMessage", -701, 73)]
+        assert calls == [(_first_method(target), -701, 73)]
         assert sent["status"] == "done" and sent["ok"] == 1 and sent["message_id"] == 702
         assert (await read(oid))["tg_message_id"] == 702
         assert_not_current(concurrent)
         assert_not_current(await invoke(oid))
-        assert calls == [("sendMessage", -701, 73)]
+        assert calls == [(_first_method(target), -701, 73)]
 
 @pytest.mark.asyncio
 async def test_unconfirmed_publication_does_not_offer_or_enqueue_a_replay(monkeypatch, migrated_local_dsn):  # noqa: F811
@@ -257,7 +263,7 @@ async def test_community_send_needs_a_positive_provider_id(monkeypatch, migrated
                 owner, json.dumps(params))
             result = await op_worker._exec_community_publish(pool, None, qid, owner, params)
             row = await pool.fetchrow(f"SELECT status,tg_message_id FROM {table} WHERE id=$1", oid)
-            assert len(attempts) == index + 1 and attempts[-1] == ("sendMessage", -731, 73)
+            assert len(attempts) == index + 1 and attempts[-1] == (_first_method(target), -731, 73)
             assert row["status"] == ("active" if target == "kb" else "published")
             if index == len(invalid):
                 assert result["status"] == "done" and result["ok"] == 1 and result["message_id"] == 711
