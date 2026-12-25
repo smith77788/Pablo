@@ -62,6 +62,10 @@ _MANAGED_BOT_ALLOWED_UPDATES = [
     # вступление/выход участника (чаты/каналы, где бот админ). Платёж ловим из
     # поля message.successful_payment — отдельного типа ему не нужно.
     "poll_answer", "chat_member",
+    # Итог опроса «Спросить у своих» (services/ask_friends): Telegram шлёт его
+    # типом poll, и без него голоса друзей не дойдут ни до покупателя, ни до
+    # продавца.
+    "poll",
     # Оплата счёта сценария или заказа: Telegram спрашивает подтверждение
     # и ждёт ответа 10 секунд. Боты со счётом в ожидании опрос берёт каждую
     # секунду (workflow_runtime.hot_bots), поэтому успеваем.
@@ -652,6 +656,15 @@ async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, para
             from services import sales_group
             return await sales_group.on_start(pool, http, token, bot_id, int(chat_id), param,
                                               from_user)
+        if param.startswith("ask") and int(chat_id) < 0:
+            # «Спросить у своих»: бота позвали в чат друзей — он кладёт туда
+            # ровно один опрос и больше в этом чате не говорит.
+            from services import ask_friends as _af
+            vid = _af.parse_group_param(param)
+            vote = await _af.by_id(pool, vid) if vid else None
+            if vote and int(vote["bot_id"]) == int(bot_id):
+                return await _af.post_to_chat(pool, http, token, vote, int(chat_id))
+            return False
         if param.startswith("net") and param[3:].isdecimal():
             param = "p-" + param[3:]      # товар из поиска в чатах (services/net_search)
         if param.startswith("p-") and int(chat_id) > 0:
@@ -1369,6 +1382,17 @@ async def _process_bot(
                 _ruid, _rwho = reaction_signal(mr)
                 if _ruid:
                     await _vl_signal(_ruid, "reacted", 0.5, _rwho)
+                continue
+
+            # Итог опроса «Спросить у своих»: считаем голоса, закрытый опрос
+            # разбираем и шлём итог покупателю и продавцу (services/ask_friends).
+            _poll = upd.get("poll")
+            if _poll:
+                try:
+                    from services import ask_friends as _af
+                    await _af.on_poll(pool, http, token, _poll)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: опрос друзей bot={bot_id}")
                 continue
 
             # Голос в опросе бота — осознанная вовлечённость.
