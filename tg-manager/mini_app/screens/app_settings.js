@@ -254,6 +254,7 @@ function askChoice(title, options, lifecycle) {
     if (lifecycle?.dismissOnNavigation) {
       bg.setAttribute('data-dismiss-choice-on-back','');
       bg.dismissChoiceOnNavigation = () => done(null);
+      lifecycle.captureDismiss?.(bg.dismissChoiceOnNavigation);
     }
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
@@ -281,6 +282,43 @@ function askChoice(title, options, lifecycle) {
     bg.onkeydown=e=>{if(e.key==='Escape')done(null);};
     bg.onclick = e => { if (e.target === bg) done(null); };
   });
+}
+
+async function addCatalogResourceToProject(type, id, label, editorActive, trigger) {
+  const visit = editorActive ? STACK_REV : null;
+  const active = () => !editorActive || visit === STACK_REV && editorActive();
+  if (!active()) return;
+  // Unscoped channel and bot cards still use the default API options.
+  const opts = editorActive ? {editorScope:_editorAuth(),editorActive:active} : undefined;
+  let dismiss;
+  try {
+    const data = await api('/api/miniapp/networks', opts);
+    if (!active()) return;
+    const projects = data.networks || [];
+    if (!projects.length) { toast('Сначала создайте проект'); return; }
+    const projectId = await askChoice('Добавить ресурс в проект', projects.map(project => ({
+      value: project.id, label: project.name, sub: '#' + project.id,
+    })), opts && {
+      dismissOnNavigation:true,
+      captureDismiss: cancel => {
+        dismiss = cancel;
+        trigger.projectPickerDismiss?.();
+        trigger.projectPickerDismiss = cancel;
+      },
+    });
+    if (projectId == null || !active()) return;
+    const project = projects.find(item => item.id === projectId);
+    if (!project) return;
+    const result = await api('/api/miniapp/networks/' + project.id + '/nodes', {
+      ...opts, ...(opts && {noAuthReplay:true}),
+      method: 'POST', body: JSON.stringify({type, object_id: id, label: Array.from(label).slice(0, 200).join('')}),
+    });
+    if (active()) toast(result.already_linked ? 'Ресурс уже в проекте' : 'Ресурс добавлен в проект');
+  } catch (error) {
+    if (active()) toast(errRu(error, 'Не удалось добавить ресурс в проект'));
+  } finally {
+    if (dismiss && trigger.projectPickerDismiss === dismiss) delete trigger.projectPickerDismiss;
+  }
 }
 
 function showModal(id) {

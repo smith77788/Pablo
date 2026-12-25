@@ -290,3 +290,20 @@ def test_share_compatibility_cannot_override_opaque_input_refusal(gateway, pool,
                                     share=llm_share.FARM))
     assert reply.privacy_blocked and not reply.rationed and not reply.providers
     assert text is None and gateway == [] and pool.used == {}
+
+
+def test_farm_ai_calls_leave_room_for_a_reasoning_model(monkeypatch):
+    """После выкладки 25.12 Groq (gpt-oss-20b, рассуждающая модель) на потолке в
+    120 токенов возвращал пустой ответ на каждый пост фермы, а запрос списывался
+    с доли фермы. Короткость поста держит промпт, а не потолок токенов."""
+    from services import resource_farm as rf
+    from services import resource_farm_ops as ops
+    assert rf.FARM_POST_MAX_TOKENS >= 400
+    seen = {}
+
+    async def fake_complete(prompt, **kw):
+        seen.update(kw)
+        return "Реплика"
+    monkeypatch.setattr(ai_gateway, "complete", fake_complete)
+    _run(ops._chat_line(1, "Кофейня", "кофе"))
+    assert seen["max_tokens"] >= 400 and seen["share"] == llm_share.FARM

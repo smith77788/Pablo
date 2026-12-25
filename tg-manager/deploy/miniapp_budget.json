@@ -95,7 +95,7 @@
   "screens/notify_routes.js": 5729,
   "screens/notify_topics.js": 4947,
   "screens/op_cleanup.js": 9045,
-  "screens/op_detail_kit.js": 6392,
+  "screens/op_detail_kit.js": 6421,
   "screens/op_live_bar.js": 2126,
   "screens/osint_search.js": 3680,
   "screens/owner_telegram.js": 4376,
