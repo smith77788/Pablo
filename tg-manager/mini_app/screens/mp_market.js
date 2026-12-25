@@ -522,6 +522,38 @@ async function mpSetMode(mode) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить')); }
 }
 
+// Заказы покупателей у поставщика: страница и её остаток. Раньше строка
+// «Показано 20 из 134» стояла БЕЗ кнопки (UI.more звали без fn), то есть
+// поставщик видел только первые двадцать заказов и дотянуться до остальных не
+// мог ничем: ни среза, ни поиска на этом экране нет.
+MPS.prov = { pid: 0, orders: [], total: null };
+
+async function mpProviderOrdersMore(pid) {
+  const want = Number(pid) || MPS.prov.pid;
+  try {
+    const o = await api('/api/miniapp/mp/orders?role=provider&provider_id=' + Number(want)
+      + '&limit=20&offset=' + MPS.prov.orders.length);
+    const add = listOf(o, 'items');
+    const known = new Set(MPS.prov.orders.map(x => String(x.id)));
+    MPS.prov.orders = MPS.prov.orders.concat(add.filter(x => !known.has(String(x.id))));
+    if (o.page && o.page.total != null) MPS.prov.total = o.page.total;
+    if (!add.length) MPS.prov.total = MPS.prov.orders.length;
+    _mpRenderProviderOrders();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить заказы')); }
+}
+
+function _mpRenderProviderOrders() {
+  const box = document.getElementById('mpProvOrders');
+  if (!box) return;
+  const orders = MPS.prov.orders;
+  box.innerHTML = orders.length
+    ? '<div class="lst">' + orders.map(x => _mpV()._mpOrderRow(x)).join('') + '</div>'
+      + '<div style="margin:6px 16px">' + UI.more({ shown: orders.length,
+        total: MPS.prov.total, fn: 'mpProviderOrdersMore(' + Number(MPS.prov.pid) + ')',
+        allLabel: 'Показаны все заказы' }) + '</div>'
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Заказов пока нет.</div>';
+}
+
 async function mpShopLoad(pid) {
   const box = document.getElementById('mpShop');
   if (!box) return;
@@ -567,12 +599,11 @@ async function mpShopLoad(pid) {
       esc(mpPrice(x.amount_cents, 'USD', '') + ' — ' + ({ pending: 'ждёт', paid: 'выплачено', rejected: 'отклонено' }[x.status] || x.status)
         + (x.admin_note ? ' (' + x.admin_note + ')' : ''))).join('<br>') + '</div>';
   }
-  h += '<div class="sec">🧾 Заказы покупателей</div>' + (orders.length
-    ? '<div class="lst">' + orders.map(x => _mpV()._mpOrderRow(x)).join('') + '</div>'
-      + '<div style="margin:6px 16px">' + UI.more({ shown: orders.length,
-        total: o.page && o.page.total != null ? o.page.total : null, allLabel: 'Показаны все заказы' }) + '</div>'
-    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Заказов пока нет.</div>');
+  MPS.prov = { pid: Number(pid), orders: orders,
+               total: (o.page && o.page.total != null) ? o.page.total : null };
+  h += '<div class="sec">🧾 Заказы покупателей</div><div id="mpProvOrders"></div>';
   box.innerHTML = h;
+  _mpRenderProviderOrders();
 }
 
 // ── Площадка: рубильники, комиссия, споры, выплаты ──────────────────────────

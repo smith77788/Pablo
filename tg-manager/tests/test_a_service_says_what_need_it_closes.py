@@ -71,3 +71,22 @@ def test_the_handle_sends_the_dictionary():
     src = (ROOT / "services" / "mini_app_mp.py").read_text(encoding="utf-8")
     assert '"kinds_ru": _mp.RESOURCE_KIND_RU' in src, (
         "каталог не отдаёт словарь — экрану придётся выдумать свои слова")
+
+
+def test_the_provider_can_reach_every_order():
+    """Строка «Показано 20 из 134» без кнопки — тупик, а не отчёт.
+
+    `UI.more` звали БЕЗ `fn`: поставщик видел первые двадцать заказов и
+    дотянуться до остальных не мог ничем — ни среза, ни поиска на этом экране
+    нет. Деньги при этом считаются по всем.
+    """
+    from tests.miniapp_source import js_function
+
+    draw = js_function("_mpRenderProviderOrders")
+    assert "fn:" in draw and "mpProviderOrdersMore" in draw, (
+        "у остатка снова нет кнопки — заказы за двадцатым недостижимы")
+    more = js_function("mpProviderOrdersMore")
+    assert "offset=" in more, "догрузка идёт без смещения — вернутся те же строки"
+    assert "known" in more and "filter" in more, (
+        "догрузка может дописать тот же заказ дважды")
+    assert "role=provider" in more, "догрузка просит чужой срез заказов"
