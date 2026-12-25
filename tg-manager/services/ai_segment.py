@@ -180,10 +180,11 @@ async def from_text(pool, owner_id: int, text: str) -> dict:
         return {"filters": None, "reason": "Опишите, кого нужно выбрать"}
     tags, groups = await _owner_vocab(pool, owner_id)
     r = await ai_gateway.chat([{"role": "user", "content": _prompt(text, tags, groups)}],
-                              task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id,
+                              task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, local_only=True,
                               max_tokens=300, temperature=0)
     if not r.text:
-        reason = ("Дневной лимит ИИ по тарифу исчерпан — обновится завтра" if r.limited
+        reason = ("Локальная модель недоступна; передача внешним моделям запрещена" if r.privacy_blocked
+                  else "Дневной лимит ИИ по тарифу исчерпан — обновится завтра" if r.limited
                   else "ИИ не настроен: не задан ни один ключ модели" if not r.providers
                   else "Модель сейчас не ответила — попробуйте ещё раз")
         return {"filters": None, "reason": reason}
