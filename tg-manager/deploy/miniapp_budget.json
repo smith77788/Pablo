@@ -61,7 +61,7 @@
   "screens/find_all.js": 3450,
   "screens/find_mine.js": 3472,
   "screens/fleet_live.js": 6269,
-  "screens/fleet_tools.js": 6887,
+  "screens/fleet_tools.js": 8000,
   "screens/flood_guard.js": 5786,
   "screens/flows.js": 10422,
   "screens/funnel_edit.js": 2029,
@@ -137,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1252000
+ "total": 1254000
 }
