@@ -486,6 +486,8 @@ def ai_note(reply) -> str:
     одинаково, и понять, что чинить, было нельзя (21.12.2026)."""
     if reply is None:
         return "ИИ сейчас не ответил" + _RULES
+    if getattr(reply, "privacy_blocked", False):
+        return "Локальная модель недоступна; переписка не передаётся внешнему ИИ" + _RULES
     if getattr(reply, "limited", False):
         return "Дневной лимит ИИ по тарифу исчерпан" + _RULES
     if getattr(reply, "text", None):
@@ -795,7 +797,7 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         # правила с «ИИ не ответил», хотя модель ответила (21.12.2026).
         reply = await ai_gateway.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=800,
+            local_only=True, task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=800,
             temperature=0.4, timeout=30.0)
     except Exception:
         log.warning("crm_next_step: шлюз ИИ упал owner=%s", owner_id, exc_info=True)

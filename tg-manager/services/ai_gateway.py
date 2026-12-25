@@ -145,6 +145,7 @@ class AiReply:
     output_tokens: int = 0
     latency_ms: int = 0
     limited: bool = False
+    privacy_blocked: bool = False
 
     @property
     def ok(self) -> bool:
@@ -366,7 +367,8 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
 async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
-               prefer_model: str = "", timeout: float = 25.0, share: str = "") -> AiReply:
+               prefer_model: str = "", timeout: float = 25.0,
+               local_only: bool = False, share: str = "") -> AiReply:
     """Один ответ модели на диалог в формате OpenAI ([{role, content}], первым —
     system). Никогда не кидает: неудача — AiReply с text=None и причинами.
 
@@ -374,6 +376,8 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
     каналов): у полосы своя меньшая доля, чтобы CRM хватало всегда."""
     if task not in TASKS:
         raise ValueError(f"неизвестная задача ИИ: {task}")
+    if local_only:
+        return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
     started = time.monotonic()
     reply = AiReply()
     allowed, info = await check_limit(owner_id, task)
@@ -449,10 +453,13 @@ def image_media_type(data: bytes) -> str:
 
 
 async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
-                         hint: str = "", timeout: float = 30.0) -> AiReply:
+                         hint: str = "", timeout: float = 30.0,
+                         local_only: bool = False) -> AiReply:
     """Описание картинки по-русски. Никогда не кидает: неудача — text=None.
 
     `hint` — подпись к картинке, если есть (помогает понять, о чём она)."""
+    if local_only:
+        return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
     reply = AiReply()
     started = time.monotonic()
     mt = image_media_type(data or b"")
@@ -520,11 +527,23 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
     return reply
 
 
+def local_model_available() -> bool:
+    """No verified in-process/local model is registered in this gateway.
+
+    External endpoints, including a provider labelled «local», are not proof
+    of local data residency. Do not enable a fallback for private material.
+    """
+    return False
+
+
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
                    temperature: float = 0.7, timeout: float = 25.0,
-                   share: str = "") -> Optional[str]:
+                   local_only: bool = False, share: str = "") -> Optional[str]:
     """Один промпт → текст или None. Для генераторов без диалога."""
+    if local_only:
+        # Fail closed before assembling a dialogue or entering any provider.
+        return None
     messages: list[dict] = []
     if system:
         messages.append({"role": "system", "content": system})

@@ -14,9 +14,7 @@
 
 Два места были хуже простой пустоты.
 
-* `purgeDeadAccounts` при упавшем запросе оставлял `cnt = 0` и печатал
-  «Мёртвых аккаунтов нет 👍» — приложение УТВЕРЖДАЛО факт, который не смогло
-  проверить.
+* Удаление по живому срезу аккаунтов отключено: число под фильтром не связывает набор строк.
 * Модалка «Уведомления ловца»: тумблеры висят на `onchange="saveVaultSettings()"`,
   а сохранение пишет ОБА значения разом. Упавшее чтение оставляло оба в
   «выключено»; касание одного тумблера выключало на сервере и второй — тот,
@@ -119,18 +117,6 @@ def test_failed_load_always_leaves_a_trace():
           "пункт «⚠️ … не загрузились» для выпадашки или toast(...). "
           "Настоящий запасной путь — в ALLOWED_SILENT, с объяснением."
     )
-
-
-def test_purge_dead_never_claims_a_fact_it_failed_to_check():
-    """«Мёртвых аккаунтов нет» — вывод, а не заглушка на случай ошибки."""
-    src = miniapp_source()
-    i = src.index("async function purgeDeadAccounts")
-    body, _ = _braced(src, src.index("{", i))
-    catch = body[body.index("} catch"):]
-    ok = catch[:catch.index("if (!cnt)")]
-    assert "return" in ok and "toast" in ok, (
-        "упавший запрос доходит до проверки `if (!cnt)` и печатает «Мёртвых "
-        "аккаунтов нет 👍» — непроверенное выдаётся за проверенное")
 
 
 def test_vault_toggles_refuse_to_save_what_they_never_read():

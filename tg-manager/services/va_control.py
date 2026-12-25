@@ -100,7 +100,7 @@ def audit_plan(profile: dict, plan: list[dict], recent: list[str], now: datetime
 
 
 def build(profile, strategy, refs, plan, recent, lessons, safe_accounts, operation,
-          decisions, sample_counts, *, now=None):
+          decisions, sample_counts, *, now=None, via_bot=False):
     now = now or datetime.now(UTC)
     effective = va_strategy.apply_strategy(profile, strategy)
     fields = knowledge(profile, strategy)
@@ -137,9 +137,11 @@ def build(profile, strategy, refs, plan, recent, lessons, safe_accounts, operati
          f"Проверено слотов: {len(plan)}. " + ("Конфликтов времени, тем и лимита продаж не найдено."
                                                if plan else "План ещё не сформирован."),
          "plan", "warning" if issues or not plan else "ok")
-    card("accounts", "Аккаунты для публикации", f"Доступно аккаунтов вне карантина: {len(safe_accounts)}. "
+    card("accounts", "Аккаунты для публикации",
+         "Публикует сам бот: он администратор этого канала, аккаунт не нужен." if via_bot else
+         f"Доступно аккаунтов вне карантина: {len(safe_accounts)}. "
          "Окончательные права и лимиты проверит исполнитель операции.",
-         "health", "ok" if safe_accounts else "warning")
+         "health", "ok" if safe_accounts or via_bot else "warning")
     if operation:
         card("operation", "Последняя операция публикации",
              f"№{operation['id']}: {op_status.label(operation['status'])}. "
@@ -187,8 +189,11 @@ async def load(pool, owner_id: int, channel_id: int) -> dict:
             "SELECT id,status FROM operation_queue WHERE owner_id=$1 AND id=$2",
             int(owner_id), int(profile["last_op_id"]),
         )
+    from services import va_bot_door
+    via_bot = not safe and await va_bot_door.ready(pool, owner_id, channel_id)
     return build(profile, strategy["settings"], refs, plan, recent, lessons, safe, operation,
-                 decisions, [{"pillar": r["pillar"], "posts": int(r["posts"])} for r in counts])
+                 decisions, [{"pillar": r["pillar"], "posts": int(r["posts"])} for r in counts],
+                 via_bot=via_bot)
 
 
 async def network_actions(pool, owner_id: int) -> list[dict]:
