@@ -23,8 +23,8 @@ function pending(url, method) { return requests.find(x=>!x.done && x.url===url &
 function answer(url, data, method='GET') {
   const q=pending(url,method); if(!q)throw Error('Missing '+method+' '+url); q.done=true; q.resolve(data);
 }
-function fail(url, method='GET') {
-  const q=pending(url,method); if(!q)throw Error('Missing '+method+' '+url); q.done=true; q.reject(Error('server unavailable'));
+function fail(url, method='GET', error=Error('server unavailable')) {
+  const q=pending(url,method); if(!q)throw Error('Missing '+method+' '+url); q.done=true; q.reject(error);
 }
 function push(sid) {
   document.querySelectorAll('.screen.show').forEach(x=>x.classList.remove('show'));
@@ -153,6 +153,38 @@ CASES = {
     }
     if(calls.filter(([url])=>url==='/api/miniapp/inbox/1/reply').length!==4)
       throw Error('unexpected retry');
+""",
+    "reply_confirmed_journal_scope": r"""
+    setupInbox();
+    const a=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await a;
+    const original='Одинаковый текст';
+    _ibEl('ibReplyText').value=original; _ibKeepDraft();
+    const send=sendInboxReply();
+    const b=openInboxThread(1); answer('/api/miniapp/inbox/2',{messages:[]}); await b;
+    const error=Object.assign(Error('synthetic server body'),{status:503,code:'delivery_record_unavailable'});
+    fail('/api/miniapp/inbox/1/reply','POST',error); await send;
+    if(!_ibEl('ibReplyReceipt').hidden||drafts.inbox_1!==original)
+      throw Error('partial receipt crossed peers or cleared draft');
+    _ibEl('ibReplyText').value=original; _ibKeepDraft();
+    const sendB=sendInboxReply();
+    answer('/api/miniapp/inbox/2/reply',{},'POST'); await sendB;
+    const again=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await again;
+    if(_ibEl('ibReplyReceipt').hidden)throw Error('lost partial receipt when returning to exact thread');
+    await sendInboxReply();
+    if(calls.filter(([url])=>url==='/api/miniapp/inbox/1/reply').length!==1)
+      throw Error('resubmitted delivered draft');
+    _ibRows[0].channels[0].bot_id=8;
+    const otherBot=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await otherBot;
+    if(!_ibEl('ibReplyReceipt').hidden)throw Error('receipt crossed selected bot');
+    const sendOther=sendInboxReply();
+    const req=pending('/api/miniapp/inbox/1/reply','POST');
+    if(JSON.parse(req.opt.body).bot_id!==8)throw Error('incorrect selected bot');
+    // Re-open the same peer and bot while the reply is in flight.
+    const refresh=openInboxThread(0); answer('/api/miniapp/inbox/1',{messages:[]}); await refresh;
+    fail('/api/miniapp/inbox/1/reply','POST',error); await sendOther;
+    if(_ibEl('ibReplyReceipt').hidden)throw Error('refreshed same thread missed receipt');
+    if(drafts.inbox_1!==original||notices.some(t=>t.includes('synthetic server body')))
+      throw Error('lost draft or echoed raw error');
 """,
     "reply_scope_retired": r"""
     setupInbox();

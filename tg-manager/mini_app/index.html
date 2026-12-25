@@ -11260,6 +11260,10 @@ async function _apiRaw(path, opts={}) {
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
     const error = new Error(msg);
     error.status = r.status;
+    if (r.status===503 && /^\/api\/miniapp\/inbox\/\d+\/reply$/.test(path)
+        && _j?.ok===false && _j.code==='delivery_record_unavailable'
+        && _j.delivery==='confirmed' && _j.journal==='unconfirmed')
+      error.code=_j.code;
     throw error;
   }
   if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();

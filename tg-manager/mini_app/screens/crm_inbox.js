@@ -24,6 +24,18 @@ function _ibScopeCurrent(scope) {
 }
 let _ibAiEpoch = 0;
 const _ibSending = new Set();
+// Только текущая область авторизации, без записи в хранилище устройства.
+const _ibConfirmed = new WeakMap();
+const _IB_JOURNAL_WARNING = 'Telegram подтвердил отправку ответа, но запись в журнале не подтверждена. Не отправляйте его повторно.';
+function _ibRelay(t) { return (t.channels || []).find(c=>c.source==='relay') || {}; }
+function _ibConfirmedReplies(scope,t,create=false) {
+  let byPeer=_ibConfirmed.get(scope);
+  if (!byPeer && create) _ibConfirmed.set(scope,byPeer=new Map());
+  const key=t.peer_user_id+':'+(_ibRelay(t).bot_id||0);
+  let replies=byPeer?.get(key);
+  if (!replies && create) byPeer.set(key,replies=new Set());
+  return replies;
+}
 function _ibListIsCurrent(epoch) {
   return epoch === _ibListEpoch && document.getElementById('s-inbox')?.classList.contains('show');
 }
@@ -264,6 +276,8 @@ async function openInboxThread(i) {
     if (canRelay) {
       out += '<div style="padding:0 16px 8px">' +
         '<div class="preset-row" id="ibQuick"></div>' +
+        '<p id="ibReplyReceipt" role="status" style="color:var(--hint)"'+
+          (_ibConfirmedReplies(scope,t)?.size?'':' hidden')+'>'+_IB_JOURNAL_WARNING+'</p>' +
         '<textarea id="ibReplyText" class="input-bc" rows="3" maxlength="4000" placeholder="Ответ через бота… (Ctrl+Enter — отправить)" style="width:100%" ' +
           'onkeydown="sendOnCtrlEnter(event, sendInboxReply)" oninput="_ibKeepDraft()">' + esc(loadDraft(_ibDraftKey(t))) + '</textarea>' +
         (typeof liveDictationControls === 'function' ? liveDictationControls('inbox') : '') +
@@ -493,10 +507,11 @@ async function sendInboxReply() {
   const text = original.trim();
   if (!t || !el || !text) { toast('Напишите ответ'); return; }
   if (_ibSending.has(t.peer_user_id)) return;
+  if (_ibConfirmedReplies(scope,t)?.has(text)) { toast('⚠️ '+_IB_JOURNAL_WARNING); return; }
   const uncertain = () => toast('⚠️ Отправка не подтверждена. Проверьте переписку перед повтором.');
   const epoch = _ibThreadEpoch;
   _ibSending.add(t.peer_user_id);
-  const relay = (t.channels || []).find(function (c) { return c.source === 'relay'; }) || {};
+  const relay = _ibRelay(t);
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
       method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0}),
@@ -510,8 +525,16 @@ async function sendInboxReply() {
     t.waiting = false;
     const i = _ibRows.indexOf(t);
     if (i >= 0 && _ibThreadIsCurrent(epoch) && el.value === original) openInboxThread(i);
-  } catch (_) {
-    if (sameOwner()) uncertain();
+  } catch (e) {
+    if (!sameOwner()) return;
+    if (e?.status===503 && e.code==='delivery_record_unavailable') {
+      _ibConfirmedReplies(scope,t,true).add(text);
+      if (_ibPeer && _ibConfirmedReplies(scope,_ibPeer)?.size) {
+        const warning=_ibEl('ibReplyReceipt');
+        if (warning) warning.hidden=false;
+      }
+      toast('⚠️ '+_IB_JOURNAL_WARNING);
+    } else uncertain();
   } finally {
     _ibSending.delete(t.peer_user_id);
   }
