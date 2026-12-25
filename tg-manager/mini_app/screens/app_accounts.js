@@ -773,8 +773,7 @@ function updateAccKpi(list, stats) {
   const spam   = (stats && stats.spamblock!=null)? stats.spamblock: list.filter(a=>a.acc_status==='spamblock').length;
   const banned = (stats && stats.banned!=null)   ? stats.banned   : list.filter(a=>a.acc_status==='banned').length;
   // ВНИМАНИЕ: это НЕ набор мёртвых статусов (ACC_DEAD_STATUSES), а более узкий
-  // набор «невоскрешаемых»: счётчик ведёт на массовое УДАЛЕНИЕ, и спам-блок
-  // сюда не входит — его снимает реабилитация, а не удаление аккаунта.
+  // набор статусов для отдельной проверки; спам-блок сюда не входит.
   const dead   = (stats && stats.dead!=null)     ? stats.dead     : list.filter(a=>['banned','deactivated','session_expired'].includes(a.acc_status)).length;
   // Простаивают из-за прокси. Запасной подсчёт по загруженной странице —
   // строго proxy_alive === false: непроверенный прокси мёртвым не считаем.
@@ -795,8 +794,6 @@ function updateAccKpi(list, stats) {
   // занимает место в и без того плотной строке.
   const pdc = document.querySelector('[data-filter="proxy_down"]');
   if (pdc) pdc.style.display = pdown > 0 ? '' : 'none';
-  const pb = document.getElementById('purgeDeadBtn');
-  if (pb) { pb.style.display = dead>0 ? 'block' : 'none'; el('purgeDeadN', dead); }
   // Кнопка массового сброса кулдауна. Видна только когда остывающие есть:
   // набор на сервере шире счётчика (там же риск-карантин), поэтому число в
   // подписи — нижняя граница, а точное «сброшено N из M» печатает сервер.
@@ -877,6 +874,7 @@ function _massSelCount() {
 }
 
 async function runAccMass(op) {
+  if (op==='delete'&&ACC_SEL_ALL_FILTERED) return toast('Отметьте аккаунты: срез не удаляется');
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
@@ -1545,10 +1543,16 @@ function buildAccDetail(d) {
 function accBusinessBotHtml(b, id) {
   if (!b) return '';
   const color = b.connected ? 'var(--green)' : 'var(--orange)';
-  return `<div class="acc-clearance" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
+  const n = Number(id);
+  const scopes = (b.scopes||[]).map(x=>`<button type="button" class="btn btn-s${x.key===b.scope?' btn-p':''}" style="margin:6px 6px 0 0" onclick="setAccBizScope(${n},'${escJs(x.key)}',this)">${esc(x.title)}</button>`).join('');
+  return `<div class="acc-clearance acc-bizbot" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
     <b>🤖 Бизнес-бот Infragram</b> · <span style="color:${color}">${esc(b.title||'')}</span>
     ${b.reason?`<br>${esc(b.reason)}`:''}
-    ${b.can_retry?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="retryAccBusinessBot(${Number(id)},this)">🔁 Подключить ещё раз</button>`:''}
+    ${(b.rights||[]).length?`<br>Может: ${esc(b.rights.join(', '))}`:''}
+    ${(b.extra_rights||[]).length?`<br><span style="color:var(--orange)">Лишние права: ${esc(b.extra_rights.join(', '))}. Менеджеру продаж они не нужны, их можно снять в настройках Telegram для бизнеса на аккаунте.</span>`:''}
+    ${b.connected&&scopes?`<br>Кого видит бот:<br>${scopes}`:''}
+    ${b.can_retry?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="retryAccBusinessBot(${n},this)">🔁 ${b.status==='off'||b.status==='disabled'?'Подключить снова':'Подключить ещё раз'}</button>`:''}
+    ${b.can_disconnect?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="offAccBusinessBot(${n},this)">⏸ Отключить на аккаунте</button>`:''}
   </div>`;
 }
 
@@ -1560,6 +1564,37 @@ async function retryAccBusinessBot(id, button) {
     if (r.op_id) pollOpResult(r.op_id, 'Подключение бизнес-бота');
   } catch(e) {
     toast('⚠️ '+errRu(e,'Не удалось поставить подключение'));
+    button.disabled = false;
+  }
+}
+
+function redrawAccBizBot(button, b, id) {
+  const box = button.closest('.acc-bizbot');
+  if (box && b) box.outerHTML = accBusinessBotHtml(b, id);
+}
+
+async function setAccBizScope(id, scope, button) {
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot/scope`, {method:'POST', body:JSON.stringify({scope})});
+    toast(r.op_id ? '🤖 Telegram применит выбор через минуту-другую.' : '🤖 Выбор сохранён.');
+    if (r.op_id) pollOpResult(r.op_id, 'Бизнес-бот: кого видит');
+    redrawAccBizBot(button, r.business_bot, id);
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось сохранить выбор'));
+    button.disabled = false;
+  }
+}
+
+async function offAccBusinessBot(id, button) {
+  if (!await askConfirm('Отключить бизнес-бота на этом аккаунте? Менеджер продаж перестанет отвечать его клиентам. Вернуть можно кнопкой «Подключить снова».')) return;
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot/off`, {method:'POST'});
+    toast(`⏸ Отключение поставлено в очередь (#${r.op_id}).`);
+    if (r.op_id) pollOpResult(r.op_id, 'Отключение бизнес-бота');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось отключить'));
     button.disabled = false;
   }
 }
