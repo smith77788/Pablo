@@ -19386,8 +19386,8 @@ function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' :
 // потеря. Не число — прочерк, а не «NaN»: сырой `Number(x).toLocaleString`
 // печатал NaN на пустой цене и на цене строкой.
 function exactNum(v, miss) {
-  const n = Number(v);
-  if (v === null || v === undefined || v === '' || !isFinite(n)) return miss === undefined ? '—' : miss;
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim()) ? Number(v) : NaN;
+  if (!Number.isFinite(n)) return miss === undefined ? '—' : miss;
   return n.toLocaleString('ru-RU');
 }
 function plural(n, one, few, many) {
@@ -19516,7 +19516,10 @@ function totalOf(d, rows) {
 function dtOf(ts) {
   // Ноль — это не 1 января 1970 года, а «времени нет»: так его присылают
   // и база, и Telegram. Печатать 01.01.1970 значит врать уверенно.
-  if (ts === null || ts === undefined || ts === '' || ts === 0 || ts === '0') return null;
+  if (typeof ts === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(ts);
+    if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > new Date(Date.UTC(+m[1], +m[2], 0)).getUTCDate()) return null;
+  } else if (!(ts instanceof Date) && !(typeof ts === 'number' && Number.isFinite(ts) && ts !== 0)) return null;
   const d = (ts instanceof Date) ? ts : new Date(typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts);
   return isNaN(d.getTime()) ? null : d;
 }
@@ -19533,6 +19536,10 @@ function ago(ts) {
   const _d = dtOf(ts);
   if (!_d) return '';
   const s=(Date.now()-_d)/1000;
+  if(s<0) {
+    const m = Math.ceil(-s/60);
+    return 'через '+(m<60 ? m+' мин' : m<1440 ? Math.floor(m/60)+' ч' : Math.floor(m/1440)+' дн');
+  }
   if(s<60) return 'только что';
   if(s<3600) return Math.floor(s/60)+' мин назад';
   if(s<86400) return Math.floor(s/3600)+' ч назад';

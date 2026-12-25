@@ -170,6 +170,7 @@ async def _money(pool, uid: int, days: int) -> dict | None:
             cur = str(r["currency"] or "RUB").upper()
             out["deals_by_currency"][cur] = float(r["total"] or 0)
             out["deals_won"] += int(r["n"] or 0)
+    out["complete"] = not isinstance(rows, BaseException) and not isinstance(deal_rows, BaseException)
     return out if ok else None
 
 
@@ -285,6 +286,8 @@ def fmt_money(money: dict | None) -> str:
                 f"{fmt_num(round(val))} {_CUR_SIGN.get(cur, cur)}" for cur, val in won))
         else:
             parts.append(f"сделки: {fmt_num(money['deals_won'])} выигранных")
+    if money.get("complete") is False:
+        parts.append("нет полных данных")
     return " · ".join(parts) if parts else "0"
 
 
