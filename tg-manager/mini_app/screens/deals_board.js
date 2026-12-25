@@ -123,6 +123,7 @@ function _dkScreen() {
 async function openDeals() {
   _dkScreen();
   push('s-deals');
+  try { crmAct('look', 's-deals'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await loadDealsBoard();
 }
 
@@ -260,7 +261,7 @@ function _dkRender() {
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
     const shown = col.cards.length + col.deals.length;
     const total = _dkCount(col);
-    return '<div class="dk-col" data-stage="' + esc(col.stage) + '">' +
+    return '<div class="dk-col crm-s-' + esc(col.stage) + '" data-stage="' + esc(col.stage) + '">' +
       '<div class="dk-colhdr" style="background:' + (DK_TONE[col.stage] || 'transparent') + ';border-radius:var(--radius-lg) var(--radius-lg) 0 0">' +
         '<div class="dk-colname">' + esc(col.label) + ' <span class="dk-cnt">' + num(total) + '</span>' +
           '<button class="dk-add icon-tap" aria-label="Добавить сделку в «' + esc(col.label) + '»" ' +
@@ -366,7 +367,7 @@ async function dkAnalytics(days) {
     '<div class="filter-chips" style="padding:0 16px 8px">' + chips + '</div>';
   if (a.history_since) {
     h += '<div class="field-note" style="padding:0 16px 8px">История переходов ведётся с ' +
-      esc(new Date(a.history_since).toLocaleDateString('ru-RU')) +
+      esc(dt(a.history_since,'d')) +
       '. Время в стадиях для более ранних сделок неизвестно и в расчёт не входит.</div>';
   } else {
     h += '<div class="field-note" style="padding:0 16px 8px">История переходов только начала вестись: ' +

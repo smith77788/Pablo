@@ -148,6 +148,9 @@ def detect() -> set[str]:
 
 # Делить нечего: объекты привязаны к процессу/циклу событий по своей природе.
 PROCESS_LOCAL: dict[str, str] = {
+    "services/ai_gateway.py:_RATIONED_LOG": (
+        "когда процесс последний раз писал в журнал штатный отказ ИИ по лимитам; "
+        "разойдётся между процессами — каждый пишет свою строку раз в окно, только журнал"),
     "services/notify_topics.py:_topic_locks": (
         "asyncio-замки создания темы уведомлений внутри процесса; между процессами "
         "дубль ловит ON CONFLICT в notification_topic_threads (худшее — пустая лишняя тема)"),
@@ -432,6 +435,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/shared_sessions.py:_db_mode": (
         "кэш режима из platform_settings; каждый процесс перечитывает раз в 30 с"),
     "services/shared_sessions.py:_db_owners": "то же — владельцы режима канарейки",
+    "services/shared_sessions.py:_soft": (
+        "мягкие держатели общих подключений этого процесса (keep_online): как и "
+        "_entries, подключение Telegram живёт только в своём процессе"),
     "services/shared_sessions.py:_db_read_at": "момент последнего чтения режима",
     "services/shared_sessions.py:_forced": (
         "переключатель флага для тестов; в проде флаг читается из окружения"),

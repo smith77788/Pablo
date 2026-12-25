@@ -85,6 +85,7 @@ async function openInbox(waiting) {
   const waitingOnly = _ibWaiting;
   _mountClassicScreen('s-inbox', '📥 Входящие', () => openInbox(), {titleId:true});
   push('s-inbox');
+  try { crmAct('look', 's-inbox'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
@@ -227,7 +228,7 @@ async function openInboxThread(i) {
           ';border-radius:12px;padding:8px 10px">' +
           '<div style="font-size:var(--fs-base);white-space:pre-wrap;word-break:break-word">' + esc(m.text || '') + '</div>' +
           '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">' + esc(m.channel || '') +
-            (m.at ? ' · ' + esc(new Date(m.at).toLocaleString('ru-RU')) : '') + '</div>' +
+            (m.at ? ' · ' + esc(dt(m.at)) : '') + '</div>' +
         '</div></div>';
     }).join('');
     out += '</div>';

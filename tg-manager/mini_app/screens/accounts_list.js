@@ -827,6 +827,7 @@ async function openAccount(accId) {
     const {first_name,username,phone} = d.account;
     txt('acd-name', esc(first_name || (username ? '@'+username : phone || 'Аккаунт #'+id)));
     txt('acd-body', buildAccDetail(d)
+        + '<div id="acdKeepOnline" style="padding:0 16px 10px"></div>'
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
     const body = document.getElementById('acd-body');
@@ -857,6 +858,7 @@ async function openAccount(accId) {
     const retained = () => seq === _accCardSequence &&
       STACK[cardDepth-1] === 's-accdetail' && authority();
     loadAccBanRisk(id, retained, session);
+    loadAccKeepOnline(id, retained, session);
     const photo = document.querySelector('#acd-body .profile-ava');
     _pruneAccAvatarPaint();
     if (photo && d.avatar_eligible === true) {
@@ -976,9 +978,8 @@ function _accSessWhen(ts) {
   // владелец читал это как время входа.
   const n = Number(ts);
   if (!n || !Number.isFinite(n)) return '';
-  const dt = new Date(n * 1000);
-  if (isNaN(dt.getTime())) return '';
-  try { return dt.toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+  // Печатает общая дверь `dt`: секунды эпохи она понимает сама.
+  try { return dt(n, {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 

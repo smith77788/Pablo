@@ -58,6 +58,7 @@ async function openMoneyFunnel(days) {
   _mfDays = _mfPickDays(days);
   _mfScreen();
   push('s-moneyfunnel');
+  try { crmAct('look', 's-moneyfunnel'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   const body = document.getElementById('s-moneyfunnel-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {

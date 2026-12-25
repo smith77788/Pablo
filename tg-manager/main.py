@@ -72,6 +72,7 @@ from bot.handlers import net_broadcast as net_bc_handler
 from bot.handlers import network_bulk as net_bulk_handler
 from bot.handlers import ranking as ranking_handler
 from bot.handlers import accounts as accounts_handler
+from bot.handlers import keep_online as keep_online_handler
 from bot.handlers import referral as referral_handler
 from bot.handlers import channel_ops as channel_ops_handler
 from bot.handlers import admin as admin_handler
@@ -626,6 +627,16 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)
+    # Проверка продавца пересылкой: /seller и ?start=seller. Держит состояние
+    # ожидания пересылки — раньше общих обработчиков текста.
+    from bot.handlers import seller_check as seller_check_handler
+    dp.include_router(seller_check_handler.router)
+    # Покупки из любого чата: гостевые сообщения главного бота.
+    from bot.handlers import net_search as net_search_handler
+    dp.include_router(net_search_handler.router)
+    # Все заказы покупателя у продавцов сети: /myorders и ?start=orders.
+    from bot.handlers import buyer_orders as buyer_orders_handler
+    dp.include_router(buyer_orders_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -687,6 +698,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     from bot.handlers import budget_radar as budget_radar_handler
     dp.include_router(budget_radar_handler.router)
     dp.include_router(accounts_handler.router)
+    dp.include_router(keep_online_handler.router)
     dp.include_router(referral_handler.router)
     dp.include_router(channel_ops_handler.router)
     dp.include_router(health_handler.router)
@@ -1429,6 +1441,8 @@ async def main() -> None:
     _allowed_updates = [
         "message", "callback_query", "inline_query",
         "chosen_inline_result", "pre_checkout_query",
+        # Покупки из любого чата: упоминание главного бота в чате, где его нет.
+        "guest_message",
         # «Хранилище» (Echo Vault): без этих типов Telegram НЕ доставит
         # business-апдейты и архив останется пустым.
         "business_connection", "business_message",
@@ -1628,6 +1642,10 @@ async def main() -> None:
             _resilient("shadowban_monitor", shadowban_monitor.run, pool, bot)
         )
         _spawn(_resilient("op_worker", op_worker.run, pool, bot))
+        # «Держать в сети» по режимам владельца — в том же процессе, что и
+        # op_worker: общее подключение аккаунта живёт в процессе.
+        from services import keep_online as _keep_online
+        _spawn(_resilient("keep_online", _keep_online.run, pool, bot))
         _spawn(
             _resilient("behavioral_engine", behavioral_engine.run, pool, bot)
         )

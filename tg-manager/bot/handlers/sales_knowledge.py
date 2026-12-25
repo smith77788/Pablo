@@ -55,6 +55,11 @@ async def _card(pool, owner_id: int, offset: int = 0) -> tuple[str, object]:
             f"Источник: {sc.SOURCE_LABEL.get(cand['source'], cand['source'])}\n\n"
             f"❓ {html.escape(cand['question'][:_PREVIEW])}\n\n"
             f"💬 {html.escape(answer[:_PREVIEW])}")
+    if cand.get("replay") == "win":
+        text += ("\n\n✅ <b>Проверено переигровкой:</b> с этим ответом клиент из "
+                 "сорвавшегося диалога купил.\n"
+                 f"Было: {html.escape((cand.get('replay_before') or '—')[:300])}\n"
+                 f"Стало: {html.escape((cand.get('replay_after') or '—')[:300])}")
     if cand["kind"] == "gap":
         kb.button(text="✍️ Ответить", callback_data=KnowledgeCb(action="answer", i=cand["id"]))
     else:

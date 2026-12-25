@@ -80,8 +80,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _FLOODED_SQL, _FOREIGN_SQL, _LOW_TRUST_SQL, _NO2FA_SQL,
-        ACCOUNT_FILTERS, ACCOUNT_STAGES, ACTIVE_ACC_SQL, _INTERNAL_ERROR,
-        _body_wants_platform_scope, _csv_resp, _err, _geo_code, _get_uid,
+        ACCOUNT_FILTERS, ACCOUNT_STAGES, ACTIVE_ACC_SQL, _body_wants_platform_scope, _csv_resp, _err, _geo_code, _get_uid,
         _json_resp, _obus, _proxy_display_host, _safe_count, _safe_fetch,
         _safe_fetchrow, _safe_fetchval, _text, _wants_platform_scope, log,
         alert_owner_drain, normalize_phone, read_upload, read_upload_text,
@@ -1131,6 +1130,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 changed = int(result.split()[-1])
                 return _json_resp({"ok": True, "count": changed, "stage": target_stage,
                                    "capped": capped})
+            if op == "keep_online":
+                # «Держать в сети» выбранным аккаунтам или всему срезу —
+                # чистое DB-действие, сам держатель — services/keep_online.
+                from services import keep_online as _ko
+                if admin:
+                    return _err("Режим «в сети» ставится только своим аккаунтам", 400)
+                modes = _ko.normalize_modes(body.get("modes"))
+                if modes is None or "modes" not in body:
+                    return _err("Выберите режимы: круглосуточно, днём, вечером или смешанный", 400)
+                changed = await _ko.set_modes(pool, uid, ids, modes)
+                return _json_resp({"ok": True, "count": changed, "selected": n,
+                                   "label": _ko.modes_label(modes), "capped": capped})
             if op == "detach_proxy":
                 # Снять прокси у выбранных аккаунтов — чтобы работать БЕЗ прокси
                 # (прямое соединение). Чистое DB-действие. После этого аккаунт
@@ -2488,7 +2499,9 @@ def setup_routes(app: web.Application, pool) -> None:
         code = http_status(receipt)
         if code == 500:
             log.error("%s uid=%d acc=%d: %s", name, uid, acc_id, receipt.message)
-            return _err(_INTERNAL_ERROR, 500)
+            # `receipt.message` — для журнала: это текст исполнителя, и он
+            # бывает английским. Владельцу — по-русски и про его аккаунт.
+            return _err("Действие над аккаунтом не выполнено.", 500)
         if not receipt.ok:
             return _err(receipt.message, code)
         return _json_resp(receipt.legacy_response())

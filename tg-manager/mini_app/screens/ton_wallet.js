@@ -134,7 +134,7 @@ function createTonWalletCore() {
       offset = data.offset + data.limit; more = data.has_more;
       const balance = formatTon(data.balance_nano);
       byId('tonPortfolio').innerHTML = `<div class="card"><h3>${esc(balance)} TON</h3><p>${esc(selected.network === 'testnet' ? 'Тестовая' : 'Основная')} сеть · публичный портфель</p>
-        <p>${esc(data.address)}</p><p class="hint">Источник: TONAPI · ${esc(new Date(data.updated_at).toLocaleString('ru-RU'))}</p>
+        <p>${esc(data.address)}</p><p class="hint">Источник: TONAPI · ${esc(dt(data.updated_at))}</p>
         <button class="btn btn-s" onclick="tonWalletRefresh()">Обновить</button><h3>NFT · показано ${items.length}</h3>
         ${items.length ? items.map(item => `<div class="card"><strong>${esc(item.name)}</strong><p>${esc(item.collection)}</p><p class="hint">${esc(item.address)}</p></div>`).join('') : '<p>На этой странице NFT не найдены</p>'}
         ${more ? '<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(tonWalletMore()))">Показать ещё NFT</button>' : ''}</div>`;

@@ -23,7 +23,7 @@ import pytest
 from datetime import datetime, timedelta, timezone
 
 from services import op_params_view as pv
-from tests.miniapp_source import api_function, js_function
+from tests.miniapp_source import api_function, js_function, shared_helpers_js
 
 # ── описание параметров (чистое) ──────────────────────────────────────────────
 
@@ -168,7 +168,8 @@ def test_finished_operation_shows_observed_attempt_window_not_cancel_time():
     names = ("_opSnapshotStamp", "_opSnapshotTiming", "_opDetTime", "_opDetActiveWait",
              "_opNowLine", "_opDuration", "_opClock", "_opLastEventHtml",
              "_opLogNum", "_opDetProgressStates", "_opDetLiveHtml")
-    script = "\n".join(js_function(name) for name in names) + r'''
+    # Время печатает общая дверь `dt` из index.html — берём её настоящий код.
+    script = shared_helpers_js() + "\n".join(js_function(name) for name in names) + r'''
 const assert=require('node:assert/strict');
 const esc=String,num=String;
 const a={id:5,lifecycle:'done',status:'done',

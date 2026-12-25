@@ -42,13 +42,13 @@
   "screens/clone_adapt.js": 7160,
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
-  "screens/community_builder.js": 41400,
+  "screens/community_builder.js": 42700,
   "screens/community_core.js": 5079,
   "screens/community_from_link.js": 2131,
   "screens/community_questions.js": 2217,
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
-  "screens/crm_clients.js": 14868,
+  "screens/crm_clients.js": 16384,
   "screens/crm_inbox.js": 6809,
   "screens/dashboard.js": 6261,
   "screens/deals_board.js": 10255,
@@ -61,7 +61,7 @@
   "screens/find_all.js": 3450,
   "screens/find_mine.js": 3472,
   "screens/fleet_live.js": 6269,
-  "screens/fleet_tools.js": 6887,
+  "screens/fleet_tools.js": 8000,
   "screens/flood_guard.js": 5786,
   "screens/flows.js": 10422,
   "screens/funnel_edit.js": 2029,
@@ -95,7 +95,7 @@
   "screens/notify_routes.js": 5729,
   "screens/notify_topics.js": 4473,
   "screens/op_cleanup.js": 9045,
-  "screens/op_detail_kit.js": 6392,
+  "screens/op_detail_kit.js": 6421,
   "screens/op_live_bar.js": 2126,
   "screens/osint_search.js": 3680,
   "screens/owner_telegram.js": 4376,
@@ -137,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1248000
+ "total": 1254000
 }

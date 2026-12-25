@@ -15,6 +15,7 @@ CHECK или NOT NULL и неверный формат значения тоже
 from __future__ import annotations
 
 import asyncio
+import errno
 from typing import NamedTuple
 
 import asyncpg
@@ -42,15 +43,58 @@ _BY_TYPE: tuple[tuple[tuple[type, ...], Reason], ...] = (
       asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError),
      Reason(503, "База данных не ответила вовремя — изменения не сохранены, "
                  "повторите через минуту", "db_unavailable")),
+    # Повтор здесь действительно помогает: две записи столкнулись за одну
+    # строку, и вторая попытка обычно проходит. Это ЕДИНСТВЕННЫЙ случай, где
+    # «повторите» — правда, а не отговорка.
+    ((asyncpg.DeadlockDetectedError, asyncpg.SerializationError),
+     Reason(503, "Две записи столкнулись за одни и те же данные — повторите, "
+                 "со второй попытки обычно проходит", "conflict_retry")),
     # Таймаут и обрыв соединения бывают и у базы, и у Telegram, и у прокси:
     # «база не ответила» на входе в аккаунт была бы неправдой.
     ((asyncio.TimeoutError, ConnectionError),
      Reason(503, "Сервис не ответил вовремя — повторите через минуту", "timeout")),
+    # Доступ: это НЕ поломка, и «Повторите позже» звало повторять то, что
+    # запрещено. Ни одного своего текста: фраза общая, потому что причина
+    # запрета бывает разной (чужая запись, роль сотрудника, тариф).
+    ((PermissionError,),
+     Reason(403, "Нет доступа к этой записи", "forbidden")),
 )
 
 
+def _external_service_reason(exc: BaseException) -> Reason | None:
+    """Внешний сервис не ответил — это не наша поломка.
+
+    aiohttp импортируется лениво и проверяется по имени класса: тянуть его в
+    модуль ради одной ветки незачем, а ловить голый OSError нельзя — под ним
+    же лежит и «кончилось место».
+    """
+    for cls in type(exc).__mro__:
+        if cls.__module__.startswith("aiohttp") and cls.__name__ == "ClientError":
+            return Reason(503, "Внешний сервис не ответил — повторите через минуту",
+                          "upstream")
+    return None
+
+
+def _no_space_reason(exc: BaseException) -> Reason | None:
+    """Кончилось место на диске: повторять бессмысленно, пока не освободят.
+
+    Общая фраза звала повторять ровно то, что гарантированно не выйдет.
+    """
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
+        return Reason(507, "На диске кончилось место — освободите его и повторите",
+                      "no_space")
+    return None
+
+
 def classify(exc: BaseException) -> Reason:
-    """Причина по типу исключения; неизвестное — общая фраза, 500."""
+    """Причина по типу исключения; неизвестное — общая фраза, 500.
+
+    Порядок важен: «кончилось место» — это OSError, и ConnectionError тоже,
+    поэтому частные случаи разбираются ДО общих веток таблицы.
+    """
+    special = _no_space_reason(exc) or _external_service_reason(exc)
+    if special is not None:
+        return special
     for types, reason in _BY_TYPE:
         if isinstance(exc, types):
             return reason
