@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 import asyncpg
 
-from services import op_status
+from services import farm_standing_op, op_status
 from services.factory_launch_receipts import FactoryLaunch, find_factory_receipt, lock_factory_launch
 
 log = logging.getLogger(__name__)
@@ -1537,6 +1537,23 @@ async def _lock_community_draft(conn, owner_id, params, sched) -> int | None:
     return None
 
 
+async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str) -> None:
+    """Новый проход фермы в её постоянной операции. Строку запер farm_standing_op.admit.
+
+    created_at — начало текущего прохода: по нему очередь справедлива к другим
+    операциям владельца, а список показывает строку на своём месте.
+    """
+    await conn.execute(
+        """UPDATE operation_queue
+              SET status='pending', params=$2::jsonb, label=$3, result=NULL,
+                  created_at=now(), started_at=NULL, finished_at=NULL, scheduled_for=NULL,
+                  done_items=0, error_msg=NULL, last_error=NULL, retry_count=0,
+                  revive_count=0, revive_mark=0, revive_total=0, acct_wait_since=NULL,
+                  notified_at=NULL, claimed_by=NULL, journal_pruned=FALSE,
+                  requires_approval=FALSE, pause_requested=FALSE
+            WHERE id=$1""", op_id, params_json, label)
+
+
 async def submit(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -1784,6 +1801,14 @@ async def submit(
              (params.keys() == {"job_id", "scheduled"} and params["scheduled"] is True))
     )
     farm_reused = False
+    # Проход фермы продолжает свою постоянную операцию, а не заводит новую
+    # (services/farm_standing_op.py). Отложенные, шаблонные и повторные
+    # постановки идут обычным путём.
+    farm_scope = None
+    farm_reopened = False
+    if (op_type in farm_standing_op.KEYS and sched is None and template_id is None
+            and max_retries is None and receipt_source_op_id is None):
+        farm_scope = farm_standing_op.scope(op_type, params)
 
     # Идемпотентность постановки. Двойной тап кнопки или retry клиента после
     # таймаута НЕ должны плодить дубль-операцию: 82 вызова submit() идут через
@@ -1910,7 +1935,15 @@ async def submit(
                     )
                     if active is not None:
                         op_id, reused, farm_reused = int(active), True, True
-                if not reused and not community_draft and dedup_window_sec and dedup_window_sec > 0:
+                if farm_scope is not None and not reused:
+                    admitted = await farm_standing_op.admit(conn, owner_id, op_type, farm_scope)
+                    if admitted is not None:
+                        op_id, farm_reopened = admitted
+                        reused = farm_reused = not farm_reopened
+                        if farm_reopened:
+                            await _reopen_farm_operation(conn, op_id, params_json, op_label)
+                if (not reused and not farm_reopened and not community_draft
+                        and dedup_window_sec and dedup_window_sec > 0):
                     dedup_identity = sensitive_params_fp or dedup_params_json
                     _dedup_statuses = _dedup_status_sql()
                     await conn.execute(
@@ -1944,7 +1977,7 @@ async def submit(
                     if existing is not None:
                         op_id = int(existing)
                         reused = True
-                if not reused:
+                if not reused and not farm_reopened:
                     # Some legacy retry surfaces deliberately insert no lineage
                     # into params. Honor their explicit source without changing
                     # dedup keys, worker target logic or journal inheritance.
@@ -2029,7 +2062,7 @@ async def submit(
         log.info(
             "operation_bus: дедуп повторного сабмита op_type=%s owner=%d "
             "(%s) → переиспользую op_id=%d",
-            op_type, owner_id, "активное задание Фермы" if farm_reused else f"окно {dedup_window_sec}с", op_id,
+            op_type, owner_id, "активная операция Фермы" if farm_reused else f"окно {dedup_window_sec}с", op_id,
         )
         # СЧЁТЧИК, А НЕ ТОЛЬКО ЛОГ. Дедуп, который не срабатывает ни разу,
         # снаружи выглядит ровно как работающий: защита на месте, тесты
@@ -2055,7 +2088,8 @@ async def submit(
             # It is already committed; the next regular scan still sees it.
             log.debug("operation_bus: optional Factory hint unavailable", exc_info=True)
     log.info(
-        "operation_bus: submitted op_id=%d op_type=%s owner=%d total_items=%d",
+        "operation_bus: " + ("reopened" if farm_reopened else "submitted")
+        + " op_id=%d op_type=%s owner=%d total_items=%d",
         op_id,
         op_type,
         owner_id,

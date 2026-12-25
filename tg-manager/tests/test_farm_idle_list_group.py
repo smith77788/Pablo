@@ -71,7 +71,8 @@ async def test_farm_idle_marker_comes_from_exact_owned_receipt(migrated_local_ds
         app = web.Application()
         mini_app_operations.setup_routes(app, pool)
         async with TestClient(TestServer(app)) as client:
-            resp = await client.get("/api/miniapp/operations", headers={
+            # Прошлые проходы список по умолчанию прячет: смотрим по типу.
+            resp = await client.get("/api/miniapp/operations?op_type=farm_tend,farm_create", headers={
                 "Authorization": "Bearer " + make_token(owner, token),
             })
             assert resp.status == 200
@@ -142,7 +143,7 @@ const OPS_ROWS=[
 let open=false;
 const document={querySelector:()=>open?{}:null};
 const txt=(id,v)=>{assert.equal(id,'opsList');h=v;}, num=String,esc=String,
-  _opLifeBadge=()=>['test',''], _opSnapshotTiming=()=>({wall:null}),
+  _opLifeBadge=()=>['test',''], _opFarmBadge=()=>null, _opFarmLine=()=>'', _opSnapshotTiming=()=>({wall:null}),
   opCanRetryTargets=()=>false,opCanRetry=()=>false,
   _renderOpsSelBar=()=>{},renderOpsLoadMore=()=>{};
 renderOps();
