@@ -146,3 +146,43 @@
 /* «Клон и адаптация»: пояснение под шапкой без [data-section] не имело стиля
    вовсе — текст 15 px от края экрана. */
 .sec-desc{font-size:var(--fs-sm);line-height:1.4;color:var(--hint);margin:-2px 0 8px;padding:0 16px}
+
+/* Партия 3 (25.12.2026). «Активность по часам» без данных держала пустой
+   холст 120 px над строкой «Нет данных». */
+div:has(> #audHeatmapEmpty:not([style*="none"])) > #audHeatmap{display:none}
+/* «Здоровье»: десять счётчиков в две колонки — пять рядов на весь экран. */
+#healthStats{grid-template-columns:repeat(3,minmax(0,1fr)) !important;gap:8px !important}
+/* Списки внутри экрана с id-обёрткой (бот → «Активность ресурсов», «Охрана
+   чатов», «Проверка регистрации»…) рисовали карточки и «Показать ещё» от края
+   до края: у обёртки с id нет общего отступа 16 px. */
+:is(.sb,.sub-sb) > div[id]:not([class]):not([style]) > .card{margin-left:16px !important;margin-right:16px !important}
+:is(.sb,.sub-sb) > div[id]:not([class]):not([style]) > .btn[style*="width:100%"]{width:calc(100% - 32px) !important;margin-left:16px !important;margin-right:16px !important}
+#botList.bc-grid{display:grid;gap:6px;padding:0 16px}
+#acchanTools{padding-left:16px !important;padding-right:16px !important}
+#gpTargetFilter{margin:8px 16px}
+/* «Конкуренты»: три кнопки строки (Парсер, метка, удалить) переносились
+   столбиком, и каждая строка вырастала до 100 px. */
+#compList .li-right{flex-wrap:nowrap;gap:4px}
+/* «Каналы»: строка «Ссылки Фермы не загрузились» с кнопкой стояла у самого края. */
+#chFarmPins:has(> p[role=status]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 16px 8px}
+#chFarmPins > p[role=status]{margin:0}
+/* Обёртка с id, которая сама держит отступ 16 px («Пульс-отчёт», «Конструктор»),
+   получала ещё 16 px у вложенного списка и заголовка — вдвое от края. */
+:is(.sb,.sub-sb) > div[id]:not([class]):is([style*="padding:0 16px"],[style*="margin:0 16px"]) > .lst{margin-left:0;margin-right:0}
+:is(.sb,.sub-sb) > div[id]:not([class]):is([style*="padding:0 16px"],[style*="margin:0 16px"]) > .sec{padding-left:0;padding-right:0}
+/* Кнопки в правом краю строки — обычно один значок (пауза, удалить, изменить).
+   Общий минимум ширины 88 px делал из значка широкую плашку и сжимал текст
+   строки в столбик («Перехват ключей», «Экосистемы», карандаш у контактов). */
+:is(.row-right,.li-right) > .btn{min-width:36px}
+/* «Лента ресурсов»: строка «Показано N из M» над карточками стояла у края. */
+#rfBody > p:first-child{margin:4px 16px 8px;font-size:var(--fs-sm);color:var(--hint)}
+/* Карточка в сетке (inline display:grid — «Статистика бота» и подобные) несла
+   боковые отступы списка 16 px и сжималась вдвое уже ячейки. */
+[style*="display:grid"] > .card{margin-left:0 !important;margin-right:0 !important}
+/* Список внутри поля формы («Новая папка» → «Свои каналы») уже стоит в отступе
+   поля; собственные 16 px сдвигали его вдвое от края. */
+.field > .lst{margin-left:0;margin-right:0}
+/* A/B-эксперимент: плашка вердикта и строка бота лежали от края до края. */
+#expdetailBody > .li{margin-left:16px;margin-right:16px}
+/* Заметка бота: текст ошибки прижимался к левому краю экрана. */
+#noteErr{padding:0 16px}
