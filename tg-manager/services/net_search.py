@@ -115,3 +115,29 @@ async def set_in_search(pool, owner_id: int, on: bool) -> None:
         "INSERT INTO seller_public(owner_id, in_search, updated_at) VALUES($1,$2,now()) "
         "ON CONFLICT (owner_id) DO UPDATE SET in_search=$2, updated_at=now()",
         int(owner_id), bool(on))
+
+
+async def inline_results(pool, text: str, limit: int = LIMIT) -> list:
+    """Те же предложения сети как inline-результаты: «@бот пуховик до 5000» в начале
+    сообщения в любом чате. Работает без гостевого режима."""
+    query = parse(text)
+    if not query["words"]:
+        return []
+    items = await search(pool, query, limit)
+    from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
+                               InlineQueryResultArticle, InputTextMessageContent)
+    from services.bot_sales_persona import format_price
+    out = []
+    for it in items:
+        text_one, rows = render(query, [it], "")
+        price = format_price(int(it["price_cents"] or 0), it.get("currency") or "USD")
+        shop = it.get("shop") or it.get("bot_username") or "магазин"
+        out.append(InlineQueryResultArticle(
+            id=f"net{it['id']}", title=f"🛍 {it['name'][:50]} — {price}",
+            description=f"{shop}{', ' + it['city'] if it.get('city') else ''} · сеть Infragram",
+            input_message_content=InputTextMessageContent(message_text=text_one,
+                                                          parse_mode="HTML"),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=b["text"], url=b["url"]) for b in row]
+                for row in rows])))
+    return out
