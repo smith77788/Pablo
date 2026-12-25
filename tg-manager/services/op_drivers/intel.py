@@ -145,10 +145,14 @@ async def _journal_parse(pool, op_id: int, source_ref: str, result: dict, kind: 
     else:
         await _w._journal_write(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-            "VALUES($1,1,$2,$3,$4,$5)",
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+            "VALUES($1,1,$2,$3,$4,$5,$6)",
             int(op_id), source_ref, status, message,
             (int(acc_id) if acc_id else None),
+            # Остановил владелец — «выключено»; обрыв — по тексту причины
+            # (FloodWait и т.п.), иначе «исход неизвестен».
+            (_outcomes.DISABLED if status == "skip"
+             else (_outcomes.classify_message(message) or _outcomes.OUTCOME_UNKNOWN)),
             log_ctx=f"[parse_journal op={op_id}]", where="parse_audience",
         )
 

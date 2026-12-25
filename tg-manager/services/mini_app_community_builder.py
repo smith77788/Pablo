@@ -21,7 +21,7 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetchval, log
+    from services.mini_app_api import _err, _get_uid, _json_resp, _safe_fetchval, log
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
