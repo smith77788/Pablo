@@ -244,7 +244,11 @@ def test_slang_probe_sees_known_examples_and_spares_username():
     assert not _SLANG.search('"Введите юзернейм (без @)"')
 
 
-_BARE_USERNAME = re.compile(r"(?<![@_\w/.])[Uu]sername(?![_\w(=])")
+# «{username}» — не английское слово в подписи, а ОБРАЗЕЦ подстановки,
+# который владелец вписывает в текст приветствия как есть (/welcome). То же,
+# что и «@username» в примерах ввода: переводить его нельзя, иначе подстановка
+# перестанет работать. Поэтому фигурная скобка слева исключает совпадение.
+_BARE_USERNAME = re.compile(r"(?<![@_{\w/.])[Uu]sername(?![_\w(=}])")
 
 
 def _russian_literal_parts(src: str):
@@ -291,6 +295,13 @@ def test_username_probe_sees_a_known_example():
     src = 'kb.button(text="⏭ Без username")\nx = f"Юзер @{username} — пример @username"\n'
     hits = [part for _, part in _russian_literal_parts(src) if _BARE_USERNAME.search(part)]
     assert hits == ['"⏭ Без username"']
+
+
+def test_username_probe_spares_a_substitution_sample():
+    """Образец подстановки в фигурных скобках — не английское слово."""
+    src = 'x = "приветствие ({username}, {name}, {chat})"\n'
+    hits = [part for _, part in _russian_literal_parts(src) if _BARE_USERNAME.search(part)]
+    assert hits == [], "образец подстановки принят за английское слово"
 
 
 _ENGLISH_LABELS = re.compile(
