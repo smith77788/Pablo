@@ -13607,6 +13607,7 @@ const BOT_GRADS = [
 const BOT_PAGE = 500;           // шаг «загрузить ещё»
 let BOT_OFFSET = 0;             // сколько уже загружено (следующая страница)
 let BOT_TOTAL = 0;              // сколько всего у пользователя (серверный счёт)
+let BOT_COUNTS = null;          // срезы по ВСЕМУ парку: {total, ok, off, problem, attention}
 let BOT_LOADING = false;
 let BOT_SEARCH = '';
 let BOT_FILTER = 'all';
