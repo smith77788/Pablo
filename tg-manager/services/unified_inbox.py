@@ -291,7 +291,8 @@ async def _safe(pool, q, *a):
 
 
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
-                       limit: int = 100) -> dict:
+                       limit: int = 100, offset: int = 0,
+                       source: str | None = None) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -364,8 +365,34 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # же живут бот и исполнитель операций.
     all_threads = await asyncio.to_thread(
         merge_threads, fleet, vault, bots, contacts, limit=100_000, relay=relay)
-    threads = ([t for t in all_threads if t["waiting"]] if only_waiting
-               else all_threads)[: max(1, int(limit))]
+    # Цена страницы: слияние идёт по ВСЕМ разговорам владельца на каждый
+    # запрос, поэтому догрузка стоит столько же, сколько первая страница
+    # (~0,3 с на 30 000). Это сознательный размен: без смещения часть
+    # переписки была недостижима вовсе. Если догрузка станет частой, следующий
+    # шаг — курсор по (last_at, peer_user_id), а не ещё один проход.
+    # Страница, а не первая сотня навсегда. Экран писал «Все · 30 000» и
+    # показывал сто разговоров: до сто первого нельзя было добраться никаким
+    # действием, а поиск по экрану шёл по тем же ста. Слияние всё равно идёт
+    # по всем разговорам владельца, поэтому смещение здесь — просто срез.
+    picked = ([t for t in all_threads if t["waiting"]] if only_waiting
+              else all_threads)
+    # Срез по источнику: «покажи тех, кто пишет ботам-продавцам». Источники
+    # уже лежат в разговоре (`channels`), а экран показывал их только
+    # подписью — отобрать по ним было нечем. Слияние всё равно идёт по всем
+    # разговорам, поэтому отбор здесь честный, а не по загруженной странице.
+    src = str(source or "").strip().lower()
+    if src in SOURCE_LABEL:
+        picked = [t for t in picked
+                  if any(c.get("source") == src for c in (t.get("channels") or []))]
+    else:
+        src = ""
+    by_source = {key: 0 for key in SOURCE_LABEL}
+    for t in ([x for x in all_threads if x["waiting"]] if only_waiting else all_threads):
+        for key in {c.get("source") for c in (t.get("channels") or [])}:
+            if key in by_source:
+                by_source[key] += 1
+    off = max(0, int(offset or 0))
+    threads = picked[off: off + max(1, int(limit))]
     for t in threads:
         if "last_text_enc" in t:
             enc = t.pop("last_text_enc")
@@ -374,6 +401,14 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     return {
         "threads": [_iso(t) for t in threads],
         "total": len(all_threads),
+        # Итог ТЕКУЩЕГО среза: под вкладкой «Ждут ответа» строка «показано 100
+        # из 30 000» звала бы догружать отвеченные.
+        "shown_total": len(picked),
+        "source": src,
+        "by_source": by_source,
+        "source_labels": dict(SOURCE_LABEL),
+        "offset": off,
+        "has_more": off + len(threads) < len(picked),
         "waiting": sum(1 for t in all_threads if t["waiting"]),
         "unread": sum(t["unread"] for t in all_threads),
     }

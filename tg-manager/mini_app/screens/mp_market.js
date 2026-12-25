@@ -17,6 +17,16 @@ let MP_TAB = 'catalog', MP_ITEMS = [], MP_OFFSET = 0, MP_MAYBE_MORE = false,
     MP_LOADING = false;
 // Состояние магазина одним объектом: в первое открытие уходит одно имя.
 const MPS = { sort: 'rating', orders: [], fav: [] };
+// Срез вкладки «Заказы» и числа по состояниям (с сервера, по всем заказам).
+MPS.ostatus = '';
+MPS.ocounts = null;
+MPS.ostatusRu = null;
+// «Что закрывает услуга» — словарь с сервера (provider_marketplace.RESOURCE_KIND_RU).
+// Поля с этим в форме поставщика не было вовсе: экран слал пустую строку из
+// несуществующего поля mpSrvKind, и срез каталога по потребности стоял
+// мёртвым, хотя ручка его принимает (`?kind=`).
+let MP_KINDS_RU = null;
+let MP_KIND = '';
 const MP_LIMIT = 30;
 
 const MP_CAT_RU = {
@@ -68,26 +78,39 @@ async function loadMpMarket(more) {
       p.set('limit', MP_LIMIT);
       p.set('offset', MP_OFFSET);
       if (MP_CAT) p.set('category', MP_CAT);
+      if (MP_KIND) p.set('kind', MP_KIND);
       if (MP_Q) p.set('q', MP_Q);
       p.set('sort', MPS.sort);
       const d = await api('/api/miniapp/mp/catalog?' + p.toString());
       const items = listOf(d, 'items');
+      if (d.kinds_ru && typeof d.kinds_ru === 'object') MP_KINDS_RU = d.kinds_ru;
       MP_ITEMS = MP_ITEMS.concat(items);
       MP_OFFSET = MP_ITEMS.length;
       MP_PAGE = d.page || null;
       MP_MAYBE_MORE = !!(MP_PAGE && MP_PAGE.has_more);
     } else if (MP_TAB === 'orders') {
       if (!more) MPS.orders = [];
-      const d = await api('/api/miniapp/mp/orders?limit=30&offset=' + MPS.orders.length);
+      const d = await api('/api/miniapp/mp/orders?limit=30&offset=' + MPS.orders.length
+        + (MPS.ostatus ? '&status=' + encodeURIComponent(MPS.ostatus) : ''));
       MPS.orders = MPS.orders.concat(listOf(d, 'items'));
       MPS.opage = d.page || null;
+      // Срезы считает сервер по ВСЕМ заказам, а слова состояний приходят
+      // оттуда же, откуда подписан сам заказ (mp_shop.STATUS_RU): своего
+      // словаря состояний заказа на экране не заводим.
+      if (d.counts) MPS.ocounts = d.counts;
+      if (d.status_ru) MPS.ostatusRu = d.status_ru;
     } else if (MP_TAB === 'mine') {
       MP_MINE = listOf(await api('/api/miniapp/mp/mine'), 'providers');
       MP_DETAIL = null;
     } else if (MP_TAB === 'admin') {
       MP_ADMIN = listOf(await api('/api/miniapp/mp/admin/providers'), 'providers');
       MPS.adm = await api('/api/miniapp/mp/admin/shop');
-      MPS.adm.list = listOf(await api('/api/miniapp/mp/orders?role=admin&status=disputed&limit=50'), 'items');
+      // Очередь споров — это деньги, которые кто-то ждёт: до пятьдесят
+      // первого спора раньше нельзя было добраться никак, хотя их число
+      // стояло рядом в заголовке.
+      const _adm = await api('/api/miniapp/mp/orders?role=admin&status=disputed&limit=50');
+      MPS.adm.list = listOf(_adm, 'items');
+      MPS.adm.total = (_adm.page && _adm.page.total != null) ? _adm.page.total : null;
     }
     if (MP_TAB !== 'home' && !more) _mpV().mpMeLoad();
     _mpRender();
@@ -104,6 +127,7 @@ function mpTab(tab) {
 }
 function mpMore() { loadMpMarket(true); }
 function mpSetCat(c) { MP_CAT = (MP_CAT === c) ? '' : c; loadMpMarket(); }
+function mpSetKind(k) { MP_KIND = (MP_KIND === k) ? '' : k; MP_TAB = 'catalog'; loadMpMarket(); }
 function mpSearch(q) { MP_Q = String(q || '').trim(); MP_TAB = 'catalog'; MPS.item = null; loadMpMarket(); }
 
 async function mpOpenProvider(pid) {
@@ -206,6 +230,21 @@ async function mpRevokeKey(pid, kid) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось отозвать ключ')); }
 }
 
+async function mpAdmDisputesMore() {
+  const a = MPS.adm || {};
+  const have = listOf(a, 'list');
+  try {
+    const d = await api('/api/miniapp/mp/orders?role=admin&status=disputed&limit=50&offset=' + have.length);
+    const add = listOf(d, 'items');
+    const known = new Set(have.map(x => String(x.id)));
+    MPS.adm.list = have.concat(add.filter(x => !known.has(String(x.id))));
+    MPS.adm.total = add.length
+      ? ((d.page && d.page.total != null) ? d.page.total : null)
+      : MPS.adm.list.length;
+    _mpRender();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить споры')); }
+}
+
 async function mpAdminStatus(pid, status) {
   if (!await askConfirm('Поставщик: ' + mpStatusRu(status) + '?')) return;
   try {
@@ -254,11 +293,18 @@ function _mpCatalog() {
     <div class="lf-chips" role="group" aria-label="Категории">` +
     cats.map(c => `<span class="chip${MP_CAT === c ? ' on' : ''}" role="button" tabindex="0" ` +
       `onclick="mpSetCat('${escJs(c)}')">${esc(mpCatRu(c))}</span>`).join('') + `</div>` +
+    // Срез «что закрывает»: ручка принимала его с самого начала, а нажать было
+    // негде. Показываем только когда словарь приехал с сервера.
+    (MP_KINDS_RU ? `<div class="lf-chips" role="group" aria-label="Что нужно закрыть">`
+      + Object.keys(MP_KINDS_RU).filter(k => k).map(k =>
+        `<span class="chip${MP_KIND === k ? ' on' : ''}" role="button" tabindex="0" `
+        + `onclick="mpSetKind('${escJs(k)}')">${esc(MP_KINDS_RU[k])}</span>`).join('')
+      + `</div>` : '') +
     `<div style="margin:0 16px 10px">` + UI.segmented([
       { value: 'rating', label: '⭐ Рейтинг' }, { value: 'price', label: 'Дешевле' },
       { value: 'popular', label: 'Хиты' }, { value: 'new', label: 'Новые' }], MPS.sort, 'mpSort') + `</div>`;
   if (!MP_ITEMS.length) {
-    return filters + ((MP_CAT || MP_Q)
+    return filters + ((MP_CAT || MP_KIND || MP_Q)
       ? empty('🔍', 'Ничего не найдено', 'По этому запросу услуг нет. Снимите отбор или поищите иначе.',
               { label: '✖️ Сбросить отбор', fn: 'mpResetFilters()' })
       : empty('🛒', 'Каталог пуст', 'Проверенных поставщиков пока нет. Если вы продаёте услуги — зарегистрируйтесь во вкладке «Я поставщик».'));
@@ -272,7 +318,17 @@ function _mpCatalog() {
   }) + '</div>';
 }
 
-function mpResetFilters() { MP_CAT = ''; MP_Q = ''; loadMpMarket(); }
+function mpResetFilters() { MP_CAT = ''; MP_KIND = ''; MP_Q = ''; loadMpMarket(); }
+
+// Варианты «что закрывает услуга» — из словаря с сервера. Пока он не приехал,
+// поля не выдумываем: пустой выбор честнее выдуманного списка.
+function mpKindOptions(selected) {
+  const src = MP_KINDS_RU || {};
+  const keys = Object.keys(src);
+  if (!keys.length) return '<option value="">Не указано</option>';
+  return keys.map(k => `<option value="${esc(k)}"${(selected || '') === k ? ' selected' : ''}>`
+    + `${esc(k ? 'Закрывает: ' + src[k] : src[k])}</option>`).join('');
+}
 
 function _mpMine() {
   const cats = Object.keys(MP_CAT_RU);
@@ -318,7 +374,9 @@ function _mpProviderDetail() {
       <div style="display:flex;align-items:center;gap:10px">
         <div class="li-body">
           <div class="li-name">${esc(String(s.title || ''))}${s.is_active ? '' : ' <span style="color:var(--hint);font-size:var(--fs-sm)">(скрыта)</span>'}</div>
-          <div class="li-sub">${esc([mpCatRu(s.category), mpPrice(s.price_cents, s.currency, s.unit)].filter(Boolean).join(' · '))}</div>
+          <div class="li-sub">${esc([mpCatRu(s.category),
+            (MP_KINDS_RU && s.resource_kind) ? 'закрывает: ' + MP_KINDS_RU[s.resource_kind] : '',
+            mpPrice(s.price_cents, s.currency, s.unit)].filter(Boolean).join(' · '))}</div>
         </div>
         <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="mpToggleService(${Number(s.id)},${s.is_active ? 'false' : 'true'},${Number(p.id)})">${s.is_active ? 'Скрыть' : 'Показать'}</button>
       </div>
@@ -332,7 +390,8 @@ function _mpProviderDetail() {
     <summary style="font-weight:600;cursor:pointer">➕ Добавить услугу</summary>
     <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
       <input id="mpSrvTitle" class="inp" placeholder="Название услуги" maxlength="120">
-      <select id="mpSrvCat" class="inp">${cats.map(c => `<option value="${esc(c)}">${esc(mpCatRu(c))}</option>`).join('')}</select>
+      <select id="mpSrvCat" class="inp" aria-label="Категория услуги">${cats.map(c => `<option value="${esc(c)}">${esc(mpCatRu(c))}</option>`).join('')}</select>
+      <select id="mpSrvKind" class="inp" aria-label="Что закрывает услуга">${mpKindOptions()}</select>
       <div style="display:flex;gap:8px">
         <input id="mpSrvPrice" class="inp" placeholder="Цена, напр. 9.90" style="flex:1">
         <input id="mpSrvUnit" class="inp" placeholder="за что: шт, 1000" style="flex:1">
@@ -483,6 +542,38 @@ async function mpSetMode(mode) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить')); }
 }
 
+// Заказы покупателей у поставщика: страница и её остаток. Раньше строка
+// «Показано 20 из 134» стояла БЕЗ кнопки (UI.more звали без fn), то есть
+// поставщик видел только первые двадцать заказов и дотянуться до остальных не
+// мог ничем: ни среза, ни поиска на этом экране нет.
+MPS.prov = { pid: 0, orders: [], total: null };
+
+async function mpProviderOrdersMore(pid) {
+  const want = Number(pid) || MPS.prov.pid;
+  try {
+    const o = await api('/api/miniapp/mp/orders?role=provider&provider_id=' + Number(want)
+      + '&limit=20&offset=' + MPS.prov.orders.length);
+    const add = listOf(o, 'items');
+    const known = new Set(MPS.prov.orders.map(x => String(x.id)));
+    MPS.prov.orders = MPS.prov.orders.concat(add.filter(x => !known.has(String(x.id))));
+    if (o.page && o.page.total != null) MPS.prov.total = o.page.total;
+    if (!add.length) MPS.prov.total = MPS.prov.orders.length;
+    _mpRenderProviderOrders();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить заказы')); }
+}
+
+function _mpRenderProviderOrders() {
+  const box = document.getElementById('mpProvOrders');
+  if (!box) return;
+  const orders = MPS.prov.orders;
+  box.innerHTML = orders.length
+    ? '<div class="lst">' + orders.map(x => _mpV()._mpOrderRow(x)).join('') + '</div>'
+      + '<div style="margin:6px 16px">' + UI.more({ shown: orders.length,
+        total: MPS.prov.total, fn: 'mpProviderOrdersMore(' + Number(MPS.prov.pid) + ')',
+        allLabel: 'Показаны все заказы' }) + '</div>'
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Заказов пока нет.</div>';
+}
+
 async function mpShopLoad(pid) {
   const box = document.getElementById('mpShop');
   if (!box) return;
@@ -528,12 +619,11 @@ async function mpShopLoad(pid) {
       esc(mpPrice(x.amount_cents, 'USD', '') + ' — ' + ({ pending: 'ждёт', paid: 'выплачено', rejected: 'отклонено' }[x.status] || x.status)
         + (x.admin_note ? ' (' + x.admin_note + ')' : ''))).join('<br>') + '</div>';
   }
-  h += '<div class="sec">🧾 Заказы покупателей</div>' + (orders.length
-    ? '<div class="lst">' + orders.map(x => _mpV()._mpOrderRow(x)).join('') + '</div>'
-      + '<div style="margin:6px 16px">' + UI.more({ shown: orders.length,
-        total: o.page && o.page.total != null ? o.page.total : null, allLabel: 'Показаны все заказы' }) + '</div>'
-    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Заказов пока нет.</div>');
+  MPS.prov = { pid: Number(pid), orders: orders,
+               total: (o.page && o.page.total != null) ? o.page.total : null };
+  h += '<div class="sec">🧾 Заказы покупателей</div><div id="mpProvOrders"></div>';
   box.innerHTML = h;
+  _mpRenderProviderOrders();
 }
 
 // ── Площадка: рубильники, комиссия, споры, выплаты ──────────────────────────
@@ -657,11 +747,41 @@ function _mpV() {
       <span class="chev">›</span></div>`;
   }
 
+  // Чипы состояний: один плоский список прятал «спор» и «ждёт оплаты» за
+  // прокруткой, хотя срез ручка умеет давно. Пустой срез не показываем, кроме
+  // включённого — иначе снять его будет нечем.
+  function _mpOrderChips() {
+    const c = MPS.ocounts;
+    if (!c) return '';
+    const names = MPS.ostatusRu || {};
+    const keys = Object.keys(c).filter(k => Number(c[k]) > 0 || MPS.ostatus === k);
+    if (!keys.length) return '';
+    const all = Object.keys(c).reduce((n, k) => n + Number(c[k] || 0), 0);
+    const chip = (k, lbl, n) => '<span class="lf-chip' + (MPS.ostatus === k ? ' on' : '')
+      + '" role="button" tabindex="0" aria-pressed="' + (MPS.ostatus === k)
+      + '" onclick="_mpV().mpOrderFilter(\'' + escJs(k) + '\')">' + esc(lbl) + ' ' + num(n) + '</span>';
+    return '<div class="lf-chips" role="group" aria-label="Состояние заказа" style="margin:0 16px 8px">'
+      + chip('', 'Все', all)
+      + keys.sort().map(k => chip(k, names[k] || k, c[k])).join('') + '</div>';
+  }
+
+  function mpOrderFilter(st) {
+    if (MPS.ostatus === st) return;
+    MPS.ostatus = st;
+    MPS.orders = [];
+    loadMpMarket();
+  }
+
   function _mpOrders() {
+    const chips = _mpOrderChips();
     if (!MPS.orders.length) {
-      return empty('🧾', 'Покупок пока нет', 'Выберите услугу в каталоге — купленное появится здесь вместе с выданными данными.');
+      return chips + (MPS.ostatus
+        ? empty('🔍', 'В этом состоянии заказов нет',
+                'Снимите срез, чтобы увидеть остальные покупки.',
+                {label: 'Показать все', fn: '_mpV().mpOrderFilter(\'\')'})
+        : empty('🧾', 'Покупок пока нет', 'Выберите услугу в каталоге — купленное появится здесь вместе с выданными данными.'));
     }
-    return '<div class="lst">' + MPS.orders.map(x => _mpOrderRow(x)).join('') + '</div>'
+    return chips + '<div class="lst">' + MPS.orders.map(x => _mpOrderRow(x)).join('') + '</div>'
       + '<div style="margin:10px 16px">' + UI.more({ shown: MPS.orders.length,
         total: MPS.opage && MPS.opage.total != null ? MPS.opage.total : null,
         fn: 'mpMore()', allLabel: 'Показаны все покупки' }) + '</div>';
@@ -776,7 +896,9 @@ function _mpV() {
       <button class="btn btn-s" onclick="_mpV().mpAdmSave()">Сохранить</button></div>`;
     h += '<div class="sec">⚖️ Споры' + (a.disputes ? ' — ' + num(a.disputes) : '') + '</div>'
       + (list.length ? '<div class="lst">' + list.map(x => _mpOrderRow(x)).join('') + '</div>'
-        + '<div style="margin:6px 16px">' + UI.more({ shown: list.length, total: a.disputes, allLabel: 'Показаны все споры' }) + '</div>'
+        + '<div style="margin:6px 16px">' + UI.more({ shown: list.length,
+            total: (a.total != null) ? a.total : a.disputes, fn: 'mpAdmDisputesMore',
+            allLabel: 'Показаны все споры' }) + '</div>'
         : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Споров нет.</div>');
     h += '<div class="sec">💸 Заявки на выплату</div>' + (pays.length ? '<div class="lst">' + pays.map(x =>
       `<div class="li" style="display:block;padding:10px 14px"><div class="li-name">${esc(x.provider_name || '')} — ${esc(mpPrice(x.amount_cents, 'USD', ''))}</div>
@@ -1192,5 +1314,5 @@ function _mpV() {
       await mpOpenStock(sid);
     } catch (e) { toast('⚠️ ' + errRu(e, 'Не сохранилось')); }
   }
-  return { _mpCard, _mpItemPage, _mpReviews, _mpOrderRow, _mpOrders, _mpOrderPage, _mpStockPage, _mpAdminShop, _mpRow, _mpHome, _mpShopPage, _mpFav, _mpCart, mpDeliveryRu, mpCatIco, mpOrderIco, mpActRu, mpStars, _mpMaxQty, _mpItemLine, mpQty, mpCartGet, mpCartSet, mpAddToCart, mpBuyNow, mpCheckout, mpWaitPaid, mpCopyItem, mpAct, mpSendMsg, mpReview, mpStockAdd, mpStockClear, mpPayout, mpAdmSwitch, mpAdmSave, mpAdmPayout, mpMeLoad, mpOpenCat, mpFav, mpShare, mpCartDel, mpCartQty, mpCartPay, mpSaveService };
+  return { _mpCard, _mpItemPage, _mpReviews, _mpOrderRow, _mpOrders, mpOrderFilter, _mpOrderChips, _mpOrderPage, _mpStockPage, _mpAdminShop, _mpRow, _mpHome, _mpShopPage, _mpFav, _mpCart, mpDeliveryRu, mpCatIco, mpOrderIco, mpActRu, mpStars, _mpMaxQty, _mpItemLine, mpQty, mpCartGet, mpCartSet, mpAddToCart, mpBuyNow, mpCheckout, mpWaitPaid, mpCopyItem, mpAct, mpSendMsg, mpReview, mpStockAdd, mpStockClear, mpPayout, mpAdmSwitch, mpAdmSave, mpAdmPayout, mpMeLoad, mpOpenCat, mpFav, mpShare, mpCartDel, mpCartQty, mpCartPay, mpSaveService };
 }

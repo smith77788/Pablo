@@ -36,8 +36,13 @@ def test_clean_query_trims_and_caps():
 
 
 def test_every_group_is_owner_scoped_and_tiebroken():
+    # Столбец владельца у таблиц разный: у ботов это added_by, а у заказов
+    # площадки — buyer_id (owner_id в mp_orders нет вовсе, продавец видит свои
+    # заказы на другом экране). Важно одно: КАЖДАЯ группа сужена до того, кто
+    # смотрит, иначе поиск показал бы чужое.
+    _OWNER_COL = {"bots": "added_by=$1", "mp": "buyer_id=$1"}
     for key, _label, rows_sql, count_sql in fm._GROUPS:
-        owner_col = "added_by=$1" if key == "bots" else "owner_id=$1"
+        owner_col = _OWNER_COL.get(key, "owner_id=$1")
         assert owner_col in rows_sql and owner_col in count_sql, key
         assert re.search(r"ORDER BY .*\bid\b", rows_sql), key
         assert "ESCAPE" in rows_sql and "ESCAPE" in count_sql, key

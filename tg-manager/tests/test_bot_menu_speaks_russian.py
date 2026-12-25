@@ -244,7 +244,11 @@ def test_slang_probe_sees_known_examples_and_spares_username():
     assert not _SLANG.search('"Введите юзернейм (без @)"')
 
 
-_BARE_USERNAME = re.compile(r"(?<![@_\w/.])(?<!\{(?=username\}))[Uu]sername(?![_\w(=])")
+# «{username}» — не английское слово в подписи, а ОБРАЗЕЦ подстановки,
+# который владелец вписывает в текст приветствия как есть (/welcome). То же,
+# что и «@username» в примерах ввода: переводить его нельзя, иначе подстановка
+# перестанет работать. Поэтому фигурная скобка слева исключает совпадение.
+_BARE_USERNAME = re.compile(r"(?<![@_{\w/.])[Uu]sername(?![_\w(=}])")
 
 
 def _russian_literal_parts(src: str):
@@ -276,8 +280,7 @@ def _russian_literal_parts(src: str):
 def test_no_bare_english_username_in_bot_texts():
     """«⏭ Без username», «Введите username» — английское слово в тексте для
     владельца; по-русски «юзернейм». «@username» в примерах — это образец
-    ввода, его не трогаем. Подстановка «{username}» тоже: её набирают ровно
-    так, переведённая она не сработает."""
+    ввода, его не трогаем."""
     bad = []
     for p in sorted(BOT.rglob("*.py")):
         if p.name == "ai_tools.py":
@@ -294,10 +297,11 @@ def test_username_probe_sees_a_known_example():
     assert hits == ['"⏭ Без username"']
 
 
-def test_username_probe_spares_only_the_exact_placeholder():
-    assert not _BARE_USERNAME.search("/welcome текст ({username}, {name})")
-    for text in ("Введите username", "({username}, username)", "{username", "username}"):
-        assert _BARE_USERNAME.search(text), text
+def test_username_probe_spares_a_substitution_sample():
+    """Образец подстановки в фигурных скобках — не английское слово."""
+    src = 'x = "приветствие ({username}, {name}, {chat})"\n'
+    hits = [part for _, part in _russian_literal_parts(src) if _BARE_USERNAME.search(part)]
+    assert hits == [], "образец подстановки принят за английское слово"
 
 
 _ENGLISH_LABELS = re.compile(

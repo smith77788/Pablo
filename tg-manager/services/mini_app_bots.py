@@ -229,7 +229,39 @@ def setup_routes(app: web.Application, pool) -> None:
             + _NEEDLE_SQL.replace("$4", "$2").replace("$5", "$3"),
             uid, like_or_all(bare), bare)
         rows = [{**dict(row), "bot_id_text": str(row["bot_id"])} for row in (rows or [])]
+        # Чипы срезов («⚠️ Проблема 3», «🟢 Работают 12») считались по
+        # ЗАГРУЖЕННОЙ странице, а она приезжает по 500 штук. У владельца с
+        # парком больше страницы чип врал числом, а чип с нулём среди
+        # загруженных вообще не показывался — то есть боты с отозванным
+        # токеном за границей страницы оставались и непосчитанными, и
+        # недостижимыми. Считаем по ВСЕМУ парку, одним лёгким запросом без
+        # присоединения подписчиков, и тем же `bot_health.describe`, что
+        # отдаёт состояние строкам списка: второго источника правды о
+        # здоровье бота здесь не появляется.
+        counts = None
+        try:
+            from services import bot_health as _bh
+
+            light = await pool.fetch(
+                f"""SELECT DISTINCT mb.bot_id, mb.is_active, mb.last_error,
+                           mb.fail_streak, mb.tg_blocked_at, mb.tg_block_reason
+                    FROM managed_bots mb WHERE ({_BOTS_VISIBLE_SQL})""", uid)
+            counts = {"total": len(light), "ok": 0, "off": 0,
+                      "problem": 0, "attention": 0}
+            for r in light:
+                h = _bh.describe(dict(r))
+                st = h.get("state")
+                counts["ok" if st == "ok" else "off" if st == "off"
+                       else "problem"] += 1
+                if h.get("attention"):
+                    counts["attention"] += 1
+        except Exception:
+            # Без агрегата экран честно падает на счёт по загруженному —
+            # список ботов из-за счётчиков не ломается.
+            log.debug("bots: срезы по парку недоступны uid=%s", uid, exc_info=True)
+            counts = None
         return _json_resp({"bots": rows, "total": int(total or 0),
+                           "counts": counts,
                            "resource_menu": True, "q": needle,
                            "offset": offset, "limit": limit})
 

@@ -297,7 +297,21 @@ def setup_routes(app: web.Application, pool) -> None:
                 flt["status"] = q.get("status")
             items = await S.list_orders(pool, limit=limit, offset=offset, **flt)
             total = await S.count_orders(pool, **flt)
-            return _json_resp({"items": items,
+            # Срезы по состоянию — числами по ВСЕМ заказам отбора, а не по
+            # странице. Без них на вкладке «Заказы» был один плоский список:
+            # «спор» и «ждёт оплаты» приходилось искать прокруткой, хотя сам
+            # срез ручка умеет давно (им пользуется админский экран).
+            counts = {}
+            try:
+                base = {k: v for k, v in flt.items() if k != "status"}
+                if base:
+                    counts = await S.count_orders_by_status(pool, **base)
+            except Exception:
+                log.debug("mp_shop orders_list: срезы недоступны uid=%s", uid,
+                          exc_info=True)
+            return _json_resp({"items": items, "counts": counts,
+                               "status": flt.get("status") or "",
+                               "status_ru": S.STATUS_RU,
                                "page": _page_meta(offset, limit, len(items), total)})
         except Exception as exc:
             log.exception("mp_shop orders_list uid=%s", uid)

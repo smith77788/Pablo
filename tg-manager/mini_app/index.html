@@ -13607,6 +13607,7 @@ const BOT_GRADS = [
 const BOT_PAGE = 500;           // шаг «загрузить ещё»
 let BOT_OFFSET = 0;             // сколько уже загружено (следующая страница)
 let BOT_TOTAL = 0;              // сколько всего у пользователя (серверный счёт)
+let BOT_COUNTS = null;          // срезы по ВСЕМУ парку: {total, ok, off, problem, attention}
 let BOT_LOADING = false;
 let BOT_SEARCH = '';
 let BOT_FILTER = 'all';
@@ -15295,6 +15296,14 @@ const PROXY_IMPORT_CHUNK = 400;
 // называлась. Берём максимум, который отдаёт сервер, и если парк всё равно
 // больше — говорим об этом прямо в списке, а не молчим.
 const PROXY_PICK_LIMIT = 1000;
+// То же и с ботами: четырнадцать экранов брали список ботов БЕЗ лимита и
+// получали умолчание ручки — 500, — а ещё несколько просили кто 500, кто
+// 5000. Выпадашка бота за этой границей не показывала бота вовсе, и причина
+// нигде не называлась: у владельца с парком больше пятисот часть ботов
+// нельзя было выбрать ни в рассылке, ни в планировщике, ни в сети ботов.
+// Берём ровно тот максимум, который отдаёт ручка (max_val=5000), и под одним
+// именем — иначе числа снова разойдутся по экранам.
+const BOT_PICK_LIMIT = 5000;
 function _proxyTruncOption(d, shown) {
   const total = (d && d.total != null) ? d.total : shown;
   if (total <= shown) return '';
@@ -18944,7 +18953,7 @@ async function openMultigeo() {
   txt('mgProfiles','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('mgSummary','');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     MG_BOTS = d.bots||[];
     if (!MG_BOTS.length) {
       sel.innerHTML='<option value="">Нет ботов</option>';

@@ -492,11 +492,13 @@ async def set_trust(pool, owner_id: int, account_id: int, h: int, on: bool) -> N
         log.warning("session_watch.set_trust acc=%s on=%s: %s", account_id, on, exc)
 
 
-_LOST_RU = {
-    "session_expired": "сессия отозвана",
-    "banned": "аккаунт заблокирован",
-    "deactivated": "аккаунт удалён",
-}
+# Подпись берём из словаря продукта (services/account_status.ru_label): свой
+# набор слов говорил «аккаунт заблокирован» там, где весь продукт говорит
+# «забанен», и владелец не мог понять, одно это состояние или разные.
+def _lost_ru(status: str) -> str:
+    from services import account_status
+
+    return account_status.ru_label(status)
 
 
 def build_lost_alert(label: str, status: str, foreign: int, twofa_saved: bool) -> str:
@@ -504,7 +506,7 @@ def build_lost_alert(label: str, status: str, foreign: int, twofa_saved: bool) -
         "🔴 <b>Аккаунт выпал из флота</b>",
         "",
         f"Аккаунт: <b>{html.escape(label)}</b>",
-        f"Что случилось: <b>{_LOST_RU.get(status, html.escape(status))}</b>",
+        f"Что случилось: <b>{html.escape(_lost_ru(status))}</b>",
     ]
     if foreign and status == "session_expired":
         lines += ["", f"⚠️ До этого на аккаунте были чужие сеансы ({foreign}) — "

@@ -677,6 +677,27 @@ async def count_orders(pool, *, buyer_id: int | None = None, provider_id: int | 
         f"SELECT COUNT(*) FROM mp_orders WHERE {' AND '.join(conds)}", *args) or 0)
 
 
+async def count_orders_by_status(pool, *, buyer_id: int | None = None,
+                                 provider_id: int | None = None) -> dict[str, int]:
+    """Сколько заказов в каждом состоянии — для срезов на экране.
+
+    Отбор тот же, что у list_orders, но БЕЗ status: иначе срез считал бы сам
+    себя. Слова состояний не выдумываются здесь — их даёт STATUS_RU, та же
+    единственная дверь, которой подписан заказ в списке и в поиске.
+    """
+    conds, args = [], []
+    if buyer_id is not None:
+        args.append(int(buyer_id)); conds.append(f"buyer_id=${len(args)}")
+    if provider_id is not None:
+        args.append(int(provider_id)); conds.append(f"provider_id=${len(args)}")
+    if not conds:
+        raise ValueError("нужен отбор заказов")
+    rows = await pool.fetch(
+        f"SELECT status, COUNT(*) AS n FROM mp_orders "
+        f"WHERE {' AND '.join(conds)} GROUP BY status", *args)
+    return {str(r["status"]): int(r["n"] or 0) for r in rows}
+
+
 async def act(pool, order_id: int, uid: int, action: str, *, text: str = "",
               is_admin: bool = False, refund_fn=None) -> dict:
     """Перевести заказ по действию. refund_fn(order) — вернуть звёзды (админ)."""
