@@ -210,6 +210,7 @@ def test_the_scan_sees_the_whole_app():
     """Обратный контроль скана: промахнувшийся сбор ничего не стережёт."""
     assert len(_routes()) > 350, (
         f"собрано всего {len(_routes())} изменяющих ручек — скан промахнулся")
+    assert _PRIVACY_REFUSALS.keys() <= {path for path, _ in _routes()}
 
 
 def test_the_scan_actually_reaches_the_handlers():
@@ -229,6 +230,46 @@ def test_the_scan_actually_reaches_the_handlers():
         "них не доехала:\n  " + "\n  ".join(unauth[:20]))
 
 
+# Отказ политики приватности — не ошибка разбора мусора. Проверяем каждую
+# старую ручку на каждом теле, включая владельца с данными. Не разрешаем
+# произвольные 503, другую фразу, успешный ответ или дополнительные данные.
+_PRIVACY_REFUSALS = {
+    "/api/miniapp/inbox/{peer_user_id}/telegram-compose":
+        "Telegram ИИ недоступен: локальная модель не подключена. Внешняя передача запрещена.",
+    "/api/miniapp/vault/chat/{chat_id}/telegram-compose":
+        "Telegram ИИ недоступен: локальная модель не подключена. Внешняя передача запрещена.",
+    "/api/miniapp/mimvox/speech":
+        "Озвучка Mimvox недоступна: локальная обработка не подтверждена. Внешняя передача запрещена.",
+}
+
+
+def _rubbish_failure(path, response):
+    status = getattr(response, "status", 0)
+    if path in _PRIVACY_REFUSALS:
+        try:
+            payload = json.loads(response.body)
+        except (AttributeError, TypeError, ValueError):
+            return "нет точного JSON-отказа приватности"
+        if status != 503 or payload != {"error": _PRIVACY_REFUSALS[path]}:
+            return "нет точного 503-отказа приватности"
+        return None
+    return str(status) if status >= 500 else None
+
+
+def test_privacy_receipt_probe_is_not_a_generic_503_exemption():
+    from aiohttp import web
+
+    path, phrase = next(iter(_PRIVACY_REFUSALS.items()))
+    def response(status, payload):
+        return web.json_response(payload, status=status)
+    assert _rubbish_failure(path, response(503, {"error": phrase})) is None
+    assert _rubbish_failure(path, response(500, {"error": phrase}))
+    assert _rubbish_failure(path, response(503, {"error": "другая ошибка"}))
+    assert _rubbish_failure(path, response(200, {"error": phrase}))
+    assert _rubbish_failure(path, response(503, {"error": phrase, "text": "private"}))
+    assert _rubbish_failure("/api/miniapp/other", response(503, {"error": phrase}))
+
+
 def test_no_action_answers_an_internal_error_to_rubbish_in_its_body():
     routes = _routes()
     loop = _STATE["loop"]
@@ -245,8 +286,9 @@ def test_no_action_answers_an_internal_error_to_rubbish_in_its_body():
                 broken.append(f"[{case}] {path} → исключение наружу: "
                               f"{type(exc).__name__}: {str(exc)[:90]}")
                 continue
-            if getattr(resp, "status", 0) >= 500:
-                broken.append(f"[{case}] {path} → {resp.status}")
+            failure = _rubbish_failure(path, resp)
+            if failure:
+                broken.append(f"[{case}] {path} → {failure}")
     assert not broken, (
         "эти действия отвечают «внутренней ошибкой сервера» на мусор в теле "
         "запроса:\n  " + "\n  ".join(broken))
@@ -348,8 +390,9 @@ def test_no_action_answers_an_internal_error_for_an_owner_with_data():
                     broken.append(f"[{case}] {path} → исключение наружу: "
                                   f"{type(exc).__name__}: {str(exc)[:90]}")
                     continue
-                if getattr(resp, "status", 0) >= 500:
-                    broken.append(f"[{case}] {path} → {resp.status}")
+                failure = _rubbish_failure(path, resp)
+                if failure:
+                    broken.append(f"[{case}] {path} → {failure}")
     finally:
         _WHO["id"] = ACTION_OWNER
         _wipe(DATA_OWNER)
