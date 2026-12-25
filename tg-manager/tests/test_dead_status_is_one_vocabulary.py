@@ -304,3 +304,26 @@ def test_purge_filter_stays_narrower_on_purpose():
     assert purge < set(acc_status.DEAD_STATUSES), (
         "набор на удаление обязан быть СТРОГО уже словаря мёртвых статусов")
     assert "spamblock" not in purge
+
+
+def test_rehab_takes_its_terminal_set_from_the_vocabulary():
+    """Реабилитация не переписывает словарь статусов рядом с ним.
+
+    `account_rehab._DEAD_STATUSES` — «то, что НЕ снимается апелляцией и
+    прогревом»: безвозвратно потерянные плюс просроченная сессия. Набор был
+    записан руками кортежем, и седьмой статус словаря тихо выпал бы отсюда —
+    аккаунт продолжал бы кружить в реабилитации, которая ему не поможет.
+    Спам-блок и заморозка сюда НЕ входят: ими реабилитация как раз занимается.
+    """
+    from services import account_rehab, account_status
+
+    want = tuple(sorted(account_status.LOST_STATUSES | account_status.SESSION_STATUSES))
+    assert account_rehab._DEAD_STATUSES == want, (
+        f"{account_rehab._DEAD_STATUSES} против {want} — набор разошёлся со словарём")
+    for st in account_status.RESTRICTED_STATUSES:
+        assert st not in account_rehab._DEAD_STATUSES, (
+            f"«{st}» попал в терминальные: реабилитация перестанет его лечить")
+    import pathlib
+    src = (pathlib.Path(ROOT) / "services" / "account_rehab.py").read_text(encoding="utf-8")
+    assert '_DEAD_STATUSES = ("banned"' not in src, (
+        "набор снова записан литералом рядом со словарём")
