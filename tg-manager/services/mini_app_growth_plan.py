@@ -11,11 +11,11 @@
 from __future__ import annotations
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import growth_plan as gp
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
         _err, _get_uid, _json_resp, bad_body_response, log,
@@ -45,7 +45,8 @@ def setup_routes(app: web.Application, pool) -> None:
                                "assets": await gp.assets(pool, uid)})
         except Exception as exc:
             log.exception("growth_goals uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать цели роста.")
 
     async def growth_goal_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -60,7 +61,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except Exception as exc:
             log.exception("growth_goal_create uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Цель не создана.")
         return _json_resp({"ok": True, "id": gid})
 
     async def growth_goal_plan(request: web.Request) -> web.Response:
@@ -74,7 +76,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(await gp.plan(pool, uid, goal))
         except Exception as exc:
             log.exception("growth_goal_plan uid=%s gid=%s", uid, goal["id"])
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="План по цели не собран.")
 
     async def growth_goal_update(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -92,7 +95,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except Exception as exc:
             log.exception("growth_goal_update uid=%s gid=%s", uid, goal["id"])
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Цель не сохранена.")
         return _json_resp({"ok": True})
 
     async def growth_goal_delete(request: web.Request) -> web.Response:
@@ -143,7 +147,8 @@ def setup_routes(app: web.Application, pool) -> None:
             plan = await _ip.build_plan(pool, uid, intent_type, desc, resources)
         except Exception as exc:
             log.exception("intent_plan uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="План по намерению не собран.")
         # `account_ids` из плана наружу не отдаём: экрану он не нужен, а это
         # список чужих для него сущностей, который незачем выносить за дверь.
         plan = {k: v for k, v in (plan or {}).items() if k != "account_ids"}

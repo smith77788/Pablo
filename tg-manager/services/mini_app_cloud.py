@@ -22,14 +22,14 @@ from __future__ import annotations
 import asyncio
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты Telegram-облака на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _cloud_safe_name, _content_disposition, _err,
-        _get_uid, _json_resp, _list_limit, _list_offset, log,
+        _BAD_BODY, _cloud_safe_name, _content_disposition, _err,
+        _get_uid, _is_admin, _json_resp, _list_limit, _list_offset, log,
         read_upload, read_upload_text, bad_body_response,
     )
 
@@ -63,7 +63,8 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         except Exception as exc:
             log.exception("cloud_status")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние облака.")
 
     async def cloud_list(request: web.Request) -> web.Response:
         """Список файлов владельца (манифест + здоровье избыточности, без содержимого)."""
@@ -105,7 +106,8 @@ def setup_routes(app: web.Application, pool) -> None:
                                         'has_more': off + len(files) < total}})
         except Exception as exc:
             log.exception("cloud_list")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список файлов.")
 
     async def cloud_heal(request: web.Request) -> web.Response:
         """Восстановить избыточность файла (долить реплики на уцелевших хранителях)
@@ -124,7 +126,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(res)
         except Exception as exc:
             log.exception("cloud_heal")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось починить хранилище.")
 
     async def cloud_upload(request: web.Request) -> web.Response:
         """Загрузить файл в облако.
@@ -212,7 +215,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("cloud_upload")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(exc, fallback="Файл не загружен.")
 
     async def cloud_download(request: web.Request) -> web.Response:
         """Скачать файл: собираем куски, расшифровываем, отдаём как поток байт."""
@@ -247,7 +250,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("файл не найден", 404)
         except Exception as exc:
             log.exception("cloud_download")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Файл не скачан.")
 
     async def cloud_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -262,7 +266,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({'deleted': bool(ok)})
         except Exception as exc:
             log.exception("cloud_delete")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Файл не удалён.")
 
     async def cloud_set_paid(request: web.Request) -> web.Response:
         """Выдать/снять платный доступ к облаку другому пользователю. Только
@@ -283,7 +288,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({'quota': q})
         except Exception as exc:
             log.exception("cloud_set_paid")
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось изменить тариф.")
 
     app.router.add_get("/api/miniapp/cloud/status", cloud_status)
     app.router.add_get("/api/miniapp/cloud/files", cloud_list)

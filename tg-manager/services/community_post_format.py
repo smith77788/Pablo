@@ -36,6 +36,7 @@ import html
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 STYLES = {
     "rich": "Журнальное оформление Telegram: заголовок, цитата, подзаголовки, кнопки внутри поста",
@@ -508,6 +509,13 @@ def _preview_block(b: Block) -> str:
     if b.kind == "hr":
         return "<hr>"
     if b.kind == "img":
+        # Картинки со своего сервера (/media/u/…) — относительным адресом:
+        # мини-апп показывает только свои картинки (img-src 'self').
+        path = urlsplit(b.url).path
+        cap = f'<div style="color:var(--hint)">{inline_html(b.lines[0])}</div>' if b.lines else ""
+        if re.fullmatch(r"/media/u/[A-Za-z0-9_-]{8,64}", path):
+            return (f'<img src="{html.escape(path, quote=True)}" alt="" '
+                    'style="max-width:100%;border-radius:10px;margin:4px 0">' + cap)
         return f'<div style="color:var(--hint)">🖼 {inline_html(b.lines[0]) if b.lines else _esc(b.url)}</div>'
     if b.kind == "table":
         return ('<table style="border-collapse:collapse">' + "".join(

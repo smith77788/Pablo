@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 LEGACY_LOG_NOTE = (
@@ -42,6 +41,7 @@ def _label_unknown_recipients(rows) -> None:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты кампаний личных сообщений на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json, _json_resp, _list_limit,
         _list_offset, _obus, _page_meta, _safe_count, _safe_fetch,
@@ -66,7 +66,8 @@ def setup_routes(app: web.Application, pool) -> None:
             )
         except Exception as exc:
             log.exception("dm_campaign_launch fetch uid=%d", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать кампанию перед запуском.")
         if not row:
             return _err("Не найдено", 404)
         if row["status"] == "running":
@@ -104,7 +105,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception as exc:
             log.exception("dm_campaign_launch uid=%d cid=%d", uid, campaign_id)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Кампания не запущена.")
 
     async def dm_campaign_update(request: web.Request) -> web.Response:
         """Отредактировать неидущую кампанию: название, текст и настройки темпа.
@@ -225,7 +227,8 @@ def setup_routes(app: web.Application, pool) -> None:
             )
         except Exception as exc:
             log.exception("dm_campaign_update uid=%d cid=%d", uid, campaign_id)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Кампания не сохранена.")
         return _json_resp({"ok": True})
 
     async def dm_campaign_report(request: web.Request) -> web.Response:
@@ -475,7 +478,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("dm_campaign_pause uid=%d cid=%d", uid, campaign_id)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Кампанию не удалось поставить на паузу.")
 
     async def dm_campaign_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -492,7 +496,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("dm_campaign_delete uid=%d cid=%d", uid, campaign_id)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Кампания не удалена.")
 
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)

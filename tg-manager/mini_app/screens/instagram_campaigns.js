@@ -58,8 +58,11 @@ function igComposerTemplateChanged(){
   igInvalidatePreview();
   const template=igGetTemplatesState().rows.find(t=>String(t.id)===igValue('igCampaignTemplate'));
   const text=igEl('igCampaignText');
+  // Экран кампании мог уже смениться (владелец ушёл, пока менялся шаблон):
+  // запись в несуществующий узел роняла обработчик целиком.
+  if(!text)return;
   text.disabled=!!template;
-  text.value=template?template.text:'';
+  text.value=template?oneOf(template.text):'';
 }
 function igCampaignPayload(){
   const body={thread_ids:Array.from(igGetState().selected).sort((a,b)=>a-b),text:igValue('igCampaignText')};

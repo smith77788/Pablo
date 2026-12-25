@@ -1011,7 +1011,14 @@ function _cbDraftCard(x) {
     (x.preview_html ? '<details><summary>👁 Как увидят участники</summary><div style="padding:6px 0">' + x.preview_html + '</div></details>' : '') +
     facts + src + (x.error ? `<div style="color:var(--red)">${esc(x.error)}</div>` : '') +
     (editable ? '<div style="margin-top:6px">' + UI.button('💾 Сохранить', 'cbDraftSave', x.id) + ' ' + UI.button('📣 Опубликовать', 'cbDraftPublish', x.id) + ' ' +
+      UI.button('🎨 Новая обложка', 'cbDraftCover', x.id) + ' ' +
       UI.button('🗓 Запланировать', 'cbDraftSchedule', x.id) + ' ' + UI.button('✖️ Отклонить', 'cbDraftReject', x.id) + '</div>' : ''));
+}
+
+async function cbDraftCover(did) {
+  toast('🎨 Рисую обложку, это до минуты…');
+  try { await api(_cbPath('/ai/draft/' + Number(did) + '/cover'), {method: 'POST', timeoutMs: 90000, body: '{}'}); toast('✅ Обложка готова'); cbPaneContent(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 
 async function cbDraftCreate() {
@@ -1155,7 +1162,7 @@ async function cbPaneAi() {
 async function cbAiGenerate() {
   toast('🤖 Готовлю черновик… это может занять до минуты');
   try {
-    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 180000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
       section_key: _cbVal('cb-ai-sec'), topic: _cbVal('cb-ai-topic')})});
     toast('✅ Черновик готов'); cbPaneAi();
   } catch (e) { toast('⚠️ ' + errRu(e, 'ИИ не ответил')); }
@@ -1173,7 +1180,7 @@ async function cbPlanDraft(i) {
   const p = CB.ins.content_plan[i];
   toast('🤖 Готовлю черновик…');
   try {
-    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic, kb_article_id: p.kb_article_id})});
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 180000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic, kb_article_id: p.kb_article_id})});
     toast('✅ Черновик готов'); cbPaneAi();
   } catch (e) { toast('⚠️ ' + errRu(e)); }
 }
@@ -1550,6 +1557,7 @@ async function cbPaneAutomation() {
   h += _cbCard('<div style="font-weight:600">Оформление публикаций</div>' +
     Object.entries(ai.post_styles || {}).map(([k, l]) => `<label style="display:block;padding:4px 0"><input type="radio" name="cb-pstyle" value="${esc(k)}" ${s.post_style === k ? 'checked' : ''}> ${esc(l)}</label>`).join('') +
     _cbHint('Если Telegram не примет журнальное оформление, пост уйдёт с обычной разметкой, а не потеряется.') +
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-cover" ${s.cover_images ? 'checked' : ''}> ИИ-обложка к каждому посту (бесплатные модели)</label>` +
     `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-sigon" ${s.signature_on ? 'checked' : ''}> подпись внизу поста</label>` +
     `Текст подписи (пусто — название сообщества)<input id="cba-sig" class="inp" maxlength="120" value="${esc(s.signature || '')}">` +
     _cbBtn('💾 Сохранить оформление', 'cbAiSettingsSave()'));
@@ -1570,7 +1578,7 @@ async function cbAiSettingsSave() {
     emoji: _cbChk('cba-emoji'), fact_check: _cbChk('cba-fc'), forbidden: _cbVal('cba-forb'),
     live_answers: _cbChk('cba-live'), live_mode: _cbVal('cba-livemode'),
     live_relay: _cbChk('cba-relay'), relay_share: _cbChk('cba-share'),
-    signature_on: _cbChk('cba-sigon'), signature: _cbVal('cba-sig'),
+    signature_on: _cbChk('cba-sigon'), signature: _cbVal('cba-sig'), cover_images: _cbChk('cba-cover'),
     focus_topics: _cbVal('cba-focus').split(',').map(x => x.trim()).filter(Boolean)};
   try { await api(_cbPath('/ai/settings'), {method: 'PUT', body: JSON.stringify(body)}); toast('✅ Настройки сохранены'); }
   catch (e) { toast('⚠️ ' + errRu(e)); }

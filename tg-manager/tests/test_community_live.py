@@ -112,6 +112,17 @@ def test_addressed_empty_base_gets_honest_reply(monkeypatch):
     assert seen["min_score"] == 0.0 and seen["q"] == "сколько стоит?"
 
 
+def test_fresh_host_clock_does_not_mute_first_answer(monkeypatch):
+    """Часы monotonic считают от загрузки машины: на свежем контейнере они
+    меньше паузы USER_COOLDOWN. Первый ответ в чате всё равно разрешён."""
+    import time
+    live.reset_rate_limits()
+    monkeypatch.setattr(time, "monotonic", lambda: 5.0)
+    assert live._rate_ok(77, 1)
+    live._mark(77, 1)
+    assert not live._rate_ok(77, 1)
+
+
 def test_strip_mention():
     assert live.strip_mention("@mybot как дела", "mybot") == "как дела"
     assert live.strip_mention("без упоминания", "mybot") == "без упоминания"

@@ -109,3 +109,95 @@ def test_a_broadcast_tag_without_a_name_is_not_offered():
     assert "continue" in body, "строка без имени тега всё равно попадает в список"
     assert "'С тегом #' + t.tag" not in body, (
         "подпись варианта всё ещё склеивается из сырого значения")
+
+
+# ── Обход 25.12.2026 (круг 29): ещё шесть мест, где отсутствие поля печаталось
+# словом. Живой обход 268 экранов и 82 окон нашёл их в строке сессии прогрева,
+# в правилах автоответов бота, в ленте этапов CRM, в краш-тесте и мастере
+# менеджера продаж, и на экране сеансов аккаунта («был Invalid Date»).
+
+
+def test_a_warmup_session_without_a_number_is_not_drawn():
+    """Строка без номера сессии не рисуется: её кнопки звали бы /NaN.
+
+    Она же давала по два узла с одним id `wuSessLogundefined` — журнал
+    открывался бы не у той строки.
+    """
+    body = js_function("wuSessions")
+    assert "Number.isFinite(Number(s && s.id))" in body.replace("  ", " ") or (
+        "Number.isFinite" in body and "filter(" in body), (
+        "строка сессии прогрева рисуется и без номера")
+    assert "'Сессия #' + s.id" not in body.replace("  ", " "), (
+        "номер сессии всё ещё печатается сырым")
+    for field in ("current_day", "target_days", "accounts", "targets", "daily_actions"):
+        assert f"num(s.{field})" in body, f"{field} печатается сырым числом"
+    assert "oneOf(s.plan_label" in body and "oneOf(s.status_label" in body, (
+        "подписи плана и состояния печатаются сырыми")
+
+
+def test_an_automation_rule_says_what_is_not_set():
+    """«Когда» и «Что сделать» без ключа говорят «не указано», а не undefined."""
+    src = source_of("botAutoRender")
+    assert "событие не указано" in src and "действие не указано" in src, (
+        "правило автоответа печатает отсутствие события словом undefined")
+    assert "oneOf(key)" in src, "ключ правила проверяется сырым"
+
+
+def test_the_crm_stage_feed_names_the_stage():
+    """В ленте сделки этап назван, даже если подпись не приехала."""
+    body = source_of("openCrmClient")
+    assert "этап не назван" in body, "лента печатает «Этап: undefined»"
+
+
+def test_the_sales_crash_test_does_not_promise_an_unknown_score():
+    """Краш-тест менеджера показывает прочерк, а не «Сдал undefined%»."""
+    body = js_function("spCrash")
+    assert "num(d.score)" in body, "оценка печатается сырой"
+    assert "Number.isFinite(_score)" in body, "знак процента ставится и без оценки"
+    for field in ("passed", "total"):
+        assert f"num(d.{field})" in body, f"{field} печатается сырым"
+
+
+def test_the_sales_wizard_always_knows_its_step():
+    """Мастер запуска открывается и без номера шага — без «Шаг NaN из 6»."""
+    body = js_function("spWiz")
+    assert "Number.isFinite(Number(step))" in body, "номер шага берётся сырым"
+    assert "Math.min(5" in body and "Math.max(0" in body, (
+        "шаг не зажат в границы: полоса прогресса уезжала за край")
+
+
+def test_an_advice_object_is_not_printed_as_an_object():
+    """Совет «что улучшить» приезжает и объектом — печатается его текст."""
+    body = source_of("spWiz")
+    assert "_advice" in body, "совет печатается склейкой с объектом"
+    assert "v.text" in body and "oneOf(" in body, (
+        "из объекта-совета не достаётся текст — на экране «[object Object]»")
+
+
+def test_a_session_time_is_never_invalid_date():
+    """Время входа в сеанс — либо время, либо ничего."""
+    body = js_function("_accSessWhen")
+    assert "Number.isFinite" in body, "отметка времени берётся сырой"
+    assert "isNaN(dt.getTime())" in body, (
+        "toLocaleString не бросает, а печатает «Invalid Date» — это и видел обход")
+
+
+def test_the_words_screen_offers_what_it_advises():
+    """«Добавьте популярные слова в описание бота» — и ни одной кнопки.
+
+    Экран «Что пишут боту» давал совет и список, но сделать с ним на экране
+    было нечего: владелец переписывал слова глазами в другое окно. Кнопка
+    кладёт их в буфер по убыванию частоты, без чисел — такой список и
+    вставляют в описание и в ответы.
+    """
+    body = js_function("openBotWords")
+    assert "botWordsCopy" in body, "совет без кнопки — на экране по-прежнему нечего нажать"
+    copy = js_function("botWordsCopy")
+    assert "copyToClipboard(" in copy, "кнопка ничего не кладёт в буфер"
+    assert "BOT_WORDS_COPY_MAX" in copy, (
+        "список уходит в буфер целиком: сотню слов в описание бота не вставляют")
+    # Потолок назван на самой кнопке, а не только в отказе.
+    assert "_bwCopyCount()" in body and "plural(" in body, (
+        "кнопка не говорит, сколько слов скопирует")
+    assert "Пока нечего копировать" in copy, (
+        "на пустом списке кнопка молча ничего не делает")
