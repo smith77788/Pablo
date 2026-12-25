@@ -48,7 +48,12 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             limit = 100
         try:
-            out = await _ui.list_threads(pool, uid, only_waiting=waiting, limit=limit)
+            offset = max(0, min(int(request.query.get("offset") or 0), 1_000_000))
+        except ValueError:
+            offset = 0
+        try:
+            out = await _ui.list_threads(pool, uid, only_waiting=waiting,
+                                         limit=limit, offset=offset)
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
             from services.ai_inbox_assist import label_threads
