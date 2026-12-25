@@ -1721,11 +1721,18 @@ async function wuSessions(kind, id) {
     const d = await api(base);
     if (!here()) return;
     const rows = d.sessions || [];
-    box.innerHTML = !rows.length ? '' : '<div class="sec">Сессии прогрева из бота</div>' + rows.map(s =>
+    // Строка без номера сессии не рисуется вовсе: её кнопки звали бы
+    // /warmup_sessions/NaN, а её журнал получал бы id `wuSessLogundefined` —
+    // живой обход находил по два таких узла с одним id. И каждое число идёт
+    // через num(), а подпись через oneOf(): поле, которого в ответе нет,
+    // печаталось на экране словом «undefined», и владелец читал его как
+    // НАЗВАНИЕ, а не как «данных нет».
+    const _wuRows = rows.filter(s => Number.isFinite(Number(s && s.id)));
+    box.innerHTML = !_wuRows.length ? '' : '<div class="sec">Сессии прогрева из бота</div>' + _wuRows.map(s =>
       '<div class="li" style="cursor:default;align-items:flex-start"><div class="li-body">' +
-      '<div class="li-name">Сессия #' + s.id + ' · ' + esc(s.plan_label) + '</div>' +
-      '<div class="li-sub">' + esc(s.status_label) + ' · день ' + s.current_day + ' из ' + s.target_days + ' · ' +
-      s.accounts + ' акк. → ' + s.targets + ' целей · до ' + s.daily_actions + ' действий в день</div>' +
+      '<div class="li-name">Сессия #' + Number(s.id) + ' · ' + esc(oneOf(s.plan_label, 'план без названия')) + '</div>' +
+      '<div class="li-sub">' + esc(oneOf(s.status_label, 'состояние неизвестно')) + ' · день ' + num(s.current_day) + ' из ' + num(s.target_days) + ' · ' +
+      num(s.accounts) + ' акк. → ' + num(s.targets) + ' целей · до ' + num(s.daily_actions) + ' действий в день</div>' +
       '<div id="wuSessLog' + s.id + '"></div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
       '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'log\',' + s.id + ')">Журнал</button>' +
       '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'' + (s.status === 'active' ? 'paused' : 'active') + '\',' + s.id + ')">' +
