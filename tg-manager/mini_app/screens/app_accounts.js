@@ -1528,7 +1528,7 @@ function accBusinessBotHtml(b, id) {
   if (!b) return '';
   const color = b.connected ? 'var(--green)' : 'var(--orange)';
   const n = Number(id);
-  const scopes = (b.scopes||[]).map(x=>`<button type="button" class="btn btn-s${x.key===b.scope?' btn-p':''}" style="margin:6px 6px 0 0" onclick="setAccBizScope(${n},'${esc(x.key)}',this)">${esc(x.title)}</button>`).join('');
+  const scopes = (b.scopes||[]).map(x=>`<button type="button" class="btn btn-s${x.key===b.scope?' btn-p':''}" style="margin:6px 6px 0 0" onclick="setAccBizScope(${n},'${escJs(x.key)}',this)">${esc(x.title)}</button>`).join('');
   return `<div class="acc-clearance acc-bizbot" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
     <b>🤖 Бизнес-бот Infragram</b> · <span style="color:${color}">${esc(b.title||'')}</span>
     ${b.reason?`<br>${esc(b.reason)}`:''}
