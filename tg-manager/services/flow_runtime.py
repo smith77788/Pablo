@@ -237,6 +237,115 @@ async def scan_schedules(pool, now: datetime | None = None) -> int:
     return started
 
 
+# ── Завершение операций ────────────────────────────────────────────────────
+#
+# Операции (парсер, инвайт, публикация…) не пишут в шину событий: их итог
+# лежит в operation_queue. Исполнитель сам смотрит туда раз в _SCHEDULE_EVERY
+# секунд по курсору времени завершения — горячий путь воркера не тронут.
+# Курсор — миллисекунды по часам базы в automation_cursors; первый проход
+# только ставит его на «сейчас», чтобы прошлые операции не запустили цепочки
+# задним числом. Повтор одной операции отсекает уникальный индекс прогонов.
+
+_OPS_CURSOR = "flow_runtime:ops"
+_OPS_BATCH = 200
+
+
+def operation_ctx(op: dict) -> dict:
+    """Данные прогона от завершённой операции."""
+    try:
+        from services.operation_bus import OP_REGISTRY
+    except Exception:  # реестр недоступен — подпись из названия операции
+        OP_REGISTRY = {}
+    meta = OP_REGISTRY.get(op.get("op_type") or "") or {}
+    status = str(op.get("status") or "")
+    data = {
+        "op_id": op.get("id"),
+        "op_type": op.get("op_type") or "",
+        "op_name": (str(op.get("label") or "").strip()[:80]
+                    or meta.get("description") or "операция"),
+        "status": status,
+        "status_ru": fe.OP_STATUS_RU.get(status, status),
+        "done": int(op.get("done_items") or 0),
+        "total": int(op.get("total_items") or 0),
+        "error": str(op.get("error_msg") or "")[:500],
+    }
+    return initial_ctx("operation.finished", data)
+
+
+async def _ops_cursor(pool) -> int | None:
+    return await pool.fetchval(
+        "SELECT last_id FROM automation_cursors WHERE consumer=$1", _OPS_CURSOR)
+
+
+async def _set_ops_cursor(pool, ms: int) -> None:
+    await pool.execute(
+        """INSERT INTO automation_cursors (consumer, last_id, updated_at)
+           VALUES ($1, $2, now())
+           ON CONFLICT (consumer) DO UPDATE
+              SET last_id = GREATEST(automation_cursors.last_id, EXCLUDED.last_id),
+                  updated_at = now()""",
+        _OPS_CURSOR, int(ms))
+
+
+# finished_at ставится временем начала транзакции, а видна строка после
+# коммита: смотрим только то, что завершилось не позже минуты назад.
+_OPS_LAG_MS = 60_000
+
+
+async def scan_operations(pool, now_ms: int | None = None) -> int:
+    """Завершённые операции → прогоны цепочек с узлом «Операция завершилась»."""
+    if now_ms is None:
+        db_ms = await pool.fetchval("SELECT (extract(epoch FROM now()) * 1000)::bigint")
+        now_ms = int(db_ms) - _OPS_LAG_MS
+    cursor = await _ops_cursor(pool)
+    rows = await pool.fetch(
+        """SELECT id, owner_id, graph FROM flow_definitions
+            WHERE is_active AND graph->'nodes' @> '[{"type": "trigger.operation"}]'::jsonb""")
+    if cursor is None or not rows:
+        # Нечего запускать или первый проход: только сдвинуть курсор.
+        await _set_ops_cursor(pool, now_ms)
+        return 0
+    by_owner: dict[int, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        d["graph"] = _as_dict(d["graph"])
+        by_owner.setdefault(d["owner_id"], []).append(d)
+    ops = await pool.fetch(
+        """SELECT id, owner_id, op_type, status, label, done_items, total_items, error_msg,
+                  (extract(epoch FROM finished_at) * 1000)::bigint AS fin_ms
+             FROM operation_queue
+            WHERE owner_id = ANY($1::bigint[])
+              AND status = ANY($2::text[])
+              AND finished_at > to_timestamp($3::double precision / 1000)
+              AND finished_at <= to_timestamp($4::double precision / 1000)
+            ORDER BY finished_at, id
+            LIMIT $5""",
+        list(by_owner), ["done", "partial", "failed", "cancelled"],
+        int(cursor), now_ms, _OPS_BATCH)
+    started = 0
+    for op in ops:
+        op = dict(op)
+        for flow in by_owner.get(op["owner_id"], []):
+            for node in _trigger_nodes(flow["graph"], "trigger.operation"):
+                if not fe.operation_trigger_matches(node, op["op_type"], op["status"]):
+                    continue
+                try:
+                    rid = await start_run(pool, flow, node["id"], operation_ctx(op),
+                                          kind="operation", trigger_event_id=op["id"])
+                except Exception:
+                    log.exception("flow_runtime: запуск цепочки %s по операции %s",
+                                  flow["id"], op["id"])
+                    continue
+                if rid:
+                    started += 1
+    # Неполная пачка — всё до «сейчас» просмотрено; полная — до последней.
+    if len(ops) < _OPS_BATCH:
+        await _set_ops_cursor(pool, now_ms)
+    elif ops:
+        await _set_ops_cursor(pool, int(ops[-1]["fin_ms"]))
+    return started
+
+
 async def start_from_webhook(pool, token: str, body) -> tuple[int, dict]:
     """POST /webhook/flow/{token}: (код ответа, тело)."""
     token = str(token or "")
@@ -662,6 +771,10 @@ async def tick(pool, http, main_bot, state: dict) -> None:
             await scan_schedules(pool)
         except Exception:
             log.exception("flow_runtime: расписание")
+        try:
+            await scan_operations(pool)
+        except Exception:
+            log.exception("flow_runtime: завершение операций")
     for run in await _claim_due(pool):
         try:
             await advance(pool, http, main_bot, run)
