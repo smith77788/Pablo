@@ -8,7 +8,7 @@ import {LAUNCH,chromiumOf} from './_chrome.mjs';
 const baseline=process.argv.includes('--baseline');
 const output=fs.mkdtempSync(path.join(os.tmpdir(),'infragram-accounts-list-'));
 const account=(id, first_name)=>({id,first_name,is_active:true,acc_status:'active',trust_score:85});
-const list=(accounts,total=accounts.length,has_more=false)=>({accounts,stats:{total:100,by_stage:{}},page:{filtered_total:total,has_more}});
+const list=(accounts,total=accounts.length,has_more=false,offset=0)=>({accounts,stats:{total:100,by_stage:{}},page:{offset,limit:100,filtered_total:total,has_more}});
 const hold=()=>{let ready,release;const requested=new Promise(r=>{ready=r;});const gate=new Promise(r=>{release=r;});return {ready,release,requested,gate};};
 let browser;
 try {
@@ -20,7 +20,7 @@ try {
     page.setDefaultTimeout(9000);
     const errors=[], reads=[], writes=[];
     const old=hold(), olderPage=hold(), pageFail=hold(), endPage=hold();
-    let slowFirst=true, midCalls=0, refreshFails=false;
+    let slowFirst=true, midCalls=0, refreshFails=false, receiptFirst=0, receiptNext=0;
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const request=route.request(), url=new URL(request.url()), p=url.pathname;
@@ -42,12 +42,22 @@ try {
           return route.fulfill({status:500,json:{error:'offline'}});
         }
         if(q==='конец'&&n===1){endPage.ready();await endPage.gate;
-          return route.fulfill({json:list([account(73,'Последний аккаунт')],2,false)});}
+          return route.fulfill({json:list([account(73,'Последний аккаунт')],2,false,1)});}
         if(q==='конец')return route.fulfill({json:list([account(72,'Первый из двух')],2,true)});
-        if(q==='средний'&&n===2)return route.fulfill({json:list([account(32,'Вторая строка'),account(33,'Третья строка')],6,true)});
+        if(q==='средний'&&n===2)return route.fulfill({json:list([account(32,'Вторая строка'),account(33,'Третья строка')],6,true,2)});
         if(q==='средний'&&n===4){olderPage.ready();await olderPage.gate;
-          return route.fulfill({json:list([account(34,'Устаревшая страница')],6,true)});}
+          return route.fulfill({json:list([account(34,'Устаревшая страница')],6,true,4)});}
         if(q==='средний')return route.fulfill({json:list([account(31,'Первая строка'),account(32,'Вторая строка')],6,true)});
+        if(q==='без метаданных')return route.fulfill({json:{accounts:[]}});
+        if(q==='ложная пустота')return route.fulfill({json:list([],10,false)});
+        if(q==='квитанция'){
+          if(n===0 && receiptFirst++===0)return route.fulfill({json:{accounts:[account(81,'Непроверенная строка')]}});
+          if(n===0)return route.fulfill({json:list([account(82,'Подтверждённая строка')],2,true)});
+          if(receiptNext++===0)return route.fulfill({json:list([account(83,'Неверное смещение')],2,false,0)});
+          if(receiptNext===2)return route.fulfill({json:{...list([account(84,'Неизвестный остаток')],2,false,n),page:{offset:n,limit:100,filtered_total:2,has_more:'false'}}});
+          if(receiptNext===3)return route.fulfill({json:list([account(86,'Ложное завершение')],3,false,n)});
+          return route.fulfill({json:list([account(85,'Подтверждённая вторая')],2,false,n)});
+        }
         if(q==='пусто')return route.fulfill({json:list([])});
         if(q==='сбой')return route.fulfill({status:500,json:{error:'offline'}});
         return route.fulfill({json:list([account(1,'Начальный аккаунт'),
@@ -164,6 +174,30 @@ try {
     const complete=pager.getByRole('status').getByText('Все аккаунты по фильтру загружены.',{exact:true});
     await complete.waitFor();
     assert.equal(await complete.evaluate(e=>e===document.activeElement),true,'last page announces completion');
+    await input.fill('без метаданных');
+    await page.getByText(/^Список недоступен:/).waitFor();
+    assert.equal(await rows.getByText('Ничего не найдено',{exact:true}).count(),0);
+    await input.fill('ложная пустота');
+    await page.getByText(/^Список недоступен:/).waitFor();
+    assert.equal(await rows.getByText('Ничего не найдено',{exact:true}).count(),0);
+    await input.fill('квитанция');
+    await page.getByText(/^Список недоступен:/).waitFor();
+    assert.equal(await rows.getByText('Непроверенная строка',{exact:true}).count(),0);
+    await page.getByRole('button',{name:'Повторить обновление'}).click();
+    await rows.getByText('Подтверждённая строка',{exact:true}).waitFor();
+    await pager.getByRole('button',{name:/Загрузить ещё/}).click();
+    await retry.waitFor();
+    assert.equal(await rows.getByText('Неверное смещение',{exact:true}).count(),0);
+    assert.equal(await rows.getByText('Подтверждённая строка',{exact:true}).count(),1);
+    await retry.click();
+    await retry.waitFor();
+    assert.equal(await rows.getByText('Неизвестный остаток',{exact:true}).count(),0);
+    await retry.click();
+    await retry.waitFor();
+    assert.equal(await rows.getByText('Ложное завершение',{exact:true}).count(),0);
+    await retry.click();
+    await rows.getByText('Подтверждённая вторая',{exact:true}).waitFor();
+    assert.deepEqual(reads.filter(([q])=>q==='квитанция').map(([,off])=>off),[0,0,1,1,1,1]);
     await input.fill('сбой');
     await page.getByText(/^Список недоступен:/).waitFor();
     assert.equal(await rows.locator('.acc-row').count(),0);

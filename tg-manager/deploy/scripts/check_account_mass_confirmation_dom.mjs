@@ -9,7 +9,7 @@ const widthOnly=Number(process.argv[2]);
 const full=process.env.INFRAGRAM_TEST_FULL_HTML==='1';
 const output=fs.mkdtempSync(path.join(os.tmpdir(),'infragram-accounts-list-'));
 const account=(id, first_name)=>({id,first_name,is_active:true,acc_status:'active',trust_score:85});
-const list=(accounts,total=accounts.length,has_more=false)=>({accounts,stats:{total:100,by_stage:{}},page:{filtered_total:total,has_more}});
+const list=(accounts,total=accounts.length,has_more=false)=>({accounts,stats:{total:100,by_stage:{}},page:{offset:0,limit:100,filtered_total:total,has_more}});
 let browser;
 try {
   execFileSync(process.env.PYTHON||'python3',['-c',
