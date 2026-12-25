@@ -101,10 +101,17 @@ function _ntRender() {
   const projHint = projects.length
     ? 'Ветки появятся по мере уведомлений: ' + projects.map(esc).join(', ') + (Number(d.projects_total) > projects.length ? ' и ещё ' + (Number(d.projects_total) - projects.length) : '') + '.'
     : 'Проектов пока нет: проект ставится в карточке аккаунта или собирается в «Проекты».';
-  // Готовые темы — ссылками: тап открывает вкладку в Telegram.
-  const made = (d.topics || []).map(t => t.url
-    ? `<a href="${esc(t.url)}" onclick="try{tg.openTelegramLink('${escJs(t.url)}');return false}catch(_){return true}" style="color:var(--accent)">${esc(t.title)}</a>`
-    : esc(t.title)).join(' · ');
+  // Готовые темы: ссылка, сколько пришло за сутки и режим (звук, тихо, сводка).
+  const modes = d.topic_modes || [];
+  const made = (d.topics || []).map(t => {
+    const name = t.url
+      ? `<a href="${esc(t.url)}" onclick="try{tg.openTelegramLink('${escJs(t.url)}');return false}catch(_){return true}" style="color:var(--accent)">${esc(t.title)}</a>`
+      : esc(t.title);
+    const opts = modes.map(m => `<option value="${esc(m.key)}" ${m.key === (t.mode || 'loud') ? 'selected' : ''}>${esc(m.title)}</option>`).join('');
+    return `<div style="display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 0;border-bottom:1px solid var(--sep)">
+      <span style="flex:1;min-width:0"><span style="font-size:var(--fs-base)">${name}</span><div class="li-sub">${Number(t.count_24h) || 0} за сутки</div></span>
+      <select aria-label="Режим темы ${esc(t.title)}" style="${field};width:auto;max-width:52%" onchange="ntTopicMode('${escJs(t.key)}',this)">${opts}</select></div>`;
+  }).join('');
   const saved = d.mode && d.mode !== 'off';
   _ntModal(`<div class="modal-title">🗂 Темы уведомлений</div>
     <p class="li-sub" style="white-space:normal">Уведомления раскладываются по вкладкам, каждое — в свою. В каждой новой теме бот закрепляет подсказку, что в ней будет.</p>
@@ -122,12 +129,28 @@ function _ntRender() {
       <span><span style="font-size:var(--fs-base)">Своя ветка у каждого проекта и магазина</span>
       <div class="li-sub" style="white-space:normal">Уведомления проекта приходят только в его ветку, с пометкой вида. ${projHint}</div></span></label>
     ${d.last_error ? `<div class="li-sub" style="color:var(--red);white-space:normal;padding:6px 0">⚠️ ${esc(d.last_error)}</div>` : ''}
-    ${made ? `<div class="li-sub" style="white-space:normal;padding:6px 0">Темы: ${made}</div>` : ''}
+    ${made ? `<div class="sec" style="margin:10px 0 4px">Темы</div>${made}<div class="li-sub" style="white-space:normal;padding:2px 0 6px">«Без звука» — приходит тихо. «Сводкой раз в час» — уведомления без кнопок собираются в одно сообщение. То же меняется кнопками в самой теме или командами /loud, /quiet, /batch.</div>` : ''}
     <div role="status" id="ntErr" style="color:var(--red);font-size:var(--fs-md);min-height:16px"></div>
     <button class="btn btn-p" style="width:100%;min-height:44px" onclick="ntSave()">Сохранить</button>
     ${saved ? '<button class="btn btn-s" id="ntCheckBtn" style="width:100%;min-height:44px;margin-top:8px" onclick="ntCheck(this)">Создать темы и проверить</button>' : ''}
     ${saved && (d.topics || []).length ? '<button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="ntReset(this)">Пересоздать темы</button><div class="li-sub" style="white-space:normal">Если тему удалили руками или нужен порядок заново: бот забудет темы и создаст их со следующими уведомлениями.</div>' : ''}
     </fieldset>`);
+}
+
+async function ntTopicMode(key, sel) {
+  const seq = _ntSeq, prev = (_ntData?.topics || []).find(t => t.key === key)?.mode || 'loud';
+  sel.disabled = true;
+  try {
+    await api('/api/miniapp/notify_topics/mode', {method: 'POST', body: JSON.stringify({key, mode: sel.value})});
+    const t = (_ntData?.topics || []).find(x => x.key === key);
+    if (t) t.mode = sel.value;
+    toast(sel.options[sel.selectedIndex]?.text || 'Режим сохранён');
+  } catch (e) {
+    sel.value = prev;
+    if (_ntCurrent(seq)) toast(errRu(e, 'Не удалось сменить режим'));
+  } finally {
+    sel.disabled = false;
+  }
 }
 
 function ntToggleCat(key, on) {

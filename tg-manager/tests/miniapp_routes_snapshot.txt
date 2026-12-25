@@ -1732,6 +1732,7 @@ POST /api/miniapp/notify_routes
 POST /api/miniapp/notify_routes/{route_id}/test
 POST /api/miniapp/notify_topics
 POST /api/miniapp/notify_topics/check
+POST /api/miniapp/notify_topics/mode
 POST /api/miniapp/notify_topics/reset
 POST /api/miniapp/onboarding/goal
 POST /api/miniapp/op_chain/launch

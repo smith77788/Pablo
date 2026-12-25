@@ -1580,6 +1580,9 @@ async def main() -> None:
         # Сводка за тихие часы: придержанное ночью уходит одним сообщением.
         from services import quiet_hours as _quiet_hours
         _spawn(_resilient("quiet_hours", _quiet_hours.run, pool, bot))
+        # Темы «сводкой раз в час»: отложенное уходит в тему одним сообщением.
+        from services import notify_topics as _notify_topics
+        _spawn(_resilient("notify_topic_batches", _notify_topics.run_batches, pool, bot))
         # Очередь доставки: уведомление, которое Telegram не принял с первых
         # попыток, повторяется до суток, а не пропадает (services/notify_outbox).
         from services import notify_outbox as _notify_outbox

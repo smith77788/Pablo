@@ -73,6 +73,18 @@ PREF_CATEGORY: dict[str, str] = {
 }
 
 MODES = ("off", "dm", "group")
+
+# Режим каждой темы. Владелец переключает его кнопками в самой теме, командами
+# /loud /quiet /batch там же или в мини-аппе.
+TOPIC_MODES = ("loud", "quiet", "batch")
+TOPIC_MODE_LABELS: dict[str, str] = {
+    "loud": "🔔 Со звуком",
+    "quiet": "🔕 Без звука",
+    "batch": "🗂 Сводкой раз в час",
+}
+BATCH_EVERY_S = 3600
+_BATCH_MAX_ROWS = 200
+_DIGEST_BUDGET = 3800
 _SETTINGS_TTL_S = 60.0
 _MAX_TOPIC_NAME = 128
 
@@ -126,7 +138,27 @@ def _parse_settings(row) -> dict | None:
     return {"mode": mode,
             "group_chat_id": int(group_chat_id) if group_chat_id else None,
             "per_project": bool(per_project) if per_project is not None else True,
-            "categories": parse_categories(_row_get(row, "categories"))}
+            "categories": parse_categories(_row_get(row, "categories")),
+            "topic_modes": parse_topic_modes(_row_get(row, "topic_modes"))}
+
+
+def parse_topic_modes(raw) -> dict[str, str]:
+    """Режимы тем из JSONB: только известные, «со звуком» не хранится. ЧИСТАЯ."""
+    if isinstance(raw, str):
+        import json
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items()
+            if str(v) in TOPIC_MODES and str(v) != "loud"}
+
+
+def topic_mode(settings: dict | None, key: str) -> str:
+    """Режим темы по её ключу. ЧИСТАЯ."""
+    return ((settings or {}).get("topic_modes") or {}).get(key, "loud")
 
 
 def _row_get(row, key):
@@ -372,6 +404,7 @@ class Target:
     mode: str = "off"
     topic_key: str = ""
     prefix: str = ""
+    topic_mode: str = "loud"
 
 
 def topic_name(key: str, project: dict | None = None) -> tuple[str, int]:
@@ -391,12 +424,37 @@ def intro_text(key: str, project: dict | None = None) -> str:
     if key.startswith("p:") and project:
         return (f"📌 <b>Ветка проекта «{_html.escape(project['title'])}»</b>\n"
                 "Сюда приходят уведомления только этого проекта: лиды и заказы, операции, "
-                "сбои и отчёты. У каждого сверху пометка вида.\n\n"
-                "<i>Настроить темы: мини-апп → Настройки → «Темы уведомлений».</i>")
+                "сбои и отчёты. У каждого сверху пометка вида.\n\n" + _MODE_HINT)
     cat = key[2:] if key.startswith("c:") else "system"
     title = CATEGORIES.get(cat, CATEGORIES["system"])[0]
     return (f"📌 <b>{_html.escape(title)}</b>\nСюда приходят: {CATEGORY_HINTS.get(cat, '')}.\n\n"
-            "<i>Настроить темы: мини-апп → Настройки → «Темы уведомлений».</i>")
+            + _MODE_HINT)
+
+
+_MODE_HINT = ("Режим этой темы — кнопками ниже или командами /loud, /quiet, /batch прямо здесь.\n"
+              "<i>Остальное: мини-апп → Настройки → «Темы уведомлений».</i>")
+MODE_CB = "ntm:"
+_MODE_CODES = {"loud": "l", "quiet": "q", "batch": "b"}
+_CODE_MODES = {v: k for k, v in _MODE_CODES.items()}
+
+
+def mode_keyboard(thread_id: int, current: str = "loud"):
+    """Кнопки режима темы: текущий отмечен галочкой. ЧИСТАЯ."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    row = [InlineKeyboardButton(
+        text=("✅ " if m == current else "") + TOPIC_MODE_LABELS[m].split(" ", 1)[1],
+        callback_data=f"{MODE_CB}{_MODE_CODES[m]}:{int(thread_id)}") for m in TOPIC_MODES]
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def parse_mode_callback(data: str) -> tuple[str, int] | None:
+    """«ntm:q:123» → ("quiet", 123). Чужое или битое — None. ЧИСТАЯ."""
+    if not str(data or "").startswith(MODE_CB):
+        return None
+    parts = str(data)[len(MODE_CB):].split(":")
+    if len(parts) != 2 or parts[0] not in _CODE_MODES or not parts[1].isdigit():
+        return None
+    return _CODE_MODES[parts[0]], int(parts[1])
 
 
 def topic_link(mode: str, chat_id: int, thread_id: int, bot_username: str = "") -> str:
@@ -419,7 +477,8 @@ async def _intro(bot, chat_id: int, thread_id: int, key: str, project: dict | No
         return
     try:
         msg = await send(int(chat_id), intro_text(key, project), parse_mode="HTML",
-                         message_thread_id=int(thread_id))
+                         message_thread_id=int(thread_id),
+                         reply_markup=mode_keyboard(int(thread_id)))
     except Exception:
         log.debug("notify_topics: подсказка темы не отправлена", exc_info=True)
         return
@@ -534,7 +593,7 @@ async def target_for(pool, bot, owner_id: int, pref: str, *, project=None, link=
         await _mark_error(pool, uid, reason)
         return Target(chat_id=uid)
     return Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"],
-                  topic_key=key, prefix=prefix)
+                  topic_key=key, prefix=prefix, topic_mode=topic_mode(settings, key))
 
 
 # ── Ошибки Telegram ────────────────────────────────────────────────────────
@@ -620,16 +679,228 @@ def body(target: Target, text: str) -> str:
     return (target.prefix + text) if target.prefix else text
 
 
+# ── Режимы тем: без звука и сводкой раз в час ────────────────────────────
+
+class _Held:
+    """Ответ `send` на уведомление, отложенное в сводку темы: сообщения ещё нет."""
+    message_id = None
+    held = True
+
+
+HELD = _Held()
+
+
+async def _count(pool, owner_id: int, key: str, n: int = 1) -> None:
+    """+n в почасовую корзину темы. Fail-soft: счётчик не стоит уведомления."""
+    if not key:
+        return
+    try:
+        await pool.execute(
+            "INSERT INTO notification_topic_counts (owner_id, topic_key, hour, n) "
+            "VALUES ($1, $2, date_trunc('hour', now()), $3) "
+            "ON CONFLICT (owner_id, topic_key, hour) DO UPDATE "
+            "SET n = notification_topic_counts.n + EXCLUDED.n",
+            int(owner_id), key, int(n))
+    except Exception:
+        log.debug("notify_topics: счётчик темы не записан owner=%s", owner_id, exc_info=True)
+
+
+async def counts_24h(pool, owner_id: int) -> dict[str, int]:
+    """Сколько уведомлений пришло в каждую тему за последние сутки. Сбой — пусто."""
+    try:
+        rows = await pool.fetch(
+            "SELECT topic_key, sum(n)::int AS n FROM notification_topic_counts "
+            "WHERE owner_id=$1 AND hour > now() - interval '24 hours' GROUP BY topic_key",
+            int(owner_id))
+    except Exception:
+        log.debug("notify_topics: счётчики не прочитаны owner=%s", owner_id, exc_info=True)
+        return {}
+    return {r["topic_key"]: int(r["n"] or 0) for r in rows}
+
+
+async def _hold(pool, owner_id: int, target: Target, pref: str, text: str,
+                parse_mode) -> bool:
+    """Отложить уведомление в сводку темы. Не вышло — False, уйдёт сразу."""
+    stored = text if parse_mode == "HTML" else __import__("html").escape(text)
+    try:
+        await pool.execute(
+            "INSERT INTO notification_topic_held (owner_id, chat_id, topic_key, pref, text) "
+            "VALUES ($1, $2, $3, $4, $5)",
+            int(owner_id), int(target.chat_id), target.topic_key, pref, stored)
+    except Exception:
+        log.warning("notify_topics: в сводку не отложено owner=%s — шлём сразу", owner_id,
+                    exc_info=True)
+        return False
+    await _count(pool, owner_id, target.topic_key)
+    return True
+
+
+async def set_topic_mode(pool, owner_id: int, key: str, mode: str) -> bool:
+    """Сменить режим темы. «Со звуком» — ключ убирается. False — режим неизвестен."""
+    if mode not in TOPIC_MODES or not key:
+        return False
+    if mode == "loud":
+        await pool.execute(
+            "UPDATE notification_topic_settings SET topic_modes = topic_modes - $2, "
+            "updated_at=now() WHERE owner_id=$1", int(owner_id), key)
+    else:
+        await pool.execute(
+            "UPDATE notification_topic_settings SET topic_modes = "
+            "topic_modes || jsonb_build_object($2::text, $3::text), updated_at=now() "
+            "WHERE owner_id=$1", int(owner_id), key, mode)
+    invalidate(owner_id)
+    return True
+
+
+async def key_for_thread(pool, owner_id: int, chat_id: int, thread_id: int) -> str | None:
+    """Ключ темы по её номеру в чате или None."""
+    try:
+        return await pool.fetchval(
+            "SELECT topic_key FROM notification_topic_threads "
+            "WHERE owner_id=$1 AND chat_id=$2 AND thread_id=$3",
+            int(owner_id), int(chat_id), int(thread_id))
+    except Exception:
+        log.debug("notify_topics: тема по номеру не найдена owner=%s", owner_id, exc_info=True)
+        return None
+
+
+def digest_parts(texts: list[str], budget: int = _DIGEST_BUDGET) -> list[str]:
+    """Сводка темы: уведомления подряд, разбитые по сообщениям в лимит Telegram. ЧИСТАЯ.
+
+    Уведомление длиннее лимита идёт простым текстом с обрезкой: резать HTML
+    посередине нельзя, Telegram отклонит всё сообщение."""
+    import html as _html
+    import re
+    n = len(texts)
+    head = f"🗂 <b>Сводка за час</b> · {n} {_plural(n)}"
+    parts: list[str] = []
+    cur = head
+    for raw in texts:
+        item = raw
+        if len(item) > budget - 40:
+            plain = _html.unescape(re.sub(r"<[^>]+>", "", raw))
+            item = _html.escape(plain[:budget - 60].rstrip() + "…")
+        if len(cur) + len(item) + 4 > budget:
+            parts.append(cur)
+            cur = "🗂 <b>Сводка, продолжение</b>"
+        cur += "\n\n▪️ " + item
+    parts.append(cur)
+    return parts
+
+
+def _plural(n: int) -> str:
+    n100, n10 = n % 100, n % 10
+    if n10 == 1 and n100 != 11:
+        return "уведомление"
+    if 2 <= n10 <= 4 and not 12 <= n100 <= 14:
+        return "уведомления"
+    return "уведомлений"
+
+
+async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
+    """Отправить сводки тем, чей час вышел (или режим сменили со «сводки»). Возвращает их число."""
+    groups = await pool.fetch(
+        "SELECT owner_id, chat_id, topic_key, min(created_at) AS first_at, "
+        "min(created_at) <= now() - make_interval(secs => $1) AS due "
+        "FROM notification_topic_held GROUP BY owner_id, chat_id, topic_key "
+        "ORDER BY min(created_at) LIMIT 200", float(every_s))
+    sent = 0
+    for g in groups:
+        uid, chat_id, key = int(g["owner_id"]), int(g["chat_id"]), g["topic_key"]
+        settings = await load_settings(pool, uid)
+        still_batch = (settings is not None and topic_mode(settings, key) == "batch"
+                       and (uid if settings["mode"] == "dm"
+                            else int(settings["group_chat_id"] or 0)) == chat_id)
+        if still_batch and not g["due"]:
+            continue
+        rows = await pool.fetch(
+            "SELECT id, pref, text FROM notification_topic_held WHERE owner_id=$1 AND "
+            "chat_id=$2 AND topic_key=$3 ORDER BY id LIMIT $4",
+            uid, chat_id, key, _BATCH_MAX_ROWS)
+        if not rows:
+            continue
+        thread_id = await _get_thread(pool, uid, chat_id, key) if settings else None
+        target = (Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"],
+                         topic_key=key, topic_mode="loud")
+                  if thread_id else Target(chat_id=uid))
+        try:
+            for part in digest_parts([r["text"] for r in rows]):
+                await send(pool, bot, uid, rows[0]["pref"], part, target=target,
+                           batchable=False)
+        except Exception as exc:
+            if not is_transient(exc):
+                log.warning("notify_topics: сводка темы не ушла owner=%s key=%s: %s — "
+                            "отброшена", uid, key, str(exc)[:160])
+            else:
+                log.info("notify_topics: сводка темы отложена до следующего круга owner=%s",
+                         uid)
+                continue
+        await pool.execute("DELETE FROM notification_topic_held WHERE id = ANY($1::bigint[])",
+                           [int(r["id"]) for r in rows])
+        sent += 1
+    return sent
+
+
+async def run_batches(pool, bot, *, every_s: float = 60.0) -> None:
+    """Сводки тем раз в час и уборка старых счётчиков."""
+    log.info("notify_topics: сводки тем запущены")
+    while True:
+        try:
+            await flush_due(pool, bot)
+            await pool.execute(
+                "DELETE FROM notification_topic_counts WHERE hour < now() - interval '2 days'")
+        except Exception:
+            log.exception("notify_topics: обход сводок не удался")
+        await asyncio.sleep(every_s)
+
+
+_MODE_DONE = {
+    "loud": "🔔 Тема со звуком: уведомления приходят сразу.",
+    "quiet": "🔕 Тема без звука: уведомления приходят сразу, но тихо.",
+    "batch": "🗂 Тема сводкой раз в час: уведомления без кнопок соберутся в одно "
+             "сообщение, остальные придут тихо.",
+}
+
+
+async def change_mode_here(pool, user_id: int, chat_id: int, thread_id: int | None,
+                           mode: str) -> tuple[bool, str]:
+    """Сменить режим темы, в которой нажали кнопку или написали команду.
+
+    Менять может только владелец этих тем: в его личке или в его группе тем."""
+    if mode not in TOPIC_MODES:
+        return False, "Неизвестный режим."
+    if not thread_id:
+        return False, "Команду нужно отправить внутри темы уведомлений."
+    uid = int(user_id)
+    invalidate(uid)
+    settings = await load_settings(pool, uid)
+    if not settings:
+        return False, "Темы уведомлений выключены."
+    own_chat = uid if settings["mode"] == "dm" else int(settings["group_chat_id"] or 0)
+    if int(chat_id) != own_chat:
+        return False, "Режим темы меняет только владелец этих тем."
+    key = await key_for_thread(pool, uid, chat_id, thread_id)
+    if not key:
+        return False, "Это не тема уведомлений Infragram."
+    await set_topic_mode(pool, uid, key, mode)
+    return True, _MODE_DONE[mode]
+
+
 async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=None,
                parse_mode: str | None = "HTML", project=None, link=None,
                target: Target | None = None, topic: str | None = None,
-               private_only: bool = False, **kwargs):
+               private_only: bool = False, batchable: bool = True, **kwargs):
     """Отправить уведомление владельцу в его тему. Возвращает сообщение Telegram.
 
     Темы выключены — ровно прежний вызов `bot.send_message(owner_id, ...)`.
     Ошибки сети и разметки поднимаются к вызывающему (у него повторы и очередь);
     ошибки самих тем лечатся здесь: тема удалена — новая, группа недоступна —
-    личка."""
+    личка.
+
+    Режим темы: «без звука» — сообщение приходит тихо; «сводкой раз в час» —
+    уведомление без кнопок ложится в сводку темы (flush_due), и тогда вместо
+    сообщения возвращается HELD. Кому нужно само сообщение (его id), передаёт
+    batchable=False."""
     uid = int(owner_id)
     if target is None:
         target = await target_for(pool, bot, uid, pref, project=project, link=link,
@@ -638,11 +909,20 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
         return await bot.send_message(uid, text, parse_mode=parse_mode,
                                       reply_markup=reply_markup, **kwargs)
     markup = group_safe_markup(reply_markup) if target.mode == "group" else reply_markup
+    if (target.topic_mode == "batch" and batchable and markup is None
+            and await _hold(pool, uid, target, pref, text, parse_mode)):
+        # Сводкой раз в час: ляжет в сводку темы (flush_due). Кнопки сводке не
+        # передать, поэтому уведомление с кнопками идёт сразу, но без звука.
+        return HELD
+    if target.topic_mode in ("quiet", "batch"):
+        kwargs.setdefault("disable_notification", True)
     for attempt in (1, 2):
         try:
-            return await bot.send_message(target.chat_id, body(target, text),
+            sent = await bot.send_message(target.chat_id, body(target, text),
                                           parse_mode=parse_mode, reply_markup=markup,
                                           message_thread_id=target.thread_id, **kwargs)
+            await _count(pool, uid, target.topic_key)
+            return sent
         except Exception as exc:
             if is_transient(exc):
                 raise
@@ -738,12 +1018,14 @@ class ApiBot:
                               message_thread_id=message_thread_id, name=name)
 
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None,
-                           message_thread_id=None, disable_web_page_preview=None, **_):
+                           message_thread_id=None, disable_web_page_preview=None,
+                           disable_notification=None, **_):
         from types import SimpleNamespace
         lp = {"is_disabled": True} if disable_web_page_preview else None
         res = await self._ok("sendMessage", chat_id=chat_id, text=text, parse_mode=parse_mode,
                              reply_markup=_api_markup(reply_markup),
-                             message_thread_id=message_thread_id, link_preview_options=lp)
+                             message_thread_id=message_thread_id, link_preview_options=lp,
+                             disable_notification=disable_notification)
         return SimpleNamespace(message_id=int(res.get("message_id") or 0))
 
 
@@ -853,7 +1135,16 @@ async def status_text(pool, owner_id: int) -> str:
     where = "в личке с ботом" if s["mode"] == "dm" else "в группе с темами"
     chosen = s.get("categories")
     kinds = ", ".join(CATEGORIES[k][0] for k in CATEGORIES if chosen is None or k in chosen)
+    import html as _html
+    chat_id = uid if s["mode"] == "dm" else int(s["group_chat_id"])
+    counts = await counts_24h(pool, uid)
+    rows = [f"• {_html.escape(t['title'])} — {TOPIC_MODE_LABELS[topic_mode(s, t['key'])]}, "
+            f"{counts.get(t['key'], 0)} за сутки"
+            for t in await list_threads(pool, uid, chat_id)]
+    topics = ("\n\nТемы:\n" + "\n".join(rows[:30])) if rows else ""
     return (f"🗂 <b>Темы уведомлений включены</b> — {where}.\n"
             f"Виды по темам: {kinds or 'ни одного'}.\n"
-            f"Ветки проектов: {'включены' if s.get('per_project', True) else 'выключены'}.\n\n"
-            "<i>Изменить: мини-апп → Настройки → «Темы уведомлений».</i>")
+            f"Ветки проектов: {'включены' if s.get('per_project', True) else 'выключены'}."
+            f"{topics}\n\n"
+            "Режим темы — кнопками в самой теме или командами /loud, /quiet, /batch там же.\n"
+            "<i>Остальное: мини-апп → Настройки → «Темы уведомлений».</i>")
