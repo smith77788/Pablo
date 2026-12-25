@@ -1071,7 +1071,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     await conn.execute("UPDATE cb_brain_imported SET processed_at='infinity' WHERE source_id=$1 AND processed_at IS NULL", sid)
             return _json_resp({"ok": True, "paused": True})
         if data.get("consent") is not True:
-            return _err("Подтвердите передачу текста выбранной ИИ-модели для разбора.", 400)
+            return _err("Подтвердите разрешение на локальный разбор архива.", 400)
         if not await pool.fetchval(
                 """SELECT 1 FROM cb_brain_imported i JOIN cb_brain_sources s ON s.id=i.source_id
                    WHERE s.community_id=$1 AND (i.processed_at IS NULL OR i.processed_at=\'infinity\') LIMIT 1""", cid):
@@ -1087,10 +1087,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 """UPDATE cb_brain_imported SET processed_at=NULL WHERE processed_at='infinity'
                    AND source_id IN (SELECT id FROM cb_brain_sources WHERE community_id=$1)""", cid)
             await cag.configure(conn, cid, "knowledge_curator",
-                                {"enabled": True, "autonomy": "auto", "every_hours": 1})
+                                {"enabled": True, "autonomy": "review", "every_hours": 1})
             await conn.execute(
                 "UPDATE cb_agents SET last_run_at=NULL WHERE community_id=$1 AND agent_key='knowledge_curator'", cid)
-        return _json_resp({"ok": True, "scheduled": True, "every_hours": 1, "max_threads": 30})
+        return _json_resp({"ok": True, "scheduled": True, "every_hours": 1, "max_threads": 30, "waiting_local_model": True})
 
     async def cb_brain_import_delete(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
