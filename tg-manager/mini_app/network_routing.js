@@ -57,7 +57,9 @@ export async function openRoutingWeights() {
   try {
     const d = await api('/api/miniapp/network/routing');
     if (d.locked) {
-      s.body.innerHTML = '<div class="li-sub" style="white-space:normal">Веса маршрутов доступны на тарифе Enterprise.</div>';
+      s.body.innerHTML = UI.alert({severity:'medium', title:'Веса маршрутов — с тарифа Enterprise',
+        detail:'Маршруты работают и сейчас, настройка весов откроется после смены тарифа.',
+        buttonHtml: UI.button('Тарифы и оплата', 'openBilling')});
       return;
     }
     render(s, d.items || []);

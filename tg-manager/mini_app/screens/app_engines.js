@@ -454,7 +454,7 @@ async function selectNetwork(netId) {
 function renderProjectTopologyHistory(entries) {
   const rows = Array.isArray(entries) ? entries : [];
   txt('netTopologyHistoryEntries', rows.length ? rows.map(event => {
-    const time = event.occurred_at ? new Date(event.occurred_at).toLocaleString('ru-RU') : '';
+    const time = event.occurred_at ? dt(event.occurred_at) : '';
     const checkLink = /^[1-9]\d*$/.test(event.operation_id)
       ? `<button type="button" class="btn btn-s" data-operation-id="${esc(event.operation_id)}"
                  onclick="openOpDetail(this.dataset.operationId)">Открыть проверку</button>` : '';

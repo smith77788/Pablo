@@ -367,7 +367,7 @@ async function dkAnalytics(days) {
     '<div class="filter-chips" style="padding:0 16px 8px">' + chips + '</div>';
   if (a.history_since) {
     h += '<div class="field-note" style="padding:0 16px 8px">История переходов ведётся с ' +
-      esc(new Date(a.history_since).toLocaleDateString('ru-RU')) +
+      esc(dt(a.history_since,'d')) +
       '. Время в стадиях для более ранних сделок неизвестно и в расчёт не входит.</div>';
   } else {
     h += '<div class="field-note" style="padding:0 16px 8px">История переходов только начала вестись: ' +

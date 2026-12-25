@@ -251,7 +251,8 @@ def setup_routes(app, pool) -> None:
     POST, а не GET: каждый вызов тратит обращение к ИИ из дневного лимита, и
     предзагрузка ссылок не должна его списывать."""
     from services import unified_inbox as _ui
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log as _log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log as _log
 
     def _peer(request):
         try:
@@ -289,9 +290,10 @@ def setup_routes(app, pool) -> None:
                 out["state"] = state
             out["intent"] = await classify(msgs, owner_id=uid)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("inbox ai_draft")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Черновик ответа не составлен.")
 
     async def ai_summary(request):
         try:
@@ -302,9 +304,10 @@ def setup_routes(app, pool) -> None:
             out = await summarize(msgs, owner_id=uid)
             out["intent"] = await classify(msgs, owner_id=uid)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("inbox ai_summary")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Пересказ переписки не составлен.")
 
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-draft", ai_draft)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-summary", ai_summary)

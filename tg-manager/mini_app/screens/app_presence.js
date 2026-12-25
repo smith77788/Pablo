@@ -1524,7 +1524,7 @@ function channelRankRow(k) {
   const move=found && k.prev_position ? k.prev_position-k.position : 0;
   return `<div class="row"><div class="row-body">
     <div class="row-name">${esc(k.title)}</div><div class="row-val">${esc(k.keyword)}</div>
-    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+new Date(k.checked_at).toLocaleString('ru-RU'):''}</p></div>
+    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+dt(k.checked_at):''}</p></div>
     <button class="btn btn-s" onclick="removeChannelKeyword(${Number(k.id)},this)" aria-label="Удалить ключ">✕</button></div>`;
 }
 
