@@ -577,7 +577,7 @@ class Keeper:
                 try:
                     await self._status(a, True)
                 except FloodWaitError as e:
-                    await self._flood(a, row, e)
+                    await self._note_flood(a, row, e)
                     return
                 except Exception:
                     pass
@@ -602,7 +602,7 @@ class Keeper:
             try:
                 await self._connect(a, row)
             except FloodWaitError as e:
-                await self._flood(a, row, e)
+                await self._note_flood(a, row, e)
                 return
             except asyncio.CancelledError:
                 raise
@@ -615,7 +615,7 @@ class Keeper:
         try:
             await self._status(a, False)
         except FloodWaitError as e:
-            await self._flood(a, row, e)
+            await self._note_flood(a, row, e)
             return
         except asyncio.CancelledError:
             raise
@@ -639,7 +639,7 @@ class Keeper:
             except Exception:
                 log.debug("keep_online: seen_at acc=%s", a.id, exc_info=True)
 
-    async def _flood(self, a: _Acc, row: dict, e: BaseException) -> None:
+    async def _note_flood(self, a: _Acc, row: dict, e: BaseException) -> None:
         secs = int(getattr(e, "seconds", 0) or 0)
         try:
             from services import flood_engine as _fe
