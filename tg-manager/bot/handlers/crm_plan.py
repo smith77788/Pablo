@@ -339,7 +339,7 @@ async def crm_site_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.callback_query(F.data.in_({"crmplan:mentoroff", "crmplan:mentoron"}))
 async def crm_mentor_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
-    """«Без советов ИИ» под недельной сводкой (services/crm_mentor)."""
+    """«Без советов наставника» под недельной сводкой (services/crm_mentor)."""
     from services import crm_mentor
     from services.crm_weekly import _markup
 
@@ -350,10 +350,10 @@ async def crm_mentor_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None
         log.exception("crm_mentor_toggle uid=%s", callback.from_user.id)
         await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
         return
-    await safe_answer(callback, "Советы ИИ снова будут в сводке" if on else "Советов ИИ больше не будет")
+    await safe_answer(callback, "Локальные советы снова будут в сводке" if on else "Советов наставника больше не будет")
     rows = _markup(True).inline_keyboard
     if not on:
-        rows = [[InlineKeyboardButton(text="Советы ИИ снова", callback_data="crmplan:mentoron")]
+        rows = [[InlineKeyboardButton(text="Советы наставника снова", callback_data="crmplan:mentoron")]
                 if row and row[0].callback_data == "crmplan:mentoroff" else row for row in rows]
     kb = InlineKeyboardMarkup(inline_keyboard=rows)
     try:

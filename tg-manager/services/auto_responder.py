@@ -997,7 +997,7 @@ async def _send_ai_reply(http, token: str, chat_id: int, text: str,
     reply = await ai_gateway.chat(
         [{"role": "system", "content": system}, *history,
          {"role": "user", "content": text or ""}],
-        task=ai_gateway.TASK_CUSTOMER, owner_id=owner_id, max_tokens=300)
+        task=ai_gateway.TASK_CUSTOMER, owner_id=owner_id, max_tokens=300, local_only=True)
     if not reply.text:
         log.warning("send_ai_reply: ИИ не ответил bot=%s: %s", bot_id,
                     "; ".join(reply.errors)[:300] or "нет провайдеров")
