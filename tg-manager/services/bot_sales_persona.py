@@ -2063,14 +2063,15 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
 
 # ── Песочница: владелец тестирует бота в мини-аппе ────────────────────────────
 async def sandbox_reply(pool, persona: dict, text: str,
-                        history: list[dict] | None = None) -> str:
+                        history: list[dict] | None = None, *,
+                        extra_faqs: list[dict] | None = None) -> str:
     """Ответ менеджера в тестовом режиме (без записи в реальные диалоги/заказы).
 
     Прогоняет ТОТ ЖЕ путь промпта/модели, что и боевой ответ, чтобы владелец видел
     настоящее поведение. История держится на стороне клиента и передаётся сюда."""
     pid = persona["id"]
     products = await list_products(pool, pid, active_only=True)
-    faqs = await list_faq(pool, pid, active_only=True)
+    faqs = list(extra_faqs or []) + await list_faq(pool, pid, active_only=True)
     examples = await list_examples(pool, pid)
     delivery = await list_delivery(pool, pid, active_only=True)
     promos = await list_promos(pool, pid, active_only=True)
@@ -2515,7 +2516,7 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
             fin = await sales_orders.finalize(
                 pool, persona, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
                 delivery=delivery, tg_name=name or "",
-                model_actions=(dialog.get("_ai_actions") or {}), reply=reply)
+                model_actions=(dialog.get("_ai_actions") or {}), reply=reply, text=text)
         except Exception:
             fin = {}
             log.warning("bsp handle_incoming: заказ не доведён", exc_info=True)

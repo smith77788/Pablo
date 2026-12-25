@@ -8909,10 +8909,17 @@ async def _restart_broadcasts(pool: asyncpg.Pool, wanted: set) -> None:
         started += 1
 
 
+def nb_bot_target(bot_id, username=None) -> str:
+    """Подпись бота в журнале сетевой рассылки: «@имя», иначе «Бот #id»."""
+    u = str(username or "").strip().lstrip("@")
+    return f"@{u}" if u else f"Бот #{int(bot_id)}"
+
+
 async def _nb_launch(
     pool: asyncpg.Pool, op_id: int, owner_id: int, bot_id: int, token: str,
     text: str, ids: list, buttons, *, subset: bool, order: int,
     params: dict, launched_bc_ids: list, already: set, deferred: list,
+    username: "str | None" = None,
 ) -> bool:
     """Завести и запустить рассылку одного бота сетевой рассылки.
 
@@ -8932,6 +8939,9 @@ async def _nb_launch(
     from services import broadcaster
 
     bot_id = int(bot_id)
+    # Журнал целей: одна строка на бота — вкладка «Цели» видит, по каким ботам
+    # рассылка пошла и по каким нет. Шаг — порядковый номер запуска.
+    _target = nb_bot_target(bot_id, username)
     if bot_id in already:
         await _safe_execute(
             pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
@@ -8950,6 +8960,11 @@ async def _nb_launch(
             op_id, bot_id,
         )
         deferred.append(bot_id)
+        await _journal_error(
+            pool, op_id, order + 1, _target,
+            "рассылка не заведена: база не создала строку рассылки",
+            log_ctx=f"[nb_journal op={op_id} bot={bot_id}]", where="network_broadcast",
+        )
         return False
 
     # ОТМЕТКА ДО ЗАПУСКА. `broadcaster.start` необратим: залп уходит в задачу, и
@@ -8997,6 +9012,11 @@ async def _nb_launch(
         # следующем старте процесса и рассылка уедет мимо операции.
         await broadcaster.abandon_unstarted(pool, int(bc_id))
         deferred.append(bot_id)
+        await _journal_error(
+            pool, op_id, order + 1, _target,
+            "рассылка снята: база не приняла отметку о запуске",
+            log_ctx=f"[nb_journal op={op_id} bot={bot_id}]", where="network_broadcast",
+        )
         return False
 
     params["launched_bot_ids"] = _bots
@@ -9011,6 +9031,10 @@ async def _nb_launch(
         pool,
         "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
         op_id, log_ctx=f"[nb_launch op={op_id}]",
+    )
+    await _journal_done(
+        pool, op_id, order + 1, _target,
+        f"рассылка запущена: получателей {len(ids)}",
     )
     return True
 
@@ -9262,8 +9286,26 @@ def _community_hooks(pool: asyncpg.Pool, op_id: int):
     async def _pause(sec: float):
         return await cancellable_pause(pool, op_id, sec, where="community")
 
+    async def _item(step: int, target: str, status: str, note: str) -> None:
+        # Журнал целей операции: вкладка «Цели» видит каждый элемент сообщества.
+        if status == "error":
+            await _journal_error(pool, op_id, step, target, note or "ошибка",
+                                 where="community")
+        elif status == "ok":
+            await _journal_done(pool, op_id, step, target, note or None)
+        else:
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                int(op_id), int(step), target, status, note or None,
+                # «без изменений» — уже сделано прошлым развёртыванием;
+                # «прервано» — Telegram мог успеть, исход неизвестен.
+                (_outcomes.SKIPPED_DEDUP if status == "skip" else _outcomes.OUTCOME_UNKNOWN),
+                log_ctx=f"[community_journal op={op_id}]", where="community")
+
     return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
-                    declare_total=_total, pause=_pause)
+                    declare_total=_total, pause=_pause, item=_item)
 
 
 async def _community_tg():
@@ -13362,8 +13404,10 @@ from services.op_drivers.intel import (  # noqa: E402,F401  (после всех
     _exec_parse_audience,
     _exec_phone_check,
     _exec_reg_check,
+    _journal_parse,
     _phone_target,
     _plain_text,
+    parse_journal_row,
 )
 
 

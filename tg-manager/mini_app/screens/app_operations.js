@@ -356,7 +356,7 @@ function _opDetLiveHtml(o) {
 async function opDetAct(kind, id, run) {
   // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
   const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
-  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
+  if (kind === 'cancel') { if (await (_sc ? cancelOp(id, _sc) : cancelOp(id, true)) === false) return; }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') return runNowOp(id, run);
@@ -523,7 +523,7 @@ async function cancelOp(id, confirm = true) {
   const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
     ? () => opDetConfirm(confirm)
     : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
-  if (confirm !== false && !(await _ask())) return;
+  if (confirm !== false && !(await _ask())) return false;
   try {
     await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
     // Идущая операция останавливается после текущего действия — «отменена»
