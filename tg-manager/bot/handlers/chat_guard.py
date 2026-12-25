@@ -36,7 +36,6 @@ from services.community_welcome import greet
 from bot.callbacks import GuardCb, BmCb
 from services import chat_guard as cg, join_check
 from bot.handlers import chat_service_cleanup as clean_routes
-from services.bg_tasks import spawn
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -129,15 +128,6 @@ async def _safe_delete(msg: Message) -> bool:
         return True
     except (TelegramBadRequest, Exception):
         return False
-
-
-async def _delete_later(bot: Bot, chat_id: int, message_id: int, ttl: int) -> None:
-    """Удалить сообщение через ttl секунд (для авто-исчезающего приветствия)."""
-    try:
-        await asyncio.sleep(max(1, int(ttl)))
-        await bot.delete_message(chat_id, message_id)
-    except Exception:
-        log_exc_swallow(log, "guard: delete_later")
 
 
 def _target_from_message(msg: Message, command: CommandObject | None):
@@ -387,15 +377,9 @@ async def _restrict_newbie(bot: Bot, chat_id: int, uid: int, settings: dict) -> 
 async def _greet_one(message: Message, bot: Bot, settings: dict, user, pool=None) -> None:
     """Отправить приветствие одному новичку ({username}/{name}/{chat})."""
     try:
-        sent = await greet(bot, message.chat.id, user, message.chat.title, settings, pool)
+        await greet(bot, message.chat.id, user, message.chat.title, settings, pool)
     except Exception:
         log_exc_swallow(log, "guard: welcome send")
-        return
-    if sent is None:
-        return
-    ttl = int(settings.get("welcome_ttl") or 0)
-    if ttl > 0:
-        spawn(_delete_later(bot, message.chat.id, sent.message_id, ttl))
 
 
 @router.callback_query(GuardCb.filter(F.action == "captcha"))
@@ -430,11 +414,8 @@ async def cb_captcha(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
     # Приветствие — после успешной капчи.
     if settings.get("welcome_text"):
         try:
-            sent = await greet(bot, chat_id, callback.from_user,
-                               callback.message.chat.title if callback.message else "", settings, pool)
-            ttl = int(settings.get("welcome_ttl") or 0)
-            if sent and ttl > 0:
-                spawn(_delete_later(bot, chat_id, sent.message_id, ttl))
+            await greet(bot, chat_id, callback.from_user,
+                        callback.message.chat.title if callback.message else "", settings, pool)
         except Exception:
             log_exc_swallow(log, "guard: post-captcha welcome")
 
@@ -448,13 +429,9 @@ async def _greet_newcomers(message: Message, bot: Bot, settings: dict) -> None:
         if getattr(u, "is_bot", False):
             continue
         try:
-            sent = await greet(bot, message.chat.id, u, message.chat.title, settings)
+            await greet(bot, message.chat.id, u, message.chat.title, settings)
         except Exception:
             log_exc_swallow(log, "guard: welcome send")
-            continue
-        ttl = int(settings.get("welcome_ttl") or 0)
-        if sent and ttl > 0:
-            spawn(_delete_later(bot, message.chat.id, sent.message_id, ttl))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
