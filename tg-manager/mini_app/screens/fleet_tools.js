@@ -464,12 +464,14 @@ async function runAccRegenVersions() {
 
 // ── «Держать в сети» (services/keep_online) ─────────────────────────
 // Флажки режимов сочетаются: круглосуточно, днём, вечером, смешанный.
-const KO_MODES = [
+function koModes() {
+  return [
   ['always', 'Круглосуточно', 'в сети всё время'],
   ['day', 'Днём (9–18)', 'с 9:00 до 18:00 по местному времени'],
   ['evening', 'Вечером (18–24)', 'с 18:00 до полуночи по местному времени'],
   ['mixed', 'Смешанный', 'заходит в случайное время на случайный срок — от секунд до десятков минут'],
 ];
+}
 
 // Диалог: флажки режимов и (для флота) кому — весь флот, пул или проект.
 // Возвращает {modes, scope, value} или null.
@@ -479,7 +481,7 @@ function keepOnlineDialog(title, current, groups) {
     bg.className = 'mbg show';
     bg.style.zIndex = '9999';
     const on = new Set(current || []);
-    const checks = KO_MODES.map(([k, t, h]) =>
+    const checks = koModes().map(([k, t, h]) =>
       '<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 2px;cursor:pointer">'
       + '<input type="checkbox" data-ko="' + k + '"' + (on.has(k) ? ' checked' : '') + ' style="margin-top:3px">'
       + '<span><b>' + esc(t) + '</b><br><span style="font-size:var(--fs-xs);color:var(--hint)">' + esc(h) + '</span></span></label>').join('');
@@ -551,7 +553,7 @@ async function openFleetKeepOnline() {
 function accKeepOnlineHtml(k) {
   const on = new Set(k.modes || []);
   const color = k.state === 'online' ? 'var(--green)' : k.state === 'error' ? 'var(--red)' : 'var(--hint)';
-  const btns = KO_MODES.map(([key, t]) => '<button type="button" class="btn btn-s' + (on.has(key) ? ' btn-p' : '')
+  const btns = koModes().map(([key, t]) => '<button type="button" class="btn btn-s' + (on.has(key) ? ' btn-p' : '')
     + '" style="margin:6px 6px 0 0" data-ko-mode="' + key + '">' + (on.has(key) ? '✅ ' : '⬜ ') + esc(t) + '</button>').join('');
   return '<div class="card" style="padding:10px 12px"><div style="font-weight:600;font-size:var(--fs-md)">🟢 Держать в сети · '
     + '<span style="color:' + color + '">' + esc(k.state_title || '') + '</span></div>'
