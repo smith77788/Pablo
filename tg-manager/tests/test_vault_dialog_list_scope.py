@@ -3,6 +3,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from tests.miniapp_source import shared_helpers_js
+
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +28,7 @@ let c = {document:{getElementById: id => id === 'vaultSearch' ? search : list},
          _VAULT_COUNTS: {},
         };
 vm.createContext(c);
+vm.runInContext(process.argv[2], c);
 vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c);
 const reload = () => c.reloadVaultDialogs();
 const response = n => ({chats: [n], counts:{all:n}});
@@ -73,7 +76,7 @@ const response = n => ({chats: [n], counts:{all:n}});
   assert.deepEqual(rendered, [[2], [4]]);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
-    result = subprocess.run(["node", "-e", js], cwd=ROOT, text=True,
+    result = subprocess.run(["node", "-e", js, "", shared_helpers_js()], cwd=ROOT, text=True,
                             capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
@@ -105,6 +108,7 @@ const c = {
   toast: s=>notices.push(s), errHtml:(msg)=>msg, errRu:(err)=>String(err),
 };
 vm.createContext(c);
+vm.runInContext(process.argv[2], c);
 vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c);
 (async () => {
   await c.openVaultDialogInfo(20);
@@ -126,6 +130,6 @@ vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c)
   assert.deepEqual(notices, [], 'closed dialog must not show previous toast');
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
-    result = subprocess.run(["node", "-e", js], cwd=ROOT, text=True,
+    result = subprocess.run(["node", "-e", js, "", shared_helpers_js()], cwd=ROOT, text=True,
                             capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr

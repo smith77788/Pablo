@@ -31,7 +31,11 @@ def test_error_is_russian():
 
 
 def test_ticks_only_while_on_top_and_keeps_data_on_failure():
-    src = ("const _CC_EVERY_MS = 60000;\n" + "".join(_fn(n) for n in (
+    # Время печатает общая дверь `dt` (index.html): подставлять заглушку
+    # нельзя — проба мерила бы заглушку, поэтому берём настоящий исходник.
+    from tests.miniapp_source import shared_helpers_js
+
+    src = ("const _CC_EVERY_MS = 60000;\n" + shared_helpers_js() + "".join(_fn(n) for n in (
         "_ccAutoOn", "_ccOnTop", "_ccAutoRow", "ccSetAuto", "_ccSchedule", "_ccTick")) + r"""
 let prefs = {}, timers = [], calls = 0, fail = false;
 function loadFormPrefs(k) { return prefs[k]; }
