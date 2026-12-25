@@ -2511,7 +2511,7 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
             fin = await sales_orders.finalize(
                 pool, persona, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
                 delivery=delivery, tg_name=name or "",
-                model_actions=(dialog.get("_ai_actions") or {}), reply=reply)
+                model_actions=(dialog.get("_ai_actions") or {}), reply=reply, text=text)
         except Exception:
             fin = {}
             log.warning("bsp handle_incoming: заказ не доведён", exc_info=True)
