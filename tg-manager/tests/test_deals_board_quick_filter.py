@@ -46,7 +46,9 @@ def test_due_chip_keeps_only_reached_reminders():
 
 
 def test_board_renders_filtered_cards_and_explains_empty_column():
-    assert "cards.map(_dkCard).join('') + deals.map(_dkDealCard)" in SRC
+    # Стрелки, а не ссылки на функции: ссылка-значение держала тела карточек
+    # на стартовой странице (services/miniapp_lazy), а стрелка отдаёт их в кусок.
+    assert "cards.map(c => _dkCard(c)).join('') + deals.map(d => _dkDealCard(d))" in SRC
     assert "Не подходит под отбор" in SRC
     # Поле поиска вне dkTop — перерисовка доски не сбивает набор.
     assert SRC.index('id="dkQ"') < SRC.index("'<div id=\"dkBody\">'")
