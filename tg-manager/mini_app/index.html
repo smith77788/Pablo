@@ -2104,8 +2104,6 @@ textarea.ff-control{resize:vertical}
     </div>
     <!-- Выживаемость флота: доля потерь за 7 и 30 дней и что их вызывает. -->
     <div id="accSurvival" style="display:none;margin:4px 0 8px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2);font-size:var(--fs-md);line-height:1.45"></div>
-    <!-- Быстрое удаление невоскрешаемых (появляется, когда есть мёртвые) -->
-    <button id="purgeDeadBtn" onclick="purgeDeadAccounts()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(248,113,113,.14);color:var(--red);font-size:var(--fs-md);font-weight:600;cursor:pointer">🗑 Удалить мёртвые аккаунты (<span id="purgeDeadN">0</span>)</button>
     <!-- Снять кулдаун со всех остывающих (появляется, когда есть остывающие) -->
     <button id="resetCooledBtn" onclick="resetAllCooled()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(96,165,250,.14);color:var(--blue);font-size:var(--fs-md);font-weight:600;cursor:pointer">⚡ Снять кулдаун со всех остывающих (<span id="resetCooledN">0</span>)</button>
     <!-- Массовые действия по аккаунтам -->
@@ -13059,11 +13057,6 @@ const FD_STEP_TITLE = {
   operable_invite:'Не прошли порог инвайта',
 };
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
-function pulseActionLabel(a) {
-  return ({vault:'Открыть Хранилище', governor:'Открыть инвайт', operation:'Открыть операцию',
-    segment_hot:'Написать оффер', intents:'Сигналы намерения', purge_dead:'Удалить мёртвые',
-    campaign:'Планировщик', invite:'Запустить инвайт', geo:'Гео-сеть', growth:'Мотор роста', bots:'Сеть ботов', community:'Комьюнити', chatwarmup:'Разогрев чата', seo:'Оптимизировать SEO', retention:'Удержание приглашённых', health:'Открыть здоровье', vlayer:'Дожать горячих'})[a&&a.kind] || 'Открыть';
-}
 // Действие подсказки Пульса — ОБЪЕКТ {kind, param}, и param бывает строкой.
 // Класть его в атрибут через JSON.stringify нельзя: свои кавычки JSON и
 // неэкранированный апостроф рвут разметку. Держим действия в карте, в атрибут
