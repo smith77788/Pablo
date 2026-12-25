@@ -54,6 +54,25 @@ GROUPS: dict[str, str] = {
 }
 
 
+# Итог операции для узла «Операция завершилась»: ключ → статусы очереди.
+OP_OUTCOMES: dict[str, str] = {
+    "any": "Любой",
+    "done": "Успешно",
+    "problem": "С ошибками (частично или провал)",
+    "cancelled": "Отменена",
+}
+_OUTCOME_STATUSES: dict[str, frozenset] = {
+    "any": frozenset({"done", "partial", "failed", "cancelled"}),
+    "done": frozenset({"done"}),
+    "problem": frozenset({"partial", "failed"}),
+    "cancelled": frozenset({"cancelled"}),
+}
+OP_STATUS_RU: dict[str, str] = {
+    "done": "успешно", "partial": "частично", "failed": "с ошибкой", "cancelled": "отменена",
+}
+_OPTYPE_RE = re.compile(r"^[a-z0-9_]{1,48}$")
+
+
 def _f(key: str, label: str, kind: str = "text", **kw) -> dict:
     d = {"key": key, "label": label, "kind": kind}
     d.update(kw)
@@ -62,7 +81,7 @@ def _f(key: str, label: str, kind: str = "text", **kw) -> dict:
 
 # Каталог узлов. Подписи — по-русски и здесь, на сервере: мини-апп только
 # рисует форму по этим полям (правило проекта: подписи пишутся на сервере).
-# kind: text | textarea | number | select | bot | workflow | operation.
+# kind: text | textarea | number | select | bot | workflow | operation | optype.
 NODE_TYPES: dict[str, dict] = {
     "trigger.manual": {
         "group": "trigger", "ico": "▶️", "label": "Запуск вручную",
@@ -98,6 +117,18 @@ NODE_TYPES: dict[str, dict] = {
         "desc": "Сайт, форма или другая система шлёт POST на адрес цепочки. "
                 "Тело запроса доступно как {{event.поле}}.",
         "outputs": ["main"], "fields": [],
+    },
+    "trigger.operation": {
+        "group": "trigger", "ico": "🧰", "label": "Операция завершилась",
+        "desc": "Ваша массовая операция закончилась: парсер, инвайт, публикация, "
+                "прогрев и другие. Данные: {{event.op_name}}, {{event.status_ru}}, "
+                "{{event.done}} из {{event.total}}, {{event.error}}.",
+        "outputs": ["main"],
+        "fields": [
+            _f("op_type", "Какая операция", "optype", optional=True),
+            _f("outcome", "С каким итогом", "select", default="any",
+               options=[[k, v] for k, v in OP_OUTCOMES.items()]),
+        ],
     },
     "logic.if": {
         "group": "logic", "ico": "🔀", "label": "Условие",
@@ -270,6 +301,8 @@ def _clean_params(node_type: str, raw) -> dict:
         elif kind == "select":
             allowed = [o[0] for o in f["options"]]
             out[k] = v if v in allowed else f.get("default", allowed[0])
+        elif kind == "optype":
+            out[k] = v if isinstance(v, str) and _OPTYPE_RE.match(v) else ""
         elif kind in ("bot", "workflow", "operation"):
             try:
                 out[k] = int(v) if v not in (None, "", 0, "0") else None
@@ -349,7 +382,8 @@ def problems(graph: dict) -> list[str]:
     nodes = graph.get("nodes") or []
     triggers = [n for n in nodes if n["type"] in TRIGGER_TYPES]
     if not triggers:
-        out.append("Нет узла запуска: добавьте «Запуск» — событие, расписание, вебхук или вручную")
+        out.append("Нет узла запуска: добавьте «Запуск» — событие, расписание, "
+                   "вебхук, завершение операции или вручную")
     linked = {e["from"] for e in graph.get("edges") or []} | {e["to"] for e in graph.get("edges") or []}
     for n in nodes:
         name = node_title(n)
@@ -454,6 +488,22 @@ def _to_float(v) -> float | None:
         return None
 
 
+def outcome_statuses(outcome) -> frozenset:
+    """Статусы очереди для итога узла «Операция завершилась». ЧИСТАЯ."""
+    return _OUTCOME_STATUSES.get(outcome or "any", _OUTCOME_STATUSES["any"])
+
+
+def operation_trigger_matches(node: dict, op_type: str, status: str) -> bool:
+    """Узел «Операция завершилась» и завершённая операция. ЧИСТАЯ."""
+    if node.get("type") != "trigger.operation":
+        return False
+    p = node.get("params") or {}
+    want = p.get("op_type") or ""
+    if want and want != op_type:
+        return False
+    return status in outcome_statuses(p.get("outcome"))
+
+
 def check_condition(left: str, op: str, right: str) -> bool:
     """Условие узла «Условие». ЧИСТАЯ."""
     a, b = str(left or "").strip(), str(right or "").strip()
@@ -516,6 +566,18 @@ TEMPLATES: dict[str, dict] = {
             "edges": [{"from": "n1", "out": "main", "to": "n2"},
                       {"from": "n2", "out": "yes", "to": "n3"},
                       {"from": "n3", "out": "main", "to": "n4"}],
+        },
+    },
+    "op_problem": {
+        "label": "Операция с ошибками → уведомить с итогом",
+        "graph": {
+            "nodes": [
+                _n("n1", "trigger.operation", 0, 80, op_type="", outcome="problem"),
+                _n("n2", "act.notify", 260, 80,
+                   text="⚠️ {{event.op_name}} — {{event.status_ru}}: "
+                        "{{event.done}} из {{event.total}}. {{event.error}}"),
+            ],
+            "edges": [{"from": "n1", "out": "main", "to": "n2"}],
         },
     },
     "morning": {

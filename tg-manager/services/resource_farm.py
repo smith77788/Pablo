@@ -873,17 +873,26 @@ def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None
     return "ai" if rng.random() * 100 < ai_share else "template"
 
 
+# Пост фермы — одна фраза (решение владельца 25.12.2026). Ферма ведёт сотни
+# каналов на бесплатном ИИ с дневной долей (services/llm_share): длинный пост
+# на 300–700 символов стоил впятеро больше токенов, а Groq упирается именно в
+# токены в сутки. Одна живая фраза держит канал живым и тратит долю экономно.
+FARM_POST_MAX_CHARS = 200
+FARM_POST_MIN_CHARS = 15
+FARM_POST_MAX_TOKENS = 120
+
+
 def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, str]:
     from services.resource_lifecycle.genome import LANGUAGES
     language = LANGUAGES.get(profile.get("language") or "ru", LANGUAGES["ru"])
     where = language.lower().removesuffix("ий") + "ом"
     system = (
-        f"Ты ведёшь Telegram-канал. Пиши живой, полезный пост на {where} языке, "
-        "без хэштегов-простыней, без ссылок и без упоминаний ИИ. 300–700 символов. "
-        "Верни только текст поста.")
+        f"Ты ведёшь Telegram-канал. Напиши пост одной живой фразой на {where} языке, "
+        f"до {FARM_POST_MAX_CHARS} символов, без хэштегов, без ссылок и без упоминаний ИИ. "
+        "Верни только эту фразу.")
     topic = (profile.get("topic") or "").strip() or title
     extra = (profile.get("ai_prompt") or "").strip()
-    avoid = "\n".join(f"- {r[:120]}" for r in recent[:5])
+    avoid = "\n".join(f"- {r[:80]}" for r in recent[:5])
     prompt = f"Канал: «{title}». Тема: {topic}."
     if extra:
         prompt += f"\nПожелания автора: {extra}"
