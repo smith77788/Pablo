@@ -4,7 +4,8 @@
 свёрнутый блок, и владелец решил, что Хранилище удалили: в «Разделах», поиске и
 боковом меню его не было никогда. Код, ручки и данные были целы — пропала
 ДВЕРЬ. Ни один тест этого не заметил: проверки отвечали на вопрос «есть ли
-функция», а не «может ли человек до неё дойти». Геном отвечает на второй.
+функция», а не «может ли человек до неё дойти». Геном — эвристический сторож второго вопроса, не доказательство runtime-доступа.
+Восстановленные двери дополнительно проверяются настоящими сценариями Mini App.
 
 ЧТО ЭТО. Машиночитаемый реестр возможностей (`functional_genome.json` рядом с
 `schema.sql`), собранный из самого кода, а не написанный руками:
@@ -27,6 +28,8 @@
 в реестре — тоже красное: реестр полон, иначе он врёт.
 
 Пересобрать после осознанной правки:  python deploy/scripts/functional_genome.py --write
+Пересборка не стирает активные записи и не пересаживает эталон глубже.
+Пометка retired сама по себе не является подтверждением разрешения владельца.
 Проверить без записи:                  python deploy/scripts/functional_genome.py --check
 
 Скрипт — чистый stdlib, без импортов продукта: его зовут руками и тест.
@@ -34,6 +37,7 @@
 from __future__ import annotations
 
 import collections
+from html.parser import HTMLParser
 import json
 import pathlib
 import re
@@ -76,6 +80,47 @@ def _balanced(text: str, i: int, opening: str = "{", closing: str = "}") -> int:
             depth -= 1
         i += 1
     return i
+
+
+class _BoundedDiv(HTMLParser):
+    """Find the real matching closing div, not a balance of angle brackets."""
+    def __init__(self, text: str, wanted: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self.text = text
+        self.wanted = wanted
+        self.line_offsets = [0]
+        self.line_offsets.extend(m.end() for m in re.finditer(r"\n", text))
+        self.stack: list[tuple[str | None, int]] = []
+        self.bounds: tuple[int, int] | None = None
+
+    def _at(self) -> int:
+        line, column = self.getpos()
+        return self.line_offsets[line - 1] + column
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "div":
+            self.stack.append((dict(attrs).get("id"), self._at()))
+
+    def handle_endtag(self, tag):
+        if tag != "div" or not self.stack:
+            return
+        ident, start = self.stack.pop()
+        if ident == self.wanted:
+            end = self.text.find(">", self._at())
+            if self.bounds is not None:
+                raise ValueError(f"duplicate DOM id: {ident}")
+            if end != -1:
+                self.bounds = (start, end + 1)
+
+
+def _bounded_div(text: str, ident: str) -> str:
+    parser = _BoundedDiv(text, ident)
+    parser.feed(text)
+    parser.close()
+    if parser.bounds is None:
+        return ""
+    start, end = parser.bounds
+    return text[start:end]
 
 
 class Source:
@@ -124,10 +169,7 @@ class Source:
         return re.sub(r"<details(?![^>]*\bopen\b)[\s\S]*?</details>", "", home)
 
     def tabbar(self) -> str:
-        i = self.html.find('<div id="tabbar">')
-        if i == -1:
-            return ""
-        return self.html[i:_balanced(self.html, self.html.find(">", i) + 1, "<", ">") + 4000]
+        return _bounded_div(self.html, "tabbar")
 
     def depths(self) -> dict[str, int]:
         """Глубина каждой функции от видимых корней (BFS по вызовам и экранам)."""
@@ -193,13 +235,18 @@ def scan() -> dict[str, Any]:
     keywords = _desc_map(src.html, "MODULE_KEYWORDS")
     features: dict[str, dict[str, Any]] = {}
 
+    def put(fid: str, feature: dict[str, Any]) -> None:
+        if fid in features:
+            raise ValueError(f"duplicate feature id: {fid}")
+        features[fid] = feature
+
     def add(fid: str, **f: Any) -> None:
         fn = f.get("opener") or ""
         f["depth"] = depth.get(fn)
         if fn:
             f["screens"] = sorted(src.pushes.get(fn, ()))
             f["api"] = src.api_of(fn)
-        features[fid] = {k: v for k, v in f.items() if v not in (None, "", [], ())}
+        put(fid, {k: v for k, v in f.items() if v not in (None, "", [], ())})
 
     # 1. Каталог «Разделы»: раздел → плитки.
     cat = src.catalogue()
@@ -236,8 +283,8 @@ def scan() -> dict[str, Any]:
                                menu.group(0) if menu else ""):
         # Ключ — то, что кнопка делает (callback), а не подпись: переименование
         # кнопки не потеря, а исчезновение действия из меню — потеря.
-        features[f"bot_menu:{cb.strip()}"] = {"kind": "bot_menu_button", "title": text,
-                                              "entry": cb.strip()}
+        put(f"bot_menu:{cb.strip()}", {"kind": "bot_menu_button", "title": text,
+                                     "entry": cb.strip()})
     bot = "\n".join(_read(p) for p in sorted((ROOT / "bot").rglob("*.py")))
     cmds = set(re.findall(r"""Command\(\s*["'](\w+)["']""", bot))
     for group in re.findall(r"Command\(\s*commands=\[([^\]]*)\]", bot):
@@ -290,50 +337,79 @@ def diff(recorded: dict[str, Any], current: dict[str, Any],
     if depths is None:
         depths = Source().depths()
     pats = _routes()
-    lost, buried, no_api, unrecorded, bad_retired = [], [], [], [], []
+    lost, buried, no_api, unrecorded, bad_retired, changed_door = [], [], [], [], [], []
     for fid, f in rec.items():
         if f.get("retired"):
             if len(str(f["retired"]).strip()) < 20:
                 bad_retired.append(f"{fid}: в retired нужна причина, разрешение и замена")
+            if fid in cur:
+                bad_retired.append(f"{fid}: ранее снятая возможность снова обнаружена; снимите retired после проверки")
             continue
+        for path in f.get("api", ()):
+            if not _route_alive(path, pats):
+                no_api.append(f"{fid}: ручка {path} больше не зарегистрирована")
         now = cur.get(fid)
         if now is None:
             # Пропала дверь. Потеря ли это, решает открывашка: если до неё
             # по-прежнему близко из видимых разделов, дверь просто переехала.
             fn, was = f.get("opener"), f.get("depth")
             reach = depths.get(fn) if fn else None
-            if fn and reach is not None and was is not None and reach <= was + DEPTH_SLACK:
+            # A heuristic call-graph edge is not a replacement door. Require
+            # a concrete current feature with the same action, not just a
+            # function name still found somewhere in markup or JavaScript.
+            equivalent = any(
+                c.get("opener") == fn and c.get("entry") == f.get("entry")
+                and c.get("depth") is not None and was is not None
+                and c["depth"] <= was + DEPTH_SLACK
+                and set(f.get("api", ())) <= set(c.get("api", ()))
+                for c in cur.values()
+            ) if fn and f.get("entry") else False
+            if equivalent:
                 continue
-            if fn and reach is not None and was is not None:
+            if fn and reach is not None and was is not None and reach > was + DEPTH_SLACK:
                 buried.append(f"{fid} ({f.get('title', '')}): дверь убрана, а до {fn} теперь "
                               f"{reach} шага вместо {was} — функцию спрятали")
             else:
                 lost.append(f"{fid} ({f.get('title', '')}): исчезла из кода")
             continue
+        if any(f.get(field) != now.get(field) for field in ("kind", "opener", "entry")):
+            changed_door.append(f"{fid}: действие входа изменилось")
+        if set(f.get("api", ())) - set(now.get("api", ())):
+            changed_door.append(f"{fid}: изменились связи с API — нужна проверка")
         if f.get("depth") is not None:
             if now.get("depth") is None:
                 lost.append(f"{fid}: в неё больше нельзя войти из видимых разделов "
                             f"(была глубина {f['depth']})")
             elif now["depth"] > f["depth"] + DEPTH_SLACK:
                 buried.append(f"{fid}: глубина {f['depth']} → {now['depth']}")
-        for path in f.get("api", ()):
-            if not _route_alive(path, pats):
-                no_api.append(f"{fid}: ручка {path} больше не зарегистрирована")
     for fid in cur:
         if fid not in rec:
             unrecorded.append(fid)
     return {"lost": lost, "buried": buried, "no_api": no_api,
-            "unrecorded": unrecorded, "bad_retired": bad_retired}
+            "unrecorded": unrecorded, "bad_retired": bad_retired, "changed_door": changed_door}
 
 
 def write(current: dict[str, Any] | None = None) -> dict[str, Any]:
     """Пересобрать файл, сохранив пометки retired у удалённых осознанно."""
     current = current or scan()
     if GENOME_PATH.exists():
-        old = load()["features"]
+        recorded = load()
+        violations = {k: v for k, v in diff(recorded, current).items() if k != "unrecorded" and v}
+        if violations:
+            raise ValueError("refusing to overwrite active registry: " + "; ".join(
+                item for items in violations.values() for item in items))
+        old = recorded["features"]
         for fid, f in old.items():
-            if f.get("retired") and fid not in current["features"]:
+            if f.get("retired") or fid not in current["features"]:
                 current["features"][fid] = f
+                continue
+            # Never let a series of --write calls ratchet the reference
+            # deeper one step at a time, or forget a previously recorded API.
+            now = current["features"][fid]
+            if f.get("depth") is not None:
+                now["depth"] = min(now.get("depth", f["depth"]), f["depth"])
+            if f.get("api"):
+                now["api"] = sorted(set(now.get("api", ())) | set(f["api"]))
         current["features"] = dict(sorted(current["features"].items()))
     GENOME_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return current
@@ -341,7 +417,11 @@ def write(current: dict[str, Any] | None = None) -> dict[str, Any]:
 
 def main(argv: list[str]) -> int:
     if "--write" in argv:
-        g = write()
+        try:
+            g = write()
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         print(f"записано возможностей: {len(g['features'])} → {GENOME_PATH.name}")
         return 0
     d = diff(load(), scan())
