@@ -603,12 +603,13 @@ async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
             "ORDER BY COALESCE(posted_at, slot_at) DESC LIMIT 5", res["id"])]
         system, prompt = rf.ai_post_prompt(profile, res["title"], recent)
         try:
-            from services import ai_gateway
+            from services import ai_gateway, llm_share
             txt = await ai_gateway.complete(prompt, system=system, owner_id=owner_id,
-                                            max_tokens=700, temperature=0.9)
+                                            max_tokens=rf.FARM_POST_MAX_TOKENS, temperature=0.9,
+                                            share=llm_share.FARM)
         except Exception:
             txt = None
-        if txt and len(txt.strip()) >= 40:
+        if txt and len(txt.strip()) >= rf.FARM_POST_MIN_CHARS:
             return txt.strip()[:3900], "ai"
         if not templates:
             return "", ""
@@ -1434,12 +1435,12 @@ async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng,
 
 async def _chat_line(owner_id: int, title: str, topic: str) -> str:
     try:
-        from services import ai_gateway
+        from services import ai_gateway, llm_share
         txt = await ai_gateway.complete(
             f"Напиши одну короткую естественную реплику (до 120 символов) участника чата «{title}» "
             f"на тему {topic or title}. Без кавычек и эмодзи-спама.",
             system="Ты — обычный участник Telegram-чата. Пиши по-русски, разговорно.",
-            owner_id=owner_id, max_tokens=80, temperature=1.0)
+            owner_id=owner_id, max_tokens=80, temperature=1.0, share=llm_share.FARM)
         return (txt or "").strip().strip('"«»')[:200]
     except Exception:
         return ""
