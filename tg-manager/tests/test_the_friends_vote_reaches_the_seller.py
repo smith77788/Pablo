@@ -140,7 +140,9 @@ async def _seed(p):
 
 
 class _Http:
-    pass
+    """Заглушка сессии: сюда не обращаются, запросы перехвачены monkeypatch."""
+
+    name = "http-stub"
 
 
 @pytest.fixture
