@@ -32,7 +32,7 @@ def test_offsets_count_utf16_and_skip_marked_and_punctuation():
 
 
 class _E(SimpleNamespace):
-    pass
+    """Сущность Telethon в тесте: важны имя класса, offset и length."""
 
 
 Url = type("MessageEntityUrl", (_E,), {})
