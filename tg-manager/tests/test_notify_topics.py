@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 import asyncio
 from types import SimpleNamespace
 
@@ -552,10 +554,10 @@ def test_send_api_off_is_the_old_direct_message(monkeypatch):
     monkeypatch.setattr(bot_api, "_call", fake_call)
     ok = _run(T.send_api(_Pool(mode="off"), object(), "TOKEN", OWNER, "leads", "лид"))
     assert ok is True
-    assert calls == [("TOKEN", "sendMessage",
-                      {"chat_id": OWNER, "text": "лид", "parse_mode": "HTML",
-                       "reply_markup": None, "message_thread_id": None,
-                       "link_preview_options": None})]
+    # None bot_api не отправляет: сверяем то, что уйдёт в Telegram.
+    sent = [(t, m, {k: v for k, v in p.items() if v is not None}) for t, m, p in calls]
+    assert sent == [("TOKEN", "sendMessage",
+                     {"chat_id": OWNER, "text": "лид", "parse_mode": "HTML"})]
 
 
 def test_send_api_refusal_is_false_not_an_exception(monkeypatch):
@@ -632,3 +634,239 @@ def test_owner_notifications_go_through_topics():
     }
     missing = [f for f, mark in must.items() if mark not in (root / f).read_text("utf-8")]
     assert not missing, missing
+
+
+# ── Режимы тем: со звуком, без звука, сводкой раз в час ─────────────────────
+
+class _ModePool(_Pool):
+    """Пул с режимами тем: помнит отложенное в сводку и счётчики."""
+
+    def __init__(self, modes=None, **kw):
+        super().__init__(mode="group", group=GROUP, **kw)
+        self.settings["topic_modes"] = dict(modes or {})
+        self.held: list[tuple] = []
+        self.counted: list[tuple] = []
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    def transaction(self):
+        class Tx:
+            async def start(self):
+                return None
+
+            async def commit(self):
+                return None
+
+            async def rollback(self):
+                return None
+        return Tx()
+
+    async def fetchval(self, q, *a):
+        if q.startswith("INSERT INTO notification_topic_held"):
+            self.held.append(a)
+            return len(self.held)
+        return await super().fetchval(q, *a)
+
+    async def execute(self, q, *a):
+        if q.startswith("INSERT INTO notification_topic_counts"):
+            self.counted.append((a[1], a[2]))
+            return "INSERT 0 1"
+        return await super().execute(q, *a)
+
+
+def test_loud_topic_rings_as_before():
+    pool, bot = _ModePool(), _Bot()
+    _run(T.send(pool, bot, OWNER, "advice", "совет"))
+    assert "disable_notification" not in bot.sent[-1][2]
+    assert pool.counted == [("c:advice", 1)]
+
+
+def test_quiet_topic_arrives_without_sound():
+    pool, bot = _ModePool({"c:advice": "quiet"}), _Bot()
+    _run(T.send(pool, bot, OWNER, "advice", "совет"))
+    assert bot.sent[-1][2]["disable_notification"] is True
+    # Другая тема звучит как раньше.
+    _run(T.send(pool, bot, OWNER, "leads", "лид"))
+    assert "disable_notification" not in bot.sent[-1][2]
+
+
+def test_batch_topic_holds_plain_notifications_for_the_hourly_digest():
+    pool, bot = _ModePool({"c:stats": "batch"}), _Bot()
+    res = _run(T.send(pool, bot, OWNER, "reports", "<b>отчёт</b>"))
+    assert res is T.HELD
+    assert bot.sent == []
+    assert pool.held == [(OWNER, GROUP, "c:stats", "reports", "<b>отчёт</b>")]
+    assert pool.counted == [("c:stats", 1)]
+
+
+def test_batch_topic_sends_buttons_at_once_but_silently():
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Да", callback_data="y")]])
+    pool, bot = _ModePool({"c:stats": "batch"}), _Bot()
+    _run(T.send(pool, bot, OWNER, "reports", "отчёт", reply_markup=kb))
+    assert pool.held == []
+    assert bot.sent[-1][2]["disable_notification"] is True
+
+
+def test_caller_that_needs_the_message_is_never_batched():
+    pool, bot = _ModePool({"c:sales": "batch"}), _Bot()
+    msg = _run(T.send(pool, bot, OWNER, "crm_inbox", "входящие", batchable=False))
+    assert msg.message_id == 1 and pool.held == []
+
+
+def test_batch_hold_failure_sends_at_once():
+    class _Broken(_ModePool):
+        async def fetchval(self, q, *a):
+            if q.startswith("INSERT INTO notification_topic_held"):
+                raise RuntimeError("synthetic rejection before commit")
+            return await super().fetchval(q, *a)
+
+    pool, bot = _Broken({"c:stats": "batch"}), _Bot()
+    _run(T.send(pool, bot, OWNER, "reports", "отчёт"))
+    assert bot.sent and bot.sent[-1][1] == "отчёт"
+
+
+def test_new_topic_hint_carries_mode_buttons():
+    pool, bot = _ModePool(), _Bot()
+    created = []
+
+    async def send_message(chat_id, text, **kw):
+        if text.startswith("📌"):
+            created.append(kw.get("reply_markup"))
+        return SimpleNamespace(message_id=5)
+
+    bot.send_message = send_message
+    _run(T.send(pool, bot, OWNER, "advice", "совет"))
+    (kb,) = created
+    datas = [b.callback_data for b in kb.inline_keyboard[0]]
+    assert datas == ["ntm:l:101", "ntm:q:101", "ntm:b:101"]
+    assert kb.inline_keyboard[0][0].text.startswith("✅")
+
+
+def test_mode_callback_parsing():
+    assert T.parse_mode_callback("ntm:q:123") == ("quiet", 123)
+    assert T.parse_mode_callback("ntm:b:7") == ("batch", 7)
+    for bad in ("ntm:x:1", "ntm:q:", "ntm:q:abc", "kbc:menu:0", "", None):
+        assert T.parse_mode_callback(bad) is None
+
+
+def test_topic_modes_ignore_unknown_values():
+    assert T.parse_topic_modes('{"c:sales": "quiet", "c:ops": "loud", "c:x": "boom"}') == {
+        "c:sales": "quiet"}
+    assert T.parse_topic_modes(None) == {}
+    assert T.parse_topic_modes("not json") == {}
+
+
+def test_digest_splits_long_runs_and_keeps_html_whole():
+    parts = T.digest_parts(["<b>один</b>", "два"])
+    assert parts == ["🗂 <b>Сводка за час</b> · 2 уведомления\n\n▪️ <b>один</b>\n\n▪️ два"]
+    many = T.digest_parts(["x" * 1000] * 9, budget=3800)
+    assert len(many) == 3 and all(len(p) <= 3800 for p in many)
+    assert many[1].startswith("🗂 <b>Сводка, продолжение</b>")
+    huge = T.digest_parts(["<b>" + "я" * 5000 + "</b>"], budget=3800)
+    assert len(huge) == 1 and "<b>" not in huge[0].split("\n\n", 1)[1]
+    assert huge[0].endswith("…")
+
+
+def test_plural_forms():
+    assert [T._plural(n) for n in (1, 2, 5, 11, 21, 22, 25, 112)] == [
+        "уведомление", "уведомления", "уведомлений", "уведомлений", "уведомление",
+        "уведомления", "уведомлений", "уведомлений"]
+
+
+# ── Смена режима из самой темы (кнопка или /quiet) ──────────────────────────
+
+class _OwnPool(_ModePool):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.threads[(OWNER, GROUP, "c:stats")] = 55
+        self.mode_writes: list[tuple] = []
+
+    async def fetchval(self, q, *a):
+        if q.startswith("SELECT topic_key FROM notification_topic_threads"):
+            for (o, c, k), t in self.threads.items():
+                if (o, c, t) == (a[0], a[1], a[2]):
+                    return k
+            return None
+        return await super().fetchval(q, *a)
+
+    async def execute(self, q, *a):
+        if q.startswith("UPDATE notification_topic_settings SET topic_modes"):
+            self.mode_writes.append(a)
+            return "UPDATE 1"
+        return await super().execute(q, *a)
+
+
+def test_owner_changes_mode_inside_own_topic():
+    pool = _OwnPool()
+    ok, text = _run(T.change_mode_here(pool, OWNER, GROUP, 55, "quiet"))
+    assert ok and "без звука" in text
+    assert pool.mode_writes == [(OWNER, "c:stats", "quiet")]
+    ok, _ = _run(T.change_mode_here(pool, OWNER, GROUP, 55, "loud"))
+    assert ok and pool.mode_writes[-1] == (OWNER, "c:stats")
+
+
+def test_mode_change_refuses_strangers_and_foreign_topics():
+    pool = _OwnPool()
+    # Участник группы без своих тем.
+    T.invalidate()
+    stranger = _run(T.change_mode_here(_Pool(mode=None), 999, GROUP, 55, "quiet"))
+    assert stranger[0] is False
+    # Владелец, но в чужом чате.
+    assert _run(T.change_mode_here(pool, OWNER, -100555, 55, "quiet"))[0] is False
+    # Владелец в своей группе, но не в теме уведомлений.
+    assert _run(T.change_mode_here(pool, OWNER, GROUP, 77, "quiet"))[0] is False
+    assert _run(T.change_mode_here(pool, OWNER, GROUP, None, "quiet"))[0] is False
+    assert pool.mode_writes == []
+
+
+def test_mode_handlers_are_registered():
+    from bot.handlers import notify_topics_setup as h
+    names = {getattr(x.callback, "__name__", "") for x in h.router.callback_query.handlers}
+    assert "cb_topic_mode" in names
+    names = {getattr(x.callback, "__name__", "") for x in h.router.message.handlers}
+    assert "cmd_topic_mode" in names
+
+
+def test_batch_digest_loop_is_started():
+    import pathlib
+    main = (pathlib.Path(__file__).resolve().parents[1] / "main.py").read_text("utf-8")
+    assert "_notify_topics.run_batches" in main
+
+
+def test_notify_if_enabled_ambiguous_admission_never_retries_or_enqueues(monkeypatch):
+    from database import db
+    from services import notify_outbox, quiet_hours
+
+    async def settings(*a, **k):
+        return {p: True for p in db.NOTIFY_PREFS}
+
+    async def no_feed(*a, **k):
+        return None
+
+    async def not_quiet(*a, **k):
+        return False
+
+    attempts = []
+    async def unknown(*a, **k):
+        attempts.append(1)
+        raise T.DigestAdmissionUnknown("synthetic ambiguous commit")
+
+    async def forbidden(*a, **k):
+        raise AssertionError("ambiguous admission is not retryable")
+
+    monkeypatch.setattr(db, "get_notification_settings", settings)
+    monkeypatch.setattr(db, "_feed_record", no_feed)
+    monkeypatch.setattr(quiet_hours, "should_hold", not_quiet)
+    monkeypatch.setattr(notify_outbox, "enqueue", forbidden)
+    monkeypatch.setattr(T, "send", unknown)
+    db._notify_cooldown.clear()
+    pool, bot = _Pool(mode="dm"), _Bot()
+    try:
+        assert _run(db.notify_if_enabled(pool, bot, OWNER, "reports", "synthetic"))
+        assert _run(db.notify_if_enabled(pool, bot, OWNER, "reports", "synthetic"))
+        assert attempts == [1] and not bot.sent
+    finally:
+        db._notify_cooldown.clear()

@@ -186,7 +186,7 @@ async def _claim(pool) -> list:
 
 async def _send(bot, user_id: int, text: str, markup, *, late: bool = True,
                 pool=None, pref: str = "", project: dict | None = None,
-                topic: str | None = None) -> None:
+                topic: str | None = None, outbox_claim: tuple[int, int] | None = None):
     """Отправить; ошибка разметки/длины — простым текстом, как notify_if_enabled.
 
     С `pool` — в тему уведомлений владельца (services/notify_topics), если он
@@ -200,22 +200,22 @@ async def _send(bot, user_id: int, text: str, markup, *, late: bool = True,
                                              topic=topic)
               if pool is not None else notify_topics.Target(chat_id=int(user_id)))
     try:
-        await notify_topics.send(pool, bot, user_id, pref, body, parse_mode="HTML",
-                                 reply_markup=markup, target=target)
-        return
+        return await notify_topics.send(pool, bot, user_id, pref, body, parse_mode="HTML",
+                                        reply_markup=markup, target=target, outbox_claim=outbox_claim)
     except Exception as exc:
         if not db._notify_failure_is_content_error(exc):
             raise
     plain = db._html_to_plain(body)
     if len(plain) > db._TG_MESSAGE_LIMIT:
         plain = plain[:db._TG_MESSAGE_LIMIT - 1].rstrip() + "…"
-    await notify_topics.send(pool, bot, user_id, pref, plain, parse_mode=None,
-                             reply_markup=markup, target=target)
+    return await notify_topics.send(pool, bot, user_id, pref, plain, parse_mode=None,
+                                    reply_markup=markup, target=target, outbox_claim=outbox_claim)
 
 
 async def deliver_once(pool, bot) -> int:
     """Один проход по созревшим строкам. Возвращает число доставленных."""
     from database import db
+    from services import notify_topics
 
     if bot is None:
         return 0
@@ -258,9 +258,18 @@ async def deliver_once(pool, bot) -> int:
         _last_to_user[uid] = asyncio.get_running_loop().time()
         try:
             async with asyncio.timeout(_SEND_TIMEOUT_S):
-                await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]),
-                            late=pref not in SCHEDULED_PREFS, pool=pool, pref=pref,
-                            project=_row_project(r), topic=_row_topic(r))
+                receipt = await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]),
+                                      late=pref not in SCHEDULED_PREFS, pool=pool, pref=pref,
+                                      project=_row_project(r), topic=_row_topic(r),
+                                      outbox_claim=(rid, attempt))
+            if receipt is notify_topics.HELD:
+                # The held entry and retirement of this outbox claim were
+                # committed together. No Telegram delivery has happened yet.
+                continue
+        except (notify_topics.DigestAdmissionUnknown, notify_topics.DigestClaimRetired):
+            # A committed transfer removed the row; an uncommitted transfer
+            # left it intact. Existing lease expiry can only claim the latter.
+            continue
         except Exception as exc:
             permanent = (db._notify_failure_is_permanent(exc)
                          or db._notify_failure_is_content_error(exc))

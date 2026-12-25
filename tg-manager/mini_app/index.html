@@ -11078,6 +11078,7 @@ function _editorAuth() {
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
     if(typeof botStatsScopeChanged==='function') botStatsScopeChanged(_editorScope);
+    if(typeof notifyTopicsScopeChanged==='function') notifyTopicsScopeChanged(_editorScope);
   }
   return _editorScope;
 }

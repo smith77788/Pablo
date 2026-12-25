@@ -4,6 +4,7 @@ GET  /api/miniapp/notify_topics        — настройки, темы со с�
 POST /api/miniapp/notify_topics        — сохранить режим (off / dm / group), виды и ветки проектов
 POST /api/miniapp/notify_topics/check  — создать темы сейчас и прислать в каждую проверку
 POST /api/miniapp/notify_topics/reset  — забыть темы (удалённые руками создадутся заново)
+POST /api/miniapp/notify_topics/mode   — режим темы: со звуком / без звука / сводкой раз в час
 
 Группу можно подключить и из самой группы: ссылка «добавить бота» или /topics
 (bot/handlers/notify_topics_setup.py).
@@ -110,10 +111,10 @@ def setup_routes(app: web.Application, pool) -> None:
     async def _settings_row(uid: int) -> dict:
         row = await _safe_fetchrow(pool,
             "SELECT mode, group_chat_id, group_title, per_project, last_error, last_error_at, "
-            "categories FROM notification_topic_settings WHERE owner_id=$1", uid)
+            "categories, topic_modes FROM notification_topic_settings WHERE owner_id=$1", uid)
         return row or {"mode": "off", "group_chat_id": None, "group_title": "",
                        "per_project": True, "last_error": None, "last_error_at": None,
-                       "categories": None}
+                       "categories": None, "topic_modes": None}
 
     async def topics_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -131,6 +132,8 @@ def setup_routes(app: web.Application, pool) -> None:
             groups.append({"chat_id": int(s["group_chat_id"]),
                            "title": s.get("group_title") or str(s["group_chat_id"])})
         projects, projects_total = await _projects(uid)
+        modes = T.parse_topic_modes(s.get("topic_modes"))
+        counts = await T.counts_24h(pool, uid) if made else {}
         at = s.get("last_error_at")
         return _json_resp({
             "ok": True,
@@ -142,8 +145,12 @@ def setup_routes(app: web.Application, pool) -> None:
                             "on": chosen is None or k in chosen}
                            for k, v in T.CATEGORIES.items()],
             "topics": [{"key": t["key"], "title": t["title"],
-                        "url": T.topic_link(s["mode"], chat_id, t["thread_id"], uname)}
+                        "url": T.topic_link(s["mode"], chat_id, t["thread_id"], uname),
+                        "mode": modes.get(t["key"], "loud"),
+                        "count_24h": int(counts.get(t["key"], 0))}
                        for t in made] if s["mode"] != "off" else [],
+            "topic_modes": [{"key": m, "title": T.TOPIC_MODE_LABELS[m]} for m in T.TOPIC_MODES],
+            "digest_unconfirmed": await T.held_unconfirmed_count(pool, uid),
             "groups": groups,
             "projects": projects, "projects_total": projects_total,
             "dm_available": await _dm_topics_available(_main_call),
@@ -247,13 +254,16 @@ def setup_routes(app: web.Application, pool) -> None:
         for key, (title, _color) in T.CATEGORIES.items():
             if chosen is not None and key not in chosen:
                 continue
-            text = f"✅ <b>Проверка темы «{title}»</b>: уведомления сюда доходят."
+            text = (f"✅ <b>Проверка темы «{title}»</b>: уведомления сюда доходят.\n"
+                    "Режим темы — кнопками ниже.")
+            mode = T.topic_mode(settings, "c:" + key)
             try:
                 for attempt in (1, 2):
                     thread_id = await T.ensure_thread(pool, bot, uid, chat_id, "c:" + key)
                     try:
                         await bot.send_message(chat_id, text, parse_mode="HTML",
-                                               message_thread_id=thread_id)
+                                               message_thread_id=thread_id,
+                                               reply_markup=T.mode_keyboard(thread_id, mode))
                         break
                     except Exception as exc:
                         if attempt == 2 or not T.is_thread_gone(exc):
@@ -287,5 +297,34 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось сбросить темы", 500)
         return _json_resp({"ok": True, "forgotten": n})
 
+    async def topics_mode(request: web.Request) -> web.Response:
+        """Режим одной темы владельца: loud / quiet / batch."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        body = body if isinstance(body, dict) else {}
+        key, mode = str(body.get("key") or ""), str(body.get("mode") or "")
+        if mode not in T.TOPIC_MODES:
+            return _err("Неизвестный режим темы", 400)
+        T.invalidate(uid)
+        settings = await T.load_settings(pool, uid)
+        if not settings:
+            return _err("Темы выключены — сначала выберите, где их вести", 400)
+        chat_id = uid if settings["mode"] == "dm" else int(settings["group_chat_id"])
+        if not any(t["key"] == key for t in await T.list_threads(pool, uid, chat_id)):
+            return _err("Такой темы нет — обновите экран", 404)
+        try:
+            if not await T.set_topic_mode(pool, uid, key, mode):
+                return _err("Режим темы не подтверждён — обновите экран", 409)
+        except Exception:
+            log.exception("notify_topics mode uid=%s", uid)
+            return _err("Не удалось сменить режим", 500)
+        return _json_resp({"ok": True, "key": key, "mode": mode})
+
     app.router.add_post("/api/miniapp/notify_topics/check", topics_check)
+    app.router.add_post("/api/miniapp/notify_topics/mode", topics_mode)
     app.router.add_post("/api/miniapp/notify_topics/reset", topics_reset)

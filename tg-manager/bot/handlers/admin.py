@@ -95,7 +95,7 @@ async def grant_session_admin(pool, uid: int) -> None:
         log.warning("grant_session_admin: не записал сессию uid=%s: %s", uid, exc)
 
 
-async def live_session_admins(pool) -> set[int]:
+async def live_session_admins(pool, *, strict: bool = False) -> set[int]:
     """Живые сессии админки прямо из БД — для тех, кому надо ТОЧНО сейчас.
 
     Отличается от `refresh_session_admins` тем, что ничего не меняет в кэше и
@@ -104,14 +104,18 @@ async def live_session_admins(pool) -> set[int]:
     получателя алерта угадывать нельзя. Один SELECT на такт сторожа.
 
     Fail-open на кэш: недоступная база не должна сужать список получателей
-    сильнее, чем он есть.
+    сильнее, чем он есть. Для durable watermark strict=True требует живой снимок.
     """
     if pool is None:
+        if strict:
+            raise RuntimeError("fresh admin recipient snapshot unavailable")
         return set(_session_admins)
     try:
         rows = await pool.fetch(
             "SELECT user_id FROM platform_admin_sessions WHERE expires_at > now()")
     except Exception as exc:
+        if strict:
+            raise
         log.debug("live_session_admins: %s", exc)
         return set(_session_admins)
     return {int(r["user_id"]) for r in rows}

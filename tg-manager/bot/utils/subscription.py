@@ -197,7 +197,7 @@ def _admin_ids() -> set[int]:
     return {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
 
 
-async def platform_alert_recipients(pool) -> set[int]:
+async def platform_alert_recipients(pool, *, strict: bool = False) -> set[int]:
     """Кому уходят платформенные алерты. ОДНО место для всех оповещений.
 
     Раньше каждое оповещение резолвило получателей само, через `_admin_ids()`,
@@ -216,12 +216,15 @@ async def platform_alert_recipients(pool) -> set[int]:
     Пустой ответ по-прежнему возможен и по-прежнему значит «сообщить некому»:
     вызывающий обязан это заметить и посчитать, а не двигать базу отсчёта.
     """
+    # A version watermark may not advance on a partial recipient snapshot.
     ids = set(_admin_ids())
     try:
         from bot.handlers.admin import live_session_admins
 
-        ids |= await live_session_admins(pool)
+        ids |= await (live_session_admins(pool, strict=True) if strict else live_session_admins(pool))
     except Exception:
+        if strict:
+            raise
         log_exc_swallow(log, "platform_alert_recipients: сессии админки не прочитались")
     return ids
 

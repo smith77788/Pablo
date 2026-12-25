@@ -101,6 +101,18 @@ PREF_CATEGORY: dict[str, str] = {
 }
 
 MODES = ("off", "dm", "group")
+
+# Режим каждой темы. Владелец переключает его кнопками в самой теме, командами
+# /loud /quiet /batch там же или в мини-аппе.
+TOPIC_MODES = ("loud", "quiet", "batch")
+TOPIC_MODE_LABELS: dict[str, str] = {
+    "loud": "🔔 Со звуком",
+    "quiet": "🔕 Без звука",
+    "batch": "🗂 Сводкой раз в час",
+}
+BATCH_EVERY_S = 3600
+_BATCH_MAX_ROWS = 200
+_DIGEST_BUDGET = 3800
 _SETTINGS_TTL_S = 60.0
 _MAX_TOPIC_NAME = 128
 
@@ -154,7 +166,27 @@ def _parse_settings(row) -> dict | None:
     return {"mode": mode,
             "group_chat_id": int(group_chat_id) if group_chat_id else None,
             "per_project": bool(per_project) if per_project is not None else True,
-            "categories": parse_categories(_row_get(row, "categories"))}
+            "categories": parse_categories(_row_get(row, "categories")),
+            "topic_modes": parse_topic_modes(_row_get(row, "topic_modes"))}
+
+
+def parse_topic_modes(raw) -> dict[str, str]:
+    """Режимы тем из JSONB: только известные, «со звуком» не хранится. ЧИСТАЯ."""
+    if isinstance(raw, str):
+        import json
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items()
+            if str(v) in TOPIC_MODES and str(v) != "loud"}
+
+
+def topic_mode(settings: dict | None, key: str) -> str:
+    """Режим темы по её ключу. ЧИСТАЯ."""
+    return ((settings or {}).get("topic_modes") or {}).get(key, "loud")
 
 
 def _row_get(row, key):
@@ -176,12 +208,12 @@ def parse_categories(raw) -> frozenset | None:
         return None
 
 
-async def load_settings(pool, owner_id: int) -> dict | None:
+async def load_settings(pool, owner_id: int, *, fresh: bool = False) -> dict | None:
     """Настройки тем владельца или None. Никогда не бросает: сбой — личка, как раньше."""
     uid = int(owner_id)
     now = time.monotonic()
     hit = _settings_cache.get(uid)
-    if hit and hit[0] > now:
+    if not fresh and hit and hit[0] > now:
         return hit[1]
     settings = None
     try:
@@ -400,6 +432,7 @@ class Target:
     mode: str = "off"
     topic_key: str = ""
     prefix: str = ""
+    topic_mode: str = "loud"
 
 
 def topic_name(key: str, project: dict | None = None) -> tuple[str, int]:
@@ -419,12 +452,37 @@ def intro_text(key: str, project: dict | None = None) -> str:
     if key.startswith("p:") and project:
         return (f"📌 <b>Ветка проекта «{_html.escape(project['title'])}»</b>\n"
                 "Сюда приходят уведомления только этого проекта: лиды и заказы, операции, "
-                "сбои и отчёты. У каждого сверху пометка вида.\n\n"
-                "<i>Настроить темы: мини-апп → Настройки → «Темы уведомлений».</i>")
+                "сбои и отчёты. У каждого сверху пометка вида.\n\n" + _MODE_HINT)
     cat = key[2:] if key.startswith("c:") else "system"
     title = CATEGORIES.get(cat, CATEGORIES["system"])[0]
     return (f"📌 <b>{_html.escape(title)}</b>\nСюда приходят: {CATEGORY_HINTS.get(cat, '')}.\n\n"
-            "<i>Настроить темы: мини-апп → Настройки → «Темы уведомлений».</i>")
+            + _MODE_HINT)
+
+
+_MODE_HINT = ("Режим этой темы — кнопками ниже или командами /loud, /quiet, /batch прямо здесь.\n"
+              "<i>Остальное: мини-апп → Настройки → «Темы уведомлений».</i>")
+MODE_CB = "ntm:"
+_MODE_CODES = {"loud": "l", "quiet": "q", "batch": "b"}
+_CODE_MODES = {v: k for k, v in _MODE_CODES.items()}
+
+
+def mode_keyboard(thread_id: int, current: str = "loud"):
+    """Кнопки режима темы: текущий отмечен галочкой. ЧИСТАЯ."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    row = [InlineKeyboardButton(
+        text=("✅ " if m == current else "") + TOPIC_MODE_LABELS[m].split(" ", 1)[1],
+        callback_data=f"{MODE_CB}{_MODE_CODES[m]}:{int(thread_id)}") for m in TOPIC_MODES]
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def parse_mode_callback(data: str) -> tuple[str, int] | None:
+    """«ntm:q:123» → ("quiet", 123). Чужое или битое — None. ЧИСТАЯ."""
+    if not str(data or "").startswith(MODE_CB):
+        return None
+    parts = str(data)[len(MODE_CB):].split(":")
+    if len(parts) != 2 or parts[0] not in _CODE_MODES or not parts[1].isdigit():
+        return None
+    return _CODE_MODES[parts[0]], int(parts[1])
 
 
 def topic_link(mode: str, chat_id: int, thread_id: int, bot_username: str = "") -> str:
@@ -447,7 +505,8 @@ async def _intro(bot, chat_id: int, thread_id: int, key: str, project: dict | No
         return
     try:
         msg = await send(int(chat_id), intro_text(key, project), parse_mode="HTML",
-                         message_thread_id=int(thread_id))
+                         message_thread_id=int(thread_id),
+                         reply_markup=mode_keyboard(int(thread_id)))
     except Exception:
         log.debug("notify_topics: подсказка темы не отправлена", exc_info=True)
         return
@@ -564,7 +623,7 @@ async def target_for(pool, bot, owner_id: int, pref: str, *, project=None, link=
         await _mark_error(pool, uid, reason)
         return Target(chat_id=uid)
     return Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"],
-                  topic_key=key, prefix=prefix)
+                  topic_key=key, prefix=prefix, topic_mode=topic_mode(settings, key))
 
 
 # ── Ошибки Telegram ────────────────────────────────────────────────────────
@@ -650,16 +709,481 @@ def body(target: Target, text: str) -> str:
     return (target.prefix + text) if target.prefix else text
 
 
+# ── Режимы тем: без звука и сводкой раз в час ────────────────────────────
+
+class _Held:
+    """Ответ `send` на уведомление, отложенное в сводку темы: сообщения ещё нет."""
+    message_id = None
+    held = True
+
+
+HELD = _Held()
+
+
+async def _count(pool, owner_id: int, key: str, n: int = 1) -> None:
+    """+n в почасовую корзину темы. Fail-soft: счётчик не стоит уведомления."""
+    if not key:
+        return
+    try:
+        await pool.execute(
+            "INSERT INTO notification_topic_counts (owner_id, topic_key, hour, n) "
+            "VALUES ($1, $2, date_trunc('hour', now()), $3) "
+            "ON CONFLICT (owner_id, topic_key, hour) DO UPDATE "
+            "SET n = notification_topic_counts.n + EXCLUDED.n",
+            int(owner_id), key, int(n))
+    except Exception:
+        log.debug("notify_topics: счётчик темы не записан owner=%s", owner_id, exc_info=True)
+
+
+async def counts_24h(pool, owner_id: int) -> dict[str, int]:
+    """Сколько уведомлений пришло в каждую тему за последние сутки. Сбой — пусто."""
+    try:
+        rows = await pool.fetch(
+            "SELECT topic_key, sum(n)::int AS n FROM notification_topic_counts "
+            "WHERE owner_id=$1 AND hour > now() - interval '24 hours' GROUP BY topic_key",
+            int(owner_id))
+    except Exception:
+        log.debug("notify_topics: счётчики не прочитаны owner=%s", owner_id, exc_info=True)
+        return {}
+    return {r["topic_key"]: int(r["n"] or 0) for r in rows}
+
+
+class DigestAdmissionUnknown(RuntimeError):
+    """An admission may have committed; never immediately send again."""
+
+
+class DigestClaimRetired(RuntimeError):
+    """The exact outbox claim is no longer owned by this attempt."""
+
+
+class DigestTransferFailed(RuntimeError):
+    """The outbox transfer did not commit; its original row remains retryable."""
+
+
+async def _digest_admission_readback(pool, uid, chat_id, key, row_id, pref, outbox_claim) -> bool:
+    try:
+        found = await pool.fetchval(
+            "SELECT id FROM notification_topic_held "
+            "WHERE id=$1 AND owner_id=$2 AND chat_id=$3 AND topic_key=$4",
+            row_id, uid, chat_id, key)
+    except Exception:
+        found = None
+    if found == row_id:
+        return True
+    # Missing is not proof of failure: the digest worker may have consumed it.
+    # Preserve just an unresolved receipt, not private content, if storage is up.
+    if outbox_claim is None:
+        try:
+            await pool.execute(
+                "INSERT INTO notification_topic_held "
+                "(id, owner_id, chat_id, topic_key, pref, text, delivery_state, attempted_at) "
+                "VALUES ($1, $2, $3, $4, $5, 'Приём в сводку не подтверждён', 'unknown', now()) "
+                "ON CONFLICT (id) DO NOTHING", row_id, uid, chat_id, key, pref)
+        except Exception:
+            log.warning("notify_topics: unresolved digest admission could not be stored")
+    return False
+
+
+def _digest_admission_unknown_metric() -> None:
+    log.warning("notify_topics: digest admission result unknown; no immediate fallback")
+    try:
+        from services import metrics
+        metrics.inc("infragram_notifications_digest_admission_unknown_total")
+    except Exception:
+        pass
+
+
+async def _hold(pool, owner_id: int, target: Target, pref: str, text: str,
+                parse_mode, *, outbox_claim: tuple[int, int] | None = None) -> bool:
+    """Admit once; a lost COMMIT reply is not a definite failure."""
+    uid, chat_id, key = int(owner_id), int(target.chat_id), target.topic_key
+    stored = text if parse_mode == "HTML" else __import__("html").escape(text)
+    row_id = None
+    committing = committed = False
+    try:
+        async with pool.acquire() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            try:
+                if outbox_claim is not None:
+                    rid, attempt = outbox_claim
+                    removed = await conn.fetchval(
+                        "DELETE FROM notification_outbox "
+                        "WHERE id=$1 AND user_id=$2 AND attempts=$3 RETURNING id",
+                        rid, uid, attempt)
+                    if removed != rid:
+                        raise DigestClaimRetired("digest outbox claim retired")
+                row_id = await conn.fetchval(
+                    "INSERT INTO notification_topic_held (owner_id, chat_id, topic_key, pref, text) "
+                    "VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                    uid, chat_id, key, pref, stored)
+                if type(row_id) is not int or row_id <= 0:
+                    raise RuntimeError("digest admission did not return an id")
+                committing = True
+                await tx.commit()
+                committed = True
+            finally:
+                if not committing:
+                    try:
+                        await tx.rollback()
+                    except Exception:
+                        log.warning("notify_topics: rollback of uncommitted digest not acknowledged")
+    except DigestClaimRetired:
+        raise
+    except asyncio.CancelledError:
+        # Preserve process cancellation. A cancelled COMMIT may have succeeded;
+        # make a bounded best-effort readback before propagating it, never send.
+        if committing:
+            _digest_admission_unknown_metric()
+            if not committed:
+                try:
+                    async with asyncio.timeout(2.0):
+                        await _digest_admission_readback(pool, uid, chat_id, key,
+                                                         row_id, pref, outbox_claim)
+                except Exception:
+                    log.warning("notify_topics: cancelled digest admission readback unavailable")
+        raise
+    except Exception:
+        if not committing:
+            # No commit was issued; this transaction cannot have admitted the notice.
+            if outbox_claim is not None:
+                raise DigestTransferFailed("digest transfer not committed") from None
+            log.warning("notify_topics: digest admission not committed; direct fallback")
+            return False
+        if not committed:
+            try:
+                async with asyncio.timeout(2.0):
+                    confirmed = await _digest_admission_readback(
+                        pool, uid, chat_id, key, row_id, pref, outbox_claim)
+            except asyncio.CancelledError:
+                _digest_admission_unknown_metric()
+                raise
+            except Exception:
+                confirmed = False
+            if not confirmed:
+                _digest_admission_unknown_metric()
+                raise DigestAdmissionUnknown("digest admission result unknown") from None
+    await _count(pool, uid, key)
+    return True
+
+
+async def set_topic_mode(pool, owner_id: int, key: str, mode: str) -> bool:
+    """Сменить режим темы. «Со звуком» — ключ убирается. False — режим неизвестен."""
+    if mode not in TOPIC_MODES or not key:
+        return False
+    if mode == "loud":
+        result = await pool.execute(
+            "UPDATE notification_topic_settings SET topic_modes = topic_modes - $2, "
+            "updated_at=now() WHERE owner_id=$1", int(owner_id), key)
+    else:
+        result = await pool.execute(
+            "UPDATE notification_topic_settings SET topic_modes = "
+            "topic_modes || jsonb_build_object($2::text, $3::text), updated_at=now() "
+            "WHERE owner_id=$1", int(owner_id), key, mode)
+    invalidate(owner_id)
+    return result == "UPDATE 1"
+
+
+async def key_for_thread(pool, owner_id: int, chat_id: int, thread_id: int) -> str | None:
+    """Ключ темы по её номеру в чате или None."""
+    try:
+        return await pool.fetchval(
+            "SELECT topic_key FROM notification_topic_threads "
+            "WHERE owner_id=$1 AND chat_id=$2 AND thread_id=$3",
+            int(owner_id), int(chat_id), int(thread_id))
+    except Exception:
+        log.debug("notify_topics: тема по номеру не найдена owner=%s", owner_id, exc_info=True)
+        return None
+
+
+def _digest_batches(rows: list[tuple[int, str]], budget: int = _DIGEST_BUDGET) -> list[tuple[list[int], str]]:
+    """Each nonempty part owns its exact held-row IDs, once. Pure formatting."""
+    import html as _html
+    import re
+
+    if not rows:
+        return []
+    head = f"🗂 <b>Сводка за час</b> · {len(rows)} {_plural(len(rows))}"
+    continuation = "🗂 <b>Сводка, продолжение</b>"
+    sep = "\n\n▪️ "
+    room = budget - max(len(head), len(continuation)) - len(sep)
+    if room < 1:
+        raise ValueError("digest budget too small")
+    parts, ids, cur = [], [], head
+    for row_id, raw in rows:
+        item = raw
+        if len(item) > room:
+            # Escape after truncating, and measure the escaped form too.
+            plain = _html.unescape(re.sub(r"<[^>]+>", "", raw))
+            lo, hi = 0, len(plain)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if len(_html.escape(plain[:mid].rstrip() + "…")) <= room:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            item = _html.escape(plain[:lo].rstrip() + "…")
+        if ids and len(cur) + len(sep) + len(item) > budget:
+            parts.append((ids, cur))
+            ids, cur = [], continuation
+        ids.append(row_id)
+        cur += sep + item
+    if ids:
+        parts.append((ids, cur))
+    return parts
+
+
+def digest_parts(texts: list[str], budget: int = _DIGEST_BUDGET) -> list[str]:
+    """Formatted parts, without inventing a header-only message."""
+    return [part for _, part in _digest_batches(list(enumerate(texts)), budget)]
+
+
+def _plural(n: int) -> str:
+    n100, n10 = n % 100, n % 10
+    if n10 == 1 and n100 != 11:
+        return "уведомление"
+    if 2 <= n10 <= 4 and not 12 <= n100 <= 14:
+        return "уведомления"
+    return "уведомлений"
+
+
+def _held_chat_current(settings, uid: int, chat_id: int, key: str) -> bool:
+    if not settings:
+        return False
+    if settings["mode"] == "dm":
+        matching = chat_id == uid
+    else:
+        matching = settings["mode"] == "group" and int(settings["group_chat_id"] or 0) == chat_id
+    if not matching:
+        return False
+    chosen = settings.get("categories")
+    if key.startswith("c:"):
+        return key[2:] in CATEGORIES and (chosen is None or key[2:] in chosen)
+    # A project digest has no durable per-row category (including explicit
+    # topic overrides). A narrowed selection cannot prove the old audience.
+    return key.startswith("p:") and settings.get("per_project", True) and (
+        chosen is None or chosen == frozenset(CATEGORIES))
+
+
+async def _held_target(pool, bot, uid: int, chat_id: int, key: str) -> Target:
+    """Keep the original audience only if it is still currently authorized."""
+    settings = await load_settings(pool, uid, fresh=True)
+    if not _held_chat_current(settings, uid, chat_id, key):
+        return Target(chat_id=uid)
+    if chat_id != uid and (settings["mode"] != "group" or
+                           await verify_group(bot, chat_id, uid) is not None):
+        return Target(chat_id=uid)
+    try:
+        thread_id = await _get_thread(pool, uid, chat_id, key)
+    except Exception:
+        return Target(chat_id=uid)
+    # Telegram/DB checks await; a concurrent rebind may have retired the group.
+    settings = await load_settings(pool, uid, fresh=True)
+    if not thread_id or not _held_chat_current(settings, uid, chat_id, key):
+        return Target(chat_id=uid)
+    return Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"], topic_key=key)
+
+
+def _held_ack(message, chat_id: int, thread_id: int | None = None) -> bool:
+    mid = getattr(message, "message_id", None)
+    if type(mid) is not int or mid <= 0:
+        return False
+    actual_chat = getattr(getattr(message, "chat", None), "id", None)
+    actual_thread = getattr(message, "message_thread_id", None)
+    return (actual_chat is None or actual_chat == chat_id) and (
+        actual_thread is None or actual_thread == thread_id)
+
+
+def _held_destination_rejected(exc: Exception) -> bool:
+    """Only a definitive Telegram rejection permits a second destination."""
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNotFound
+
+    if isinstance(exc, (TelegramForbiddenError, TelegramNotFound)):
+        return True
+    return isinstance(exc, TelegramBadRequest) and (
+        is_thread_gone(exc) or is_topic_closed(exc)
+        or any(mark in str(exc).lower() for mark in
+               ("chat not found", "not enough rights", "not a member", "bot was kicked")))
+
+
+async def _send_held_part(pool, bot, uid: int, chat_id: int, key: str, part: str) -> bool:
+    target = await _held_target(pool, bot, uid, chat_id, key)
+    if target.thread_id is not None:
+        try:
+            message = await bot.send_message(target.chat_id, part, parse_mode="HTML",
+                                             message_thread_id=target.thread_id)
+        except Exception as exc:
+            if not _held_destination_rejected(exc):
+                raise
+        else:
+            # A malformed success response is unknown, not a reason to
+            # attempt the same message in another chat.
+            return _held_ack(message, target.chat_id, target.thread_id)
+    # Only the original verified destination or direct owner DM, never a new group.
+    message = await bot.send_message(uid, part, parse_mode="HTML")
+    return _held_ack(message, uid)
+
+
+async def _claim_held_part(pool, uid: int, chat_id: int, key: str, ids: list[int]) -> bool:
+    if not ids or len(ids) != len(set(ids)):
+        return False
+    # The claim commits BEFORE transport. A crash/lost commit acknowledgement
+    # leaves rows dispatching, never automatically replayable.
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            "SELECT id, delivery_state FROM notification_topic_held "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 AND id=ANY($4::bigint[]) "
+            "ORDER BY id FOR UPDATE", uid, chat_id, key, ids)
+        if {r["id"] for r in rows} != set(ids) or any(r["delivery_state"] != "pending" for r in rows):
+            return False
+        claimed = await conn.fetch(
+            "UPDATE notification_topic_held SET delivery_state='dispatching', attempted_at=now() "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 AND id=ANY($4::bigint[]) "
+            "AND delivery_state='pending' RETURNING id", uid, chat_id, key, ids)
+        if {r["id"] for r in claimed} != set(ids):
+            raise RuntimeError("digest admission persistence mismatch")
+    return True
+
+
+async def _finish_held_part(pool, uid: int, chat_id: int, key: str, ids: list[int]) -> None:
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            "DELETE FROM notification_topic_held WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 "
+            "AND id=ANY($4::bigint[]) AND delivery_state='dispatching' RETURNING id",
+            uid, chat_id, key, ids)
+        if {r["id"] for r in rows} != set(ids):
+            raise RuntimeError("digest receipt persistence mismatch")
+
+
+async def _hold_uncertain(pool, uid: int, chat_id: int, key: str, ids: list[int]) -> None:
+    try:
+        await pool.execute(
+            "UPDATE notification_topic_held SET delivery_state='unknown' "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 AND id=ANY($4::bigint[]) "
+            "AND delivery_state='dispatching'", uid, chat_id, key, ids)
+    except Exception:
+        # A durable dispatching row is also unresolved, including after a crash.
+        log.warning("notify_topics: не удалось уточнить итог сводки")
+
+
+async def held_unconfirmed_count(pool, owner_id: int) -> int | None:
+    """Owner-scoped aggregate only. A failed read is not a verified zero."""
+    try:
+        n = await pool.fetchval(
+            "SELECT count(*) FROM notification_topic_held WHERE owner_id=$1 "
+            "AND delivery_state IN ('dispatching','unknown')", int(owner_id))
+        return int(n) if n is not None else None
+    except Exception:
+        log.warning("notify_topics: не удалось прочитать неподтверждённые сводки")
+        return None
+
+
+async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
+    """Count only selected groups whose every part has a confirmed, committed receipt."""
+    groups = await pool.fetch(
+        "SELECT owner_id, chat_id, topic_key, min(created_at) AS first_at, "
+        "min(created_at) <= now() - make_interval(secs => $1) AS due "
+        "FROM notification_topic_held WHERE delivery_state='pending' GROUP BY owner_id, chat_id, topic_key "
+        "ORDER BY min(created_at) LIMIT 200", float(every_s))
+    sent = 0
+    for g in groups:
+        uid, chat_id, key = int(g["owner_id"]), int(g["chat_id"]), g["topic_key"]
+        settings = await load_settings(pool, uid, fresh=True)
+        still_batch = (_held_chat_current(settings, uid, chat_id, key)
+                       and topic_mode(settings, key) == "batch")
+        if still_batch and not g["due"]:
+            continue
+        rows = await pool.fetch(
+            "SELECT id, text FROM notification_topic_held WHERE owner_id=$1 AND "
+            "chat_id=$2 AND topic_key=$3 AND delivery_state='pending' ORDER BY id LIMIT $4",
+            uid, chat_id, key, _BATCH_MAX_ROWS)
+        if not rows:
+            continue
+        complete = True
+        for ids, part in _digest_batches([(int(r["id"]), r["text"]) for r in rows]):
+            if not await _claim_held_part(pool, uid, chat_id, key, ids):
+                complete = False
+                break
+            try:
+                if not await _send_held_part(pool, bot, uid, chat_id, key, part):
+                    raise RuntimeError("digest message receipt missing")
+                await _finish_held_part(pool, uid, chat_id, key, ids)
+            except Exception:
+                await _hold_uncertain(pool, uid, chat_id, key, ids)
+                log.warning("notify_topics: итог отправки сводки не подтверждён")
+                complete = False
+                break
+        if complete:
+            sent += 1
+    return sent
+
+
+async def run_batches(pool, bot, *, every_s: float = 60.0) -> None:
+    """Сводки тем раз в час и уборка старых счётчиков."""
+    log.info("notify_topics: сводки тем запущены")
+    while True:
+        try:
+            await flush_due(pool, bot)
+            await pool.execute(
+                "DELETE FROM notification_topic_counts WHERE hour < now() - interval '2 days'")
+        except Exception:
+            log.exception("notify_topics: обход сводок не удался")
+        await asyncio.sleep(every_s)
+
+
+_MODE_DONE = {
+    "loud": "🔔 Тема со звуком: уведомления приходят сразу.",
+    "quiet": "🔕 Тема без звука: уведомления приходят сразу, но тихо.",
+    "batch": "🗂 Тема сводкой раз в час: уведомления без кнопок соберутся в одно "
+             "сообщение, остальные придут тихо.",
+}
+
+
+async def change_mode_here(pool, user_id: int, chat_id: int, thread_id: int | None,
+                           mode: str) -> tuple[bool, str]:
+    """Сменить режим темы, в которой нажали кнопку или написали команду.
+
+    Менять может только владелец этих тем: в его личке или в его группе тем."""
+    if mode not in TOPIC_MODES:
+        return False, "Неизвестный режим."
+    if not thread_id:
+        return False, "Команду нужно отправить внутри темы уведомлений."
+    uid = int(user_id)
+    invalidate(uid)
+    settings = await load_settings(pool, uid)
+    if not settings:
+        return False, "Темы уведомлений выключены."
+    own_chat = uid if settings["mode"] == "dm" else int(settings["group_chat_id"] or 0)
+    if int(chat_id) != own_chat:
+        return False, "Режим темы меняет только владелец этих тем."
+    key = await key_for_thread(pool, uid, chat_id, thread_id)
+    if not key:
+        return False, "Это не тема уведомлений Infragram."
+    if not await set_topic_mode(pool, uid, key, mode):
+        return False, "Режим темы не подтверждён — обновите настройки."
+    return True, _MODE_DONE[mode]
+
+
 async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=None,
                parse_mode: str | None = "HTML", project=None, link=None,
                target: Target | None = None, topic: str | None = None,
-               private_only: bool = False, **kwargs):
+               private_only: bool = False, batchable: bool = True,
+               outbox_claim: tuple[int, int] | None = None,
+               strict_receipt: bool = False, **kwargs):
     """Отправить уведомление владельцу в его тему. Возвращает сообщение Telegram.
 
     Темы выключены — ровно прежний вызов `bot.send_message(owner_id, ...)`.
     Ошибки сети и разметки поднимаются к вызывающему (у него повторы и очередь);
     ошибки самих тем лечатся здесь: тема удалена — новая, группа недоступна —
-    личка."""
+    личка.
+
+    Режим темы: «без звука» — сообщение приходит тихо; «сводкой раз в час» —
+    уведомление без кнопок ложится в сводку темы (flush_due), и тогда вместо
+    сообщения возвращается HELD. Кому нужно само сообщение (его id), передаёт
+    batchable=False.
+
+    strict_receipt=True: an event-deduplicated caller needs a positive message
+    receipt; only a definitive destination rejection may trigger fallback."""
     uid = int(owner_id)
     if topic == OWNER_SECURITY_DM:
         # Even a precomputed group target cannot override this recipient.
@@ -667,16 +1191,44 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     if target is None:
         target = await target_for(pool, bot, uid, pref, project=project, link=link,
                                   topic=topic, private_only=private_only)
+    # The supplied target cannot override a private-only receipt. Its
+    # delayed row would also lack a durable privacy flag, so never batch it.
+    if private_only and (target.chat_id != uid or target.mode == "group"):
+        target = Target(chat_id=uid)
+    def checked(message, chat_id, thread_id=None):
+        if strict_receipt:
+            actual_chat = getattr(getattr(message, "chat", None), "id", None)
+            actual_thread = getattr(message, "message_thread_id", None)
+            if (not _held_ack(message, chat_id, thread_id)
+                    or type(actual_chat) is not int or actual_chat != chat_id
+                    or (thread_id is not None and (type(actual_thread) is not int
+                                                   or actual_thread != thread_id))):
+                raise DigestAdmissionUnknown("notification response unconfirmed")
+        return message
+
     if target.thread_id is None:
-        return await bot.send_message(uid, text, parse_mode=parse_mode,
+        sent = await bot.send_message(uid, text, parse_mode=parse_mode,
                                       reply_markup=reply_markup, **kwargs)
+        return checked(sent, uid)
     markup = group_safe_markup(reply_markup) if target.mode == "group" else reply_markup
+    if (target.topic_mode == "batch" and batchable and not private_only and markup is None
+            and await _hold(pool, uid, target, pref, text, parse_mode, outbox_claim=outbox_claim)):
+        # Сводкой раз в час: ляжет в сводку темы (flush_due). Кнопки сводке не
+        # передать, поэтому уведомление с кнопками идёт сразу, но без звука.
+        return HELD
+    if target.topic_mode in ("quiet", "batch"):
+        kwargs.setdefault("disable_notification", True)
     for attempt in (1, 2):
         try:
-            return await bot.send_message(target.chat_id, body(target, text),
+            sent = await bot.send_message(target.chat_id, body(target, text),
                                           parse_mode=parse_mode, reply_markup=markup,
                                           message_thread_id=target.thread_id, **kwargs)
+            checked(sent, target.chat_id, target.thread_id)
+            await _count(pool, uid, target.topic_key)
+            return sent
         except Exception as exc:
+            if strict_receipt and not _held_destination_rejected(exc):
+                raise
             if is_transient(exc):
                 raise
             from database import db as _db
@@ -705,8 +1257,9 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
             log.warning("notify_topics: в тему не ушло owner=%s mode=%s: %s — шлём в личку",
                         uid, target.mode, str(exc)[:160])
             break
-    return await bot.send_message(uid, text, parse_mode=parse_mode,
+    sent = await bot.send_message(uid, text, parse_mode=parse_mode,
                                   reply_markup=reply_markup, **kwargs)
+    return checked(sent, uid)
 
 
 async def send_photo(pool, bot, owner_id: int, pref: str, photo, *, caption=None,
@@ -771,21 +1324,23 @@ class ApiBot:
                               message_thread_id=message_thread_id, name=name)
 
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None,
-                           message_thread_id=None, disable_web_page_preview=None, **_):
+                           message_thread_id=None, disable_web_page_preview=None,
+                           disable_notification=None, **_):
         from types import SimpleNamespace
         lp = {"is_disabled": True} if disable_web_page_preview else None
         res = await self._ok("sendMessage", chat_id=chat_id, text=text, parse_mode=parse_mode,
                              reply_markup=_api_markup(reply_markup),
-                             message_thread_id=message_thread_id, link_preview_options=lp)
+                             message_thread_id=message_thread_id, link_preview_options=lp,
+                             disable_notification=disable_notification)
         return SimpleNamespace(message_id=int(res.get("message_id") or 0))
 
 
 async def send_api(pool, http, token: str, owner_id: int, pref: str, text: str, *,
                    reply_markup=None, parse_mode: str | None = "HTML", topic: str | None = None,
                    project=None, link=None, private_only: bool = False) -> bool:
-    """`send` для кода, что шлёт главным ботом через services/bot_api. True — доставлено.
+    """`send` через services/bot_api. True — принят Telegram или в сводку.
 
-    Сбой — False, как у bot_api.send_message: решение о повторе у вызывающего."""
+    False — подтверждения нет; неопределённый приём нельзя повторять вслепую."""
     from services import bot_api
 
     async def call(method, **params):
@@ -796,6 +1351,8 @@ async def send_api(pool, http, token: str, owner_id: int, pref: str, text: str, 
                    parse_mode=parse_mode, topic=topic, project=project, link=link,
                    private_only=private_only)
         return True
+    except DigestAdmissionUnknown:
+        return False  # Unconfirmed admission must not be counted as delivered.
     except Exception as exc:
         log.warning("notify_topics: владельцу %s не ушло (%s): %s", owner_id, pref,
                     str(exc)[:160])
@@ -886,7 +1443,16 @@ async def status_text(pool, owner_id: int) -> str:
     where = "в личке с ботом" if s["mode"] == "dm" else "в группе с темами"
     chosen = s.get("categories")
     kinds = ", ".join(CATEGORIES[k][0] for k in CATEGORIES if chosen is None or k in chosen)
+    import html as _html
+    chat_id = uid if s["mode"] == "dm" else int(s["group_chat_id"])
+    counts = await counts_24h(pool, uid)
+    rows = [f"• {_html.escape(t['title'])} — {TOPIC_MODE_LABELS[topic_mode(s, t['key'])]}, "
+            f"{counts.get(t['key'], 0)} за сутки"
+            for t in await list_threads(pool, uid, chat_id)]
+    topics = ("\n\nТемы:\n" + "\n".join(rows[:30])) if rows else ""
     return (f"🗂 <b>Темы уведомлений включены</b> — {where}.\n"
             f"Виды по темам: {kinds or 'ни одного'}.\n"
-            f"Ветки проектов: {'включены' if s.get('per_project', True) else 'выключены'}.\n\n"
-            "<i>Изменить: мини-апп → Настройки → «Темы уведомлений».</i>")
+            f"Ветки проектов: {'включены' if s.get('per_project', True) else 'выключены'}."
+            f"{topics}\n\n"
+            "Режим темы — кнопками в самой теме или командами /loud, /quiet, /batch там же.\n"
+            "<i>Остальное: мини-апп → Настройки → «Темы уведомлений».</i>")
