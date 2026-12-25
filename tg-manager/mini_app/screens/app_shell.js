@@ -500,7 +500,7 @@ function onboardStep(kind, param) {
 }
 
 async function onboardFirstAction() {
-  const fname = await askChoice('С чего начать?', _ONBOARD_FIRST);
+  const fname = await askChoice('С чего начать?', _onboardFirstList());
   if (!fname) return;
   const f = window[fname];
   if (typeof f !== 'function') { toast('⚠️ Раздел не открывается — сообщите нам'); return; }
