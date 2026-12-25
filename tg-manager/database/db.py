@@ -4760,7 +4760,7 @@ async def notify_if_enabled(
                 _msg = await _topics.send(
                     pool, bot, user_id, pref, text, parse_mode="HTML",
                     reply_markup=reply_markup, project=project, link=link,
-                    target=_target)
+                    target=_target, batchable=not live_key)
                 if live_key and _live_row:
                     await _feed_remember_message(
                         pool, _live_row.get("id"), getattr(_msg, "message_id", None))

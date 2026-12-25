@@ -156,7 +156,7 @@ def owner_transport(bot, pool=None) -> Transport:
                 from services import notify_topics
                 message = await notify_topics.send(pool, bot, owner_id, "crm_inbox", text,
                                                    parse_mode=None, reply_markup=markup,
-                                                   private_only=True)
+                                                   private_only=True, batchable=False)
         except TelegramRetryAfter as exc:
             # Retry later only if the worker's own five-minute gap is sufficient.
             return TransportReceipt.REFUSED if 0 < exc.retry_after < 300 else TransportReceipt.UNKNOWN
