@@ -37,7 +37,7 @@ print(json.dumps([describe(conditions_of("active", cooldown=True)),
             return r.fulfill({json:{ok:false}});
           writes.push(q);return r.abort();
         }
-        if(q==='/api/miniapp/accounts')return r.fulfill({json:{accounts,page:{filtered_total:3}}});
+        if(q==='/api/miniapp/accounts')return r.fulfill({json:{accounts,page:{offset:0,limit:100,filtered_total:3,has_more:false}}});
         const id=q.match(/^\/api\/miniapp\/account\/(32|33|34)$/)?.[1];
         if(id){
           reads.push([id,r.request().headers().authorization]);

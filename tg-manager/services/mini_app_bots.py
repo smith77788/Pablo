@@ -1381,10 +1381,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             stats = await _db.get_bot_stats(pool, bot_id)
             daily = await _db.get_audience_daily_growth(pool, bot_id, days=7)
+            daily_list = [{"date": str(r["date"]), "count": int(r["count"])} for r in daily]
         except Exception as exc:
             log.exception("bot_stats bot=%d uid=%d", bot_id, uid)
             return _owner_reason.response(exc)
-        daily_list = [{"date": str(r["d"]), "count": int(r["cnt"])} for r in daily]
         return _json_resp({**stats, "daily_growth": daily_list})
 
     async def bot_add(request: web.Request) -> web.Response:
