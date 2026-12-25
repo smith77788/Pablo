@@ -246,10 +246,19 @@ function crmAct(op, a, b) {
   const accepted = scope => !!scope?.proof && scope.proof===_deviceProof &&
     !!scope.token && scope===_editorAuth();
 
+  const sectionNames = {history:'история этапов',promises:'обещания',wishes:'желания',
+    pacts:'договорённости',pact_send:'настройки подтверждения',pact_word:'сводка договорённостей',
+    shared_profile:'профиль клиента',economics:'расчёт',from_chat:'разбор переписки',unknown:'полнота данных'};
+  function sectionReceipt(raw) {
+    if (!Array.isArray(raw)) return ['unknown'];
+    return [...new Set(raw.map(k=>typeof k==='string'&&Object.hasOwn(sectionNames,k)?k:'unknown'))];
+  }
+
   async function deal(state, isCurrent) {
     if (!state || state!==crmClient) return;
     const origin=state.dealScope ||= _editorAuth();
-    const live=()=>visible(state) && accepted(origin) && (!isCurrent || isCurrent());
+    const request=state.dealRequest={};
+    const live=()=>state.dealRequest===request && visible(state) && accepted(origin) && (!isCurrent || isCurrent());
     if (!live()) return;
     state.dealError = null;
     try {
@@ -258,7 +267,7 @@ function crmAct(op, a, b) {
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
         pacts: d.pacts || [], pactSend: !!d.pact_send, pactWord: d.pact_word || '', profile: d.shared_profile || null,
-        fromChat: d.from_chat || null};
+        fromChat: d.from_chat || null, unavailable:sectionReceipt(d.unavailable_sections)};
     } catch (e) {
       if (!live()) return;
       state.dealError = errRu(e);
@@ -344,7 +353,10 @@ function crmAct(op, a, b) {
         + oneOf(h.to_label, h.to_stage, 'этап не назван'),
         created_at: h.changed_at}))]
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
-    return `${chatHtml(deal.fromChat)}
+    const missing=deal.unavailable||['unknown'];
+    const partial=missing.length?`<div role="status" class="hint-box">Часть карточки недоступна: ${esc(missing.map(k=>sectionNames[k]||sectionNames.unknown).join(', '))}.
+      <button type="button" class="btn btn-s" onclick="crmAct('deal',crmClient)">Обновить данные</button></div>`:'';
+    return `${partial}${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
       ${profileHtml(deal.profile)}
       ${pactsHtml(deal.pacts || [], deal.pactSend, deal.pactWord)}
@@ -364,7 +376,7 @@ function crmAct(op, a, b) {
       </div> <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
       ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(dt(x.created_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
-        : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
+        : '<p style="color:var(--hint);margin:8px 0 0">'+(missing.includes('history')||missing.includes('unknown')?'История не подтверждена.':'Касаний пока нет.')+'</p>'}`;
   }
 
   // Договорённости (services/deal_pacts): фраза из чата → условия с цитатой.
