@@ -128,6 +128,13 @@
 .crm-x .seg-opt{border-radius:999px}
 .crm-x .seg-opt.on{background:linear-gradient(135deg,var(--accent),var(--purple));color:var(--btn-text)}
 
+/* ── Воронка денег: шаги воронкой — полоса по центру сужается к покупке ── */
+.crm-x .mf-step{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;box-shadow:var(--shadow)}
+.crm-x .mf-bar{height:14px!important;background:var(--bg3)!important;border-radius:999px!important;display:flex;justify-content:center;margin-top:8px!important}
+.crm-x .mf-fill{height:14px!important;border-radius:999px!important;background:linear-gradient(90deg,var(--accent),var(--purple))!important}
+.crm-x .kpi{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0}
+.crm-x .kpi .kpi-val{font-size:var(--fs-xl);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 /* ── Доска сделок: колонка с цветной кромкой этапа, карточка с полосой ── */
 .crm-x .dk-board{gap:12px;padding:8px 16px 18px}
 .crm-x .dk-col{border-radius:var(--radius-xl);box-shadow:var(--shadow);overflow:hidden}

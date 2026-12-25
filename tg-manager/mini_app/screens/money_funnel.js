@@ -74,12 +74,12 @@ async function openMoneyFunnel(days) {
     out += '<div style="margin:4px 16px 0">';
     out += steps.map(function (s) {
       const w = top ? Math.max(4, Math.round((s.count || 0) / top * 100)) : 4;
-      return '<div style="margin-bottom:8px">' +
+      return '<div class="mf-step" style="margin-bottom:8px">' +
         '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md)">' +
           '<span>' + esc(s.label) + '</span>' +
           '<span><b>' + num(s.count || 0) + '</b>' + (s.rate != null ? ' · ' + _mfPct(s.rate) : '') + '</span></div>' +
-        '<div style="height:8px;background:var(--bg2);border-radius:4px;margin-top:3px">' +
-          '<div style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
+        '<div class="mf-bar" style="height:8px;background:var(--bg2);border-radius:4px;margin-top:3px">' +
+          '<div class="mf-fill" style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
         '</div>';
     }).join('');
     out += '</div>';
