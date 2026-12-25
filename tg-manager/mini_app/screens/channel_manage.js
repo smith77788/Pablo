@@ -330,8 +330,8 @@ function openChScheduled(ids) {
   if (!scope?.proof || !scope.token || scope.proof !== _deviceProof) {
     toast('Сеанс изменился. Откройте приложение заново.'); return;
   }
-  ids = _cmIdsNorm(ids);
-  if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
+  ids = scheduledPreviewIds(ids);
+  if (!ids) { closeModal('mo-ch-sched'); toast('Проверьте выбор каналов (не больше 50).'); return; }
   _cmIds = ids;
   const tz = -Math.round(new Date().getTimezoneOffset() / 60);
   _cmModal('mo-ch-sched', `
@@ -349,7 +349,7 @@ function openChScheduled(ids) {
   showModal('mo-ch-sched');
   _csTotal();
   const chId = ids.length === 1 ? ids[0] : null;
-  _chScheduledView = {scope, chId, modal:document.getElementById('mo-ch-sched'),
+  _chScheduledView = {scope, chId, ids:Object.freeze(ids.slice()), modal:document.getElementById('mo-ch-sched'),
     box:document.getElementById('csUpcoming')};
   if (!globalThis._resetChScheduled) {
     globalThis._resetChScheduled = _chScheduledScopeChanged;
@@ -394,39 +394,6 @@ async function submitChScheduled() {
   }
 }
 
-async function loadChScheduled(chId, boxId) {
-  const view = _chScheduledView, box = document.getElementById(boxId);
-  if (!view || !box || view.box !== box || view.chId !== chId) return;
-  const request = view.request = {};
-  const current = () => _chScheduledView === view && view.request === request &&
-    view.scope === _editorAuth() && view.scope.proof === _deviceProof && view.scope.token === TK &&
-    view.modal.classList.contains('show') && document.getElementById(boxId) === box;
-  if (!current()) return;
-  let d;
-  try {
-    d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''),
-                  {editorScope:view.scope, editorActive:current});
-    if (!current()) return;
-    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total) ||
-        d.total < d.items.length || (d.total && !d.items.length)) throw new Error('Отложенные публикации не загрузились');
-  } catch (e) {
-    if (!current()) return;
-    box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
-                            retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
-    return;
-  }
-  const rows = d.items || [];
-  const total = (d && d.total != null) ? Number(d.total) : rows.length;
-  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${total ? ' · ' + num(total) : ''}</div>`;
-  if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);color:var(--hint)">Пока ничего не стоит.</div>'; return; }
-  const chs = [...new Set(rows.map(r => Number(r.channel_id)))];
-  box.innerHTML = head + '<div class="lst">' + rows.slice(0, 30).map(r => `<div class="li">
-      <div class="ava ava-purple">🗓</div>
-      <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
-      <div class="li-sub">${esc(_cmWhen(r.slot_at))}${chId ? '' : ' · ' + esc(r.title || '')}</div></div></div>`).join('') + '</div>'
-    + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:var(--fs-xs);color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
-    + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие</button>`;
-}
 
 async function clearChScheduled(ids) {
   ids = _cmIdsNorm(ids);

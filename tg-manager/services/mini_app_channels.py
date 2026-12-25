@@ -1082,7 +1082,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp(res)
 
     async def channels_scheduled_posts(request: web.Request) -> web.Response:
-        """Что стоит в отложенных публикациях и когда выйдет. ?channel_id= — один канал."""
+        """Scheduled preview: legacy scalar/global or exact explicit owned selection."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -1090,13 +1090,34 @@ def setup_routes(app: web.Application, pool) -> None:
         if ch_raw and not ch_raw.lstrip("-").isdigit():
             return _err("Неверный идентификатор канала", 400)
         from services import scheduled_fill
+        selected = None
+        if "channel_ids" in request.query:
+            raw = request.query.getall("channel_ids")
+            try:
+                if "channel_id" in request.query or len(raw) != 1:
+                    raise ValueError("ambiguous selection")
+                selected = scheduled_fill.parse_selected_channel_ids(raw[0])
+            except ValueError:
+                return _err("Неверный список каналов", 400)
         try:
-            items, total = await scheduled_fill.list_upcoming(
-                pool, uid, int(ch_raw) if ch_raw else None, limit=_list_limit(request, 200, 500))
+            limit = _list_limit(request, 200, 500)
+            if selected is None:
+                items, total = await scheduled_fill.list_upcoming(
+                    pool, uid, int(ch_raw) if ch_raw else None, limit=limit)
+            else:
+                items, total = await scheduled_fill.list_upcoming(
+                    pool, uid, None, channel_ids=selected, limit=limit)
+        except PermissionError:
+            return _err("Выбранные каналы недоступны. Обновите список.", 403)
         except Exception as exc:
-            log.exception("channels_scheduled_posts uid=%d", uid)
+            log.warning("channels_scheduled_posts: unavailable")
             return _owner_reason.response(exc)
-        return _json_resp({"ok": True, "items": items, "total": total})
+        receipt = {"ok": True, "items": items, "total": total}
+        if selected is not None:
+            # Only the new verified selection route emits this proof. A
+            # legacy/global 200 must never masquerade as an exact selection.
+            receipt["selection"] = [str(n) for n in selected]
+        return _json_resp(receipt)
 
     async def channel_description_plan_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
