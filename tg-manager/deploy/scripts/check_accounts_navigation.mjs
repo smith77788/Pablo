@@ -67,10 +67,12 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await (await chromiumOf()).launch(LAUNCH);
 try {
   const scenarios = ['empty', 'rows', 'error', 'late-tab', 'late-detail', 'wide', 'vault-ai', 'inbox-ai'];
-  const runs = process.argv.includes('--compose-only')
-    ? scenarios.filter(x=>x.endsWith('-ai')).flatMap(scenario=>[320,390].map(width=>({scenario,width})))
+  const voiceOnly = process.argv.includes('--voice-privacy');
+  const runs = voiceOnly || process.argv.includes('--compose-only')
+    ? scenarios.filter(x=>x.endsWith('-ai')).flatMap(scenario=>[320,390].flatMap(width=>
+      (voiceOnly?[false,true]:[null]).map(local=>({scenario,width,local}))))
     : scenarios.map(scenario=>({scenario,width:scenario==='wide'?1280:390}));
-  for (const {scenario,width} of runs) {
+  for (const {scenario,width,local} of runs) {
     calls=[]; careful=true; rejectAccounts=false;
     const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: scenario!=='wide' });
     const page = await context.newPage();
@@ -79,8 +81,19 @@ try {
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1'
       ? route.continue() : route.abort());
-    await page.addInitScript(() => {
+    await page.addInitScript(local => {
       if(window.top!==window.self)return;
+      if (local !== null && local !== undefined) {
+        window.voiceStarts=0;window.voiceAvailable=[];
+        class Legacy { start(){window.voiceStarts++;throw Error('unverified microphone')} }
+        class Local {
+          static async available(options){window.voiceAvailable.push(options);if(window.holdLocalVoice)return new Promise(resolve=>window.releaseLocalVoice=resolve);return 'available';}
+          get processLocally(){return this.local===true;} set processLocally(v){this.local=v;}
+          start(){if(!this.processLocally)throw Error('external microphone');window.voiceStarts++;window.voiceRecognition=this;this.onstart?.();}
+          abort(){} stop(){}
+        }
+        Object.defineProperty(window,'SpeechRecognition',{value:local?Local:Legacy,configurable:true});
+      }
       window.__lzNoIdle = true;
       const noop = () => {};
       const wa = { initData: 'stub', initDataUnsafe: { user: { id: 1, first_name: 'Тест' } },
@@ -93,7 +106,7 @@ try {
       Object.defineProperty(telegram, 'WebApp', { get: () => wa, set: noop, configurable: true });
       Object.defineProperty(window, 'Telegram', { get: () => telegram, set: noop, configurable: true });
       try { localStorage.setItem('infragram_session_token', 'stub'); } catch (_) {}
-    });
+    },local??null);
     await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
     await page.waitForFunction(() => window.__appBooted===true && window.loadSummary?.request>0&&!window.loadSummary.pending).catch(error => {
       console.error(JSON.stringify({ errors })); throw error;
@@ -107,6 +120,45 @@ try {
       const panel=page.locator('#'+contextName+'TgAi');
       const draft=page.locator(contextName==='vault'?'#vchatInput':'#ibReplyText');
       await draft.fill('Исходный черновик');
+      if(voiceOnly) {
+        const dictation=page.locator('#'+contextName+'Dictation');
+        if(local){
+          // A real navigation out and back while availability is pending must
+          // retire the old request; no microphone after returning to the editor.
+          await page.evaluate(()=>{window.holdLocalVoice=true;});
+          await dictation.locator('[data-dictation-start]').click();
+          await page.waitForFunction(()=>typeof window.releaseLocalVoice==='function');
+          await dictation.getByRole('button',{name:'Озвучить черновик'}).click();
+          await page.locator('#s-mimvox').getByRole('button',{name:'Вернуться назад'}).click();
+          await page.evaluate(()=>{window.holdLocalVoice=false;window.releaseLocalVoice('available');});
+          await page.waitForFunction(()=>!document.querySelector('.screen.show [data-dictation-start]')?.disabled);
+          assert.equal(await page.evaluate(()=>window.voiceStarts),0);
+          assert.equal(await draft.inputValue(),'Исходный черновик');
+          await dictation.locator('[data-dictation-start]').click();
+          await page.waitForFunction(()=>window.voiceStarts===1);
+          assert.deepEqual(await page.evaluate(()=>window.voiceAvailable),[{langs:['ru-RU'],processLocally:true},{langs:['ru-RU'],processLocally:true}]);
+          assert.equal(await page.evaluate(()=>window.voiceRecognition.processLocally),true);
+          await page.evaluate(()=>{const r=[{transcript:'локально'}];r.isFinal=true;voiceRecognition.onresult({resultIndex:0,results:[r]});});
+          assert.equal(await draft.inputValue(),'Исходный черновик локально');
+        }else{
+          assert.equal(await dictation.locator('[data-dictation-start]').count(),0);
+          await page.evaluate(c=>liveDictationStart(c),contextName);
+          assert.equal(await page.evaluate(()=>window.voiceStarts),0);
+          assert.equal(await draft.inputValue(),'Исходный черновик');
+        }
+        const expected=await draft.inputValue();
+        await dictation.getByRole('button',{name:'Озвучить черновик'}).click();
+        await page.locator('#mimvoxConnection').getByText('Внешняя передача запрещена',{exact:false}).waitFor();
+        assert.equal(await page.locator('#s-mimvox textarea,#s-mimvox audio').count(),0);
+        assert.equal(await draft.inputValue(),expected);
+        assert.equal(calls.some(x=>x.includes('/mimvox')||x.endsWith('/reply')||x.endsWith('/send')),false);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+        await page.locator('#s-mimvox').getByRole('button',{name:'Вернуться назад'}).click();
+        assert.equal(await draft.inputValue(),expected);
+        assert.deepEqual(errors,[]);
+        console.log(JSON.stringify({scenario,width,local,starts:await page.evaluate(()=>window.voiceStarts),draftPreserved:true,noVoiceEgress:true,errors}));
+        await context.close();continue;
+      }
       await panel.getByRole('button',{name:'Telegram ИИ'}).click();
       await panel.getByRole('status').getByText('Внешняя передача запрещена',{exact:false}).waitFor();
       assert.equal(await draft.inputValue(),'Исходный черновик','Отказ не меняет черновик');

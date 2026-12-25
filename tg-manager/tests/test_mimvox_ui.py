@@ -1,6 +1,8 @@
 """Озвучка: реальный браузер с локальным API, без моделей и отправок."""
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,5 +19,5 @@ def test_mimvox_browser_workflow():
     if probe.returncode or not Path(probe.stdout.strip()).is_file():
         pytest.skip('Для браузерной проверки нужны Playwright и Chromium')
     result = subprocess.run(['node', 'tests/mimvox_browser.mjs'], cwd=root,
-                            capture_output=True, text=True, timeout=90, check=False)
+                            env={**os.environ,"PYTHON":sys.executable}, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
