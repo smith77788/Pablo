@@ -103,8 +103,6 @@ def test_the_account_statuses_have_russian_names():
     слова из `services/account_status`, а в модуле остаются только состояния,
     которых в словаре нет.
     """
-    import re
-
     from services import account_status
     from services.behavioral_engine import _acc_status_ru
 
