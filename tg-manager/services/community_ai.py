@@ -278,6 +278,30 @@ def _section_by_key(com: dict[str, Any], key: str) -> Optional[dict[str, Any]]:
     return None
 
 
+async def section_links(pool: asyncpg.Pool, com: dict[str, Any], *, skip: str = "",
+                        limit: int = 10) -> list[tuple[str, str, str]]:
+    """Разделы-темы, уже созданные в группе: [(название, зачем, адрес)].
+    Только развёрнутые — по журналу развёртывания; адрес строит конструктор."""
+    from services import community_builder as cb
+    if not com.get("tg_chat_id"):
+        return []
+    try:
+        threads = await cb.section_threads(pool, com["id"])
+    except Exception:  # noqa: BLE001 — без ссылок пост всё равно выйдет
+        log.info("community_ai: адреса разделов не получены", exc_info=True)
+        return []
+    username = (com.get("chat_info") or {}).get("username") or ""
+    out = []
+    for sec in (com.get("config") or {}).get("sections") or []:
+        key = sec.get("key") or ""
+        if key == skip or key not in threads:
+            continue
+        title = f"{sec.get('emoji', '')} {sec.get('title', '')}".strip()
+        why = (sec.get("purpose") or sec.get("description") or "").strip().split("\n")[0][:160]
+        out.append((title, why, cb.topic_link(int(com["tg_chat_id"]), threads[key], username)))
+    return out[:limit]
+
+
 _KIND_TASK = {
     "post": "Подготовь профессиональную публикацию для раздела: практическая польза, конкретика, вывод.",
     "news": "Сделай обзор новостей отрасли из источников: что произошло, почему это важно участникам, что делать. У каждой новости укажи ссылку на источник.",
@@ -324,6 +348,10 @@ async def generate_draft(pool: asyncpg.Pool, com: dict[str, Any], kind: str, *, 
     interests = await top_interests(pool, com["id"], limit=10)
     if interests:
         data_parts.append("Интересы участников (по профилям): " + ", ".join(i["label"] for i in interests))
+    links = await section_links(pool, com, skip=(sec or {}).get("key", "")) if kind != "kb_update" else []
+    if links:
+        data_parts.append("Разделы сообщества (для кнопок «Куда дальше», бери только подходящие по теме):\n"
+                          + "\n".join(f"- {t} — {why}: {url}" for t, why, url in links))
     prompt = (_KIND_TASK[kind] + "\n\nПервая строка ответа — заголовок, дальше — текст.\n\nДАННЫЕ:\n"
               + "\n\n".join(data_parts))
     lang = ci.section_lang(com.get("config"), sec) if sec else ci.community_lang(com.get("config"))
@@ -336,7 +364,7 @@ async def generate_draft(pool: asyncpg.Pool, com: dict[str, Any], kind: str, *, 
         title, body = (topic or DRAFT_KINDS[kind])[:200], text.strip()
     title = pf.clean_title(title)
     # Ссылки, кнопки и картинки модели — только на адреса из данных.
-    body = pf.keep_known_links(body, {x.get("link") or "" for x in sources})
+    body = pf.keep_known_links(body, {x.get("link") or "" for x in sources} | {u for _t, _w, u in links})
     fact = {}
     if s.get("fact_check") and kind in ("news", "post", "education", "kb_update"):
         fact = await fact_check(com, body, sources)

@@ -838,6 +838,25 @@ async def _exec_community_set_staff(
         await _w.release_accounts([_claimed_acc])
 
 
+def crosspost_target(link) -> str:
+    """Подпись связки кросспостинга в журнале: «канал A → канал B»."""
+    return f"{link['source_channel_id']} → {link['target_channel_id']}"
+
+
+async def _journal_crosspost(pool, op_id: int, step: int, link, status: str,
+                             message: str, acc_id=None) -> None:
+    """Строка журнала по связке кросспостинга (вкладки «Цели» и «Исполнители»)."""
+    outcome = {"ok": _outcomes.OK, "skip": _outcomes.DEFERRED}.get(
+        status) or _outcomes.classify_message(message)
+    await _w._journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1,$2,$3,$4,$5,$6,$7)",
+        int(op_id), int(step), crosspost_target(link), status, message[:300],
+        (int(acc_id) if acc_id else None), outcome,
+        log_ctx=f"[crosspost_journal op={op_id}]", where="crosspost_run")
+
+
 async def _exec_crosspost_run(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -880,12 +899,16 @@ async def _exec_crosspost_run(
             from services import resource_selector as _rsel
             acc = await _rsel.select_account(pool, owner_id, min_trust_score=0.0)
         if not acc:
+            await _journal_crosspost(pool, op_id, _done_n, lk, "skip",
+                                     "нет доступного аккаунта-форвардера")
             continue
         # Захват на КАЖДУЮ связку: аккаунт здесь свой у каждой ссылки, поэтому
         # держим его ровно на время пересылки, а не на весь прогон.
         if not await _w.try_claim_account(int(acc["id"])):
             _w.log.info("_exec_crosspost_run: аккаунт %s занят — связка %s пропущена",
                      acc["id"], lk.get("id"))
+            await _journal_crosspost(pool, op_id, _done_n, lk, "skip",
+                                     "аккаунт занят другой операцией", acc_id=acc["id"])
             continue
         _claimed_acc = int(acc["id"])
 
@@ -919,6 +942,9 @@ async def _exec_crosspost_run(
                 on_forwarded=_advance_cursor)
         except Exception as e:
             _w.log.debug("_exec_crosspost_run link=%s: %s", lk.get("id"), e)
+            await _journal_crosspost(pool, op_id, _done_n, lk, "error",
+                                     f"пересылка не прошла: {str(e)[:200] or type(e).__name__}",
+                                     acc_id=_claimed_acc)
             continue
         finally:
             # forward_new_posts закрывает сессию сам — держать аккаунт дольше незачем.
@@ -926,6 +952,9 @@ async def _exec_crosspost_run(
         fwd = int(res.get("forwarded") or 0)
         total_fwd += fwd
         runs += 1
+        await _journal_crosspost(pool, op_id, _done_n, lk, "ok",
+                                 f"переслано постов: {fwd}" if fwd else "новых постов нет",
+                                 acc_id=_claimed_acc)
         # Счётчик пересланного и курсор уже подняты колбэком, поэтому здесь
         # только отметка прогона и подстраховка курсора для ветки «связка
         # новая»: там пересылки не было, но курсор надо поставить на «сейчас».

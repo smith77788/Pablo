@@ -80,6 +80,32 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True, "persona": new})
 
+    async def geo_deploy(request):
+        """Копия точки во все боты Гео-сети (services/geo_shop_network.py).
+
+        dry_run — только показать, в какие города уйдут копии; без него — создать."""
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, d = got
+        from services import geo_shop_network as _gsn
+        plan_id = d.get("plan_id")
+        try:
+            plan_id = int(plan_id) if plan_id not in (None, "", 0, "0") else None
+        except (TypeError, ValueError):
+            return _err("Неверный план Гео-сети", 400)
+        try:
+            res = await _gsn.deploy_persona(
+                pool, uid, p, plan_id=plan_id,
+                reference_city=str(d.get("reference_city") or ""),
+                dry_run=bool(d.get("dry_run")))
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
+            log.exception("sales geo_deploy uid=%s pid=%s", uid, p["id"])
+            return _owner_reason.response(exc)
+        return _json_resp({"ok": True, **res})
+
     async def readiness(request):
         got = await _owned(request)
         if isinstance(got, web.Response):
@@ -204,6 +230,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/persona/{pid}/learn/file", learn_file)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/apply", price_apply)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/clone", clone)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/geo_deploy", geo_deploy)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/readiness", readiness)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/autofill", autofill)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/autofill/apply", autofill_apply)

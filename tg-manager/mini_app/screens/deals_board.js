@@ -269,7 +269,7 @@ function _dkRender() {
         '<div class="dk-sum">' + _dkMoney(col.by_currency) + '</div>' +
       '</div>' +
       '<div class="dk-cards">' +
-        (cards.length + deals.length ? cards.map(_dkCard).join('') + deals.map(_dkDealCard).join('')
+        (cards.length + deals.length ? cards.map(c => _dkCard(c)).join('') + deals.map(d => _dkDealCard(d)).join('')
                : '<div class="dk-empty">' + (shown && _dkFiltering() ? 'Не подходит под отбор' : 'Пусто') + '</div>') +
         ((col.has_more || col.deals_has_more) ? '<button class="btn btn-s" style="width:100%" onclick="dkMore(\'' + esc(col.stage) + '\')">' +
           'Показать ещё · ' + num(shown) + ' из ' + num(total) + '</button>' : '') +

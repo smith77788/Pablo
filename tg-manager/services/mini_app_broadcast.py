@@ -705,7 +705,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                       crm_cold=crm_cold,
                                       crm_promises=crm_promises, crm_wishes=crm_wishes,
                                       sort_by=sort_by, limit=50, offset=offset,
-                                      with_crm=True)
+                                      with_crm=True, crm_people=True)
         except Exception as exc:
             log.exception("crm_contacts uid=%d", uid)
             return _owner_reason.response(exc)

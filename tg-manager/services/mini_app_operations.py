@@ -537,9 +537,9 @@ def setup_routes(app: web.Application, pool) -> None:
         tend = next((r for r in rows if r["op_type"] == "farm_tend"), None)
         if tend is not None:
             try:
-                tend["farm_day"] = await farm_standing_op.day_counts(pool, uid)
+                tend["farm_note"] = await farm_standing_op.day_note(pool, uid)
             except Exception as exc:
-                log.warning("operations: farm day counts unavailable (%s)", type(exc).__name__)
+                log.warning("operations: farm day note unavailable (%s)", type(exc).__name__)
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),

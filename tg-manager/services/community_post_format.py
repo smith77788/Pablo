@@ -49,6 +49,7 @@ MAX_TEXT = 4096
 # Форматированное сообщение: 32768 символов текста (Bot API, Rich messages).
 MAX_RICH = 32768
 MAX_BUTTONS = 6
+MAX_CARDS = 8                    # кнопок-разделов «кнопка + описание» в теле поста
 MAX_BUTTON_TEXT = 40
 MAX_TABLE_COLS = 6
 
@@ -84,7 +85,7 @@ def is_url(url: str) -> bool:
 
 @dataclass
 class Block:
-    kind: str                      # p | h | quote | aside | ul | ol | hr | img | table | details
+    kind: str                      # p | h | quote | aside | ul | ol | hr | img | table | details | btn
     lines: list[str] = field(default_factory=list)
     url: str = ""
     start: int = 1
@@ -152,6 +153,17 @@ def _parse_blocks(lines: list[str], buttons: list[tuple[str, str]], *, nested: b
             continue
         btns = _BUTTON.findall(line)
         if btns and not _BUTTON.sub("", line).strip():
+            # Кнопка, под которой сразу цитата-описание, — «карточка раздела»:
+            # остаётся на своём месте в тексте (как в постах каналов с кнопкой
+            # и описанием под ней). Остальные кнопки уходят вниз поста.
+            nxt = next((x.strip() for x in lines[i:] if x.strip()), "")
+            text, url = btns[0]
+            if (not nested and len(btns) == 1 and nxt.startswith(">") and not nxt.startswith(">>")
+                    and is_url(url) and text.strip()
+                    and sum(1 for b in blocks if b.kind == "btn") < MAX_CARDS):
+                blocks.append(Block("btn", lines=[text.strip()[:MAX_BUTTON_TEXT]], url=url.strip()))
+                gap = False
+                continue
             for text, url in btns:
                 if is_url(url) and text.strip():
                     buttons.append((text.strip()[:MAX_BUTTON_TEXT], url.strip()))
@@ -323,6 +335,8 @@ def _block_size(b: Block) -> int:
         return _u16(_plain_inline(b.lines[0])) + 2 + sum(_block_size(c) for c in b.children)
     if b.kind == "img":
         return _u16(_plain_inline(b.lines[0])) + 2 if b.lines else 0
+    if b.kind == "btn":
+        return _u16(b.lines[0]) + _u16(b.url) + 6
     return sum(_u16(_plain_inline(x)) + 3 for x in b.lines) + 2
 
 
@@ -388,6 +402,9 @@ def _rich_block(b: Block) -> str:
     if b.kind == "details":
         return (f"<details><summary>{inline_html(b.lines[0])}</summary>"
                 + "".join(_rich_block(c) for c in b.children) + "</details>")
+    if b.kind == "btn":
+        return (f'<tg-button-row><tg-button type="url" style="success" url="{html.escape(b.url, quote=True)}">'
+                f"{_esc(b.lines[0])}</tg-button></tg-button-row>")
     return ""
 
 
@@ -395,7 +412,7 @@ def to_rich_html(post: Post) -> str:
     """HTML для sendRichMessage (стиль «Rich HTML» из Bot API)."""
     parts: list[str] = []
     if post.title:
-        parts.append(f"<h2>{inline_html(post.title)}</h2>")
+        parts.append(f"<h1>{inline_html(post.title)}</h1>")
     parts += [_rich_block(b) for b in _fit(post, MAX_RICH, 400)]
     for i, (text, url) in enumerate(post.buttons):
         style = ' style="success"' if i == 0 else ""
@@ -445,6 +462,11 @@ def _classic_block(b: Block, wrap_html: bool, in_quote: bool = False) -> str:
     if b.kind == "img":
         cap = italic(b.lines[0]) if b.lines else ""
         return cap if wrap_html else "\n".join(x for x in (cap, b.url) if x)
+    if b.kind == "btn":
+        # Без rich-кнопок — жирная ссылка на своём месте, описание цитатой ниже.
+        if wrap_html:
+            return f'<b><a href="{html.escape(b.url, quote=True)}">{_esc(b.lines[0])} ↗</a></b>'
+        return f"{b.lines[0]} ↗ {b.url}"
     if b.kind == "table":
         head, *rest = b.rows
         if not rest:
@@ -539,6 +561,9 @@ def _preview_block(b: Block) -> str:
     if b.kind == "details":
         return (f"<details><summary>{inline_html(b.lines[0])}</summary>"
                 + "".join(_preview_block(c) for c in b.children) + "</details>")
+    if b.kind == "btn":
+        return ('<div style="margin-top:8px;padding:8px;border-radius:12px;text-align:center;font-weight:600;'
+                f'color:var(--green,#3a3);background:var(--bg2,rgba(127,127,127,.15))">{_esc(b.lines[0])} ↗</div>')
     return ""
 
 
@@ -548,7 +573,7 @@ def preview_html(title: str, body: str, *, signature: str = "") -> str:
     post = parse(title, body, signature=signature)
     parts: list[str] = []
     if post.title:
-        parts.append(f'<div style="font-weight:700;font-size:1.15em;margin-bottom:6px">{inline_html(post.title)}</div>')
+        parts.append(f'<div style="font-weight:700;font-size:1.35em;margin-bottom:6px">{inline_html(post.title)}</div>')
     parts += [_preview_block(b) for b in post.blocks]
     parts += [f'<div style="margin-top:6px;padding:6px;border-radius:8px;text-align:center;border:1px solid var(--hint)">{_esc(t)}</div>' for t, _u in post.buttons]
     if post.signature:
@@ -584,6 +609,41 @@ def event_post(title: str, when: str, details: str) -> Post:
     return Post(title=Raw("📅 " + title), blocks=blocks + _raw_paragraphs(details), buttons=[])
 
 
+# ── Служебные сообщения конструктора (правила, описания разделов, навигация) ─
+
+# Меняется, когда меняется вид служебных сообщений: отпечаток пункта плана
+# становится другим, и следующее развёртывание обновит уже опубликованные.
+BUILDER_FORMAT = "html-1"
+_LABEL = re.compile(r"^([^\s:][^:\n]{0,40}):\s+(\S.*)$")
+
+
+def builder_html(text: str, *, nav: bool = False) -> str:
+    """Готовый простой текст конструктора → HTML для parse_mode=HTML.
+
+    Первая строка — заголовок жирным; строка «Подпись:» — жирная; в строке
+    «Метка: текст» жирная метка; в навигации «Раздел — описание» жирный раздел.
+    Весь текст экранирован: это тексты владельца и шаблонов, не разметка."""
+    out = []
+    lines = (text or "").split("\n")
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if not s:
+            out.append("")
+        elif i == 0:
+            out.append(f"<b>{_esc(s)}</b>")
+        elif s.endswith(":") and len(s) <= 80:
+            out.append(f"<b>{_esc(s)}</b>")
+        elif nav and " — " in s:
+            head, tail = s.split(" — ", 1)
+            out.append(f"<b>{_esc(head)}</b> — {_esc(tail)}" if tail else f"<b>{_esc(head)}</b>")
+        elif not nav and _LABEL.match(s) and not s.startswith(("•", "-", "http")) and not s[0].isdigit():
+            m = _LABEL.match(s)
+            out.append(f"<b>{_esc(m.group(1))}:</b> {_esc(m.group(2))}")
+        else:
+            out.append(_esc(s))
+    return "\n".join(out).strip()
+
+
 # ── Защита от выдуманных адресов ─────────────────────────────────────────────
 
 def keep_known_links(body: str, allowed: set[str]) -> str:
@@ -613,8 +673,9 @@ def keep_known_links(body: str, allowed: set[str]) -> str:
 
 MARKUP_GUIDE = (
     "Оформи текст разметкой поста — по ней публикация получит оформление Telegram:\n"
-    "• первая строка ответа — заголовок: коротко и цепко, без кавычек и разметки;\n"
-    "• сразу за ним — одна строка-«крючок», начни её с «> »: мысль, ради которой стоит читать;\n"
+    "• первая строка ответа — заголовок: коротко и цепко, без кавычек и разметки, можно капсом ключевое;\n"
+    "• сразу за ним — вступление в 1–2 предложения обычным абзацем: зачем это читать "
+    "(под ним встанет картинка);\n"
     "• дальше абзацы по 2–3 предложения, между абзацами — пустая строка;\n"
     "• **жирным** выдели 1–3 ключевых слова или цифры, не больше; __курсив__ — редко;\n"
     "• если в тексте есть смысловые части — подзаголовок строкой «## Подзаголовок»;\n"
@@ -624,8 +685,11 @@ MARKUP_GUIDE = (
     "первая строка — шапка;\n"
     "• если материал длинный, второстепенные детали спрячь под спойлер: строка «>>> Подробнее», "
     "дальше текст, в конце строка «<<<» — участник раскроет блок сам;\n"
+    "• если пост ведёт в разделы сообщества или к материалам со ссылками из ДАННЫХ — сделай блок "
+    "«## Куда дальше ↓», а в нём для каждого 2–4 пунктов две строки подряд: кнопка "
+    "[[НАЗВАНИЕ|адрес]] и сразу под ней «> » с одним предложением, что там найдёт участник;\n"
     "• закончи коротким призывом к участникам отдельной строкой «## Призыв»;\n"
-    "• ссылки — только [текст](адрес) и только на адреса из блока ДАННЫЕ; кнопку можно добавить "
-    "отдельной строкой [[Текст кнопки|адрес]] — тоже только с адресом из ДАННЫХ.\n"
+    "• ссылки — только [текст](адрес) и только на адреса из блока ДАННЫЕ; кнопки — тоже только "
+    "с адресом из ДАННЫХ.\n"
     "Никакого другого Markdown и HTML."
 )

@@ -42,7 +42,7 @@
   "screens/clone_adapt.js": 7160,
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
-  "screens/community_builder.js": 41600,
+  "screens/community_builder.js": 42700,
   "screens/community_core.js": 5079,
   "screens/community_from_link.js": 2131,
   "screens/community_questions.js": 2217,
@@ -137,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1256000
+ "total": 1258000
 }

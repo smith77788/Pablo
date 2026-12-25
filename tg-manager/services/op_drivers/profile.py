@@ -47,6 +47,16 @@ def account_outcome_row(op_id: int, step: int, acc: dict, ok: bool,
             int(acc["id"]), code)
 
 
+def import_outcome_message(kind: str, imported: int, own: int, foreign: int) -> str:
+    """Итог импорта по аккаунту: сколько своих добавлено, сколько чужих пропущено."""
+    parts = [f"добавлено {kind}: {imported}"]
+    if own > imported:
+        parts.append(f"отключены в Infragram: {own - imported}")
+    if foreign:
+        parts.append(f"чужих пропущено: {foreign}")
+    return ", ".join(parts)
+
+
 async def _journal_account_outcome(pool, op_id: int, step: int, acc: dict, *,
                                    ok: bool, message: str, skipped: bool = False) -> None:
     """Итог по аккаунту — строкой журнала операции, громко (повтор и счётчик)."""

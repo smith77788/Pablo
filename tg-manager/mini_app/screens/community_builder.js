@@ -690,8 +690,11 @@ function cbPaneStructure() {
     `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" ${c.pin_rules !== false ? 'checked' : ''} onchange="cbSetRoot('pin_rules', this.checked)"> закрепить правила</label>`);
   h += '</details><details class="cb-advanced"><summary style="padding:12px 16px;min-height:44px;cursor:pointer">Приветствие новых участников</summary>' + _cbCard(
     `<label class="chk-row"><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
-    `<textarea class="inp" rows="7" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
-    _cbHint('{name} — имя участника. Приветствие отправляет бот «Охраны чатов».') +
+    'Вступление' + `<textarea class="inp" rows="4" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
+    _cbHint('{username} — @ник участника, {name} — имя. Первая строка выйдет жирным. **жирный**, __курсив__ — как в постах.') +
+    cbSetWelcome('@fields', w) +
+    '<details><summary>👁 Как увидит новичок</summary><div id="cb-wel-prev" style="padding:6px 0">' + cbSetWelcome('@prev', w) + '</div></details>' +
+    _cbHint('Приветствие отправляет бот «Охраны чатов». Изменения уйдут в группу после «Сохранить» и развёртывания.') +
     'Удалять приветствие через, сек (0 — не удалять)<input class="inp" type="number" min="0" max="86400" value="' + Number(w.ttl || 0) + '" oninput="cbSetWelcome(\'ttl\', Number(this.value))">');
   const nav = c.navigation || {};
   h += '</details><details class="cb-advanced"><summary style="padding:12px 16px;min-height:44px;cursor:pointer">Навигация и команды</summary>' + _cbCard(
@@ -760,7 +763,59 @@ async function cbUploadAvatar(inp) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
 }
 function cbSetRoot(k, v) { CB.cfg[k] = v; _cbMark(); }
-function cbSetWelcome(k, v) { CB.cfg.welcome = CB.cfg.welcome || {}; CB.cfg.welcome[k] = v; _cbMark(); }
+// Поле приветствия: cbSetWelcome('text', значение). Требования, кнопки и
+// предпросмотр — через ту же функцию с «@»-операцией: каждое новое имя
+// функции стоит байтов в карте ленивых кусков первого открытия мини-аппа.
+function cbSetWelcome(op, i, k, v) {
+  if (op[0] !== '@') {
+    CB.cfg.welcome = CB.cfg.welcome || {}; CB.cfg.welcome[op] = i; _cbMark();
+    const p = document.getElementById('cb-wel-prev'); if (p) p.innerHTML = cbSetWelcome('@prev', CB.cfg.welcome);
+    return;
+  }
+  op = op.slice(1);
+  if (op === 'fields') { const w = i;
+  const steps = w.steps || [], btns = w.buttons || [];
+  const opts = (t) => '<option value="">— ссылка —</option>' + _cbSections().map(s =>
+    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('');
+  return '<div style="margin-top:8px;font-weight:600">📋 Требования к новичку — выделяются в приветствии</div>' +
+    `Заголовок<input class="inp" maxlength="120" value="${esc(w.steps_title || 'Обязательно для новых участников')}" oninput="cbSetWelcome('steps_title', this.value)">` +
+    steps.map((t, i) => `<div style="display:flex;gap:6px;align-items:center"><span>${i + 1}.</span>` +
+      `<input class="inp" maxlength="300" value="${esc(t)}" oninput="cbSetWelcome('@step', ${i}, this.value)">` +
+      _cbBtn('✖️', `cbSetWelcome('@step-', ${i})`, 'sec') + '</div>').join('') +
+    (steps.length < 10 ? _cbBtn('➕ Добавить требование', "cbSetWelcome('@step+')", 'sec') : '') +
+    'Подвал (команды, мелким курсивом)' +
+    `<textarea class="inp" rows="2" oninput="cbSetWelcome('footer', this.value)">${esc(w.footer || '')}</textarea>` +
+    '<div style="margin-top:8px;font-weight:600">Кнопки под приветствием</div>' +
+    btns.map((b, i) => {
+      const sec = String(b.target || '').startsWith('section:');
+      return `<div style="border-top:1px solid var(--hint);padding-top:6px;margin-top:6px">Текст<input class="inp" maxlength="40" value="${esc(b.text || '')}" oninput="cbSetWelcome('@btn', ${i}, 'text', this.value)">` +
+        `Ведёт в раздел<select class="inp" onchange="cbSetWelcome('@btn', ${i}, 'target', this.value || 'https://')">${opts(b.target)}</select>` +
+        (sec ? '' : `Ссылка<input class="inp" value="${esc(b.target || '')}" placeholder="https://…" oninput="cbSetWelcome('@btn', ${i}, 'target', this.value)">`) +
+        _cbBtn('🗑 Убрать кнопку', `cbSetWelcome('@btn-', ${i})`, 'sec') + '</div>';
+    }).join('') + (btns.length < 4 ? _cbBtn('➕ Добавить кнопку', "cbSetWelcome('@btn+')", 'sec') : '');
+  }
+  if (op === 'prev') { const w = i;
+  const lines = String(w.text || '').split('\n');
+  let h = lines.map((l, i) => i === 0 ? `<b>${esc(l)}</b>` : esc(l)).join('<br>');
+  const steps = (w.steps || []).filter(x => String(x).trim());
+  if (steps.length) h += `<div style="margin-top:8px"><b>📋 ${esc(w.steps_title || 'Обязательно для новых участников')}:</b></div>` +
+    '<div style="border-left:3px solid var(--accent,#5b8cff);padding:4px 8px;margin:4px 0">' + steps.map((t, i) => `${i + 1}. ${esc(t)}`).join('<br>') + '</div>';
+  if (w.footer) h += `<div style="margin-top:8px;font-style:italic;color:var(--hint)">${esc(w.footer)}</div>`;
+  h += (w.buttons || []).filter(b => b.text).map(b => `<div style="margin-top:6px;padding:6px;border-radius:8px;text-align:center;border:1px solid var(--hint)">${esc(b.text)}</div>`).join('');
+  return h;
+  }
+  const w = CB.cfg.welcome = CB.cfg.welcome || {};
+  const steps = (w.steps || []).slice(), btns = (w.buttons || []).map(b => Object.assign({}, b));
+  i = Number(i);
+  if (op === 'step') { steps[i] = k; return cbSetWelcome('steps', steps); }
+  if (op === 'btn') { btns[i][k] = v; w.buttons = btns; if (k !== 'target') return cbSetWelcome('buttons', btns); }
+  if (op === 'step+') w.steps = steps.concat(['']);
+  if (op === 'step-') w.steps = steps.filter((_, j) => j !== i);
+  if (op === 'btn+') w.buttons = btns.concat([{text: '📌 Правила', target: 'section:hq'}]);
+  if (op === 'btn-') w.buttons = btns.filter((_, j) => j !== i);
+  _cbMark(); cbPaneStructure();
+  const d = document.querySelectorAll('details.cb-advanced')[1]; if (d) d.open = true;
+}
 function cbSetNav(k, v) { CB.cfg.navigation = CB.cfg.navigation || {}; CB.cfg.navigation[k] = v; _cbMark(); }
 function cbSetPerm(k) { CB.cfg.permissions = CB.cfg.permissions || {}; CB.cfg.permissions[k] = !CB.cfg.permissions[k]; _cbMark(); }
 function cbSetSec(i, k, v) { CB.cfg.sections[i][k] = v; _cbMark(); }
@@ -985,12 +1040,6 @@ async function _cbDraftsHtml() {
   return h;
 }
 
-function _cbMarkupHint() {
-  return '<details><summary style="font-size:var(--fs-sm);color:var(--hint)">Как оформить пост</summary><div style="font-size:var(--fs-sm);color:var(--hint);white-space:pre-wrap">' +
-    esc('> крючок — цитата\n>> главная мысль — крупная цитата\n## подзаголовок\n- пункт списка\n**жирный**, __курсив__, ||спойлер||\n[текст](https://ссылка)\n![подпись](https://картинка)\n| шапка | таблицы |\n>>> Подробнее … <<< — раскрывающийся блок\n[[Текст кнопки|https://ссылка]] — кнопка\n--- — разделитель') +
-    '</div></details>';
-}
-
 function _cbDraftCard(x) {
   const fc = x.fact_check || {};
   let facts = '';
@@ -1005,7 +1054,9 @@ function _cbDraftCard(x) {
   return _cbCard(`<div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(x.title || x.kind_label)}</b><span style="color:var(--hint);font-size:var(--fs-sm)">${esc(x.status_label)}</span></div>` +
     `<div style="font-size:var(--fs-sm);color:var(--hint)">${esc(x.kind_label)} · ${esc(_cbSecLabel(x.section_key))} · ${_cbDate(x.created_at)}${x.scheduled_for ? ' · выйдет ' + _cbDate(x.scheduled_for) : ''}</div>` +
     (editable ? `<input class="inp" id="cbd-t-${x.id}" value="${esc(x.title || '')}"><textarea class="inp" id="cbd-b-${x.id}" rows="8">${esc(x.body)}</textarea>` +
-      _cbMarkupHint() +
+      ('<details><summary style="font-size:var(--fs-sm);color:var(--hint)">Как оформить пост</summary><div style="font-size:var(--fs-sm);color:var(--hint);white-space:pre-wrap">' +
+    esc('> крючок — цитата\n>> главная мысль — крупная цитата\n## подзаголовок\n- пункт списка\n**жирный**, __курсив__, ||спойлер||\n[текст](https://ссылка)\n![подпись](https://картинка)\n| шапка | таблицы |\n>>> Подробнее … <<< — раскрывающийся блок\n[[Текст кнопки|https://ссылка]] — кнопка\n--- — разделитель') +
+    '</div></details>') +
       `Раздел<select class="inp" id="cbd-s-${x.id}">${_cbSecOptions(x.section_key, true)}</select>`
       : `<div style="white-space:pre-wrap;margin-top:6px">${esc(x.body)}</div>`) +
     (x.preview_html ? '<details><summary>👁 Как увидят участники</summary><div style="padding:6px 0">' + x.preview_html + '</div></details>' : '') +

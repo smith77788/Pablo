@@ -404,7 +404,8 @@ def _terminal_writes_anywhere():
                 if not re.search(r"UPDATE\s+operation_queue", sql):
                     continue
                 set_part = re.split(r"\bWHERE\b", sql, flags=re.I)[0]
-                if "finished_at" not in set_part:
+                # `finished_at=NULL` операцию открывает, а не закрывает.
+                if "finished_at" not in re.sub(r"finished_at\s*=\s*NULL\b", "", set_part):
                     continue
                 # Снятие финала — это ОТКРЫТИЕ строки заново, а не закрытие:
                 # постоянная операция фермы отлёжки каждый проход ставит
