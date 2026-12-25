@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 # Причина ручного пропуска: по ней «Вернуть» отличает решение владельца от
 # пропуска по правилам радара.
@@ -18,7 +19,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import niche_radar as nr
     from services import operation_bus as _obus
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, bad_body_response, log,
     )
     from services.security import validate_integer
@@ -61,9 +62,9 @@ def setup_routes(app: web.Application, pool) -> None:
             accounts = int(await pool.fetchval(
                 "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active "
                 "AND session_str IS NOT NULL", uid) or 0)
-        except Exception:
+        except Exception as exc:
             log.exception("niche_overview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"campaigns": items, "accounts": accounts,
                            "page": _page_meta(offset, limit, len(items), total),
                            "tones": [{"key": k, "label": v} for k, v in nr.TONE_RU.items()]})
@@ -80,9 +81,9 @@ def setup_routes(app: web.Application, pool) -> None:
             cid = await nr.save_campaign(pool, uid, c, data.get("id") or None)
         except nr.NicheError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("niche_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "id": cid})
 
     async def niche_keywords(request: web.Request) -> web.Response:
@@ -116,9 +117,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                   f"Радар ниши: {c['title']}"[:120], 1)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("niche_scan uid=%s cid=%s", uid, c["id"])
-            return _err("Не удалось поставить поиск в очередь", 500)
+            return _owner_reason.response(exc, fallback="Не удалось поставить поиск в очередь")
         return _json_resp({"ok": True, "op_id": op_id})
 
     async def niche_presence(request: web.Request) -> web.Response:
@@ -148,9 +149,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                   f"Присутствие в нише: {c['title']}"[:120], int(limit))
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("niche_presence uid=%s cid=%s", uid, c["id"])
-            return _err("Не удалось поставить присутствие в очередь", 500)
+            return _owner_reason.response(exc, fallback="Не удалось поставить присутствие в очередь")
         return _json_resp({"ok": True, "op_id": op_id, "targets": min(ready, int(limit))})
 
     async def niche_assets(request: web.Request) -> web.Response:
@@ -167,9 +168,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             data = await nr.list_assets(pool, uid, int(c["id"]), status=status,
                                         limit=int(limit), offset=int(offset))
-        except Exception:
+        except Exception as exc:
             log.exception("niche_assets uid=%s cid=%s", uid, c["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         data["stats"] = await nr.campaign_stats(pool, uid, int(c["id"]))
         return _json_resp(data)
 

@@ -16,6 +16,7 @@ import logging
 import math
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ def clean_params(raw, query_limit=100) -> dict | None:
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp
+    from services.mini_app_api import _err, _get_uid, _json_resp
 
     async def views_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -128,9 +129,9 @@ def setup_routes(app: web.Application, pool) -> None:
                         "INSERT INTO saved_views(owner_id, kind, name, params) VALUES ($1,$2,$3,$4::jsonb) "
                         "ON CONFLICT (owner_id, kind, name) DO UPDATE SET params=EXCLUDED.params "
                         "RETURNING id", uid, kind, name, json.dumps(params, ensure_ascii=False))
-        except Exception:
+        except Exception as exc:
             log.exception("saved_views: не сохранён uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "id": int(vid), "name": name, "params": params})
 
     async def views_delete(request: web.Request) -> web.Response:
@@ -146,9 +147,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             deleted = await pool.fetchval(
                 "DELETE FROM saved_views WHERE id=$1 AND owner_id=$2 RETURNING id", vid, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("saved_views: не удалён uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if deleted is None:
             return _err("Вид не найден", 404)
         return _json_resp({"ok": True})

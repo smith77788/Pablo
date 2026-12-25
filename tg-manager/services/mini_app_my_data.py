@@ -11,6 +11,7 @@ services/owner_data.py; здесь только двери к ней.
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 CONFIRM_WORD = "ПОДТВЕРЖДАЮ"
 
@@ -18,7 +19,7 @@ CONFIRM_WORD = "ПОДТВЕРЖДАЮ"
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_data
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _content_disposition, _err, _get_uid, _json_resp,
+        _content_disposition, _err, _get_uid, _json_resp,
         alert_owner_drain, bad_body_response, log, require_owner_pin,
     )
 
@@ -28,9 +29,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             blob, counts = await owner_data.export_owner_data(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("my_data_export uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return web.Response(
             body=blob, content_type="application/zip",
             headers={
@@ -60,9 +61,9 @@ def setup_routes(app: web.Application, pool) -> None:
             log.error("my_data_delete: не удалено uid=%s: %s", uid, exc)
             return _err("Удалить не получилось, ничего не изменено. Повторите позже "
                         "или напишите в поддержку.", 409)
-        except Exception:
+        except Exception as exc:
             log.exception("my_data_delete uid=%s", uid)
-            return _err("Удалить не получилось, ничего не изменено.", 500)
+            return _owner_reason.response(exc, fallback="Удалить не получилось, ничего не изменено.")
         rows = sum((res.get("deleted") or {}).values())
         alert_owner_drain(pool, uid, "data_delete", f"строк удалено: {int(rows)}")
         return _json_resp({"ok": True, "deleted_rows": int(rows)})

@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 log = logging.getLogger(__name__)
 
@@ -247,7 +248,6 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать ручку канбана сделок на приложении мини-аппа."""
     from services.contacts_hub.crm_engine import STAGE_LABELS
     from services.mini_app_api import (
-        _INTERNAL_ERROR,
         _err,
         _get_uid,
         _json_resp,
@@ -280,9 +280,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "reminders_7d": b["reminders_7d"],
                                "per_stage": b["per_stage"],
                                "currency": b["currency"]})
-        except Exception:
+        except Exception as exc:
             log.exception("crm_board uid=%s stage=%s", uid, stage or "-")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def crm_funnel_analytics(request: web.Request) -> web.Response:
         """Аналитика воронки: конверсия, время в стадии, застрявшие, прогноз
@@ -297,9 +297,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if days not in fa.WINDOWS:
                 return _err("Окно отчёта — 30, 90, 180 или 365 дней", 400)
             return _json_resp(await fa.report(pool, uid, days))
-        except Exception:
+        except Exception as exc:
             log.exception("crm_funnel_analytics uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_get("/api/miniapp/crm/board", crm_board)
     app.router.add_get("/api/miniapp/crm/funnel_analytics", crm_funnel_analytics)

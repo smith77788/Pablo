@@ -12,12 +12,12 @@
 from __future__ import annotations
 
 from aiohttp import web
+from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import ai_keys, llm_gate
     from services.mini_app_api import (
-        _INTERNAL_ERROR,
         _err,
         _get_uid,
         _is_admin,
@@ -45,9 +45,9 @@ def setup_routes(app: web.Application, pool) -> None:
     async def _state_resp(uid, **extra):
         try:
             return _json_resp({**await ai_keys.state(pool), **extra})
-        except Exception:
+        except Exception as exc:
             log.exception("ai_admin state uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_admin_state(request):
         uid, denied = await _admin(request)
@@ -65,10 +65,10 @@ def setup_routes(app: web.Application, pool) -> None:
             cleared = await ai_keys.save_key(pool, provider, d.get("key"))
         except ai_keys.AiKeyRefused as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             # Без текста исключения: в нём может оказаться сам ключ.
             log.error("ai_admin key save failed uid=%s provider=%s", uid, provider)
-            return _err("Не удалось сохранить ключ", 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить ключ")
         return await _state_resp(uid, saved=provider, cleared=cleared)
 
     async def ai_admin_key_delete(request):
@@ -80,9 +80,9 @@ def setup_routes(app: web.Application, pool) -> None:
             await ai_keys.delete_key(pool, provider)
         except ai_keys.AiKeyRefused as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("ai_admin key delete uid=%s provider=%s", uid, provider)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return await _state_resp(uid, deleted=provider)
 
     async def ai_admin_pauses_clear(request):
@@ -97,9 +97,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err(str(e), 400)
         try:
             cleared = await llm_gate.clear_pauses(provider, pool=pool)
-        except Exception:
+        except Exception as exc:
             log.exception("ai_admin pauses clear uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return await _state_resp(uid, cleared=cleared)
 
     async def ai_admin_ambient(request):
@@ -109,9 +109,9 @@ def setup_routes(app: web.Application, pool) -> None:
         on = (await _body(request)).get("on") is True
         try:
             await ai_keys.set_ambient(pool, on)
-        except Exception:
+        except Exception as exc:
             log.exception("ai_admin ambient uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return await _state_resp(uid)
 
     app.router.add_get("/api/miniapp/admin/ai", ai_admin_state)
