@@ -35,8 +35,8 @@ def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты «Хранилища» на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR,
         _bot_token,
         _err,
         _get_uid,
@@ -119,9 +119,10 @@ def setup_routes(app: web.Application, pool) -> None:
                             ids.owner_id""",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("vault_owners uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список владельцев хранилища.")
         return _json_resp({"owners": [dict(row) for row in rows], "viewer_id": uid})
 
     async def vault_status(request: web.Request) -> web.Response:
@@ -224,11 +225,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 filters=filters,
                 newest_first=True,
             )
-        except Exception:
+        except Exception as exc:
             log.exception(
                 "vault_messages viewer=%s owner=%s chat=%s", uid, owner_id, chat_id
             )
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сообщения диалога.")
         return _json_resp({"messages": res["messages"], "has_more": res["has_more"],
                            "limit": limit, "offset": offset})
 
@@ -249,9 +251,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             items = await _v.recent_activity(pool, owner_id, kind, limit=lim, offset=off)
             total = await _v.recent_activity_total(pool, owner_id, kind)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_recent viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать последние сообщения хранилища.")
         return _json_resp({"items": items, "kind": kind,
                            **_page_meta(off, lim, len(items), total)})
 
@@ -297,9 +300,10 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_service as _v
         try:
             data = await _v.export_data(pool, owner_id, chat_id)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_export viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось выгрузить переписку.")
         if fmt == "json":
             body = json.dumps(data, ensure_ascii=False, indent=2)
             ctype, ext = "application/json; charset=utf-8", "json"
@@ -328,9 +332,10 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_service as _v
         try:
             res = await _v.search_messages(pool, owner_id, q, limit=100)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_search viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось выполнить поиск по хранилищу.")
         # complete=False → архив просмотрен не до конца. Без этого «ничего не
         # найдено» было бы неправдой: раньше поиск молча брал только последние
         # 4000 сообщений.
@@ -374,12 +379,13 @@ def setup_routes(app: web.Application, pool) -> None:
         _b = _Bot(token=token)
         try:
             res = await _v.fetch_media(pool, _b, owner_id, chat_id, msg_id)
-        except Exception:
+        except Exception as exc:
             log.exception(
                 "vault_media viewer=%s owner=%s chat=%s msg=%s",
                 uid, owner_id, chat_id, msg_id,
             )
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось получить вложение.")
         finally:
             try:
                 await _b.session.close()
@@ -444,9 +450,10 @@ def setup_routes(app: web.Application, pool) -> None:
         _b = _Bot(token=token)
         try:
             res = await _v.send_reply(pool, _b, owner_id, chat_id, text)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_reply uid=%s chat=%s", uid, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Ответ не отправлен.")
         finally:
             try:
                 await _b.session.close()
@@ -478,9 +485,10 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await _vd.dialogs(pool, owner_id, folder=q.get("folder", "all"),
                                     q=(q.get("q") or "")[:100], limit=limit,
                                     offset=offset)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_dialogs viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список диалогов.")
         return _json_resp(res)
 
     async def vault_dialog_info(request: web.Request) -> web.Response:
@@ -498,10 +506,11 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_dialogs as _vd
         try:
             info = await _vd.dialog_info(pool, owner_id, chat_id)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_dialog_info viewer=%s owner=%s chat=%s",
                           uid, owner_id, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать карточку диалога.")
         if not info:
             return _err("Диалог не найден", 404)
         return _json_resp(info)
@@ -535,9 +544,10 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_dialogs as _vd
         try:
             st = await _vd.set_state(pool, owner_id, chat_id, **changes)
-        except Exception:
+        except Exception as exc:
             log.exception("vault_dialog_state uid=%s chat=%s", uid, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось изменить состояние диалога.")
         return _json_resp({"ok": True, "state": st})
 
     # «Хранилище» (Echo Vault)
