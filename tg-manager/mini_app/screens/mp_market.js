@@ -21,6 +21,12 @@ const MPS = { sort: 'rating', orders: [], fav: [] };
 MPS.ostatus = '';
 MPS.ocounts = null;
 MPS.ostatusRu = null;
+// «Что закрывает услуга» — словарь с сервера (provider_marketplace.RESOURCE_KIND_RU).
+// Поля с этим в форме поставщика не было вовсе: экран слал пустую строку из
+// несуществующего поля mpSrvKind, и срез каталога по потребности стоял
+// мёртвым, хотя ручка его принимает (`?kind=`).
+let MP_KINDS_RU = null;
+let MP_KIND = '';
 const MP_LIMIT = 30;
 
 const MP_CAT_RU = {
@@ -72,10 +78,12 @@ async function loadMpMarket(more) {
       p.set('limit', MP_LIMIT);
       p.set('offset', MP_OFFSET);
       if (MP_CAT) p.set('category', MP_CAT);
+      if (MP_KIND) p.set('kind', MP_KIND);
       if (MP_Q) p.set('q', MP_Q);
       p.set('sort', MPS.sort);
       const d = await api('/api/miniapp/mp/catalog?' + p.toString());
       const items = listOf(d, 'items');
+      if (d.kinds_ru && typeof d.kinds_ru === 'object') MP_KINDS_RU = d.kinds_ru;
       MP_ITEMS = MP_ITEMS.concat(items);
       MP_OFFSET = MP_ITEMS.length;
       MP_PAGE = d.page || null;
@@ -114,6 +122,7 @@ function mpTab(tab) {
 }
 function mpMore() { loadMpMarket(true); }
 function mpSetCat(c) { MP_CAT = (MP_CAT === c) ? '' : c; loadMpMarket(); }
+function mpSetKind(k) { MP_KIND = (MP_KIND === k) ? '' : k; MP_TAB = 'catalog'; loadMpMarket(); }
 function mpSearch(q) { MP_Q = String(q || '').trim(); MP_TAB = 'catalog'; MPS.item = null; loadMpMarket(); }
 
 async function mpOpenProvider(pid) {
@@ -264,11 +273,18 @@ function _mpCatalog() {
     <div class="lf-chips" role="group" aria-label="Категории">` +
     cats.map(c => `<span class="chip${MP_CAT === c ? ' on' : ''}" role="button" tabindex="0" ` +
       `onclick="mpSetCat('${escJs(c)}')">${esc(mpCatRu(c))}</span>`).join('') + `</div>` +
+    // Срез «что закрывает»: ручка принимала его с самого начала, а нажать было
+    // негде. Показываем только когда словарь приехал с сервера.
+    (MP_KINDS_RU ? `<div class="lf-chips" role="group" aria-label="Что нужно закрыть">`
+      + Object.keys(MP_KINDS_RU).filter(k => k).map(k =>
+        `<span class="chip${MP_KIND === k ? ' on' : ''}" role="button" tabindex="0" `
+        + `onclick="mpSetKind('${escJs(k)}')">${esc(MP_KINDS_RU[k])}</span>`).join('')
+      + `</div>` : '') +
     `<div style="margin:0 16px 10px">` + UI.segmented([
       { value: 'rating', label: '⭐ Рейтинг' }, { value: 'price', label: 'Дешевле' },
       { value: 'popular', label: 'Хиты' }, { value: 'new', label: 'Новые' }], MPS.sort, 'mpSort') + `</div>`;
   if (!MP_ITEMS.length) {
-    return filters + ((MP_CAT || MP_Q)
+    return filters + ((MP_CAT || MP_KIND || MP_Q)
       ? empty('🔍', 'Ничего не найдено', 'По этому запросу услуг нет. Снимите отбор или поищите иначе.',
               { label: '✖️ Сбросить отбор', fn: 'mpResetFilters()' })
       : empty('🛒', 'Каталог пуст', 'Проверенных поставщиков пока нет. Если вы продаёте услуги — зарегистрируйтесь во вкладке «Я поставщик».'));
@@ -282,7 +298,17 @@ function _mpCatalog() {
   }) + '</div>';
 }
 
-function mpResetFilters() { MP_CAT = ''; MP_Q = ''; loadMpMarket(); }
+function mpResetFilters() { MP_CAT = ''; MP_KIND = ''; MP_Q = ''; loadMpMarket(); }
+
+// Варианты «что закрывает услуга» — из словаря с сервера. Пока он не приехал,
+// поля не выдумываем: пустой выбор честнее выдуманного списка.
+function mpKindOptions(selected) {
+  const src = MP_KINDS_RU || {};
+  const keys = Object.keys(src);
+  if (!keys.length) return '<option value="">Не указано</option>';
+  return keys.map(k => `<option value="${esc(k)}"${(selected || '') === k ? ' selected' : ''}>`
+    + `${esc(k ? 'Закрывает: ' + src[k] : src[k])}</option>`).join('');
+}
 
 function _mpMine() {
   const cats = Object.keys(MP_CAT_RU);
@@ -328,7 +354,9 @@ function _mpProviderDetail() {
       <div style="display:flex;align-items:center;gap:10px">
         <div class="li-body">
           <div class="li-name">${esc(String(s.title || ''))}${s.is_active ? '' : ' <span style="color:var(--hint);font-size:var(--fs-sm)">(скрыта)</span>'}</div>
-          <div class="li-sub">${esc([mpCatRu(s.category), mpPrice(s.price_cents, s.currency, s.unit)].filter(Boolean).join(' · '))}</div>
+          <div class="li-sub">${esc([mpCatRu(s.category),
+            (MP_KINDS_RU && s.resource_kind) ? 'закрывает: ' + MP_KINDS_RU[s.resource_kind] : '',
+            mpPrice(s.price_cents, s.currency, s.unit)].filter(Boolean).join(' · '))}</div>
         </div>
         <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="mpToggleService(${Number(s.id)},${s.is_active ? 'false' : 'true'},${Number(p.id)})">${s.is_active ? 'Скрыть' : 'Показать'}</button>
       </div>
@@ -342,7 +370,8 @@ function _mpProviderDetail() {
     <summary style="font-weight:600;cursor:pointer">➕ Добавить услугу</summary>
     <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
       <input id="mpSrvTitle" class="inp" placeholder="Название услуги" maxlength="120">
-      <select id="mpSrvCat" class="inp">${cats.map(c => `<option value="${esc(c)}">${esc(mpCatRu(c))}</option>`).join('')}</select>
+      <select id="mpSrvCat" class="inp" aria-label="Категория услуги">${cats.map(c => `<option value="${esc(c)}">${esc(mpCatRu(c))}</option>`).join('')}</select>
+      <select id="mpSrvKind" class="inp" aria-label="Что закрывает услуга">${mpKindOptions()}</select>
       <div style="display:flex;gap:8px">
         <input id="mpSrvPrice" class="inp" placeholder="Цена, напр. 9.90" style="flex:1">
         <input id="mpSrvUnit" class="inp" placeholder="за что: шт, 1000" style="flex:1">
