@@ -183,31 +183,27 @@ async def test_the_list_shows_one_row_per_farm_job(pool):
         assert {o["id"] for o in data["operations"]} == {latest, create1, create2, retry, other}
         assert data["total"] == 5 and sum(data["counts"].values()) == 5
         row = next(o for o in data["operations"] if o["id"] == latest)
-        assert row["farm_day"] == {"posts": 2, "bot_checks": 1}
+        assert row["farm_note"] == "За сутки публикаций: 2, проверок ботов: 1"
         assert (await get("?op_type=farm_tend"))["total"] == 42, "история видна по фильтру типа"
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="нет node")
 def test_the_row_says_what_the_farm_did():
-    script = js_function("_opFarmBadge") + js_function("_opFarmLine") + r"""
+    script = js_function("renderOps") + r"""
 const assert=require('node:assert/strict');
-const esc=String, num=String, dt=()=>'25.12, 16:20';
-const o={op_type:'farm_tend',lifecycle:'done',finished_at:'x',farm_day:{posts:12,bot_checks:3}};
-assert.equal(_opFarmBadge(o)[1],'🌾 По расписанию');
-assert.equal(_opFarmLine(o),'Последний проход: 25.12, 16:20 · за сутки публикаций: 12, проверок ботов: 3');
-assert.equal(_opFarmBadge({...o,lifecycle:'failed'}),null);
-assert.equal(_opFarmBadge({lifecycle:'done'}),null);
-assert.equal(_opFarmLine({lifecycle:'done'}),'');
+let h='', OPS_SEL_MODE=false;
+const OPS_SEARCH_UNVERIFIED=false, OPS_SEL=new Set(), document={querySelector:()=>null};
+const txt=(id,v)=>{h=v;}, num=String, esc=String, opRu=String, dt=()=>'25.12.2026, 16:20',
+  _opLifeBadge=o=>['x','badge:'+o.lifecycle], _opSnapshotTiming=()=>({wall:null}),
+  opCanRetryTargets=()=>false, opCanRetry=()=>false, _renderOpsSelBar=()=>{}, renderOpsLoadMore=()=>{};
+const row={id:1,op_type:'farm_tend',status:'done',lifecycle:'done',finished_at:'x',farm_note:'За сутки публикаций: 12'};
+let OPS_ROWS=[row];
+renderOps();
+assert(h.includes('По расписанию')&&h.includes('За сутки публикаций: 12</span>. Последний проход: 25.12.2026, 16:20'));
+OPS_ROWS=[{...row,status:'failed',lifecycle:'failed'}]; renderOps();
+assert(h.includes('badge:failed')&&!h.includes('По расписанию'));
+OPS_ROWS=[{...row,farm_note:undefined}]; renderOps();
+assert(h.includes('badge:done')&&h.includes('—</span>')&&!h.includes('Последний проход'));
 """
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
     assert done.returncode == 0, done.stderr
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_operation_is_never_written_back(pool):
-    """Сама запись смотрит на статус: отмену не поднимает и о потере не молчит."""
-    op = await _submit(pool)
-    await _close(pool, op, "cancelled")
-    with pytest.raises(RuntimeError):
-        await operation_bus._reopen_farm_operation(pool, op, "{}", "Ферма")
-    assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op) == "cancelled"

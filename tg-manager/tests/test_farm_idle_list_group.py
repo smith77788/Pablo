@@ -143,7 +143,7 @@ const OPS_ROWS=[
 let open=false;
 const document={querySelector:()=>open?{}:null};
 const txt=(id,v)=>{assert.equal(id,'opsList');h=v;}, num=String,esc=String,
-  _opLifeBadge=()=>['test',''], _opFarmBadge=()=>null, _opFarmLine=()=>'', _opSnapshotTiming=()=>({wall:null}),
+  _opLifeBadge=()=>['test',''], _opSnapshotTiming=()=>({wall:null}),
   opCanRetryTargets=()=>false,opCanRetry=()=>false,
   _renderOpsSelBar=()=>{},renderOpsLoadMore=()=>{};
 renderOps();

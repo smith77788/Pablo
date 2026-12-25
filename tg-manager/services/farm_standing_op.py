@@ -113,8 +113,8 @@ def hide_superseded_sql(types_param: str) -> str:
             " AND (newer.created_at, newer.id) > (oq.created_at, oq.id)))")
 
 
-async def day_counts(pool, owner_id: int) -> dict:
-    """Подтверждённые публикации и проверки ботов фермы за сутки (журнал постов)."""
+async def day_note(pool, owner_id: int) -> str:
+    """Подпись строки отлёжки: подтверждённые публикации и проверки ботов фермы за сутки (журнал постов)."""
     row = await pool.fetchrow(
         """SELECT count(*) FILTER (WHERE l.source IS DISTINCT FROM 'heartbeat'
                                      AND l.scheduled IS NOT TRUE) AS posts,
@@ -122,4 +122,4 @@ async def day_counts(pool, owner_id: int) -> dict:
              FROM farm_resources r JOIN farm_post_log l ON l.resource_id=r.id
             WHERE r.owner_id=$1 AND l.owner_id=$1 AND l.ok
               AND l.posted_at > now() - interval '24 hours' AND l.posted_at <= now()""", owner_id)
-    return {"posts": int(row["posts"]), "bot_checks": int(row["bot_checks"])}
+    return f"За сутки публикаций: {row['posts']}, проверок ботов: {row['bot_checks']}"
