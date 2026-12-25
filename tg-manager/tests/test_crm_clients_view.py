@@ -408,7 +408,7 @@ def test_card_history_shows_stage_changes_with_touches():
     body = src[src.index("async def get_stage_history"):src.index("async def crm_summaries")]
     assert "NOT backfilled" in body, "восстановленные переходы показаны с выдуманной датой"
     assert "deal_kind = 'contact'" in body and "owner_id = $1" in body
-    assert "get_stage_history" in _read("services/mini_app_uch.py")
+    assert "get_stage_history" in _read("services/crm_card.py")
     kit = _kit()
     assert "deal.history" in kit and "'Этап: '" in kit
     assert crm_engine.STAGE_LABELS["lost"] == "Проиграно"
