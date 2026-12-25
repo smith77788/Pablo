@@ -336,6 +336,13 @@ def test_search_looks_at_values_the_way_people_write_them():
         for q, n in (("12 500", 2), ("12500", 2), ("3 200", 1), ("ШКАФ", 1), ("kind", 0), ("%", 0), ("_", 0), ("", 8)):
             r = await call("GET", f"/{pid}/records?q=" + q.replace("%", "%25").replace(" ", "%20"))
             assert r["total"] == n, q
+        # Без блока «Сравнение» показываются строки: те же поиск, отбор и страницы.
+        sc = await call("GET", f"/{pid}/schema")
+        await call("POST", f"/{pid}/schema", {"base": sc["schema_id"], "schema": sc["schema"], "chain": [b for b in sc["chain"] if b["type"] != "compare"]})
+        a, b = [await call("GET", f"/{pid}/records?limit=5&offset={o}") for o in (0, 5)]
+        assert a["mode"] == "rows" and a["total"] == 8 and [x["i"] for x in a["items"] + b["items"]] == list(range(8))
+        assert (await call("GET", f"/{pid}/records?q=3%20200"))["total"] == 1
+        assert (await call("GET", f"/{pid}/records?open=1"))["total"] == 0
     _run(body)
 
 

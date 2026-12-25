@@ -531,11 +531,12 @@ async def records(pool: Any, owner: int, pid: int, *, q: str = "", only_open: bo
                                     "ORDER BY open DESC, project_id, key LIMIT $4 OFFSET $5", *args, limit, offset)
             return {"mode": "entities", "total": total, "items": [{"key": r["key"], "open": r["open"], "sources": r["srcs"], "changed_at": r["changed_at"].isoformat(),
                                                                    "fields": _show(sc["body"], _js(r["body"]))} for r in rows]}
-        base = f"FROM ({_LIVE}) l JOIN dl_rows r ON r.version_id=l.id WHERE l.age=1 AND (cardinality($2::text[])=0 OR EXISTS " \
+        cond = "l.age=1 AND (cardinality($2::text[])=0 OR EXISTS " \
                "(SELECT 1 FROM jsonb_each_text(r.body->'v') x WHERE lower(x.value) LIKE ANY($2))) AND (NOT $3 OR r.body ? 'bad' OR jsonb_path_exists(r.body, '$.x.* ? (@.s == \"ambiguous\" || @.s == \"unreadable\")'))"
         args = (pid, _terms(q), only_open)
-        total = await conn.fetchval("SELECT COUNT(*) " + base, *args)
-        rows = await conn.fetch("SELECT r.version_id, r.i, r.body " + base + " ORDER BY r.version_id, r.i LIMIT $4 OFFSET $5", *args, limit, offset)
+        total = await conn.fetchval(f"SELECT COUNT(*) FROM dl_rows r JOIN ({_LIVE}) l ON l.id=r.version_id WHERE {cond}", *args)
+        rows = await conn.fetch(f"SELECT r.version_id, r.i, r.body FROM dl_rows r JOIN ({_LIVE}) l ON l.id=r.version_id WHERE {cond} "
+                                "ORDER BY r.version_id, r.i LIMIT $4 OFFSET $5", *args, limit, offset)
         return {"mode": "rows", "total": total, "items": [{"version": r["version_id"], "i": r["i"], "fields": show_row(sc["body"], _js(r["body"]))} for r in rows]}
 
 
