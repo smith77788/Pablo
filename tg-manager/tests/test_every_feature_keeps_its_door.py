@@ -62,6 +62,7 @@ def test_nothing_recorded_was_lost(state):
     assert not d["lost"], (
         "возможности пропали — вернуть или пометить retired с разрешением владельца:\n  "
         + "\n  ".join(d["lost"]))
+    assert not d["changed_door"], "\n  ".join(d["changed_door"])
 
 
 def test_nothing_recorded_was_buried(state):
@@ -92,11 +93,118 @@ def test_the_guard_catches_the_vault_regression(state):
     осталась доступна только через условные подсказки — на 2 шага глубже."""
     _, _, depths = state
     old = {"features": {"home:Хранилище": {"kind": "home_tile", "title": "Хранилище",
-                                            "opener": "openVault", "depth": 0}}}
+                                            "opener": "openVault", "entry": "openVault()", "depth": 0}}}
     hidden = dict(depths, openVault=2)
     assert fg.diff(old, {"features": {}}, hidden)["buried"], "спрятанную функцию не заметили"
     moved = dict(depths, openVault=1)
-    assert not fg.diff(old, {"features": {}}, moved)["buried"], (
-        "дверь переехала в «Разделы» рядом — это не потеря")
+    assert fg.diff(old, {"features": {}}, moved)["lost"], (
+        "эвристическая близость без реальной двери не доказывает перенос")
+    new_door = {"features": {"tile:Хранилище": {"kind": "catalogue_tile",
+               "opener": "openVault", "entry": "openVault()", "depth": 1}}}
+    actual = fg.diff(old, new_door, moved)
+    assert not actual["lost"] and not actual["buried"], (
+        "та же конкретная дверь переехала в «Разделы» рядом — это не потеря")
     gone = {k: v for k, v in depths.items() if k != "openVault"}
     assert fg.diff(old, {"features": {}}, gone)["lost"], "недоступную функцию не заметили"
+
+
+def _mutate_catalogue(monkeypatch, tmp_path, transform):
+    # Use actual current markup and modules, not only invented depth numbers.
+    import shutil
+    work = tmp_path / "mini_app"
+    shutil.copytree(fg.MINI_APP, work)
+    p = work / "index.html"
+    p.write_text(transform(p.read_text(encoding="utf-8")), encoding="utf-8")
+    monkeypatch.setattr(fg, "MINI_APP", work)
+
+
+def test_tabbar_is_bounded_to_real_markup():
+    text = fg.Source().tabbar()
+    assert 'id="tabbar"' in text
+    assert "goTab(" in text
+    assert "closeBcast(" not in text
+    assert len(text) < 4000
+
+
+def test_duplicate_door_fails_instead_of_overwriting(monkeypatch, tmp_path):
+    def duplicate(html):
+        import re
+        tile = re.search(r'<div class="mgmt-tile" onclick="openVault\(\)"[^>]*>\s*<div class="mgmt-tile-ico">[^<]*</div>\s*<div class="mgmt-tile-lbl">Хранилище</div>\s*<div class="mgmt-tile-val"></div>\s*</div>', html, re.S)
+        # Use catalogue markup rather than the Home button.
+        assert tile
+        return html.replace(tile.group(0), tile.group(0) + tile.group(0), 1)
+    _mutate_catalogue(monkeypatch, tmp_path, duplicate)
+    with pytest.raises(ValueError, match="tile:Хранилище"):
+        fg.scan()
+
+
+def test_rescan_cannot_erase_an_accidentally_missing_feature(monkeypatch, tmp_path):
+    import json
+    import re
+    baseline = fg.load()
+    manifest = tmp_path / "genome.json"
+    original = json.dumps(baseline, ensure_ascii=False, indent=1) + "\n"
+    manifest.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(fg, "GENOME_PATH", manifest)
+
+    def remove(html):
+        return re.sub(r'<div class="mgmt-tile" onclick="openVault\(\)"[^>]*>\s*<div class="mgmt-tile-ico">[^<]*</div>\s*<div class="mgmt-tile-lbl">Хранилище</div>\s*<div class="mgmt-tile-val"></div>\s*</div>', "", html, count=1)
+
+    _mutate_catalogue(monkeypatch, tmp_path, remove)
+    assert "tile:Хранилище" not in fg.scan()["features"]
+    with pytest.raises(ValueError, match="tile:Хранилище"):
+        fg.write()
+    assert manifest.read_text(encoding="utf-8") == original
+
+
+def test_same_label_cannot_be_rebound_to_another_action(monkeypatch, tmp_path):
+    baseline = fg.load()
+    _mutate_catalogue(monkeypatch, tmp_path, lambda html: html.replace(
+        '<div class="mgmt-tile" onclick="openVault()">',
+        '<div class="mgmt-tile" onclick="openContacts()">', 1))
+    now = fg.scan()
+    assert now["features"]["tile:Хранилище"]["opener"] == "openContacts"
+    result = fg.diff(baseline, now, fg.Source().depths())
+    assert any("tile:Хранилище" in x for x in result["changed_door"])
+
+
+
+def test_write_keeps_previous_depth_and_active_registry_on_safe_addition(monkeypatch, tmp_path):
+    import json
+    current = fg.scan()
+    baseline = json.loads(json.dumps(current))
+    fid = next(k for k, v in current["features"].items() if (v.get("depth") or 0) >= 1)
+    prior = baseline["features"][fid]["depth"] - 1
+    baseline["features"][fid]["depth"] = prior
+    manifest = tmp_path / "genome.json"
+    manifest.write_text(json.dumps(baseline), encoding="utf-8")
+    monkeypatch.setattr(fg, "GENOME_PATH", manifest)
+    current["features"]["bot_cmd:/fixture_new"] = {"kind": "bot_command", "title": "/fixture_new"}
+    saved = fg.write(current)
+    assert saved["features"][fid]["depth"] == prior
+    assert set(baseline["features"]) <= set(saved["features"])
+    assert "bot_cmd:/fixture_new" in fg.load()["features"]
+
+
+
+def test_retired_entry_is_preserved_only_while_absent(monkeypatch, tmp_path):
+    import json
+    current = fg.scan()
+    baseline = json.loads(json.dumps(current))
+    retired_id = "bot_cmd:/fixture_retired"
+    baseline["features"][retired_id] = {
+        "kind": "bot_command", "title": "/fixture_retired",
+        "retired": "Synthetic test reason with explicit fixture approval and replacement",
+    }
+    manifest = tmp_path / "genome.json"
+    manifest.write_text(json.dumps(baseline), encoding="utf-8")
+    monkeypatch.setattr(fg, "GENOME_PATH", manifest)
+    saved = fg.write(current)
+    assert saved["features"][retired_id] == baseline["features"][retired_id]
+
+    reappeared = fg.scan()
+    reappeared["features"][retired_id] = {"kind": "bot_command", "title": "/fixture_retired"}
+    before = manifest.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match=retired_id):
+        fg.write(reappeared)
+    assert manifest.read_text(encoding="utf-8") == before
