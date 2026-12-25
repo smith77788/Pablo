@@ -1,0 +1,99 @@
+// Actual lazy CRM summary, current owner proof, no external traffic.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {LAUNCH, chromiumOf} from './_chrome.mjs';
+
+const root=fileURLToPath(new URL('../../',import.meta.url));
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-summary-scope-'));
+let phase='wish', oldForecast;
+const controls={overdue_now:0,cold_now:0,promises_broken:0,wishes_waiting:0,won_by_bot_30d:{bot:0}};
+const server=http.createServer(async(req,res)=>{
+  const u=new URL(req.url,'http://local');
+  if(u.pathname.startsWith('/api/')){
+    let data={ok:true,items:[],rows:[],stats:{}};
+    if(u.pathname==='/api/miniapp/auth')data={token:'stub-a'};
+    if(u.pathname==='/api/miniapp/crm/contacts')data={contacts:[],total:0,all_tags:[]};
+    if(u.pathname==='/api/miniapp/uch/crm/pipeline'){
+      data={...controls,stages:[]};
+      if(phase==='wish')data.wishes_waiting=3;
+      if(phase==='lost')data.stages=[{stage:'lost',count:2,by_currency:{}}];
+      if(phase==='a')data.stages=[{stage:'lead',count:17,by_currency:{USD:111111}}];
+      if(phase==='b')data.stages=[{stage:'lead',count:2,by_currency:{USD:222}}];
+    }
+    if(u.pathname==='/api/miniapp/crm/funnel_analytics'){
+      const snap=phase;
+      if(snap==='a')await new Promise(r=>oldForecast=r);
+      data={forecast_by_currency:snap==='a'?{USD:987654}:snap==='b'?{USD:123}:null,cold_at_risk_by_currency:null};
+    }
+    res.writeHead(200,{'Content-Type':'application/json'});return res.end(JSON.stringify(data));
+  }
+  const file=path.resolve(dir,u.pathname.replace(/^\/miniapp\//,'')||'index.html');
+  if(!file.startsWith(dir+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end();}
+  res.writeHead(200,{'Content-Type':file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html'});
+  res.end(fs.readFileSync(file));
+});
+let browser;
+try{
+  execFileSync(process.env.PYTHON||'python3',['-c','from services.miniapp_lazy import build_dir; import sys; build_dir(*sys.argv[1:])',path.join(root,'mini_app'),dir],{cwd:root});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  browser=await (await chromiumOf()).launch(LAUNCH);
+  for(const width of [320,390]){
+    phase='wish';oldForecast=null;
+    const page=await browser.newPage({viewport:{width,height:850},isMobile:true,hasTouch:true});
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(7000);
+    await page.route('**/*',r=>{
+      const u=new URL(r.request().url());
+      if(u.hostname!=='127.0.0.1')return r.abort();
+      if(u.pathname.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
+      return r.continue();
+    });
+    await page.addInitScript(()=>{
+      if(window!==window.top)return;
+      window.__lzNoIdle=true;const noop=()=>{};
+      const wa={initData:'stub-a',initDataUnsafe:{user:{id:1,first_name:'Fixture'}},colorScheme:'dark',themeParams:{},platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,HapticFeedback:{impactOccurred:noop},BackButton:{show:noop,hide:noop,onClick:noop}};
+      Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
+    await page.evaluate(()=>openCRM());
+    const summary=page.locator('#crmSummary'),bar=page.locator('#crmStageBar');
+    await bar.getByRole('button',{name:/Ждут товар 3/}).waitFor();
+    if(process.env.CRM_SUMMARY_BASELINE)assert.equal(await summary.locator('.crm-t-wish').count(),0);
+    else await summary.locator('.crm-t-wish').waitFor();
+    phase='lost';await page.evaluate(()=>crmAct('tools'));
+    await bar.getByRole('button',{name:/Проиграно 2/}).waitFor();
+    if(process.env.CRM_SUMMARY_BASELINE)assert.equal(await summary.locator('.crm-funnel').count(),0);
+    else await summary.locator('.crm-funnel').getByRole('button',{name:'Проиграно: 2',exact:true}).waitFor();
+    phase='a';await page.evaluate(()=>crmAct('tools'));
+    await summary.locator('.crm-hero-val').getByText(/111\s*111/).waitFor();
+    for(let i=0;i<100&&!oldForecast;i++)await new Promise(r=>setTimeout(r,20));
+    assert.ok(oldForecast);
+    await page.evaluate(()=>{tg.initData='stub-b';TK='stub-b';_deviceProof=_editorProof();window.dispatchEvent(new Event('focus'));});
+    if(process.env.CRM_SUMMARY_BASELINE){
+      assert.match(await summary.textContent(),/111\s*111/);
+      oldForecast();await page.waitForTimeout(100);
+      console.log(width,'RED wish-only lost-only dashboard hidden; old proof summary remains');
+    }else{
+      assert.doesNotMatch(await summary.textContent(),/111\s*111/);
+      assert.equal(await bar.getByRole('button',{name:/Лид 17/}).count(),0);
+      phase='b';await page.evaluate(()=>crmAct('tools'));
+      await summary.locator('.crm-hero-val').getByText(/222 USD/).waitFor();
+      await summary.locator('#crmForecast').getByText(/123 USD/).waitFor();
+      oldForecast();await page.waitForTimeout(150);
+      assert.doesNotMatch(await summary.textContent(),/987\s*654|111\s*111/);
+      await page.evaluate(()=>{tg.initData='stub-c';TK='stub-c';_deviceProof=_editorProof();document.dispatchEvent(new Event('visibilitychange'));});
+      assert.doesNotMatch(await summary.textContent(),/222 USD|123 USD/);
+      console.log(width,'GREEN wish/lost-only visible, passive owner retirement and late forecast isolation');
+    }
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+}finally{
+  if(oldForecast)oldForecast();
+  if(browser)await browser.close();
+  server.close();fs.rmSync(dir,{recursive:true,force:true});
+}

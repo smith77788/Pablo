@@ -373,8 +373,8 @@ async def _exec_community_add_channel(
                 unmarked += 1
                 _w.log.error(
                     "community_add_channel op=%d: отметка о созданном топике "
-                    "«%s» не записалась — повтор создаст его второй раз "
-                    "(потерь в этом проходе: %d)", op_id, str(nm)[:64], unmarked)
+                    "на шаге %d не записалась — повтор создаст его второй раз "
+                    "(потерь в этом проходе: %d)", op_id, step, unmarked)
                 if unmarked >= _w._MAX_UNMARKED_PER_PASS:
                     # Две потери в одном проходе — дверь не работает, и каждый
                     # следующий топик добавит к повтору ещё одну копию.
