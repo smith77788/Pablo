@@ -39,7 +39,14 @@ async function openBotAutomation(botId) {
 function botAutoRender(syncOnly) {
   const state = window.__botAuto, data = state?.data;
   if (!data) return;
-  const label = (list, key) => (list || []).find(item => item.key === key)?.label || key;
+  // Незнакомый ключ называется как есть, но ОТСУТСТВИЕ ключа — это «не
+  // указано», а не слово «undefined» на экране: живой обход читал строку
+  // «Когда: undefined / Что сделать: undefined» как название правила.
+  const label = (list, key, blank) => {
+    const k = oneOf(key);
+    if (!k) return blank || 'не указано';
+    return (list || []).find(item => item.key === k)?.label || k;
+  };
   if (!syncOnly) {
     const bot = data.bot || {}, rules = data.rules || [];
     const title = bot.username ? '@' + bot.username : (bot.first_name || 'Бот #' + state.botId);
@@ -53,8 +60,10 @@ function botAutoRender(syncOnly) {
       return '<div class="li" style="cursor:default;align-items:flex-start"><div class="li-body">' +
         '<div class="li-name">' + UI.esc(rule.name || 'Правило #' + rule.id) + '</div>' +
         '<span class="badge ' + (rule.is_active ? 'b-gr">Работает' : 'b-gy">Выключено') + '</span>' +
-        '<div class="li-sub">Когда: ' + UI.esc(label(data.triggers, rule.trigger_type) + (rule.trigger_value ? ': ' + rule.trigger_value : '')) + '</div>' +
-        '<div class="li-sub">Что сделать: ' + UI.esc(label(data.actions, rule.action_type) + ': ' + value) + '</div>' +
+        '<div class="li-sub">Когда: ' + UI.esc(label(data.triggers, rule.trigger_type, 'событие не указано')
+          + (rule.trigger_value ? ': ' + rule.trigger_value : '')) + '</div>' +
+        '<div class="li-sub">Что сделать: ' + UI.esc(label(data.actions, rule.action_type, 'действие не указано')
+          + (value ? ': ' + value : '')) + '</div>' +
         '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
         (data.can_edit || rule.is_active ? btn(rule.is_active ? 'Выключить' : 'Включить', 'active', rule.id, rule.is_active ? 0 : 1) : '') +
         btn('Удалить', 'delete', rule.id, 0) + '</div></div></div>';

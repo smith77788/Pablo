@@ -2127,7 +2127,12 @@ async function spHome(arg) {
         'и тем, кто ждёт, менеджер напишет сам один раз.</div>';
     }
     if ((d.steps || []).length) {
-      h += '<div class="sec">Что улучшить</div>' + d.steps.map((s, i) =>
+      // Совет приезжает строкой или объектом {text|title|label}: объект,
+      // склеенный со строкой, печатался на экране как «[object Object]».
+      const _advice = v => (v && typeof v === 'object')
+        ? oneOf(v.text, v.title, v.label, v.name) : oneOf(v);
+      h += '<div class="sec">Что улучшить</div>' + d.steps
+        .map(_advice).filter(Boolean).map((s, i) =>
         '<div class="row"><div class="row-ico">' + (i + 1) + '</div><div class="row-body">' +
         '<div class="row-val" style="white-space:normal">' + esc(s) + '</div></div></div>').join('');
     }
@@ -2166,6 +2171,10 @@ async function spHome(arg) {
 // сохраняет сразу: закрыли на середине — менеджер уже есть, продолжить можно
 // из его настроек. act: 'next' — сохранить текущий шаг и идти дальше.
 async function spWiz(step, act) {
+  // Шаг приводится к числу и зажимается в 0..5: мастер открывали и без
+  // номера (из меню, из возврата), и тогда на экране стояло «Шаг NaN из 6»,
+  // а полоса прогресса уезжала в никуда.
+  step = Math.min(5, Math.max(0, Number.isFinite(Number(step)) ? Number(step) : 0));
   const w = (_spCurrent && _spCurrent._wiz) || { pid: 0 };
   // Запуск из карты спроса: товар и цена, которые ищут в городе, — сразу в прайс.
   if (act && act.indexOf('seed:') === 0) {
@@ -2439,10 +2448,13 @@ async function spCrash(pid) {
     '<div style="text-align:center;color:var(--hint)">Покупатели пишут менеджеру, это до минуты…</div>';
   try {
     const d = await api('/api/miniapp/sales/persona/' + pid + '/crash', { method: 'POST', body: '{}' });
-    const good = d.score >= 80;
+    // Оценка может не приехать (старый сервер, прерванный прогон): «Сдал
+    // undefined%» читается как поломка, прочерк — как «данных нет».
+    const _score = Number(d.score);
+    const good = Number.isFinite(_score) && _score >= 80;
     body.innerHTML = '<div class="ui-stats"><div class="ui-stat"><div class="ui-stat-lbl">Сдал</div>' +
-      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + d.score + '%</div>' +
-      '<div class="ui-stat-sub">' + d.passed + ' из ' + d.total + ' покупателей</div></div></div>' +
+      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + num(d.score) + (Number.isFinite(_score) ? '%' : '') + '</div>' +
+      '<div class="ui-stat-sub">' + num(d.passed) + ' из ' + num(d.total) + ' покупателей</div></div></div>' +
       '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (good
         ? 'Менеджер готов к клиентам. Запускайте тест после каждой правки настроек.'
         : 'Поправьте отмеченное красным и запустите тест ещё раз.') + '</div>' +

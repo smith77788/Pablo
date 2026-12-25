@@ -150,7 +150,7 @@ await page.addInitScript((mode) => {
   // Поэтому и `Telegram`, и `Telegram.WebApp` отдаются через getter с
   // глотающим setter: присваивание SDK молча проходит и ничего не меняет
   // (бросать нельзя — упадёт сам SDK, а с ним и загрузка страницы).
-  const WA = { ready(){}, expand(){}, initData:'stub-init-data', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme: TH === 'light' ? 'light' : 'dark', themeParams: TP, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(){}, showConfirm(){}, close(){}, setHeaderColor(){}, setBackgroundColor(){} };
+  const WA = { ready(){}, expand(){}, initData:'stub-init-data', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme: TH === 'light' ? 'light' : 'dark', themeParams: TP, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(_t, cb){ if (typeof cb === 'function') cb(); }, showConfirm(_t, cb){ if (typeof cb === 'function') cb(true); }, showPopup(_p, cb){ if (typeof cb === 'function') cb('ok'); }, close(){}, setHeaderColor(){}, setBackgroundColor(){} };
   const TGSTUB = {};
   Object.defineProperty(TGSTUB, 'WebApp', { get: () => WA, set: () => {}, configurable: true });
   Object.defineProperty(window, 'Telegram', { get: () => TGSTUB, set: () => {}, configurable: true });
