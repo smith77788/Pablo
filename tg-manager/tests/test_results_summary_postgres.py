@@ -212,3 +212,17 @@ def test_failed_query_is_no_data_not_zero():
     assert s["leads"]["value"] is None
     assert s["money"] is None
     assert "нет данных" in rs.bot_text(s)
+
+
+def test_partial_money_query_cannot_report_confirmed_zero():
+    from services import results_summary as rs
+
+    class Partial:
+        async def fetch(self, sql, *args):
+            if sql == rs._ORDERS_SQL:
+                raise RuntimeError("synthetic unavailable")
+            return []
+
+    m = _run(rs._money(Partial(), OWNER, 7))
+    assert m["complete"] is False
+    assert rs.fmt_money(m) == "нет полных данных"
