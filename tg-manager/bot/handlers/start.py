@@ -11,6 +11,7 @@ from bot.keyboards import main_menu
 from bot.utils.subscription import get_plan, PLAN_EMOJIS, is_platform_admin, plan_name_ru
 from database import db
 from bot.callbacks import (
+    SellerCb,
     BotCb,
     BmCb,
     AccCb,
@@ -731,6 +732,7 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["workspace", "пространство", "команда"], "🏢 Пространства", WorkspaceCb(action="menu").pack()),
     (["реферал", "реф", "referral"], "👥 Рефералы", RefCb(action="menu").pack()),
     (["топология", "topology", "карта"], "🗺️ Топология", TopoCb(action="menu").pack()),
+    (["продавец", "проверить", "мошенник", "seller"], "🔎 Проверить продавца", SellerCb(action="again").pack()),
     (["регистрация", "дата", "regdate", "возраст"], "🔍 Дата регистрации", RegCb(action="start").pack()),
     (["анализ", "analyse", "analyze"], "🔬 Полный анализ", RegCb(action="analyze_start").pack()),
     (["лс", "дм", "dm", "директ", "личное сообщение", "личные сообщения"], "📨 Кампании в ЛС", DmCb(action="menu").pack()),
