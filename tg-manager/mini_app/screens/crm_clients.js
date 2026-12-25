@@ -845,16 +845,10 @@ function crmAct(op, a, b) {
     try {
       const d = await api('/api/miniapp/uch/crm/pipeline', {editorScope:scope, editorActive:live});
       if (!live()) return;
-      const by = {};
-      (d.stages || []).forEach(s => { by[s.stage] = Number(s.count || 0); });
-      by.due = Number(d.overdue_now || 0);
-      by.cold = Number(d.cold_now || 0);
-      by.promises = Number(d.promises_broken || 0);
-      by.wishes = Number(d.wishes_waiting || 0);
-      by.bot = Number(d.won_by_bot_30d?.bot || 0);
+      const by = parseCrmPipelineReceipt(d, STAGES.map(([k])=>k));
       st.counts = by;
       st.forecast = st.risk = null;
-      summary(d.stages || [], by);
+      summary(d.stages, by);
       forecast(scope, live);
     } catch (_) {
       if (!live()) return;
@@ -1017,7 +1011,7 @@ function crmAct(op, a, b) {
       <span class="crm-hero-row">
         <span class="crm-hero-cell"><b>${esc(num(wonN))}</b><span>выиграно · ${esc(money(won))}</span></span>
         <span class="crm-hero-cell"><b>${esc(rate)}</b><span>доля выигрышей</span></span>
-        <span class="crm-hero-cell"><b>${esc(num(c.bot || 0))}</b><span>${c.bot ? 'бот закрыл ' + esc(num(c.bot)) + ' за 30 дн.' : 'закрыл бот за 30 дн.'}</span></span>
+        <span class="crm-hero-cell"><b>${c.bot === null ? '—' : esc(num(c.bot))}</b><span>${c.bot === null ? 'бот: не подтверждено' : c.bot ? 'бот закрыл ' + esc(num(c.bot)) + ' за 30 дн.' : 'закрыл бот за 30 дн.'}</span></span>
       </span></button>`;
     const tile = (cls, ico, n, sub, key, subId) => `<button type="button" class="crm-tile ${cls}" ${on(key)}>
       <span class="crm-tile-ico" aria-hidden="true">${ico}</span><span class="crm-tile-txt"><b>${esc(num(n))}</b>

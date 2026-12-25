@@ -62,7 +62,8 @@ const server = http.createServer(async (req, res) => {
         }
       }
     } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
-      body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
+      body = {stages:['lead','contact','proposal','negotiation','won','lost'].map(stage=>({stage,count:['lead','won'].includes(stage)?1:0,by_currency:{}})),total:2,
+              overdue_now:0,cold_now:0,promises_broken:0,wishes_waiting:0,won_by_bot_30d:null};
     } else if (url.pathname === '/api/miniapp/url_ticket') {
       ticketRequests++;
       const pause = ticketPause;

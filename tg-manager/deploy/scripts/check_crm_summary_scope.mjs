@@ -11,6 +11,7 @@ import {LAUNCH, chromiumOf} from './_chrome.mjs';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-summary-scope-'));
 let phase='wish', oldForecast;
+const stages=['lead','contact','proposal','negotiation','won','lost'];
 const controls={overdue_now:0,cold_now:0,promises_broken:0,wishes_waiting:0,won_by_bot_30d:{bot:0}};
 const server=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://local');
@@ -19,11 +20,21 @@ const server=http.createServer(async(req,res)=>{
     if(u.pathname==='/api/miniapp/auth')data={token:'stub-a'};
     if(u.pathname==='/api/miniapp/crm/contacts')data={contacts:[],total:0,all_tags:[]};
     if(u.pathname==='/api/miniapp/uch/crm/pipeline'){
-      data={...controls,stages:[]};
+      data={...controls,stages:stages.map(stage=>({stage,count:0,by_currency:{}})),total:0};
       if(phase==='wish')data.wishes_waiting=3;
-      if(phase==='lost')data.stages=[{stage:'lost',count:2,by_currency:{}}];
-      if(phase==='a')data.stages=[{stage:'lead',count:17,by_currency:{USD:111111}}];
-      if(phase==='b')data.stages=[{stage:'lead',count:2,by_currency:{USD:222}}];
+      if(phase==='lost')data.stages[5].count=2;
+      if(phase==='a')Object.assign(data.stages[0],{count:17,by_currency:{USD:111111}});
+      if(phase==='b')Object.assign(data.stages[0],{count:2,by_currency:{USD:222}});
+      if(phase==='unconfirmed'){data.stages[0].count=1;data.won_by_bot_30d=null;}
+      if(phase==='badbot')data.won_by_bot_30d={bot:'0'};
+      if(phase==='legacy')data.stages.push({stage:'legacy',count:1,by_currency:{USD:500}});
+      data.total=data.stages.reduce((acc,x)=>acc+x.count,0);
+      if(phase==='truncated')data.stages=[];
+      if(phase==='missing')delete data.overdue_now;
+      if(phase==='duplicate')data.stages.push(data.stages[0]);
+      if(phase==='mismatch')data.total=5;
+      if(phase==='currency')data.stages[0].by_currency={USD:'500'};
+      if(phase==='invalidcount')data.stages[0].count='0';
     }
     if(u.pathname==='/api/miniapp/crm/funnel_analytics'){
       const snap=phase;
@@ -88,6 +99,22 @@ try{
       await page.evaluate(()=>{tg.initData='stub-c';TK='stub-c';_deviceProof=_editorProof();document.dispatchEvent(new Event('visibilitychange'));});
       assert.doesNotMatch(await summary.textContent(),/222 USD|123 USD/);
       console.log(width,'GREEN wish/lost-only visible, passive owner retirement and late forecast isolation');
+    }
+    if(!process.env.CRM_SUMMARY_BASELINE){
+      for(const bad of ['truncated','missing','duplicate','mismatch','currency','invalidcount','badbot']){
+        phase=bad;await page.evaluate(()=>crmAct('tools'));
+        await summary.getByText('Сводка недоступна. Обновите.',{exact:true}).waitFor({timeout:1500});
+        assert.equal(await summary.locator('.crm-hero').count(),0);
+        assert.equal(await bar.getByRole('button',{name:/Лид 0/}).count(),0);
+      }
+      phase='unconfirmed';await page.evaluate(()=>crmAct('tools'));
+      await summary.getByText('бот: не подтверждено',{exact:true}).waitFor();
+      phase='legacy';await page.evaluate(()=>crmAct('tools'));
+      await summary.locator('.crm-hero-val').getByText(/500 USD/).waitFor();
+      phase='empty';await page.evaluate(()=>crmAct('tools'));
+      await bar.getByRole('button',{name:'Лид 0',exact:true}).waitFor();
+      assert.equal(await summary.textContent(),'');
+      console.log(width,'GREEN malformed pipeline receipts rejected; valid legacy and zero receipts retained');
     }
     assert.deepEqual(errors,[]);
     await page.close();
