@@ -72,3 +72,84 @@ for(const width of [320,390]) test(width+'px: scheduled read rejects inconsisten
   assert.deepEqual(reads,Array(17).fill(['GET','?limit=200&channel_id=101']));
   assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
 });
+
+for(const width of [320,390]) test(width+'px: scheduled preview retires on owner proof change',async t=>{
+  const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  t.after(()=>p.close());p.setDefaultTimeout(6000);
+  const pending=[],writes=[],errors=[];
+  let token=0;
+  const next=async()=>{for(let i=0;i<450&&!pending.length;i++)await new Promise(r=>setTimeout(r,10));assert.ok(pending.length,'expected scheduled read');return pending.shift();};
+  const row=(text,id=101)=>({id:1,channel_id:id,title:'Fixture',slot_at:'2030-01-01T00:00:00Z',text});
+  p.on('pageerror',e=>errors.push(e.message));
+  await p.route('**/*',async r=>{
+    const req=r.request(),u=new URL(req.url()),route=u.pathname;
+    if(u.hostname!=='fixture.invalid')return r.abort();
+    if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
+    if(route==='/api/miniapp/auth')return r.fulfill({json:{token:'fixture-token-'+(++token),user_id:1}});
+    if(route==='/api/miniapp/channels/scheduled_posts'){
+      await new Promise(resolve=>pending.push({channel:u.searchParams.get('channel_id'),auth:req.headers().authorization,
+        reply:async(json,status=200)=>{await r.fulfill({json,status});resolve();}}));return;
+    }
+    if(route.startsWith('/api/')){
+      if(req.method()!=='GET'&&!['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route))writes.push(route);
+      return r.fulfill({json:{ok:true,rows:[],items:[],stats:{},accounts:[],bots:[],channels:[],sessions:[],total:0}});
+    }
+    const f=path.resolve(temp,route.replace(/^\/miniapp\//,'')||'index.html');
+    if(!f.startsWith(temp+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile())return r.fulfill({status:404});
+    return r.fulfill({path:f});
+  });
+  await p.addInitScript(width=>{
+    if(window!==window.top)return;
+    window.__lzNoIdle=true;const noop=()=>{};
+    const wa={initData:'fixture-A',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},platform:'android',version:'8.0',
+      ready:noop,expand:noop,onEvent:noop,offEvent:noop,setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
+      HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},BackButton:{show:noop,hide:noop,onClick:noop}};
+    Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+  },width);
+  await p.goto('https://fixture.invalid/miniapp/');
+  await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+  await p.waitForFunction(()=>window.__appBooted===true);
+  const modal=p.locator('#mo-ch-sched');
+  const change=async label=>p.evaluate(label=>{tg.initData='fixture-'+label;TK='fixture-proof-'+label;_deviceProof=_editorProof();window.dispatchEvent(new Event('focus'));},label);
+  await p.evaluate(()=>openChScheduled([101]));
+  const first=await next();assert.equal(first.channel,'101');
+  await change('B');
+  await first.reply({ok:true,items:[row('PRIVATE-LATE-A')],total:1});
+  await p.waitForTimeout(150);
+  assert.doesNotMatch(await modal.textContent()||'',/PRIVATE-LATE-A/);
+  await modal.getByText('Сеанс изменился. Откройте окно заново.').waitFor();
+  assert.equal(await modal.locator('#csBtn').count(),0);
+  assert.equal(await modal.getByRole('button',{name:/Снять ещё не вышедшие/}).count(),0);
+  await p.evaluate(()=>openChScheduled([102]));
+  let fresh=await next();assert.equal(fresh.channel,'102');
+  await fresh.reply({ok:true,items:[row('PRIVATE-PAINTED-B',102)],total:1});
+  await modal.getByText('PRIVATE-PAINTED-B',{exact:true}).waitFor();
+  await change('C');
+  assert.doesNotMatch(await modal.textContent()||'',/PRIVATE-PAINTED-B/);
+  await modal.getByText('Сеанс изменился. Откройте окно заново.').waitFor();
+  assert.equal(await modal.getByRole('button',{name:/Снять ещё не вышедшие/}).count(),0);
+  // Same proof may renew its token without retiring the mounted read.
+  await p.evaluate(()=>openChScheduled([103]));
+  let expired=await next();await expired.reply({error:'Expired'},401);
+  let renewed=await next();assert.equal(renewed.channel,'103');assert.notEqual(renewed.auth,expired.auth);
+  await renewed.reply({ok:true,items:[row('FRESH-C',103)],total:1});
+  await modal.getByText('FRESH-C',{exact:true}).waitFor();
+  // Closing/reopening targets or retrying same attached box invalidates old receipts.
+  await p.evaluate(()=>{window.oldSched=loadChScheduled(103,'csUpcoming');});
+  const old=await next();
+  await p.evaluate(()=>{window.newSched=loadChScheduled(103,'csUpcoming');});
+  const newer=await next();
+  await newer.reply({ok:true,items:[row('LATEST-C',103)],total:1});
+  await p.evaluate(()=>window.newSched);
+  await old.reply({error:'STALE-ERROR-C'},400);
+  await p.evaluate(()=>window.oldSched);
+  assert.match(await modal.textContent(),/LATEST-C/);assert.doesNotMatch(await modal.textContent(),/STALE-ERROR-C/);
+  await p.evaluate(()=>{window.closedSched=loadChScheduled(103,'csUpcoming');closeModal('mo-ch-sched');openChScheduled([104]);});
+  const closed=await next(),opened=await next();assert.equal(opened.channel,'104');
+  await opened.reply({ok:true,items:[],total:0});
+  await modal.getByText('Пока ничего не стоит.').waitFor();
+  await closed.reply({ok:true,items:[row('DETACHED-C',103)],total:1});
+  await p.evaluate(()=>window.closedSched);
+  assert.doesNotMatch(await modal.textContent(),/DETACHED-C/);
+  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+});

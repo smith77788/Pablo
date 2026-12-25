@@ -144,3 +144,84 @@ async def test_background_stages_continue_without_logging_private_exception(monk
     assert calls == ["digest", "graph", "agents", "core"]
     assert PRIVATE not in caplog.text
     assert not any(r.exc_info for r in caplog.records if r.name == ai.log.name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("period", "manual", "public_profile"), [
+    ("daily", False, True), ("weekly", False, True),
+    ("daily", True, True), ("daily", False, False),
+])
+async def test_new_digest_does_not_copy_unproven_kb_titles(
+        migrated_local_dsn, period, manual, public_profile):
+    from services import community_society as soc
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=4) as pool:
+        cid = await seed(pool)
+        if not public_profile:
+            await pool.execute("UPDATE cb_members SET visibility='admins' WHERE community_id=$1", cid)
+        # An active article may be private, pending, or have a positive ID
+        # that refers to a different revision/audience. None proves the
+        # current title is approved for the digest destination.
+        for title, mid in [
+            ("SYNTHETIC_PRIVATE_KB_UNPUBLISHED", None),
+            ("SYNTHETIC_PRIVATE_KB_RESERVED", -1),
+            ("SYNTHETIC_KB_PRIOR_POSITIVE_ID", 112233),
+            ("SYNTHETIC_KB_ORIGINAL_TITLE", 112234),
+        ]:
+            article = await soc.kb_save(pool, cid, {"title": title, "body": "Synthetic body"})
+            await pool.execute("UPDATE cb_kb_articles SET tg_message_id=$2 WHERE id=$1", article["id"], mid)
+            if mid == 112234:
+                edited = await soc.kb_save(pool, cid, {"id": article["id"], "title": "SYNTHETIC_KB_EDITED_PRIVATE",
+                                                 "body": "Synthetic edited body", "section_key": "changed"})
+                assert edited["tg_message_id"] == mid
+        before = [dict(r) for r in await pool.fetch(
+            "SELECT * FROM cb_kb_articles WHERE community_id=$1 ORDER BY id", cid)]
+        com = await cb.get_community(pool, OWNER, cid)
+        draft = await ai.build_digest(pool, com, period, manual=manual)
+        if public_profile:
+            assert draft is not None and "VISIBLE_PUBLIC_PROFILE" in draft["body"]
+            assert "SYNTHETIC_KB_" not in draft["body"] and "SYNTHETIC_PRIVATE_KB_" not in draft["body"]
+            assert await pool.fetchval("SELECT body FROM cb_ai_drafts WHERE id=$1", draft["id"]) == draft["body"]
+        else:
+            assert draft is None
+            assert await pool.fetchval("SELECT count(*) FROM cb_ai_drafts WHERE community_id=$1", cid) == 0
+        after = [dict(r) for r in await pool.fetch(
+            "SELECT * FROM cb_kb_articles WHERE community_id=$1 ORDER BY id", cid)]
+        assert after == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_confirmed", [False, True])
+async def test_digest_listing_requires_saved_prior_receipt(migrated_local_dsn, has_confirmed):
+    from services import community_society as soc
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=4) as pool:
+        cid = await seed(pool)
+        await pool.execute("UPDATE cb_members SET visibility='admins' WHERE community_id=$1", cid)
+        foreign = await pool.fetchval("INSERT INTO cb_communities(owner_id,tg_chat_id) VALUES($1,-923712) RETURNING id", OWNER)
+        cases = [
+            ("UNCONFIRMED_PENDING_SEND", "published", None, cid),
+            ("UNCONFIRMED_ZERO_ID", "published", 0, cid),
+            ("UNCONFIRMED_NEGATIVE_ID", "published", -1, cid),
+            ("EXCLUDED_APPROVED", "approved", 444, cid),
+            ("EXCLUDED_REJECTED", "rejected", 445, cid),
+            ("EXCLUDED_CLOSED", "closed", 446, cid),
+            ("FOREIGN_CONFIRMED", "published", 447, foreign),
+        ]
+        if has_confirmed:
+            cases.append(("SAVED_PRIOR_LISTING", "published", 448, cid))
+        for title, status, mid, community_id in cases:
+            row = await soc.create_listing(pool, community_id, "offer", title=title, status=status)
+            await pool.execute("UPDATE cb_listings SET tg_message_id=$2 WHERE id=$1", row["id"], mid)
+        before = [dict(r) for r in await pool.fetch("SELECT * FROM cb_listings ORDER BY id")]
+        com = await cb.get_community(pool, OWNER, cid)
+        draft = await ai.build_digest(pool, com, "daily")
+        if has_confirmed:
+            assert draft is not None
+            assert "SAVED_PRIOR_LISTING" in draft["body"]
+            for title, _, _, _ in cases:
+                if title != "SAVED_PRIOR_LISTING":
+                    assert title not in draft["body"]
+            assert "Новые предложения" not in draft["body"]
+        else:
+            assert draft is None
+            assert await pool.fetchval("SELECT count(*) FROM cb_ai_drafts WHERE community_id=$1", cid) == 0
+        assert [dict(r) for r in await pool.fetch("SELECT * FROM cb_listings ORDER BY id")] == before

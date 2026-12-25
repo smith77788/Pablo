@@ -446,8 +446,8 @@ async def create_manual_draft(pool: asyncpg.Pool, community_id: int, *, kind: st
 async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
                        manual: bool = False) -> Optional[dict[str, Any]]:
     """Дайджест за день или неделю — из РЕАЛЬНЫХ событий сообщества: новые
-    участники с профилями, опубликованные предложения и вакансии, новые
-    материалы базы, активные разделы. Пустой период — дайджеста нет (None):
+    участники с публичными профилями, опубликованные предложения и вакансии,
+    активные разделы. Пустой период — дайджеста нет (None):
     пустой дайджест — шум, а не ценность."""
     days = 1 if period == "daily" else 7
     cid = com["id"]
@@ -460,12 +460,17 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
            WHERE community_id=$1 AND joined_at > $2 AND in_chat AND NOT banned
              AND visibility='public' AND (specialization<>'' OR company<>'')
            ORDER BY joined_at DESC LIMIT 10""", cid, since)
+    # 'published' is also the pre-send claim. A positive ID confirms a
+    # prior accepted publication of this immutable listing title, but not a
+    # new send in this period: updated_at also changes on reapproval.
     listings = await pool.fetch(
-        """SELECT kind, title FROM cb_listings WHERE community_id=$1 AND status='published' AND updated_at > $2
-           ORDER BY updated_at DESC LIMIT 12""", cid, since)
-    kb = await pool.fetch(
-        "SELECT title FROM cb_kb_articles WHERE community_id=$1 AND updated_at > $2 AND status='active' LIMIT 8",
-        cid, since)
+        """SELECT kind, title FROM cb_listings WHERE community_id=$1 AND status='published'
+           AND tg_message_id > 0 AND updated_at > $2 ORDER BY updated_at DESC LIMIT 12""", cid, since)
+    # A knowledge-base article may contain restricted information. Even a
+    # positive Telegram message ID is not a receipt for the current title,
+    # revision or destination (kb_save retains it across edits). Do not copy
+    # KB titles or counts into new publishable digests without that proof.
+    # Keep the articles and their explicit publication workflow unchanged.
     from services import community_builder as cb
     threads = await cb.section_threads(pool, cid)
     by_thread = {int(r["thread_id"]): int(r["m"] or 0) for r in await pool.fetch(
@@ -481,7 +486,7 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
             if n:
                 active_secs.append((n, f"{s.get('emoji', '')} {s['title']}".strip()))
     active_secs.sort(reverse=True)
-    if not (new_members or listings or kb or active_secs):
+    if not (new_members or listings or active_secs):
         return None
     s = merge_settings(com.get("ai_settings"))
     # Дайджест печатается на языке раздела, куда он уйдёт.
@@ -503,10 +508,6 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
             who = r["full_name"] or ("@" + r["username"] if r["username"] else ci.t(lg, "digest_member"))
             what = ", ".join(x for x in (r["specialization"], r["company"]) if x)
             lines.append(f"• {who} — {what}")
-        lines.append("")
-    if kb:
-        lines.append("## " + ci.t(lg, "digest_kb").rstrip(":"))
-        lines += [f"• {r['title']}" for r in kb]
         lines.append("")
     lines.append(ci.t(lg, "digest_footer"))
     msk = datetime.now(_MSK)

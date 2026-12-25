@@ -8,18 +8,22 @@ if(start<0 || end<0) throw Error('Function not found');
 async function check(source) {
   const results=[];
   const box={innerHTML:''};
+  const scope={token:'fixture',proof:'proof'};
+  const view={scope,chId:101,box,modal:{classList:{contains:()=>true}}};
   const row=i=>({id:i,channel_id:101,title:'Fixture',slot_at:'2030-01-01T00:00:00Z',text:'Synthetic '+i});
   let receipt;
   let calls=[];
   let retry;
-  const make = new Function('document','api','errHtml','errRu','retryCall','num','esc','_cmWhen', source+'\nreturn loadChScheduled;');
-  const load=make({getElementById:()=>box},async (...args)=>{calls.push(args); if(receipt instanceof Error) throw receipt; return receipt;},(message,token)=>'ERR '+message+' '+token,(_,fallback)=>fallback,(fn,...args)=>{retry={fn,args};return 'RETRY';},String,String,String);
+  const make = new Function('document','api','errHtml','errRu','retryCall','num','esc','_cmWhen',
+    '_chScheduledView','_editorAuth','_deviceProof','TK', source+'\nreturn loadChScheduled;');
+  const load=make({getElementById:()=>box},async (...args)=>{calls.push(args); if(receipt instanceof Error) throw receipt; return receipt;},(message,token)=>'ERR '+message+' '+token,(_,fallback)=>fallback,(fn,...args)=>{retry={fn,args};return 'RETRY';},String,String,String,view,()=>scope,'proof','fixture');
   async function test(name,payload,expected) {
     calls=[]; retry=undefined; box.innerHTML=''; receipt=payload;
     try {
       await load(101,'fixture');
       const actual=box.innerHTML;
-      if(calls.length!==1 || calls[0].length!==1 || calls[0][0]!=='/api/miniapp/channels/scheduled_posts?limit=200&channel_id=101') throw Error('unexpected request');
+      if(calls.length!==1 || calls[0].length!==2 || calls[0][1].editorScope!==scope ||
+         !calls[0][1].editorActive() || calls[0][0]!=='/api/miniapp/channels/scheduled_posts?limit=200&channel_id=101') throw Error('unexpected request');
       if(expected==='error') {
         if(!actual.startsWith('ERR ') || !actual.includes('RETRY') || actual.includes('clearChScheduled') || actual.includes('Пока ничего не стоит.')) throw Error('unexpected render: '+actual.slice(0,150));
         if(retry.fn!=='loadChScheduled' || JSON.stringify(retry.args)!=='[101,"fixture"]') throw Error('bad retry scope');
