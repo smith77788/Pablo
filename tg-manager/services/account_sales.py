@@ -379,10 +379,11 @@ async def _mark_human_took_over(pool, owner_id: int, account_id: int,
     key = account_key(account_id)
     await pool.execute(
         "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-        "  handed_off, handed_off_at, stage) "
+        "  handed_off, handed_off_at, stage, assigned_user_id) "
         "VALUES ($1, $2, $3, (SELECT id FROM bot_sales_personas WHERE account_id=$4 "
-        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff') "
+        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff', $3) "
         "ON CONFLICT (bot_id, customer_chat_id) DO UPDATE SET handed_off=TRUE, "
+        "  assigned_user_id=COALESCE(bot_sales_dialogs.assigned_user_id, $3), "
         "  handed_off_at=COALESCE(CASE WHEN bot_sales_dialogs.handed_off "
         "    THEN bot_sales_dialogs.handed_off_at END, now()), "
         "  stage='handoff', last_at=now() "
@@ -885,7 +886,7 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
                 pool, account_key(account_id), int(owner_id), customer, text,
                 username=(getattr(sender, "username", None) or ""),
                 name=_display_name(sender), persona=persona)
-            if res and res.get("silent") and res.get("forward_to_staff"):
+            if res and res.get("forward_to_staff"):
                 # Диалог у человека: сообщение клиента — в тему его сделки, ответ
                 # оттуда уйдёт клиенту от имени аккаунта (services/sales_desk).
                 await _forward_to_deal_topic(pool, bot, owner_id, account_id, customer,

@@ -156,9 +156,14 @@ def should_consider(text: str, *, settings: dict[str, Any], bot_username: str,
 
 def _rate_ok(chat_id: int, user_id: int, now: Optional[float] = None) -> bool:
     now = now if now is not None else time.monotonic()
-    if now - _chat_at.get(chat_id, 0.0) < CHAT_COOLDOWN:
+    # Нет записи — ответа ещё не было. Отсчёт от 0.0 молча глушил живые ответы,
+    # пока часы monotonic (время с загрузки машины) меньше паузы: свежий
+    # контейнер или CI-раннер первые 90 секунд не отвечал никому.
+    last_chat = _chat_at.get(chat_id)
+    if last_chat is not None and now - last_chat < CHAT_COOLDOWN:
         return False
-    if now - _user_at.get((chat_id, user_id), 0.0) < USER_COOLDOWN:
+    last_user = _user_at.get((chat_id, user_id))
+    if last_user is not None and now - last_user < USER_COOLDOWN:
         return False
     hits = [t for t in _hour_hits.get(chat_id, ()) if now - t < 3600.0]
     if len(hits) >= HOURLY_CAP:

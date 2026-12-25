@@ -1268,6 +1268,8 @@ POST /api/miniapp/account/add/session_file
 POST /api/miniapp/account/add/tdata
 POST /api/miniapp/account/{acc_id}/action/{act}
 POST /api/miniapp/account/{acc_id}/business_bot
+POST /api/miniapp/account/{acc_id}/business_bot/off
+POST /api/miniapp/account/{acc_id}/business_bot/scope
 POST /api/miniapp/account/{acc_id}/check
 POST /api/miniapp/account/{acc_id}/check_restriction
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send
@@ -1371,6 +1373,7 @@ POST /api/miniapp/cb/community/{cid}/agent/{key}/run
 POST /api/miniapp/cb/community/{cid}/agent_action/{aid}
 POST /api/miniapp/cb/community/{cid}/ai/digest
 POST /api/miniapp/cb/community/{cid}/ai/draft
+POST /api/miniapp/cb/community/{cid}/ai/draft/{did}/cover
 POST /api/miniapp/cb/community/{cid}/ai/draft/{did}/publish
 POST /api/miniapp/cb/community/{cid}/ai/draft/{did}/reject
 POST /api/miniapp/cb/community/{cid}/ai/generate

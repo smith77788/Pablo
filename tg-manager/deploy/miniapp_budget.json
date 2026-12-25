@@ -116,8 +116,8 @@
   "screens/resource_lab.js": 6100,
   "screens/resource_passport.js": 6367,
   "screens/retention.js": 3144,
- "screens/sales_autopilot.js": 6675,
- "screens/sales_manager.js": 32942,
+  "screens/sales_autopilot.js": 6675,
+  "screens/sales_manager.js": 32942,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
   "screens/spaces.js": 16680,
@@ -137,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1244100
+ "total": 1248000
 }

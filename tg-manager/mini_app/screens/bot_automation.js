@@ -39,7 +39,14 @@ async function openBotAutomation(botId) {
 function botAutoRender(syncOnly) {
   const state = window.__botAuto, data = state?.data;
   if (!data) return;
-  const label = (list, key) => (list || []).find(item => item.key === key)?.label || key;
+  // Незнакомый ключ называется как есть, но ОТСУТСТВИЕ ключа — это «не
+  // указано», а не слово «undefined» на экране: живой обход читал строку
+  // «Когда: undefined / Что сделать: undefined» как название правила.
+  const label = (list, key, blank) => {
+    const k = oneOf(key);
+    if (!k) return blank || 'не указано';
+    return (list || []).find(item => item.key === k)?.label || k;
+  };
   if (!syncOnly) {
     const bot = data.bot || {}, rules = data.rules || [];
     const title = bot.username ? '@' + bot.username : (bot.first_name || 'Бот #' + state.botId);
@@ -53,8 +60,10 @@ function botAutoRender(syncOnly) {
       return '<div class="li" style="cursor:default;align-items:flex-start"><div class="li-body">' +
         '<div class="li-name">' + UI.esc(rule.name || 'Правило #' + rule.id) + '</div>' +
         '<span class="badge ' + (rule.is_active ? 'b-gr">Работает' : 'b-gy">Выключено') + '</span>' +
-        '<div class="li-sub">Когда: ' + UI.esc(label(data.triggers, rule.trigger_type) + (rule.trigger_value ? ': ' + rule.trigger_value : '')) + '</div>' +
-        '<div class="li-sub">Что сделать: ' + UI.esc(label(data.actions, rule.action_type) + ': ' + value) + '</div>' +
+        '<div class="li-sub">Когда: ' + UI.esc(label(data.triggers, rule.trigger_type, 'событие не указано')
+          + (rule.trigger_value ? ': ' + rule.trigger_value : '')) + '</div>' +
+        '<div class="li-sub">Что сделать: ' + UI.esc(label(data.actions, rule.action_type, 'действие не указано')
+          + (value ? ': ' + value : '')) + '</div>' +
         '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
         (data.can_edit || rule.is_active ? btn(rule.is_active ? 'Выключить' : 'Включить', 'active', rule.id, rule.is_active ? 0 : 1) : '') +
         btn('Удалить', 'delete', rule.id, 0) + '</div></div></div>';
@@ -158,6 +167,18 @@ async function botAutoDo(kind, ruleId, arg) {
 
 // «Что пишут боту»: самые частые слова в сообщениях подписчиков (keyword_stats
 // копит auto_responder). Раньше — только в боте (SEO → Ключевые слова).
+// Сколько слов уходит в буфер: описание бота — 120 знаков, ответы длиннее,
+// но список из сотни слов в них не вставляют. Потолок назван на кнопке.
+const BOT_WORDS_COPY_MAX = 30;
+let _BW_WORDS = [];
+function _bwCopyCount() { return Math.min(_BW_WORDS.length, BOT_WORDS_COPY_MAX); }
+// Копировать одно слово по касанию строки: его ищут в переписке руками.
+async function botWordsCopy() {
+  const list = _BW_WORDS.slice(0, BOT_WORDS_COPY_MAX);
+  if (!list.length) { toast('Пока нечего копировать'); return; }
+  await copyToClipboard(list.join(', '), 'Слова скопированы');
+}
+
 async function openBotWords(botId) {
   const id = Number(botId);
   if (!Number.isSafeInteger(id) || id <= 0) return;
@@ -185,9 +206,18 @@ async function openBotWords(botId) {
       return;
     }
     const words = d.words || [], top = words[0]?.count || 1;
+    // Экран советовал «добавьте популярные слова в описание бота», но сделать
+    // с ними на экране было нечего: ни одной кнопки — владелец переписывал
+    // слова глазами в другое окно. Список кладётся в буфер одной кнопкой, по
+    // убыванию частоты и без чисел: его вставляют в описание и в ответы.
+    _BW_WORDS = words.map(w => String(w && w.word || '')).filter(Boolean);
     body.innerHTML = UI.block(title,
       '<p>Самые частые слова в сообщениях подписчиков. Добавьте популярные в описание бота и ответы: так его легче найти и понять.</p>' +
-      UI.stats([{label:'Разных слов', value:d.total_words}, {label:'Упоминаний', value:d.total_mentions}])) +
+      UI.stats([{label:'Разных слов', value:d.total_words}, {label:'Упоминаний', value:d.total_mentions}]) +
+      (_BW_WORDS.length
+        ? UI.button('📋 Скопировать ' + _bwCopyCount() + ' '
+            + plural(_bwCopyCount(), 'слово', 'слова', 'слов'), 'botWordsCopy')
+        : '')) +
       (words.length ? UI.block('Чаще всего', '<div class="lst">' + words.map(w =>
         '<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">' + UI.esc(w.word) + '</div>' +
         '<div style="height:6px;border-radius:3px;background:var(--bg2);margin-top:6px"><div style="height:6px;border-radius:3px;background:var(--accent,#2481cc);width:' +
