@@ -18476,7 +18476,7 @@ async function openGpDetail(planId, planName, more = false) {
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
       ${d.rollout?.length ? `<div class="card">
-        <strong>Задание: ${d.rollout.reduce((n,w)=>n+Number(w.targets),0).toLocaleString('ru-RU')} каналов · ${d.rollout.length} партий</strong>
+        <strong>Задание: ${exactNum(d.rollout.reduce((n,w)=>n+(Number(w.targets)||0),0))} каналов · ${d.rollout.length} партий</strong>
         <select class="inp" aria-label="Партия задания" style="min-height:44px" onchange="openGpDetail(this.value,this.selectedOptions[0].textContent)">
           ${d.rollout.filter(w=>_gpOperationId(w.id)).map(w=>`<option value="${w.id}" ${String(w.id)===String(planId)?'selected':''}>
           Партия ${Number(w.wave)} · ${num(w.targets)} · ${esc(stb(w.status)[1])}</option>`).join('')}
@@ -19372,6 +19372,15 @@ function num(v) {
 function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' : ''; }
 
 // Счётчик над списком каналов: «1 каналов» и «3 каналов» не склонялись.
+// Точное число, со всеми разрядами: цена, оборот, население. `num` для
+// таких мест не годится — он сокращает (12,8К), а в цене сокращение это
+// потеря. Не число — прочерк, а не «NaN»: сырой `Number(x).toLocaleString`
+// печатал NaN на пустой цене и на цене строкой.
+function exactNum(v, miss) {
+  const n = Number(v);
+  if (v === null || v === undefined || v === '' || !isFinite(n)) return miss === undefined ? '—' : miss;
+  return n.toLocaleString('ru-RU');
+}
 function plural(n, one, few, many) {
   n = Math.abs(Math.trunc(Number(n) || 0));
   const d = n % 10, h = n % 100;

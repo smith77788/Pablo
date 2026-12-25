@@ -475,7 +475,7 @@ function crmAct(op, a, b) {
   // сообщения» — клиент сам просил сообщить; написать можно из чата клиента.
   function wishesHtml(list) {
     if (!list.length) return '';
-    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Просил, а у вас нет</h3> <ul style="list-style:none;padding:0;margin:0">${list.map(w => `<li style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--sep)"> <div style="flex:1;min-width:0">${esc(w.item)}${w.want_price ? ' · хочет за ' + esc(Number(w.want_price).toLocaleString('ru-RU')) : ''}
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Просил, а у вас нет</h3> <ul style="list-style:none;padding:0;margin:0">${list.map(w => `<li style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--sep)"> <div style="flex:1;min-width:0">${esc(w.item)}${w.want_price ? ' · хочет за ' + esc(exactNum(w.want_price)) : ''}
           <div style="font-size:var(--fs-xs);color:var(--hint)">${esc(w.kind_label)}${w.notify ? ' · ждёт сообщения' : ''}</div></div> <button type="button" class="btn btn-s" style="min-height:40px;padding:6px 10px" aria-label="Действия с желанием"
           onclick="crmAct('wish',${Number(w.id)},this)">⋯</button></li>`).join('')}</ul>`;
   }

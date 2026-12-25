@@ -1216,12 +1216,11 @@ async function launchSelfPromo(id,btn) {
   let msg;
   // Числа здесь — точные, без сокращений num(): «1,0К людям» в подтверждении
   // необратимой рассылки скрывает ровно то, ради чего его показывают.
-  const exact = n => Number(n).toLocaleString('ru-RU');
   if (aud && aud.people) {
-    msg = `Разослать ${exact(aud.will_send)} ${plural(aud.will_send,'человеку','людям','людям')}`
-        + (aud.bots ? `, подписанным на ${exact(aud.bots)} ${plural(aud.bots,'вашего бота','ваших ботов','ваших ботов')}` : '')
+    msg = `Разослать ${exactNum(aud.will_send)} ${plural(aud.will_send,'человеку','людям','людям')}`
+        + (aud.bots ? `, подписанным на ${exactNum(aud.bots)} ${plural(aud.bots,'вашего бота','ваших ботов','ваших ботов')}` : '')
         + '?\n\nСообщение придёт им в личку от имени бота. Отозвать рассылку нельзя.'
-        + (aud.people > aud.cap ? `\n\nВсего подписчиков ${exact(aud.people)}, за один запуск уйдёт не больше ${exact(aud.cap)}.` : '');
+        + (aud.people > aud.cap ? `\n\nВсего подписчиков ${exactNum(aud.people)}, за один запуск уйдёт не больше ${exactNum(aud.cap)}.` : '');
   } else if (aud) {
     msg = 'Подписчиков у ваших ботов сейчас нет — рассылать некому. Всё равно поставить в очередь?';
   } else {
@@ -1231,7 +1230,7 @@ async function launchSelfPromo(id,btn) {
   btn.disabled=true; btn.textContent='…';
   try {
     const r = await api(`/api/miniapp/self_promo/${id}/launch`,{method:'POST'});
-    toast(r.recipients ? `🚀 Рассылка запущена: ${exact(r.recipients)} ${plural(r.recipients,'получатель','получателя','получателей')}`
+    toast(r.recipients ? `🚀 Рассылка запущена: ${exactNum(r.recipients)} ${plural(r.recipients,'получатель','получателя','получателей')}`
                        : '🚀 Рассылка запущена');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
   finally { btn.disabled=false; btn.textContent='▶ Разослать'; }

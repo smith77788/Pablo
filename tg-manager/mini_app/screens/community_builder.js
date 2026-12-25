@@ -1252,7 +1252,7 @@ async function cbPaneMarket() {
   if (!(d.items || []).length) h += '<div class="empty">Пусто. Участники публикуют командами /offer, /request, /job, /cv, /project, /partner — публикации приходят сюда на проверку.</div>';
   for (const l of d.items || []) {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(l.kind_label)}: ${esc(l.title)}</div>` +
-      `<div class="row-sub">${esc(l.status_label)}${l.category ? ' · ' + esc(l.category) : ''}${l.price != null ? ' · ' + Number(l.price).toLocaleString('ru-RU') + ' ₽' : ''} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
+      `<div class="row-sub">${esc(l.status_label)}${l.category ? ' · ' + esc(l.category) : ''}${l.price != null ? ' · ' + exactNum(l.price) + ' ₽' : ''} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
       (l.body ? `<div style="white-space:pre-wrap;margin-top:4px">${esc(l.body)}</div>` : '') +
       (l.reject_reason ? `<div style="color:var(--orange)">${esc(l.reject_reason)}</div>` : '') + '</div>' +
       (['pending', 'approved'].includes(l.status) ? `<div>${UI.button('✅ Опубликовать', 'cbListingApprove', l.id)} ${UI.button('❌ Отклонить', 'cbListingReject', l.id)}</div>` : '') +
@@ -1296,7 +1296,7 @@ async function cbPaneExchange() {
   let h = UI.stats([
     {ico: '🔁', label: 'В работе', value: s.open ?? 0},
     {ico: '✅', label: 'Завершено', value: s.completed ?? 0, sub: s.completion_rate != null ? Math.round(s.completion_rate * 100) + '% доводят до конца' : ''},
-    {ico: '💰', label: 'Оборот, ₽', value: Number(s.volume_rub || 0).toLocaleString('ru-RU'), sub: 'по завершённым, со слов сторон'},
+    {ico: '💰', label: 'Оборот, ₽', value: exactNum(s.volume_rub || 0), sub: 'по завершённым, со слов сторон'},
     {ico: '⭐', label: 'Средняя оценка', value: s.avg_rating ?? '—', sub: (s.reviews || 0) + ' отзывов'},
     {ico: '⚖️', label: 'Споров открыто', value: s.disputes_open ?? 0},
   ]);
@@ -1307,7 +1307,7 @@ async function cbPaneExchange() {
   if (!d.orders.length) h += '<div class="empty">Заказов в этом срезе нет.</div>';
   d.orders.forEach((o, i) => {
     h += `<div class="row"><div class="row-body"><div class="row-title">№${o.id} · ${esc(o.title)} · ${esc(o.status_label)}</div>` +
-      `<div class="row-sub">${esc(o.buyer_name || o.buyer_tg)} → ${esc(o.seller_name || o.seller_tg)} · ${o.price != null ? Number(o.price).toLocaleString('ru-RU') + ' ' + esc(o.currency) : 'цена по договорённости'} · ${_cbDate(o.updated_at)}` +
+      `<div class="row-sub">${esc(o.buyer_name || o.buyer_tg)} → ${esc(o.seller_name || o.seller_tg)} · ${o.price != null ? exactNum(o.price) + ' ' + esc(o.currency) : 'цена по договорённости'} · ${_cbDate(o.updated_at)}` +
       (o.status === 'disputed' && o.dispute_reason ? `<br>⚖️ Причина спора: ${esc(o.dispute_reason)}` : '') + '</div>' +
       `<div>${UI.button('📜 История', 'cbOrderOpen', i)}` +
       (o.status === 'disputed' ? ' ' + Object.entries(d.resolutions || {}).map(([k, l]) => UI.button(l, 'cbOrderResolve', i, k)).join(' ') : '') +

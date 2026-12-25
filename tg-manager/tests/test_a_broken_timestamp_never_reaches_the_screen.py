@@ -81,3 +81,36 @@ def test_the_screens_do_not_format_dates_by_hand():
     assert not found, (
         f"голых разборов времени: {len(found)} — печатать дату должен `dt`, "
         "иначе «Invalid Date» возвращается на экран")
+
+
+# ── Та же болезнь у чисел ───────────────────────────────────────────────
+# Цена, оборот и население печатались сырым `Number(x).toLocaleString`:
+# пустая цена давала «NaN ₽», цена строкой — то же самое. `num` тут не
+# годится, он сокращает: «12,8К ₽» вместо «12 800 ₽».
+
+
+def test_a_price_that_is_not_a_number_shows_a_dash():
+    js = js_function("exactNum") + (
+        "console.log(JSON.stringify(" + json.dumps(["", None, "дорого", float("inf").__str__()])
+        + ".map(v => exactNum(v === 'Infinity' ? Infinity : v))))")
+    for got in _run(js):
+        assert got == "—", f"нечисло напечаталось как {got!r}"
+
+
+def test_a_real_price_keeps_all_its_digits():
+    js = js_function("exactNum") + "console.log(JSON.stringify([exactNum(12800), exactNum('4500'), exactNum(0)]))"
+    big, text, zero = _run(js)
+    assert "12" in big and "800" in big and "К" not in big, f"цена сокращена: {big!r}"
+    assert "4" in text and "500" in text, f"цена строкой не разобрана: {text!r}"
+    assert zero == "0", f"ноль — это ноль, а не {zero!r}"
+
+
+def test_the_prices_do_not_format_themselves():
+    """Храповик: `Number(x).toLocaleString('ru-RU')` на цене не возвращается."""
+    src = miniapp_everything()
+    bad = re.findall(r"Number\((?:[^()]|\([^()]*\))*\)\s*\.toLocaleString\('ru-RU'\)", src)
+    assert re.findall(r"Number\((?:[^()]|\([^()]*\))*\)\s*\.toLocaleString\('ru-RU'\)",
+                      src + "\nNumber(p.price).toLocaleString('ru-RU')"), "мерка слепа"
+    unguarded = [b for b in bad if "|| 0" not in b and "||0" not in b]
+    assert not unguarded, (
+        f"цена печатается сырой: {unguarded} — для точных чисел есть `exactNum`")
