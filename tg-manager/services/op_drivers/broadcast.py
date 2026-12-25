@@ -1150,7 +1150,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=False, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
@@ -1160,6 +1160,7 @@ async def _exec_network_broadcast(
         users = await _w.db.get_unique_network_users(pool, owner_id)
         by_bot: dict = defaultdict(list)
         token_map: dict = {}
+        username_map: dict = {x["bot_id"]: x.get("username") for x in bots_all}
         for u in users:
             by_bot[u["bot_id"]].append(u["user_id"])
             token_map[u["bot_id"]] = u["token"]
@@ -1177,7 +1178,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, bid, token_map[bid], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=username_map.get(bid),
             ):
                 continue
             total_started += 1
@@ -1203,7 +1204,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
@@ -1236,7 +1237,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1

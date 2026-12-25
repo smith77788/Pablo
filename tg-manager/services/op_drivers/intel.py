@@ -110,6 +110,49 @@ async def _exec_compliance_scan(
             "failed": err_count, "summary": head}
 
 
+def parse_journal_row(result: dict, kind: str) -> "tuple[str, str]":
+    """Строка журнала разбора: (статус, текст) по итогу разбора источника.
+
+    Цель разбора — один источник, поэтому и строка одна: что нашли и сколько
+    новых. Обрыв с частью базы — 'partial' (на экране «проверить»), остановка
+    без результата — 'skip', пустой открытый источник — успех с нулём.
+    """
+    found = int(result.get("total_found", 0) or 0)
+    saved = int(result.get("total_saved", 0) or 0)
+    note = str(result.get("note") or "").strip()
+    line = f"{kind}: найдено {found}, новых {saved}" if found else f"{kind}: найдено 0"
+    status = result.get("status", "done")
+    if status == "error":
+        return "error", (result.get("error") or "причина неизвестна")
+    if status == "cancelled":
+        return ("partial", f"остановлен: {line}") if found else ("skip", "остановлен до результата")
+    if result.get("partial"):
+        return "partial", f"оборван: {line}" + (f". {note}" if note else "")
+    if not found:
+        return "ok", "источник открыт, людей не нашлось"
+    return "ok", line
+
+
+async def _journal_parse(pool, op_id: int, source_ref: str, result: dict, kind: str) -> None:
+    """Одна строка журнала на источник разбора (вкладки «Цели» и «Исполнители»)."""
+    status, message = parse_journal_row(result, kind)
+    acc_id = result.get("account_id")
+    if status == "error":
+        await _w._journal_error(pool, op_id, 1, source_ref, message,
+                                where="parse_audience", acc_id=acc_id)
+    elif status == "ok":
+        await _w._journal_done(pool, op_id, 1, source_ref, message, acc_id=acc_id)
+    else:
+        await _w._journal_write(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+            "VALUES($1,1,$2,$3,$4,$5)",
+            int(op_id), source_ref, status, message,
+            (int(acc_id) if acc_id else None),
+            log_ctx=f"[parse_journal op={op_id}]", where="parse_audience",
+        )
+
+
 async def _exec_parse_audience(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -166,6 +209,8 @@ async def _exec_parse_audience(
             result = await _parser.parse_members(pool, owner_id, source_ref, **kw)
     except Exception as exc:
         _w.log.exception("_exec_parse_audience op=%d source=%s", op_id, source_ref)
+        await _w._journal_error(pool, op_id, 1, source_ref,
+                                _parser.explain_parse_error(exc), where="parse_audience")
         return {"status": "failed",
                 "summary": f"⚠️ Разбор {src} не удался: "
                            f"{_html.escape(_parser.explain_parse_error(exc))}"}
@@ -175,6 +220,7 @@ async def _exec_parse_audience(
     status = result.get("status", "done")
     note = result.get("note") or ""
     note_line = f"\n{_html.escape(note)}" if note else ""
+    await _journal_parse(pool, op_id, source_ref, result, kind)
 
     if status == "error":
         return {
