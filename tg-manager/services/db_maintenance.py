@@ -73,6 +73,8 @@ _RETENTION: list[tuple[str, str, str]] = [
     ("va_admin_events", "created_at", "60 days"),
     ("va_admin_plan", "created_at", "60 days"),
     ("va_admin_drafts", "created_at", "90 days"),
+    # Разборы каналов: по ссылке «поделиться» их открывают ещё несколько недель.
+    ("channel_checkups", "created_at", "90 days"),
     # Учёт запросов к ИИ по дням и истёкшие паузы моделей (schema_v239).
     ("llm_usage", "day", "90 days"),
     ("llm_cooldowns", "until", "7 days"),
