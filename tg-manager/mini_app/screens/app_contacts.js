@@ -113,7 +113,7 @@ function vaultBubble(m) {
   const out = m.direction === 'out';
   const media = vaultMediaLine(m);
   const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word${m.deleted?';text-decoration:line-through;opacity:.6':''}">${esc(m.text)}</div>` : '';
-  const time = m.date ? new Date(m.date).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : '';
+  const time = m.date ? dt(m.date, {hour:'2-digit', minute:'2-digit'}) : '';
   const marks = [m.edited?'✏️ изменено':'', m.deleted?'🗑 удалено':''].filter(Boolean).join(' · ');
   const markHtml = marks ? `<div style="font-size:var(--fs-xs);color:${m.deleted?'var(--red)':'var(--hint)'};margin-top:2px">${marks}</div>` : '';
   return `<div style="display:flex;${out?'justify-content:flex-end':''}">
@@ -181,7 +181,7 @@ async function openVaultRecent(kind, more) {
     if (!items.length) { txt('vaultRecentList', empty(kind==='edited'?'✏️':'🗑', 'Пока пусто', kind==='edited'?'Изменённые собеседником сообщения появятся здесь':'Удалённые собеседником сообщения появятся здесь')); return; }
     items.forEach(m => { VAULT_NAMES[m.chat_id] = m.peer_name; });
     txt('vaultRecentList', items.map(m => {
-      const when = m.when ? new Date(m.when).toLocaleString('ru-RU') : '';
+      const when = m.when ? dt(m.when) : '';
       let bodyHtml;
       if (kind === 'edited') {
         bodyHtml = `<div style="font-size:var(--fs-sm);color:var(--hint);text-decoration:line-through">${esc(m.was||'')}</div><div style="font-size:var(--fs-md)">${esc(m.text||m.media_label||'')}</div>`;
@@ -862,7 +862,7 @@ async function openIntentHits(ruleId) {
       return;
     }
     box.innerHTML = back + hits.map(h=>{
-      const when = h.created_at ? new Date(h.created_at).toLocaleString('ru-RU') : '';
+      const when = h.created_at ? dt(h.created_at) : '';
       const act = [h.stage_to?('→ '+(INTENT_STAGE_LABELS[h.stage_to]||h.stage_to)):'',
                    (h.tags_added||[]).length?('🏷 '+h.tags_added.map(esc).join(', ')):''].filter(Boolean).join(' · ');
       return `<div class="li"><div class="li-body">
@@ -1153,7 +1153,7 @@ async function openContactTimeline(id) {
     if (!items.length) { txt('cdBody', jr + empty('📅','Нет событий','Касания появятся здесь: правки, источники, рассылки, ответы и заказы')); return; }
     let html = jr + '<div style="padding:12px 16px">';
     items.forEach(t=>{
-      const date = t.ts ? new Date(t.ts).toLocaleString('ru-RU') : '';
+      const date = t.ts ? dt(t.ts) : '';
       html += `<div style="display:flex;gap:10px;margin-bottom:12px;align-items:flex-start">
         <div style="min-width:20px;text-align:center;font-size:var(--fs-lg)">${t.icon||'•'}</div>
         <div style="flex:1"><div style="font-size:var(--fs-md);color:var(--hint)">${esc(date)}</div><div style="font-size:var(--fs-base);margin-top:2px">${esc(t.title||t.kind||'')}</div>
@@ -1184,7 +1184,7 @@ function contactJourneyHtml(j) {
       ${sub?`<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px;white-space:normal">${sub}</div>`:''}
     </div>`;
   const src = j.source ? esc(j.source.label||'—') : '—';
-  const srcSub = j.source && j.source.at ? esc(new Date(j.source.at).toLocaleDateString('ru-RU')) : '';
+  const srcSub = j.source && j.source.at ? esc(dt(j.source.at,'d')) : '';
   const rc = j.received||{}, rp = j.replied||{}, bt = j.bought||{};
   const camps = (rc.campaigns||[]).slice(0,3).map(esc).join(', ');
   const rev = (bt.revenue||[]).map(r=>esc(r.text)).join(' + ');
@@ -1208,7 +1208,7 @@ async function openContactVersions(id) {
     if (!vers.length) { txt('cdBody', empty('📜','Нет версий','Версии создаются при изменениях')); return; }
     let html = '<div style="padding:12px 16px">';
     vers.forEach(v=>{
-      const date = v.created_at ? new Date(v.created_at).toLocaleString('ru-RU') : '';
+      const date = v.created_at ? dt(v.created_at) : '';
       html += `<div class="li"><div class="li-body"><div class="li-name">v${v.version_num} · ${esc(v.changed_by||'sync')}</div><div class="li-sub">${esc(date)}${v.change_summary?' · '+esc(v.change_summary):''}</div></div>
         <div class="li-right"><button class="btn btn-s" style="padding:4px 10px;font-size:var(--fs-sm)" onclick="rollbackVersion('${id}',${v.version_num})">Откат</button></div></div>`;
     });
@@ -1358,7 +1358,7 @@ async function openContactCRM(id) {
       <button class="btn btn-p" data-main onclick="saveCrmReminder('${id}')" style="width:100%;margin-bottom:12px">⏰ Сохранить напоминание</button>
     </div>`;
     if (crm.next_reminder_at) {
-      html += `<div style="padding:0 16px 8px"><div style="padding:8px 12px;background:rgba(251,191,36,.1);border-radius:8px;font-size:var(--fs-md)">⏰ ${new Date(crm.next_reminder_at).toLocaleString('ru-RU')}${crm.next_reminder_text?' · '+esc(crm.next_reminder_text):''}</div></div>`;
+      html += `<div style="padding:0 16px 8px"><div style="padding:8px 12px;background:rgba(251,191,36,.1);border-radius:8px;font-size:var(--fs-md)">⏰ ${dt(crm.next_reminder_at)}${crm.next_reminder_text?' · '+esc(crm.next_reminder_text):''}</div></div>`;
     }
     // Журнал касаний: кнопка стоит ВСЕГДА, а не только когда журнал непуст.
     // Записывать в него было нечем — ручка POST .../crm/activity была, но её
@@ -1371,7 +1371,7 @@ async function openContactCRM(id) {
       activity.forEach(a=>{
         // Подпись считает сервер (ACTIVITY_LABELS): раньше здесь стояло
         // `activity_type`, то есть владелец читал «call» и «meeting».
-        html += `<div class="li"><div class="li-body"><div class="li-name">${esc(a.activity_label||a.activity_type)}</div><div class="li-sub">${esc(a.description||'')} · ${a.created_at?new Date(a.created_at).toLocaleString('ru-RU'):''}</div></div></div>`;
+        html += `<div class="li"><div class="li-body"><div class="li-name">${esc(a.activity_label||a.activity_type)}</div><div class="li-sub">${esc(a.description||'')} · ${a.created_at?dt(a.created_at):''}</div></div></div>`;
       });
       html += '</div>';
     } else {

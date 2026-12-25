@@ -48,7 +48,7 @@ function _auditTone(a) {
 function infraAuditRowHtml(a) {
   const kind = _auditTone(a);
   const tone = _AUDIT_TONE[kind] || _AUDIT_TONE.fail;
-  const when = a.occurred_at ? new Date(a.occurred_at).toLocaleString('ru-RU') : '';
+  const when = a.occurred_at ? dt(a.occurred_at) : '';
   const short = v => v.length > 64 ? v.slice(0, 63) + '…' : v;
   const sub = [when, a.account_label, a.target].filter(Boolean).map(v => esc(short(String(v)))).join(' · ');
   return `<details><summary class="row tap" style="min-height:44px">
