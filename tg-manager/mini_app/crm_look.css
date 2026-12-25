@@ -16,8 +16,12 @@
 .crm-x .mod-tabs>[aria-selected="true"],.crm-x .mod-tabs>.on,.crm-x .mod-tabs>[aria-pressed="true"]{background:linear-gradient(135deg,var(--accent),var(--purple));color:var(--btn-text);border-color:transparent;box-shadow:0 4px 14px rgba(var(--accent-rgb),.35)}
 
 /* Общие поверхности: списки и кнопки внутри CRM чуть «дороже» */
-.crm-x .lst{background:transparent;border:0;margin:0 12px;display:flex;flex-direction:column;gap:8px}
-.crm-x .lst>.li{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+.crm-x #crmList{background:transparent;border:0;box-shadow:none;overflow:visible;margin:0 12px;display:flex;flex-direction:column;gap:8px}
+.crm-x #crmList>.li{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+.crm-x .lst{border-radius:var(--radius-xl)}
+.crm-x .lst>.row,.crm-x .lst>.li{min-height:56px}
+.crm-x .row-val{font-weight:800}
+.crm-x .sec{padding-top:16px;font-size:var(--fs-md);color:var(--text);font-weight:800}
 .crm-x .btn{border-radius:12px}
 .crm-x .btn-p{background:linear-gradient(135deg,var(--accent),var(--accent-2));box-shadow:0 4px 14px rgba(var(--accent-rgb),.30)}
 .crm-x .badge{border-radius:999px;padding:2px 8px;font-weight:600}
@@ -114,8 +118,35 @@
 .crm-x .crm-client-card details{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:0 12px 8px}
 .crm-x .crm-client-card details .btn{width:100%;margin-top:6px}
 
+/* ── Показатели (Сделки, Воронка денег): плитки с цветной меткой сверху ── */
+.crm-x .kpi-row{gap:8px;padding:8px 16px 8px}
+.crm-x .kpi-card{position:relative;overflow:hidden;text-align:left;padding:12px;border-radius:var(--radius-lg);background:var(--bg2);border:1px solid var(--border);box-shadow:var(--shadow)}
+.crm-x .kpi-card:before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,var(--accent),var(--purple))}
+.crm-x .kpi-val{font-size:22px;font-weight:800}
+.crm-x .kpi-lbl{font-size:var(--fs-sm)}
+.crm-x .seg{border-radius:999px;padding:3px}
+.crm-x .seg-opt{border-radius:999px}
+.crm-x .seg-opt.on{background:linear-gradient(135deg,var(--accent),var(--purple));color:var(--btn-text)}
+
+/* ── Доска сделок: колонка с цветной кромкой этапа, карточка с полосой ── */
+.crm-x .dk-board{gap:12px;padding:8px 16px 18px}
+.crm-x .dk-col{border-radius:var(--radius-xl);box-shadow:var(--shadow);overflow:hidden}
+.crm-x .dk-colhdr{background:var(--st-bg,transparent)!important;border-radius:0!important;border-top:4px solid var(--st,var(--accent));border-bottom:0;padding:12px 12px 10px}
+.crm-x .dk-colname{font-size:var(--fs-lg);font-weight:800}
+.crm-x .dk-cnt{background:var(--st,var(--hint));color:var(--btn-text);font-weight:800}
+.crm-x .dk-sum{font-size:var(--fs-md);font-weight:800;color:var(--text)}
+.crm-x .dk-card{border-left:3px solid var(--st,var(--border));border-radius:14px;box-shadow:var(--shadow);padding:10px 12px}
+.crm-x .dk-name{font-weight:700}
+.crm-x .dk-val{font-size:var(--fs-base);font-weight:800;color:var(--st,var(--text))}
+.crm-x .dk-next{background:linear-gradient(135deg,var(--accent),var(--purple));color:var(--btn-text);border:0;box-shadow:0 4px 12px rgba(var(--accent-rgb),.35)}
+.crm-x .dk-add{background:var(--bg2);box-shadow:var(--shadow)}
+
+/* ── Входящие: разговоры карточками ── */
+.crm-x .ib-row{border-radius:var(--radius);margin:0 0 6px}
+.crm-x .preset-chip{border-radius:999px}
+
 /* ── Остальные экраны модуля: карточки и секции на единой поверхности ── */
-.crm-x .sec,.crm-x .card,.crm-x .ui-stat,.crm-x .ui-section,.crm-x .ui-alert{border-radius:var(--radius-lg);box-shadow:var(--shadow)}
+.crm-x .card,.crm-x .ui-stat,.crm-x .ui-section,.crm-x .ui-alert{border-radius:var(--radius-lg);box-shadow:var(--shadow)}
 .crm-x .ui-stat-val{font-weight:800}
 .crm-x table{border-collapse:separate;border-spacing:0}
 
