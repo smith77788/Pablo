@@ -2151,9 +2151,31 @@ def asked_for_phone(dialog: dict | None) -> bool:
     return False
 
 
+HANDOFF_DEFAULT = ("Передал ваш вопрос человеку, он скоро подключится. "
+                   "А пока могу помочь сам: спрашивайте.")
+
+
 async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                           text: str, *, username: str = "", name: str = "",
                           persona: dict | None = None) -> dict | None:
+    """Ход менеджера; пока диалог ждёт человека, сообщение клиента идёт и ему."""
+    res = await _handle_turn(pool, bot_id, owner_id, chat_id, text, username=username,
+                             name=name, persona=persona)
+    if res and not res.get("silent") and not res.get("handoff"):
+        try:
+            waiting = await pool.fetchval(
+                "SELECT handed_off FROM bot_sales_dialogs WHERE bot_id=$1 "
+                "AND customer_chat_id=$2 AND assigned_user_id IS NULL", int(bot_id), int(chat_id))
+        except Exception:
+            waiting = False
+        if waiting:
+            res["forward_to_staff"] = True
+    return res
+
+
+async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
+                       text: str, *, username: str = "", name: str = "",
+                       persona: dict | None = None) -> dict | None:
     """Полный ход: клиент написал боту → ответ менеджера + побочные действия.
 
     Возвращает None, если у бота нет активной персоны (тогда работает обычный
@@ -2189,7 +2211,9 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # человека). Возврат «silent» гасит и обычные авто-правила.
     # Сообщение сохраняется в истории, а auto_responder пересылает его
     # человеку (services/sales_desk): раньше оно не доходило никуда.
-    if dialog.get("handed_off"):
+    # Пока человек не взял диалог и не ответил (assigned_user_id пуст), менеджер
+    # не молчит: отвечает сам, а сообщение уходит и человеку (просьба 25.12.2026).
+    if dialog.get("handed_off") and dialog.get("assigned_user_id"):
         try:
             await record_customer_message(pool, dialog["id"], text)
         except Exception:
@@ -2275,7 +2299,7 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # позвать человека тонула — бот продолжал отвечать сам.
     has_operator = True
     if actions["handoff"] and has_operator:
-        reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
+        reply = persona.get("handoff_message") or HANDOFF_DEFAULT
         try:
             await append_turn(pool, dialog["id"], text, reply,
                               stage="handoff", handed_off=True)
@@ -2450,9 +2474,19 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # Открытый заказ ведёт и без модели разбор по прайсу и телефону: его не
     # прерываем, владелец всё равно получит заказ.
     ai_down = None if order_id else (meta or {}).get("ai_down")
+    if ai_down and dialog.get("handed_off"):
+        # Диалог уже ждёт человека, а ИИ молчит: второе «зову коллегу» клиенту
+        # ничего не даст — сообщение уходит человеку.
+        try:
+            await record_customer_message(pool, dialog["id"], text)
+        except Exception:
+            log.warning("bsp handle_incoming: сообщение при сбое ИИ не записано")
+        return {"reply": None, "silent": True, "handoff": True, "operator": None,
+                "order_id": None, "channels": [], "persona_id": pid,
+                "forward_to_staff": True}
     if ai_down:
         model_acts["handoff"] = True
-        reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
+        reply = persona.get("handoff_message") or HANDOFF_DEFAULT
     if model_acts["handoff"] and has_operator and not order_confirmed:
         try:
             await append_turn(pool, dialog["id"], text, reply,

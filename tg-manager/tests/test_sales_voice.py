@@ -54,3 +54,35 @@ def test_в_карточке_передачи_состав_заказа():
     assert line.startswith("🛒 В заказе: Латте ×2 — 120.00 UAH")
     assert "Телефон: +380 67 123 4567" in line and "Адрес: Киев" in line and "_awaiting" not in line
     assert so.handoff_summary([], 0, "UAH", {so.AWAIT_KEY: "Адрес"}, bsp.format_price) == ""
+
+
+def test_заказ_принят_с_записанными_телефоном_и_адресом():
+    from services import sales_orders as so
+    rb = so.readback({"phone": "+7 900 123-45-67", "address": "Москва, ул. Выдуманная 5"})
+    assert "Телефон: +7 900 123-45-67" in rb and "Адрес: Москва, ул. Выдуманная 5" in rb
+    assert "поправлю" in rb and so.readback({}) == ""
+
+
+def test_пока_человек_не_ответил_менеджер_говорит_и_пересылает(monkeypatch):
+    import asyncio
+    from services import bot_sales_persona as bsp
+
+    async def turn(*a, **k):
+        return {"reply": "Отвечу пока сам", "silent": False, "handoff": False}
+
+    monkeypatch.setattr(bsp, "_handle_turn", turn)
+
+    class Pool:
+        def __init__(self, waiting):
+            self.waiting = waiting
+
+        async def fetchval(self, q, *a):
+            assert "assigned_user_id IS NULL" in q
+            return self.waiting
+
+    run = asyncio.new_event_loop().run_until_complete
+    r = run(bsp.handle_incoming(Pool(True), 5, 7, 9, "а доставка?"))
+    assert r["reply"] and r["forward_to_staff"]
+    r = run(bsp.handle_incoming(Pool(None), 5, 7, 9, "а доставка?"))
+    assert "forward_to_staff" not in r
+    assert "скоро подключится" in bsp.HANDOFF_DEFAULT and "помочь сам" in bsp.HANDOFF_DEFAULT

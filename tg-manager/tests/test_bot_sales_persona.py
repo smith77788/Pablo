@@ -480,11 +480,17 @@ def test_order_items_and_handoff_silence_postgres():
                 items = json.loads(items)
             assert items and items[0]["name"] == "Эспрессо" and items[0]["qty"] == 2
             assert o["total_cents"] == 999 * 2 and o["status"] == "confirmed"
-            # хендофф → следующий ход бот молчит (оператор ведёт)
+            # хендофф → пока человек не ответил, менеджер говорит сам, а сообщение
+            # уходит и человеку; человек ответил → менеджер молчит
             r = await bsp.handle_incoming(pool, 556000, 800888, 71, "хочу возврат")
             assert r["handoff"] and not r.get("silent")
-            r2 = await bsp.handle_incoming(pool, 556000, 800888, 71, "ну и как?")
-            assert r2.get("silent") and r2.get("reply") is None
+            # «спасибо» отвечается шаблоном без ИИ (в тестах ИИ нет)
+            r2 = await bsp.handle_incoming(pool, 556000, 800888, 71, "спасибо")
+            assert not r2.get("silent") and r2.get("reply") and r2.get("forward_to_staff")
+            from services import sales_desk
+            await sales_desk.on_staff_reply(pool, 556000, 71, "Сейчас разберёмся", 800888)
+            r3 = await bsp.handle_incoming(pool, 556000, 800888, 71, "ну и как?")
+            assert r3.get("silent") and r3.get("reply") is None
             await _cl()
         finally:
             await pool.close()
@@ -826,7 +832,8 @@ def test_действия_модели_кладут_заказ_и_зовут_о�
             assert r2["handoff"] and r2["operator"]["username"] == "@op"
             assert r2.get("handoff_by") == "model", "словами клиента не ловится — позвала модель"
             r3 = await bsp.handle_incoming(pool, bot, own, 90, "ау")
-            assert r3.get("silent")
+            assert not r3.get("silent") and r3.get("forward_to_staff"), \
+                "пока человек не ответил, менеджер не молчит, а сообщение идёт и человеку"
             await _cl()
         finally:
             await pool.close()
