@@ -374,6 +374,8 @@ async function loadChScheduled(chId, boxId) {
   let d;
   try {
     d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total) ||
+        d.total < d.items.length || (d.total && !d.items.length)) throw new Error('Отложенные публикации не загрузились');
   } catch (e) {
     box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
                             retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
