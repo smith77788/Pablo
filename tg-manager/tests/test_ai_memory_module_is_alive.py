@@ -51,9 +51,32 @@ def test_ai_reply_rule_reads_and_writes_memory():
 
 
 def test_sales_persona_reads_and_writes_memory():
-    body = _func(_src("services/bot_sales_persona.py"), "handle_incoming")
-    assert "semantic_memory.build_memory_prompt(" in body
-    assert "semantic_memory.remember_turn(" in body
+    src = _src("services/bot_sales_persona.py")
+    entry = _func(src, "handle_incoming")
+    assert "res = await _handle_turn(" in entry and "return res" in entry
+    body = _func(src, "_handle_turn")
+    assert "await semantic_memory.build_memory_prompt(" in body
+    assert "await semantic_memory.remember_turn(" in body
+
+
+def test_sales_persona_public_entry_awaits_the_turn(monkeypatch):
+    from services import bot_sales_persona as bsp
+
+    pool = object()
+    calls = []
+    result = {"silent": True}
+
+    async def worker(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+
+    monkeypatch.setattr(bsp, "_handle_turn", worker)
+    persona = {"owner_id": 7}
+    actual = _run(bsp.handle_incoming(pool, 2, 7, 9, "fixture",
+                                      username="fixture", name="fixture", persona=persona))
+    assert actual is result
+    assert calls == [((pool, 2, 7, 9, "fixture"),
+                      {"username": "fixture", "name": "fixture", "persona": persona})]
 
 
 # ── Поведение remember_turn ───────────────────────────────────────────────────

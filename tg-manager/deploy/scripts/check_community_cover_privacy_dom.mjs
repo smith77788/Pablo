@@ -54,7 +54,7 @@ for(const width of [320,390]) test(width+'px: private cover unavailable; existin
   },draft);
   assert.equal(await p.locator('#cbd-b-9').inputValue(),body);
   assert.equal(await p.getByRole('button',{name:'Обложка недоступна',exact:false}).isDisabled(),true);
-  await p.evaluate(()=>cbDraftCover(9));
+  assert.equal(await p.evaluate(()=>typeof cbDraftCover),'undefined');
   assert.deepEqual(writes,[]);
   assert.equal(await p.locator('#cbd-b-9').inputValue(),body);
   await p.evaluate(()=>cbPaneAutomation());

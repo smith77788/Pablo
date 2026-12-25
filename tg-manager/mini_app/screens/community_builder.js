@@ -1015,10 +1015,6 @@ function _cbDraftCard(x) {
       UI.button('🗓 Запланировать', 'cbDraftSchedule', x.id) + ' ' + UI.button('✖️ Отклонить', 'cbDraftReject', x.id) + '</div>' : ''));
 }
 
-function cbDraftCover() {
-  toast('Локальная модель обложек недоступна');
-}
-
 async function cbDraftCreate() {
   try {
     await api(_cbPath('/ai/draft'), {method: 'POST', body: JSON.stringify({kind: 'post', section_key: _cbVal('cb-np-sec'),
