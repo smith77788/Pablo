@@ -1787,8 +1787,18 @@ async function cbGraphTeam() {
 async function cbGraphAddForm() {
   const el = document.getElementById('cb-graph-add');
   if (!el) return;
-  let ms = [];
-  try { ms = (await api(_cbPath('/members?limit=200'))).items || []; } catch (e) { /* без списка — узел сообщества */ }
+  let ms = [], msTotal = 0;
+  try {
+    const r = await api(_cbPath('/members?limit=200'));
+    ms = (r && r.items) || [];
+    msTotal = Number(r && r.total);
+    if (!Number.isFinite(msTotal)) msTotal = ms.length;
+  } catch (e) { /* без списка — узел сообщества */ }
+  // Выпадашка берёт первые 200 участников. В сообществе их бывает больше, и
+  // молчаливая обрезка здесь читается как «этого человека у нас нет»:
+  // владельца узла назначают один раз, и не найдя его, заводят узел без
+  // владельца. Сервер отдаёт общее число (list_members → total).
+  const msCut = msTotal > ms.length;
   const kinds = Object.entries(CB.graphKindsMap || {}).filter(([k]) => k !== 'member');
   el.innerHTML = '<div style="margin-top:8px">' +
     '<select id="cb-ga-kind" class="inp">' + kinds.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('') + '</select>' +
@@ -1796,7 +1806,8 @@ async function cbGraphAddForm() {
     '<textarea id="cb-ga-desc" class="inp" rows="3" placeholder="Описание: цифры, условия, контакты для связи"></textarea>' +
     '<input id="cb-ga-roles" class="inp" placeholder="Для проекта — нужные роли через запятую: разработчик ботов, дизайнер, юрист">' +
     '<select id="cb-ga-owner" class="inp"><option value="">— узел сообщества, без владельца —</option>' +
-    ms.map(m => `<option value="${Number(m.tg_user_id)}">${esc(m.full_name || m.username || m.tg_user_id)}</option>`).join('') + '</select>' +
+    ms.map(m => `<option value="${Number(m.tg_user_id)}">${esc(m.full_name || m.username || m.tg_user_id)}</option>`).join('') +
+    (msCut ? `<option value="" disabled>Показаны первые ${ms.length} из ${msTotal} — остальных назначьте в карточке узла</option>` : '') + '</select>' +
     '<select id="cb-ga-vis" class="inp"><option value="members">Видно участникам</option><option value="public">Видно всем</option><option value="admins">Только администрации</option></select>' +
     _cbBtn('💾 Добавить', 'cbGraphAdd()') + '</div>';
 }
