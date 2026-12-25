@@ -2814,6 +2814,7 @@ textarea.ff-control{resize:vertical}
     <div id="moreCatBar" style="display:flex;gap:8px;overflow-x:auto;padding:8px 16px 4px;-ms-overflow-style:none;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)"></div>
     <div id="moreNoResult"  class="empty-inline" style="display:none">Ничего не найдено</div>
 
+
     <!-- 📊 Итоги — состав раздела: services/task_sections.py -->
     <div class="sec" data-section="overview">📊 Итоги</div>
     <div class="sec-desc" data-section="overview">Результат за неделю, операции, аудитория и конкуренты.</div>
@@ -12049,23 +12050,6 @@ document.addEventListener('lz:fill', e => { try { igModernize(e.target); } catch
 })();
 
 // ── Категории действий на экране «Ещё» ──────────────────
-function buildMoreCategories() {
-  const more = document.getElementById('s-more');
-  const bar = document.getElementById('moreCatBar');
-  if (!more || !bar || bar.dataset.built) return;
-  const secs = Array.from(more.querySelectorAll('.sec'));
-  let html = '<span class="chip on" onclick="moreCategory(\'all\',this)">📂 Все</span>';
-  const labOn = labEnabled();
-  secs.forEach((s,i)=>{
-    s.dataset.catIdx = String(i);
-    // Выключенная Лаборатория не получает и чипа: иначе чип вёл бы в пустоту.
-    if (s.dataset.section === 'lab' && !labOn) return;
-    html += `<span class="chip" data-section="${esc(s.dataset.section||'')}" onclick="moreCategory('${i}',this)">${esc(s.textContent)}</span>`;
-  });
-  bar.innerHTML = html;
-  bar.dataset.built = '1';
-  modernizeIcons(more);
-}
 function moreCategory(cat, el) {
   const more = document.getElementById('s-more');
   if (!more) return;
@@ -12088,19 +12072,6 @@ function moreCategory(cat, el) {
       g.querySelectorAll('.mgmt-tile').forEach(t=>t.style.display='');  // сброс фильтра поиска
     }
   });
-}
-// Открыть раздел по ключу карты (services/task_sections.py): из плиток главной,
-// из бокового меню и из диплинка бота #section:<key>.
-function openSection(key) {
-  goTab('more');
-  buildMoreCategories();
-  const more = document.getElementById('s-more');
-  const sec = more && more.querySelector('.sec[data-section="' + key + '"]');
-  if (!sec) { toast('⚠️ Нет такого раздела'); return false; }
-  if (key === 'lab' && !labEnabled()) setLab(true);
-  const chip = document.querySelector('#moreCatBar .chip[data-section="' + key + '"]');
-  moreCategory(sec.dataset.catIdx, chip);
-  return true;
 }
 // ── Лаборатория: экспериментальные хабы, выключены по умолчанию ─────────
 // Выбор помнит браузер зрителя: это удобство одного человека, а не данные
@@ -19646,6 +19617,7 @@ const OP_RU = {
   community_deploy:'Развёртывание сообщества',
   community_publish:'Публикация в сообщество',
   community_club_invites:'Приглашения в закрытый клуб',
+  community_core:'Ядро сообщества',
   community_liven:'Оживление ноды флотом',
   community_set_staff:'Роли ноды-сообщества',
   connect_discovered_bots:'Подключение найденных на флоте ботов',
@@ -20555,10 +20527,12 @@ function renderAudSegChart(segments) {
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
+<script src="screens/community_core.js"></script>
 <script src="screens/geo_os.js"></script>
 <script src="screens/geo_os_design.js"></script>
 <script src="screens/geo_os_plan.js"></script>
 <script src="screens/community_questions.js"></script>
 <script src="screens/community_from_link.js"></script>
+<script src="screens/more_focus.js"></script>
 </body>
 </html>

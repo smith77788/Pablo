@@ -43,6 +43,7 @@
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
   "screens/community_builder.js": 40746,
+  "screens/community_core.js": 5079,
   "screens/community_from_link.js": 2131,
   "screens/community_questions.js": 2217,
   "screens/contact_agent.js": 2764,
@@ -86,6 +87,7 @@
   "screens/mimvox.js": 4978,
   "screens/module_panel.js": 4168,
   "screens/money_funnel.js": 4271,
+  "screens/more_focus.js": 2174,
   "screens/mp_market.js": 17654,
   "screens/net_schemes.js": 3892,
   "screens/niche.js": 6154,
@@ -135,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1239000
+ "total": 1244100
 }

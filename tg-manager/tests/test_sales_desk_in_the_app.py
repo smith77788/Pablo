@@ -84,8 +84,8 @@ def test_routes_need_a_session_and_a_real_dialog(monkeypatch):
     for path in (TAKE, BACK, REPLY):
         assert _call(monkeypatch, "POST", path, {"text": "x"}, uid=None).status == 401
         assert _call(monkeypatch, "POST", path, {"text": "x"}, bot_id="abc").status == 400
-        # Клиенты менеджера на аккаунте (bot_id < 0) отсюда не ведутся.
-        assert _call(monkeypatch, "POST", path, {"text": "x"}, bot_id="-5").status == 400
+        # bot_id < 0 — клиент менеджера на аккаунте флота, он тоже здесь; ноль — не диалог.
+        assert _call(monkeypatch, "POST", path, {"text": "x"}, bot_id="0").status == 400
     assert _call(monkeypatch, "GET", "/api/miniapp/sales/desk", uid=None).status == 401
 
 

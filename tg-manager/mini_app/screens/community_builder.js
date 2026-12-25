@@ -27,7 +27,7 @@ function _cbk() {
   ['dash', '📊 Обзор'], ['deploy', '🚀 Развёртывание'], ['structure', '🧱 Структура'],
   ['templates', '📐 Шаблоны'], ['content', '✍️ Контент-студия'], ['ai', '🤖 ИИ-менеджер'],
   ['agents', '🧑‍💼 Администрация'], ['brain', '🧠 Коллективный разум'],
-  ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
+  ['core', '🏅 Ядро и статусы'], ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
   ['market', '🛒 Маркетплейс'], ['exchange', '🔁 Биржа и сделки'], ['trust', '🔐 Доверие'],
   ['ventures', '🚀 Проекты'],
   ['moderation', '🛡 Модерация'],
@@ -140,7 +140,7 @@ function cbWizardMode(m) { CB.wizard.mode = m; CB.wizard.check = null; cbWizardR
 function _cbAddBotLink() {
   const u = (CB.overview || {}).bot_username;
   if (!u) return '';
-  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics';
+  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics+manage_tags';
   return `https://t.me/${encodeURIComponent(u)}?startgroup=cb&admin=${rights}`;
 }
 
@@ -340,6 +340,7 @@ function cbRender() {
     case 'templates': return cbPaneTemplates();
     case 'content': return cbPaneContent();
     case 'ai': return cbPaneAi();
+    case 'core': return cbPaneCore();
     case 'members': return cbPaneMembers();
     case 'graph': return cbPaneGraph();
     case 'agents': return cbPaneAgents();

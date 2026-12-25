@@ -2915,13 +2915,14 @@ async def _fail(pool, bot, admin: dict, reason: str, *, retry_in: timedelta) -> 
             "аккаунте, без вас это не исправить."
         )
         try:
-            await bot.send_message(
-                owner_id,
+            from services import notify_topics
+            await notify_topics.send(
+                pool, bot, owner_id, "advice",
                 f"🧠 <b>Администратор канала «{html.escape(ch.get('title') or str(channel_id))}»</b> "
                 f"не может работать уже {streak} раза подряд.\n\n"
                 f"Причина: {html.escape(reason[:400])}\n\n"
                 + advice,
-                parse_mode="HTML",
+                topic="alerts",
             )
             await pool.execute(
                 "UPDATE va_channel_admin SET alerted_at=now() WHERE owner_id=$1 AND channel_id=$2",
@@ -2977,11 +2978,14 @@ async def notify_draft(pool, bot, owner_id: int, channel_id: int, draft_id: int,
     try:
         from services import va_media
         photo = await va_media.draft_photo(pool, owner_id, draft_id)
+        from services import notify_topics
         if photo:
-            await bot.send_photo(owner_id, photo["file_id"], caption="Изображение к черновику ниже")
-        await bot.send_message(
-            owner_id, draft_message(ch.get("title") or str(channel_id), d.pillar, d.text, d.reasons),
-            parse_mode="HTML", reply_markup=draft_keyboard(draft_id))
+            await notify_topics.send_photo(pool, bot, owner_id, "op_complete", photo["file_id"],
+                                           caption="Изображение к черновику ниже")
+        await notify_topics.send(
+            pool, bot, owner_id, "op_complete",
+            draft_message(ch.get("title") or str(channel_id), d.pillar, d.text, d.reasons),
+            reply_markup=draft_keyboard(draft_id))
     except Exception:
         log.debug("channel_admin: черновик владельцу не ушёл", exc_info=True)
 

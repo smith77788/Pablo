@@ -1107,6 +1107,14 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🔐",
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
     },
+    "community_core": {
+        "description": "Ядро сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏅",
+        # Повтор после таймаута исключил бы людей вторым прогоном подряд.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "community_liven": {
         "description": "Оживление ноды флотом",
         "min_plan": "starter",

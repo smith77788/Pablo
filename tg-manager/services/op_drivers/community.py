@@ -586,6 +586,19 @@ async def _exec_community_club_invites(
         await sess.close()
 
 
+async def _exec_community_core(
+    pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Ядро сообщества: метки, исключение не продливших, приглашение бывших."""
+    from services import community_core
+    sess, tg = await _w._community_tg()
+    try:
+        return await community_core.run_action(pool, tg, owner_id=owner_id, params=params,
+                                               hooks=_w._community_hooks(pool, op_id))
+    finally:
+        await sess.close()
+
+
 async def _node_members_already(pool, node_id: int) -> list[int]:
     """Кто в ноде УЖЕ состоит. Дверь идемпотентности оживления ноды.
 

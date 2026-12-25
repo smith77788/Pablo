@@ -284,7 +284,7 @@ function _udRenderAnalytics(d, rng) {
     '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Записи операций</div>' +
     _udLine(d.views_history, 'var(--orange,#f59e0b)') +
     '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Успешность операций, %</div>' +
-    _udLine(d.engagement_history, 'var(--green,#3bb6a6)') + '<div class="li-sub">Дни без записей журнала — 0.</div>');
+    _udLine(d.engagement_history, 'var(--green,#3bb6a6)') + '<div class="li-sub">Дни без записей журнала показаны нулём.</div>');
 
   const tc = d.top_channels || [];
   const topCard = card('🏆 Топ каналов по записям журнала', tc.length

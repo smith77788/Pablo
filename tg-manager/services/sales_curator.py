@@ -288,7 +288,6 @@ async def mark_notified(pool, owner_id: int) -> None:
 
 async def notify_owners(pool, http) -> int:
     """«Куратор предлагает N знаний» владельцу в главного бота, не чаще раза в 12 ч."""
-    from services import bot_api
     from services.sales_desk import _main_token
     token = _main_token()
     if not token:
@@ -306,11 +305,9 @@ async def notify_owners(pool, http) -> int:
         text = ("🧠 <b>Куратор знаний</b>\n\nДля ваших ботов-продавцов: "
                 + " и ".join(parts) + ".\nОдобренное бот начнёт использовать сразу.")
         kb = {"inline_keyboard": [[{"text": "🧠 Разобрать", "callback_data": "kbc:menu:0"}]]}
-        try:
-            ok, _ = await bot_api.send_message(http, token, int(row["owner_id"]), text,
-                                               reply_markup=kb)
-        except Exception:
-            ok = False
+        from services import notify_topics
+        ok = await notify_topics.send_api(pool, http, token, int(row["owner_id"]), "advice",
+                                          text, reply_markup=kb)
         await mark_notified(pool, row["owner_id"])
         sent += 1 if ok else 0
     return sent

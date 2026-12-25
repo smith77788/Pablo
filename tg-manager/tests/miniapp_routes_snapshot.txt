@@ -198,6 +198,7 @@ GET /api/miniapp/cb/community/{cid}/brain
 GET /api/miniapp/cb/community/{cid}/club/{club}/members
 GET /api/miniapp/cb/community/{cid}/clubs
 GET /api/miniapp/cb/community/{cid}/companies
+GET /api/miniapp/cb/community/{cid}/core
 GET /api/miniapp/cb/community/{cid}/events
 GET /api/miniapp/cb/community/{cid}/exchange
 GET /api/miniapp/cb/community/{cid}/graph
@@ -775,6 +776,7 @@ HEAD /api/miniapp/cb/community/{cid}/brain
 HEAD /api/miniapp/cb/community/{cid}/club/{club}/members
 HEAD /api/miniapp/cb/community/{cid}/clubs
 HEAD /api/miniapp/cb/community/{cid}/companies
+HEAD /api/miniapp/cb/community/{cid}/core
 HEAD /api/miniapp/cb/community/{cid}/events
 HEAD /api/miniapp/cb/community/{cid}/exchange
 HEAD /api/miniapp/cb/community/{cid}/graph
@@ -1382,6 +1384,11 @@ POST /api/miniapp/cb/community/{cid}/brain/sections
 POST /api/miniapp/cb/community/{cid}/club
 POST /api/miniapp/cb/community/{cid}/club/{club}/invite
 POST /api/miniapp/cb/community/{cid}/company
+POST /api/miniapp/cb/community/{cid}/core/launch
+POST /api/miniapp/cb/community/{cid}/core/member/{tg}
+POST /api/miniapp/cb/community/{cid}/core/returnees
+POST /api/miniapp/cb/community/{cid}/core/run
+POST /api/miniapp/cb/community/{cid}/core/settings
 POST /api/miniapp/cb/community/{cid}/deploy
 POST /api/miniapp/cb/community/{cid}/event
 POST /api/miniapp/cb/community/{cid}/event/{eid}/publish
