@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from services import llm_gate
+from services import llm_gate, llm_share
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +138,17 @@ class AiReply:
     def ok(self) -> bool:
         return bool(self.text)
 
+    @property
+    def rationed(self) -> bool:
+        """Никто не ответил, потому что никого и не спрашивали: каждый провайдер
+        на паузе по лимиту или фон исчерпал свою дневную долю. Это не сбой, а
+        штатное «ИИ на сегодня кончился» — запросов наружу не было."""
+        return (not self.privacy_blocked and not self.ok and bool(self.errors)
+                and all(e.endswith(_PAUSED) or e.endswith(llm_share.REFUSALS)
+                        for e in self.errors))
+
+
+_PAUSED = ": на паузе по лимиту"
 
 # Сколько моделей одного провайдера пробовать за вызов (паузы и снятые не в счёт).
 _TRIES_PER_PROVIDER = 4
@@ -234,7 +246,7 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
                prefer_model: str = "", timeout: float = 25.0,
-               local_only: bool = True) -> AiReply:
+               local_only: bool = True, share: str = "") -> AiReply:
     """Opaque dialogue is never sent externally; local_only=False is not authorization."""
     if task not in TASKS:
         raise ValueError("неизвестная задача ИИ")
@@ -299,9 +311,34 @@ def local_model_available() -> bool:
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
                    temperature: float = 0.7, timeout: float = 25.0,
-                   local_only: bool = True) -> Optional[str]:
+                   local_only: bool = True, share: str = "") -> Optional[str]:
     """No text is generated when isolated local inference is unavailable."""
     return None
+
+
+# Штатный отказ по лимитам («все на паузе / доля фона исчерпана») повторяется на
+# каждом вызове: в декабре 2026 ферма каналов давала 3–5 тысяч одинаковых строк
+# в сутки, и настоящие ошибки в журнале тонули. Такой отказ пишем раз в окно по
+# задаче, с числом повторов; любая другая неудача — как раньше, каждый раз.
+RATIONED_LOG_WINDOW_S = 15 * 60
+_RATIONED_LOG: dict[str, list[float]] = {}  # задача → [когда писали, сколько промолчали]
+
+
+def _warn_no_answer(task: str, reply: AiReply, *, now: Optional[float] = None) -> None:
+    why = "; ".join(reply.errors)[:300]
+    if not reply.rationed:
+        log.warning("ai_gateway.complete: нет ответа (%s): %s", task, why)
+        return
+    now = time.monotonic() if now is None else now
+    last = _RATIONED_LOG.get(task)
+    if last is not None and now - last[0] < RATIONED_LOG_WINDOW_S:
+        last[1] += 1
+        return
+    skipped = int(last[1]) if last else 0
+    _RATIONED_LOG[task] = [now, 0]
+    log.warning("ai_gateway.complete: нет ответа (%s), лимиты ИИ%s: %s", task,
+                f" (ещё {skipped} таких же за {RATIONED_LOG_WINDOW_S // 60} мин)"
+                if skipped else "", why)
 
 
 async def owner_usage(pool, owner_id: int, *, days: int = 30) -> list[dict]:
