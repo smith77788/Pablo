@@ -1393,6 +1393,12 @@ async def _process_bot(
             # базу подписчиков. Дочерний бот при инвайте Мать-Дочка попадает в
             # чат — без этой отсечки он спамит в него на каждое сообщение.
             if not _is_dm_update(upd):
+                # Личка канала продавца (Bot API 9.2): отвечает менеджер продаж.
+                try:
+                    from services import channel_dm as _cdm
+                    await _cdm.handle(pool, http, token, bot_id, bot_row, upd)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: личка канала bot={bot_id}")
                 continue
             chat_id = msg.get("chat", {}).get("id")
             # Bot API 10.5: приглашение владельцем разрешает диалог без /start.
