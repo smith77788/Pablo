@@ -33,17 +33,34 @@ const dgChecks = [
 
 // Все мёртвые статусы (services/account_status.DEAD_STATUSES) обязаны быть
 // здесь: пропущенный показался бы владельцу английским ключом из базы.
+// Подписи статусов, которых НЕТ в словаре продукта
+// (services/account_status.RU_LABEL): живые и переходные состояния. Те, что в
+// словаре есть, приходят с сервера подписанными — иначе один и тот же аккаунт
+// читался бы «заблокирован» здесь и «забанен» на соседнем экране.
 const DG_ACC_STATUS_RU = {
-  active: 'в работе', ok: 'в работе', banned: 'заблокирован',
-  spamblock: 'спам-блок', deactivated: 'удалён', deleted: 'удалён в Telegram',
-  frozen: 'заморожен', session_expired: 'сессия истекла',
+  active: 'в работе', ok: 'в работе',
   quarantine: 'на карантине', paused: 'на паузе',
   // Живые, но не рабочие состояния: без них прогрев и остывание шли строкой
   // «Другое состояние» (видно на прогоне экрана с тестовым флотом).
   warming: 'на прогреве', cooldown: 'на остывании',
 };
 
-function dgAccStatusRu(s) { return Object.hasOwn(DG_ACC_STATUS_RU, s) ? DG_ACC_STATUS_RU[s] : 'Другое состояние'; }
+// Подписи с сервера на текущий ответ: {код: подпись}.
+let DG_ACC_STATUS_SRV = {};
+
+function _dgLabels(src) {
+  if (!src || typeof src !== 'object') return {};
+  const out = {};
+  for (const [code, label] of Object.entries(src)) {
+    if (typeof label === 'string' && label && label.length <= 64) out[code] = label;
+  }
+  return out;
+}
+
+function dgAccStatusRu(s) {
+  if (Object.hasOwn(DG_ACC_STATUS_SRV, s)) return DG_ACC_STATUS_SRV[s];
+  return Object.hasOwn(DG_ACC_STATUS_RU, s) ? DG_ACC_STATUS_RU[s] : 'Другое состояние';
+}
 
 async function openDiagnostics() {
   push('s-diagnostics');
@@ -194,7 +211,10 @@ function _dgSafeActivity(raw) {
       label:_dgOpLabel(e.action,'Действие'), at:_dgTime(e.occurred_at),
       mark:e.result==='ok'||e.result==='success'?'✅':e.result?'❌':'•',
     })),
-    accountStatus:counts(raw.account_status,dgAccStatusRu),
+    // Подписи с сервера просеиваем так же, как и остальное в этом разборе:
+    // берём только строки и только разумной длины. Печатаются они через esc().
+    accountStatus:(DG_ACC_STATUS_SRV = _dgLabels(raw.account_status_ru),
+      counts(raw.account_status,dgAccStatusRu)),
     queue:counts(raw.queue_depth,key=>_dgOpLabel(key)),
   };
 }
