@@ -220,7 +220,8 @@ async def notify_deploy(pool: asyncpg.Pool, bot: Bot) -> None:
             except Exception:
                 log_exc_swallow(log, "fetch notification settings")
             try:
-                await bot.send_message(admin_id, text, parse_mode="HTML")
+                from services import notify_topics
+                await notify_topics.send(pool, bot, admin_id, "deploy", text)
                 notified += 1
             except Exception as e:
                 log.warning("deploy_notifier: failed to send to %d: %s", admin_id, e)

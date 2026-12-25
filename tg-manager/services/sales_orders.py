@@ -523,8 +523,9 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
             body += f"\nДоставка: {ship['name']}"
         elif delivery:
             body += "\nДоставка: клиент не выбрал способ"
-        head = ((persona.get("order_confirm_message") or "Заказ принят ✅") if status
-                else "Заказ обновлён ✅")
+        # Записанные телефон и адрес клиент видит сразу: ошибку в цифре он поправит сам.
+        head = ((persona.get("order_confirm_message") or "Заказ принят ✅") + readback(contact)
+                if status else "Заказ обновлён ✅")
         if items and persona.get("disclose_prices", True):
             head += "\n\n" + sales_cart.receipt(oid, items, t, ship, cur, format_price)
         notes.append(head)
@@ -532,6 +533,19 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
                    confirmed=bool(status), changed=changed, summary=body)
     out["note"] = "\n\n".join(n for n in notes if n)
     return out
+
+
+def readback(contact: dict) -> str:
+    """Телефон и адрес заказа клиенту для сверки: ничего не принимаем молча. ЧИСТАЯ.
+
+    Выдуманный, но правдоподобный адрес («ул. Выдуманная 5») по тексту не
+    отличить от настоящего, поэтому клиент видит, что именно записано, и может
+    поправить одним сообщением."""
+    lines = [f"{label}: {contact[key]}" for key, label in (("phone", "Телефон"), ("address", "Адрес"))
+             if str(contact.get(key) or "").strip()]
+    if not lines:
+        return ""
+    return "\n\nЗаписал так:\n" + "\n".join(lines) + "\nЕсли что-то не так, напишите, и я поправлю."
 
 
 # ── Зависшие заказы (Менеджер заказов) ──────────────────────────────────────

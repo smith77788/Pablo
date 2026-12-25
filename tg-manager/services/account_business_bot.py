@@ -44,6 +44,7 @@ BOT_NOT_BUSINESS = "bot_not_business"
 FLOOD = "flood"
 DEFERRED = "deferred"
 DISABLED = "disabled"
+OFF = "off"  # отключил сам владелец кнопкой в карточке аккаунта
 ERROR = "error"
 
 # Подписи для карточки аккаунта и журнала — по-русски, на сервере.
@@ -55,6 +56,7 @@ TITLES = {
     FLOOD: "Telegram попросил паузу",
     DEFERRED: "Отложено",
     DISABLED: "Отключён в Telegram",
+    OFF: "Отключён в Infragram",
     ERROR: "Не подключился",
 }
 _DEFAULT_REASON = {
@@ -67,9 +69,59 @@ _DEFAULT_REASON = {
                       "Settings → Business Mode → Turn on. После этого аккаунты "
                       "подключатся сами в течение получаса.",
     DISABLED: "Бота отключили в настройках Telegram для бизнеса на самом аккаунте.",
+    OFF: "Вы отключили бота на этом аккаунте: менеджер продаж здесь клиентам не "
+         "отвечает. «Подключить снова» вернёт его.",
 }
 # Повтор из карточки имеет смысл везде, кроме «подключён» и «подключается».
-_RETRYABLE = {NO_PREMIUM, BOT_NOT_BUSINESS, FLOOD, DEFERRED, DISABLED, ERROR}
+_RETRYABLE = {NO_PREMIUM, BOT_NOT_BUSINESS, FLOOD, DEFERRED, DISABLED, OFF, ERROR}
+
+# Кого видит бот на аккаунте (получатели account.updateConnectedBot). Категории
+# Telegram складываются: «только незнакомые» — одни не-контакты, и личную
+# переписку владельца аккаунта с его контактами бот не получает вовсе — это
+# защита на стороне Telegram, а не фильтр у нас.
+SCOPE_ALL = "all"
+SCOPE_STRANGERS = "strangers"
+SCOPE_NEW = "new"
+SCOPES = {
+    SCOPE_ALL: "Все личные чаты",
+    SCOPE_STRANGERS: "Только не из контактов",
+    SCOPE_NEW: "Только новые чаты",
+}
+
+# Права бизнес-бота по-русски (Bot API BusinessBotRights). Менеджеру продаж
+# нужно только отвечать и читать: остальное — лишнее, и карточка о нём говорит.
+RIGHT_TITLES = {
+    "can_reply": "отвечать",
+    "can_read_messages": "читать сообщения",
+    "can_delete_sent_messages": "удалять свои сообщения",
+    "can_delete_all_messages": "удалять любые сообщения",
+    "can_edit_name": "менять имя",
+    "can_edit_bio": "менять описание",
+    "can_edit_profile_photo": "менять фото",
+    "can_edit_username": "менять username",
+    "can_change_gift_settings": "настройки подарков",
+    "can_view_gifts_and_stars": "видеть подарки и звёзды",
+    "can_convert_gifts_to_stars": "обменивать подарки на звёзды",
+    "can_transfer_and_upgrade_gifts": "передавать подарки",
+    "can_transfer_stars": "переводить звёзды",
+    "can_manage_stories": "публиковать истории",
+}
+NEEDED_RIGHTS = ("can_reply", "can_read_messages")
+
+
+def rights_view(rights: Any) -> tuple[list[str], list[str]]:
+    """(нужные права, лишние права) по-русски из снимка прав. ЧИСТАЯ."""
+    if isinstance(rights, str):
+        try:
+            import json
+            rights = json.loads(rights)
+        except ValueError:
+            rights = None
+    if not isinstance(rights, dict):
+        return [], []
+    on = [k for k, title in RIGHT_TITLES.items() if rights.get(k) is True]
+    return ([RIGHT_TITLES[k] for k in on if k in NEEDED_RIGHTS],
+            [RIGHT_TITLES[k] for k in on if k not in NEEDED_RIGHTS])
 
 
 def describe(row: dict | None) -> dict | None:
@@ -80,6 +132,8 @@ def describe(row: dict | None) -> dict | None:
     if status not in TITLES:
         status = ERROR
     at = row.get("updated_at")
+    scope = row.get("scope") if row.get("scope") in SCOPES else SCOPE_ALL
+    rights, extra = rights_view(row.get("rights"))
     return {
         "status": status,
         "title": TITLES[status],
@@ -87,13 +141,19 @@ def describe(row: dict | None) -> dict | None:
         "connected": status == CONNECTED,
         "can_reply": bool(row.get("can_reply")),
         "can_retry": status in _RETRYABLE,
+        "can_disconnect": status == CONNECTED,
+        "scope": scope,
+        "scope_title": SCOPES[scope],
+        "scopes": [{"key": k, "title": t} for k, t in SCOPES.items()],
+        "rights": rights,
+        "extra_rights": extra,
         "updated_at": at.isoformat() if hasattr(at, "isoformat") else None,
     }
 
 
 async def get_status(pool, owner_id: int, acc_id: int) -> dict | None:
     row = await pool.fetchrow(
-        """SELECT b.status, b.reason, b.can_reply, b.updated_at
+        """SELECT b.status, b.reason, b.can_reply, b.updated_at, b.scope, b.rights
              FROM account_business_bot b
              JOIN tg_accounts a ON a.id = b.account_id
             WHERE b.account_id=$1 AND a.owner_id=$2""", int(acc_id), int(owner_id))
@@ -136,7 +196,7 @@ async def set_status(pool, acc_id: int, status: str, reason: str | None = None,
             "SELECT attempts FROM account_business_bot WHERE account_id=$1", int(acc_id))
         attempts = int(prev or 0) + 1
         retry_s = retry_delay_s(status, attempts, flood_wait)
-    keep = status in (PENDING, DISABLED)  # промежуточный/ручной — счётчик не трогаем
+    keep = status in (PENDING, DISABLED, OFF)  # промежуточный/ручной — счётчик не трогаем
     await pool.execute(
         """INSERT INTO account_business_bot(account_id, status, reason, can_reply,
                                             connection_id, attempts, retry_at, updated_at)
@@ -213,21 +273,31 @@ async def is_fleet_connection(pool, connection_id: str | None) -> bool:
         str(connection_id)))
 
 
+ACTION_OFF = "off"
+
+
 async def schedule(pool, owner_id: int, acc_ids: list[int], *,
-                   label: str = "Подключение бота Infragram как бизнес-бота") -> int | None:
-    """Поставить подключение в общую очередь. Сбой постановки не бросает."""
+                   label: str = "Подключение бота Infragram как бизнес-бота",
+                   action: str | None = None) -> int | None:
+    """Поставить подключение (или, с action=off, отключение) в общую очередь.
+    Сбой постановки не бросает."""
     ids = sorted({int(i) for i in acc_ids if i})
     if not ids:
         return None
+    params: dict = {"account_ids": ids}
+    if action == ACTION_OFF:
+        params["action"] = ACTION_OFF
     try:
         from services import operation_bus
         op_id = await operation_bus.submit(
-            pool, int(owner_id), OP_TYPE, {"account_ids": ids},
+            pool, int(owner_id), OP_TYPE, params,
             total_items=len(ids), label=label, bypass_plan_check=True)
     except Exception:
         log.warning("business_bot: не удалось поставить подключение owner=%s acc=%s",
                     owner_id, ids, exc_info=True)
         return None
+    if action == ACTION_OFF:
+        return op_id  # «Подключается» здесь неправда: карточка держит прежний статус
     for acc_id in ids:
         try:
             await set_status(pool, acc_id, PENDING)
@@ -253,7 +323,7 @@ async def schedule_if_not_connected(pool, owner_id: int, acc_id: int) -> int | N
     except Exception:
         log.debug("business_bot: статус не прочитан acc=%s", acc_id)
         return None
-    if st in (CONNECTED, PENDING, DISABLED):
+    if st in (CONNECTED, PENDING, DISABLED, OFF):
         return None
     return await schedule(pool, owner_id, [acc_id])
 
@@ -286,7 +356,8 @@ async def bulk_summary(pool, owner_id: int) -> dict:
     count = lambda st: sum(1 for r in rows if r["status"] == st)  # noqa: E731
     return {"active": len(rows), "to_connect": len(ids), "connected": count(CONNECTED),
             "no_premium": count(NO_PREMIUM), "pending": count(PENDING),
-            "bot_not_business": count(BOT_NOT_BUSINESS), "disabled": count(DISABLED),
+            "bot_not_business": count(BOT_NOT_BUSINESS),
+            "disabled": count(DISABLED) + count(OFF),
             "failed": count(ERROR) + count(FLOOD) + count(DEFERRED),
             "ids": ids}
 
@@ -302,20 +373,31 @@ async def bot_identity(bot: Any) -> dict:
     }
 
 
-def _connect_request(bot_peer: Any) -> Any:
+def recipients_for(scope: str | None) -> dict:
+    """Флаги InputBusinessBotRecipients для «кого видит бот». ЧИСТАЯ."""
+    if scope == SCOPE_STRANGERS:
+        return {"non_contacts": True}
+    if scope == SCOPE_NEW:
+        return {"new_chats": True}
+    return {"existing_chats": True, "new_chats": True, "contacts": True, "non_contacts": True}
+
+
+def _connect_request(bot_peer: Any, scope: str | None = None, *, deleted: bool = False) -> Any:
     """account.updateConnectedBot под установленную версию Telethon.
 
     Слой 200+ (Telethon ≥1.40) — права BusinessBotRights; старый слой — флаг
     can_reply. Право — отвечать и читать, без правки профиля, подарков и звёзд:
-    менеджеру продаж больше не нужно. Получатели — все личные чаты (новые и
-    существующие, контакты и нет): кому именно отвечать, решают настройки
-    персоны (services/account_sales), а не подключение."""
+    менеджеру продаж больше не нужно. Получатели — по выбору владельца в
+    карточке (recipients_for): по умолчанию все личные чаты, а кому именно
+    отвечать, решают настройки персоны (services/account_sales). deleted —
+    снять бота с аккаунта (кнопка «Отключить»)."""
     from telethon.tl.functions.account import UpdateConnectedBotRequest
     from telethon.tl.types import InputBusinessBotRecipients
 
-    recipients = InputBusinessBotRecipients(
-        existing_chats=True, new_chats=True, contacts=True, non_contacts=True)
+    recipients = InputBusinessBotRecipients(**recipients_for(scope))
     params = inspect.signature(UpdateConnectedBotRequest.__init__).parameters
+    if deleted:
+        return UpdateConnectedBotRequest(bot=bot_peer, recipients=recipients, deleted=True)
     if "rights" in params:
         from telethon.tl.types import BusinessBotRights
         return UpdateConnectedBotRequest(
@@ -342,11 +424,12 @@ def classify_error(exc: BaseException) -> tuple[str, str, int]:
     return ERROR, f"Telegram ответил ошибкой: {text[:160] or name}", 0
 
 
-async def connect(session_str: str, acc: dict, bot_username: str) -> dict:
-    """Поставить бота бизнес-ботом аккаунта. Не бросает.
+async def connect(session_str: str, acc: dict, bot_username: str, *,
+                  scope: str | None = None, deleted: bool = False) -> dict:
+    """Поставить бота бизнес-ботом аккаунта (deleted — снять). Не бросает.
 
-    {status, reason, flood_wait}: CONNECTED, NO_PREMIUM (так ответил Telegram),
-    BOT_NOT_BUSINESS, FLOOD, ERROR."""
+    {status, reason, flood_wait}: CONNECTED (для снятия — OFF), NO_PREMIUM (так
+    ответил Telegram), BOT_NOT_BUSINESS, FLOOD, ERROR."""
     from services.account_manager import connect_client
 
     client = None
@@ -355,8 +438,9 @@ async def connect(session_str: str, acc: dict, bot_username: str) -> dict:
         peer = await asyncio.wait_for(
             client.get_input_entity(bot_username if bot_username.startswith("@")
                                     else f"@{bot_username}"), timeout=30)
-        await asyncio.wait_for(client(_connect_request(peer)), timeout=45)
-        return {"status": CONNECTED, "reason": "", "flood_wait": 0}
+        await asyncio.wait_for(
+            client(_connect_request(peer, scope, deleted=deleted)), timeout=45)
+        return {"status": OFF if deleted else CONNECTED, "reason": "", "flood_wait": 0}
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -392,7 +476,8 @@ async def fleet_account_ids(pool, tg_user_id: int) -> list[int]:
 
 
 async def note_connection(pool, tg_user_id: int, *, is_enabled: bool,
-                          can_reply: bool, connection_id: str | None = None) -> list[int]:
+                          can_reply: bool, connection_id: str | None = None,
+                          rights: dict | None = None) -> list[int]:
     """Telegram подтвердил (или снял) подключение бота на аккаунте флота.
 
     Возвращает id аккаунтов, которым записали статус; пусто — это не аккаунт
@@ -401,16 +486,53 @@ async def note_connection(pool, tg_user_id: int, *, is_enabled: bool,
     if ids and is_enabled:
         await remember_identity(pool, tg_user_id, connection_id)
     for acc_id in ids:
-        if is_enabled:
-            reason = "" if can_reply else (
-                "Бот подключён без права отвечать — менеджер продаж не сможет "
-                "писать клиентам. Включите право в настройках Telegram для бизнеса.")
-            await set_status(pool, acc_id, CONNECTED, reason, can_reply=bool(can_reply),
-                             connection_id=connection_id)
-        else:
-            await set_status(pool, acc_id, DISABLED, None, can_reply=False,
-                             connection_id=connection_id)
+        await apply_truth(pool, acc_id, enabled=is_enabled, can_reply=can_reply,
+                          connection_id=connection_id, rights=rights)
     return ids
+
+
+def alert_for(prev_status: str | None, prev_can_reply: bool,
+              enabled: bool, can_reply: bool) -> str | None:
+    """Тревога владельцу по смене состояния подключения. ЧИСТАЯ.
+
+    Только из «Подключён»: бота сняли на самом аккаунте → off; отняли право
+    отвечать, которое было → no_reply. Отключение кнопкой в Infragram (OFF)
+    и первое подключение тревог не дают."""
+    if prev_status != CONNECTED:
+        return None
+    if not enabled:
+        return "off"
+    if prev_can_reply and not can_reply:
+        return "no_reply"
+    return None
+
+
+async def apply_truth(pool, acc_id: int, *, enabled: bool, can_reply: bool,
+                      connection_id: str | None = None, rights: dict | None = None) -> str | None:
+    """Записать, что Telegram говорит о подключении бота (апдейт
+    business_connection или сверка). → тревога, поставленная владельцу, или None."""
+    prev = await pool.fetchrow(
+        "SELECT status, can_reply FROM account_business_bot WHERE account_id=$1", int(acc_id))
+    prev_status = prev["status"] if prev else None
+    alert = alert_for(prev_status, bool(prev and prev["can_reply"]), enabled, can_reply)
+    if enabled:
+        reason = "" if can_reply else (
+            "Бот подключён без права отвечать — менеджер продаж не сможет "
+            "писать клиентам. Включите право в настройках Telegram для бизнеса.")
+        await set_status(pool, acc_id, CONNECTED, reason, can_reply=bool(can_reply),
+                         connection_id=connection_id)
+    else:
+        # Отключили кнопкой в Infragram — так и пишем, а не «отключили в Telegram».
+        await set_status(pool, acc_id, OFF if prev_status == OFF else DISABLED, None,
+                         can_reply=False, connection_id=connection_id)
+    import json
+    await pool.execute(
+        """UPDATE account_business_bot
+              SET rights=COALESCE($2::jsonb, rights), checked_at=now(),
+                  alert=COALESCE($3, alert)
+            WHERE account_id=$1""",
+        int(acc_id), json.dumps(rights) if isinstance(rights, dict) else None, alert)
+    return alert
 
 
 # ── Самовосстановление ───────────────────────────────────────────────────────
@@ -476,16 +598,35 @@ async def sweep_once(pool, bot) -> int:
     return total
 
 
-async def run(pool, bot) -> None:
-    """Сторож бизнес-бота аккаунтов: раз в SWEEP_EVERY_S ставит повторы."""
-    while True:
-        try:
-            n = await sweep_once(pool, bot)
-            if n:
-                log.info("business_bot: поставлено повторное подключение для %s аккаунтов", n)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.warning("business_bot: проход сторожа не удался", exc_info=True)
-        await asyncio.sleep(SWEEP_EVERY_S)
+TICK_S = 60  # тревоги владельцу уходят в пределах минуты
 
+
+async def run(pool, bot) -> None:
+    """Сторож бизнес-бота аккаунтов (services/business_bot_watch).
+
+    Каждую минуту — тревоги владельцу (бота сняли, отняли право отвечать); раз в
+    SWEEP_EVERY_S — повторы подключения; раз в RECONCILE_EVERY_S — сверка
+    подключений с Telegram. Первая сверка — через несколько минут после старта,
+    чтобы выкладка не начиналась с волны запросов."""
+    from services import business_bot_watch as watch
+
+    sweep_every = max(1, SWEEP_EVERY_S // TICK_S)
+    reconcile_every = max(1, watch.RECONCILE_EVERY_S // TICK_S)
+    tick = 0
+    while True:
+        for name, due, step in (
+                ("тревоги", True, lambda: watch.drain_alerts(pool, bot)),
+                ("повторы", tick % sweep_every == 0, lambda: sweep_once(pool, bot)),
+                ("сверка", tick % reconcile_every == 5, lambda: watch.reconcile_once(pool, bot))):
+            if not due:
+                continue
+            try:
+                n = await step()
+                if n:
+                    log.info("business_bot: %s — %s аккаунтов", name, n)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("business_bot: %s не прошли", name, exc_info=True)
+        tick += 1
+        await asyncio.sleep(TICK_S)

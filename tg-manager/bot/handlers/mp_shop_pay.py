@@ -107,7 +107,7 @@ async def after_paid(pool, order: dict, bot) -> None:
             f"🛒 <b>Новый заказ №{oid}</b>: {html.escape(order.get('title') or '')} × "
             f"{order['qty']}.\n" + ("Выдан автоматически со склада." if delivered else
                                    "Выдайте его в мини-аппе, в заказе."),
-            bot, reply_markup=kb)
+            bot, reply_markup=kb, pref="mp_shop")
 
 
 @router.message(CommandStart(deep_link=True, magic=F.args.regexp(r"^mp-\d{1,12}$")))

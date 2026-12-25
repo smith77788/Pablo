@@ -64,11 +64,13 @@ def test_передача_сообщения_возврат_и_напомина�
             assert d["handed_off"] and d["handed_off_at"] is not None
 
             r2 = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "я жду, ответьте")
-            assert r2["silent"] and r2["forward_to_staff"]
+            # Пока человек не ответил, менеджер не молчит, но человек видит всё.
+            assert not r2.get("silent") and r2["reply"] and r2["forward_to_staff"]
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
-            assert hist[-1] == {"role": "user", "content": "я жду, ответьте"}, \
+            assert {"role": "user", "content": "я жду, ответьте"} in hist, \
                 "сообщение при передаче не пропадает"
+            assert d["handed_off"], "ответ менеджера не снимает передачу"
 
             # 10 минут без ответа → напоминание, один раз
             await pool.execute("UPDATE bot_sales_dialogs SET handed_off_at=now() - "
@@ -79,10 +81,13 @@ def test_передача_сообщения_возврат_и_напомина�
             assert not [x for x in await sd.due_reminders(pool) if x["owner_id"] == _OWNER]
 
             # Ответ человека: в историю, и диалог остаётся у человека
-            await sd.on_staff_reply(pool, _BOT, 501, "Здравствуйте, я Анна")
+            await sd.on_staff_reply(pool, _BOT, 501, "Здравствуйте, я Анна", _OWNER)
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
             assert hist[-1]["role"] == "assistant" and d["handed_off"]
+            assert d["assigned_user_id"], "ответил человек — диалог за ним"
+            r2 = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "спасибо, жду")
+            assert r2["silent"] and r2["forward_to_staff"], "дальше ведёт человек"
 
             # Чужой владелец вернуть не может, свой — может
             assert not await sd.return_to_bot(pool, _OTHER, _BOT, 501)

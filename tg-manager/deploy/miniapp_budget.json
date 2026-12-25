@@ -42,7 +42,7 @@
   "screens/clone_adapt.js": 7160,
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
-  "screens/community_builder.js": 40746,
+  "screens/community_builder.js": 41400,
   "screens/community_core.js": 5079,
   "screens/community_from_link.js": 2131,
   "screens/community_questions.js": 2217,
@@ -116,8 +116,8 @@
   "screens/resource_lab.js": 6100,
   "screens/resource_passport.js": 6367,
   "screens/retention.js": 3144,
- "screens/sales_autopilot.js": 6675,
- "screens/sales_manager.js": 32942,
+  "screens/sales_autopilot.js": 6675,
+  "screens/sales_manager.js": 32942,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
   "screens/spaces.js": 16680,
@@ -137,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1244100
+ "total": 1248000
 }
