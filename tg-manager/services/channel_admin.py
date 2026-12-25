@@ -129,6 +129,10 @@ class PublishSafetyBlocked(ChannelAdminError):
     """Допуск не подтверждён до постановки; черновик можно открыть повторно."""
 
 
+class AiPrivacyBlocked(ChannelAdminError):
+    """Конфиденциальность: ИИ не запускался."""
+
+
 class AiBusy(ChannelAdminError):
     """Все модели ИИ на паузе по лимиту запросов. Это не сбой канала: работа
     переносится на retry_at, владельца не тревожим и fail_streak не растёт."""
@@ -154,6 +158,8 @@ async def _ask(complete: Complete, system: str, user: str) -> str:
     from services import spintax_ai
     try:
         return await complete(system, user)
+    except spintax_ai.AiPrivacyBlocked as e:
+        raise AiPrivacyBlocked(str(e)) from None
     except spintax_ai.AiPaused as e:
         raise AiBusy(e.retry_at) from e
     except ChannelAdminError:
@@ -1874,7 +1880,9 @@ async def snapshot(pool, owner_id: int, channel_id: int, *, msg_ids: Optional[li
     """Снимок канала из Telegram через аккаунт канала. None — прочитать не удалось."""
     acc = await channel_account(pool, owner_id, channel_id)
     if not acc:
-        return None
+        from services import va_bot_door
+        return await va_bot_door.snapshot(pool, owner_id, channel_id, msg_ids=msg_ids,
+                                          recent_limit=recent_limit)
     from services import account_manager
     return await account_manager.read_channel_snapshot(
         acc["session_str"], int(channel_id), _acc=acc,
@@ -1921,7 +1929,8 @@ async def setup_channel(pool, owner_id: int, channel_id: int, *,
                                      admin.get("audience")) if x)
         system, user = build_profile_prompt(snap, owner_hint=hint)
         profile = parse_profile(await _ask(complete, system, user))
-    except AiBusy:
+    except (AiBusy, AiPrivacyBlocked):
+        # Приватность или лимит: профиль не выдаётся за настроенный.
         # Лимит ИИ исчерпан: профиль соберём, когда он сбросится, а не урезанным
         # «по названию» — слабый профиль остался бы у канала навсегда.
         raise
@@ -2194,6 +2203,8 @@ async def is_duplicate_of_recent(pool, owner_id: int, channel_id: int, text: str
             complete or _default_complete(), _DEDUP_SYS,
             f"НОВЫЙ пост:\n{text[:1500]}\n\nУже опубликованные посты канала:\n"
             + _fence(recent, cap=500))
+    except AiPrivacyBlocked:
+        raise
     except Exception:
         log.debug("is_duplicate_of_recent: проверка не удалась", exc_info=True)
         return False
@@ -2490,8 +2501,8 @@ async def prewrite(pool, owner_id: int, channel_id: int, *,
         best_texts=ctx["best"], rules=rules, lessons=ctx["lessons"], tasks=tasks)
     try:
         raw = await _ask(complete or _default_complete(), system, user)
-    except AiBusy:
-        raise  # лимит — не попытка: слоты дождутся сброса
+    except (AiBusy, AiPrivacyBlocked):
+        raise  # отказ до запроса — не попытка
     except ChannelAdminError:
         # Модель ответила ошибкой — попытка засчитана, иначе каждый такт цикла
         # снова тратил бы запрос на тот же сбой.
@@ -2567,7 +2578,7 @@ async def prewrite(pool, owner_id: int, channel_id: int, *,
 async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, *,
                   media_id: int | None = None, select_media: bool = True) -> int:
     """Опубликовать пост в канал штатной операцией (mass_publish на один канал)."""
-    from services import operation_bus, va_control, va_media
+    from services import operation_bus, va_bot_door, va_control, va_media
 
     # Финальная защита на единственной двери публикации: ни служебная преамбула
     # модели, ни код-ограждение, ни spintax-символы не должны уйти в канал, каким
@@ -2577,7 +2588,8 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
         raise ChannelAdminError("После чистки текст поста оказался пустым")
 
     acc_ids = await va_control.eligible_accounts(pool, owner_id, channel_id)
-    if not acc_ids:
+    via_bot = not acc_ids and await va_bot_door.ready(pool, owner_id, channel_id)
+    if not acc_ids and not via_bot:
         raise PublishSafetyBlocked(
             "Нет доступного аккаунта для публикации: действует пауза, есть ограничения "
             "или не удалось проверить допуск. Попробуйте позже."
@@ -2637,7 +2649,7 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
     try:
         op_id = await operation_bus.submit(
             pool, owner_id, "mass_publish",
-            {"text": text, "channel_ids": [int(channel_id)], "account_ids": acc_ids,
+            {"text": text, "channel_ids": [int(channel_id)], "account_ids": acc_ids, **({"via_bot": True} if via_bot else {}),
              "delay_seconds": 0, "pillar": pillar or None, "source": "virtual_admin", **media_params},
             total_items=1,
             label=f"🧠 Администратор: {(ch.get('title') or channel_id)}"[:120],
@@ -3018,6 +3030,18 @@ async def _wait_ai(pool, admin: dict, retry_at: Optional[datetime], now: datetim
         await log_event(pool, admin["owner_id"], admin["channel_id"], "ai_wait", msg)
 
 
+async def _privacy_hold(pool, admin: dict, reason: str, *, next_at: Optional[datetime] = None) -> None:
+    """Отказ до отправки не расходует попытку и не увеличивает fail_streak."""
+    owner_id, channel_id = int(admin["owner_id"]), int(admin["channel_id"])
+    await pool.execute(
+        "UPDATE va_channel_admin SET last_error=$3, "
+        "next_post_at=COALESCE($4::timestamptz,next_post_at), updated_at=now() "
+        "WHERE owner_id=$1 AND channel_id=$2",
+        owner_id, channel_id, reason, next_at)
+    if admin.get("last_error") != reason:
+        await log_event(pool, owner_id, channel_id, "error", reason)
+
+
 NO_NEWS_SOURCES = ("Новостному каналу не из чего писать: не добавлено ни одного канала-источника. "
                    "Добавьте их во вкладке «Знания»")
 
@@ -3098,6 +3122,12 @@ async def tick_post(pool, bot, admin: dict, *, complete: Optional[Complete] = No
                                  plan_item={k: v for k, v in item.items() if k != "body"}
                                  if item else None,
                                  autonomous=(admin.get("publish_mode") == "auto"))
+    except AiPrivacyBlocked as e:
+        if manual:
+            raise
+        await _privacy_hold(pool, admin, str(e), next_at=into_window(
+            now + timedelta(minutes=30), admin))
+        return "privacy_blocked"
     except AiBusy as e:
         await _wait_ai(pool, admin, e.retry_at, now)
         return "ai_wait"
