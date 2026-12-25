@@ -14,14 +14,6 @@ function _moduleLayoutCatalog(key) {
   return null;
 }
 
-function _moduleLayoutAnalytics(copyBar, blocks) {
-  const sections = Object.keys(_moduleLayoutCatalog('dashboard_analytics'))
-    .filter(id => id !== 'coverage').map(id => '<section data-layout-block="' + id + '">' + (blocks[id] || '') + '</section>');
-  sections.push('<section data-layout-block="coverage" hidden><div class="hint-box">' +
-    '<b>Как читать показатели</b><p>Дни без записей журнала показаны нулём.</p></div></section>');
-  return copyBar + '<div id="udLayoutEditor"></div><div id="udLayoutBlocks">' + sections.join('') + '</div>';
-}
-
 function _resetModuleLayouts(next) {
   document.getElementById('udLayoutEditor')?._moduleLayoutRetire?.(next);
   document.querySelector('[data-audience-layout-editor]')?._moduleLayoutRetire?.(next);
@@ -36,20 +28,22 @@ if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', _checkModuleLayoutProof);
 }
 
-function mountModuleLayout(key, controls, container, activeView, revisit, label = 'Настроить страницу', retained) {
+function layoutEl(tag) { return document.createElement(tag); }
+
+function mountModuleLayout(key, host, canvas, active, reopen, label = 'Настроить страницу', memo) {
   const catalog = _moduleLayoutCatalog(key);
   if (!catalog) return;
   const scope = _editorAuth();
   const visit = {};
-  controls._moduleLayoutVisit = visit;
-  controls.replaceChildren();
+  host._moduleLayoutVisit = visit;
+  host.replaceChildren();
   const stack = STACK_REV;
   const path = '/api/miniapp/module-layout/' + key;
-  const nodes = new Map(Array.from(container.children, node => [node.dataset.layoutBlock, node]));
-  const initialBlocks = retained?.defaults ?? Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
-  const mounted = () => controls._moduleLayoutVisit === visit && controls.isConnected && container.isConnected;
+  const nodes = new Map(Array.from(canvas.children, node => [node.dataset.layoutBlock, node]));
+  const defaults = memo?.defaults ?? Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
+  const attached = () => host._moduleLayoutVisit === visit && host.isConnected && canvas.isConnected;
   const proofBound = () => !!TK && !!scope?.proof && scope.proof === _deviceProof;
-  const current = () => mounted() && activeView() && STACK_REV === stack &&
+  const current = () => attached() && active() && STACK_REV === stack &&
     _editorAuth() === scope && proofBound();
   async function request(opts) {
     // The shared fetch timeout ends at headers. A stalled JSON body still
@@ -75,30 +69,30 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
     }
   }
   let saved, draft, busy = false, uncertain = false;
-  const status = document.createElement('p');
+  const status = layoutEl('p');
   status.className = 'muted';
   status.tabIndex = -1;
   status.setAttribute('role', 'status');
-  const panel = document.createElement('div');
-  const toggle = mlButton(label, () => {
-    if (!current()) return revisit();
+  const panel = layoutEl('div');
+  const toggle = makeButton(label, () => {
+    if (!current()) return reopen();
     if (!saved || busy) return;
     draft = saved.blocks.slice();
-    controls.prepend(panel);
+    host.prepend(panel);
     draw('');
     panel.querySelector('button:not([disabled])')?.focus();
   });
-  const readAgain = mlButton('Проверить сохранённое', () => {
+  const retry = makeButton('Проверить сохранённое', () => {
     if (current()) return read();
-    if (!saved && !busy && mounted() && activeView()) mountModuleLayout(key, controls, container, activeView, revisit, label, retained);
+    if (!saved && !busy && attached() && active()) mountModuleLayout(key, host, canvas, active, reopen, label, memo);
   });
-  controls.append(toggle, readAgain, status);
+  host.append(toggle, retry, status);
   toggle.disabled = true;
-  mlSetVisible(readAgain, false);
+  setVisible(retry, false);
   toggle.setAttribute('aria-expanded', 'false');
 
-  function mlButton(label, click, id) {
-    const el = document.createElement('button');
+  function makeButton(label, click, id) {
+    const el = layoutEl('button');
     el.type = 'button';
     el.className = 'btn btn-s';
     el.textContent = label;
@@ -112,19 +106,19 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
 
   // Button styles explicitly set display, so an HTML hidden attribute alone
   // does not hide .btn on all current browsers.
-  function mlSetVisible(el, visible) {
+  function setVisible(el, visible) {
     el.hidden = !visible;
     el.style.display = visible ? '' : 'none';
   }
 
-  function mlValidLayout(data) {
+  function valid(data) {
     return Number.isSafeInteger(data?.revision) && data.revision >= 0 && Array.isArray(data.blocks) &&
       data.blocks.every(id => typeof id === 'string' && nodes.has(id)) && new Set(data.blocks).size === data.blocks.length;
   }
 
-  function mlApplyLayout(order) {
+  function applyLayout(order) {
     const visible = new Set(order);
-    for (const [id, node] of nodes) mlSetVisible(node, visible.has(id));
+    for (const [id, node] of nodes) setVisible(node, visible.has(id));
     // Reorder around the focused block without disconnecting it. Hidden
     // siblings do not affect the visible order or require a DOM move.
     let next = null;
@@ -132,52 +126,52 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
       const node = nodes.get(id);
       let sibling = node.nextElementSibling;
       while (sibling?.hidden) sibling = sibling.nextElementSibling;
-      if (sibling !== next && !node.contains(document.activeElement)) container.insertBefore(node, next);
+      if (sibling !== next && !node.contains(document.activeElement)) canvas.insertBefore(node, next);
       next = node;
     }
   }
 
-  function mlConfirmLayout(data) {
+  function confirmLayout(data) {
     saved = data;
-    if (retained) retained.confirmed = data.blocks.slice();
-    mlApplyLayout(data.blocks);
+    if (memo) memo.confirmed = data.blocks.slice();
+    applyLayout(data.blocks);
   }
 
   async function read() {
     if (!current() || busy) return;
     busy = true;
     toggle.disabled = true;
-    readAgain.setAttribute('aria-disabled', 'true');
-    let returnFocus = false;
+    retry.setAttribute('aria-disabled', 'true');
+    let refocus = false;
     info('Читаем сохранённую раскладку…');
     try {
       const data = await request();
       if (!current()) return;
-      if (!mlValidLayout(data)) throw Error();
-      mlConfirmLayout(data);
+      if (!valid(data)) throw Error();
+      confirmLayout(data);
       uncertain = false;
       draft = null;
       panel.remove();
-      mlSetVisible(toggle, true);
+      setVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
-      returnFocus = document.activeElement === readAgain;
-      mlSetVisible(readAgain, false);
+      refocus = document.activeElement === retry;
+      setVisible(retry, false);
       info('');
     } catch (_) {
       if (!current()) return;
-      mlSetVisible(readAgain, true);
-      info('Не удалось проверить раскладку. Обновите её перед изменением.');
+      setVisible(retry, true);
+      info('Не проверено.');
     } finally {
       busy = false;
       if (current()) {
-        readAgain.removeAttribute('aria-disabled');
+        retry.removeAttribute('aria-disabled');
         toggle.disabled = !saved || uncertain;
-        if (returnFocus) toggle.focus();
-      } else if (!saved && mounted()) {
-        // A superseded first read must neither apply its response nor strand the controls.
-        readAgain.removeAttribute('aria-disabled');
-        mlSetVisible(readAgain, true);
-        info('Проверьте сохранённую раскладку заново.');
+        if (refocus) toggle.focus();
+      } else if (!saved && attached()) {
+        // A superseded first read must neither apply its response nor strand the host.
+        retry.removeAttribute('aria-disabled');
+        setVisible(retry, true);
+        info('Проверьте сохранённое.');
       }
     }
   }
@@ -190,15 +184,15 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
     draw(focus);
   }
 
-  function mlBlockRow(id, index) {
-    const entry = document.createElement('div');
+  function blockRow(id, index) {
+    const entry = layoutEl('div');
     entry.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0';
-    const name = document.createElement('span');
+    const name = layoutEl('span');
     name.textContent = catalog[id];
     name.style.cssText = 'flex:1 1 110px;overflow-wrap:anywhere';
     entry.append(name);
     const control = (caption, action, suffix) => {
-      const b = mlButton(caption, action, id + ':' + suffix);
+      const b = makeButton(caption, action, id + ':' + suffix);
       b.setAttribute('aria-label', caption + ': ' + catalog[id]);
       b.disabled = busy || uncertain;
       entry.append(b);
@@ -226,29 +220,29 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
 
   function draw(focus) {
     if (!current() || !draft) return;
-    mlSetVisible(toggle, false);
+    setVisible(toggle, false);
     toggle.setAttribute('aria-expanded', 'true');
     panel.replaceChildren();
     panel.className = 'card';
     panel.setAttribute('aria-label', 'Редактор страницы');
-    const title = document.createElement('b');
-    title.textContent = 'Блоки страницы · предпросмотр ниже';
+    const title = layoutEl('b');
+    title.textContent = 'Предпросмотр ниже';
     panel.append(title);
-    draft.forEach((id, i) => panel.append(mlBlockRow(id, i)));
-    const available = Object.keys(catalog).filter(id => !draft.includes(id));
-    if (available.length) {
-      const label = document.createElement('p');
-      label.textContent = 'Доступные блоки';
-      panel.append(label, ...available.map(id => mlBlockRow(id, -1)));
+    draft.forEach((id, i) => panel.append(blockRow(id, i)));
+    const unused = Object.keys(catalog).filter(id => !draft.includes(id));
+    if (unused.length) {
+      const label = layoutEl('p');
+      label.textContent = 'Ещё блоки';
+      panel.append(label, ...unused.map(id => blockRow(id, -1)));
     }
-    const save = mlButton('Сохранить', e => write(draft.slice(), e.currentTarget));
-    const reset = mlButton('Сбросить', e => write(null, e.currentTarget));
-    const cancel = mlButton('Отмена', () => {
+    const save = makeButton('Сохранить', e => write(draft.slice(), e.currentTarget));
+    const reset = makeButton('Сбросить', e => write(null, e.currentTarget));
+    const cancel = makeButton('Отмена', () => {
       if (!current() || busy) return;
-      mlApplyLayout(saved.blocks);
+      applyLayout(saved.blocks);
       draft = null;
       panel.remove();
-      mlSetVisible(toggle, true);
+      setVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
       toggle.focus();
     });
@@ -256,7 +250,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
     cancel.disabled = busy;
     for (const b of [save, reset, cancel]) b.style.margin = '4px';
     panel.append(save, reset, cancel);
-    mlApplyLayout(draft);
+    applyLayout(draft);
     if (focus) {
       const all = [...panel.querySelectorAll('[data-layout-focus]:not([disabled])')];
       (all.find(el => el.dataset.layoutFocus === focus) ||
@@ -280,60 +274,60 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
         body: JSON.stringify({revision, blocks}),
       });
       if (!current()) return;
-      if (!mlValidLayout(data) || data.revision !== revision + 1 ||
-          JSON.stringify(data.blocks) !== JSON.stringify(blocks ?? initialBlocks)) throw Error();
-      mlConfirmLayout(data);
+      if (!valid(data) || data.revision !== revision + 1 ||
+          JSON.stringify(data.blocks) !== JSON.stringify(blocks ?? defaults)) throw Error();
+      confirmLayout(data);
       draft = null;
       panel.remove();
-      mlSetVisible(toggle, true);
+      setVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
       info(blocks ? 'Раскладка сохранена' : 'Исходная раскладка восстановлена');
     } catch (failure) {
       if (!current()) return;
       uncertain = true;
-      mlSetVisible(readAgain, true);
-      info(failure?.status === 409 ? 'Раскладка изменилась в другом окне. Проверьте сохранённое.' :
-        'Сохранение не подтверждено. Сначала проверьте сохранённое.');
+      setVisible(retry, true);
+      info(failure?.status === 409 ? 'Изменена в другом окне. Проверьте сохранённое.' :
+        'Сохранение не подтверждено. Проверьте сохранённое.');
     } finally {
       busy = false;
       if (current()) {
         toggle.disabled = uncertain;
         draw('');
-        if (document.activeElement === status) (uncertain ? readAgain : toggle).focus();
-      } else if (mounted()) {
+        if (document.activeElement === status) (uncertain ? retry : toggle).focus();
+      } else if (attached()) {
         // The old write may have been admitted. Discard its UI state without
         // interpreting the receipt or replaying the write under the new proof.
         saved = draft = null;
-        const restoreFocus = activeView() && document.activeElement === status;
+        const refocus = active() && document.activeElement === status;
         panel.remove();
-        mlApplyLayout(_editorAuth() === scope ? retained?.confirmed ?? initialBlocks : initialBlocks);
+        applyLayout(_editorAuth() === scope ? memo?.confirmed ?? defaults : defaults);
         toggle.setAttribute('aria-expanded', 'false');
-        mlSetVisible(readAgain, true);
-        info('Проверьте сохранённую раскладку заново.');
-        if (restoreFocus) readAgain.focus({preventScroll: true});
+        setVisible(retry, true);
+        info('Проверьте сохранённое.');
+        if (refocus) retry.focus({preventScroll: true});
       }
     }
   }
 
-  controls._moduleLayoutRetire = next => {
-    if (!mounted() || (next?.proof === scope.proof && proofBound())) return;
+  host._moduleLayoutRetire = next => {
+    if (!attached() || (next?.proof === scope.proof && proofBound())) return;
     saved = draft = null;
     uncertain = true;
     panel.remove();
-    mlApplyLayout(initialBlocks);
+    applyLayout(defaults);
     toggle.disabled = true;
     toggle.setAttribute('aria-expanded', 'false');
-    mlSetVisible(toggle, false);
-    mlSetVisible(readAgain, true);
-    info('Сеанс изменился. Проверьте сохранённую раскладку после входа.');
+    setVisible(toggle, false);
+    setVisible(retry, true);
+    info('Сеанс изменился. Проверьте сохранённое.');
   };
 
   if (!proofBound()) {
-    controls._moduleLayoutRetire(scope);
+    host._moduleLayoutRetire(scope);
     return;
   }
   // Same-card confirmed blocks are presentation only. Editing still waits for a fresh CAS revision.
-  if (retained) mlApplyLayout(retained.confirmed ?? initialBlocks);
+  if (memo) applyLayout(memo.confirmed ?? defaults);
   void read();
 }
 
@@ -342,9 +336,9 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
 function mountAudienceModuleLayout() {
   const screen = document.getElementById('s-audience-analytics');
   if (!screen) return;
-  let controls = screen.querySelector('[data-audience-layout-editor]');
-  let container = screen.querySelector('[data-audience-layout-blocks]');
-  if (!controls || !container) {
+  let host = screen.querySelector('[data-audience-layout-editor]');
+  let canvas = screen.querySelector('[data-audience-layout-blocks]');
+  if (!host || !canvas) {
     const stats = document.getElementById('audAnaKpi');
     const chips = document.getElementById('audSegmentChips');
     const segments = document.getElementById('audSegmentsList');
@@ -353,34 +347,34 @@ function mountAudienceModuleLayout() {
     const root = stats?.parentElement;
     if (!root || prefix.some((node, i) => !node || node.parentElement !== root ||
         i > 0 && node.previousElementSibling !== prefix[i - 1])) return;
-    controls = document.createElement('div');
-    controls.dataset.audienceLayoutEditor = '';
-    controls.style.margin = '0 16px';
-    container = document.createElement('div');
-    container.dataset.audienceLayoutBlocks = '';
-    stats.before(controls, container);
+    host = layoutEl('div');
+    host.dataset.audienceLayoutEditor = '';
+    host.style.margin = '0 16px';
+    canvas = layoutEl('div');
+    canvas.dataset.audienceLayoutBlocks = '';
+    stats.before(host, canvas);
     for (const [id, group] of [
       ['aud_overview', [stats]], ['aud_segments', prefix.slice(1, 4)], ['aud_insights', prefix.slice(4)],
     ]) {
-      const block = document.createElement('section');
+      const block = layoutEl('section');
       block.dataset.layoutBlock = id;
       block.append(...group);
-      container.append(block);
+      canvas.append(block);
     }
-    const guide = document.createElement('section');
+    const guide = layoutEl('section');
     guide.dataset.layoutBlock = 'aud_guide';
     guide.className = 'empty-inline';
-    guide.textContent = 'Сегменты группируют аудиторию по активности. Отсутствие данных не означает, что аудитория неактивна.';
-    container.append(guide);
+    guide.textContent = 'Сегменты: нет данных ≠ нет активности.';
+    canvas.append(guide);
   }
-  const parts = Array.from(container.children);
+  const parts = Array.from(canvas.children);
   for (const id of Object.keys(_moduleLayoutCatalog('audience_segments'))) {
     const block = parts.find(x => x.dataset.layoutBlock === id);
     if (!block) return;
     block.hidden = id === 'aud_guide';
     block.style.display = block.hidden ? 'none' : '';
-    container.append(block);
+    canvas.append(block);
   }
-  mountModuleLayout('audience_segments', controls, container,
+  mountModuleLayout('audience_segments', host, canvas,
     () => STACK.at(-1) === 's-audience-analytics', () => mountAudienceModuleLayout());
 }

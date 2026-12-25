@@ -1440,7 +1440,8 @@ async def _chat_line(owner_id: int, title: str, topic: str) -> str:
             f"Напиши одну короткую естественную реплику (до 120 символов) участника чата «{title}» "
             f"на тему {topic or title}. Без кавычек и эмодзи-спама.",
             system="Ты — обычный участник Telegram-чата. Пиши по-русски, разговорно.",
-            owner_id=owner_id, max_tokens=80, temperature=1.0, share=llm_share.FARM)
+            owner_id=owner_id, max_tokens=rf.FARM_POST_MAX_TOKENS, temperature=1.0,
+            share=llm_share.FARM)
         return (txt or "").strip().strip('"«»')[:200]
     except Exception:
         return ""

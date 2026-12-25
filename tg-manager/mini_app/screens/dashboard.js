@@ -415,3 +415,11 @@ async function openAudienceAnalytics() {
   mountAudienceModuleLayout();
   loadAudienceAnalytics();
 }
+
+function _moduleLayoutAnalytics(copyBar, blocks) {
+  const sections = Object.keys(_moduleLayoutCatalog('dashboard_analytics'))
+    .filter(id => id !== 'coverage').map(id => '<section data-layout-block="' + id + '">' + (blocks[id] || '') + '</section>');
+  sections.push('<section data-layout-block="coverage" hidden><div class="hint-box">' +
+    '<b>Как читать показатели</b><p>Дни без записей журнала показаны нулём.</p></div></section>');
+  return copyBar + '<div id="udLayoutEditor"></div><div id="udLayoutBlocks">' + sections.join('') + '</div>';
+}
