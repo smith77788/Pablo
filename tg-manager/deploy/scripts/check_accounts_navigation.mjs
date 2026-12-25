@@ -27,14 +27,11 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname.startsWith('/api/')) {
     calls.push(url.pathname);
+    if(url.pathname==='/api/miniapp/auth') {
+      res.writeHead(200,{'Content-Type':'application/json'});return res.end(JSON.stringify({token:'stub',user_id:1}));
+    }
     if(url.pathname.endsWith('/telegram-compose')) {
-      let body=''; req.on('data',chunk=>body+=chunk);
-      req.on('end',()=>{
-        const payload=JSON.parse(body);
-        res.writeHead(200,{'Content-Type':'application/json'});
-        res.end(JSON.stringify(payload.action==='tones'?{tones:[{key:'default:formal',title:'Деловой'}]}:
-          {text:'Отредактированный текст <img src=x>',provider:'telegram',preview_only:true}));
-      });return;
+      res.writeHead(503,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'Внешняя передача запрещена'}));
     }
     if (url.pathname === '/api/miniapp/accounts') {
       if(rejectAccounts) {res.writeHead(503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Проверочная ошибка'}));return;}
@@ -69,15 +66,21 @@ const server = http.createServer((req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await (await chromiumOf()).launch(LAUNCH);
 try {
-  for (const scenario of ['empty', 'rows', 'error', 'late-tab', 'late-detail', 'wide', 'vault-ai', 'inbox-ai']) {
+  const scenarios = ['empty', 'rows', 'error', 'late-tab', 'late-detail', 'wide', 'vault-ai', 'inbox-ai'];
+  const runs = process.argv.includes('--compose-only')
+    ? scenarios.filter(x=>x.endsWith('-ai')).flatMap(scenario=>[320,390].map(width=>({scenario,width})))
+    : scenarios.map(scenario=>({scenario,width:scenario==='wide'?1280:390}));
+  for (const {scenario,width} of runs) {
     calls=[]; careful=true; rejectAccounts=false;
-    const context = await browser.newContext({ viewport: { width: scenario==='wide'?1280:390, height: 844 }, isMobile: scenario!=='wide' });
+    const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: scenario!=='wide' });
     const page = await context.newPage();
+    page.setDefaultTimeout(9000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1'
       ? route.continue() : route.abort());
     await page.addInitScript(() => {
+      if(window.top!==window.self)return;
       window.__lzNoIdle = true;
       const noop = () => {};
       const wa = { initData: 'stub', initDataUnsafe: { user: { id: 1, first_name: 'Тест' } },
@@ -92,31 +95,26 @@ try {
       try { localStorage.setItem('infragram_session_token', 'stub'); } catch (_) {}
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
-    await page.waitForFunction(() => window.loadHome?.lastData).catch(error => {
+    await page.waitForFunction(() => window.__appBooted===true && window.loadSummary?.request>0&&!window.loadSummary.pending).catch(error => {
       console.error(JSON.stringify({ errors })); throw error;
     });
     if(scenario.endsWith('-ai')) {
       const contextName=scenario==='vault-ai'?'vault':'inbox';
       await page.evaluate(async c=>{
         if(c==='vault'){VAULT_READ_ONLY=false;VAULT_CAN_REPLY=true;await openVaultChat(123);}
-        else {_ibRows=[{peer_user_id:123,name:'Тестовый диалог',channels:[]}];await openInboxThread(0);}
+        else {_ibRows=[{peer_user_id:123,name:'Тестовый диалог',channels:[{source:'relay'}]}];await openInboxThread(0);}
       },contextName);
       const panel=page.locator('#'+contextName+'TgAi');
-      await panel.getByRole('button',{name:'Telegram ИИ'}).click();
-      const draft=page.locator(contextName==='vault'?'#vchatInput':'#inboxTgAiDraft');
+      const draft=page.locator(contextName==='vault'?'#vchatInput':'#ibReplyText');
       await draft.fill('Исходный черновик');
-      await panel.getByRole('button',{name:'Исправить',exact:true}).click();
-      const result=panel.locator('#'+contextName+'TgAiResult');
-      await result.waitFor({state:'visible'});
-      assert.equal(await draft.inputValue(),'Исходный черновик','Получение предпросмотра не меняет черновик');
-      assert.equal(await result.inputValue(),'Отредактированный текст <img src=x>');
-      assert.equal(await panel.locator('img').count(),0,'Ответ ИИ не становится HTML');
-      await panel.getByRole('button',{name:'Вставить в черновик'}).click();
-      assert.equal(await draft.inputValue(),'Отредактированный текст <img src=x>');
-      assert.equal(calls.some(x=>x.endsWith('/reply')||x.endsWith('/send')),false,'Применение не отправляет сообщение');
+      await panel.getByRole('button',{name:'Telegram ИИ'}).click();
+      await panel.getByRole('status').getByText('Внешняя передача запрещена',{exact:false}).waitFor();
+      assert.equal(await draft.inputValue(),'Исходный черновик','Отказ не меняет черновик');
+      assert.equal(await panel.locator('textarea').count(),0,'Нет фиктивного предпросмотра');
+      assert.equal(calls.some(x=>x.endsWith('/telegram-compose')||x.endsWith('/reply')||x.endsWith('/send')),false,'Нет запроса ИИ или отправки');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
       assert.deepEqual(errors,[]);
-      console.log(JSON.stringify({scenario,preview:true,apply:true,noSend:true,errors}));
+      console.log(JSON.stringify({scenario,width,privacyBlocked:true,draftPreserved:true,noComposeOrSend:true,errors}));
       await context.close();continue;
     }
     if(scenario==='wide') await page.evaluate(()=>goTab('accounts'));
@@ -135,7 +133,7 @@ try {
     response.end(JSON.stringify(scenario==='error'?{error:'Проверочная ошибка'}:
       {accounts:scenario==='empty'?[]:rows,stats:{total:scenario==='empty'?0:3},
        page:{has_more:scenario!=='empty',filtered_total:scenario==='empty'?0:3}}));
-    if(scenario==='error') await page.waitForFunction(()=>document.getElementById('accList').textContent.trim().length>0);
+    if(scenario==='error') await page.locator('#accListStatus').getByRole('button',{name:'Повторить'}).waitFor();
     else await page.waitForTimeout(500);
     const after = await page.evaluate(() => ({ shown: [...document.querySelectorAll('.screen.show')].map(x => x.id),
       stack: [...STACK], tab: getComputedStyle(document.getElementById('tabbar')).display }));
@@ -148,7 +146,11 @@ try {
     assert.equal(calls.includes('/api/miniapp/fleet/pulse'),false,'Дублирующий запрос пульса удалён');
     assert.equal(await page.locator('#fpList,#fpStats').count(),0);
     if(scenario==='empty') assert.match(await page.locator('#accList').innerText(),/Добавьте первый аккаунт/);
-    else if(scenario==='error') assert.ok((await page.locator('#accList').innerText()).length>0);
+    else if(scenario==='error') {
+      assert.match(await page.locator('#accListStatus').innerText(),/Список недоступен/);
+      assert.equal(await page.locator('#accList .acc-row').count(),0);
+      assert.equal(await page.locator('#accListStatus').getByRole('button',{name:'Повторить'}).isVisible(),true);
+    }
     else {
       assert.match(await page.locator('#accList').innerText(),/Доверие ниже порога инвайта/);
       assert.match(await page.locator('#accList').innerText(),/Отдых после лимита/);

@@ -75,6 +75,12 @@ _KNOWN_DOORLESS = frozenset({
     # запись при появлении безопасной локальной генерации; договор проверяют
     # test_community_cover_privacy_route и test_community_cover_privacy_dom.
     "/api/miniapp/cb/community/{cid}/ai/draft/{did}/cover",
+    # Telegram-native ИИ также внешняя модель: старые клиенты получают 503
+    # после проверки авторизации/owner_id, до чтения тела и истории. UI
+    # показывает причину без передачи текста; тесты telegram_ai_compose.
+    # Удалить записи при реализации безопасной локальной обработки.
+    "/api/miniapp/inbox/{peer_user_id}/telegram-compose",
+    "/api/miniapp/vault/chat/{chat_id}/telegram-compose",
     # 06.12.2026: запись про stop_accounts убрана — вкладка «Исполнители» на
     # экране одной операции собрана, кнопка «Снять отмеченные с операции»
     # зовёт эту ручку. Протухшую запись держит сторож ниже.
