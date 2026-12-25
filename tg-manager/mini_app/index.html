@@ -15139,19 +15139,7 @@ async function loadCRM(append = false, refreshTags = false) {
         : empty('👤','Нет контактов','Создайте первый контакт.', {label:'➕ Добавить контакт', fn:'openCrmContactModal()'}));
       return;
     }
-    const html = contacts.map(c=>{
-      const name = [c.first_name, c.last_name].filter(Boolean).join(' ') || (c.username?'@'+c.username:(c.phone||(c.tg_user_id?'Пользователь '+c.tg_user_id:'Без имени')));
-      const tags = (c.tags||[]).map(t=>`<span class="badge b-gy">#${esc(t)}</span>`).join(' ');
-      return `<button class="li crm-client-row" type="button" onclick="openCrmClient('${escJs(String(c.id))}')">
-        <span class="ava ava-red" aria-hidden="true">👤</span>
-        <span class="li-body" style="min-width:0;text-align:left">
-          <span class="li-name" style="display:block;overflow-wrap:anywhere">${esc(name)}${c.username && name!=='@'+c.username?` <span style="color:var(--hint)">@${esc(c.username)}</span>`:''}</span>
-          <span class="li-sub" style="display:block;overflow-wrap:anywhere">${c.phone?esc(c.phone)+' · ':''}${tags||'без тегов'}</span>
-          ${c.crm?`<span class="li-sub" style="display:block;overflow-wrap:anywhere;margin-top:2px">${crmAct('row',c.crm)}</span>`:''}
-        </span>
-        <span aria-hidden="true" style="color:var(--hint)">›</span>
-      </button>`;
-    }).join('');
+    const html = contacts.map(c=>crmAct('card',c)).join('');
     if (append) document.getElementById('crmList').insertAdjacentHTML('beforeend', html);
     else txt('crmList', html);
     CRM_OFFSET = offset + contacts.length;

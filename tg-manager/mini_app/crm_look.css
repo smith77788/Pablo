@@ -1,0 +1,125 @@
+/* Облик CRM: общий слой для всех экранов модуля (Клиенты, карточка, Сделки,
+   Воронка денег, Когорты, «Сегодня», Входящие). Подключается при первом
+   открытии CRM (crmLook в screens/crm_clients.js), в первое открытие
+   приложения не входит. Экран получает класс .crm-x — все правила под ним,
+   чужие экраны не задеты. Цвета — только токены палитры (index.html :root),
+   поэтому светлая тема работает сама. */
+
+/* ── Экран: мягкое свечение сверху и стеклянная шапка ── */
+.crm-x{background:radial-gradient(130% 55% at 50% -12%,rgba(var(--accent-rgb),.20),transparent 62%),var(--bg)}
+.crm-x>.hdr{background:var(--glass);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-bottom:1px solid var(--glass-border)}
+.crm-x .hdr-title{font-weight:800;letter-spacing:.2px}
+
+/* Вкладки модуля — сегменты-капсулы, активная залита градиентом */
+.crm-x .mod-tabs{gap:6px;padding:8px 16px}
+.crm-x .mod-tabs>*{border-radius:999px;border:1px solid var(--border);background:var(--bg2);font-weight:600}
+.crm-x .mod-tabs>[aria-selected="true"],.crm-x .mod-tabs>.on,.crm-x .mod-tabs>[aria-pressed="true"]{background:linear-gradient(135deg,var(--accent),var(--purple));color:var(--btn-text);border-color:transparent;box-shadow:0 4px 14px rgba(var(--accent-rgb),.35)}
+
+/* Общие поверхности: списки и кнопки внутри CRM чуть «дороже» */
+.crm-x .lst{background:transparent;border:0;margin:0 12px;display:flex;flex-direction:column;gap:8px}
+.crm-x .lst>.li{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+.crm-x .btn{border-radius:12px}
+.crm-x .btn-p{background:linear-gradient(135deg,var(--accent),var(--accent-2));box-shadow:0 4px 14px rgba(var(--accent-rgb),.30)}
+.crm-x .badge{border-radius:999px;padding:2px 8px;font-weight:600}
+.crm-x input.inp,.crm-x select.inp,.crm-x #crmSearch{border-radius:14px!important}
+
+/* ── Кабина: главный показатель и плитки внимания ── */
+.crm-hero{position:relative;overflow:hidden;margin:6px 16px 10px;padding:16px;border-radius:var(--radius-xl);color:var(--btn-text);
+  background:linear-gradient(135deg,var(--accent) 0%,var(--purple) 100%);box-shadow:0 10px 30px rgba(var(--accent-rgb),.35);cursor:pointer}
+.crm-hero:before{content:"";position:absolute;right:-40px;top:-50px;width:180px;height:180px;border-radius:50%;background:rgba(255,255,255,.12)}
+.crm-hero:after{content:"";position:absolute;right:30px;bottom:-70px;width:140px;height:140px;border-radius:50%;background:rgba(255,255,255,.08)}
+.crm-hero-lbl{position:relative;font-size:var(--fs-sm);opacity:.85;text-transform:uppercase;letter-spacing:.6px;font-weight:700}
+.crm-hero-val{position:relative;font-size:30px;line-height:1.15;font-weight:800;margin-top:4px;overflow-wrap:anywhere}
+.crm-hero-sub{position:relative;font-size:var(--fs-md);opacity:.9;margin-top:2px;overflow-wrap:anywhere}
+.crm-hero-row{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px}
+.crm-hero-cell{background:rgba(255,255,255,.16);border-radius:14px;padding:8px 10px;min-width:0}
+.crm-hero-cell b{display:block;font-size:var(--fs-xl);font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-hero-cell span{display:block;font-size:var(--fs-xs);opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.crm-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 16px 10px}
+.crm-tile{display:flex;gap:10px;align-items:center;min-width:0;text-align:left;padding:10px 12px;border-radius:var(--radius);
+  background:var(--bg2);border:1px solid var(--border);box-shadow:var(--shadow);color:var(--text);font:inherit;cursor:pointer}
+.crm-tile[aria-pressed="true"]{outline:2px solid var(--accent);outline-offset:-2px}
+.crm-tile-ico{flex:0 0 36px;height:36px;border-radius:12px;display:grid;place-items:center;font-size:18px}
+.crm-tile-txt{min-width:0}
+.crm-tile-txt b{display:block;font-size:var(--fs-xl);font-weight:800;line-height:1.1}
+.crm-tile-txt span{display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere}
+.crm-t-due .crm-tile-ico{background:var(--bg-red-16);color:var(--red)}
+.crm-t-cold .crm-tile-ico{background:var(--bg-blue-16);color:var(--teal)}
+.crm-t-prom .crm-tile-ico{background:var(--bg-yellow-16);color:var(--orange)}
+.crm-t-wish .crm-tile-ico{background:var(--bg-purple-16);color:var(--purple)}
+.crm-t-won .crm-tile-ico{background:var(--bg-green-16);color:var(--green)}
+
+/* ── Воронка одной полосой: доля каждого этапа, нажатие — срез ── */
+.crm-funnel{margin:0 16px 10px;padding:12px;border-radius:var(--radius);background:var(--bg2);border:1px solid var(--border);box-shadow:var(--shadow)}
+.crm-funnel-hdr{display:flex;justify-content:space-between;align-items:baseline;font-size:var(--fs-sm);color:var(--hint);margin-bottom:8px}
+.crm-funnel-hdr b{color:var(--text);font-size:var(--fs-base)}
+.crm-funnel-bar{display:flex;gap:3px;height:12px;border-radius:999px;overflow:hidden;background:var(--bg3)}
+.crm-funnel-bar>button{border:0;padding:0;min-width:6px;cursor:pointer}
+.crm-funnel-legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px}
+.crm-funnel-legend>button{display:inline-flex;align-items:center;gap:6px;border:0;background:none;padding:2px 0;color:var(--hint);font:inherit;font-size:var(--fs-sm);cursor:pointer;min-height:28px}
+.crm-funnel-legend>button b{color:var(--text)}
+.crm-funnel-legend>button[aria-pressed="true"]{color:var(--accent)}
+.crm-dot{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+
+/* Цвета этапов: одни и те же везде (полоса, точки, капсулы, край строки) */
+.crm-s-lead{--st:var(--c-blue);--st-bg:var(--bg-blue-16)}
+.crm-s-contact{--st:var(--c-violet);--st-bg:var(--bg-purple-16)}
+.crm-s-proposal{--st:var(--c-amber);--st-bg:var(--bg-yellow-16)}
+.crm-s-negotiation{--st:var(--c-indigo);--st-bg:var(--bg-violet-16)}
+.crm-s-won{--st:var(--green);--st-bg:var(--bg-green-16)}
+.crm-s-lost{--st:var(--red);--st-bg:var(--bg-red-16)}
+.crm-funnel-bar>button,.crm-dot{background:var(--st,var(--hint))}
+.crm-pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 9px;font-size:var(--fs-xs);font-weight:700;background:var(--st-bg,var(--bg3));color:var(--st,var(--hint));white-space:nowrap}
+
+/* Чипы среза — капсулы с числом */
+.crm-x #crmStageBar,.crm-x #crmTagsBar{scrollbar-width:none}
+.crm-x #crmStageBar::-webkit-scrollbar,.crm-x #crmTagsBar::-webkit-scrollbar{display:none}
+.crm-x #crmStageBar .btn,.crm-x #crmTagsBar .btn{border-radius:999px;min-height:34px;padding:6px 12px;font-weight:600}
+.crm-x #crmStageBar .btn[aria-pressed="true"],.crm-x #crmTagsBar .btn[aria-pressed="true"]{background:var(--text)!important;color:var(--bg)!important;border-color:var(--text)!important}
+
+/* ── Строка клиента: аватар с инициалами, этап, сумма справа ── */
+.crm-x .crm-client-row{display:flex;align-items:center;gap:12px;padding:12px;min-height:72px;position:relative;overflow:hidden}
+.crm-x .crm-client-row:before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:var(--st,transparent)}
+.crm-ava{flex:0 0 44px;width:44px;height:44px;border-radius:15px;display:grid;place-items:center;font-weight:800;font-size:16px;color:var(--btn-text);letter-spacing:.3px;
+  background:linear-gradient(135deg,var(--a1,var(--accent)),var(--a2,var(--purple)))}
+.crm-ava-0{--a1:var(--c-blue);--a2:var(--c-indigo)}
+.crm-ava-1{--a1:var(--c-violet);--a2:var(--c-pink)}
+.crm-ava-2{--a1:var(--c-teal);--a2:var(--c-blue)}
+.crm-ava-3{--a1:var(--c-amber);--a2:var(--c-rose)}
+.crm-ava-4{--a1:var(--c-emerald);--a2:var(--c-teal)}
+.crm-ava-5{--a1:var(--c-rose);--a2:var(--c-violet)}
+.crm-row-main{flex:1;min-width:0;text-align:left}
+.crm-row-name{display:block;font-weight:700;font-size:var(--fs-lg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-row-sub{display:block;font-size:var(--fs-sm);color:var(--hint);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-row-side{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:42%}
+.crm-row-sum{font-weight:800;font-size:var(--fs-base);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.crm-row-late{color:var(--red);font-size:var(--fs-xs);font-weight:700;white-space:nowrap}
+.crm-row-tags{display:flex;gap:4px;margin-top:5px;overflow:hidden}
+.crm-row-tags>span{font-size:var(--fs-xs);color:var(--hint);background:var(--bg3);border-radius:999px;padding:1px 7px;white-space:nowrap}
+
+/* ── Карточка клиента: шапка-герой и путь сделки ── */
+.crm-x .crm-client-card{padding:4px 16px 24px}
+.crm-card-hero{display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 12px 14px;margin:6px 0 12px;border-radius:var(--radius-xl);
+  background:var(--bg2);border:1px solid var(--border);box-shadow:var(--shadow-lg)}
+.crm-card-hero .crm-ava{width:72px;height:72px;flex-basis:72px;border-radius:24px;font-size:26px;box-shadow:0 8px 22px rgba(var(--accent-rgb),.35)}
+.crm-card-hero h2{margin:10px 0 2px;font-size:22px;font-weight:800}
+.crm-card-hero .crm-card-at{font-size:var(--fs-sm);color:var(--hint)}
+.crm-x .crm-client-actions{grid-template-columns:repeat(auto-fit,minmax(96px,1fr))}
+.crm-steps{display:flex;gap:4px;margin:10px 0 2px}
+.crm-steps>span{flex:1;height:6px;border-radius:999px;background:var(--bg3)}
+.crm-steps>span.on{background:var(--st,var(--accent))}
+.crm-x .crm-deal{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;box-shadow:var(--shadow)}
+.crm-x .crm-client-card dl{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;margin:12px 0}
+.crm-x .crm-client-card details{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:0 12px 8px}
+.crm-x .crm-client-card details .btn{width:100%;margin-top:6px}
+
+/* ── Остальные экраны модуля: карточки и секции на единой поверхности ── */
+.crm-x .sec,.crm-x .card,.crm-x .ui-stat,.crm-x .ui-section,.crm-x .ui-alert{border-radius:var(--radius-lg);box-shadow:var(--shadow)}
+.crm-x .ui-stat-val{font-weight:800}
+.crm-x table{border-collapse:separate;border-spacing:0}
+
+@media (prefers-reduced-motion:no-preference){
+  .crm-tile,.crm-x .crm-client-row,.crm-hero{transition:transform .12s ease}
+  .crm-tile:active,.crm-x .crm-client-row:active,.crm-hero:active{transform:scale(.985)}
+}

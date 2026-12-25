@@ -123,6 +123,7 @@ function _dkScreen() {
 async function openDeals() {
   _dkScreen();
   push('s-deals');
+  try { crmAct('look', 's-deals'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await loadDealsBoard();
 }
 

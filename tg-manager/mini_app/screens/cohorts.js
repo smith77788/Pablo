@@ -175,6 +175,7 @@ async function openCohorts(grain) {
     el.querySelector('.hdr').appendChild(btn);
   }
   push('s-cohorts');
+  try { crmAct('look', 's-cohorts'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await _coLoad();
 }
 
