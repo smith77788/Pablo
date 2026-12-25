@@ -331,7 +331,7 @@ function openDocLab(what, arg) {
     },
     field(id) {
       const f = S.d.fields.find(x => x.id === id) || {title: '', type: 'text'};
-      dlSheet(id ? 'Поле «' + f.title + '»' : 'Новое поле', lbl('Название', `<input class="inp" id="dlName" maxlength="60" value="${esc(f.title)}">`)
+      dlSheet(id ? 'Поле «' + f.title + '»' : 'Новое поле', lbl('Название', `<input class="inp" id="dlFieldName" maxlength="60" value="${esc(f.title)}">`)
         + lbl('Тип', `<select class="sel" id="dlType">${opts(S.ref.types, f.type)}</select>`)
         + lbl('Как ещё называется в источниках, через запятую', `<input class="inp" id="dlHints" value="${esc((f.hints || []).map(h => h.replace(/,/g, ' ')).join(', '))}">`)
         + sw('dlKey', 'Ключ: по этому полю узнавать одну и ту же запись', f.key) + sw('dlReq', 'Обязательное', f.required) + hint(f.why)
@@ -342,7 +342,7 @@ function openDocLab(what, arg) {
       if (!f) { f = {}; s.schema.fields.push(f); }
       const type = val('dlType');
       if (f.type && f.type !== type) f.profile = {};
-      Object.assign(f, {title: val('dlName'), type, key: $('dlKey').checked, required: $('dlReq').checked,
+      Object.assign(f, {title: val('dlFieldName'), type, key: $('dlKey').checked, required: $('dlReq').checked,
         hints: val('dlHints').split(',').map(x => x.trim()).filter(Boolean)});
       if (!s.schema.fields.some(x => x.key)) s.chain = s.chain.filter(b => b.type !== 'compare');
     }, 'Правка поля'),
