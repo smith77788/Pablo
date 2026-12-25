@@ -54,6 +54,7 @@ const _FM_OPEN = {
 const _FM_MORE = {
   contacts: 'openContacts()', deals: 'openDeals()', bots: "goTab('bots')", accounts: "goTab('accounts')",
   channels: 'openChannels()', personas: 'openSalesManager()', operations: 'openMassOps()',
+  mp: 'openMpMarket()',
 };
 // «Ещё N — открыть раздел» открывал раздел без запроса: из 40 найденных
 // контактов владелец видел все 3000 и набирал то же слово второй раз. Где у
