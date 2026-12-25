@@ -207,7 +207,8 @@ async def from_text(pool, owner_id: int, text: str) -> dict:
 
 
 def setup_routes(app, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log as _log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log as _log
 
     async def segment_from_text(request):
         uid = _get_uid(request)
@@ -221,8 +222,9 @@ def setup_routes(app, pool) -> None:
             return _err("Тело запроса — JSON с полем text", 400)
         try:
             return _json_resp(await from_text(pool, uid, str(body.get("text") or "")))
-        except Exception:
+        except Exception as exc:
             _log.exception("ai segment_from_text uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Сегмент по описанию не собран.")
 
     app.router.add_post("/api/miniapp/ai/segment-from-text", segment_from_text)

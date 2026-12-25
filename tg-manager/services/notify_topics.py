@@ -770,16 +770,16 @@ async def set_topic_mode(pool, owner_id: int, key: str, mode: str) -> bool:
     if mode not in TOPIC_MODES or not key:
         return False
     if mode == "loud":
-        await pool.execute(
+        result = await pool.execute(
             "UPDATE notification_topic_settings SET topic_modes = topic_modes - $2, "
             "updated_at=now() WHERE owner_id=$1", int(owner_id), key)
     else:
-        await pool.execute(
+        result = await pool.execute(
             "UPDATE notification_topic_settings SET topic_modes = "
             "topic_modes || jsonb_build_object($2::text, $3::text), updated_at=now() "
             "WHERE owner_id=$1", int(owner_id), key, mode)
     invalidate(owner_id)
-    return True
+    return result == "UPDATE 1"
 
 
 async def key_for_thread(pool, owner_id: int, chat_id: int, thread_id: int) -> str | None:
@@ -794,28 +794,46 @@ async def key_for_thread(pool, owner_id: int, chat_id: int, thread_id: int) -> s
         return None
 
 
-def digest_parts(texts: list[str], budget: int = _DIGEST_BUDGET) -> list[str]:
-    """Сводка темы: уведомления подряд, разбитые по сообщениям в лимит Telegram. ЧИСТАЯ.
-
-    Уведомление длиннее лимита идёт простым текстом с обрезкой: резать HTML
-    посередине нельзя, Telegram отклонит всё сообщение."""
+def _digest_batches(rows: list[tuple[int, str]], budget: int = _DIGEST_BUDGET) -> list[tuple[list[int], str]]:
+    """Each nonempty part owns its exact held-row IDs, once. Pure formatting."""
     import html as _html
     import re
-    n = len(texts)
-    head = f"🗂 <b>Сводка за час</b> · {n} {_plural(n)}"
-    parts: list[str] = []
-    cur = head
-    for raw in texts:
+
+    if not rows:
+        return []
+    head = f"🗂 <b>Сводка за час</b> · {len(rows)} {_plural(len(rows))}"
+    continuation = "🗂 <b>Сводка, продолжение</b>"
+    sep = "\n\n▪️ "
+    room = budget - max(len(head), len(continuation)) - len(sep)
+    if room < 1:
+        raise ValueError("digest budget too small")
+    parts, ids, cur = [], [], head
+    for row_id, raw in rows:
         item = raw
-        if len(item) > budget - 40:
+        if len(item) > room:
+            # Escape after truncating, and measure the escaped form too.
             plain = _html.unescape(re.sub(r"<[^>]+>", "", raw))
-            item = _html.escape(plain[:budget - 60].rstrip() + "…")
-        if len(cur) + len(item) + 4 > budget:
-            parts.append(cur)
-            cur = "🗂 <b>Сводка, продолжение</b>"
-        cur += "\n\n▪️ " + item
-    parts.append(cur)
+            lo, hi = 0, len(plain)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if len(_html.escape(plain[:mid].rstrip() + "…")) <= room:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            item = _html.escape(plain[:lo].rstrip() + "…")
+        if ids and len(cur) + len(sep) + len(item) > budget:
+            parts.append((ids, cur))
+            ids, cur = [], continuation
+        ids.append(row_id)
+        cur += sep + item
+    if ids:
+        parts.append((ids, cur))
     return parts
+
+
+def digest_parts(texts: list[str], budget: int = _DIGEST_BUDGET) -> list[str]:
+    """Formatted parts, without inventing a header-only message."""
+    return [part for _, part in _digest_batches(list(enumerate(texts)), budget)]
 
 
 def _plural(n: int) -> str:
@@ -864,31 +882,106 @@ async def _held_target(pool, bot, uid: int, chat_id: int, key: str) -> Target:
     return Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"], topic_key=key)
 
 
-async def _send_held_part(pool, bot, uid: int, chat_id: int, key: str, part: str):
+def _held_ack(message, chat_id: int, thread_id: int | None = None) -> bool:
+    mid = getattr(message, "message_id", None)
+    if type(mid) is not int or mid <= 0:
+        return False
+    actual_chat = getattr(getattr(message, "chat", None), "id", None)
+    actual_thread = getattr(message, "message_thread_id", None)
+    return (actual_chat is None or actual_chat == chat_id) and (
+        actual_thread is None or actual_thread == thread_id)
+
+
+def _held_destination_rejected(exc: Exception) -> bool:
+    """Only a definitive Telegram rejection permits a second destination."""
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNotFound
+
+    if isinstance(exc, (TelegramForbiddenError, TelegramNotFound)):
+        return True
+    return isinstance(exc, TelegramBadRequest) and (
+        is_thread_gone(exc) or is_topic_closed(exc)
+        or any(mark in str(exc).lower() for mark in
+               ("chat not found", "not enough rights", "not a member", "bot was kicked")))
+
+
+async def _send_held_part(pool, bot, uid: int, chat_id: int, key: str, part: str) -> bool:
     target = await _held_target(pool, bot, uid, chat_id, key)
     if target.thread_id is not None:
         try:
-            await bot.send_message(target.chat_id, part, parse_mode="HTML",
-                                   message_thread_id=target.thread_id)
-            await _count(pool, uid, key)
-            return
+            message = await bot.send_message(target.chat_id, part, parse_mode="HTML",
+                                             message_thread_id=target.thread_id)
         except Exception as exc:
-            if is_transient(exc):
+            if not _held_destination_rejected(exc):
                 raise
-            from database import db as _db
-            if _db._notify_failure_is_content_error(exc) and not is_thread_gone(exc):
-                raise
-    # A held receipt is scoped to its original destination. Never re-resolve
-    # via target_for/send after failure, which could route to a newly bound group.
-    await bot.send_message(uid, part, parse_mode="HTML")
+        else:
+            # A malformed success response is unknown, not a reason to
+            # attempt the same message in another chat.
+            return _held_ack(message, target.chat_id, target.thread_id)
+    # Only the original verified destination or direct owner DM, never a new group.
+    message = await bot.send_message(uid, part, parse_mode="HTML")
+    return _held_ack(message, uid)
+
+
+async def _claim_held_part(pool, uid: int, chat_id: int, key: str, ids: list[int]) -> bool:
+    if not ids or len(ids) != len(set(ids)):
+        return False
+    # The claim commits BEFORE transport. A crash/lost commit acknowledgement
+    # leaves rows dispatching, never automatically replayable.
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            "SELECT id, delivery_state FROM notification_topic_held "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 AND id=ANY($4::bigint[]) "
+            "ORDER BY id FOR UPDATE", uid, chat_id, key, ids)
+        if {r["id"] for r in rows} != set(ids) or any(r["delivery_state"] != "pending" for r in rows):
+            return False
+        claimed = await conn.fetch(
+            "UPDATE notification_topic_held SET delivery_state='dispatching', attempted_at=now() "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 AND id=ANY($4::bigint[]) "
+            "AND delivery_state='pending' RETURNING id", uid, chat_id, key, ids)
+        if {r["id"] for r in claimed} != set(ids):
+            raise RuntimeError("digest admission persistence mismatch")
+    return True
+
+
+async def _finish_held_part(pool, uid: int, chat_id: int, key: str, ids: list[int]) -> None:
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            "DELETE FROM notification_topic_held WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 "
+            "AND id=ANY($4::bigint[]) AND delivery_state='dispatching' RETURNING id",
+            uid, chat_id, key, ids)
+        if {r["id"] for r in rows} != set(ids):
+            raise RuntimeError("digest receipt persistence mismatch")
+
+
+async def _hold_uncertain(pool, uid: int, chat_id: int, key: str, ids: list[int]) -> None:
+    try:
+        await pool.execute(
+            "UPDATE notification_topic_held SET delivery_state='unknown' "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3 AND id=ANY($4::bigint[]) "
+            "AND delivery_state='dispatching'", uid, chat_id, key, ids)
+    except Exception:
+        # A durable dispatching row is also unresolved, including after a crash.
+        log.warning("notify_topics: не удалось уточнить итог сводки")
+
+
+async def held_unconfirmed_count(pool, owner_id: int) -> int | None:
+    """Owner-scoped aggregate only. A failed read is not a verified zero."""
+    try:
+        n = await pool.fetchval(
+            "SELECT count(*) FROM notification_topic_held WHERE owner_id=$1 "
+            "AND delivery_state IN ('dispatching','unknown')", int(owner_id))
+        return int(n) if n is not None else None
+    except Exception:
+        log.warning("notify_topics: не удалось прочитать неподтверждённые сводки")
+        return None
 
 
 async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
-    """Отправить сводки тем, чей час вышел (или режим сменили со «сводки»). Возвращает их число."""
+    """Count only selected groups whose every part has a confirmed, committed receipt."""
     groups = await pool.fetch(
         "SELECT owner_id, chat_id, topic_key, min(created_at) AS first_at, "
         "min(created_at) <= now() - make_interval(secs => $1) AS due "
-        "FROM notification_topic_held GROUP BY owner_id, chat_id, topic_key "
+        "FROM notification_topic_held WHERE delivery_state='pending' GROUP BY owner_id, chat_id, topic_key "
         "ORDER BY min(created_at) LIMIT 200", float(every_s))
     sent = 0
     for g in groups:
@@ -899,24 +992,27 @@ async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
         if still_batch and not g["due"]:
             continue
         rows = await pool.fetch(
-            "SELECT id, pref, text FROM notification_topic_held WHERE owner_id=$1 AND "
-            "chat_id=$2 AND topic_key=$3 ORDER BY id LIMIT $4",
+            "SELECT id, text FROM notification_topic_held WHERE owner_id=$1 AND "
+            "chat_id=$2 AND topic_key=$3 AND delivery_state='pending' ORDER BY id LIMIT $4",
             uid, chat_id, key, _BATCH_MAX_ROWS)
         if not rows:
             continue
-        try:
-            for part in digest_parts([r["text"] for r in rows]):
-                await _send_held_part(pool, bot, uid, chat_id, key, part)
-        except Exception as exc:
-            if not is_transient(exc):
-                log.warning("notify_topics: сводка темы не ушла owner=%s — отброшена", uid)
-            else:
-                log.info("notify_topics: сводка темы отложена до следующего круга owner=%s",
-                         uid)
-                continue
-        await pool.execute("DELETE FROM notification_topic_held WHERE id = ANY($1::bigint[])",
-                           [int(r["id"]) for r in rows])
-        sent += 1
+        complete = True
+        for ids, part in _digest_batches([(int(r["id"]), r["text"]) for r in rows]):
+            if not await _claim_held_part(pool, uid, chat_id, key, ids):
+                complete = False
+                break
+            try:
+                if not await _send_held_part(pool, bot, uid, chat_id, key, part):
+                    raise RuntimeError("digest message receipt missing")
+                await _finish_held_part(pool, uid, chat_id, key, ids)
+            except Exception:
+                await _hold_uncertain(pool, uid, chat_id, key, ids)
+                log.warning("notify_topics: итог отправки сводки не подтверждён")
+                complete = False
+                break
+        if complete:
+            sent += 1
     return sent
 
 
@@ -961,7 +1057,8 @@ async def change_mode_here(pool, user_id: int, chat_id: int, thread_id: int | No
     key = await key_for_thread(pool, uid, chat_id, thread_id)
     if not key:
         return False, "Это не тема уведомлений Infragram."
-    await set_topic_mode(pool, uid, key, mode)
+    if not await set_topic_mode(pool, uid, key, mode):
+        return False, "Режим темы не подтверждён — обновите настройки."
     return True, _MODE_DONE[mode]
 
 

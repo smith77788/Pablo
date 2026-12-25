@@ -258,7 +258,10 @@ async def test_failed_digest_thread_never_resolves_to_new_group(monkeypatch):
                         await pool.execute("UPDATE notification_topic_settings SET group_chat_id=$2 "
                                            "WHERE owner_id=$1", OWNER, new_group)
                         T.invalidate(OWNER)
-                        raise RuntimeError("message thread not found")
+                        from aiogram.exceptions import TelegramBadRequest
+                        from aiogram.methods import SendMessage
+                        raise TelegramBadRequest(method=SendMessage(chat_id=chat_id, text=text),
+                                                 message="message thread not found")
                     return await super().send_message(chat_id, text, **kw)
             bot = Bot()
             async def allowed(bot_, chat, owner):

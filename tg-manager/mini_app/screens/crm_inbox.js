@@ -239,7 +239,7 @@ async function openInboxThread(i) {
           ';border-radius:12px;padding:8px 10px">' +
           '<div style="font-size:var(--fs-base);white-space:pre-wrap;word-break:break-word">' + esc(m.text || '') + '</div>' +
           '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">' + esc(m.channel || '') +
-            (m.at ? ' · ' + esc(new Date(m.at).toLocaleString('ru-RU')) : '') + '</div>' +
+            (m.at ? ' · ' + esc(dt(m.at)) : '') + '</div>' +
         '</div></div>';
     }).join('');
     out += '</div>';

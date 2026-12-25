@@ -43,7 +43,10 @@ class _Pool:
     async def fetch(self, q, *a):
         self.calls.append((q, a))
         if "GROUP BY stage" in q:
-            return [{"stage": "negotiation", "cnt": 70, "total": 0.0}]
+            # Итог воронки считается по валютам: рубли и доллары приходят
+            # разными строками и складываются каждая со своей.
+            return [{"stage": "negotiation", "currency": "RUB", "cnt": 50, "total": 500.0},
+                    {"stage": "negotiation", "currency": "USD", "cnt": 20, "total": 7.0}]
         return [{"id": i, "title": f"Сделка {i}", "contact": "", "stage": "lead",
                  "value": None, "notes": None, "created_at": None,
                  "updated_at": None} for i in range(self.rows)]

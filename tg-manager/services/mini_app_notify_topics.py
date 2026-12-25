@@ -150,6 +150,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         "count_24h": int(counts.get(t["key"], 0))}
                        for t in made] if s["mode"] != "off" else [],
             "topic_modes": [{"key": m, "title": T.TOPIC_MODE_LABELS[m]} for m in T.TOPIC_MODES],
+            "digest_unconfirmed": await T.held_unconfirmed_count(pool, uid),
             "groups": groups,
             "projects": projects, "projects_total": projects_total,
             "dm_available": await _dm_topics_available(_main_call),
@@ -317,7 +318,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if not any(t["key"] == key for t in await T.list_threads(pool, uid, chat_id)):
             return _err("Такой темы нет — обновите экран", 404)
         try:
-            await T.set_topic_mode(pool, uid, key, mode)
+            if not await T.set_topic_mode(pool, uid, key, mode):
+                return _err("Режим темы не подтверждён — обновите экран", 409)
         except Exception:
             log.exception("notify_topics mode uid=%s", uid)
             return _err("Не удалось сменить режим", 500)
