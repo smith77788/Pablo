@@ -1,0 +1,2650 @@
+{
+ "schema": 1,
+ "about": "Функциональный геном Infragram. Собран deploy/scripts/functional_genome.py, сторож tests/test_every_feature_keeps_its_door.py. Не править руками, кроме поля retired.",
+ "features": {
+  "bot_cmd:/about": {
+   "kind": "bot_command",
+   "title": "/about"
+  },
+  "bot_cmd:/accounts": {
+   "kind": "bot_command",
+   "title": "/accounts"
+  },
+  "bot_cmd:/ad_intel": {
+   "kind": "bot_command",
+   "title": "/ad_intel"
+  },
+  "bot_cmd:/admin": {
+   "kind": "bot_command",
+   "title": "/admin"
+  },
+  "bot_cmd:/admin_log": {
+   "kind": "bot_command",
+   "title": "/admin_log"
+  },
+  "bot_cmd:/admin_onboarding": {
+   "kind": "bot_command",
+   "title": "/admin_onboarding"
+  },
+  "bot_cmd:/agent": {
+   "kind": "bot_command",
+   "title": "/agent"
+  },
+  "bot_cmd:/agent_hosts": {
+   "kind": "bot_command",
+   "title": "/agent_hosts"
+  },
+  "bot_cmd:/ai": {
+   "kind": "bot_command",
+   "title": "/ai"
+  },
+  "bot_cmd:/ai_comment": {
+   "kind": "bot_command",
+   "title": "/ai_comment"
+  },
+  "bot_cmd:/analyze": {
+   "kind": "bot_command",
+   "title": "/analyze"
+  },
+  "bot_cmd:/app": {
+   "kind": "bot_command",
+   "title": "/app"
+  },
+  "bot_cmd:/ask": {
+   "kind": "bot_command",
+   "title": "/ask"
+  },
+  "bot_cmd:/backup": {
+   "kind": "bot_command",
+   "title": "/backup"
+  },
+  "bot_cmd:/ban": {
+   "kind": "bot_command",
+   "title": "/ban"
+  },
+  "bot_cmd:/budget": {
+   "kind": "bot_command",
+   "title": "/budget"
+  },
+  "bot_cmd:/cancel": {
+   "kind": "bot_command",
+   "title": "/cancel"
+  },
+  "bot_cmd:/clean": {
+   "kind": "bot_command",
+   "title": "/clean"
+  },
+  "bot_cmd:/connect": {
+   "kind": "bot_command",
+   "title": "/connect"
+  },
+  "bot_cmd:/contacts": {
+   "kind": "bot_command",
+   "title": "/contacts"
+  },
+  "bot_cmd:/dashboard": {
+   "kind": "bot_command",
+   "title": "/dashboard"
+  },
+  "bot_cmd:/dbdiag": {
+   "kind": "bot_command",
+   "title": "/dbdiag"
+  },
+  "bot_cmd:/del": {
+   "kind": "bot_command",
+   "title": "/del"
+  },
+  "bot_cmd:/delete_my_data": {
+   "kind": "bot_command",
+   "title": "/delete_my_data"
+  },
+  "bot_cmd:/find": {
+   "kind": "bot_command",
+   "title": "/find"
+  },
+  "bot_cmd:/fleet_parallel": {
+   "kind": "bot_command",
+   "title": "/fleet_parallel"
+  },
+  "bot_cmd:/follows": {
+   "kind": "bot_command",
+   "title": "/follows"
+  },
+  "bot_cmd:/forget": {
+   "kind": "bot_command",
+   "title": "/forget"
+  },
+  "bot_cmd:/gifts": {
+   "kind": "bot_command",
+   "title": "/gifts"
+  },
+  "bot_cmd:/guard": {
+   "kind": "bot_command",
+   "title": "/guard"
+  },
+  "bot_cmd:/health_center": {
+   "kind": "bot_command",
+   "title": "/health_center"
+  },
+  "bot_cmd:/help": {
+   "kind": "bot_command",
+   "title": "/help"
+  },
+  "bot_cmd:/intent": {
+   "kind": "bot_command",
+   "title": "/intent"
+  },
+  "bot_cmd:/intro": {
+   "kind": "bot_command",
+   "title": "/intro"
+  },
+  "bot_cmd:/invite": {
+   "kind": "bot_command",
+   "title": "/invite"
+  },
+  "bot_cmd:/join": {
+   "kind": "bot_command",
+   "title": "/join"
+  },
+  "bot_cmd:/kb": {
+   "kind": "bot_command",
+   "title": "/kb"
+  },
+  "bot_cmd:/kick": {
+   "kind": "bot_command",
+   "title": "/kick"
+  },
+  "bot_cmd:/knowledge": {
+   "kind": "bot_command",
+   "title": "/knowledge"
+  },
+  "bot_cmd:/leads": {
+   "kind": "bot_command",
+   "title": "/leads"
+  },
+  "bot_cmd:/level": {
+   "kind": "bot_command",
+   "title": "/level"
+  },
+  "bot_cmd:/match": {
+   "kind": "bot_command",
+   "title": "/match"
+  },
+  "bot_cmd:/me": {
+   "kind": "bot_command",
+   "title": "/me"
+  },
+  "bot_cmd:/memory": {
+   "kind": "bot_command",
+   "title": "/memory"
+  },
+  "bot_cmd:/menu": {
+   "kind": "bot_command",
+   "title": "/menu"
+  },
+  "bot_cmd:/mute": {
+   "kind": "bot_command",
+   "title": "/mute"
+  },
+  "bot_cmd:/my_data": {
+   "kind": "bot_command",
+   "title": "/my_data"
+  },
+  "bot_cmd:/notifychannel": {
+   "kind": "bot_command",
+   "title": "/notifychannel"
+  },
+  "bot_cmd:/ops": {
+   "kind": "bot_command",
+   "title": "/ops"
+  },
+  "bot_cmd:/order": {
+   "kind": "bot_command",
+   "title": "/order"
+  },
+  "bot_cmd:/orders": {
+   "kind": "bot_command",
+   "title": "/orders"
+  },
+  "bot_cmd:/pair": {
+   "kind": "bot_command",
+   "title": "/pair"
+  },
+  "bot_cmd:/post": {
+   "kind": "bot_command",
+   "title": "/post"
+  },
+  "bot_cmd:/promo": {
+   "kind": "bot_command",
+   "title": "/promo"
+  },
+  "bot_cmd:/pulse": {
+   "kind": "bot_command",
+   "title": "/pulse"
+  },
+  "bot_cmd:/qr": {
+   "kind": "bot_command",
+   "title": "/qr"
+  },
+  "bot_cmd:/ranking": {
+   "kind": "bot_command",
+   "title": "/ranking"
+  },
+  "bot_cmd:/reconcile_payments": {
+   "kind": "bot_command",
+   "title": "/reconcile_payments"
+  },
+  "bot_cmd:/referral": {
+   "kind": "bot_command",
+   "title": "/referral"
+  },
+  "bot_cmd:/regdate": {
+   "kind": "bot_command",
+   "title": "/regdate"
+  },
+  "bot_cmd:/remember": {
+   "kind": "bot_command",
+   "title": "/remember"
+  },
+  "bot_cmd:/rep": {
+   "kind": "bot_command",
+   "title": "/rep"
+  },
+  "bot_cmd:/report": {
+   "kind": "bot_command",
+   "title": "/report"
+  },
+  "bot_cmd:/report_abuse": {
+   "kind": "bot_command",
+   "title": "/report_abuse"
+  },
+  "bot_cmd:/report_draft": {
+   "kind": "bot_command",
+   "title": "/report_draft"
+  },
+  "bot_cmd:/review": {
+   "kind": "bot_command",
+   "title": "/review"
+  },
+  "bot_cmd:/scan_resources": {
+   "kind": "bot_command",
+   "title": "/scan_resources"
+  },
+  "bot_cmd:/scenarios": {
+   "kind": "bot_command",
+   "title": "/scenarios"
+  },
+  "bot_cmd:/search": {
+   "kind": "bot_command",
+   "title": "/search"
+  },
+  "bot_cmd:/self_promo": {
+   "kind": "bot_command",
+   "title": "/self_promo"
+  },
+  "bot_cmd:/site": {
+   "kind": "bot_command",
+   "title": "/site"
+  },
+  "bot_cmd:/spin": {
+   "kind": "bot_command",
+   "title": "/spin"
+  },
+  "bot_cmd:/stats": {
+   "kind": "bot_command",
+   "title": "/stats"
+  },
+  "bot_cmd:/stopword": {
+   "kind": "bot_command",
+   "title": "/stopword"
+  },
+  "bot_cmd:/subscription": {
+   "kind": "bot_command",
+   "title": "/subscription"
+  },
+  "bot_cmd:/summary": {
+   "kind": "bot_command",
+   "title": "/summary"
+  },
+  "bot_cmd:/tasks": {
+   "kind": "bot_command",
+   "title": "/tasks"
+  },
+  "bot_cmd:/team": {
+   "kind": "bot_command",
+   "title": "/team"
+  },
+  "bot_cmd:/top": {
+   "kind": "bot_command",
+   "title": "/top"
+  },
+  "bot_cmd:/topics": {
+   "kind": "bot_command",
+   "title": "/topics"
+  },
+  "bot_cmd:/topology": {
+   "kind": "bot_command",
+   "title": "/topology"
+  },
+  "bot_cmd:/trial_stats": {
+   "kind": "bot_command",
+   "title": "/trial_stats"
+  },
+  "bot_cmd:/trust": {
+   "kind": "bot_command",
+   "title": "/trust"
+  },
+  "bot_cmd:/unban": {
+   "kind": "bot_command",
+   "title": "/unban"
+  },
+  "bot_cmd:/unmute": {
+   "kind": "bot_command",
+   "title": "/unmute"
+  },
+  "bot_cmd:/unwarn": {
+   "kind": "bot_command",
+   "title": "/unwarn"
+  },
+  "bot_cmd:/va_photo": {
+   "kind": "bot_command",
+   "title": "/va_photo"
+  },
+  "bot_cmd:/vault": {
+   "kind": "bot_command",
+   "title": "/vault"
+  },
+  "bot_cmd:/venture": {
+   "kind": "bot_command",
+   "title": "/venture"
+  },
+  "bot_cmd:/ventures": {
+   "kind": "bot_command",
+   "title": "/ventures"
+  },
+  "bot_cmd:/version": {
+   "kind": "bot_command",
+   "title": "/version"
+  },
+  "bot_cmd:/warn": {
+   "kind": "bot_command",
+   "title": "/warn"
+  },
+  "bot_cmd:/welcome": {
+   "kind": "bot_command",
+   "title": "/welcome"
+  },
+  "bot_cmd:/work": {
+   "kind": "bot_command",
+   "title": "/work"
+  },
+  "bot_menu:\"adm:main\")": {
+   "kind": "bot_menu_button",
+   "title": "⚙️ Админка",
+   "entry": "\"adm:main\")"
+  },
+  "bot_menu:AboutCb(action=\"menu\")": {
+   "kind": "bot_menu_button",
+   "title": "✨ Что умеет Infragram",
+   "entry": "AboutCb(action=\"menu\")"
+  },
+  "bot_menu:BmCb(action=\"main\")": {
+   "kind": "bot_menu_button",
+   "title": "🧭 Разделы",
+   "entry": "BmCb(action=\"main\")"
+  },
+  "bot_menu:BmCb(action=\"summary\")": {
+   "kind": "bot_menu_button",
+   "title": "📊 Итоги за неделю",
+   "entry": "BmCb(action=\"summary\")"
+  },
+  "bot_menu:BotCb(action=\"add\")": {
+   "kind": "bot_menu_button",
+   "title": "➕ Добавить бота",
+   "entry": "BotCb(action=\"add\")"
+  },
+  "bot_menu:BotCb(action=\"budget\")": {
+   "kind": "bot_menu_button",
+   "title": "💸 Экономика флота",
+   "entry": "BotCb(action=\"budget\")"
+  },
+  "bot_menu:BotCb(action=\"help\")": {
+   "kind": "bot_menu_button",
+   "title": "❓ Справка",
+   "entry": "BotCb(action=\"help\")"
+  },
+  "bot_menu:BotCb(action=\"pulse\")": {
+   "kind": "bot_menu_button",
+   "title": "💓 Пульс флота",
+   "entry": "BotCb(action=\"pulse\")"
+  },
+  "bot_menu:TaskCb(action=\"list\")": {
+   "kind": "bot_menu_button",
+   "title": "⚡ Активные задачи",
+   "entry": "TaskCb(action=\"list\")"
+  },
+  "bot_menu:VaultCb(a=\"how\")": {
+   "kind": "bot_menu_button",
+   "title": "🗄 Хранилище диалогов",
+   "entry": "VaultCb(a=\"how\")"
+  },
+  "home:Аккаунты": {
+   "kind": "home_tile",
+   "title": "Аккаунты",
+   "entry": "goTab('accounts')",
+   "opener": "goTab",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/catalog_counters",
+    "/api/miniapp/inbox"
+   ]
+  },
+  "home:Боты": {
+   "kind": "home_tile",
+   "title": "Боты",
+   "entry": "goTab('bots')",
+   "opener": "goTab",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/catalog_counters",
+    "/api/miniapp/inbox"
+   ]
+  },
+  "home:Каналы": {
+   "kind": "home_tile",
+   "title": "Каналы",
+   "entry": "openChannels()",
+   "opener": "openChannels",
+   "depth": 0,
+   "screens": [
+    "s-channels"
+   ]
+  },
+  "home:Операции": {
+   "kind": "home_tile",
+   "title": "Операции",
+   "entry": "openOps()",
+   "opener": "openOps",
+   "depth": 0,
+   "screens": [
+    "s-ops"
+   ],
+   "api": [
+    "/api/miniapp/operations/health"
+   ]
+  },
+  "tab:audience.dna": {
+   "kind": "module_tab",
+   "module": "audience",
+   "module_title": "👥 Аналитика аудитории",
+   "title": "🧬 ДНК аудитории",
+   "opener": "openAudienceDna",
+   "depth": 1,
+   "screens": [
+    "s-dna"
+   ],
+   "api": [
+    "/api/miniapp/audience_dna"
+   ]
+  },
+  "tab:audience.perbot": {
+   "kind": "module_tab",
+   "module": "audience",
+   "module_title": "👥 Аналитика аудитории",
+   "title": "🤖 По ботам",
+   "opener": "openAudiencePerBot",
+   "depth": 1,
+   "screens": [
+    "s-audience-bot"
+   ],
+   "api": [
+    "/api/miniapp/bots"
+   ]
+  },
+  "tab:audience.segments": {
+   "kind": "module_tab",
+   "module": "audience",
+   "module_title": "👥 Аналитика аудитории",
+   "title": "👥 Сегменты и активность",
+   "opener": "openAudienceAnalytics",
+   "depth": 1,
+   "screens": [
+    "s-audience-analytics"
+   ],
+   "api": [
+    "/api/miniapp/accounts",
+    "/api/miniapp/admin/stats",
+    "/api/miniapp/ai/status",
+    "/api/miniapp/ai_memory",
+    "/api/miniapp/analytics/dashboard",
+    "/api/miniapp/analytics/historical",
+    "/api/miniapp/api_keys",
+    "/api/miniapp/asset_templates",
+    "/api/miniapp/audience_analytics",
+    "/api/miniapp/audience_dna",
+    "/api/miniapp/auth",
+    "/api/miniapp/auto_funnels",
+    "/api/miniapp/boost",
+    "/api/miniapp/bot",
+    "/api/miniapp/bots",
+    "/api/miniapp/broadcast/recipients",
+    "/api/miniapp/broadcasts",
+    "/api/miniapp/channel_factory/recent",
+    "/api/miniapp/channels",
+    "/api/miniapp/channels/bulk_create",
+    "/api/miniapp/chatwarmup/accounts",
+    "/api/miniapp/chatwarmup/sessions",
+    "/api/miniapp/community/nodes",
+    "/api/miniapp/config",
+    "/api/miniapp/content_cloner/history",
+    "/api/miniapp/content_meshes",
+    "/api/miniapp/crm/contacts",
+    "/api/miniapp/events",
+    "/api/miniapp/fleet/warnings",
+    "/api/miniapp/global_presence",
+    "/api/miniapp/growth/overview",
+    "/api/miniapp/health",
+    "/api/miniapp/invite/fleet_readiness",
+    "/api/miniapp/mass_ops",
+    "/api/miniapp/network",
+    "/api/miniapp/next_actions",
+    "/api/miniapp/nodes",
+    "/api/miniapp/onboarding",
+    "/api/miniapp/operation",
+    "/api/miniapp/operations",
+    "/api/miniapp/organism/pending_open",
+    "/api/miniapp/organism/pulse",
+    "/api/miniapp/owner/guard/verify",
+    "/api/miniapp/pair",
+    "/api/miniapp/pair/exchange",
+    "/api/miniapp/personas",
+    "/api/miniapp/physics",
+    "/api/miniapp/physics/{account_id}/telemetry",
+    "/api/miniapp/presence_packs",
+    "/api/miniapp/profile_setter/status",
+    "/api/miniapp/promo",
+    "/api/miniapp/proxies",
+    "/api/miniapp/ranking",
+    "/api/miniapp/ranking/search_events",
+    "/api/miniapp/referral",
+    "/api/miniapp/referral/detail",
+    "/api/miniapp/self_promo",
+    "/api/miniapp/semantic_memory",
+    "/api/miniapp/seo",
+    "/api/miniapp/shield",
+    "/api/miniapp/strike/status",
+    "/api/miniapp/subscription",
+    "/api/miniapp/templates",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/intent/rules",
+    "/api/miniapp/uch/spotlight",
+    "/api/miniapp/url_ticket",
+    "/api/miniapp/vault/analytics",
+    "/api/miniapp/vault/owners",
+    "/api/miniapp/vault/status",
+    "/api/miniapp/vlayer/analytics",
+    "/api/miniapp/vlayer/overview",
+    "/api/miniapp/workflows"
+   ]
+  },
+  "tab:botnet.bots": {
+   "kind": "module_tab",
+   "module": "botnet",
+   "module_title": "🕸 Сеть ботов",
+   "title": "🕸 Боты",
+   "opener": "openNetwork",
+   "depth": 1,
+   "screens": [
+    "s-network"
+   ],
+   "api": [
+    "/api/miniapp/bot",
+    "/api/miniapp/network",
+    "/api/miniapp/swarm"
+   ]
+  },
+  "tab:botnet.packs": {
+   "kind": "module_tab",
+   "module": "botnet",
+   "module_title": "🕸 Сеть ботов",
+   "title": "📦 Связки",
+   "opener": "openPresencePacks",
+   "depth": 1,
+   "screens": [
+    "s-presencepacks"
+   ],
+   "api": [
+    "/api/miniapp/bots",
+    "/api/miniapp/channels",
+    "/api/miniapp/presence_pack",
+    "/api/miniapp/presence_packs"
+   ]
+  },
+  "tab:botnet.tasks": {
+   "kind": "module_tab",
+   "module": "botnet",
+   "module_title": "🕸 Сеть ботов",
+   "title": "🔗 Задачи",
+   "opener": "openBotMesh",
+   "depth": 1,
+   "screens": [
+    "s-botmesh"
+   ],
+   "api": [
+    "/api/miniapp/mesh/task",
+    "/api/miniapp/mesh/tasks"
+   ]
+  },
+  "tab:content.mesh": {
+   "kind": "module_tab",
+   "module": "content",
+   "module_title": "📋 Клонер контента",
+   "title": "🕸 Сеть контента",
+   "opener": "openContentMesh",
+   "depth": 1,
+   "screens": [
+    "s-contentmesh"
+   ],
+   "api": [
+    "/api/miniapp/content_mesh",
+    "/api/miniapp/content_meshes"
+   ]
+  },
+  "tab:content.once": {
+   "kind": "module_tab",
+   "module": "content",
+   "module_title": "📋 Клонер контента",
+   "title": "📋 Разово",
+   "opener": "openContentCloner",
+   "depth": 1,
+   "screens": [
+    "s-contentcloner"
+   ],
+   "api": [
+    "/api/miniapp/channels",
+    "/api/miniapp/content_cloner/history"
+   ]
+  },
+  "tab:crm.autopilot": {
+   "kind": "module_tab",
+   "module": "crm",
+   "module_title": "👤 CRM",
+   "title": "☀️ Сегодня",
+   "opener": "openAutopilot",
+   "depth": 1,
+   "screens": [
+    "s-autopilot"
+   ],
+   "api": [
+    "/api/miniapp/sales/autopilot"
+   ]
+  },
+  "tab:crm.clients": {
+   "kind": "module_tab",
+   "module": "crm",
+   "module_title": "👤 CRM",
+   "title": "👤 Клиенты",
+   "opener": "openCRM",
+   "depth": 1,
+   "screens": [
+    "s-crm"
+   ],
+   "api": [
+    "/api/miniapp/crm/contacts",
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
+   ]
+  },
+  "tab:crm.cohorts": {
+   "kind": "module_tab",
+   "module": "crm",
+   "module_title": "👤 CRM",
+   "title": "📈 Когорты и LTV",
+   "opener": "openCohorts",
+   "depth": 1,
+   "screens": [
+    "s-cohorts"
+   ],
+   "api": [
+    "/api/miniapp/cohorts",
+    "/api/miniapp/money_settings"
+   ]
+  },
+  "tab:crm.deals": {
+   "kind": "module_tab",
+   "module": "crm",
+   "module_title": "👤 CRM",
+   "title": "💼 Сделки",
+   "opener": "openDeals",
+   "depth": 1,
+   "screens": [
+    "s-deals"
+   ],
+   "api": [
+    "/api/miniapp/crm/board"
+   ]
+  },
+  "tab:crm.money": {
+   "kind": "module_tab",
+   "module": "crm",
+   "module_title": "👤 CRM",
+   "title": "💰 Воронка денег",
+   "opener": "openMoneyFunnel",
+   "depth": 1,
+   "screens": [
+    "s-moneyfunnel"
+   ],
+   "api": [
+    "/api/miniapp/money_funnel",
+    "/api/miniapp/money_funnel/spend"
+   ]
+  },
+  "tab:factory.bots": {
+   "kind": "module_tab",
+   "module": "factory",
+   "module_title": "🏭 Фабрика",
+   "title": "🤖 Боты",
+   "opener": "openBotFactory",
+   "depth": 1,
+   "screens": [
+    "s-botfactory"
+   ],
+   "api": [
+    "/api/miniapp/accounts",
+    "/api/miniapp/bot_factory",
+    "/api/miniapp/bot_factory/create_new",
+    "/api/miniapp/cloud/files",
+    "/api/miniapp/ecosystems"
+   ]
+  },
+  "tab:factory.channels": {
+   "kind": "module_tab",
+   "module": "factory",
+   "module_title": "🏭 Фабрика",
+   "title": "📢 Каналы",
+   "opener": "_cfTab",
+   "depth": 1,
+   "api": [
+    "/api/miniapp/channels/bulk_create"
+   ]
+  },
+  "tab:factory.groups": {
+   "kind": "module_tab",
+   "module": "factory",
+   "module_title": "🏭 Фабрика",
+   "title": "👥 Группы",
+   "opener": "_cfTab",
+   "depth": 1,
+   "api": [
+    "/api/miniapp/channels/bulk_create"
+   ]
+  },
+  "tab:geo.cities": {
+   "kind": "module_tab",
+   "module": "geo",
+   "module_title": "🌍 Гео-сеть",
+   "title": "🏙 По городам",
+   "opener": "openGlobalPresence",
+   "depth": 1,
+   "screens": [
+    "s-globalpresence"
+   ],
+   "api": [
+    "/api/miniapp/cloud/files",
+    "/api/miniapp/global_presence"
+   ]
+  },
+  "tab:geo.langs": {
+   "kind": "module_tab",
+   "module": "geo",
+   "module_title": "🌍 Гео-сеть",
+   "title": "🗣 Языки бота",
+   "opener": "openMultigeo",
+   "depth": 1,
+   "screens": [
+    "s-multigeo"
+   ],
+   "api": [
+    "/api/miniapp/bot",
+    "/api/miniapp/bots"
+   ]
+  },
+  "tab:growth.niche": {
+   "kind": "module_tab",
+   "module": "growth",
+   "module_title": "📈 Мотор роста",
+   "title": "🔭 Радар ниши",
+   "opener": "openNiche",
+   "depth": 1,
+   "screens": [
+    "s-niche"
+   ],
+   "api": [
+    "/api/miniapp/niche/overview"
+   ]
+  },
+  "tab:growth.plan": {
+   "kind": "module_tab",
+   "module": "growth",
+   "module_title": "📈 Мотор роста",
+   "title": "🎯 План роста",
+   "opener": "openGrowthHub",
+   "depth": 1,
+   "screens": [
+    "s-growthhub"
+   ],
+   "api": [
+    "/api/miniapp/growth/goals",
+    "/api/miniapp/growth/overview"
+   ]
+  },
+  "tab:growth.self": {
+   "kind": "module_tab",
+   "module": "growth",
+   "module_title": "📈 Мотор роста",
+   "title": "📣 Самопиар",
+   "opener": "openSelfPromo",
+   "depth": 1,
+   "screens": [
+    "s-selfpromo"
+   ],
+   "api": [
+    "/api/miniapp/self_promo",
+    "/api/miniapp/self_promo/audience",
+    "/api/miniapp/selfpromo/overview"
+   ]
+  },
+  "tab:health.accounts": {
+   "kind": "module_tab",
+   "module": "health",
+   "module_title": "❤️ Здоровье",
+   "title": "📱 Аккаунты",
+   "opener": "openHealth",
+   "depth": 1,
+   "screens": [
+    "s-health"
+   ],
+   "api": [
+    "/api/miniapp/account",
+    "/api/miniapp/health",
+    "/api/miniapp/operation",
+    "/api/miniapp/warmup"
+   ]
+  },
+  "tab:health.diag": {
+   "kind": "module_tab",
+   "module": "health",
+   "module_title": "❤️ Здоровье",
+   "title": "🩺 Диагностика",
+   "opener": "openDiag",
+   "depth": 1,
+   "screens": [
+    "s-diag"
+   ]
+  },
+  "tab:health.infra": {
+   "kind": "module_tab",
+   "module": "health",
+   "module_title": "❤️ Здоровье",
+   "title": "🏥 Инфраструктура",
+   "opener": "openInfraHealth",
+   "depth": 1,
+   "screens": [
+    "s-infrahealth"
+   ],
+   "api": [
+    "/api/miniapp/immunity",
+    "/api/miniapp/infra_health",
+    "/api/miniapp/infra_health/anomaly",
+    "/api/miniapp/infra_health/mute",
+    "/api/miniapp/infra_health/recover",
+    "/api/miniapp/infra_health/resolve_all"
+   ]
+  },
+  "tab:health.sys": {
+   "kind": "module_tab",
+   "module": "health",
+   "module_title": "❤️ Здоровье",
+   "title": "⚙️ Состояние системы",
+   "opener": "openDiagnostics",
+   "depth": 1,
+   "screens": [
+    "s-diagnostics"
+   ]
+  },
+  "tab:infra.nodes": {
+   "kind": "module_tab",
+   "module": "infra",
+   "module_title": "⚡ Инфраструктура",
+   "title": "🖥 Ноды",
+   "opener": "openNodes",
+   "depth": 1,
+   "screens": [
+    "s-nodes"
+   ],
+   "api": [
+    "/api/miniapp/node",
+    "/api/miniapp/nodes"
+   ]
+  },
+  "tab:infra.pools": {
+   "kind": "module_tab",
+   "module": "infra",
+   "module_title": "⚡ Инфраструктура",
+   "title": "⚡ Пулы и аудит",
+   "opener": "openInfra",
+   "depth": 1,
+   "screens": [
+    "s-infra"
+   ],
+   "api": [
+    "/api/miniapp/health",
+    "/api/miniapp/infra",
+    "/api/miniapp/infra/pools/assign",
+    "/api/miniapp/infra/pools/rebalance",
+    "/api/miniapp/infra/pressure",
+    "/api/miniapp/warmup"
+   ]
+  },
+  "tab:infra.topology": {
+   "kind": "module_tab",
+   "module": "infra",
+   "module_title": "⚡ Инфраструктура",
+   "title": "🗺 Топология",
+   "opener": "openTopology",
+   "depth": 1,
+   "screens": [
+    "s-topology"
+   ],
+   "api": [
+    "/api/miniapp/topology",
+    "/api/miniapp/topology/links",
+    "/api/miniapp/topology/nodes"
+   ]
+  },
+  "tab:integrations.connect": {
+   "kind": "module_tab",
+   "module": "integrations",
+   "module_title": "🔌 Интеграции",
+   "title": "🔌 Подключения",
+   "opener": "openIntegrations",
+   "depth": 1,
+   "screens": [
+    "s-integrations"
+   ],
+   "api": [
+    "/api/miniapp/integrations"
+   ]
+  },
+  "tab:integrations.keys": {
+   "kind": "module_tab",
+   "module": "integrations",
+   "module_title": "🔌 Интеграции",
+   "title": "🔑 API-ключи",
+   "opener": "openApiKeys",
+   "depth": 1,
+   "screens": [
+    "s-apikeys"
+   ],
+   "api": [
+    "/api/miniapp/api_key",
+    "/api/miniapp/api_keys"
+   ]
+  },
+  "tab:invites.direct": {
+   "kind": "module_tab",
+   "module": "invites",
+   "module_title": "📨 Приглашения",
+   "title": "🎯 Прямые",
+   "opener": "openDirectInvites",
+   "depth": 1
+  },
+  "tab:invites.mass": {
+   "kind": "module_tab",
+   "module": "invites",
+   "module_title": "📨 Приглашения",
+   "title": "👥 Массовый инвайт",
+   "opener": "openMassInvite",
+   "depth": 0,
+   "screens": [
+    "s-massinvite"
+   ],
+   "api": [
+    "/api/miniapp/fleet/governor",
+    "/api/miniapp/invite/advice",
+    "/api/miniapp/invite/analytics",
+    "/api/miniapp/invite/parse_list",
+    "/api/miniapp/invite/reserve_options",
+    "/api/miniapp/invite/retention",
+    "/api/miniapp/operation",
+    "/api/miniapp/operations",
+    "/api/miniapp/prelaunch"
+   ]
+  },
+  "tab:memory.facts": {
+   "kind": "module_tab",
+   "module": "memory",
+   "module_title": "🧠 ИИ Память",
+   "title": "🧬 О собеседниках",
+   "opener": "openSemanticMemory",
+   "depth": 1,
+   "screens": [
+    "s-semantic"
+   ],
+   "api": [
+    "/api/miniapp/semantic_memory"
+   ]
+  },
+  "tab:memory.notes": {
+   "kind": "module_tab",
+   "module": "memory",
+   "module_title": "🧠 ИИ Память",
+   "title": "📝 Записи",
+   "opener": "openAiMemory",
+   "depth": 1,
+   "screens": [
+    "s-aimemory"
+   ],
+   "api": [
+    "/api/miniapp/ai_memory"
+   ]
+  },
+  "tab:overview.days": {
+   "kind": "module_tab",
+   "module": "overview",
+   "module_title": "📊 Дашборд",
+   "title": "📅 По дням",
+   "opener": "openDashboard",
+   "depth": 1,
+   "screens": [
+    "s-dashboard"
+   ],
+   "api": [
+    "/api/miniapp/analytics/dashboard"
+   ]
+  },
+  "tab:overview.now": {
+   "kind": "module_tab",
+   "module": "overview",
+   "module_title": "📊 Дашборд",
+   "title": "📊 Сейчас",
+   "opener": "openUnifiedDashboard",
+   "depth": 0,
+   "screens": [
+    "s-uni-dash"
+   ],
+   "api": [
+    "/api/miniapp/dashboard/attention",
+    "/api/miniapp/dashboard/visual",
+    "/api/miniapp/dashboard_realtime"
+   ]
+  },
+  "tab:profiles.personas": {
+   "kind": "module_tab",
+   "module": "profiles",
+   "module_title": "🎨 Профили",
+   "title": "🎭 Персоны",
+   "opener": "openPersonas",
+   "depth": 1,
+   "screens": [
+    "s-personas"
+   ],
+   "api": [
+    "/api/miniapp/persona",
+    "/api/miniapp/personas"
+   ]
+  },
+  "tab:profiles.set": {
+   "kind": "module_tab",
+   "module": "profiles",
+   "module_title": "🎨 Профили",
+   "title": "🎨 Оформление",
+   "opener": "openProfileSetter",
+   "depth": 1,
+   "screens": [
+    "s-profilesetter"
+   ],
+   "api": [
+    "/api/miniapp/profile_setter/status"
+   ]
+  },
+  "tab:scenarios.all": {
+   "kind": "module_tab",
+   "module": "scenarios",
+   "module_title": "🔄 Сценарии",
+   "title": "🔄 Сценарии",
+   "opener": "openWorkflows",
+   "depth": 1,
+   "screens": [
+    "s-workflows"
+   ],
+   "api": [
+    "/api/miniapp/workflows"
+   ]
+  },
+  "tab:scenarios.funnels": {
+   "kind": "module_tab",
+   "module": "scenarios",
+   "module_title": "🔄 Сценарии",
+   "title": "🔀 Авто-воронки",
+   "opener": "openAutoFunnels",
+   "depth": 1,
+   "screens": [
+    "s-autofunnels"
+   ],
+   "api": [
+    "/api/miniapp/auto_funnel",
+    "/api/miniapp/auto_funnels",
+    "/api/miniapp/bots"
+   ]
+  },
+  "tab:search.bots": {
+   "kind": "module_tab",
+   "module": "search",
+   "module_title": "🔎 Поиск Telegram",
+   "title": "🤖 Позиции ботов",
+   "opener": "openRanking",
+   "depth": 1,
+   "screens": [
+    "s-ranking"
+   ],
+   "api": [
+    "/api/miniapp/ranking"
+   ]
+  },
+  "tab:search.channels": {
+   "kind": "module_tab",
+   "module": "search",
+   "module_title": "🔎 Поиск Telegram",
+   "title": "📡 Позиции каналов",
+   "opener": "openChannelRanks",
+   "depth": 1,
+   "screens": [
+    "s-chranks"
+   ],
+   "api": [
+    "/api/miniapp/channel_rankings",
+    "/api/miniapp/channels"
+   ]
+  },
+  "tab:search.seo": {
+   "kind": "module_tab",
+   "module": "search",
+   "module_title": "🔎 Поиск Telegram",
+   "title": "✨ SEO",
+   "opener": "openSeo",
+   "depth": 1,
+   "screens": [
+    "s-seo"
+   ],
+   "api": [
+    "/api/miniapp/seo",
+    "/api/miniapp/seo/apply",
+    "/api/miniapp/seo/apply_bot"
+   ]
+  },
+  "tab:search.serp": {
+   "kind": "module_tab",
+   "module": "search",
+   "module_title": "🔎 Поиск Telegram",
+   "title": "🌐 Выдача",
+   "opener": "openGlobalSearch",
+   "depth": 1,
+   "screens": [
+    "s-gsearch"
+   ]
+  },
+  "tab:search.top": {
+   "kind": "module_tab",
+   "module": "search",
+   "module_title": "🔎 Поиск Telegram",
+   "title": "🚀 Вывод в топ",
+   "opener": "openPromo",
+   "depth": 1,
+   "screens": [
+    "s-promo"
+   ],
+   "api": [
+    "/api/miniapp/promo"
+   ]
+  },
+  "tab:shield.accounts": {
+   "kind": "module_tab",
+   "module": "shield",
+   "module_title": "🛡 Защита аккаунтов",
+   "title": "📱 Аккаунты",
+   "opener": "openShield",
+   "depth": 1,
+   "screens": [
+    "s-shield"
+   ],
+   "api": [
+    "/api/miniapp/account",
+    "/api/miniapp/physics",
+    "/api/miniapp/shield",
+    "/api/miniapp/shield/resume"
+   ]
+  },
+  "tab:shield.habits": {
+   "kind": "module_tab",
+   "module": "shield",
+   "module_title": "🛡 Защита аккаунтов",
+   "title": "⚛️ Риск бана",
+   "opener": "openPhysics",
+   "depth": 1,
+   "screens": [
+    "s-physics"
+   ],
+   "api": [
+    "/api/miniapp/physics",
+    "/api/miniapp/shield/run"
+   ]
+  },
+  "tab:shield.pace": {
+   "kind": "module_tab",
+   "module": "shield",
+   "module_title": "🛡 Защита аккаунтов",
+   "title": "⏱ Темп и состояние",
+   "opener": "openPaceGuard",
+   "depth": 1,
+   "screens": [
+    "s-pace"
+   ],
+   "api": [
+    "/api/miniapp/pace_guard"
+   ]
+  },
+  "tab:shield.resources": {
+   "kind": "module_tab",
+   "module": "shield",
+   "module_title": "🛡 Защита аккаунтов",
+   "title": "🕶 Каналы, чаты, боты",
+   "opener": "openShieldCheck",
+   "depth": 1,
+   "screens": [
+    "s-shieldcheck"
+   ],
+   "api": [
+    "/api/miniapp/check_bot_geoban/targets",
+    "/api/miniapp/check_owned_restrictions/targets",
+    "/api/miniapp/monitor/status"
+   ]
+  },
+  "tab:templates.assets": {
+   "kind": "module_tab",
+   "module": "templates",
+   "module_title": "📝 Шаблоны",
+   "title": "📐 Ресурсы",
+   "opener": "openAssetTemplates",
+   "depth": 1,
+   "screens": [
+    "s-assettemplates"
+   ],
+   "api": [
+    "/api/miniapp/asset_templates"
+   ]
+  },
+  "tab:templates.spintax": {
+   "kind": "module_tab",
+   "module": "templates",
+   "module_title": "📝 Шаблоны",
+   "title": "🎲 Спинтакс",
+   "opener": "openSpintax",
+   "depth": 1,
+   "screens": [
+    "s-spintax"
+   ]
+  },
+  "tab:templates.texts": {
+   "kind": "module_tab",
+   "module": "templates",
+   "module_title": "📝 Шаблоны",
+   "title": "📝 Шаблоны",
+   "opener": "openTemplates",
+   "depth": 0,
+   "screens": [
+    "s-templates"
+   ],
+   "api": [
+    "/api/miniapp/templates"
+   ]
+  },
+  "tile:CRM": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "CRM",
+   "purpose": "Клиенты, сделки по этапам, воронка денег и когорты",
+   "search_words": "контакты база сегменты клиенты воронка сделки сделка лид этап сумма воронка денег когорты ltv доход источник",
+   "entry": "openCrmHub()",
+   "opener": "openCrmHub",
+   "depth": 0
+  },
+  "tile:Instagram": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Instagram",
+   "entry": "openInstagram()",
+   "opener": "openInstagram",
+   "depth": 0,
+   "screens": [
+    "s-instagram"
+   ],
+   "api": [
+    "/api/miniapp/instagram/accounts",
+    "/api/miniapp/instagram/campaign_preview",
+    "/api/miniapp/instagram/campaigns",
+    "/api/miniapp/instagram/contact",
+    "/api/miniapp/instagram/disconnect",
+    "/api/miniapp/instagram/oauth/refresh",
+    "/api/miniapp/instagram/oauth/start",
+    "/api/miniapp/instagram/sync",
+    "/api/miniapp/instagram/templates",
+    "/api/miniapp/instagram/threads"
+   ]
+  },
+  "tile:Авторег": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Авторег",
+   "purpose": "Авторегистрация аккаунтов",
+   "search_words": "зарегистрировать создать аккаунты sms номера autoreg",
+   "entry": "openAutoreg()",
+   "opener": "openAutoreg",
+   "depth": 0,
+   "screens": [
+    "s-autoreg"
+   ],
+   "api": [
+    "/api/miniapp/autoreg"
+   ]
+  },
+  "tile:Агент роста": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Агент роста",
+   "purpose": "ИИ-агент роста",
+   "entry": "openGrowth()",
+   "opener": "openGrowth",
+   "depth": 0,
+   "screens": [
+    "s-growth"
+   ]
+  },
+  "tile:Аккаунты": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Аккаунты",
+   "purpose": "Telegram-аккаунты (сессии): вход, статус, прокси/IP",
+   "search_words": "сессия вход логин прокси ip номер телефон",
+   "entry": "goTab('accounts')",
+   "opener": "goTab",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/catalog_counters",
+    "/api/miniapp/inbox"
+   ]
+  },
+  "tile:Аналитика аудитории": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Аналитика аудитории",
+   "purpose": "Сегменты, инсайты, активность и ДНК аудитории",
+   "search_words": "аналитика метрики статистика сегменты аудитория+ днк аудитории профиль инсайты активность по часам",
+   "entry": "openAudienceHub()",
+   "opener": "openAudienceHub",
+   "depth": 0
+  },
+  "tile:Боты": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Боты",
+   "purpose": "Ваши Telegram-боты: настройка, рассылки, статистика",
+   "entry": "goTab('bots')",
+   "opener": "goTab",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/catalog_counters",
+    "/api/miniapp/inbox"
+   ]
+  },
+  "tile:Виджеты в чатах": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Виджеты в чатах",
+   "purpose": "Опрос, отсчёт, карточка и другие живые виджеты прямо в сообщении бота",
+   "search_words": "виджет htmlbubbles html пузырь опрос голосование отсчёт таймер викторина карточка оценка",
+   "entry": "openWidgets()",
+   "opener": "openWidgets",
+   "depth": 0,
+   "screens": [
+    "s-widgets"
+   ],
+   "api": [
+    "/api/miniapp/bots",
+    "/api/miniapp/widgets",
+    "/api/miniapp/widgets/templates"
+   ]
+  },
+  "tile:Виртуальный администратор": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Виртуальный администратор",
+   "entry": "openVaAdmin()",
+   "opener": "openVaAdmin",
+   "depth": 0,
+   "screens": [
+    "s-va"
+   ]
+  },
+  "tile:Восстановление": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Восстановление",
+   "purpose": "Возврат аккаунтов после ограничений",
+   "entry": "openRehab()",
+   "opener": "openRehab",
+   "depth": 0,
+   "screens": [
+    "s-rehab"
+   ],
+   "api": [
+    "/api/miniapp/rehab",
+    "/api/miniapp/rehab_bulk"
+   ]
+  },
+  "tile:Входящие": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Входящие",
+   "purpose": "Ответы людей со всех аккаунтов и ботов в одном списке",
+   "entry": "openInbox(_ibWaitingCount > 0)",
+   "opener": "openInbox",
+   "depth": 0,
+   "screens": [
+    "s-inbox"
+   ],
+   "api": [
+    "/api/miniapp/inbox",
+    "/api/miniapp/vault/chat"
+   ]
+  },
+  "tile:Гео-сеть": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Гео-сеть",
+   "purpose": "Новые каналы, группы и боты по многим городам с местными названиями, и профиль бота на разных языках",
+   "search_words": "мультигео гео города страны языки локализация присутствие создать",
+   "entry": "openGeoHub()",
+   "opener": "openGeoHub",
+   "depth": 0
+  },
+  "tile:Граф-хаб": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Граф-хаб",
+   "purpose": "Пересечения аудиторий ваших каналов и ботов",
+   "entry": "openGraph()",
+   "opener": "openGraph",
+   "depth": 0,
+   "screens": [
+    "s-graph"
+   ],
+   "api": [
+    "/api/miniapp/graph",
+    "/api/miniapp/graph/overlaps"
+   ]
+  },
+  "tile:Дашборд": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Дашборд",
+   "purpose": "Сводка: аккаунты, аудитория, операции, здоровье",
+   "search_words": "аналитика метрики статистика сводка отчёт по дням",
+   "entry": "openUnifiedDashboard()",
+   "opener": "openUnifiedDashboard",
+   "depth": 0,
+   "screens": [
+    "s-uni-dash"
+   ],
+   "api": [
+    "/api/miniapp/dashboard/attention",
+    "/api/miniapp/dashboard/visual",
+    "/api/miniapp/dashboard_realtime"
+   ]
+  },
+  "tile:Жалобы": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Жалобы",
+   "entry": "openComplaints()",
+   "opener": "openComplaints",
+   "depth": 0,
+   "screens": [
+    "s-complaints"
+   ],
+   "api": [
+    "/api/miniapp/complaint/history",
+    "/api/miniapp/report_channels",
+    "/api/miniapp/strike/status"
+   ]
+  },
+  "tile:Журнал действий": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Журнал действий",
+   "entry": "openActionLog()",
+   "opener": "openActionLog",
+   "depth": 0,
+   "screens": [
+    "s-actionlog"
+   ],
+   "api": [
+    "/api/miniapp/audit",
+    "/api/miniapp/team/members"
+   ]
+  },
+  "tile:Запланировано": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Запланировано",
+   "entry": "openPlanner()",
+   "opener": "openPlanner",
+   "depth": 0,
+   "screens": [
+    "s-planner"
+   ],
+   "api": [
+    "/api/miniapp/planner"
+   ]
+  },
+  "tile:Защита аккаунтов": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Защита аккаунтов",
+   "purpose": "Защита аккаунтов от типовых ошибок, риск бана по каждому аккаунту и проверка ограничений каналов, чатов, ботов",
+   "entry": "openShieldHub()",
+   "opener": "openShieldHub",
+   "depth": 0
+  },
+  "tile:Звёзды": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Звёзды",
+   "purpose": "Telegram Stars",
+   "search_words": "stars монетизация оплата донат",
+   "entry": "openStars()",
+   "opener": "openStars",
+   "depth": 0,
+   "screens": [
+    "s-stars"
+   ],
+   "api": [
+    "/api/miniapp/bots",
+    "/api/miniapp/stars"
+   ]
+  },
+  "tile:Здоровье": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Здоровье",
+   "purpose": "Аккаунты и риски бана, инфраструктура, диагностика",
+   "search_words": "бан риск блокировка спамблок флуд заморозка ограничение здоровье пульс дэшборд здоровья здоровье инфры инфраструктура диагностика связность оповещения",
+   "entry": "openHealthHub()",
+   "opener": "openHealthHub",
+   "depth": 0
+  },
+  "tile:ИИ Память": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "ИИ Память",
+   "purpose": "Записи ИИ-памяти по проекту и факты, которые бот запомнил о собеседниках",
+   "search_words": "семантическая память факты профиль собеседника память диалог записи",
+   "entry": "openMemoryHub()",
+   "opener": "openMemoryHub",
+   "depth": 0
+  },
+  "tile:Интеграции": {
+   "kind": "catalogue_tile",
+   "section": "settings",
+   "title": "Интеграции",
+   "purpose": "amoCRM, Bitrix24, вебхуки, публичный API, API-ключи и Google Sheets",
+   "search_words": "api ключи ключ api-ключ токен вебхук webhook sheets amocrm bitrix",
+   "entry": "openIntegrationsHub()",
+   "opener": "openIntegrationsHub",
+   "depth": 0
+  },
+  "tile:Инфра": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Инфра",
+   "purpose": "Пулы аккаунтов и аудит, сводка связей флота и форум-ноды, через которые бот управляет ресурсами",
+   "search_words": "топология карта связей ноды узлы форум-группы пулы аудит инфраструктура",
+   "entry": "openInfraHub()",
+   "opener": "openInfraHub",
+   "depth": 0
+  },
+  "tile:Каналы": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Каналы",
+   "purpose": "Ваши каналы и массовые действия по ним",
+   "entry": "openChannels()",
+   "opener": "openChannels",
+   "depth": 0,
+   "screens": [
+    "s-channels"
+   ]
+  },
+  "tile:Клон и адаптация": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Клон и адаптация",
+   "purpose": "Клон профиля/контента с адаптацией",
+   "search_words": "скопировать клон профиль двойник копия",
+   "entry": "openCloneAdapt()",
+   "opener": "openCloneAdapt",
+   "depth": 0,
+   "screens": [
+    "s-cloneadapt"
+   ],
+   "api": [
+    "/api/miniapp/bots",
+    "/api/miniapp/clone_adapt/history"
+   ]
+  },
+  "tile:Клонер контента": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Клонер контента",
+   "purpose": "Посты из канала-источника в ваши каналы: разово или постоянно (сеть контента)",
+   "search_words": "скопировать спарсить посты копия клон сеть контента репост автоматически постоянно меш пересылка",
+   "entry": "openContentHub()",
+   "opener": "openContentHub",
+   "depth": 0
+  },
+  "tile:Комплаенс": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Комплаенс",
+   "purpose": "Проверка ресурсов на запрещёнку",
+   "search_words": "проверка запрещёнка спам скам модерация compliance антиспам",
+   "entry": "openCompliance()",
+   "opener": "openCompliance",
+   "depth": 0,
+   "screens": [
+    "s-compliance"
+   ],
+   "api": [
+    "/api/miniapp/compliance"
+   ]
+  },
+  "tile:Комьюнити": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Комьюнити",
+   "purpose": "Ноды-сообщества: каналы и топики",
+   "entry": "openCommunity()",
+   "opener": "openCommunity",
+   "depth": 0,
+   "screens": [
+    "s-community"
+   ],
+   "api": [
+    "/api/miniapp/community/node",
+    "/api/miniapp/community/nodes"
+   ]
+  },
+  "tile:Конкуренты": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Конкуренты",
+   "purpose": "Мониторинг конкурентов",
+   "entry": "openCompetitors()",
+   "opener": "openCompetitors",
+   "depth": 0,
+   "screens": [
+    "s-competitors"
+   ],
+   "api": [
+    "/api/miniapp/competitors"
+   ]
+  },
+  "tile:Конструктор": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Конструктор",
+   "purpose": "Цепочки из модулей: событие → условие → действия",
+   "entry": "openFlows()",
+   "opener": "openFlows",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/flow_runs",
+    "/api/miniapp/flows",
+    "/api/miniapp/flows/catalog"
+   ]
+  },
+  "tile:Конструктор сообществ": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Конструктор сообществ",
+   "purpose": "Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер",
+   "entry": "openCommunityBuilder()",
+   "opener": "openCommunityBuilder",
+   "depth": 0,
+   "screens": [
+    "s-cb"
+   ],
+   "api": [
+    "/api/miniapp/cb/overview"
+   ]
+  },
+  "tile:Контакты": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Контакты",
+   "purpose": "Контакты аккаунтов: синк, экспорт, напоминания",
+   "entry": "openContacts()",
+   "opener": "openContacts",
+   "depth": 0,
+   "screens": [
+    "s-contacts"
+   ],
+   "api": [
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/stats"
+   ]
+  },
+  "tile:Короткие ссылки": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Короткие ссылки",
+   "entry": "openLinks()",
+   "opener": "openLinks",
+   "depth": 0,
+   "screens": [
+    "s-links"
+   ],
+   "api": [
+    "/api/miniapp/links"
+   ]
+  },
+  "tile:Массовые жалобы": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Массовые жалобы",
+   "purpose": "Массовые жалобы по целям (снос ресурсов)",
+   "search_words": "strike страйк жалоба репорт снос бан заблокировать report abuse удалить конкурента",
+   "entry": "openStrike()",
+   "opener": "openStrike",
+   "depth": 0,
+   "screens": [
+    "s-strike"
+   ],
+   "api": [
+    "/api/miniapp/strike/history",
+    "/api/miniapp/strike/status",
+    "/api/miniapp/subscription"
+   ]
+  },
+  "tile:Менеджер продаж": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Менеджер продаж",
+   "purpose": "Бот-продавец: товары, ответы на вопросы, заказы",
+   "entry": "openSalesManager()",
+   "opener": "openSalesManager",
+   "depth": 0,
+   "screens": [
+    "s-sales"
+   ],
+   "api": [
+    "/api/miniapp/ai/forecast",
+    "/api/miniapp/bots",
+    "/api/miniapp/sales/ai-journal",
+    "/api/miniapp/sales/ai-quality",
+    "/api/miniapp/sales/ai-usage",
+    "/api/miniapp/sales/home",
+    "/api/miniapp/sales/persona",
+    "/api/miniapp/sales/personas"
+   ]
+  },
+  "tile:Модель поведения": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Модель поведения",
+   "purpose": "Сводит переписку в стадии готовности к покупке",
+   "entry": "openVLayer()",
+   "opener": "openVLayer",
+   "depth": 0,
+   "screens": [
+    "s-vlayer"
+   ],
+   "api": [
+    "/api/miniapp/vlayer/analytics",
+    "/api/miniapp/vlayer/entity",
+    "/api/miniapp/vlayer/overview",
+    "/api/miniapp/vlayer/segment"
+   ]
+  },
+  "tile:Мотор роста": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Мотор роста",
+   "purpose": "Цели роста, самопиар и радар ниши: чужие чаты по теме, вступление и комментарии",
+   "search_words": "самопиар продвижение рост ниша радар чаты каналы комментарии реакции цель",
+   "entry": "openGrowthModule()",
+   "opener": "openGrowthModule",
+   "depth": 0
+  },
+  "tile:Наблюдение": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Наблюдение",
+   "purpose": "Объекты под присмотром: что изменилось в названии, описании, ссылке и доступности",
+   "entry": "openFollows()",
+   "opener": "openFollows",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/follows"
+   ]
+  },
+  "tile:Накрутка": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Накрутка",
+   "purpose": "Просмотры, реакции, сторис, подписчики",
+   "entry": "openBoost()",
+   "opener": "openBoost",
+   "depth": 0,
+   "screens": [
+    "s-boost"
+   ],
+   "api": [
+    "/api/miniapp/operation",
+    "/api/miniapp/operations"
+   ]
+  },
+  "tile:Нарратив": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Нарратив",
+   "purpose": "ИИ-нарративы и легенды",
+   "entry": "openNarrative()",
+   "opener": "openNarrative",
+   "depth": 0,
+   "screens": [
+    "s-narrative"
+   ],
+   "api": [
+    "/api/miniapp/channels",
+    "/api/miniapp/narrative"
+   ]
+  },
+  "tile:Настройки": {
+   "kind": "catalogue_tile",
+   "section": "settings",
+   "title": "Настройки",
+   "purpose": "Настройки приложения",
+   "search_words": "уведомления прокси политика вебхук язык настройка",
+   "entry": "openSettings()",
+   "opener": "openSettings",
+   "depth": 0,
+   "screens": [
+    "s-settings"
+   ],
+   "api": [
+    "/api/miniapp/admin/ai",
+    "/api/miniapp/bot",
+    "/api/miniapp/mirror",
+    "/api/miniapp/money_settings",
+    "/api/miniapp/settings"
+   ]
+  },
+  "tile:Новые люди": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Новые люди",
+   "purpose": "Кто подписался и отписался за период, с разбивкой по дням",
+   "entry": "openLeads()",
+   "opener": "openLeads",
+   "depth": 0,
+   "screens": [
+    "s-leads"
+   ]
+  },
+  "tile:Новые подписчики": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Новые подписчики",
+   "purpose": "Свежие подписчики ваших ботов",
+   "entry": "openNewUsers()",
+   "opener": "openNewUsers",
+   "depth": 0,
+   "screens": [
+    "s-newusers"
+   ],
+   "api": [
+    "/api/miniapp/bot_user/contact",
+    "/api/miniapp/new_users",
+    "/api/miniapp/new_users/export",
+    "/api/miniapp/platform_users",
+    "/api/miniapp/platform_users/export"
+   ]
+  },
+  "tile:Нотариус": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Нотариус",
+   "purpose": "Независимое заверение рекламных размещений",
+   "entry": "openNotary()",
+   "opener": "openNotary",
+   "depth": 0,
+   "screens": [
+    "s-notary"
+   ],
+   "api": [
+    "/api/miniapp/notary"
+   ]
+  },
+  "tile:Облако": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Облако",
+   "purpose": "Файлы кусками в приватных каналах аккаунтов",
+   "entry": "openCloud()",
+   "opener": "openCloud",
+   "depth": 0,
+   "screens": [
+    "s-cloud"
+   ],
+   "api": [
+    "/api/miniapp/cloud/file",
+    "/api/miniapp/cloud/files",
+    "/api/miniapp/cloud/status",
+    "/api/miniapp/cloud/upload",
+    "/api/miniapp/subscription"
+   ]
+  },
+  "tile:Общие папки": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Общие папки",
+   "purpose": "Папки чатов Telegram со ссылкой-приглашением",
+   "entry": "openFolders()",
+   "opener": "openFolders",
+   "depth": 0,
+   "screens": [
+    "s-folders"
+   ],
+   "api": [
+    "/api/miniapp/channels",
+    "/api/miniapp/chatlist_folders"
+   ]
+  },
+  "tile:Оживление": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Оживление",
+   "entry": "openResourceActivity()",
+   "opener": "openResourceActivity",
+   "depth": 0,
+   "screens": [
+    "s-ract"
+   ],
+   "api": [
+    "/api/miniapp/resource_activity"
+   ]
+  },
+  "tile:Операции": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Операции",
+   "purpose": "Очередь и история массовых операций",
+   "entry": "openOps()",
+   "opener": "openOps",
+   "depth": 0,
+   "screens": [
+    "s-ops"
+   ],
+   "api": [
+    "/api/miniapp/operations/health"
+   ]
+  },
+  "tile:Охрана чатов": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Охрана чатов",
+   "entry": "openChatGuard()",
+   "opener": "openChatGuard",
+   "depth": 0,
+   "screens": [
+    "s-chatguard"
+   ],
+   "api": [
+    "/api/miniapp/guard/chats"
+   ]
+  },
+  "tile:Очистка": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Очистка",
+   "purpose": "Чистка аккаунтов: контакты, диалоги",
+   "entry": "openCleaner()",
+   "opener": "openCleaner",
+   "depth": 0,
+   "screens": [
+    "s-cleaner"
+   ],
+   "api": [
+    "/api/miniapp/cleaner/accounts"
+   ]
+  },
+  "tile:Парсер": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Парсер",
+   "purpose": "Сбор аудитории из чатов и каналов",
+   "search_words": "собрать спарсить аудиторию участников подписчиков выгрузить парсинг",
+   "entry": "openParser()",
+   "opener": "openParser",
+   "depth": 0,
+   "screens": [
+    "s-parser"
+   ],
+   "api": [
+    "/api/miniapp/parser/runs"
+   ]
+  },
+  "tile:Перевод подарков": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Перевод подарков",
+   "purpose": "Перенос подарков между аккаунтами",
+   "entry": "openGifts()",
+   "opener": "openGifts",
+   "depth": 0,
+   "screens": [
+    "s-gifts"
+   ],
+   "api": [
+    "/api/miniapp/gifts",
+    "/api/miniapp/gifts/scan"
+   ]
+  },
+  "tile:Перехват ключей": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Перехват ключей",
+   "purpose": "Лиды из чужих чатов: аккаунт ловит ваши ключевые слова",
+   "search_words": "лиды лидогенерация ключевые слова перехват мониторинг чатов ищу нужен заказ keyword watcher",
+   "entry": "openKeywordWatch()",
+   "opener": "openKeywordWatch",
+   "depth": 0,
+   "screens": [
+    "s-kwwatch"
+   ],
+   "api": [
+    "/api/miniapp/keyword_hits",
+    "/api/miniapp/keyword_watchers"
+   ]
+  },
+  "tile:Поиск Telegram": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Поиск Telegram",
+   "purpose": "Позиции ботов и каналов, живая выдача, SEO и вывод в топ — в одном месте",
+   "search_words": "позиции позиция рейтинг топ поиска выдача ключевые слова seo сео оптимизация глобальный поиск найти канал группу бота человека telegram discover вывод в топ продвижение ranking keyword",
+   "entry": "openSearchHub()",
+   "opener": "openSearchHub",
+   "depth": 0
+  },
+  "tile:Поиск по нику": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Поиск по нику",
+   "purpose": "Аккаунты человека по нику или почте на 600 сайтах",
+   "search_words": "osint осинт найти человека аккаунты соцсети ник username почта email профили пробить blackbird",
+   "entry": "openOsint()",
+   "opener": "openOsint",
+   "depth": 0,
+   "screens": [
+    "s-osint"
+   ],
+   "api": [
+    "/api/miniapp/operation",
+    "/api/miniapp/operations"
+   ]
+  },
+  "tile:Поиск по своему": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Поиск по своему",
+   "purpose": "Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям",
+   "entry": "openFindAll('')",
+   "opener": "openFindAll",
+   "depth": 0,
+   "screens": [
+    "s-findall"
+   ]
+  },
+  "tile:Помощник Instagram": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Помощник Instagram",
+   "entry": "openInstagramTools()",
+   "opener": "openInstagramTools",
+   "depth": 0,
+   "screens": [
+    "s-instagram-tools"
+   ]
+  },
+  "tile:Приглашения": {
+   "kind": "catalogue_tile",
+   "section": "audience",
+   "title": "Приглашения",
+   "purpose": "Много людей темпом флота или один человек с доказанным итогом",
+   "search_words": "массовый инвайт прямые пригласить добавить участников инвайтинг invite",
+   "entry": "openMassInvite()",
+   "opener": "openMassInvite",
+   "depth": 0,
+   "screens": [
+    "s-massinvite"
+   ],
+   "api": [
+    "/api/miniapp/fleet/governor",
+    "/api/miniapp/invite/advice",
+    "/api/miniapp/invite/analytics",
+    "/api/miniapp/invite/parse_list",
+    "/api/miniapp/invite/reserve_options",
+    "/api/miniapp/invite/retention",
+    "/api/miniapp/operation",
+    "/api/miniapp/operations",
+    "/api/miniapp/prelaunch"
+   ]
+  },
+  "tile:Призрак": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Призрак",
+   "purpose": "Скрытный режим присутствия",
+   "entry": "openGhost()",
+   "opener": "openGhost",
+   "depth": 0,
+   "screens": [
+    "s-ghost"
+   ],
+   "api": [
+    "/api/miniapp/ghost"
+   ]
+  },
+  "tile:Прогрев": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Прогрев",
+   "purpose": "Разогрев новых аккаунтов под живое поведение",
+   "search_words": "разогреть отлежать нагулять антибан антидетект warmup",
+   "entry": "openWarmup()",
+   "opener": "openWarmup",
+   "depth": 0,
+   "screens": [
+    "s-warmup"
+   ],
+   "api": [
+    "/api/miniapp/warmup",
+    "/api/miniapp/warmup/sessions"
+   ]
+  },
+  "tile:Прокси": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Прокси",
+   "purpose": "Свои SOCKS5/HTTP-прокси и IP-изоляция",
+   "search_words": "ip адрес socks5 http изоляция подсеть",
+   "entry": "openProxies()",
+   "opener": "openProxies",
+   "depth": 0,
+   "screens": [
+    "s-proxies"
+   ],
+   "api": [
+    "/api/miniapp/proxies"
+   ]
+  },
+  "tile:Профили": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Профили",
+   "purpose": "Массовая установка профилей аккаунтов и персоны",
+   "search_words": "персоны персона личность аватар имя описание оформление аккаунтов",
+   "entry": "openProfilesHub()",
+   "opener": "openProfilesHub",
+   "depth": 0
+  },
+  "tile:Рабочие пространства": {
+   "kind": "catalogue_tile",
+   "section": "settings",
+   "title": "Рабочие пространства",
+   "purpose": "Отдельные контуры с доступом по участникам",
+   "search_words": "воркспейс команда доступ участники контур",
+   "entry": "openWorkspaces()",
+   "opener": "openWorkspaces",
+   "depth": 0,
+   "screens": [
+    "s-workspaces"
+   ],
+   "api": [
+    "/api/miniapp/workspaces"
+   ]
+  },
+  "tile:Разведка рекламы": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Разведка рекламы",
+   "purpose": "Анализ рекламы и каналов",
+   "entry": "openAdIntel()",
+   "opener": "openAdIntel",
+   "depth": 0,
+   "screens": [
+    "s-adintel"
+   ],
+   "api": [
+    "/api/miniapp/ad_intel",
+    "/api/miniapp/ad_intel/advertiser"
+   ]
+  },
+  "tile:Разогрев чата": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Разогрев чата",
+   "purpose": "Флот вступает в чат и ведёт в нём живой диалог",
+   "search_words": "разогрев чат флот диалог оживить группу беседа ии комментарии",
+   "entry": "openChatWarmup()",
+   "opener": "openChatWarmup",
+   "depth": 0,
+   "screens": [
+    "s-chatwarmup"
+   ],
+   "api": [
+    "/api/miniapp/ai/status",
+    "/api/miniapp/chatwarmup/accounts",
+    "/api/miniapp/chatwarmup/sessions"
+   ]
+  },
+  "tile:Рассылки": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Рассылки",
+   "purpose": "Публикация в каналы, всё сразу, всем ботам, расписание и A/B тесты",
+   "search_words": "спам рассылка сообщения дм dm broadcast массовая отправка публикация в каналы единая кампания всё сразу campaign сеть ботов всем подписчикам расписание отложенная a/b тест эксперимент",
+   "entry": "goTab('broadcasts')",
+   "opener": "goTab",
+   "depth": 0,
+   "api": [
+    "/api/miniapp/catalog_counters",
+    "/api/miniapp/inbox"
+   ]
+  },
+  "tile:Реферальная программа": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Реферальная программа",
+   "purpose": "Код приглашения и приведённые пользователи",
+   "search_words": "реферал приглашение код партнёрка",
+   "entry": "openReferral()",
+   "opener": "openReferral",
+   "depth": 0,
+   "screens": [
+    "s-referral"
+   ],
+   "api": [
+    "/api/miniapp/referral/detail",
+    "/api/miniapp/referral/payouts"
+   ]
+  },
+  "tile:Рой": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Рой",
+   "purpose": "Роевые операции аккаунтов",
+   "entry": "openSwarm()",
+   "opener": "openSwarm",
+   "depth": 0,
+   "screens": [
+    "s-swarm"
+   ],
+   "api": [
+    "/api/miniapp/bot",
+    "/api/miniapp/swarm"
+   ]
+  },
+  "tile:Серверы и прокси": {
+   "kind": "catalogue_tile",
+   "section": "accounts",
+   "title": "Серверы и прокси",
+   "entry": "openHostMarket()",
+   "opener": "openHostMarket",
+   "depth": 0,
+   "screens": [
+    "s-hostmarket"
+   ],
+   "api": [
+    "/api/miniapp/host_server/market",
+    "/api/miniapp/host_server/my",
+    "/api/miniapp/host_server/status"
+   ]
+  },
+  "tile:Сетки": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Сетки",
+   "purpose": "Конструктор сети каналов и групп по шаблону: узлы, связи, развёртывание одной операцией",
+   "entry": "openNetworkBuilder()",
+   "opener": "openNetworkBuilder",
+   "depth": 0,
+   "screens": [
+    "s-network-builder"
+   ],
+   "api": [
+    "/api/miniapp/crosspost/links",
+    "/api/miniapp/networks"
+   ]
+  },
+  "tile:Сеть ботов": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Сеть ботов",
+   "purpose": "Все ваши боты разом: роли, кластеры, рой, задачи между ботами, связки с каналами",
+   "search_words": "задачи между ботами связки бот каналы пакет mesh рой кластер",
+   "entry": "openBotNet()",
+   "opener": "openBotNet",
+   "depth": 0
+  },
+  "tile:Схемы и экземпляры": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Схемы и экземпляры",
+   "entry": "openNetSchemes()",
+   "opener": "openNetSchemes",
+   "depth": 0,
+   "screens": [
+    "s-netschemes"
+   ],
+   "api": [
+    "/api/miniapp/network/instances",
+    "/api/miniapp/network/stats",
+    "/api/miniapp/network/templates"
+   ]
+  },
+  "tile:Сценарии": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Сценарии",
+   "purpose": "Сценарии и авто-воронки: бот сам ведёт человека по шагам",
+   "entry": "openScenarios()",
+   "opener": "openScenarios",
+   "depth": 0
+  },
+  "tile:Тариф": {
+   "kind": "catalogue_tile",
+   "section": "settings",
+   "title": "Тариф",
+   "purpose": "Ваша подписка и лимиты",
+   "search_words": "подписка оплата биллинг лимиты платёж",
+   "entry": "openBilling()",
+   "opener": "openBilling",
+   "depth": 0,
+   "screens": [
+    "s-billing"
+   ],
+   "api": [
+    "/api/miniapp/payments",
+    "/api/miniapp/subscription"
+   ]
+  },
+  "tile:Уведомления": {
+   "kind": "catalogue_tile",
+   "section": "overview",
+   "title": "Уведомления",
+   "purpose": "История событий: итоги операций, ограничения аккаунтов, новые подписчики",
+   "entry": "openNotificationsFeed()",
+   "opener": "openNotificationsFeed",
+   "depth": 0,
+   "screens": [
+    "s-notifications"
+   ]
+  },
+  "tile:Услуги и поставщики": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Услуги и поставщики",
+   "entry": "openMpMarket()",
+   "opener": "openMpMarket",
+   "depth": 0,
+   "screens": [
+    "s-mpmarket"
+   ],
+   "api": [
+    "/api/miniapp/mp/admin/providers",
+    "/api/miniapp/mp/admin/shop",
+    "/api/miniapp/mp/cart",
+    "/api/miniapp/mp/catalog",
+    "/api/miniapp/mp/favorites",
+    "/api/miniapp/mp/home",
+    "/api/miniapp/mp/mine",
+    "/api/miniapp/mp/orders"
+   ]
+  },
+  "tile:Фабрика": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Фабрика",
+   "purpose": "Массовое создание ботов, каналов и групп",
+   "search_words": "создать боты botfather каналы группы чаты массово фабрика ботов фабрика каналов фабрика групп",
+   "entry": "openFactory()",
+   "opener": "openFactory",
+   "depth": 0
+  },
+  "tile:Ферма отлёжки": {
+   "kind": "catalogue_tile",
+   "section": "channels",
+   "title": "Ферма отлёжки",
+   "purpose": "Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты",
+   "entry": "openResourceFarm()",
+   "opener": "openResourceFarm",
+   "depth": 0,
+   "screens": [
+    "s-farm"
+   ],
+   "api": [
+    "/api/miniapp/farm/meta"
+   ]
+  },
+  "tile:Хранилище": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Хранилище",
+   "purpose": "История переписки: удалённые и изменённые сообщения",
+   "search_words": "архив переписка история диалоги личка личные сообщения удалённые изменённые бизнес vault echo",
+   "entry": "openVault()",
+   "opener": "openVault",
+   "depth": 0,
+   "screens": [
+    "s-vault"
+   ],
+   "api": [
+    "/api/miniapp/vault/analytics",
+    "/api/miniapp/vault/dialogs",
+    "/api/miniapp/vault/owners",
+    "/api/miniapp/vault/status"
+   ]
+  },
+  "tile:Шаблоны": {
+   "kind": "catalogue_tile",
+   "section": "messages",
+   "title": "Шаблоны",
+   "purpose": "Тексты постов, варианты текста (спинтакс) и заготовки ботов, каналов и групп",
+   "search_words": "spintax спинтакс синонимы варианты уникализация текста рандом шаблоны ассетов аватар описание оформление ассет заготовка бота канала группы",
+   "entry": "openTemplates()",
+   "opener": "openTemplates",
+   "depth": 0,
+   "screens": [
+    "s-templates"
+   ],
+   "api": [
+    "/api/miniapp/templates"
+   ]
+  },
+  "tile:Экосистемы": {
+   "kind": "catalogue_tile",
+   "section": "lab",
+   "title": "Экосистемы",
+   "purpose": "Свои группы аккаунтов, каналов и ботов с оценкой здоровья каждой группы",
+   "entry": "openEcosystems()",
+   "opener": "openEcosystems",
+   "depth": 0,
+   "screens": [
+    "s-ecosystems"
+   ],
+   "api": [
+    "/api/miniapp/ecosystem/alerts_snooze",
+    "/api/miniapp/ecosystem_recommendations",
+    "/api/miniapp/ecosystems"
+   ]
+  }
+ },
+ "opener_depth": {
+  "_cfTab": 1,
+  "goTab": 0,
+  "openActionLog": 0,
+  "openAdIntel": 0,
+  "openAiMemory": 1,
+  "openApiKeys": 1,
+  "openAssetTemplates": 1,
+  "openAudienceAnalytics": 1,
+  "openAudienceDna": 1,
+  "openAudienceHub": 0,
+  "openAudiencePerBot": 1,
+  "openAutoFunnels": 1,
+  "openAutopilot": 1,
+  "openAutoreg": 0,
+  "openBilling": 0,
+  "openBoost": 0,
+  "openBotFactory": 1,
+  "openBotMesh": 1,
+  "openBotNet": 0,
+  "openCRM": 1,
+  "openChannelRanks": 1,
+  "openChannels": 0,
+  "openChatGuard": 0,
+  "openChatWarmup": 0,
+  "openCleaner": 0,
+  "openCloneAdapt": 0,
+  "openCloud": 0,
+  "openCohorts": 1,
+  "openCommunity": 0,
+  "openCommunityBuilder": 0,
+  "openCompetitors": 0,
+  "openComplaints": 0,
+  "openCompliance": 0,
+  "openContacts": 0,
+  "openContentCloner": 1,
+  "openContentHub": 0,
+  "openContentMesh": 1,
+  "openCrmHub": 0,
+  "openDashboard": 1,
+  "openDeals": 1,
+  "openDiag": 1,
+  "openDiagnostics": 1,
+  "openDirectInvites": 1,
+  "openEcosystems": 0,
+  "openFactory": 0,
+  "openFindAll": 0,
+  "openFlows": 0,
+  "openFolders": 0,
+  "openFollows": 0,
+  "openGeoHub": 0,
+  "openGhost": 0,
+  "openGifts": 0,
+  "openGlobalPresence": 1,
+  "openGlobalSearch": 1,
+  "openGraph": 0,
+  "openGrowth": 0,
+  "openGrowthHub": 1,
+  "openGrowthModule": 0,
+  "openHealth": 1,
+  "openHealthHub": 0,
+  "openHostMarket": 0,
+  "openInbox": 0,
+  "openInfra": 1,
+  "openInfraHealth": 1,
+  "openInfraHub": 0,
+  "openInstagram": 0,
+  "openInstagramTools": 0,
+  "openIntegrations": 1,
+  "openIntegrationsHub": 0,
+  "openKeywordWatch": 0,
+  "openLeads": 0,
+  "openLinks": 0,
+  "openMassInvite": 0,
+  "openMemoryHub": 0,
+  "openMoneyFunnel": 1,
+  "openMpMarket": 0,
+  "openMultigeo": 1,
+  "openNarrative": 0,
+  "openNetSchemes": 0,
+  "openNetwork": 1,
+  "openNetworkBuilder": 0,
+  "openNewUsers": 0,
+  "openNiche": 1,
+  "openNodes": 1,
+  "openNotary": 0,
+  "openNotificationsFeed": 0,
+  "openOps": 0,
+  "openOsint": 0,
+  "openPaceGuard": 1,
+  "openParser": 0,
+  "openPersonas": 1,
+  "openPhysics": 1,
+  "openPlanner": 0,
+  "openPresencePacks": 1,
+  "openProfileSetter": 1,
+  "openProfilesHub": 0,
+  "openPromo": 1,
+  "openProxies": 0,
+  "openRanking": 1,
+  "openReferral": 0,
+  "openRehab": 0,
+  "openResourceActivity": 0,
+  "openResourceFarm": 0,
+  "openSalesManager": 0,
+  "openScenarios": 0,
+  "openSearchHub": 0,
+  "openSelfPromo": 1,
+  "openSemanticMemory": 1,
+  "openSeo": 1,
+  "openSettings": 0,
+  "openShield": 1,
+  "openShieldCheck": 1,
+  "openShieldHub": 0,
+  "openSpintax": 1,
+  "openStars": 0,
+  "openStrike": 0,
+  "openSwarm": 0,
+  "openTemplates": 0,
+  "openTopology": 1,
+  "openUnifiedDashboard": 0,
+  "openVLayer": 0,
+  "openVaAdmin": 0,
+  "openVault": 0,
+  "openWarmup": 0,
+  "openWidgets": 0,
+  "openWorkflows": 1,
+  "openWorkspaces": 0
+ }
+}
