@@ -308,7 +308,7 @@ function compRender() {
 function compShow(i) {
   const r = COMP_ROWS[i];
   if (!r) return;
-  const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '—';
+  const when = r.created_at ? dt(r.created_at) : '—';
   const lines = [
     opRu(r.op_type),
     'Исход: ' + outRu(r.outcome),
@@ -1528,7 +1528,7 @@ async function openSemPerson(userId, inPlace) {
     const hist = (d.history||[]).slice().reverse().map(h => `
       <div style="display:flex;justify-content:${h.role==='user'?'flex-start':'flex-end'};margin:4px 0">
         <div style="max-width:85%;padding:7px 10px;border-radius:12px;font-size:var(--fs-md);white-space:pre-wrap;word-break:break-word;background:${h.role==='user'?'var(--bg-input)':'var(--bg-purple-16)'}">
-          ${esc(h.text)}<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${h.role==='user'?'Собеседник':'Бот'} · ${h.created_at?new Date(h.created_at).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</div>
+          ${esc(h.text)}<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${h.role==='user'?'Собеседник':'Бот'} · ${h.created_at?dt(h.created_at, {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</div>
         </div>
       </div>`).join('');
     const shown = (d.history||[]).length, total = Number(d.messages_total||0);

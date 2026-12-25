@@ -886,7 +886,7 @@ function _cwSettingsLine(s){
   else parts.push('круглосуточно');
   if(s.daily_limit) parts.push(`до ${s.daily_limit} в сутки`);
   if(s.per_account_daily) parts.push(`до ${s.per_account_daily} на аккаунт`);
-  if(s.ends_at) parts.push('до '+new Date(s.ends_at).toLocaleDateString('ru-RU'));
+  if(s.ends_at) parts.push('до '+dt(s.ends_at,'d'));
   if(s.max_messages) parts.push(`стоп после ${s.max_messages}`);
   return '⚙️ '+parts.join(' · ');
 }

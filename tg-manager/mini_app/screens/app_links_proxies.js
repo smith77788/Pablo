@@ -137,7 +137,7 @@ function lnkRenderList(items) {
     if(it.last_click_at||it.expires_at) html+='<div style="font-size:var(--fs-xs);opacity:.55;margin-top:2px">'
       +(it.last_click_at?'Последний переход: '+_lnkEsc(ago(it.last_click_at)):'')
       +(it.last_click_at&&it.expires_at?' · ':'')
-      +(it.expires_at?'Действует до '+_lnkEsc(new Date(it.expires_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):'')+'</div>';
+      +(it.expires_at?'Действует до '+_lnkEsc(dt(it.expires_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):'')+'</div>';
     const c=_lnkEsc(it.code).replace(/'/g,"\\'");
     html+='<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">';
     html+='<button class="btn btn-s" onclick="lnkCopy(\''+_lnkEsc(su).replace(/'/g,"\\'")+'\')" title="Копировать">📋</button>';
@@ -456,7 +456,7 @@ async function loadMpOps() {
         <div style="display:flex;align-items:center;gap:10px">
           <div class="ava ava-purple">📡</div>
           <div class="li-body">
-            <div class="li-name">Массовая публикация${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?' <span class="badge b-or">⏰ '+new Date(o.scheduled_for).toLocaleString('ru-RU')+'</span>':''}</div>
+            <div class="li-name">Массовая публикация${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?' <span class="badge b-or">⏰ '+dt(o.scheduled_for)+'</span>':''}</div>
             <div class="li-sub">${progFrac(o)} каналов · ${ago(o.created_at)}${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?' · <a href="#" onclick="event.stopPropagation();cancelOp('+o.id+');return false" style="color:var(--red)">отменить</a>':''}</div>
           </div>
           <span class="badge ${bc}">${bl}</span>
@@ -669,7 +669,7 @@ async function sendMassPublish() {
   // человек подтверждал, не зная, три их или триста.
   let channel_ids = null;
   if (projectId) {
-    const when = scheduled_for ? '\nЗапуск: '+new Date(scheduled_for).toLocaleString('ru-RU') : '';
+    const when = scheduled_for ? '\nЗапуск: '+dt(scheduled_for) : '';
     if (!(await askConfirm(edNote+'Опубликовать в '+num(projectTargets.length)+' '+plural(projectTargets.length,'канале','каналах','каналах')+' проекта?\n\n'
         + _mpChList(projectTargets, 12) + when + _repNote))) return;
     channel_ids = projectTargets.map(channel => channel.channel_id_text ?? channel.channel_id);
@@ -677,7 +677,7 @@ async function sendMassPublish() {
     // Ручной выбор каналов (поглощённый «Быстрый пост»): публикуем ровно в
     // отмеченные. Канарейка тут не нужна — набор и так ограничен вручную.
     const when = scheduled_for
-      ? '\n\nЗапуск: '+new Date(scheduled_for).toLocaleString('ru-RU')+'. До этого операцию можно отменить в «Очереди операций».'
+      ? '\n\nЗапуск: '+dt(scheduled_for)+'. До этого операцию можно отменить в «Очереди операций».'
       : '\n\nПосле старта публикацию нельзя отменить.';
     if (!(await askConfirm(edNote+'Опубликовать в '+num(pickedIds.length)+' '+plural(pickedIds.length,'выбранный канал','выбранных канала','выбранных каналов')+'?'+when+_repNote))) return;
     channel_ids = pickedIds;
@@ -711,7 +711,7 @@ async function sendMassPublish() {
       ? 'во все ваши каналы — их '+num(MP_TOTAL)+' '+plural(MP_TOTAL,'канал','канала','каналов')
       : 'во ВСЕ ваши каналы (узнать их число не удалось)';
     const when = scheduled_for
-      ? '\n\nЗапуск: '+new Date(scheduled_for).toLocaleString('ru-RU')+'. До этого момента операцию можно отменить в «Очереди операций».'
+      ? '\n\nЗапуск: '+dt(scheduled_for)+'. До этого момента операцию можно отменить в «Очереди операций».'
       : '\n\nПосле старта публикацию нельзя отменить. Совет: сначала протестируйте на нескольких.';
     // Отложенная публикация раньше уходила вообще без подтверждения: достаточно
     // было заполнить дату — и пост уезжал во все каналы с одного нажатия.
@@ -746,7 +746,7 @@ async function sendMassPublish() {
     renderMpImageNote();
     { const _e=document.getElementById('mpEditorial'); if(_e) _e.innerHTML=''; }
     tg.HapticFeedback?.notificationOccurred('success');
-    const _when = scheduled_for ? (' на '+new Date(scheduled_for).toLocaleString('ru-RU')) : '';
+    const _when = scheduled_for ? (' на '+dt(scheduled_for)) : '';
     const _repToast = _repMin > 0 ? ' · 🔁 ' + _repLbl : '';
     toast((scheduled_for?'📅 Запланировано'+_when+' · ':(canary>0?'🐤 Тест-публикация · ':'✅ Публикация запущена · '))+d.total+' '+plural(d.total,'канал','канала','каналов')+' · операция #'+d.op_id+_repToast);
     { const _c=document.getElementById('mpCanary'); if(_c) _c.value='0'; }
@@ -1786,7 +1786,7 @@ function renderBcScheduleList(items) {
   if (!items.length) { el.innerHTML=empty('📅','Нет запланированных','Создайте через + ', {label:'📅 Запланировать', fn:'openBcScheduleModal()'}); return; }
   el.innerHTML = items.map(b=>{
     const [bc,bl]=stb(b.status);
-    const time = b.scheduled_at ? new Date(b.scheduled_at).toLocaleString('ru-RU') : '—';
+    const time = b.scheduled_at ? dt(b.scheduled_at) : '—';
     const bot = b.bot_username?'@'+b.bot_username:'#'+b.bot_id;
     return `<div class="li">
       <div class="ava ava-blue">📅</div>
@@ -2001,7 +2001,7 @@ function renderAutoregProList(items) {
     const sc = status==='active'?'b-gr':status==='banned'?'b-rd':status==='pending'?'b-or':'b-gy';
     const phone = a.phone||'—';
     const name = a.first_name||a.username||phone;
-    const date = (a.added_at||a.created_at) ? new Date(a.added_at||a.created_at).toLocaleDateString('ru-RU') : '';
+    const date = (a.added_at||a.created_at) ? dt(a.added_at||a.created_at,'d') : '';
     return `<div class="li">
       <div class="ava ava-green">📱</div>
       <div class="li-body">

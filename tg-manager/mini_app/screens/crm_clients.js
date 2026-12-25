@@ -363,7 +363,7 @@ function crmAct(op, a, b) {
         ${remOk ? '<button type="button" class="btn btn-s" onclick="crmAct(\'unremind\',this)">Снять напоминание</button>' : ''}
       </div> <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
       ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
-        <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(new Date(x.created_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
+        <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(dt(x.created_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
   }
 

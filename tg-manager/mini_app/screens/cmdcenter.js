@@ -92,7 +92,7 @@ function _ccOnTop() {
 }
 
 function _ccAutoRow() {
-  const t = new Date().toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
+  const t = dt(Date.now(), {hour: '2-digit', minute: '2-digit'});
   return '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-sm);color:var(--hint);margin:0 2px 10px">' +
     '<input type="checkbox" id="ccAuto"' + (_ccAutoOn() ? ' checked' : '') + ' onchange="ccSetAuto(this.checked)">' +
     '<span style="flex:1">Обновлять каждую минуту</span><span id="ccUpdated">обновлено в ' + t + '</span></label>';

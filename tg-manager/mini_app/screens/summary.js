@@ -208,7 +208,7 @@ async function loadSummary() {
     if (typeof setCache === 'function') setCache(cacheKey, d);
     loadSummary.lastData = d;
     renderSummary(d);
-    summaryState('Итоги обновлены в ' + new Date().toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}));
+    summaryState('Итоги обновлены в ' + dt(Date.now(), {hour:'2-digit', minute:'2-digit'}));
   } catch (e) {
     if (request !== loadSummary.request) return;
     if (!cached) {

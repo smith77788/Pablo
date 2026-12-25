@@ -978,7 +978,7 @@ async function openAdminActions(more = false) {
     const who = (id, un) => un ? '@' + esc(un) : esc(String(id || '—'));
     const html = ADM_ACT_ROWS.length ? '<div class="lst">' + ADM_ACT_ROWS.map(a => `<div class="row"><div class="row-body">
         <div class="row-name">${esc(a.action_ru || a.action)}</div>
-        <div class="row-val" style="white-space:normal">Кто: ${who(a.admin_id, a.admin_username)}${a.target_user_id?' · над: '+who(a.target_user_id, a.target_username):''} · ${a.created_at?new Date(a.created_at).toLocaleString('ru-RU'):''}</div>
+        <div class="row-val" style="white-space:normal">Кто: ${who(a.admin_id, a.admin_username)}${a.target_user_id?' · над: '+who(a.target_user_id, a.target_username):''} · ${a.created_at?dt(a.created_at):''}</div>
       </div></div>`).join('') + '</div>' + moreBtn(ADM_ACT_ROWS.length, d.total, 'openAdminActions(true)')
       : empty('📜', 'Действий админов ещё не было');
     txt('adm-actions-body', html);
@@ -999,7 +999,7 @@ async function openAdminPayments(more = false) {
     const who = p => p.username ? '@' + esc(p.username) : esc(p.first_name || String(p.user_id));
     const rows = ADM_PAY_ROWS.map(p => `<div class="row" role="button" tabindex="0" onclick="openAdminUserDetail(${Number(p.user_id)})"><div class="row-body">
         <div class="row-name">${who(p)} · ${esc(p.tier_name || p.tier || p.plan)}${p.period_months ? ' · ' + num(p.period_months) + ' мес' : ''}</div>
-        <div class="row-val" style="white-space:normal">${usd(p.amount_usd)} · ${esc(String(p.amount_crypto))} ${esc(p.currency)} · ${esc(p.status_ru)} · ${p.created_at ? new Date(p.created_at).toLocaleString('ru-RU') : ''}</div>
+        <div class="row-val" style="white-space:normal">${usd(p.amount_usd)} · ${esc(String(p.amount_crypto))} ${esc(p.currency)} · ${esc(p.status_ru)} · ${p.created_at ? dt(p.created_at) : ''}</div>
       </div><span class="chev">›</span></div>`).join('');
     txt('adm-pay-body',
       `<div class="kpi-row" style="padding:6px 16px 10px">
@@ -1029,7 +1029,7 @@ async function openAdminReports(more = false) {
     const who = r => r.username ? '@' + esc(r.username) : esc(r.first_name || String(r.user_id));
     const opts = cur => Object.keys(sts).map(k => `<option value="${esc(k)}"${k===cur?' selected':''}>${esc(sts[k])}</option>`).join('');
     const rows = ADM_REP_ROWS.map(r => `<div class="row" style="align-items:flex-start"><div class="row-body">
-        <div class="row-name">#${Number(r.id)} · ${who(r)} · ${r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+        <div class="row-name">#${Number(r.id)} · ${who(r)} · ${r.created_at ? dt(r.created_at) : ''}</div>
         <div class="row-val" style="white-space:pre-wrap;color:var(--text)">${esc(r.description)}</div>
         ${r.has_screenshot ? '<div class="row-val">📸 Есть скриншот — откройте отчёт в боте (/admin)</div>' : ''}
         ${r.notes ? '<div class="row-val">📝 ' + esc(r.notes) + '</div>' : ''}
@@ -1158,7 +1158,7 @@ async function openAdminUsers(keep) {
         <div class="mgmt-tile-ico">👤</div>
         <div class="mgmt-tile-body">
           <div class="mgmt-tile-lbl">${esc(u.first_name||u.username||u.user_id)}</div>
-          <div class="mgmt-tile-val">${esc(u.plan_ru || u.current_plan || 'Бесплатный')} · ${u.created_at?new Date(u.created_at).toLocaleDateString('ru-RU'):''}</div>
+          <div class="mgmt-tile-val">${esc(u.plan_ru || u.current_plan || 'Бесплатный')} · ${u.created_at?dt(u.created_at,'d'):''}</div>
         </div>
       </div>`;
     }
@@ -1182,7 +1182,7 @@ async function openAdminUserDetail(userId) {
     let html = `<div class="sec">Пользователь ${u.user_id}</div>`;
     html += `<div style="padding:12px 16px;background:var(--bg);border-radius:14px">`;
     html += `<div>👤 ${esc(u.first_name||'')} ${esc(u.username?'@'+u.username:'')}</div>`;
-    html += `<div>💳 Подписка: <b>${esc(u.plan_ru || u.current_plan || 'Бесплатный')}</b>${u.plan_expires_at?' до '+new Date(u.plan_expires_at).toLocaleDateString('ru-RU'):''}</div>`;
+    html += `<div>💳 Подписка: <b>${esc(u.plan_ru || u.current_plan || 'Бесплатный')}</b>${u.plan_expires_at?' до '+dt(u.plan_expires_at,'d'):''}</div>`;
     html += `<div>${banned?'🚫 <b style="color:var(--red)">Забанен</b>':'✅ Активен'}</div>`;
     // Три числа были тупиком: в поддержке («мой бот перестал отвечать»)
     // владелец видел счётчик и шёл в базу руками. Теперь каждое — дверь в
@@ -1196,7 +1196,7 @@ async function openAdminUserDetail(userId) {
     html += udCnt('🤖', 'Ботов', d.bots, 'bots');
     html += udCnt('📡', 'Каналов', d.channels, 'channels');
     html += udCnt('📱', 'Аккаунтов', d.accounts, 'accounts');
-    html += `<div>📅 Регистрация: ${u.created_at?new Date(u.created_at).toLocaleDateString('ru-RU'):'—'}</div>`;
+    html += `<div>📅 Регистрация: ${u.created_at?dt(u.created_at,'d'):'—'}</div>`;
     html += '</div>';
     // Действия админа
     html += `<div class="sec" style="margin-top:12px">Действия</div><div style="display:flex;flex-direction:column;gap:8px">`;
@@ -1257,7 +1257,7 @@ async function loadAdminUserAssets() {
       h += `<div class="hint" style="padding:0 16px 10px">Показаны первые `
         + `${num(shown)} из ${num(all)} — остальные на этом экране не видны.</div>`;
     }
-    const when = v => v ? new Date(v).toLocaleDateString('ru-RU') : '—';
+    const when = v => v ? dt(v,'d') : '—';
     let rows = '';
     if (ADM_UA_KIND === 'bots') {
       rows = (d.bots||[]).map(b => `<div class="row"><div class="row-body">
@@ -1348,7 +1348,7 @@ async function loadAdminBroadcastLast() {
     const rowsHtml = rows.map(r => {
       const head = esc(String(r.text || '').slice(0, 80))
         + (String(r.text || '').length > 80 ? '…' : '');
-      const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '';
+      const when = r.created_at ? dt(r.created_at) : '';
       // «Не дошло до конца» — это незакрытая запись: рассылку оборвал
       // передеплой или таймаут шлюза, и часть людей письмо не получила.
       const tail = when + ' · ушло ' + num(r.sent || 0) + ' из ' + num(r.recipients || 0)
@@ -1430,7 +1430,7 @@ function _aiaMount() {
 }
 
 function _aiaTime(iso) {
-  try { return new Date(iso).toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); }
+  try { return dt(iso, {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); }
   catch (_) { return String(iso || ''); }
 }
 
