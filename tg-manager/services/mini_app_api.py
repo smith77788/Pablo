@@ -12033,6 +12033,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_monitor.setup_routes(app, pool)
     from services import mini_app_entity_follows
     mini_app_entity_follows.setup_routes(app, pool)
+    # SEO-пульс бота: проверка как в боте и история с «что изменилось».
+    from services import mini_app_seo_pulse
+    mini_app_seo_pulse.setup_routes(app, pool)
     # Бизнес-бот аккаунта: кого видит бот и «Отключить» (services/mini_app_business_bot).
     from services import mini_app_business_bot
     mini_app_business_bot.setup_routes(app, pool)
