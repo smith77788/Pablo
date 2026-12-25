@@ -39,6 +39,7 @@ from typing import Any, Awaitable, Callable, Optional
 import asyncpg
 
 from services import community_i18n as ci
+from services import community_post_format as _pf
 from services import community_templates as ct
 
 log = logging.getLogger(__name__)
@@ -172,6 +173,12 @@ def _community_out(r: Any) -> dict[str, Any]:
     d = dict(r)
     for k in ("config", "ai_settings", "chat_info", "last_result"):
         d[k] = _jsonb(d.get(k))
+    if isinstance(d.get("config"), dict) and "welcome" in d["config"]:
+        # Старое приветствие одним полем → поля конструктора (вступление,
+        # требования, подвал): экран показывает их раздельно, а развёртывание
+        # отправляет требования выделенными.
+        from services import community_welcome as cw
+        d["config"] = {**d["config"], "welcome": cw.normalize(d["config"]["welcome"])}
     for k in ("created_at", "updated_at", "last_deploy_at"):
         if d.get(k) is not None:
             d[k] = d[k].isoformat()
@@ -366,15 +373,15 @@ def build_items(cfg: dict[str, Any], avatar_digest: str = "") -> list[Item]:
     for s in _sections(cfg):
         intro = ct.section_intro(s, ci.section_lang(cfg, s))
         items.append(Item(f"intro:{s['key']}", "message", "content", f"Описание раздела {ct.topic_title(s)}",
-                          _hash(intro), {"section": s, "text": intro, "pin": True}))
+                          _hash(intro, _MSG_FMT), {"section": s, "text": intro, "pin": True}))
         for p in s.get("posts") or []:
             items.append(Item(f"post:{s['key']}:{p['key']}", "message", "content",
                               f"{ct.topic_title(s)}: {p.get('title') or p['key']}",
-                              _hash(p["body"]), {"section": s, "text": p["body"], "pin": bool(p.get("pin"))}))
+                              _hash(p["body"], _MSG_FMT), {"section": s, "text": p["body"], "pin": bool(p.get("pin"))}))
     anchor = _anchor_section(cfg)
     if cfg.get("rules") and anchor:
         items.append(Item("rules", "message", "rules", "Правила сообщества",
-                          _hash(cfg["rules"]), {"section": anchor, "text": cfg["rules"],
+                          _hash(cfg["rules"], _MSG_FMT), {"section": anchor, "text": cfg["rules"],
                                                 "pin": bool(cfg.get("pin_rules", True))}))
     nav = cfg.get("navigation") or {}
     if nav.get("enabled") and _sections(cfg):
@@ -404,7 +411,12 @@ def _commands_hash(langs: list[str]) -> str:
 
 def _nav_hash(cfg: dict[str, Any], threads: dict[str, Optional[int]]) -> str:
     return _hash(cfg.get("navigation"), [(s["key"], ct.topic_title(s), threads.get(s["key"]))
-                                         for s in _sections(cfg)])
+                                         for s in _sections(cfg)], _MSG_FMT)
+
+
+# Вид служебных сообщений (community_post_format.BUILDER_FORMAT) входит в
+# отпечаток: смена оформления — повод обновить уже опубликованные сообщения.
+_MSG_FMT = "fmt:" + _pf.BUILDER_FORMAT
 
 
 def plan(cfg: dict[str, Any], ledger: dict[str, dict[str, Any]], *,
@@ -932,12 +944,16 @@ async def _apply_topic(pool, tg, it: Item, *, cid, chat_id, row, threads, op_id,
 
 async def _apply_message(pool, tg, *, cid, chat_id, key, h, text, thread_id, pin, row,
                          op_id, hooks, markup=None) -> str:
-    base: dict[str, Any] = {"chat_id": chat_id}
+    # Служебные сообщения выходят с выделениями (заголовок, метки, разделы):
+    # текст экранирован, разметку ставит только community_post_format.
+    from services import community_post_format as pf
+    text = pf.builder_html(text, nav=key == "navigation")[:ct.MAX_MESSAGE]
+    base: dict[str, Any] = {"chat_id": chat_id, "parse_mode": "HTML"}
     if row and row.get("tg_message_id"):
         mid = int(row["tg_message_id"])
         try:
             await _tg(tg, hooks, "editMessageText", chat_id=chat_id, message_id=mid, text=text,
-                      reply_markup=markup, link_preview_options={"is_disabled": True})
+                      parse_mode="HTML", reply_markup=markup, link_preview_options={"is_disabled": True})
             await _record(pool, cid, key, "message", h=h, thread_id=thread_id, message_id=mid, op_id=op_id)
             return "сообщение обновлено"
         except TgError as e:
@@ -976,13 +992,23 @@ async def apply_moderation(pool, owner_id: int, chat_id: int, cfg: dict[str, Any
     """Приветствие и модерация → настройки «Охраны чатов» этой группы."""
     from services import chat_guard
     await chat_guard.register_chat(pool, owner_id, chat_id, title=title or "")
-    w = cfg.get("welcome") or {}
+    from services import community_welcome as cw
+    w = cw.normalize(cfg.get("welcome") or {})
     settings = None
-    if w.get("enabled") and w.get("text"):
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", w["text"])
+    html_text = cw.render_html(w) if w["enabled"] else ""
+    if html_text:
+        # Приветствие из полей конструктора: требования выделены, кнопки ведут
+        # в разделы-темы этой группы (адреса тем — из журнала развёртывания).
+        com = await community_by_chat(pool, chat_id)
+        threads = await section_threads(pool, com["id"]) if com else {}
+        username = ((com or {}).get("chat_info") or {}).get("username") or ""
+        buttons = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username)
+        settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", html_text)
+        settings = await chat_guard.set_setting(pool, chat_id, "welcome_buttons", buttons)
         settings = await chat_guard.set_setting(pool, chat_id, "welcome_ttl", int(w.get("ttl") or 0))
     else:
         settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", None)
+        settings = await chat_guard.set_setting(pool, chat_id, "welcome_buttons", [])
     for k, v in (cfg.get("moderation") or {}).items():
         if k in chat_guard.DEFAULT_SETTINGS:
             settings = await chat_guard.set_setting(pool, chat_id, k, v)
