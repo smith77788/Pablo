@@ -109,6 +109,11 @@ async def get(url: str) -> tuple[str, str]:
     raise SourceError("Слишком много переадресаций: дайте прямую ссылку на страницу")
 
 
+async def fetch_html(url: str) -> str:
+    """Публичная страница как есть. SourceError — понятная причина для владельца."""
+    return (await get(url))[0]
+
+
 async def fetch(url: str, max_chars: int = MAX_TEXT) -> str:
     """Текст публичной страницы. SourceError — понятная причина для владельца."""
     text = page_text(*await get(url), max_chars)

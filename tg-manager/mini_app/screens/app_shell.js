@@ -526,6 +526,12 @@ function _digStat(st) {
     <span style="display:flex;align-items:center;gap:4px;white-space:nowrap">${val}<span class="chev">›</span></span></div>`;
 }
 
+function pulseActionLabel(a) {
+  return ({vault:'Открыть Хранилище', governor:'Открыть инвайт', operation:'Открыть операцию',
+    segment_hot:'Написать оффер', intents:'Сигналы намерения', purge_dead:'Проверить проблемные аккаунты',
+    campaign:'Планировщик', invite:'Запустить инвайт', geo:'Гео-сеть', growth:'Мотор роста', bots:'Сеть ботов', community:'Комьюнити', chatwarmup:'Разогрев чата', seo:'Оптимизировать SEO', retention:'Удержание приглашённых', health:'Открыть здоровье', vlayer:'Дожать горячих'})[a&&a.kind] || 'Открыть';
+}
+
 async function openDigest() {
   push('s-digest');
   const el = document.getElementById('digestBody');

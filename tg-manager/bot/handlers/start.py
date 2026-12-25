@@ -207,13 +207,18 @@ def _onboarding_goal_message(d: dict):
     from html import escape
     from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+    from bot.callbacks import CheckupCb
+
     lines = [f"{escape(g['title'])} — <i>{escape(g['desc'])}</i>" for g in d["goals"]]
     text = (
         "👋 <b>Добро пожаловать в Infragram!</b>\n\n"
-        "🚀 <b>Зачем вы пришли?</b> Выберите цель — покажу короткий путь "
-        "именно к ней. Сменить можно в любой момент.\n\n" + "\n".join(lines)
+        "🔎 <b>Есть канал?</b> Пришлите его @имя. Покажу, что мешает расти, и напишу "
+        "три готовых поста. Номер и настройка не нужны.\n\n"
+        "🚀 <b>Или выберите цель</b> — покажу короткий путь именно к ней. "
+        "Сменить можно в любой момент.\n\n" + "\n".join(lines)
     )
     kb = InlineKeyboardBuilder()
+    kb.button(text="🔎 Разобрать мой канал", callback_data=CheckupCb(action="ask"))
     for g in d["goals"]:
         kb.button(text=g["title"], callback_data=OnbCb(action="goal", g=g["key"]))
     kb.button(text="🏠 Все разделы", callback_data=BmCb(action="main"))
@@ -429,19 +434,9 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     # inv_XXXXXX → referral code (only for new users)
     if is_new and start_param.startswith("inv_"):
         try:
+            from services import referral_guard
             referrer_id = await db.get_user_by_referral_code(pool, start_param)
-            if referrer_id and referrer_id != uid:
-                recorded = await db.record_platform_referral(pool, referrer_id, uid)
-                # Анти-фрод: приветственный бонус (дни подписки) не выдаём
-                # свежему аккаунту — главный сигнал фермы, набивающей бонусы с
-                # пачки новых аккаунтов. Доступ к продукту (обычный триал) при
-                # этом не трогаем. Порог — REFERRAL_MIN_ACCOUNT_AGE_DAYS.
-                from services import referral_guard
-                if recorded and referral_guard.bonus_allowed(uid):
-                    await db.give_welcome_bonus(pool, uid, message.bot)
-                elif recorded:
-                    log.info("referral: приветственный бонус пропущен — свежий "
-                             "аккаунт uid=%s", uid)
+            await referral_guard.accept(pool, referrer_id, uid, message.bot)
         except Exception as e:
             log.warning("Referral processing error: %s", e)
 
