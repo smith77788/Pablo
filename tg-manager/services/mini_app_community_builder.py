@@ -1434,14 +1434,18 @@ def setup_routes(app: web.Application, pool) -> None:
             d = await cai.redraw_cover(pool, com, _int(request.match_info.get("did"), 0) or 0)
         except Exception as exc:
             log.exception("cb_ai_draft_cover uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Обложка не сгенерирована.")
         if d is None:
             return _err("Черновик не найден или уже опубликован", 404)
         if d.get("error"):
-            # Текст отказа — литерал здесь, а не d["error"]: вычисленный текст
-            # храповик русских отказов 5xx не пропускает (test_server_errors_are_russian).
-            return _err("Обложку нарисовать не удалось: бесплатные генераторы сейчас "
-                        "недоступны, попробуйте позже", 503)
+            # У рисовальщика одна причина отказа, и она объявлена именем:
+            # владельцу уходит ровно она, а не вычисленная строка. Текст тот
+            # же, что пришёл канонной веткой; имя нужно потому, что храповик
+            # русских отказов 5xx вычисленную строку не пропускает
+            # (test_server_errors_are_russian).
+            log.info("cb_ai_draft_cover uid=%s: %s", uid, d["error"])
+            return _err(cai.COVER_FAILED_MESSAGE, 503)
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:

@@ -1044,12 +1044,25 @@ def _publication_not_admitted() -> dict[str, Any]:
             "summary": "Итог публикации не подтверждён. В этой попытке отправки не было"}
 
 
+def _post_style(com: dict[str, Any]) -> str:
+    from services import community_ai as cai
+    from services import community_post_format as pf
+    style = cai.merge_settings(com.get("ai_settings")).get("post_style")
+    return style if style in pf.STYLES else pf.DEFAULT_STYLE
+
+
+def _styled_attempts(com: dict[str, Any], post) -> list[tuple[str, str, dict[str, Any]]]:
+    """Объявление или событие участника в оформлении из настроек сообщества."""
+    from services import community_post_format as pf
+    return pf.attempts_for(post, _post_style(com))
+
+
 def _post_attempts(com: dict[str, Any], title: str, body: str) -> list[tuple[str, str, dict[str, Any]]]:
     """Варианты отправки ИИ-публикации в оформлении из настроек сообщества."""
     from services import community_ai as cai
     from services import community_post_format as pf
     s = cai.merge_settings(com.get("ai_settings"))
-    style = s.get("post_style") if s.get("post_style") in pf.STYLES else pf.DEFAULT_STYLE
+    style = _post_style(com)
     signature = ""
     if s.get("signature_on"):
         signature = (s.get("signature") or "").strip() or (
@@ -1144,6 +1157,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         if not row:
             return _publication_not_admitted()
         text = soc.listing_text(dict(row), verified=bool(row["author_verified"]))
+        formatted = _styled_attempts(com, soc.listing_post(dict(row), verified=bool(row["author_verified"])))
         found, tid = await _publish_thread(pool, community_id, cfg,
                                            soc.section_for_listing(cfg, row["kind"]) or "")
         table, what = "cb_listings", f"«{row['title'][:60]}»"
@@ -1154,6 +1168,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         if not row:
             return _publication_not_admitted()
         text = soc.event_text(dict(row))
+        formatted = [] if row["kind"] == "poll" else _styled_attempts(com, soc.event_post(dict(row)))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_events", f"«{row['title'][:60]}»"
     elif target == "kb":
@@ -1168,9 +1183,6 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         table, what = "cb_kb_articles", f"«{row['title'][:60]}»"
     else:
         return {"status": "failed", "summary": "⚠️ Неизвестный вид публикации", "failed": 1}
-    if target not in ("draft", "kb"):
-        formatted = []
-
     async def _fail(msg: str) -> dict[str, Any]:
         if table == "cb_ai_drafts":
             await pool.execute("UPDATE cb_ai_drafts SET status='failed', error=$2, published_at=NULL WHERE id=$1",

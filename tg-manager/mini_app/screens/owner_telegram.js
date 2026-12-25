@@ -3,7 +3,7 @@ const OWNER_TELEGRAM_GUARD = {request:0, data:null, busy:false};
 function ownerTelegramWhen(seconds) {
   const value = Number(seconds);
   if (!Number.isFinite(value) || value <= 0) return 'неизвестно';
-  return new Date(value * 1000).toLocaleString('ru-RU');
+  return dt(value * 1000);
 }
 function renderOwnerTelegramGuard(data) {
   const panel = document.getElementById('ownerTelegramGuard');

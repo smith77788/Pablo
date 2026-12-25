@@ -63,8 +63,9 @@ def parse_request(data: dict) -> dict:
 def setup_routes(app: web.Application, pool) -> None:
     from services import operation_bus as _obus
     from services import clone_adapt_engine as ca
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
+        _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _safe_count, log,
     )
     from database.db import fetch_bots
@@ -212,9 +213,10 @@ def setup_routes(app: web.Application, pool) -> None:
         except PermissionError as exc:
             # Отказ по тарифу — не сбой: честный 403 с причиной.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("clone_adapt_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Перенос не поставлен в очередь.")
 
     async def clone_adapt_history(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -289,9 +291,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 "stats": {k: int(stats[k] or 0) for k in ("total", "ok", "problem", "runs")}
                 if stats else {"total": 0, "ok": 0, "problem": 0, "runs": 0},
             })
-        except Exception:
+        except Exception as exc:
             log.exception("clone_adapt_history uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать историю переносов.")
 
     async def clone_adapt_rollback(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -319,9 +322,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 total_items=int(cnt), label=f"Откат клона: ботов {cnt}")
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("clone_adapt_rollback uid=%d src=%d", uid, src_op_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Откат переноса не выполнен.")
         if not op_id:
             return _err("Не удалось поставить откат", 500)
         return _json_resp({"ok": True, "op_id": op_id, "count": int(cnt)})

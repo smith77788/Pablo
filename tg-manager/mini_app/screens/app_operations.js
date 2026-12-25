@@ -321,7 +321,7 @@ function _opDetLiveHtml(o) {
   else if (gap) h += `<div data-op-evidence-gap class="field-note">Счётчик очереди выше на ${num(gap)}. Журнал не подтверждает исход для этой разницы. Это не означает ни успеха, ни ошибки.</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:var(--fs-md);margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
-  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
+  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(dt(timing.cancellation))}</div>`;
   const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
   const wallText = timing.cancelled && !timing.stopping ? 'Время окончательной остановки не записано.'
     : wallLabel + ': ' + (timing.wall === null ? 'не подтверждено' : _opDuration(timing.wall) + ' · включая ожидание');
@@ -1342,7 +1342,7 @@ function buildAudience(d, botId, botName) {
     <div class="lst" style="padding:14px 14px 10px;margin:0 16px">
       <div class="chart" style="height:70px">${growth.map(g=>{
         const h = Math.max(3, Math.round((g.new_users||0)/max*60));
-        const lbl = new Date(g.day).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'});
+        const lbl = dt(g.day, {day:'2-digit',month:'2-digit'});
         return `<div class="bar-wrap"><div class="bar" style="height:${h}px"></div><div class="bar-lbl">${lbl}</div></div>`;
       }).join('')}</div>
     </div>`;

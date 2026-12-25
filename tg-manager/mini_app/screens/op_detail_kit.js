@@ -106,7 +106,7 @@ async function runNowOp(id, render) {
   const gate = {editorScope:scope, editorActive:active, noAuthReplay:true};
   let sent = false;
   try {
-    if (!(await askConfirm('Снять расписание операции #'+id+' на '+new Date(date).toLocaleString('ru-RU')
+    if (!(await askConfirm('Снять расписание операции #'+id+' на '+dt(date)
         +'? Операция будет ждать исполнителя в очереди.')) || !active()) return;
     const fresh = await api(route+'?view=live',{...gate,cache:'no-store'});
     if (!active()) return;

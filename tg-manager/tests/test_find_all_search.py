@@ -102,3 +102,74 @@ def test_the_screen_has_a_way_in_and_a_way_out():
     # Рассылка ведёт в «Сообщения» с тем же запросом: своего экрана у неё нет.
     assert "function openBroadcastSearch(q)" in JS
     assert "onBcastSearch(" in JS
+
+
+# ── Один охват на оба поиска по своему (25.12.2026) ─────────────────────
+# Поиск по своему хозяйству в мини-аппе живёт в двух местах: строка каталога
+# (services/mini_app_find.py) и отдельный экран «Поиск по своему»
+# (services/mini_app_global_search.py). Охват у них разошёлся: сделки и
+# ИИ-менеджеры находились только в строке каталога. Владелец, набравший имя
+# сделки на экране поиска, видел «Совпадений нет» — при том что сделка есть.
+
+
+def _keys(groups):
+    return {g[0] for g in groups}
+
+
+def test_the_screen_search_knows_everything_the_catalog_search_knows():
+    from services import mini_app_find as F
+    from services import mini_app_global_search as G
+
+    missing = _keys(F._GROUPS) - _keys(G._GROUPS)
+    assert not missing, (
+        f"строка каталога ищет {sorted(missing)}, а экран поиска — нет: "
+        "два поиска с разным охватом заставляют владельца гадать, какой что знает")
+
+
+def test_a_deal_hit_opens_the_deal_and_names_its_stage():
+    from services import mini_app_global_search as G
+
+    deals = [g for g in G._GROUPS if g[0] == "deals"]
+    assert deals, "сделки не ищутся на экране поиска"
+    key, label, icon, sql, fn = deals[0]
+    assert fn == "_fmOpenDeal", "находка-сделка никуда не ведёт"
+    js = (ROOT / "mini_app" / "screens" / "find_mine.js").read_text(encoding="utf-8")
+    assert "async function _fmOpenDeal(" in js, "дверь, на которую ссылается группа, не существует"
+    for ru in ("Лид", "Переговоры", "Выиграно"):
+        assert ru in sql, f"этап сделки печатается не по-русски: нет «{ru}»"
+    assert "notes ILIKE" in sql, "по заметке сделка не ищется"
+
+
+def test_a_manager_hit_opens_the_manager():
+    from services import mini_app_global_search as G
+
+    personas = [g for g in G._GROUPS if g[0] == "personas"]
+    assert personas, "ИИ-менеджеры не ищутся на экране поиска"
+    assert personas[0][4] == "openPersonaEditor"
+    html = HTML + "".join(
+        p.read_text(encoding="utf-8") for p in (ROOT / "mini_app" / "screens").glob("*.js"))
+    assert "function openPersonaEditor(" in html, "дверь к ИИ-менеджеру не существует"
+
+
+def test_every_group_has_a_door_that_exists():
+    """Переименуют функцию на фронте — находка станет кнопкой, которая молчит.
+
+    `_faClick` рисует кнопку, только если `window[fn]` — функция. То есть
+    опечатка в имени двери не падает, а ТИХО превращает целую группу находок
+    в нечто некликабельное. Поэтому имена сверяются с исходником.
+    """
+    from services import mini_app_find as F
+    from services import mini_app_global_search as G
+
+    src = HTML + "".join(
+        p.read_text(encoding="utf-8") for p in sorted((ROOT / "mini_app").rglob("*.js")))
+    doors = {g[4] for g in G._GROUPS}
+    assert doors, "групп нет вовсе"
+    assert "openNeverRenamedDoor" not in src, "мерка опирается на имя, которое уже есть"
+    for fn in sorted(doors | {"openNeverRenamedDoor"}):
+        found = re.search(r"(?:async )?function " + re.escape(fn) + r"\s*\(", src)
+        if fn == "openNeverRenamedDoor":
+            assert not found, "мерка находит несуществующую дверь — она слепа"
+        else:
+            assert found, f"группа ведёт в функцию {fn}, которой нет во фронте"
+    assert len(F._GROUPS) <= len(G._GROUPS)

@@ -89,7 +89,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
         _safe_fetch, _safe_fetchrow, _text, log,
     )
     from services.security import (
@@ -421,21 +421,29 @@ def setup_routes(app: web.Application, pool) -> None:
         # описывала бы один набор, а список — другой.
         total = await _safe_count(
             pool, f"SELECT COUNT(*) FROM crm_deals WHERE {where}", *args)
-        # Also get pipeline summary
-        try:
-            summary_rows = await pool.fetch(
-                "SELECT stage, COUNT(*) AS cnt, COALESCE(SUM(value),0) AS total "
-                "FROM crm_deals WHERE owner_id=$1 GROUP BY stage",
-                uid,
-            )
-        except Exception:
-            summary_rows = []
-        summary = {r["stage"]: {"count": int(r["cnt"]), "total": float(r["total"])} for r in summary_rows}
         # Валюта у каждой сделки своя; пустая — основная валюта владельца.
         # Карточка та же, что у доски сделок (deal_payload), чтобы «Показать
         # ещё» в колонке доски дорисовывало такие же карточки.
         from services.mini_app_deals_board import deal_payload, owner_main_currency
         main_cur = await owner_main_currency(pool, uid)
+        # Итог по воронке. Суммы складываются ПО ВАЛЮТАМ: одно число на этап
+        # означало бы рубли, сложенные с долларами, — число красивое и
+        # неверное, а по нему владелец решает, куда вести сделку.
+        try:
+            summary_rows = await pool.fetch(
+                "SELECT stage, COALESCE(NULLIF(currency,''), $2) AS currency, "
+                "COUNT(*) AS cnt, COALESCE(SUM(value),0) AS total "
+                "FROM crm_deals WHERE owner_id=$1 GROUP BY stage, 2",
+                uid, main_cur,
+            )
+        except Exception:
+            summary_rows = []
+        summary: dict = {}
+        for r in summary_rows:
+            cell = summary.setdefault(r["stage"], {"count": 0, "by_currency": {}})
+            cell["count"] += int(r["cnt"])
+            cur = str(r["currency"] or "RUB").upper()
+            cell["by_currency"][cur] = cell["by_currency"].get(cur, 0.0) + float(r["total"])
         return _json_resp({
             "deals": [{**deal_payload(r, main_cur), "id": r["id"]} for r in rows],
             "summary": summary,
@@ -761,7 +769,7 @@ def setup_routes(app: web.Application, pool) -> None:
             tags=tags, notes=notes)
         if not cid:
             log.error("crm_contact_create uid=%d: контакт не сохранён", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _err("Контакт не сохранён.", 500)
         return _json_resp({"id": cid, "ok": True})
 
     async def crm_contact_delete(request: web.Request) -> web.Response:
