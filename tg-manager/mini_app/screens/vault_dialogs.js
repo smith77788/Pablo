@@ -595,3 +595,72 @@ async function sendVaultReply() {
     }
   }
 }
+
+function vaultAnalyticsBound(view) {
+  return !!TK && view?.owner === VAULT_OWNER_ID && view.scope === _editorScope &&
+    view.scope.token === TK && view.scope.proof &&
+    view.scope.proof === _deviceProof && view.scope.proof === _editorProof();
+}
+function vaultAnalyticsRetire() {
+  const el = document.getElementById('vaultAnalytics');
+  if (el && !vaultAnalyticsBound(el._vaultView)) {
+    el._vaultView = null;
+    el.innerHTML = '';
+  }
+}
+function vaultAnalyticsCurrent(el, view) {
+  return vaultAnalyticsBound(view) && el?._vaultView === view &&
+    el === document.getElementById('vaultAnalytics') &&
+    !!document.getElementById('s-vault')?.classList.contains('show');
+}
+function vaultAnalyticsOpenChat(cid) {
+  const el = document.getElementById('vaultAnalytics');
+  if (vaultAnalyticsCurrent(el, el?._vaultView)) openVaultChat(cid);
+  else vaultAnalyticsRetire();
+}
+document.addEventListener('visibilitychange', vaultAnalyticsRetire);
+for (const event of ['storage','focus','pageshow']) window.addEventListener(event,vaultAnalyticsRetire);
+try { tg.onEvent('activated', vaultAnalyticsRetire); } catch (_) {}
+
+// Аналитика диалогов Хранилища — вспомогательная, fail-open (не мешает списку).
+async function loadVaultAnalytics() {
+  const el = document.getElementById('vaultAnalytics'), view = el?._vaultView;
+  if (!view?.ready || !vaultAnalyticsCurrent(el, view)) return;
+  const read = view.read = {};
+  const current = () => vaultAnalyticsCurrent(el, view) && view.read === read;
+  el.innerHTML = '';
+  try {
+    const a = await api(vaultPath('/api/miniapp/vault/analytics'), {editorScope:view.scope,editorActive:current});
+    if (!current()) return;
+    if (!a || !a.total) { el.innerHTML = ''; return; }
+    const rr = a.reply_rate_pct != null ? a.reply_rate_pct + '%' : '—';
+    const mr = a.median_response_min != null
+      ? (a.median_response_min < 60 ? Math.round(a.median_response_min) + ' мин'
+          : (a.median_response_min / 60).toFixed(1).replace('.',',') + ' ч')
+      : '—';
+    const bh = a.busiest_hour != null ? a.busiest_hour + ':00' : '—';
+    const cell = (v, l) => `<div style="flex:1;text-align:center">
+        <div style="font-size:16px;font-weight:700">${v}</div>
+        <div style="font-size:var(--fs-xs);color:var(--hint)">${l}</div></div>`;
+    const un = a.unanswered_dialogs || 0;
+    const unRow = un > 0
+      ? `<div style="margin-top:6px;font-size:var(--fs-sm);color:var(--amber,#f59e0b);text-align:center">⚠ ${un} ${plural(un,'диалог','диалога','диалогов')} без ответа</div>`
+      : '';
+    const peers = (a.top_peers || []).slice(0, 3);
+    const peersRow = peers.length
+      ? `<div style="margin-top:6px;font-size:var(--fs-xs);color:var(--hint)">Активные собеседники:</div>`
+        + peers.map(p => `<div class="row tap" style="padding:6px 8px" onclick="vaultAnalyticsOpenChat(${p.chat_id})">
+             <div style="flex:1;font-size:var(--fs-md)">${esc(p.name || ('#'+p.chat_id))}</div>
+             <div style="font-size:var(--fs-sm);color:var(--hint)">${p.count} сообщ.</div></div>`).join('')
+      : '';
+    el.innerHTML = `<div style="display:flex;gap:6px;background:var(--bg2);border-radius:12px;padding:10px 6px">
+        ${cell(a.dialogs || 0, 'диалогов')}
+        ${cell(rr, 'ответили')}
+        ${cell(mr, 'медиана ответа')}
+        ${cell(bh, 'час пик')}
+      </div>${unRow}${peersRow}`;
+  } catch (e) {
+    if (current()) el.innerHTML = errHtml(errRu(e, 'Сводка переписок не загрузилась'),
+                                          retryCall('loadVaultAnalytics'));
+  }
+}

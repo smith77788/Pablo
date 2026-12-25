@@ -263,3 +263,33 @@ def test_policy_bound_door_cannot_be_renamed_or_retired_to_evade_guard(monkeypat
     with pytest.raises(ValueError, match=fid):
         fg.write(renamed)
     assert manifest.read_text(encoding="utf-8") == before
+
+
+def test_relocated_vault_api_keeps_actual_door_required(monkeypatch):
+    import copy
+    recorded, current = fg.load(), fg.scan()
+    audience = "tab:audience.segments"
+    vault = "tile:Хранилище"
+    route = "/api/miniapp/vault/analytics"
+    assert route in recorded["features"][audience]["api"]
+    assert route not in current["features"][audience]["api"]
+    assert route in current["features"][vault]["api"]
+    assert not fg.diff(recorded, current)["changed_door"]
+    for change in ("remove", "rewire"):
+        broken = copy.deepcopy(current)
+        if change == "remove":
+            broken["features"][vault]["api"].remove(route)
+        else:
+            broken["features"][vault]["opener"] = "openAudienceAnalytics"
+        assert any(audience in item for item in fg.diff(recorded, broken)["changed_door"])
+    unrelated = copy.deepcopy(current)
+    unrelated["features"][audience]["api"].remove("/api/miniapp/audience_analytics")
+    assert any(audience in item for item in fg.diff(recorded, unrelated)["changed_door"])
+    real_read = fg._read
+    def misleading_route(path):
+        text = real_read(path)
+        if path.name == "miniapp_routes_snapshot.txt":
+            return text.replace("GET " + route + "\n", "GET " + route + "/other\n")
+        return text
+    monkeypatch.setattr(fg, "_read", misleading_route)
+    assert any(audience in item for item in fg.diff(recorded, current)["changed_door"])

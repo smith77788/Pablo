@@ -62,6 +62,14 @@ POLICY_BLOCKED_DEPENDENCIES = {
     "tile:Нарратив": {"/api/miniapp/channels"},
 }
 
+# Reviewed false-positive edge from the static call graph: the analytics
+# route remains on the actual Vault door after moving its renderer out of
+# index.html. Keep the historical association and verify its real destination.
+RELOCATED_API_DEPENDENCIES = {
+    "tab:audience.segments": {"/api/miniapp/vault/analytics": ("tile:Хранилище", "openVault")},
+}
+
+
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 _API = re.compile(r"""['"`](/api/miniapp/[^'"`?\s]*)""")
 
@@ -326,6 +334,11 @@ def _routes() -> list[re.Pattern[str]]:
     return pats
 
 
+def _exact_get_route(path: str) -> bool:
+    snap = ROOT / "tests" / "miniapp_routes_snapshot.txt"
+    return any(line.split() == ["GET", path] for line in _read(snap).splitlines())
+
+
 def _route_alive(path: str, pats: list[re.Pattern[str]]) -> bool:
     """Путь из кода — префикс до шаблонной подстановки; жив, если ведёт к ручке."""
     for p in pats:
@@ -399,7 +412,16 @@ def diff(recorded: dict[str, Any], current: dict[str, Any],
         ):
             changed_door.append(f"{fid}: неверная или устаревшая причина блокировки API")
             blocked = {}
-        if missing - set(blocked):
+        relocated = set()
+        for path, (target, opener) in RELOCATED_API_DEPENDENCIES.get(fid, {}).items():
+            prior_target = rec.get(target, {})
+            current_target = cur.get(target, {})
+            if (path in missing and path in prior_target.get("api", ())
+                    and path in current_target.get("api", ())
+                    and prior_target.get("opener") == current_target.get("opener") == opener
+                    and not prior_target.get("retired") and _exact_get_route(path)):
+                relocated.add(path)
+        if missing - set(blocked) - relocated:
             changed_door.append(f"{fid}: изменились связи с API — нужна проверка")
         if f.get("depth") is not None:
             if now.get("depth") is None:

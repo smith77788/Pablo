@@ -108,7 +108,7 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
   const management = [];
   const removal = [];
   if (kind !== 'bot' || item.is_owned !== false) {
-    management.push(['Добавить в проект', () => addCatalogResourceToProject(kind, id, label)]);
+    management.push(['Добавить в проект', () => addCatalogResourceToProject(kind, id, label, stillCurrent, trigger)]);
   }
   if (['channel', 'group', 'bot'].includes(kind) && /^-?[1-9]\d*$/.test(id)
       && (kind !== 'bot' || item.is_owned === true)) {
@@ -230,6 +230,7 @@ function bindCatalogResourceActions(root, type, items) {
 function prepareResourceCardMenu(buttonId, type, id, stillCurrent = null) {
   const button = document.getElementById(buttonId);
   if (!button) return () => {};
+  button.projectPickerDismiss?.();
   button.hidden = true;
   button.onclick = null;
   const dialog = document.getElementById('resourceActions');
@@ -253,32 +254,12 @@ function prepareResourceCardMenu(buttonId, type, id, stillCurrent = null) {
   };
 }
 
-async function addCatalogResourceToProject(type, id, label) {
-  try {
-    const data = await api('/api/miniapp/networks');
-    const projects = data.networks || [];
-    if (!projects.length) { toast('Сначала создайте проект'); return; }
-    const projectId = await askChoice('Добавить ресурс в проект', projects.map(project => ({
-      value: project.id, label: project.name, sub: '#' + project.id,
-    })));
-    if (projectId == null) return;
-    const project = projects.find(item => item.id === projectId);
-    if (!project) return;
-    const result = await api('/api/miniapp/networks/' + project.id + '/nodes', {
-      method: 'POST', body: JSON.stringify({type, object_id: id, label: Array.from(label).slice(0, 200).join('')}),
-    });
-    toast(result.already_linked ? 'Ресурс уже в проекте' : 'Ресурс добавлен в проект');
-  } catch (error) {
-    toast(errRu(error, 'Не удалось добавить ресурс в проект'));
-  }
-}
-
 function showResourceActions(title, actions, trigger, stillCurrent) {
   const dialog = document.getElementById('resourceActions');
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
-  dialog.cardMenu = trigger?.id === 'acd-resource-menu' ? trigger.id : null;
+  dialog.cardMenu = ['acd-resource-menu', 'bd-resource-menu'].includes(trigger?.id) ? trigger.id : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
