@@ -440,13 +440,13 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
     system, user = build_prompt(msgs[-40:], tz, now)
-    raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(user, system=system, local_only=True, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=700, temperature=0.1)
     if raw is None:
         # ИИ не ответил (лимит, нет ключа) — отметку не двигаем: следующий
         # обход прочтёт те же сообщения.
         return {"found": 0, "added": 0, "by": "none",
-                "note": "ИИ сейчас не ответил. Попробуйте позже."}
+                "privacy_blocked": True, "note": "Локальная модель недоступна; переписка не передаётся внешнему ИИ, сообщения останутся на разбор."}
     found = parse_promises(raw, tz, today=now.astimezone(tz).date())
     wishes = parse_wishes(raw)
     added = 0
@@ -507,7 +507,7 @@ async def scan_recent(pool) -> int:
         except Exception:
             log.warning("crm_promises: разбор не удался owner=%s", owner, exc_info=True)
             continue
-        if res and res.get("note", "").startswith("ИИ"):
+        if res and (res.get("privacy_blocked") or res.get("note", "").startswith("ИИ")):
             skip_owner.add(owner)   # лимит владельца — не долбим до следующего обхода
             continue
         if res and res.get("by") == "model":

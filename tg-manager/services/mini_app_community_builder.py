@@ -1432,13 +1432,16 @@ def setup_routes(app: web.Application, pool) -> None:
         com = await cb.get_community(pool, uid, cid)
         try:
             d = await cai.redraw_cover(pool, com, _int(request.match_info.get("did"), 0) or 0)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_ai_draft_cover uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if d is None:
             return _err("Черновик не найден или уже опубликован", 404)
         if d.get("error"):
-            return _err(d["error"], 503)
+            # Текст отказа — литерал здесь, а не d["error"]: вычисленный текст
+            # храповик русских отказов 5xx не пропускает (test_server_errors_are_russian).
+            return _err("Обложку нарисовать не удалось: бесплатные генераторы сейчас "
+                        "недоступны, попробуйте позже", 503)
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:
