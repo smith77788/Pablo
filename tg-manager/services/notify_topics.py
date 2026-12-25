@@ -48,6 +48,34 @@ CATEGORIES: dict[str, tuple[str, int]] = {
 }
 PROJECT_COLOR = 7322096
 
+# Internal delivery marker, not a selectable group category. The existing
+# notification_outbox.topic column preserves it through transport retries.
+OWNER_SECURITY_DM = "owner_security_dm"
+
+# Older queued receipts have no marker. Match generated headings or the
+# fixed anti-phishing suffix, never the actual owner's phrase or device data.
+_LEGACY_OWNER_SECURITY_HEADS = (
+    "🔐 <b>Вход в Infragram с нового устройства</b>",
+    "🌍 <b>Вход в Infragram из новой страны</b>",
+    "🧯 <b>Важное действие в Infragram</b>",
+    "⚠️ <b>Кто-то пытался войти в аккаунт</b>",
+    "🚨 <b>Вход на my.telegram.org</b>",
+    "🚨 <b>Запрошено удаление аккаунта</b>",
+    "🛡 <b>Чужой сброс пароля 2FA отменён</b>",
+    "🚨 <b>Кто-то сбрасывает пароль 2FA</b>",
+    "🚨 <b>Пароль 2FA сменили не через Infragram</b>",
+    "🚨 <b>С аккаунта сняли пароль 2FA</b>",
+    "⚠️ <b>Почта восстановления пароля</b>",
+    "⚠️ Событие безопасности на аккаунте <b>",
+)
+
+
+def security_outbox_topic(pref: str, text: str, topic: str | None) -> str | None:
+    if pref == "restriction" and ("\n\n🔑 Ваше слово:" in text
+                                  or text.startswith(_LEGACY_OWNER_SECURITY_HEADS)):
+        return OWNER_SECURITY_DM
+    return topic
+
 # Что приходит в каждую тему — подпись для экрана настроек.
 CATEGORY_HINTS: dict[str, str] = {
     "sales": "новые лиды и заказы магазина, ответы клиентов, напоминания CRM, "
@@ -497,6 +525,8 @@ async def target_for(pool, bot, owner_id: int, pref: str, *, project=None, link=
     идёт по тумблеру «Операции», но это сбой). `private_only` — уведомление
     обещано только в личку владельца: в группу тем оно не уходит."""
     uid = int(owner_id)
+    if topic == OWNER_SECURITY_DM:
+        return Target(chat_id=uid)
     if settings is None:
         settings = await load_settings(pool, uid)
     if not settings or bot is None:
@@ -631,6 +661,9 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     ошибки самих тем лечатся здесь: тема удалена — новая, группа недоступна —
     личка."""
     uid = int(owner_id)
+    if topic == OWNER_SECURITY_DM:
+        # Even a precomputed group target cannot override this recipient.
+        target = Target(chat_id=uid)
     if target is None:
         target = await target_for(pool, bot, uid, pref, project=project, link=link,
                                   topic=topic, private_only=private_only)

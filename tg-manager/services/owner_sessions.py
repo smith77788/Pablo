@@ -274,11 +274,11 @@ async def _alert(pool, owner_id: int, sid: str, kind: str, meta: dict, why: str)
         bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
         # Секретное слово в хвост (services/owner_safeword): тревога без него —
         # подделка, по ссылке переходить нельзя.
-        from services import owner_safeword
+        from services import owner_safeword, notify_topics
         text = build_alert(meta, kind, why, owner_id=owner_id) + await owner_safeword.line(pool, owner_id)
         await db.notify_if_enabled(pool, bot, owner_id, "restriction", text,
                                    reply_markup=kb.as_markup(),
-                                   dedup_key=f"owner_login:{sid}")
+                                   dedup_key=f"owner_login:{sid}", topic=notify_topics.OWNER_SECURITY_DM)
     except Exception as exc:
         log.warning("owner_sessions: тревога о входе owner=%s не ушла: %s", owner_id, exc)
     finally:

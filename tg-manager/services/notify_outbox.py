@@ -194,6 +194,7 @@ async def _send(bot, user_id: int, text: str, markup, *, late: bool = True,
     from database import db
     from services import notify_topics
 
+    topic = notify_topics.security_outbox_topic(pref, text, topic)
     body = (_DELAYED_NOTE + text) if late else text
     target = (await notify_topics.target_for(pool, bot, user_id, pref, project=project,
                                              topic=topic)
