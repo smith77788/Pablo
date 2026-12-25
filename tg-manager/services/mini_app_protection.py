@@ -105,7 +105,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты жалоб, фиксации нарушений и флуд-меток."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
+        _BAD_BODY, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _page_meta, _safe_count,
         _safe_fetch, _safe_fetchrow, log,
         alive_accounts,
