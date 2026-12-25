@@ -85,3 +85,46 @@ def test_ответ_сотрудника_пробел_и_выгрузка():
             await pool.close()
 
     _run(body())
+
+
+def test_legacy_replay_does_not_rank_or_return_private_raw_excerpts():
+    import asyncpg
+    from services import bot_sales_persona as bsp, sales_curator as sc
+
+    async def body():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
+        await _clean(pool)
+        try:
+            p = await bsp.create_persona(pool, _OWNER, "synthetic owner")
+            other = await bsp.create_persona(pool, _OTHER, "synthetic other")
+            first = await sc.propose(pool, _OWNER, p["id"], "faq", "Первый вопрос про доставку?", "Доставка работает ежедневно с десяти утра.", "quality")
+            second = await sc.propose(pool, _OWNER, p["id"], "faq", "Другой вопрос про возврат товара?", "Возврат можно оформить по правилам магазина.", "quality")
+            assert first and second
+            await pool.execute("UPDATE bot_sales_kb_candidates SET replay='win', "
+                               "replay_before='SYNTHETIC_PRIVATE_OLD', replay_after='SYNTHETIC_PRIVATE_NEW' "
+                               "WHERE id=$1", second)
+            # A malformed cross-owner association must not expose the other persona name.
+            await pool.execute("UPDATE bot_sales_kb_candidates SET persona_id=$1 WHERE id=$2",
+                               other["id"], second)
+            rows = await sc.pending(pool, _OWNER, limit=5)
+            assert [r["id"] for r in rows] == [first]
+            assert await sc.counts(pool, _OWNER) == {"faq":1,"gap":0}
+            assert not await sc.propose(pool, _OWNER, other["id"], "faq",
+                "Чужой вопрос о стоимости доставки?", "Чужой ответ не должен попасть в базу.", "quality")
+            assert not await sc.approve(pool, _OWNER, second, _OWNER)
+            assert not await sc.reject(pool, _OWNER, second, _OWNER)
+            assert await bsp.list_faq(pool, other["id"]) == []
+            assert await sc.approve_all(pool, _OWNER, _OWNER) == 1
+            assert await pool.fetchval("SELECT status FROM bot_sales_kb_candidates WHERE id=$1", second) == "proposed"
+            await pool.execute("UPDATE bot_sales_kb_candidates SET status='proposed', decided_by=NULL, decided_at=NULL WHERE id=$1", first)
+            await pool.execute("UPDATE bot_sales_kb_candidates SET persona_id=$1 WHERE id=$2", p["id"], second)
+            rows = await sc.pending(pool, _OWNER, limit=5)
+            assert [r["id"] for r in rows] == [first, second]
+            assert rows[1]["replay"] == "win"
+            assert "replay_before" not in rows[1] and "replay_after" not in rows[1]
+            saved = await pool.fetchrow("SELECT status,replay_before,replay_after FROM bot_sales_kb_candidates WHERE id=$1", second)
+            assert tuple(saved.values()) == ("proposed", "SYNTHETIC_PRIVATE_OLD", "SYNTHETIC_PRIVATE_NEW")
+        finally:
+            await _clean(pool)
+            await pool.close()
+    _run(body())
