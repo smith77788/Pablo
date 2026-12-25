@@ -71,6 +71,11 @@ _EMPH: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+class Raw(str):
+    """Текст участника (объявление, событие): выводится как есть, разметка
+    поста в нём не действует — «**» и «[[…]]» остаются символами."""
+
+
 def is_url(url: str) -> bool:
     return bool(_URL.match((url or "").strip()))
 
@@ -276,10 +281,14 @@ def _plain_wrap(kind: str, inner: str, url: str) -> str:
 
 
 def inline_html(text: str) -> str:
+    if isinstance(text, Raw):
+        return _esc(text)
     return _inline(text, _html_wrap, _esc)
 
 
 def _plain_inline(text: str) -> str:
+    if isinstance(text, Raw):
+        return str(text)
     return _inline(text, _plain_wrap, lambda s: s)
 
 
@@ -293,6 +302,9 @@ def _cut(text: str, budget: int) -> str:
     """Обрезка разметки по видимой длине на границе слова, с «…»."""
     if _u16(_plain_inline(text)) <= budget:
         return text
+    if isinstance(text, Raw):
+        units = text.encode("utf-16-le")[: max(budget - 1, 0) * 2].decode("utf-16-le", "ignore")
+        return Raw(units.rsplit(" ", 1)[0].rstrip(" ,.;:—-") + "…") if units else Raw("")
     words = text.split(" ")
     while words and _u16(_plain_inline(" ".join(words))) > max(budget - 1, 0):
         words.pop()
@@ -476,7 +488,11 @@ def build_attempts(title: str, body: str, *, style: str = DEFAULT_STYLE,
 
     Следующий вариант пробуется только если Telegram ОТКАЗАЛ в предыдущем
     (сообщение не создано) — см. community_builder.run_publish."""
-    post = parse(title, body, signature=signature)
+    return attempts_for(parse(title, body, signature=signature), style)
+
+
+def attempts_for(post: Post, style: str = DEFAULT_STYLE) -> list[tuple[str, str, dict[str, Any]]]:
+    """Варианты отправки уже собранного поста (см. build_attempts)."""
     kb = _keyboard(post)
     img = _first_image(post)
     preview: dict[str, Any] = ({"url": img, "prefer_large_media": True, "show_above_text": True}
@@ -539,6 +555,33 @@ def preview_html(title: str, body: str, *, signature: str = "") -> str:
         parts.append(f'<div style="font-style:italic;color:var(--hint);margin-top:8px">{inline_html(post.signature)}</div>')
     # Ссылки предпросмотра открываются в новой вкладке, без доступа к окну мини-аппа.
     return "".join(parts).replace('<a href="', '<a target="_blank" rel="noopener noreferrer" href="')
+
+
+# ── Объявления и события участников ─────────────────────────────────────────
+
+def _raw_paragraphs(text: str) -> list[Block]:
+    out: list[Block] = []
+    for chunk in re.split(r"\n\s*\n", (text or "").strip()):
+        lines = [Raw(x.strip()) for x in chunk.split("\n") if x.strip()]
+        if lines:
+            out.append(Block("p", lines=lines))
+    return out
+
+
+def listing_post(head: str, body: str, meta: list[str], hint: str, author: str, tags: list[str]) -> Post:
+    """Объявление: заголовок, текст автора, факты списком, подсказка цитатой."""
+    blocks = _raw_paragraphs(body)
+    if meta:
+        blocks.append(Block("ul", lines=[Raw(m) for m in meta]))
+    if hint:
+        blocks.append(Block("quote", lines=[Raw(hint)]))
+    tail = [x for x in (f"Автор: {author}" if author else "", " ".join("#" + t for t in tags)) if x]
+    return Post(title=Raw(head), blocks=blocks, buttons=[], signature=Raw(" · ".join(tail)) if tail else "")
+
+
+def event_post(title: str, when: str, details: str) -> Post:
+    blocks = [Block("quote", lines=[Raw("🕒 " + when)])] if when else []
+    return Post(title=Raw("📅 " + title), blocks=blocks + _raw_paragraphs(details), buttons=[])
 
 
 # ── Защита от выдуманных адресов ─────────────────────────────────────────────

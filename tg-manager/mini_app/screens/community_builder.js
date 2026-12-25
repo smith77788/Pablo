@@ -1252,7 +1252,7 @@ async function cbPaneMarket() {
   if (!(d.items || []).length) h += '<div class="empty">Пусто. Участники публикуют командами /offer, /request, /job, /cv, /project, /partner — публикации приходят сюда на проверку.</div>';
   for (const l of d.items || []) {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(l.kind_label)}: ${esc(l.title)}</div>` +
-      `<div class="row-sub">${esc(l.status_label)}${l.category ? ' · ' + esc(l.category) : ''}${l.price != null ? ' · ' + Number(l.price).toLocaleString('ru-RU') + ' ₽' : ''} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
+      `<div class="row-sub">${esc(l.status_label)}${l.category ? ' · ' + esc(l.category) : ''}${l.price != null ? ' · ' + exactNum(l.price) + ' ₽' : ''} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
       (l.body ? `<div style="white-space:pre-wrap;margin-top:4px">${esc(l.body)}</div>` : '') +
       (l.reject_reason ? `<div style="color:var(--orange)">${esc(l.reject_reason)}</div>` : '') + '</div>' +
       (['pending', 'approved'].includes(l.status) ? `<div>${UI.button('✅ Опубликовать', 'cbListingApprove', l.id)} ${UI.button('❌ Отклонить', 'cbListingReject', l.id)}</div>` : '') +
@@ -1296,7 +1296,7 @@ async function cbPaneExchange() {
   let h = UI.stats([
     {ico: '🔁', label: 'В работе', value: s.open ?? 0},
     {ico: '✅', label: 'Завершено', value: s.completed ?? 0, sub: s.completion_rate != null ? Math.round(s.completion_rate * 100) + '% доводят до конца' : ''},
-    {ico: '💰', label: 'Оборот, ₽', value: Number(s.volume_rub || 0).toLocaleString('ru-RU'), sub: 'по завершённым, со слов сторон'},
+    {ico: '💰', label: 'Оборот, ₽', value: exactNum(s.volume_rub || 0), sub: 'по завершённым, со слов сторон'},
     {ico: '⭐', label: 'Средняя оценка', value: s.avg_rating ?? '—', sub: (s.reviews || 0) + ' отзывов'},
     {ico: '⚖️', label: 'Споров открыто', value: s.disputes_open ?? 0},
   ]);
@@ -1307,7 +1307,7 @@ async function cbPaneExchange() {
   if (!d.orders.length) h += '<div class="empty">Заказов в этом срезе нет.</div>';
   d.orders.forEach((o, i) => {
     h += `<div class="row"><div class="row-body"><div class="row-title">№${o.id} · ${esc(o.title)} · ${esc(o.status_label)}</div>` +
-      `<div class="row-sub">${esc(o.buyer_name || o.buyer_tg)} → ${esc(o.seller_name || o.seller_tg)} · ${o.price != null ? Number(o.price).toLocaleString('ru-RU') + ' ' + esc(o.currency) : 'цена по договорённости'} · ${_cbDate(o.updated_at)}` +
+      `<div class="row-sub">${esc(o.buyer_name || o.buyer_tg)} → ${esc(o.seller_name || o.seller_tg)} · ${o.price != null ? exactNum(o.price) + ' ' + esc(o.currency) : 'цена по договорённости'} · ${_cbDate(o.updated_at)}` +
       (o.status === 'disputed' && o.dispute_reason ? `<br>⚖️ Причина спора: ${esc(o.dispute_reason)}` : '') + '</div>' +
       `<div>${UI.button('📜 История', 'cbOrderOpen', i)}` +
       (o.status === 'disputed' ? ' ' + Object.entries(d.resolutions || {}).map(([k, l]) => UI.button(l, 'cbOrderResolve', i, k)).join(' ') : '') +
@@ -1787,8 +1787,18 @@ async function cbGraphTeam() {
 async function cbGraphAddForm() {
   const el = document.getElementById('cb-graph-add');
   if (!el) return;
-  let ms = [];
-  try { ms = (await api(_cbPath('/members?limit=200'))).items || []; } catch (e) { /* без списка — узел сообщества */ }
+  let ms = [], msTotal = 0;
+  try {
+    const r = await api(_cbPath('/members?limit=200'));
+    ms = (r && r.items) || [];
+    msTotal = Number(r && r.total);
+    if (!Number.isFinite(msTotal)) msTotal = ms.length;
+  } catch (e) { /* без списка — узел сообщества */ }
+  // Выпадашка берёт первые 200 участников. В сообществе их бывает больше, и
+  // молчаливая обрезка здесь читается как «этого человека у нас нет»:
+  // владельца узла назначают один раз, и не найдя его, заводят узел без
+  // владельца. Сервер отдаёт общее число (list_members → total).
+  const msCut = msTotal > ms.length;
   const kinds = Object.entries(CB.graphKindsMap || {}).filter(([k]) => k !== 'member');
   el.innerHTML = '<div style="margin-top:8px">' +
     '<select id="cb-ga-kind" class="inp">' + kinds.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('') + '</select>' +
@@ -1796,7 +1806,8 @@ async function cbGraphAddForm() {
     '<textarea id="cb-ga-desc" class="inp" rows="3" placeholder="Описание: цифры, условия, контакты для связи"></textarea>' +
     '<input id="cb-ga-roles" class="inp" placeholder="Для проекта — нужные роли через запятую: разработчик ботов, дизайнер, юрист">' +
     '<select id="cb-ga-owner" class="inp"><option value="">— узел сообщества, без владельца —</option>' +
-    ms.map(m => `<option value="${Number(m.tg_user_id)}">${esc(m.full_name || m.username || m.tg_user_id)}</option>`).join('') + '</select>' +
+    ms.map(m => `<option value="${Number(m.tg_user_id)}">${esc(m.full_name || m.username || m.tg_user_id)}</option>`).join('') +
+    (msCut ? `<option value="" disabled>Показаны первые ${ms.length} из ${msTotal} — остальных назначьте в карточке узла</option>` : '') + '</select>' +
     '<select id="cb-ga-vis" class="inp"><option value="members">Видно участникам</option><option value="public">Видно всем</option><option value="admins">Только администрации</option></select>' +
     _cbBtn('💾 Добавить', 'cbGraphAdd()') + '</div>';
 }

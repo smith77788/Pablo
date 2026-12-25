@@ -298,7 +298,7 @@ async function openVLayerEntity(entityType, entityId) {
       html += '<div class="lst">' + tr.slice().reverse().map(t => `<div class="row">
         <div class="row-body">
           <div class="row-name">${t.from_label ? esc(t.from_label) + ' → ' : ''}${esc(t.to_label || '')}</div>
-          <div class="row-val">${t.at ? new Date(t.at).toLocaleString('ru-RU') : ''}${(t.reason_label || t.reason) ? ' · ' + esc(t.reason_label || t.reason) : ''}</div>
+          <div class="row-val">${t.at ? dt(t.at) : ''}${(t.reason_label || t.reason) ? ' · ' + esc(t.reason_label || t.reason) : ''}</div>
         </div></div>`).join('') + '</div>';
     }
     html += '<div style="height:16px"></div>';
@@ -445,7 +445,7 @@ async function openNotaryCert(id) {
     // Что ОБЕЩАЛИ и когда пост пропал — главные факты спора с каналом, и
     // именно их на экране не было: сервер отдавал и окно размещения, и
     // absent_since, а протокол показывал только «последний раз на месте».
-    const _dt = v => v ? new Date(v).toLocaleString('ru-RU') : '—';
+    const _dt = v => v ? dt(v) : '—';
     const pf = _dt(w.promised_from), pu = _dt(w.promised_until);
     const promisedNote = f.absent_since
       ? ('🔴 пропал ' + _dt(f.absent_since))
@@ -476,8 +476,8 @@ async function openNotaryCert(id) {
         ${w.channel_ref ? `<div class="row"><div class="row-body"><div class="row-name">Канал</div><div class="row-val">${esc(w.channel_title || w.channel_ref)}${w.advertiser ? ' · рекламодатель: ' + esc(w.advertiser) : ''}</div></div></div>` : ''}
         <div class="row"><div class="row-body"><div class="row-name">Обещанное размещение</div><div class="row-val">${pf} → ${pu}</div>
           <div class="row-val" style="color:var(--hint)">${promisedNote}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Впервые зафиксирован</div><div class="row-val">${f.first_seen_at?new Date(f.first_seen_at).toLocaleString('ru-RU'):'—'}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Последний раз на месте</div><div class="row-val">${f.last_seen_at?new Date(f.last_seen_at).toLocaleString('ru-RU'):'—'}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Впервые зафиксирован</div><div class="row-val">${f.first_seen_at?dt(f.first_seen_at):'—'}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Последний раз на месте</div><div class="row-val">${f.last_seen_at?dt(f.last_seen_at):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Подтверждённое удержание</div><div class="row-val">${f.held_min_h!=null?('не менее '+Number(f.held_min_h).toFixed(1).replace('.',',')+' ч'):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Просмотры</div><div class="row-val">${f.views_first!=null?(num(f.views_first)+' → '+num(f.views_last)):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Наблюдений</div><div class="row-val">${num(f.n_total||0)} · покрытие ${Math.round((f.coverage||0)*100)}%</div>
@@ -495,7 +495,7 @@ async function openNotaryCert(id) {
         const lbl = o.state==='present'?'на месте':o.state==='absent'?'отсутствует':'не удалось';
         return `<div class="row"><div class="row-body">
           <div class="row-name">${ico} ${lbl}${o.views!=null?(' · '+num(o.views)):''}</div>
-          <div class="row-val">${o.observed_at?new Date(o.observed_at).toLocaleString('ru-RU'):''}${o.detail?(' · '+esc(String(o.detail).substring(0,60))):''}</div>
+          <div class="row-val">${o.observed_at?dt(o.observed_at):''}${o.detail?(' · '+esc(String(o.detail).substring(0,60))):''}</div>
         </div></div>`;
       }).join('') || '<div style="padding:10px;color:var(--hint);font-size:var(--fs-md)">Наблюдений пока нет</div>'}</div>
       <div style="height:16px"></div>`);
@@ -642,7 +642,7 @@ function rehabRestLabel(h) {
 
 function rehabWhen(iso) {
   if (!iso) return '';
-  try { return new Date(iso).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}); }
+  try { return dt(iso, {day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 
