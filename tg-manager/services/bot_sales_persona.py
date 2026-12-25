@@ -2547,7 +2547,10 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
              else "consult")
     try:
         await append_turn(pool, dialog["id"], text, reply,
-                          stage="handoff" if promised else stage, handed_off=promised)
+                          stage="handoff" if promised else stage,
+                          # None, а не False: ход, пока диалог ждёт человека, не
+                          # снимает передачу (менеджер отвечает, но человек в курсе).
+                          handed_off=True if promised else None)
     except Exception:
         log.warning("bsp handle_incoming: append_turn failed")
     from services import semantic_memory

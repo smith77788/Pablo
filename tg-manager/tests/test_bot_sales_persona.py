@@ -831,7 +831,7 @@ def test_действия_модели_кладут_заказ_и_зовут_о�
             r2 = await bsp.handle_incoming(pool, bot, own, 90, "дайте кого-нибудь постарше, бот не понимает")
             assert r2["handoff"] and r2["operator"]["username"] == "@op"
             assert r2.get("handoff_by") == "model", "словами клиента не ловится — позвала модель"
-            r3 = await bsp.handle_incoming(pool, bot, own, 90, "ау")
+            r3 = await bsp.handle_incoming(pool, bot, own, 90, "спасибо")
             assert not r3.get("silent") and r3.get("forward_to_staff"), \
                 "пока человек не ответил, менеджер не молчит, а сообщение идёт и человеку"
             await _cl()
