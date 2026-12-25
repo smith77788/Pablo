@@ -150,7 +150,7 @@ await page.addInitScript((mode) => {
   // Поэтому и `Telegram`, и `Telegram.WebApp` отдаются через getter с
   // глотающим setter: присваивание SDK молча проходит и ничего не меняет
   // (бросать нельзя — упадёт сам SDK, а с ним и загрузка страницы).
-  const WA = { ready(){}, expand(){}, initData:'stub-init-data', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme: TH === 'light' ? 'light' : 'dark', themeParams: TP, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(){}, showConfirm(){}, close(){}, setHeaderColor(){}, setBackgroundColor(){} };
+  const WA = { ready(){}, expand(){}, initData:'stub-init-data', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme: TH === 'light' ? 'light' : 'dark', themeParams: TP, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(_t, cb){ if (typeof cb === 'function') cb(); }, showConfirm(_t, cb){ if (typeof cb === 'function') cb(true); }, showPopup(_p, cb){ if (typeof cb === 'function') cb('ok'); }, close(){}, setHeaderColor(){}, setBackgroundColor(){} };
   const TGSTUB = {};
   Object.defineProperty(TGSTUB, 'WebApp', { get: () => WA, set: () => {}, configurable: true });
   Object.defineProperty(window, 'Telegram', { get: () => TGSTUB, set: () => {}, configurable: true });
@@ -1491,8 +1491,21 @@ const ENGLISH = () => {
   // ДО разбора — из настоящей английской фразы они не выпадут: там признаки
   // есть и помимо них.
   const NAMES = /\b(Telegram For You|TON Connect|TON Space|Bitrix24|Infragram|Telegram|Instagram|WhatsApp|Bitrix|TON|SSL|DNS|API|CRM|SMS|URL|HTTPS?|IP|ID)\b/g;
+  // Ник — не фраза. `@my_shop_with_a_very_long_name1` содержит `with`, и три
+  // ника подряд в списке аккаунтов давали «АНГЛИЙСКИЙ» на экране, где русский
+  // текст безупречен: мерка читала чужое имя как английскую речь. Чинится
+  // мерка, а не экран — переименовать ник владельца нельзя.
+  const HANDLES = /@[A-Za-z0-9_.]+/g;
+  // КОДЫ ОШИБОК ТELEGRAM (PEER_FLOOD, FLOOD_WAIT, CHAT_WRITE_FORBIDDEN) —
+  // тоже не речь: это слово самого Telegram, и экран показывает его РЯДОМ с
+  // русским объяснением (WEBHOOK_WHY в mini_app/bot_delivery.js). Убрать код
+  // значит отнять у владельца строку, по которой ищется ответ; оставить —
+  // получать находку на каждой карточке ошибки. Вырезаем до разбора: в
+  // настоящей английской фразе признаки есть и помимо них.
+  const CODES = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g;
   const t = [scr, ...extra].map(el => el.innerText || '').join('  ')
-    .replace(/\s+/g, ' ').replace(NAMES, ' ');
+    .replace(/\s+/g, ' ').replace(HANDLES, ' ').replace(CODES, ' ')
+    .replace(NAMES, ' ');
   const hits = [];
   for (const chunk of t.split(/(?<=[.!?·|])\s+|\s{2,}/)) {
     const marks = new Set((chunk.match(MARK) || []).map(w => w.toLowerCase()));

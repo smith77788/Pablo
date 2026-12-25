@@ -20,7 +20,8 @@ from aiohttp import web
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetchval, log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, _safe_fetchval, log
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
@@ -133,9 +134,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                "required_rights": list(cb.REQUIRED_BOT_RIGHTS.values()),
                                "kinds": ct.TEMPLATE_KINDS, "langs": ci.catalog(),
                                "default_lang": ci.DEFAULT_LANG, "accounts": accounts})
-        except Exception:
+        except Exception as exc:
             log.exception("cb_overview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сводку сообщества.")
 
     async def cb_template_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -183,9 +185,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                    lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
         except ct.ConfigError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_design uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать проект сообщества.")
         return _json_resp({"ok": True, "config": cfg,
                            "sections": len(cfg["sections"]),
                            "posts": sum(len(x.get("posts") or []) for x in cfg["sections"])})
@@ -201,9 +204,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                       lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
         except ct.ConfigError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_from_link uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось разобрать ссылку на сообщество.")
         return _json_resp({"ok": True, **res})
 
     async def cb_template_export(request: web.Request) -> web.Response:
@@ -352,9 +356,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Неизвестное действие перевода", 400)
         except ct.ConfigError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_translate uid=%s cid=%s", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось перевести текст.")
         return _json_resp({"ok": True, "config": cfg, "added": added, "lang_label": ci.label(lang)})
 
     async def cb_apply_template(request: web.Request) -> web.Response:
@@ -453,9 +458,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 403)
         except ct.ConfigError as e:
             return _err(str(e), 400)
-        except Exception as e:
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
             log.exception("cb_deploy uid=%s cid=%s", uid, cid)
-            return _err(str(e) if isinstance(e, ValueError) else _INTERNAL_ERROR, 400 if isinstance(e, ValueError) else 500)
+            return _owner_reason.response(
+                exc, fallback="Развёртывание сообщества не запущено.")
         await pool.execute("UPDATE cb_communities SET last_op_id=$2, status='deploying', updated_at=now() "
                            "WHERE id=$1", cid, op_id)
         return _json_resp({"ok": True, "op_id": op_id})
@@ -894,9 +902,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return bad
         try:
             n = await cg.sync_community(pool, cid)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_graph_rebuild uid=%s cid=%s", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось пересобрать карту связей.")
         return _json_resp({"ok": True, **n})
 
     async def cb_graph_team(request: web.Request) -> web.Response:
@@ -1037,9 +1046,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Архив больше 25 МБ. Экспортируйте историю частями по датам.", 413)
         except TimeoutError:
             return _err("Загрузка заняла слишком много времени. Проверьте список архивов и повторите.", 408)
-        except Exception:
+        except Exception as exc:
             log.warning("cb_brain_upload: сохранить архив не удалось")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Архив не сохранён.")
 
     async def cb_brain_import_schedule(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1112,9 +1122,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Напишите вопрос подробнее", 400)
         try:
             return _json_resp(await brain.answer(pool, com, q[:500]))
-        except Exception:
+        except Exception as exc:
             log.exception("cb_brain_ask uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось получить ответ по базе знаний.")
 
     async def cb_questions(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1134,9 +1145,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 answer_id=_int(b.get("answer_id"), 0) or None))
         except ValueError as e:
             return _err(str(e), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_question_resolve uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Вопрос не закрыт.")
 
     async def cb_brain_sections(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1371,9 +1383,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                          kb_article_id=_int(data.get("kb_article_id")))
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_ai_generate uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось сгенерировать текст.")
         if d.get("error"):
             return _err(d.get("error") or "Черновик не создан", 400)
         return _json_resp({"ok": True, "draft": d})
