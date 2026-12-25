@@ -210,6 +210,9 @@ function showInfo(msg) {
 // Выбор одного варианта из списка. Родного диалога с вариантами у Telegram
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
+// С какого размера списку нужен поиск: пять-шесть строк видно сразу, и поле
+// над ними только отняло бы место.
+const ASK_CHOICE_FIND_FROM = 8;
 function askChoice(title, options, lifecycle) {
   options = options || [];
   return new Promise(res => {
@@ -223,7 +226,20 @@ function askChoice(title, options, lifecycle) {
       + esc(o.label || String(o.value))
       + (o.sub ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">' + esc(o.sub) + '</div>' : '')
       + '</button>').join('');
+    // Длинный список руками не пролистывают: в окне помещается пять-шесть
+    // строк, а шаблонов, аккаунтов или каналов бывает сотня. Поле поиска
+    // появляется только там, где листать действительно долго: на списке из
+    // пяти строк оно само стало бы лишней строкой. Отбор идёт по тому, что
+    // УЖЕ пришло, — новый запрос к серверу отсюда не уходит, поэтому и
+    // обещать «найдено всё» нельзя: сколько строк пришло, столько и ищем.
+    const withFind = options.length > ASK_CHOICE_FIND_FROM;
     bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="_act"><div class="modal-title" id="_act">' + esc(title || 'Выберите') + '</div>'
+      + (withFind
+         ? '<input class="input-l" id="_acq" type="search" autocomplete="off"'
+           + ' placeholder="Поиск среди ' + options.length + '"'
+           + ' aria-label="Поиск по списку" style="margin-top:8px">'
+           + '<div id="_acn" class="hint" role="status" hidden>Ничего не подошло</div>'
+         : '')
       + '<div style="max-height:52vh;overflow-y:auto;margin-top:8px">' + rows + '</div>'
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
@@ -240,6 +256,23 @@ function askChoice(title, options, lifecycle) {
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
+    const find = bg.querySelector('#_acq');
+    if (find) {
+      // Поле НЕ получает фокус само: на телефоне это выкинуло бы клавиатуру
+      // поверх списка, который человек открыл, чтобы посмотреть.
+      const none = bg.querySelector('#_acn');
+      const hay = options.map(o => ((o.label || String(o.value)) + ' ' + (o.sub || '')).toLowerCase());
+      find.addEventListener('input', () => {
+        const q = find.value.trim().toLowerCase();
+        let shown = 0;
+        bg.querySelectorAll('._acr').forEach(b => {
+          const ok = !q || hay[Number(b.dataset.i)].includes(q);
+          b.hidden = !ok;
+          if (ok) shown++;
+        });
+        if (none) none.hidden = shown > 0;
+      });
+    }
     const cancel=bg.querySelector('#_acc');
     cancel.onclick=()=>done(null);
     cancel.focus();
