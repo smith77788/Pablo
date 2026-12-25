@@ -464,14 +464,20 @@ async def run_agent(pool: asyncpg.Pool, com: dict[str, Any], key: str) -> dict[s
         result = f"новых предложений: {n}"
         if key == "knowledge_curator":
             result += "; тексты ожидают локальной модели, внешняя передача запрещена"
-    except Exception as exc:  # noqa: BLE001 — агент не должен ронять соседей
-        log.exception("community agent %s com=%s", key, com["id"])
-        n, result = 0, "ошибка: " + str(exc)[:160]
+    except Exception:  # noqa: BLE001 — агент не должен ронять соседей
+        # Ошибка может содержать закрытый текст, ссылку или секрет. Число
+        # записей не известно: часть предложений могла сохраниться до сбоя.
+        log.warning("community agent %s: run unconfirmed", key)
+        n, result = None, "Ошибка запуска: число новых предложений не подтверждено; автоисполнение пропущено."
     await pool.execute(
         """INSERT INTO cb_agents(community_id, agent_key, last_run_at, last_result, autonomy)
            VALUES($1,$2,now(),$3,$4)
            ON CONFLICT (community_id, agent_key) DO UPDATE SET last_run_at=now(), last_result=EXCLUDED.last_result""",
         com["id"], key, result, DEFAULT_AUTONOMY.get(key, "review"))
+    if n is None:
+        # Neighbouring agents remain independent. A failed pass cannot admit
+        # old or partially prepared proposals into the automatic action path.
+        return {"new": None, "auto_applied": 0, "result": result, "ok": False}
     auto = 0
     st = await pool.fetchrow("SELECT autonomy FROM cb_agents WHERE community_id=$1 AND agent_key=$2", com["id"], key)
     if key != "knowledge_curator" and st and st["autonomy"] == "auto":
@@ -507,6 +513,23 @@ async def _apply_kb_candidate(pool: asyncpg.Pool, community_id: int, action_id: 
     return {**a, "status": "applied", "result": result}
 
 
+_ACTION_OUTCOME_UNKNOWN = "Не удалось подтвердить результат действия. Проверьте состояние перед повтором."
+_DRAFT_REFUSALS = {
+    "Нет доступных источников: добавьте RSS-ленты в настройках ИИ-менеджера",
+    "ИИ не ответил: локальная модель недоступна или не дала ответ; внешняя передача запрещена",
+}
+
+
+class _ActionRefused(Exception):
+    """Only fixed local messages are eligible for owner-visible refusal."""
+
+
+def _draft_refusal(d: dict) -> _ActionRefused:
+    reason = d.get("error")
+    return _ActionRefused(reason if isinstance(reason, str) and reason in _DRAFT_REFUSALS
+                          else _ACTION_OUTCOME_UNKNOWN)
+
+
 async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, *,
                        actor: str = "владелец", knowledge_only: bool = False) -> Optional[dict[str, Any]]:
     """Применить предложение. Захват строки — условным UPDATE до действия:
@@ -536,13 +559,13 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
                                          section_key=p.get("section_key") or "", topic=p.get("topic") or "",
                                          kb_article_id=p.get("kb_article_id"), created_by="agent:" + a["agent_key"])
             if d.get("error"):
-                raise RuntimeError(d["error"])
+                raise _draft_refusal(d)
             result = f"черновик №{d['id']} на согласовании"
         elif kind == "kb_review":
             d = await cai.generate_draft(pool, com, "kb_update", kb_article_id=int(p["kb_article_id"]),
                                          created_by="agent:" + a["agent_key"])
             if d.get("error"):
-                raise RuntimeError(d["error"])
+                raise _draft_refusal(d)
             result = f"черновик обновления №{d['id']} на согласовании"
         elif kind == "digest":
             d = await cai.build_digest(pool, com, p.get("period") or "weekly")
@@ -557,7 +580,7 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
                                            total_items=1)
             except PermissionError:
                 await opp.mark_undeliverable(pool, intro["id"])
-                raise RuntimeError("тариф не включает знакомства")
+                raise _ActionRefused("тариф не включает знакомства")
             result = "запрос знакомства отправляется адресату"
         elif kind == "listing_close":
             r = await pool.execute("UPDATE cb_listings SET status='closed', updated_at=now() "
@@ -573,10 +596,14 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
         elif kind == "growth":
             result = "шаг принят; эффект будет проверен через 14 дней"
     except Exception as exc:  # noqa: BLE001
-        log.warning("agent action %s failed: %s", action_id, exc)
-        await pool.execute("UPDATE cb_agent_actions SET status='failed', result=$2 WHERE id=$1",
-                           action_id, str(exc)[:300])
-        return {**a, "status": "failed", "result": str(exc)[:300]}
+        log.warning("community agent action: result unconfirmed")
+        result = _ACTION_OUTCOME_UNKNOWN
+        if (type(exc) is _ActionRefused and len(exc.args) == 1 and isinstance(exc.args[0], str)
+                and exc.args[0] in _DRAFT_REFUSALS | {"тариф не включает знакомства"}):
+            result = exc.args[0]
+        await pool.execute("UPDATE cb_agent_actions SET status='failed', result=$2 WHERE id=$1 AND community_id=$3",
+                           action_id, result, com["id"])
+        return {**a, "status": "failed", "result": result}
     await pool.execute("UPDATE cb_agent_actions SET result=$2 WHERE id=$1", action_id, result)
     return {**a, "status": "applied", "result": result}
 

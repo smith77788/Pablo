@@ -132,6 +132,25 @@ def test_strict_mode_follows_the_source():
     assert not by["loose"].strict and not by["loose"].body.startswith('"use strict"')
 
 
+def test_packed_code_manifest_preserves_every_name_length_and_strictness():
+    sp = _split("'use strict';\nfunction zero() {}\nfunction two(a,b) {}\n"
+                "function defaulted(a,b=1) {}\n",
+                {"screens/x.js": "function $loose(a) {}\nfunction _empty() {}"})
+    packed = json.loads(re.search(r"var M=(.*?);var H=", sp.html).group(1))
+    assert len(packed) == len(sp.chunks)
+    for i, chunk in enumerate(sp.chunks):
+        url, strict, names = packed[str(i)]
+        decoded = {}
+        for entry in names.split(" ") if names else []:
+            name, _, length = entry.partition("/")
+            decoded[name] = int(length or 0)
+        assert url == chunk.url and strict == int(chunk.strict)
+        assert decoded == {name: chunk.lengths.get(name, 0) for name in chunk.names}
+    assert {name for chunk in sp.chunks for name in chunk.names} == {
+        "zero", "two", "defaulted", "$loose", "_empty"
+    }
+
+
 def test_loader_comes_before_every_cut_script_and_screen_residue_is_inline():
     sp = _split("function a() {}\n", {"screens/x.js": "function b() {}\nconst k = 1;\n"})
     i = sp.html.index("__lazyLoadAll")
