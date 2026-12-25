@@ -100,7 +100,7 @@ async def cb_toggle(callback: CallbackQuery, callback_data: KeepOnlineCb, pool: 
     elif callback_data.mode in ko.MODES:
         modes ^= {callback_data.mode}
     else:
-        await safe_answer(callback, "Неизвестный режим.", show_alert=True)
+        await safe_answer(callback, "Кнопка устарела — откройте карточку аккаунта заново.", show_alert=True)
         return
     picked = [m for m in ko.MODES if m in modes]
     try:
@@ -147,7 +147,7 @@ async def cb_fleet(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
 async def cb_pick(callback: CallbackQuery, callback_data: KeepOnlineCb, pool: asyncpg.Pool) -> None:
     scope = callback_data.scope
     if scope not in ("pool", "project"):
-        await safe_answer(callback, "Неизвестный выбор.", show_alert=True)
+        await safe_answer(callback, "Кнопка устарела — откройте «Онлайн флота» заново.", show_alert=True)
         return
     data = await ko.groups(pool, callback.from_user.id)
     items = data["pools" if scope == "pool" else "projects"]
@@ -168,7 +168,7 @@ async def cb_select_modes(callback: CallbackQuery, callback_data: KeepOnlineCb,
                           pool: asyncpg.Pool) -> None:
     scope, gi, mask = callback_data.scope, callback_data.gi, callback_data.mask
     if scope not in _SCOPE_TITLES:
-        await safe_answer(callback, "Неизвестный выбор.", show_alert=True)
+        await safe_answer(callback, "Кнопка устарела — откройте «Онлайн флота» заново.", show_alert=True)
         return
     target = "весь флот"
     if scope != "all":
@@ -198,7 +198,7 @@ async def cb_apply(callback: CallbackQuery, callback_data: KeepOnlineCb, pool: a
     uid = callback.from_user.id
     scope = callback_data.scope
     if scope not in _SCOPE_TITLES:
-        await safe_answer(callback, "Неизвестный выбор.", show_alert=True)
+        await safe_answer(callback, "Кнопка устарела — откройте «Онлайн флота» заново.", show_alert=True)
         return
     value = None
     if scope != "all":

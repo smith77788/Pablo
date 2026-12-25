@@ -536,7 +536,7 @@ async function runAccKeepOnline() {
 }
 
 // Весь флот, пул или проект разом.
-async function openFleetKeepOnline() {
+async function pickFleetKeepOnline() {
   let g;
   try { g = await api('/api/miniapp/accounts/keep_online'); }
   catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось прочитать пулы и проекты')); return; }
@@ -577,7 +577,7 @@ async function loadAccKeepOnline(accId, isCurrent, session) {
   if (!el.isConnected || !isCurrent() || d?.account_id !== accId || !d.keep_online) return;
   const paint = k => {
     el.innerHTML = accKeepOnlineHtml(k);
-    el.querySelector('[data-ko-fleet]').onclick = () => openFleetKeepOnline();
+    el.querySelector('[data-ko-fleet]').onclick = () => pickFleetKeepOnline();
     for (const b of el.querySelectorAll('[data-ko-mode]')) b.onclick = async () => {
       if (!isCurrent()) return;
       const next = new Set(k.modes || []);

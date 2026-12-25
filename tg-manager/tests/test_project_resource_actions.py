@@ -301,7 +301,7 @@ const openMassProfile = () => {}, openMassStage = () => {}, runAccPool = () => {
 // Новые локальные масс-действия (пол, отпечаток устройства): меню строится
 // по ссылкам на функции, поэтому неизвестная заглушка валит разбор целиком.
 const runAccGender = () => {}, runAccRegenVersions = () => {};
-const runAccKeepOnline = () => {}, openFleetKeepOnline = () => {};
+const runAccKeepOnline = () => {}, pickFleetKeepOnline = () => {};
 const runAccMass = op => calls.push(op);
 const toast = message => calls.push(message);
 const copyText = text => calls.push(text);

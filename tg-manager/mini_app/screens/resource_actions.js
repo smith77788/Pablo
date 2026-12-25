@@ -185,7 +185,7 @@ function openSelectedResourceActions(type, trigger) {
         ['Снять тег', guarded(() => runAccTag('remove_tag'))], ['Добавить в пул', guarded(runAccPool)],
         ['Проставить пол', guarded(runAccGender)],
         ['Режим «в сети» выбранным', guarded(() => runAccKeepOnline())],
-        ['Режим «в сети»: флот, пул, проект', guarded(() => openFleetKeepOnline())],
+        ['Режим «в сети»: флот, пул, проект', guarded(() => pickFleetKeepOnline())],
         ['Перегенерировать отпечаток устройства', guarded(runAccRegenVersions)],
       ]],
       ['Подключение и удаление', [
