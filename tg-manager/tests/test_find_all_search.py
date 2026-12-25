@@ -149,3 +149,27 @@ def test_a_manager_hit_opens_the_manager():
     html = HTML + "".join(
         p.read_text(encoding="utf-8") for p in (ROOT / "mini_app" / "screens").glob("*.js"))
     assert "function openPersonaEditor(" in html, "дверь к ИИ-менеджеру не существует"
+
+
+def test_every_group_has_a_door_that_exists():
+    """Переименуют функцию на фронте — находка станет кнопкой, которая молчит.
+
+    `_faClick` рисует кнопку, только если `window[fn]` — функция. То есть
+    опечатка в имени двери не падает, а ТИХО превращает целую группу находок
+    в нечто некликабельное. Поэтому имена сверяются с исходником.
+    """
+    from services import mini_app_find as F
+    from services import mini_app_global_search as G
+
+    src = HTML + "".join(
+        p.read_text(encoding="utf-8") for p in sorted((ROOT / "mini_app").rglob("*.js")))
+    doors = {g[4] for g in G._GROUPS}
+    assert doors, "групп нет вовсе"
+    assert "openNeverRenamedDoor" not in src, "мерка опирается на имя, которое уже есть"
+    for fn in sorted(doors | {"openNeverRenamedDoor"}):
+        found = re.search(r"(?:async )?function " + re.escape(fn) + r"\s*\(", src)
+        if fn == "openNeverRenamedDoor":
+            assert not found, "мерка находит несуществующую дверь — она слепа"
+        else:
+            assert found, f"группа ведёт в функцию {fn}, которой нет во фронте"
+    assert len(F._GROUPS) <= len(G._GROUPS)

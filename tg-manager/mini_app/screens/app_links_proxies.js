@@ -26,6 +26,17 @@ function openLinks() {
   lnkLoad();
 }
 
+// Находка поиска по своему: своего экрана у одной ссылки нет, поэтому ведём
+// в раздел ссылок с ТЕМ ЖЕ запросом в строке поиска — в список найденного, а
+// не в строку, которую владельцу пришлось бы искать там заново (тот же приём,
+// что у рассылок: openBroadcastSearch).
+function openLinkSearch(q) {
+  openLinks();
+  const el = document.getElementById('lnkSearch');
+  if (el) el.value = q == null ? '' : String(q);
+  lnkLoad();
+}
+
 function lnkToggleAdv() {
   const a=document.getElementById('lnkAdv'), c=document.getElementById('lnkAdvChev');
   if(!a) return;

@@ -146,6 +146,20 @@ _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
          WHERE owner_id = $1 AND name ILIKE $2 ESCAPE '\\'
          ORDER BY id DESC LIMIT $3
     """, "openPersonaEditor"),
+    # Короткие ссылки: владелец делает их десятками и ищет потом «ту ссылку»
+    # по коду, названию, адресу или тегу. До 25.12.2026 не находились нигде.
+    ("links", "Ссылки", "🔗", """
+        SELECT code AS arg,
+               COALESCE(NULLIF(title,''), '/'||code) AS title,
+               CONCAT_WS(' · ', '/'||code, LEFT(target_url, 60),
+                         CASE WHEN clicks > 0 THEN clicks || ' переходов' END,
+                         CASE WHEN disabled THEN 'выключена' END) AS subtitle
+          FROM short_links
+         WHERE owner_id = $1
+           AND (code ILIKE $2 ESCAPE '\\' OR title ILIKE $2 ESCAPE '\\'
+                OR target_url ILIKE $2 ESCAPE '\\' OR tags ILIKE $2 ESCAPE '\\')
+         ORDER BY created_at DESC LIMIT $3
+    """, "openLinkSearch"),
     ("operations", "Операции", "⚙️", """
         SELECT id AS arg,
                COALESCE(NULLIF(label,''), op_type) AS title,
