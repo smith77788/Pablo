@@ -9296,9 +9296,12 @@ def _community_hooks(pool: asyncpg.Pool, op_id: int):
         else:
             await _journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,$4,$5)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
                 int(op_id), int(step), target, status, note or None,
+                # «без изменений» — уже сделано прошлым развёртыванием;
+                # «прервано» — Telegram мог успеть, исход неизвестен.
+                (_outcomes.SKIPPED_DEDUP if status == "skip" else _outcomes.OUTCOME_UNKNOWN),
                 log_ctx=f"[community_journal op={op_id}]", where="community")
 
     return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
