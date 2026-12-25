@@ -2195,6 +2195,12 @@ async function spWiz(step, act) {
           name: val('wzName'), company_name: val('wzCompany'), currency: val('wzCur') || 'UAH',
           is_active: false }) });
         w.pid = r.persona && r.persona.id;
+        // Сценарий под нишу (services/sales_niche): как вести разговор и примеры для прайса.
+        if (val('wzNiche')) {
+          const n = await api('/api/miniapp/sales/persona/' + w.pid + '/niche',
+            { method: 'POST', body: JSON.stringify({ niche: val('wzNiche') }) });
+          w.px = n.price_example; w.dx = n.delivery_example;
+        }
         if (val('wzBot')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
           { method: 'POST', body: JSON.stringify({ bot_id: parseInt(val('wzBot'), 10) }) });
         // Аккаунт (services/account_sales): отвечает в личных, знакомых из контактов не трогает.
@@ -2285,6 +2291,10 @@ async function spWiz(step, act) {
       '</option>').join('');
     h += '<div class="field"><label>Имя менеджера</label><input id="wzName" class="inp" placeholder="Ника"></div>' +
       '<div class="field"><label>Название бизнеса</label><input id="wzCompany" class="inp" placeholder="Кофейня «Зерно»"></div>' +
+      '<div class="field"><label>Тип бизнеса</label><select id="wzNiche"><option value="">Другое</option>' +
+      [['coffee', '☕ Кофейня или кафе'], ['clothes', '👗 Магазин одежды'], ['services', '💇 Услуги по записи'],
+        ['food', '🍕 Доставка еды']].map(o => '<option value="' + o[0] + '">' + o[1] + '</option>').join('') +
+      '</select><div class="field-note">Менеджер сразу знает, что уточнять при заказе в этой нише.</div></div>' +
       '<div class="field"><label>Валюта цен</label><select id="wzCur"><option>UAH</option><option>USD</option>' +
       '<option>EUR</option><option>RUB</option><option>KZT</option></select></div>' +
       '<div class="field"><label>В каком боте отвечать</label><select id="wzBot">' +
@@ -2308,11 +2318,11 @@ async function spWiz(step, act) {
       hint('Выгрузка переписки с клиентом из Telegram (result.json) или текст о бизнесе.');
   } else if (step === 2) {
     h += hint('Вставьте прайс: по одному товару в строке, цена в конце. ' +
-      'Можно скопировать из таблицы или заметок.') + ta('wzPrice', 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
+      'Можно скопировать из таблицы или заметок.') + ta('wzPrice', w.px || 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
     if (w.seed) setTimeout(() => { const t = document.getElementById('wzPrice'); if (t && !t.value) t.value = w.seed; });
   } else if (step === 3) {
     h += hint('Способы доставки, по одному в строке: название, цена (0 — бесплатно), срок.') +
-      ta('wzDel', 'Самовывоз — 0\nКурьер — 50 — 30-60 минут\nНовая Почта — 70 — 1-2 дня', 4) +
+      ta('wzDel', w.dx || 'Самовывоз — 0\nКурьер — 50 — 30-60 минут\nНовая Почта — 70 — 1-2 дня', 4) +
       '<div class="field" style="margin-top:10px"><label>Как платить</label>' +
       ta('wzPay', 'Карта 0000 0000 0000 0000, получатель Иван. После оплаты пришлите скриншот.', 3) + '</div>';
   } else if (step === 4) {

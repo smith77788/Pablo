@@ -135,6 +135,21 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
         return _json_resp({"ok": True, "fields": len(fields), "faq": added})
 
+    async def niche(request):
+        """Сценарий под нишу (services/sales_niche): пустые поля и примеры для мастера."""
+        from services import sales_niche
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, d = got
+        try:
+            return _json_resp({"ok": True, **await sales_niche.apply(pool, p, uid, str(d.get("niche") or ""))})
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception as exc:
+            log.exception("sales niche uid=%s pid=%s", uid, p["id"])
+            return _owner_reason.response(exc)
+
     async def learn(request):
         """Ссылка на свой ресурс или конкурента → поля менеджера и кандидаты Куратору."""
         from services import sales_source as _src
@@ -192,3 +207,4 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/sales/persona/{pid}/readiness", readiness)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/autofill", autofill)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/autofill/apply", autofill_apply)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/niche", niche)
