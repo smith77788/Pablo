@@ -441,3 +441,15 @@ def app_html() -> str:
     paths = [_INDEX] + [_os.path.join(_APP_DIR, r) for r in app_modules()]
     stamp = tuple((p, _os.path.getmtime(p), _os.path.getsize(p)) for p in paths)
     return _assemble(stamp)
+
+
+def shared_helpers_js() -> str:
+    """Общие двери разбора, которые экраны зовут по имени: `dtOf`, `dt`,
+    `exactNum`.
+
+    Они объявлены в index.html, а экраны — отдельные файлы: проба, которая
+    запускает файл экрана в своей песочнице, их не видит, и экран падал бы с
+    ReferenceError там, где в браузере всё работает. Подставлять заглушки
+    нельзя: проба мерила бы заглушку. Поэтому отдаём НАСТОЯЩИЙ исходник.
+    """
+    return "\n".join(js_function(name) for name in ("dtOf", "dt", "exactNum")) + "\n"

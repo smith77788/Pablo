@@ -414,7 +414,7 @@ function _cmEvery(min) {
 function _cmWhen(iso) {
   if (!iso) return 'скоро';
   try {
-    return new Date(iso).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+    return dt(iso, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
   } catch (_) { return 'скоро'; }
 }
 

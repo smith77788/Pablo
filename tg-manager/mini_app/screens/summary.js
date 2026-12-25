@@ -49,11 +49,24 @@ function _sumFmtCur(cur, cents) {
   const s = _SUM_CUR[cur];
   return s ? s + v : v + ' ' + cur;
 }
+// Сумма сделки приходит в единицах валюты, а не в копейках, как заказы:
+// знак ставим так же — короткий впереди («$120»), длинный позади («120 ₸»).
+function _sumAmt(cur, val) {
+  const sign = _SUM_CUR[cur] || cur;
+  const v = exactNum(val);
+  return sign.length > 1 ? v + ' ' + sign : sign + v;
+}
 function _sumMoney(m) {
   if (!m) return null;
   const cur = _sumMainCur(m);
   if (cur) return _sumFmtCur(cur, m.by_currency[cur]);
-  if (m.deals_won) return UI.num(m.deals_value);
+  // Сделки приходят ПО ВАЛЮТАМ: берём самую крупную, остальные уходят в
+  // подпись. Общий итог по всем валютам сразу был бы суммой рублей с
+  // долларами.
+  const d = Object.entries(m.deals_by_currency || {}).filter(([, v]) => v)
+    .sort((a, b) => b[1] - a[1]);
+  if (d.length) return _sumAmt(d[0][0], d[0][1]);
+  if (m.deals_won) return UI.num(m.deals_won) + ' ' + plural(m.deals_won, 'сделка', 'сделки', 'сделок');
   return '0';
 }
 function _sumMoneySub(m) {
@@ -61,7 +74,13 @@ function _sumMoneySub(m) {
   const cur = _sumMainCur(m);
   const rest = Object.entries(m.by_currency || {}).filter(([c, v]) => v && c !== cur)
     .map(([c, v]) => '+ ' + _sumFmtCur(c, v));
+  const deals = Object.entries(m.deals_by_currency || {}).filter(([, v]) => v)
+    .sort((a, b) => b[1] - a[1]);
   const parts = ['заказов: ' + UI.num(m.orders)];
+  // Вторая и дальше валюты сделок — в подпись, каждая отдельной суммой.
+  for (const [c, v] of (cur ? deals : deals.slice(1))) {
+    parts.push('сделки: ' + _sumAmt(c, v));
+  }
   if (m.deals_won) parts.push(cur ? 'сделок: ' + UI.num(m.deals_won) : 'выиграно сделок: ' + UI.num(m.deals_won));
   return rest.concat(parts).join(' · ');
 }
@@ -208,7 +227,7 @@ async function loadSummary() {
     if (typeof setCache === 'function') setCache(cacheKey, d);
     loadSummary.lastData = d;
     renderSummary(d);
-    summaryState('Итоги обновлены в ' + new Date().toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}));
+    summaryState('Итоги обновлены в ' + dt(Date.now(), {hour:'2-digit', minute:'2-digit'}));
   } catch (e) {
     if (request !== loadSummary.request) return;
     if (!cached) {
