@@ -378,6 +378,17 @@ _ANNOUNCING_CLOSERS = ("_op_closed_by_us", "_finish_poisoned_op",
                        "_finish_cancelled_op", "_announce_op_outcome")
 
 
+def _closes(set_part: str) -> bool:
+    """Ставит ли SET время завершения. `finished_at=NULL` — возврат в очередь, а не закрытие."""
+    return re.search(r"\bfinished_at\s*=\s*(?!NULL\b)\S", set_part, re.I) is not None
+
+
+def test_the_probe_tells_a_close_from_a_reopen():
+    assert _closes("SET status='done', finished_at=now()") and _closes("SET finished_at = $3")
+    assert _closes("SET finished_at=NULLIF($3, '')")
+    assert not _closes("SET status='pending', finished_at=NULL, done_items=0")
+
+
 def _terminal_writes_anywhere():
     """Терминальные записи (`finished_at` в SET) любым доступом к БД."""
     out = []
@@ -404,7 +415,7 @@ def _terminal_writes_anywhere():
                 if not re.search(r"UPDATE\s+operation_queue", sql):
                     continue
                 set_part = re.split(r"\bWHERE\b", sql, flags=re.I)[0]
-                if "finished_at" not in set_part:
+                if not _closes(set_part):
                     continue
                 fn, span = "?", None
                 for g in ast.walk(tree):
