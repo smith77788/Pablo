@@ -70,6 +70,10 @@
    "kind": "bot_command",
    "title": "/cancel"
   },
+  "bot_cmd:/check": {
+   "kind": "bot_command",
+   "title": "/check"
+  },
   "bot_cmd:/clean": {
    "kind": "bot_command",
    "title": "/clean"
