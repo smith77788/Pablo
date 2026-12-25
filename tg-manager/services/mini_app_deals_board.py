@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from aiohttp import web
@@ -162,9 +163,11 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     """
     from services.contacts_hub.crm_engine import pipeline
 
-    summary = await pipeline(pool, owner_id)
-    deals = await load_deals(pool, owner_id, per_stage, main_currency)
-    rows = await pool.fetch(
+    # Три независимых чтения идут разом: по очереди доска открывалась 3+ с.
+    summary, deals, rows = await asyncio.gather(
+        pipeline(pool, owner_id),
+        load_deals(pool, owner_id, per_stage, main_currency),
+        pool.fetch(
         f"""SELECT * FROM (
                 SELECT {_CARD_COLUMNS},
                        ROW_NUMBER() OVER (PARTITION BY COALESCE(cc.stage, 'lead')
@@ -176,7 +179,7 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
                 WHERE cc.owner_id = $1
             ) t WHERE rn <= $2""",
         owner_id, per_stage,
-    )
+    ))
     by_stage: dict[str, list] = {}
     for r in rows:
         by_stage.setdefault(r["stage"], []).append(card_payload(r))
