@@ -145,6 +145,17 @@
 .crm-x .ib-row{border-radius:var(--radius);margin:0 0 6px}
 .crm-x .preset-chip{border-radius:999px}
 
+/* ── Блок сделки в карточке: этапы-капсулы, лента событий с точками ── */
+.crm-x .crm-deal h3{font-size:var(--fs-sm)!important;text-transform:uppercase;letter-spacing:.6px;color:var(--hint)}
+.crm-x .crm-deal [aria-label="Этап воронки"] .btn{border-radius:999px}
+.crm-x .crm-deal [aria-label="Этап воронки"] .btn[aria-pressed="true"]{background:linear-gradient(135deg,var(--accent),var(--purple))!important;color:var(--btn-text)!important;border-color:transparent!important}
+.crm-x #crmNextStep .btn{background:linear-gradient(135deg,var(--bg-purple-16),var(--bg-blue-16));border-color:transparent;font-weight:800;color:var(--text)}
+.crm-x .crm-deal .chip{border-radius:999px}
+.crm-x .crm-deal ul>li{position:relative;padding-left:20px!important;border-bottom:0!important}
+.crm-x .crm-deal ul>li:before{content:"";position:absolute;left:3px;top:13px;width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft-2)}
+.crm-x .crm-deal ul>li:after{content:"";position:absolute;left:7px;top:26px;bottom:-8px;width:2px;background:var(--border)}
+.crm-x .crm-deal ul>li:last-child:after{display:none}
+
 /* ── Остальные экраны модуля: карточки и секции на единой поверхности ── */
 .crm-x .card,.crm-x .ui-stat,.crm-x .ui-section,.crm-x .ui-alert{border-radius:var(--radius-lg);box-shadow:var(--shadow)}
 .crm-x .ui-stat-val{font-weight:800}
