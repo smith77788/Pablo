@@ -1541,9 +1541,10 @@ async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str)
     """Новый проход фермы в её постоянной операции. Строку запер farm_standing_op.admit.
 
     created_at — начало текущего прохода: по нему очередь справедлива к другим
-    операциям владельца, а список показывает строку на своём месте.
+    операциям владельца, а список показывает строку на своём месте. Незакрытую
+    или отменённую строку не трогаем: отказ откатывает всю постановку.
     """
-    await conn.execute(
+    reopened = await conn.fetchval(
         """UPDATE operation_queue
               SET status='pending', params=$2::jsonb, label=$3, result=NULL,
                   created_at=now(), started_at=NULL, finished_at=NULL, scheduled_for=NULL,
@@ -1551,7 +1552,10 @@ async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str)
                   revive_count=0, revive_mark=0, revive_total=0, acct_wait_since=NULL,
                   notified_at=NULL, claimed_by=NULL, journal_pruned=FALSE,
                   requires_approval=FALSE, pause_requested=FALSE
-            WHERE id=$1""", op_id, params_json, label)
+            WHERE id=$1 AND status IN ('done','partial','failed') RETURNING id""",
+        op_id, params_json, label)
+    if reopened is None:
+        raise RuntimeError("farm standing operation was not reopened")
 
 
 async def submit(
