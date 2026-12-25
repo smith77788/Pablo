@@ -123,6 +123,10 @@ async def start_run(conn, flow: dict, trigger_node: str, ctx: dict, *,
     graph = _as_dict(flow.get("graph"))
     if not is_test and await _too_many(conn, flow["id"]):
         log.warning("flow_runtime: цепочка %s упёрлась в предел запусков", flow["id"])
+        await record_skipped(conn, flow, trigger_node, kind,
+                             f"Цепочка запускалась слишком часто: больше {_RUNS_PER_WINDOW} "
+                             f"раз за {_WINDOW_MIN} минут. Лишние запуски пропущены — "
+                             "проверьте, не зациклилась ли она")
         return None
     queue = [{"node": nid, "at": None} for nid in fe.successors(graph, trigger_node, "main")]
     node = fe.node_by_id(graph, trigger_node) or {}
@@ -140,6 +144,37 @@ async def start_run(conn, flow: dict, trigger_node: str, ctx: dict, *,
         flow["id"], flow["owner_id"], trigger_node, kind, trigger_event_id, is_test,
         json.dumps(graph), json.dumps(queue), json.dumps(ctx, default=str),
         json.dumps(first, ensure_ascii=False))
+
+
+async def record_skipped(conn, flow: dict, trigger_node: str, kind: str, reason: str) -> None:
+    """Пропущенный запуск — в историю цепочки, а не только в журнал сервера:
+    владелец видит его в списке цепочек и в запусках. Одна запись на причину
+    за окно, чтобы поток событий не засыпал историю. Сбой записи не мешает
+    исполнителю."""
+    try:
+        seen = await conn.fetchval(
+            """SELECT 1 FROM flow_runs
+                WHERE flow_id=$1 AND status='failed' AND steps=0 AND error=$2
+                  AND created_at > now() - make_interval(mins => $3)""",
+            flow["id"], reason, _WINDOW_MIN)
+        if seen:
+            return
+        node = fe.node_by_id(_as_dict(flow.get("graph")), trigger_node) or {}
+        entry = [{"node": trigger_node, "status": "error", "out": "error",
+                  "note": reason[:200], "at": _now().isoformat()}]
+        await conn.execute(
+            """INSERT INTO flow_runs
+                   (flow_id, owner_id, status, trigger_node, trigger_kind, is_test,
+                    graph_snapshot, queue, ctx, node_log, steps, error, finished_at)
+               VALUES ($1, $2, 'failed', $3, $4, FALSE, $5::jsonb, '[]'::jsonb, '{}'::jsonb,
+                       $6::jsonb, 0, $7, now())""",
+            flow["id"], flow["owner_id"], trigger_node, kind,
+            json.dumps(_as_dict(flow.get("graph"))),
+            json.dumps(entry, ensure_ascii=False), reason)
+        log.info("flow_runtime: цепочка %s, «%s»: запуск пропущен — %s",
+                 flow["id"], fe.node_title(node), reason)
+    except Exception:
+        log.exception("flow_runtime: пропуск запуска цепочки %s не записан", flow.get("id"))
 
 
 def _trigger_nodes(graph: dict, ntype: str) -> list[dict]:
@@ -178,6 +213,9 @@ async def dispatch_events(pool) -> int:
                 except Exception:
                     log.exception("flow_runtime: запуск цепочки %s по событию %s",
                                   flow["id"], ev["id"])
+                    await record_skipped(pool, flow, node["id"], "event",
+                                         "Не удалось запустить цепочку по событию: "
+                                         "внутренняя ошибка, событие пропущено")
                     continue
                 if rid:
                     started += 1
@@ -234,6 +272,9 @@ async def scan_schedules(pool, now: datetime | None = None) -> int:
                     started += 1
             except Exception:
                 log.exception("flow_runtime: запуск цепочки %s по расписанию", flow["id"])
+                await record_skipped(pool, flow, node["id"], "schedule",
+                                     "Не удалось запустить цепочку по расписанию: "
+                                     "внутренняя ошибка, этот запуск пропущен")
     return started
 
 
@@ -335,6 +376,9 @@ async def scan_operations(pool, now_ms: int | None = None) -> int:
                 except Exception:
                     log.exception("flow_runtime: запуск цепочки %s по операции %s",
                                   flow["id"], op["id"])
+                    await record_skipped(pool, flow, node["id"], "operation",
+                                         "Не удалось запустить цепочку по завершению "
+                                         "операции: внутренняя ошибка")
                     continue
                 if rid:
                     started += 1
@@ -432,6 +476,10 @@ async def run_node(pool, http, main_bot, run: dict, node: dict, ctx: dict
         if main_bot is None:
             raise NodeError("бот Infragram сейчас недоступен")
         from database import db
+        prefs = await db.get_notification_settings(pool, owner)
+        if not prefs.get("leads", True):
+            raise NodeError("уведомления о заявках выключены в настройках уведомлений — "
+                            "включите их, иначе этот узел ничего не пришлёт")
         name = html.escape(str(run.get("flow_name") or "цепочка"))
         card = f"🧩 <b>{name}</b>\n{html.escape(text)}"
         if not await db.notify_if_enabled(pool, main_bot, owner, "leads", card,
@@ -741,6 +789,34 @@ async def advance(pool, http, main_bot, run: dict, *, budget: int = 60) -> None:
         json.dumps(nlog[-_LOG_MAX:], ensure_ascii=False, default=str),
         steps, error, nxt)
     run.update(status=status, error=error, node_log=nlog[-_LOG_MAX:], ctx=ctx, queue=queue)
+    if status == "failed" and not run.get("is_test"):
+        await _alert_failure(pool, main_bot, run, error or "ошибка")
+
+
+# Сбой цепочки, запущенной без владельца (событие, расписание, операция),
+# иначе виден только тому, кто откроет её историю. Пишем ему сами — не чаще
+# раза в час на цепочку, чтобы поток падающих запусков не засыпал личку.
+_ALERT_EVERY_MIN = 60
+
+
+async def _alert_failure(pool, main_bot, run: dict, error: str) -> None:
+    try:
+        earlier = await pool.fetchval(
+            """SELECT 1 FROM flow_runs
+                WHERE flow_id=$1 AND id<>$2 AND status='failed' AND NOT is_test AND steps>0
+                  AND finished_at > now() - make_interval(mins => $3)""",
+            run["flow_id"], run["id"], _ALERT_EVERY_MIN)
+        if earlier:
+            return
+        from database import db
+        name = html.escape(str(run.get("flow_name") or "цепочка"))
+        card = (f"⚠️ Цепочка <b>{name}</b> остановилась с ошибкой\n"
+                f"{html.escape(str(error)[:400])}\n"
+                "Подробности — в «🧩 Конструкторе», в истории её запусков.")
+        await db.notify_if_enabled(pool, main_bot, int(run["owner_id"]), "op_complete", card,
+                                   dedup_key=f"flow_fail:{run['flow_id']}")
+    except Exception:
+        log.exception("flow_runtime: владелец не предупреждён о сбое прогона %s", run.get("id"))
 
 
 async def _claim_due(pool) -> list[dict]:

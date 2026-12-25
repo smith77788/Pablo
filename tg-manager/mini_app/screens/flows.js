@@ -617,8 +617,9 @@ function _flwApi() {
     S.run = r;
     _flwRender();
     _flwRunNote(r, note);
-    if ((r.status === 'running' || (r.status === 'waiting' && !r.node_log.length)) && n < 40) {
-      S.pollT = setTimeout(() => _flwPoll(runId, n + 1, note), 1200);
+    if (r.status === 'running' || (r.status === 'waiting' && !r.node_log.length)) {
+      if (n < 40) S.pollT = setTimeout(() => _flwPoll(runId, n + 1, note), 1200);
+      else _flwNote('⏳ Цепочка ещё выполняется. Итог появится в истории её запусков.');
     }
   }
 
