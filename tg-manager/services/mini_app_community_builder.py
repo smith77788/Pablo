@@ -21,7 +21,7 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetchval, log
+    from services.mini_app_api import _err, _get_uid, _json_resp, _safe_fetchval, log
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
@@ -1432,9 +1432,9 @@ def setup_routes(app: web.Application, pool) -> None:
         com = await cb.get_community(pool, uid, cid)
         try:
             d = await cai.redraw_cover(pool, com, _int(request.match_info.get("did"), 0) or 0)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_ai_draft_cover uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось нарисовать обложку.")
         if d is None:
             return _err("Черновик не найден или уже опубликован", 404)
         if d.get("error"):

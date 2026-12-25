@@ -151,7 +151,7 @@ async def test_invite_card_counts_only_real_targets(migrated_local_dsn, monkeypa
     targets = [r["target"] for r in logs if not r.get("service")]
     assert all(t.startswith("@") for t in targets), f"в журнале не цели: {targets}"
     # Флуд аккаунта — служебная строка: подписана по-русски, не цель.
-    service = [r["target"] for r in logs if r.get("service")]
+    service = [r.get("target_label") for r in logs if r.get("service")]
     assert service == ["Отказ аккаунту"], service
     failed = sum(s["n"] for s in seen["card"]["targets"]["states"] if s["key"] == "failed")
     assert failed == 1, f"упала одна цель (@s12_shy), карточка пишет {failed}"
