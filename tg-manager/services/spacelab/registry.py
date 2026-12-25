@@ -176,6 +176,10 @@ TYPES: dict[str, dict[str, Any]] = {
     "welcome": {"title": "Приветствие", "emoji": "👋", "single": True, "fields": (
         Field("enabled", "Включено", "bool", default=True),
         Field("text", "Текст, {name} — имя участника", "long", 2000),
+        Field("steps_title", "Заголовок требований к новичку", "text", 120),
+        Field("steps", "Требования к новичку (выделяются в приветствии)", "list", 300, []),
+        Field("footer", "Подвал с командами", "long", 600),
+        Field("buttons", "Кнопки в виде Текст|section ключ или Текст|ссылка", "list", 300, []),
         Field("ttl", "Удалять через, сек (0 — не удалять)", "int", 86400, 0))},
     "guard": {"title": "Защита от спама", "emoji": "🛡", "single": True, "fields": _GUARD},
     "access": {"title": "Права участников", "emoji": "🔑", "single": True, "fields": tuple(

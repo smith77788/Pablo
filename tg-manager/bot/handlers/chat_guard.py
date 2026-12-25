@@ -31,6 +31,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
                            Message)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from services.community_welcome import send_welcome
 
 from bot.callbacks import GuardCb, BmCb
 from services import chat_guard as cg, join_check
@@ -392,7 +393,7 @@ async def _greet_one(message: Message, bot: Bot, settings: dict, user) -> None:
     text = tpl.replace("{name}", name).replace(
         "{chat}", html.escape(message.chat.title or "чат"))
     try:
-        sent = await bot.send_message(message.chat.id, text, parse_mode="HTML")
+        sent = await send_welcome(bot, message.chat.id, text, settings)
     except Exception:
         log_exc_swallow(log, "guard: welcome send")
         return
@@ -437,7 +438,7 @@ async def cb_captcha(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
             "{chat}", html.escape((callback.message.chat.title
                                    if callback.message else "") or "чат"))
         try:
-            sent = await bot.send_message(chat_id, text, parse_mode="HTML")
+            sent = await send_welcome(bot, chat_id, text, settings)
             ttl = int(settings.get("welcome_ttl") or 0)
             if ttl > 0:
                 spawn(_delete_later(bot, chat_id, sent.message_id, ttl))
@@ -457,7 +458,7 @@ async def _greet_newcomers(message: Message, bot: Bot, settings: dict) -> None:
         text = tpl.replace("{name}", name).replace(
             "{chat}", html.escape(message.chat.title or "чат"))
         try:
-            sent = await bot.send_message(message.chat.id, text, parse_mode="HTML")
+            sent = await send_welcome(bot, message.chat.id, text, settings)
         except Exception:
             log_exc_swallow(log, "guard: welcome send")
             continue
