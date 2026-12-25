@@ -1061,12 +1061,14 @@ async function openNarrativeDetail(cid, topic) {
         <div class="row"><div class="row-body"><div class="row-name">Прогресс</div><div class="row-val">${c.posts_published||0}/${c.posts_total||0} постов</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Послание</div><div class="row-val">${esc(c.core_message)}</div></div></div>
       </div>
-      ${(c.status==='active'||c.status==='running'||c.status==='paused')?`<div class="actions" style="padding:8px 16px 0">
-        ${c.status==='paused'
+      ${(c.status==='active'||c.status==='running'||c.status==='paused'||c.status==='draft')?`<div class="actions" style="padding:8px 16px 0">
+        ${c.status==='draft' ? ''
+          : c.status==='paused'
           ? `<button class="btn btn-g" onclick="resumeNarrative(${c.id})">▶ Возобновить</button>`
           : `<button class="btn btn-o" onclick="pauseNarrative(${c.id})">⏸ Пауза</button>`}
+        <button class="btn btn-d" onclick="cancelNarrative(${c.id}, ${Math.max(0, Number(c.posts_total||0) - Number(c.posts_published||0))})">✕ Отменить кампанию</button>
       </div>`:''}
-      <div class="sec" style="margin-top:8px">Посты (${num(Number(_NARRD_PAGE && _NARRD_PAGE.total != null ? _NARRD_PAGE.total : posts.length) || 0)})</div>
+      <div class="sec" style="margin-top:8px">Посты (${num(totalOf(_NARRD_PAGE, posts))})</div>
       <div id="narrPosts"></div>
     `;
     txt('narr-body', html);
@@ -1280,6 +1282,7 @@ function openSelfPromoCreateModal() {
   document.getElementById('spContent').value = '';
   document.getElementById('spCtaText').value = '';
   document.getElementById('spCtaUrl').value = '';
+  document.getElementById('spAddRef').checked = true;
   document.getElementById('spCreateErr').textContent = '';
   showModal('mo-self-promo');
 }
@@ -1297,7 +1300,13 @@ async function submitSelfPromoCreate() {
   if (!content) { errEl.textContent = 'Введите текст сообщения'; return; }
   btn.disabled = true; btn.textContent = 'Сохраняем...';
   try {
-    await api('/api/miniapp/self_promo/template', {method:'POST', body:JSON.stringify({style, title, content, cta_text, cta_url})});
+    // Реферальная ссылка — выбор владельца, а не умолчание исполнителя.
+    // Экран не слал этот флаг вовсе, поэтому мини-апп записывал шаблону
+    // `add_referral=false`, а исполнитель всё равно подставлял ссылку: столбец
+    // существовал, его уважал только бот, и выбор, сделанный в боте, в
+    // мини-аппе молча переворачивался.
+    const add_referral = !!document.getElementById('spAddRef')?.checked;
+    await api('/api/miniapp/self_promo/template', {method:'POST', body:JSON.stringify({style, title, content, cta_text, cta_url, add_referral})});
     toast('✅ Шаблон создан');
     closeModal('mo-self-promo');
     openSelfPromo();
@@ -2024,4 +2033,24 @@ async function deleteEcosystem(id, btn) {
     toast('🗑 Экосистема удалена');
     openEcosystems();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); btn.disabled=false; }
+}
+
+// Отмена была только в боте: в приложении кампанию можно было создать,
+// приостановить и возобновить — но не завершить, то есть единственным
+// способом остановить её навсегда оставалась вечная пауза.
+//
+// Действие НЕОБРАТИМО: статус 'cancelled' обратно не поднимается, а все
+// неотправленные посты снимаются с очереди. Поэтому подтверждение называет
+// цену — сколько постов ещё не ушло.
+async function cancelNarrative(cid, pendingN) {
+  const left = Number(pendingN || 0);
+  const tail = left ? ' Неотправленных постов: ' + num(left) + '.' : '';
+  if (!await askConfirm('Отменить кампанию?',
+      'Кампания завершится, и все неотправленные посты снимутся с очереди.'
+      + tail + ' Вернуть её потом нельзя.')) return;
+  try {
+    await api(`/api/miniapp/narrative/${cid}/cancel`, {method:'POST'});
+    toast('✕ Кампания отменена');
+    openNarrativeDetail(cid, document.getElementById('narr-name')?.textContent);
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }

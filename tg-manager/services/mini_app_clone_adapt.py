@@ -277,6 +277,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 rb = rollback.get(int(d["op_id"])) if d.get("op_id") else None
                 d["can_rollback"] = bool(rb and rb["open"])
                 d["rolled_back"] = bool(rb and rb["total"] and not rb["open"])
+                # Число откатываемых ботов тут УЖЕ посчитано и выбрасывалось:
+                # экрану доставался только флаг, и кнопка отката спрашивала
+                # «вернуть ботам из этого клона прежние имя…», не называя,
+                # скольких ботов это тронет. Отдаём само число.
+                d["rollback_open"] = int(rb["open"]) if rb else 0
+                d["rollback_total"] = int(rb["total"]) if rb else 0
                 items.append(d)
             return _json_resp({
                 "items": items, "total": total,

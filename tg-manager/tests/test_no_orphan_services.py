@@ -31,7 +31,6 @@ MARKER = "СТАТУС: НЕ ПОДКЛЮЧЁН"
 # падали). Такая запись обязана нести причину отключения — иначе через
 # месяц её примут за недоделку и подключат обратно.
 KNOWN_ORPHANS = {
-    "error_recovery",      # дублирует circuit breaker в op_worker + retry в operation_bus
     "session_converter",   # дублирует account_manager.import_from_*
     "session_pool",        # смена модели жизненного цикла сессий — отдельная задача
     "invite_engine",       # сценарий раздачи ссылок в продукте не реализован

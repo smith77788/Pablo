@@ -667,6 +667,17 @@ function openBcastPick() {
   { const _tb=document.getElementById('bcastTextB'); if(_tb) _tb.value=''; }
   if (typeof updateBcastAb === 'function') updateBcastAb();
   { const _sg=document.getElementById('bcastSegment'); if(_sg) _sg.value='all'; }
+  // Теги — свои у каждого бота, поэтому пункты пересобираются и при СМЕНЕ
+  // бота, а не только при открытии окна. Обработчик вешается отсюда, а не
+  // при загрузке страницы: имя модульной функции в коде старта означало бы
+  // обращение к ней до загрузки модуля
+  // (tests/test_miniapp_app_modules_load_order.py).
+  const _bsel = document.getElementById('bcastBot');
+  if (_bsel && !_bsel.dataset.tagHook) {
+    _bsel.dataset.tagHook = '1';
+    _bsel.addEventListener('change', () => loadBcastTagOptions());
+  }
+  loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -820,15 +831,30 @@ async function sendBcast() {
   const silent = !!document.getElementById('bcastSilent')?.checked;
   const textB = (document.getElementById('bcastTextB')?.value || '').trim();
   const segment = document.getElementById('bcastSegment')?.value || 'all';
-  const segLabel = {all:'Всем', active_7d:'Активным 7д', active_30d:'Активным 30д'}[segment] || 'Всем';
+  // Подпись берётся из выбранного пункта, а не из своего словаря: словарь не
+  // знал ни «Спящих», ни тегов, и предпросмотр массовой отправки писал «Всем»
+  // над срезом — согласие давалось не на то.
+  const segEl = document.getElementById('bcastSegment');
+  const segLabel = (segEl && segEl.selectedOptions[0]
+    ? segEl.selectedOptions[0].textContent : 'Всем подписчикам').trim();
   const schedMin = parseInt(document.getElementById('bcastSchedule')?.value||'0')||0;
   const schedLabel = document.getElementById('bcastSchedule')?.selectedOptions[0]?.textContent || 'Сейчас';
   // Предпросмотр перед отправкой — защита от случайной рассылки
   const recip = document.getElementById('bcastRecip')?.textContent || '';
+  // Свои поля подписчика подставляются (их пишут сценарии), но у кого поля
+  // нет — место останется пустым, и это надо сказать ДО отправки: раньше
+  // неизвестная подстановка уходила живому человеку буквально, скобками.
+  const _ownTok = [...new Set((text.match(/\{\{(\w+)\}\}/g) || [])
+    .map(t => t.slice(2, -2).toUpperCase()))]
+    .filter(t => !['FIRST_NAME','LAST_NAME','FULL_NAME','USERNAME','BOT_NAME',
+                   'DATE','DATE_SHORT','TIME'].includes(t));
+  const _tokNote = _ownTok.length
+    ? `\n\n🔤 Из полей подписчика: ${_ownTok.map(t=>'{{'+t+'}}').join(', ')} — у кого поля нет, место будет пустым`
+    : '';
   const preview = `${schedMin>0?'Запланировать':'Отправить'} ${textB?'A/B-тест':'рассылку'}?\n\n🕐 ${schedLabel}\n👥 ${segLabel}\n📨 ${recip}\n\n«${text.slice(0,160)}${text.length>160?'…':''}»`
     + (textB?`\n\nВариант Б: «${textB.slice(0,160)}${textB.length>160?'…':''}»\n🧪 Аудитория делится пополам случайно`:'')
     + (buttons.length?`\n\n🔘 Кнопок: ${buttons.length}`:'')
-    + (silent?'\n🔕 Без звука':'');
+    + (silent?'\n🔕 Без звука':'') + _tokNote;
   if (!await askConfirm(preview)) return;
   const btn = document.getElementById('bcastBtn');
   btn.disabled=true; btn.textContent='⏳ Отправка...';

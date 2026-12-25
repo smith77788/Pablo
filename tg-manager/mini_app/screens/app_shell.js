@@ -300,19 +300,30 @@ function syncSelBarGap(wrapId) {
     const oy = getComputedStyle(el).overflowY;
     return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
   };
-  const box = [scr, ...scr.querySelectorAll('*')]
-    .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el))
-    || scr.querySelector('.sb') || scr;
+  const scrolled = [scr, ...scr.querySelectorAll('*')]
+    .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el));
+  const holder = scr.querySelector('.sb') || scr;
+  // Запас нужен ОБОИМ, когда это разные элементы, и вот почему. На вкладке
+  // «Боты» прокручивается сам список, а «Загрузить ещё» лежит СЛЕДОМ за ним,
+  // внутри общего `.sb`: запас, выданный только прокручиваемому ящику,
+  // оказывался ВНУТРИ списка, а кнопка под полосой — обход экранов находил её
+  // там даже после того, как запас «уже выдали» (14.12.2026,
+  // «button.btn под button.mini-btn «Загрузить ещё · показано 25»»).
+  // Лишний отступ у непрокручиваемого контейнера ничего не портит: он просто
+  // кончается ниже последней строки.
+  const boxes = [scrolled, holder].filter((el, i, a) => el && a.indexOf(el) === i);
   // Свой запас сначала снимаем: иначе базовый отступ прочитается вместе с ним
   // и сложится сам с собой на каждом переключении.
-  box.style.paddingBottom = '';
+  for (const b of boxes) b.style.paddingBottom = '';
   if (!open) return;
-  const base = getComputedStyle(box).paddingBottom || '0px';
   // Высоту берём у самой полосы, а не числом: она зависит от того, сколько
   // кнопок действий и в сколько рядов они легли, и на 320 это не то же, что
   // на 390. Двенадцать пикселей — зазор между полосой и последней строкой.
   const h = Math.round(bar.getBoundingClientRect().height) + 12;
-  box.style.paddingBottom = `calc(${base} + ${h}px)`;
+  for (const b of boxes) {
+    const base = getComputedStyle(b).paddingBottom || '0px';
+    b.style.paddingBottom = `calc(${base} + ${h}px)`;
+  }
 }
 
 // ── Модули из нескольких экранов ────────────────────────────────

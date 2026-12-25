@@ -81,8 +81,11 @@ def test_the_gap_is_measured_not_guessed():
 def test_the_gap_does_not_pile_up_on_itself():
     """Базовый отступ читается, только когда свой запас уже снят."""
     fn = _helper()
-    i_clear = fn.find("box.style.paddingBottom = ''")
-    i_read = fn.find("getComputedStyle(box)")
+    # Ящиков теперь ДВА (прокручиваемый и `.sb`-держатель кнопки «Загрузить
+    # ещё»), и снятие идёт циклом по ним — измеритель держал прежнюю форму с
+    # одной переменной `box` и краснел на здоровом коде (14.12.2026).
+    i_clear = fn.find("b.style.paddingBottom = ''")
+    i_read = fn.find("getComputedStyle(b)")
     assert 0 <= i_clear < i_read, (
         "базовый отступ читается вместе со своим запасом — он сложится сам с "
         "собой на каждом переключении режима выбора")
@@ -100,7 +103,8 @@ def test_every_selection_bar_asks_for_its_room():
 def test_the_room_is_taken_back_when_the_bar_closes():
     """Иначе внизу списка навсегда останется пустая полоса в сотню пикселей."""
     fn = _helper()
-    assert re.search(r"box\.style\.paddingBottom = '';\s*\n\s*if \(!open\) return;", fn), (
+    assert re.search(r"for \(const b of boxes\) b\.style\.paddingBottom = '';"
+                     r"\s*\n\s*if \(!open\) return;", fn), (
         "закрытая полоса больше не возвращает списку место")
 
 
@@ -108,8 +112,23 @@ def test_the_toggle_and_the_gap_are_not_separated():
     """Место выделяется там же, где полоса показывается, — иначе разойдутся."""
     src = _all_sources()
     for wrap in _WRAPS:
-        m = re.search(rf"getElementById\('{wrap}'\)\.style\.display[^\n]*\n\s*"
-                      rf"syncSelBarGap\('{wrap}'\)", src)
-        assert m, (
+        show = src.index(f"getElementById('{wrap}').style.display")
+        tail = src[show:show + 700]
+        assert f"syncSelBarGap('{wrap}')" in tail, (
             f"у {wrap} показ полосы и запас под неё разъехались по разным "
             "местам: следующая правка тронет одно и не тронет другое")
+
+
+def test_the_probe_still_bites_a_separated_toggle():
+    """Соседство мерится окном, а не строкой: между показом и запасом законно
+
+    стоит перерисовка списка (`renderBots()`), и требовать соседних строк
+    значило мерить форматирование. Но окно обязано быть конечным — иначе
+    проверка перестанет видеть расхождение вовсе.
+    """
+    far = ("getElementById('botSelBar').style.display = 'none';\n"
+           + "  noop();\n" * 300
+           + "  syncSelBarGap('botSelBar');\n")
+    show = far.index("getElementById('botSelBar').style.display")
+    assert "syncSelBarGap('botSelBar')" not in far[show:show + 700], (
+        "окно соседства стало бесконечным — расхождение больше не видно")
