@@ -17,6 +17,10 @@ let MP_TAB = 'catalog', MP_ITEMS = [], MP_OFFSET = 0, MP_MAYBE_MORE = false,
     MP_LOADING = false;
 // Состояние магазина одним объектом: в первое открытие уходит одно имя.
 const MPS = { sort: 'rating', orders: [], fav: [] };
+// Срез вкладки «Заказы» и числа по состояниям (с сервера, по всем заказам).
+MPS.ostatus = '';
+MPS.ocounts = null;
+MPS.ostatusRu = null;
 const MP_LIMIT = 30;
 
 const MP_CAT_RU = {
@@ -78,9 +82,15 @@ async function loadMpMarket(more) {
       MP_MAYBE_MORE = !!(MP_PAGE && MP_PAGE.has_more);
     } else if (MP_TAB === 'orders') {
       if (!more) MPS.orders = [];
-      const d = await api('/api/miniapp/mp/orders?limit=30&offset=' + MPS.orders.length);
+      const d = await api('/api/miniapp/mp/orders?limit=30&offset=' + MPS.orders.length
+        + (MPS.ostatus ? '&status=' + encodeURIComponent(MPS.ostatus) : ''));
       MPS.orders = MPS.orders.concat(listOf(d, 'items'));
       MPS.opage = d.page || null;
+      // Срезы считает сервер по ВСЕМ заказам, а слова состояний приходят
+      // оттуда же, откуда подписан сам заказ (mp_shop.STATUS_RU): своего
+      // словаря состояний заказа на экране не заводим.
+      if (d.counts) MPS.ocounts = d.counts;
+      if (d.status_ru) MPS.ostatusRu = d.status_ru;
     } else if (MP_TAB === 'mine') {
       MP_MINE = listOf(await api('/api/miniapp/mp/mine'), 'providers');
       MP_DETAIL = null;
@@ -657,11 +667,41 @@ function _mpV() {
       <span class="chev">›</span></div>`;
   }
 
+  // Чипы состояний: один плоский список прятал «спор» и «ждёт оплаты» за
+  // прокруткой, хотя срез ручка умеет давно. Пустой срез не показываем, кроме
+  // включённого — иначе снять его будет нечем.
+  function _mpOrderChips() {
+    const c = MPS.ocounts;
+    if (!c) return '';
+    const names = MPS.ostatusRu || {};
+    const keys = Object.keys(c).filter(k => Number(c[k]) > 0 || MPS.ostatus === k);
+    if (!keys.length) return '';
+    const all = Object.keys(c).reduce((n, k) => n + Number(c[k] || 0), 0);
+    const chip = (k, lbl, n) => '<span class="lf-chip' + (MPS.ostatus === k ? ' on' : '')
+      + '" role="button" tabindex="0" aria-pressed="' + (MPS.ostatus === k)
+      + '" onclick="_mpV().mpOrderFilter(\'' + escJs(k) + '\')">' + esc(lbl) + ' ' + num(n) + '</span>';
+    return '<div class="lf-chips" role="group" aria-label="Состояние заказа" style="margin:0 16px 8px">'
+      + chip('', 'Все', all)
+      + keys.sort().map(k => chip(k, names[k] || k, c[k])).join('') + '</div>';
+  }
+
+  function mpOrderFilter(st) {
+    if (MPS.ostatus === st) return;
+    MPS.ostatus = st;
+    MPS.orders = [];
+    loadMpMarket();
+  }
+
   function _mpOrders() {
+    const chips = _mpOrderChips();
     if (!MPS.orders.length) {
-      return empty('🧾', 'Покупок пока нет', 'Выберите услугу в каталоге — купленное появится здесь вместе с выданными данными.');
+      return chips + (MPS.ostatus
+        ? empty('🔍', 'В этом состоянии заказов нет',
+                'Снимите срез, чтобы увидеть остальные покупки.',
+                {label: 'Показать все', fn: '_mpV().mpOrderFilter(\'\')'})
+        : empty('🧾', 'Покупок пока нет', 'Выберите услугу в каталоге — купленное появится здесь вместе с выданными данными.'));
     }
-    return '<div class="lst">' + MPS.orders.map(x => _mpOrderRow(x)).join('') + '</div>'
+    return chips + '<div class="lst">' + MPS.orders.map(x => _mpOrderRow(x)).join('') + '</div>'
       + '<div style="margin:10px 16px">' + UI.more({ shown: MPS.orders.length,
         total: MPS.opage && MPS.opage.total != null ? MPS.opage.total : null,
         fn: 'mpMore()', allLabel: 'Показаны все покупки' }) + '</div>';
@@ -1192,5 +1232,5 @@ function _mpV() {
       await mpOpenStock(sid);
     } catch (e) { toast('⚠️ ' + errRu(e, 'Не сохранилось')); }
   }
-  return { _mpCard, _mpItemPage, _mpReviews, _mpOrderRow, _mpOrders, _mpOrderPage, _mpStockPage, _mpAdminShop, _mpRow, _mpHome, _mpShopPage, _mpFav, _mpCart, mpDeliveryRu, mpCatIco, mpOrderIco, mpActRu, mpStars, _mpMaxQty, _mpItemLine, mpQty, mpCartGet, mpCartSet, mpAddToCart, mpBuyNow, mpCheckout, mpWaitPaid, mpCopyItem, mpAct, mpSendMsg, mpReview, mpStockAdd, mpStockClear, mpPayout, mpAdmSwitch, mpAdmSave, mpAdmPayout, mpMeLoad, mpOpenCat, mpFav, mpShare, mpCartDel, mpCartQty, mpCartPay, mpSaveService };
+  return { _mpCard, _mpItemPage, _mpReviews, _mpOrderRow, _mpOrders, mpOrderFilter, _mpOrderChips, _mpOrderPage, _mpStockPage, _mpAdminShop, _mpRow, _mpHome, _mpShopPage, _mpFav, _mpCart, mpDeliveryRu, mpCatIco, mpOrderIco, mpActRu, mpStars, _mpMaxQty, _mpItemLine, mpQty, mpCartGet, mpCartSet, mpAddToCart, mpBuyNow, mpCheckout, mpWaitPaid, mpCopyItem, mpAct, mpSendMsg, mpReview, mpStockAdd, mpStockClear, mpPayout, mpAdmSwitch, mpAdmSave, mpAdmPayout, mpMeLoad, mpOpenCat, mpFav, mpShare, mpCartDel, mpCartQty, mpCartPay, mpSaveService };
 }
