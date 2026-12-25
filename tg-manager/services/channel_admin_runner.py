@@ -176,12 +176,14 @@ async def _draft_live_news(pool, bot, admin: dict) -> bool:
         await ca.log_event(pool, owner_id, channel_id, "draft",
                            f"Новостной черновик из {len(events)} новых сигналов отправлен владельцу")
         return True
-    except ca.AiBusy:
-        # Лимит ИИ — не попытка: сигнал вернётся в очередь и не сгорит за три минуты.
+    except (ca.AiBusy, ca.AiPrivacyBlocked) as exc:
+        # Лимит или приватность — не попытка: сигнал вернётся в очередь и не сгорит за три минуты.
         await pool.execute(
             "UPDATE va_news_inbox SET status='pending', attempts=GREATEST(attempts-1,0), "
             "claimed_at=NULL, updated_at=now() WHERE id=ANY($1::bigint[]) AND owner_id=$2 "
             "AND channel_id=$3 AND status='drafting'", event_ids, owner_id, channel_id)
+        if isinstance(exc, ca.AiPrivacyBlocked):
+            await ca._privacy_hold(pool, admin, str(exc))
         return False
     except Exception:
         log.exception("channel_admin_runner: live news draft failed ch=%s", channel_id)
@@ -274,6 +276,8 @@ async def run_once(pool, bot, *, now: datetime | None = None) -> dict:
         try:
             await ca.setup_channel(pool, a["owner_id"], a["channel_id"])
             stats["setup"] += 1
+        except ca.AiPrivacyBlocked as e:
+            await _safe("setup privacy hold", ca._privacy_hold(pool, a, str(e)))
         except ca.AiBusy as e:
             # Лимит ИИ — не сбой канала: без счётчика неудач и тревоги владельцу,
             # настройка повторится, когда отметка устареет (условие выше).
@@ -383,7 +387,7 @@ async def _prewrite_pass(pool, now: datetime) -> int:
     for r in rows or []:
         try:
             written += await ca.prewrite(pool, int(r["owner_id"]), int(r["channel_id"]), now=now)
-        except ca.AiBusy:
+        except (ca.AiBusy, ca.AiPrivacyBlocked):
             break
         except Exception:
             log.exception("channel_admin_runner: посты впрок для канала %s", r["channel_id"])
