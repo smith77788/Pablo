@@ -5351,6 +5351,7 @@ async def check_account_status_full(
                 "display_name": "",
                 "session_conflict": True,
             }
+        typed_auth_expiry = client is not None and isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError))
         if isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError)) or (
             "AUTH_KEY_UNREGISTERED" in err
             or "key is not registered" in err_low
@@ -5365,6 +5366,7 @@ async def check_account_status_full(
                 "reason": "Ключ сессии отозван Telegram — требуется переавторизация.",
                 "display_name": "",
                 "auth_error": True,
+                "typed_auth_expiry": typed_auth_expiry,
             }
         if isinstance(e, UserDeactivatedBanError) or "USER_DEACTIVATED_BAN" in err:
             log.warning("check_account_status_full: account banned — %s", e)

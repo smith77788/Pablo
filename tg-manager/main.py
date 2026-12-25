@@ -647,6 +647,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
     from bot.handlers import sales_team as sales_team_handler
     dp.include_router(sales_team_handler.router)
+    # Разбор канала по @имени и ссылка на разбор (/start ck_…) — раньше общего /start.
+    from bot.handlers import channel_checkup as channel_checkup_handler
+    dp.include_router(channel_checkup_handler.router)
     dp.include_router(start.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
