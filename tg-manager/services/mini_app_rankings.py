@@ -22,8 +22,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты замера позиций на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_fetchval, log,
     )
     from services.security import validate_string
@@ -101,9 +102,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("channel_rankings_check uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Проверка позиций не выполнена.")
 
     app.router.add_get("/api/miniapp/channel_rankings", channel_rankings_list)
     app.router.add_post("/api/miniapp/channel_rankings/add", channel_rankings_add)

@@ -167,7 +167,7 @@ export function mountGeoSeries(root,id,{api,askConfirm,current,errRu,openOperati
   root.replaceChildren(status,detail,controls);
   action.hidden=operation.hidden=true;
 
-  const number=n=>Number(n).toLocaleString('ru-RU');
+  const number=n=>exactNum(n, '0');
   const time=iso=>{
     const date=new Date(iso);
     return iso&&Number.isFinite(date.valueOf()) ? date.toLocaleString('ru-RU',

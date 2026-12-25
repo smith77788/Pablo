@@ -17,8 +17,8 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import sales_home as _sh
     from services import sales_market as _mk
     from services import sales_team as _st
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR,
         _err,
         _get_uid,
         _json_resp,
@@ -39,9 +39,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp(await _sh.home(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("sales home owner=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сводку продаж.")
 
     async def team(request):
         uid = _get_uid(request)
@@ -129,9 +130,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp(await _mk.market(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("sales market owner=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать спрос по городу.")
 
     async def market_set(request):
         uid = _get_uid(request)

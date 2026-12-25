@@ -68,16 +68,34 @@ def test_the_probe_sees_the_refusals():
 # и измеритель, который видит только литерал на месте первого аргумента,
 # требовал бы дублировать фразу в каждой ручке, то есть ровно того, из-за чего
 # в этом продукте уже расходились подписи между ботом и мини-аппом.
+# Откуда можно брать фразу отказа по имени: модуль-движок, объявивший её
+# строковой константой. Послабление НЕ в том, что текст не проверяется, —
+# константа читается и обязана быть русской, ровно как литерал. Послабление
+# только в форме записи: одна фраза на бот и мини-апп лучше двух копий.
+_ENGINE_MODULES = {
+    "_obus": "operation_bus",
+    "operation_bus": "operation_bus",
+    "cai": "community_ai",
+    "community_ai": "community_ai",
+}
+
+
 def _engine_phrase(node) -> str | None:
     """Текст константы-фразы, если первый аргумент `_err` — она."""
     if not (isinstance(node, ast.Attribute) and node.attr.endswith("_MESSAGE")):
         return None
-    if not (isinstance(node.value, ast.Name)
-            and node.value.id in ("_obus", "operation_bus")):
+    if not isinstance(node.value, ast.Name):
         return None
-    from services import operation_bus as _ob
+    mod_name = _ENGINE_MODULES.get(node.value.id)
+    if mod_name is None:
+        return None
+    import importlib
 
-    value = getattr(_ob, node.attr, None)
+    try:
+        mod = importlib.import_module(f"services.{mod_name}")
+    except Exception:
+        return None
+    value = getattr(mod, node.attr, None)
     return value if isinstance(value, str) else None
 
 
@@ -93,6 +111,15 @@ def test_the_engine_phrase_probe_reads_a_real_constant():
     missing = ast.parse("_err(_obus.NO_SUCH_MESSAGE, 503)").body[0].value
     assert _engine_phrase(missing.args[0]) is None, (
         "несуществующая константа принимается как фраза")
+    # Движок может быть не один: фраза читается у любого объявленного модуля,
+    # и у чужого имени — не читается вовсе.
+    other = ast.parse("_err(cai.COVER_FAILED_MESSAGE, 503)").body[0].value
+    phrase = _engine_phrase(other.args[0])
+    assert phrase and CYRILLIC.search(phrase), (
+        "фраза второго движка не читается — дверь снова начнёт копировать текст")
+    alien = ast.parse("_err(random_module.SOME_MESSAGE, 503)").body[0].value
+    assert _engine_phrase(alien.args[0]) is None, (
+        "фразой считается что угодно с подходящим именем — это дыра")
 
 
 def test_every_server_refusal_speaks_russian():

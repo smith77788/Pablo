@@ -336,7 +336,7 @@ function refRenderList() {
         <div class="row-ico" style="background:var(--bg-green-16)">👤</div>
         <div class="row-body">
           <div class="row-name">@${esc(r.username||r.id)}</div>
-          <div class="row-val">${REF_ST[r.status]||'📋 Зарегистрирован'} · ${r.created_at?new Date(r.created_at).toLocaleDateString('ru-RU'):''}</div>
+          <div class="row-val">${REF_ST[r.status]||'📋 Зарегистрирован'} · ${r.created_at?dt(r.created_at,'d'):''}</div>
         </div>
       </div>
     `).join('') : empty('🔍','По этому срезу никого','Смените срез', {label:'Показать всех', fn:"refFilter('')"}));
@@ -529,7 +529,7 @@ async function openAdminSecurity(more = false) {
         <div class="row-name">${who(r)} · ${esc(r.attempt_ru || r.attempt_type || '')}</div>
         <div class="row-val" style="white-space:normal">${det.section ? 'Раздел: ' + esc(String(det.section)) + ' · ' : ''}${
           det.path ? esc(String(det.path)) + ' · ' : ''}${r.ip_address ? esc(String(r.ip_address)) + ' · ' : ''}${
-          r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+          r.created_at ? dt(r.created_at) : ''}</div>
       </div></div>`;
     }).join('');
     const tops = (d.by_type || []).map(b =>
@@ -558,7 +558,7 @@ async function openAdminPayouts(more = false) {
     const rows = ADM_PO_ROWS.map(r => `<div class="row" style="align-items:flex-start"><div class="row-body">
         <div class="row-name">#${Number(r.id)} · ${who(r)} · ${usd(r.amount_usd)}</div>
         <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')} · ${esc(r.wallet || '')} · ${esc(r.status_ru || '')}${
-          r.created_at ? ' · ' + new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+          r.created_at ? ' · ' + dt(r.created_at) : ''}</div>
         ${r.admin_note ? '<div class="row-val" style="white-space:normal">📝 ' + esc(r.admin_note) + '</div>' : ''}
         ${r.status === 'pending' || r.status === 'approved' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
           ${r.status === 'pending' ? `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="admPoDecide(${Number(r.id)},'approve')">✅ Одобрить</button>

@@ -178,7 +178,11 @@ def test_a_session_time_is_never_invalid_date():
     """Время входа в сеанс — либо время, либо ничего."""
     body = js_function("_accSessWhen")
     assert "Number.isFinite" in body, "отметка времени берётся сырой"
-    assert "isNaN(dt.getTime())" in body, (
+    # 25.12.2026: своя проверка заменена общей дверью `dt` — разбор времени
+    # теперь один на всё приложение, и «Invalid Date» он не печатает (см.
+    # tests/test_a_broken_timestamp_never_reaches_the_screen.py).
+    assert "dt(n," in body, "время печатается мимо общей двери разбора"
+    assert ".toLocaleString(" not in body, (
         "toLocaleString не бросает, а печатает «Invalid Date» — это и видел обход")
 
 
