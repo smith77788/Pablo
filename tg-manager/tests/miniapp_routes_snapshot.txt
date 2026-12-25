@@ -97,6 +97,7 @@ GET /api/miniapp/account/{acc_id}/channels
 GET /api/miniapp/account/{acc_id}/contacts
 GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
+GET /api/miniapp/account/{acc_id}/keep_online
 GET /api/miniapp/account/{acc_id}/marks
 GET /api/miniapp/account/{acc_id}/sessions
 GET /api/miniapp/account/{acc_id}/stories
@@ -106,6 +107,7 @@ GET /api/miniapp/accounts/cooled
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_xlsx
 GET /api/miniapp/accounts/health
+GET /api/miniapp/accounts/keep_online
 GET /api/miniapp/accounts/revive/preview
 GET /api/miniapp/accounts/survival
 GET /api/miniapp/accounts/tags
@@ -676,6 +678,7 @@ HEAD /api/miniapp/account/{acc_id}/channels
 HEAD /api/miniapp/account/{acc_id}/contacts
 HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
+HEAD /api/miniapp/account/{acc_id}/keep_online
 HEAD /api/miniapp/account/{acc_id}/marks
 HEAD /api/miniapp/account/{acc_id}/sessions
 HEAD /api/miniapp/account/{acc_id}/stories
@@ -685,6 +688,7 @@ HEAD /api/miniapp/accounts/cooled
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_xlsx
 HEAD /api/miniapp/accounts/health
+HEAD /api/miniapp/accounts/keep_online
 HEAD /api/miniapp/accounts/revive/preview
 HEAD /api/miniapp/accounts/survival
 HEAD /api/miniapp/accounts/tags
@@ -1274,6 +1278,7 @@ POST /api/miniapp/account/{acc_id}/check
 POST /api/miniapp/account/{acc_id}/check_restriction
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send_file
+POST /api/miniapp/account/{acc_id}/keep_online
 POST /api/miniapp/account/{acc_id}/login_code
 POST /api/miniapp/account/{acc_id}/marks
 POST /api/miniapp/account/{acc_id}/meta
@@ -1297,6 +1302,7 @@ POST /api/miniapp/accounts/bulk_profile
 POST /api/miniapp/accounts/business_bot/connect_all
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
+POST /api/miniapp/accounts/keep_online
 POST /api/miniapp/accounts/mass
 POST /api/miniapp/accounts/reset_cooled
 POST /api/miniapp/accounts/revive
