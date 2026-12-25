@@ -108,7 +108,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import operation_bus as _obus
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BOTS_VISIBLE_SQL, _INTERNAL_ERROR, _cached_user, _csv_resp, _err,
+        _BOTS_VISIBLE_SQL, _cached_user, _csv_resp, _err,
         _get_uid, _json_resp, _list_limit, _list_offset, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, _str_list, _text,
         _user_can_use_bot, log, schedule_repeat_minutes,

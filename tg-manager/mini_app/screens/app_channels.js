@@ -466,7 +466,7 @@ function buildChDetail(d) {
         <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${esc(pinChannelId)}</div></div>
       </div>`:''}
       ${c.added_at?`<div class="row"><div class="row-ico" style="background:var(--bg-yellow-16)">📅</div>
-        <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(c.added_at).toLocaleDateString('ru-RU')}</div></div>
+        <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${dt(c.added_at,'d')}</div></div>
       </div>`:''}
     </div>
 

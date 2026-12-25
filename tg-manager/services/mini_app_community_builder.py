@@ -1429,7 +1429,7 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        return _err("Обложка недоступна: локальная модель не подключена. Внешняя передача запрещена.", 503)
+        return _err(cai.COVER_FAILED_MESSAGE, 503)
 
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:

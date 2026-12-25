@@ -60,8 +60,9 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import bot_widget_runtime as rt
     from services import operation_bus as _obus
     from services import bot_widgets as bw
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
+        _err, _get_uid, _json_resp, bad_body_response, log,
     )
     from services.security import validate_integer
 
@@ -151,9 +152,10 @@ def setup_routes(app: web.Application, pool) -> None:
             total = await pool.fetchval(
                 "SELECT COUNT(*) FROM bot_widgets w JOIN managed_bots mb ON mb.bot_id=w.bot_id "
                 "WHERE w.owner_id=$1 AND mb.added_by=$1", uid)
-        except Exception:
+        except Exception as exc:
             log.exception("widget_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список виджетов.")
         items = [_view(dict(r), r["votes"]) for r in rows]
         return _json_resp({"items": items, "total": int(total or 0),
                            "has_more": offset + len(items) < int(total or 0)})
@@ -316,9 +318,10 @@ def setup_routes(app: web.Application, pool) -> None:
             total = int(await pool.fetchval(
                 "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
                 "AND is_blocked=false AND suspect=false" + seg_sql, row["bot_id"]) or 0)
-        except Exception:
+        except Exception as exc:
             log.exception("widget_broadcast count uid=%s wid=%s", uid, row["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать получателей виджета.")
         if not total:
             return _err("Некому отправлять: у бота нет активных подписчиков в этой аудитории", 400)
         text = f"🧩 Виджет: {row['title']}"[:200]
