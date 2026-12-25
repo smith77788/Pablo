@@ -88,7 +88,7 @@
   "screens/module_panel.js": 4168,
   "screens/money_funnel.js": 4271,
   "screens/more_focus.js": 2174,
-  "screens/mp_market.js": 17654,
+  "screens/mp_market.js": 17900,
   "screens/net_schemes.js": 3892,
   "screens/niche.js": 6154,
   "screens/notifications_feed.js": 2808,
@@ -137,5 +137,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1248000
+ "total": 1252000
 }

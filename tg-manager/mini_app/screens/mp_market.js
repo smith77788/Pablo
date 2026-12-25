@@ -105,7 +105,12 @@ async function loadMpMarket(more) {
     } else if (MP_TAB === 'admin') {
       MP_ADMIN = listOf(await api('/api/miniapp/mp/admin/providers'), 'providers');
       MPS.adm = await api('/api/miniapp/mp/admin/shop');
-      MPS.adm.list = listOf(await api('/api/miniapp/mp/orders?role=admin&status=disputed&limit=50'), 'items');
+      // Очередь споров — это деньги, которые кто-то ждёт: до пятьдесят
+      // первого спора раньше нельзя было добраться никак, хотя их число
+      // стояло рядом в заголовке.
+      const _adm = await api('/api/miniapp/mp/orders?role=admin&status=disputed&limit=50');
+      MPS.adm.list = listOf(_adm, 'items');
+      MPS.adm.total = (_adm.page && _adm.page.total != null) ? _adm.page.total : null;
     }
     if (MP_TAB !== 'home' && !more) _mpV().mpMeLoad();
     _mpRender();
@@ -223,6 +228,21 @@ async function mpRevokeKey(pid, kid) {
     toast('✅ Ключ отозван');
     await mpOpenProvider(pid);
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось отозвать ключ')); }
+}
+
+async function mpAdmDisputesMore() {
+  const a = MPS.adm || {};
+  const have = listOf(a, 'list');
+  try {
+    const d = await api('/api/miniapp/mp/orders?role=admin&status=disputed&limit=50&offset=' + have.length);
+    const add = listOf(d, 'items');
+    const known = new Set(have.map(x => String(x.id)));
+    MPS.adm.list = have.concat(add.filter(x => !known.has(String(x.id))));
+    MPS.adm.total = add.length
+      ? ((d.page && d.page.total != null) ? d.page.total : null)
+      : MPS.adm.list.length;
+    _mpRender();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить споры')); }
 }
 
 async function mpAdminStatus(pid, status) {
@@ -876,7 +896,9 @@ function _mpV() {
       <button class="btn btn-s" onclick="_mpV().mpAdmSave()">Сохранить</button></div>`;
     h += '<div class="sec">⚖️ Споры' + (a.disputes ? ' — ' + num(a.disputes) : '') + '</div>'
       + (list.length ? '<div class="lst">' + list.map(x => _mpOrderRow(x)).join('') + '</div>'
-        + '<div style="margin:6px 16px">' + UI.more({ shown: list.length, total: a.disputes, allLabel: 'Показаны все споры' }) + '</div>'
+        + '<div style="margin:6px 16px">' + UI.more({ shown: list.length,
+            total: (a.total != null) ? a.total : a.disputes, fn: 'mpAdmDisputesMore',
+            allLabel: 'Показаны все споры' }) + '</div>'
         : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Споров нет.</div>');
     h += '<div class="sec">💸 Заявки на выплату</div>' + (pays.length ? '<div class="lst">' + pays.map(x =>
       `<div class="li" style="display:block;padding:10px 14px"><div class="li-name">${esc(x.provider_name || '')} — ${esc(mpPrice(x.amount_cents, 'USD', ''))}</div>
