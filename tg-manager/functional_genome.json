@@ -102,6 +102,14 @@
    "kind": "bot_command",
    "title": "/delete_my_data"
   },
+  "bot_cmd:/errand": {
+   "kind": "bot_command",
+   "title": "/errand"
+  },
+  "bot_cmd:/errands": {
+   "kind": "bot_command",
+   "title": "/errands"
+  },
   "bot_cmd:/find": {
    "kind": "bot_command",
    "title": "/find"
@@ -696,7 +704,15 @@
     "s-autopilot"
    ],
    "api": [
-    "/api/miniapp/sales/autopilot"
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/sales/autopilot",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:crm.clients": {
@@ -733,7 +749,15 @@
    ],
    "api": [
     "/api/miniapp/cohorts",
-    "/api/miniapp/money_settings"
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/money_settings",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:crm.deals": {
@@ -747,7 +771,15 @@
     "s-deals"
    ],
    "api": [
-    "/api/miniapp/crm/board"
+    "/api/miniapp/crm/board",
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:crm.money": {
@@ -761,8 +793,16 @@
     "s-moneyfunnel"
    ],
    "api": [
+    "/api/miniapp/crm/funnel_analytics",
     "/api/miniapp/money_funnel",
-    "/api/miniapp/money_funnel/spend"
+    "/api/miniapp/money_funnel/spend",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:factory.bots": {
@@ -1490,7 +1530,15 @@
     "s-inbox"
    ],
    "api": [
+    "/api/miniapp/crm/funnel_analytics",
     "/api/miniapp/inbox",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv",
     "/api/miniapp/vault/chat"
    ]
   },

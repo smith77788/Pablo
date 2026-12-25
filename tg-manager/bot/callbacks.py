@@ -977,3 +977,10 @@ class SellerCb(CallbackData, prefix="slc"):
     """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
 
     action: str      # again | pub | unpub | search | unsearch | join | unjoin
+
+
+class ErrandCb(CallbackData, prefix="err"):
+    """Поручение покупателя: снять поручение, оставить ещё одно."""
+
+    action: str      # drop | again | list
+    eid: int = 0

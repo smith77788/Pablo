@@ -54,7 +54,11 @@ def render(query: dict, items: list[dict], bot_username: str) -> tuple[str, list
     from services.bot_sales_persona import format_price
     asked = " ".join(query["words"]) or "товар"
     if not items:
+        # Пустой ответ — это не конец: человек оставляет поручение и уходит,
+        # а сеть ищет за него (services/buyer_errand, изобретение №4).
         text = (f"🔎 Пока в сети Infragram никто не продаёт «{html.escape(asked)}».\n"
+                "Оставьте поручение — найдётся, напишу вам сам: "
+                f"t.me/{bot_username}?start=errand\n"
                 "Продаёте такое? Подключите менеджера продаж: "
                 f"t.me/{bot_username}?start=seller")
         return text, []
