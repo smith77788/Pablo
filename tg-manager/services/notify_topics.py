@@ -180,12 +180,12 @@ def parse_categories(raw) -> frozenset | None:
         return None
 
 
-async def load_settings(pool, owner_id: int) -> dict | None:
+async def load_settings(pool, owner_id: int, *, fresh: bool = False) -> dict | None:
     """Настройки тем владельца или None. Никогда не бросает: сбой — личка, как раньше."""
     uid = int(owner_id)
     now = time.monotonic()
     hit = _settings_cache.get(uid)
-    if hit and hit[0] > now:
+    if not fresh and hit and hit[0] > now:
         return hit[1]
     settings = None
     try:
@@ -797,6 +797,62 @@ def _plural(n: int) -> str:
     return "уведомлений"
 
 
+def _held_chat_current(settings, uid: int, chat_id: int, key: str) -> bool:
+    if not settings:
+        return False
+    if settings["mode"] == "dm":
+        matching = chat_id == uid
+    else:
+        matching = settings["mode"] == "group" and int(settings["group_chat_id"] or 0) == chat_id
+    if not matching:
+        return False
+    chosen = settings.get("categories")
+    if key.startswith("c:"):
+        return key[2:] in CATEGORIES and (chosen is None or key[2:] in chosen)
+    # A project digest has no durable per-row category (including explicit
+    # topic overrides). A narrowed selection cannot prove the old audience.
+    return key.startswith("p:") and settings.get("per_project", True) and (
+        chosen is None or chosen == frozenset(CATEGORIES))
+
+
+async def _held_target(pool, bot, uid: int, chat_id: int, key: str) -> Target:
+    """Keep the original audience only if it is still currently authorized."""
+    settings = await load_settings(pool, uid, fresh=True)
+    if not _held_chat_current(settings, uid, chat_id, key):
+        return Target(chat_id=uid)
+    if chat_id != uid and (settings["mode"] != "group" or
+                           await verify_group(bot, chat_id, uid) is not None):
+        return Target(chat_id=uid)
+    try:
+        thread_id = await _get_thread(pool, uid, chat_id, key)
+    except Exception:
+        return Target(chat_id=uid)
+    # Telegram/DB checks await; a concurrent rebind may have retired the group.
+    settings = await load_settings(pool, uid, fresh=True)
+    if not thread_id or not _held_chat_current(settings, uid, chat_id, key):
+        return Target(chat_id=uid)
+    return Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"], topic_key=key)
+
+
+async def _send_held_part(pool, bot, uid: int, chat_id: int, key: str, part: str):
+    target = await _held_target(pool, bot, uid, chat_id, key)
+    if target.thread_id is not None:
+        try:
+            await bot.send_message(target.chat_id, part, parse_mode="HTML",
+                                   message_thread_id=target.thread_id)
+            await _count(pool, uid, key)
+            return
+        except Exception as exc:
+            if is_transient(exc):
+                raise
+            from database import db as _db
+            if _db._notify_failure_is_content_error(exc) and not is_thread_gone(exc):
+                raise
+    # A held receipt is scoped to its original destination. Never re-resolve
+    # via target_for/send after failure, which could route to a newly bound group.
+    await bot.send_message(uid, part, parse_mode="HTML")
+
+
 async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
     """Отправить сводки тем, чей час вышел (или режим сменили со «сводки»). Возвращает их число."""
     groups = await pool.fetch(
@@ -807,10 +863,9 @@ async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
     sent = 0
     for g in groups:
         uid, chat_id, key = int(g["owner_id"]), int(g["chat_id"]), g["topic_key"]
-        settings = await load_settings(pool, uid)
-        still_batch = (settings is not None and topic_mode(settings, key) == "batch"
-                       and (uid if settings["mode"] == "dm"
-                            else int(settings["group_chat_id"] or 0)) == chat_id)
+        settings = await load_settings(pool, uid, fresh=True)
+        still_batch = (_held_chat_current(settings, uid, chat_id, key)
+                       and topic_mode(settings, key) == "batch")
         if still_batch and not g["due"]:
             continue
         rows = await pool.fetch(
@@ -819,18 +874,12 @@ async def flush_due(pool, bot, *, every_s: int = BATCH_EVERY_S) -> int:
             uid, chat_id, key, _BATCH_MAX_ROWS)
         if not rows:
             continue
-        thread_id = await _get_thread(pool, uid, chat_id, key) if settings else None
-        target = (Target(chat_id=chat_id, thread_id=thread_id, mode=settings["mode"],
-                         topic_key=key, topic_mode="loud")
-                  if thread_id else Target(chat_id=uid))
         try:
             for part in digest_parts([r["text"] for r in rows]):
-                await send(pool, bot, uid, rows[0]["pref"], part, target=target,
-                           batchable=False)
+                await _send_held_part(pool, bot, uid, chat_id, key, part)
         except Exception as exc:
             if not is_transient(exc):
-                log.warning("notify_topics: сводка темы не ушла owner=%s key=%s: %s — "
-                            "отброшена", uid, key, str(exc)[:160])
+                log.warning("notify_topics: сводка темы не ушла owner=%s — отброшена", uid)
             else:
                 log.info("notify_topics: сводка темы отложена до следующего круга owner=%s",
                          uid)
@@ -905,11 +954,15 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     if target is None:
         target = await target_for(pool, bot, uid, pref, project=project, link=link,
                                   topic=topic, private_only=private_only)
+    # The supplied target cannot override a private-only receipt. Its
+    # delayed row would also lack a durable privacy flag, so never batch it.
+    if private_only and (target.chat_id != uid or target.mode == "group"):
+        target = Target(chat_id=uid)
     if target.thread_id is None:
         return await bot.send_message(uid, text, parse_mode=parse_mode,
                                       reply_markup=reply_markup, **kwargs)
     markup = group_safe_markup(reply_markup) if target.mode == "group" else reply_markup
-    if (target.topic_mode == "batch" and batchable and markup is None
+    if (target.topic_mode == "batch" and batchable and not private_only and markup is None
             and await _hold(pool, uid, target, pref, text, parse_mode)):
         # Сводкой раз в час: ляжет в сводку темы (flush_due). Кнопки сводке не
         # передать, поэтому уведомление с кнопками идёт сразу, но без звука.
