@@ -62,6 +62,26 @@ def _markup(chat_id: int):
     return kb.as_markup()
 
 
+async def record_leads(pool, owners: list[int], cjr: dict[str, Any]) -> None:
+    """Записать заявителя во «Входящие» владельца, как это делало уведомление.
+
+    Заявку, которую бот разобрал сам, владелец в личке не видит — но человек
+    должен остаться в лидах (источник «подал заявку»), иначе статистика
+    заявок чата и сам контакт пропадают."""
+    from services import lead_desk
+
+    chat = cjr.get("chat") or {}
+    ident = lead_desk.ident_from_user(cjr.get("from"))
+    if not ident:
+        return
+    for owner_id in owners or ():
+        try:
+            await lead_desk.record_lead(pool, int(owner_id), ident, kind="join_request", bot_id=0,
+                                        chat_id=int(chat.get("id") or 0), title=chat.get("title") or "")
+        except Exception:
+            log.debug("join_check.record_leads", exc_info=True)
+
+
 async def start(pool, bot, settings: dict[str, Any] | None, cjr: dict[str, Any]) -> bool:
     """Написать подавшему заявку и поставить проверку. True — владельцу не писать."""
     if not enabled(settings):
