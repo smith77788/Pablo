@@ -504,7 +504,7 @@ def _group(label: str, strict: bool, gone: list[tuple[str, str]]) -> list[Chunk]
 
 _LOADER_SRC = r"""(function () {
   var W = window, D = document;
-  var M = __LZM__;   // кусок кода → [адрес, строгий, имя[/длина]…]
+  var M = __LZM__;   // кусок кода → [адрес, строгий, строка имён[/длина]]
   var H = __LZH__;   // кусок разметки → [адрес, id контейнера…]
   var I = __LZI__;   // id контейнера → [id внутри…]
   var T = __LZT__;   // слова селекторов, встречающиеся только в отложенной разметке
@@ -582,7 +582,8 @@ _LOADER_SRC = r"""(function () {
     W[n] = f;
   }
   for (var c in M) {
-    for (var i = 2; i < M[c].length; i++) { var p = M[c][i].split('/'); stub(c, p[0], M[c][1], +(p[1] || 0)); OWN[p[0]] = c; }
+    var names = M[c][2] ? M[c][2].split(' ') : [];
+    for (var i = 0; i < names.length; i++) { var p = names[i].split('/'); stub(c, p[0], M[c][1], +(p[1] || 0)); OWN[p[0]] = c; }
     Q.push(c);
   }
   Q = hotFirst(Q, OWN, hot.f);
@@ -727,8 +728,10 @@ def _loader_text() -> str:
 
 def _loader(chunks: list[Chunk], markup: list["Chunk"], ids: dict, toks: list[str]) -> str:
     j = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))  # noqa: E731
-    m = {str(i): [c.url, 1 if c.strict else 0] + [
-        nm + ("/" + str(c.lengths[nm]) if c.lengths.get(nm) else "") for nm in c.names]
+    # Tokenized declaration names are identifiers without spaces or slashes.
+    # Pack each chunk into one string; keep the same name, arity, URL and strict flag.
+    m = {str(i): [c.url, 1 if c.strict else 0, " ".join(
+        nm + ("/" + str(c.lengths[nm]) if c.lengths.get(nm) else "") for nm in c.names)]
         for i, c in enumerate(chunks)}
     h = {"h" + str(i): [c.url] + c.names for i, c in enumerate(markup)}
     return (_loader_text().replace("__LZM__", j(m)).replace("__LZH__", j(h))
