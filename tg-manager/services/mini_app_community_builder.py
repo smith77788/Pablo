@@ -1438,7 +1438,10 @@ def setup_routes(app: web.Application, pool) -> None:
         if d is None:
             return _err("Черновик не найден или уже опубликован", 404)
         if d.get("error"):
-            return _err(d["error"], 503)
+            # Одна причина у redraw_cover — генераторы недоступны; фраза литералом
+            # (test_server_errors_are_russian не пропускает вычисленный текст).
+            return _err("Обложку нарисовать не удалось: бесплатные генераторы сейчас недоступны, "
+                        "попробуйте позже", 503)
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:
