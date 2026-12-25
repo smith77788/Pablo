@@ -165,7 +165,8 @@ async def find_owned_bots(pool, uid, query, exact, state, offset):
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_offset, _page_meta
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, _list_offset, _page_meta
 
     async def find_mine(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -195,8 +196,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Счёт групп и общий итог — в самом ответе: список с потолком,
             # который молчит о нём, выглядел бы всем найденным.
             return _json_resp({"query": d["query"], "groups": d["groups"], "total": d["total"]})
-        except Exception:
+        except Exception as exc:
             log.exception("find_mine uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Поиск по своему хозяйству не выполнен.")
 
     app.router.add_get("/api/miniapp/find", find_mine)

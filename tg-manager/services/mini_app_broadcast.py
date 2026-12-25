@@ -89,7 +89,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
         _safe_fetch, _safe_fetchrow, _text, log,
     )
     from services.security import (
@@ -761,7 +761,7 @@ def setup_routes(app: web.Application, pool) -> None:
             tags=tags, notes=notes)
         if not cid:
             log.error("crm_contact_create uid=%d: контакт не сохранён", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _err("Контакт не сохранён.", 500)
         return _json_resp({"id": cid, "ok": True})
 
     async def crm_contact_delete(request: web.Request) -> web.Response:
