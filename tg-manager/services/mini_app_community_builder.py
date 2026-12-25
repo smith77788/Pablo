@@ -1344,6 +1344,7 @@ def setup_routes(app: web.Application, pool) -> None:
         com = await cb.get_community(pool, uid, cid)
         return _json_resp({"settings": cai.merge_settings(com.get("ai_settings")),
                            "autonomy": cai.AUTONOMY, "kinds": cai.DRAFT_KINDS,
+                           "post_styles": cai.POST_STYLES,
                            "statuses": cai.DRAFT_STATUSES,
                            "drafts": await cai.list_drafts(pool, cid, request.query.get("status", "")),
                            "sources": await cai.list_sources(pool, cid)})
