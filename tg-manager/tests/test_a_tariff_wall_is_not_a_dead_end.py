@@ -35,6 +35,14 @@ def _walls(src):
             if ("тариф" in b.lower() or "Доступно с" in b) and "buttonHtml" not in b]
 
 
+def _plain_walls(src):
+    """Стена, написанная не рамкой, а голой разметкой: кнопки в ней нет вовсе."""
+    out = []
+    for m in re.finditer(r"innerHTML\s*=\s*'<div[^']*тариф[^']*'", src):
+        out.append(m.group(0))
+    return out
+
+
 def test_the_measure_sees_a_wall_without_a_door():
     planted = "UI.alert({severity:'medium', title:'Доступно с тарифа Pro', detail:'нет'});"
     assert _walls(planted), "мерка не видит рамку без кнопки — проверять ей нечем"
@@ -47,8 +55,16 @@ def test_no_tariff_wall_is_left_without_a_button():
         "владельцу некуда нажать")
 
 
+def test_no_tariff_wall_is_written_as_plain_markup():
+    """Та же стена, но голой разметкой: кнопке там взяться неоткуда."""
+    planted = "box.innerHTML = '<div>Доступно с тарифа Enterprise.</div>'"
+    assert _plain_walls(planted), "мерка не видит стену голой разметкой"
+    left = _plain_walls(miniapp_everything())
+    assert not left, f"стена про тариф без кнопки: {left}"
+
+
 def test_the_button_leads_to_the_tariffs_screen():
     src = miniapp_everything()
     assert "async function openBilling(" in src, "экрана тарифов нет"
-    assert src.count("UI.button('Тарифы и оплата', 'openBilling')") >= 2, (
+    assert src.count("UI.button('Тарифы и оплата', 'openBilling')") >= 4, (
         "кнопка ведёт не на экран тарифов")

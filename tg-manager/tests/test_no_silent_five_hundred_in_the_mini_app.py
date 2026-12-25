@@ -65,8 +65,11 @@ def test_no_door_answers_with_the_generic_phrase():
 def test_the_generic_phrase_is_still_the_one_we_mean():
     """Если константу переименуют или перепишут, сторож обязан сломаться
     громко, а не начать проверять пустоту."""
-    api = (SERVICES / "mini_app_api.py").read_text(encoding="utf-8")
-    assert '_INTERNAL_ERROR = "Внутренняя ошибка сервера. Повторите позже."' in api
+    # Источник берём через tests.miniapp_source: прибитый путь к монолиту
+    # ослеп бы при первом же выносе ручки в отдельный модуль.
+    from tests.miniapp_source import api_source
+
+    assert '_INTERNAL_ERROR = "Внутренняя ошибка сервера. Повторите позже."' in api_source()
 
 
 def test_owner_reason_is_the_shared_door():

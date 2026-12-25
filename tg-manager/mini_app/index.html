@@ -1170,8 +1170,13 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    «Готово» уезжали за край без единого намёка, что они есть. Теперь вкладки
    берут ширину по надписи и переносятся на следующую строку: полоса выше на
    один ряд, зато виден весь набор фильтров. */
-.seg:has(> :nth-child(5)){flex-wrap:wrap;row-gap:2px}
-.seg:has(> :nth-child(5)) > .seg-opt{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:20px;max-width:100%;padding-left:10px;padding-right:10px}
+/* Четыре вкладки со значком ломались ПО ПРОБЕЛУ между значком и словом:
+   на «Поиске по прокси» кружок «🔴» оставался на одной строке, а «Мёртвые»
+   уезжало на вторую — вкладка становилась вдвое выше соседних, и полоса
+   выглядела сломанной (снимок обхода 25.12.2026). Четыре вкладки ведут себя
+   как пять: ширина по надписи, перенос рядом, многоточие вместо разрыва. */
+.seg:has(> :nth-child(4)){flex-wrap:wrap;row-gap:2px}
+.seg:has(> :nth-child(4)) > .seg-opt{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:20px;max-width:100%;padding-left:10px;padding-right:10px}
 .seg-opt.on{background:var(--accent-soft-2);color:var(--accent);font-weight:600}
 .seg-btn{flex:1;padding:7px 10px;text-align:center;font-size:var(--fs-md);font-weight:600;color:var(--hint);cursor:pointer;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg2);transition:all .2s var(--ease)}
 .seg-btn.on{background:var(--btn-solid);color:var(--btn-text);border-color:transparent;box-shadow:0 2px 10px rgba(var(--accent-rgb),.25)}

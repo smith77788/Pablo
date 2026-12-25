@@ -210,10 +210,12 @@ function showInfo(msg) {
 // Выбор одного варианта из списка. Родного диалога с вариантами у Telegram
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
-// С какого размера списку нужен поиск: пять-шесть строк видно сразу, и поле
-// над ними только отняло бы место.
-const ASK_CHOICE_FIND_FROM = 8;
 function askChoice(title, options, lifecycle) {
+  // С какого размера списку нужен поиск: пять-шесть строк видно сразу, и поле
+  // над ними только отняло бы место. Объявление живёт ВНУТРИ функции: в
+  // модуле экранов исполняемый при загрузке код запрещён — порядок
+  // подключения снова стал бы важен (tests/test_miniapp_app_modules_load_order).
+  const ASK_CHOICE_FIND_FROM = 8;
   options = options || [];
   return new Promise(res => {
     const bg = document.createElement('div');
