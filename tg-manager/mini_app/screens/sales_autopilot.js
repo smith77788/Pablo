@@ -18,11 +18,18 @@ async function openAutopilot() {
   }
   if (STACK[STACK.length - 1] !== 's-autopilot') push('s-autopilot');
   const body = document.getElementById('s-autopilot-body');
-  if (body) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!body) return;
+  const proof = _editorProof();
+  const read = {};
+  body._apRead = read;
+  const current = () => !!TK && proof === _editorProof() && body._apRead === read &&
+    body === document.getElementById('s-autopilot-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
+    const data = await api('/api/miniapp/sales/autopilot');
+    if (current()) _autopilotRender(data);
   } catch (e) {
-    if (body) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь.', {label: 'Повторить', fn: 'openAutopilot()'});
+    if (current()) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь.', {label: 'Повторить', fn: 'openAutopilot()'});
   }
 }
 
@@ -249,7 +256,11 @@ function _apAgentForm(d) {
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');
   return `<div style="margin:0 16px 10px">
     <div class="field"><label>Как вас представлять</label><input id="apName" maxlength="60" placeholder="Кофейня Анны"></div>
-    <div class="field"><label>Чем занимаетесь, одной строкой</label><input id="apAbout" maxlength="120" placeholder="Свежий кофе с доставкой"></div>
+    <!-- spaAbout, не apAbout: тот id занят полем «Bio / О себе» в окне профиля
+     аккаунта, и при обоих в разметке getElementById отдавал ЧУЖОЕ поле —
+     мастер автопилота читал bio аккаунта вместо того, что ввели здесь.
+     Нашлось обходом вёрстки (ДВА УЗЛА С ОДНИМ id). -->
+    <div class="field"><label>Чем занимаетесь, одной строкой</label><input id="spaAbout" maxlength="120" placeholder="Свежий кофе с доставкой"></div>
     <div class="field"><label>Что ИИ может без вас</label>
       <label class="chk-row"><input type="radio" name="apPreset" value="collect" checked> Отвечать и собирать заявки</label>
       <label class="chk-row"><input type="radio" name="apPreset" value="prices"> Называть цены из прайса бота-продавца</label></div>
@@ -271,7 +282,7 @@ async function apAgentCreate(btn) {
   btn.disabled = true;
   try {
     await api('/api/miniapp/sales/agent-address', { method: 'POST',
-      body: JSON.stringify({ name: val('apName'), about: val('apAbout'), preset: preset, purposes: purposes }) });
+      body: JSON.stringify({ name: val('apName'), about: val('spaAbout'), preset: preset, purposes: purposes }) });
     toast('✅ Адрес готов');
     _autopilotRender(await api('/api/miniapp/sales/autopilot'));
   } catch (e) {

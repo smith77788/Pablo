@@ -1338,11 +1338,15 @@ function cleanerSelectAll(on) {
 function cleanerUpdateBtn() {
   const btn = document.getElementById('cleanerBtn'); if (!btn) return;
   const n = CLEANER_SEL.size;
-  txt('cleanerSelCnt', n ? '· выбрано '+n : '');
+  const over = Math.max(0, n - CLEANER_MAX_ACCS);
+  txt('cleanerSelCnt', n ? '· выбрано ' + num(n)
+      + (over ? ' · это на ' + num(over) + ' больше предела в ' + num(CLEANER_MAX_ACCS) : '') : '');
   const dry = CLEANER_OP!=='read_all_dialogs' && document.getElementById('cleanerDry').checked;
-  btn.disabled = !n;
+  btn.disabled = !n || !!over;
   btn.className = 'btn ' + (dry || CLEANER_OP==='read_all_dialogs' ? 'btn-p' : 'btn-d');
-  btn.textContent = !n ? 'Выберите аккаунты' : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
+  btn.textContent = !n ? 'Выберите аккаунты'
+    : over ? 'Снимите ' + num(over) + ' ' + plural(over, 'аккаунт', 'аккаунта', 'аккаунтов')
+    : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
 }
 
 function cleanerBody() {
@@ -1767,6 +1771,11 @@ async function swarmRole(botId, cluster) {
   } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось сохранить роль бота')); }
 }
 
+async function swarmWeights() {
+  try { (await import('/miniapp/network_routing.js')).openRoutingWeights(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openSwarmMore() { await openSwarm(true); }
 
 async function openSwarm(keep) {
@@ -1785,7 +1794,7 @@ async function openSwarm(keep) {
     if (!rows.length) { txt('swarmList', empty('🐝','Ботов для роя нет',
       'Рой распределяет трафик между ботами по их ролям и результатам — для этого нужен хотя бы один подключённый бот',
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
-    txt('swarmList', rows.map(r=>{
+    txt('swarmList', `<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="swarmWeights()">⚖️ Веса маршрутов</button>` + rows.map(r=>{
       const score = r.score?r.score.toFixed(2).replace('.',','):'—';
       const ctr = r.ctr?(r.ctr*100).toFixed(1).replace('.',',')+'%':'—';
       const cvr = r.conversion_rate?(r.conversion_rate*100).toFixed(1).replace('.',',')+'%':'—';

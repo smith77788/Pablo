@@ -27,7 +27,7 @@ function _cbk() {
   ['dash', '📊 Обзор'], ['deploy', '🚀 Развёртывание'], ['structure', '🧱 Структура'],
   ['templates', '📐 Шаблоны'], ['content', '✍️ Контент-студия'], ['ai', '🤖 ИИ-менеджер'],
   ['agents', '🧑‍💼 Администрация'], ['brain', '🧠 Коллективный разум'],
-  ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
+  ['core', '🏅 Ядро и статусы'], ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
   ['market', '🛒 Маркетплейс'], ['exchange', '🔁 Биржа и сделки'], ['trust', '🔐 Доверие'],
   ['ventures', '🚀 Проекты'],
   ['moderation', '🛡 Модерация'],
@@ -104,6 +104,11 @@ async function cbLoadOverview() {
   const tile = document.getElementById('m-cb-val');
   if (tile) tile.textContent = o.communities.length ? `${o.communities.length} ${plural(o.communities.length, 'сообщество', 'сообщества', 'сообществ')}` : '';
   let h = cbFromLinkCard() + _cbCard(
+    '<div style="font-weight:600;margin-bottom:6px">🧬 Опишите сообщество — соберу и проверю</div>' +
+    _cbHint('Разделы, правила и защита появятся из ваших слов. До создания группы увидите, дойдёт ли каждый участник до своей цели.') +
+    '<textarea id="cbSay" class="inp" rows="3" maxlength="4000" style="margin-top:8px" aria-label="Описание сообщества" placeholder="Клуб предпринимателей: знакомства, вакансии, разборы. Без рекламы"></textarea>' +
+    _cbBtn('Собрать проект', "openSpaces('new', _cbVal('cbSay'))") +
+    _cbBtn('Мои проекты', 'openSpaces()', 'sec')) + _cbCard(
     '<div style="font-weight:600;margin-bottom:6px">Community Builder</div>' +
     _cbHint('Выберите свою группу, примените шаблон — например, Infragram Society — настройте разделы и запустите развёртывание. ' +
             'Бот создаст темы, иконки, описания, стартовые материалы, правила, навигацию, закрепы, приветствие и модерацию. ' +
@@ -135,7 +140,7 @@ function cbWizardMode(m) { CB.wizard.mode = m; CB.wizard.check = null; cbWizardR
 function _cbAddBotLink() {
   const u = (CB.overview || {}).bot_username;
   if (!u) return '';
-  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics';
+  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics+manage_tags';
   return `https://t.me/${encodeURIComponent(u)}?startgroup=cb&admin=${rights}`;
 }
 
@@ -335,6 +340,7 @@ function cbRender() {
     case 'templates': return cbPaneTemplates();
     case 'content': return cbPaneContent();
     case 'ai': return cbPaneAi();
+    case 'core': return cbPaneCore();
     case 'members': return cbPaneMembers();
     case 'graph': return cbPaneGraph();
     case 'agents': return cbPaneAgents();

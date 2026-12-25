@@ -169,6 +169,9 @@ RAW_ALLOWED = {
     ("services/mass_inviter_engine.py", "_revoke_admin"),
     ("services/mass_inviter_engine.py", "invite_by_phones"),
     ("services/account_manager.py", "invite_users_to_channel"),
+    # Прямые приглашения: один человек на запрос, свой журнал событий и пометка
+    # invite_target_log в одной транзакции с «отправляю» (direct_invite/store.py).
+    ("services/direct_invite/telegram.py", "invite"),
     # выдача и снятие прав инвайтерам (не приглашение людей)
     ("services/account_manager.py", "promote_to_admin_ex"),
     # повтор выдачи без анонимности при RIGHT_FORBIDDEN — та же выдача прав

@@ -709,6 +709,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(chat_guard_handler.router)
     # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
+    # Ядро сообщества — раньше общих команд и заявок: чего не обслуживает, отдаёт дальше.
+    from bot.handlers import community_core as community_core_handler
+    dp.include_router(community_core_handler.router)
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
     dp.include_router(community_live_handler.router)

@@ -14,7 +14,7 @@ import pathlib
 from services import operation_retry as R
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_source, source_of
 
 _API = api_source()
 _UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
@@ -112,8 +112,21 @@ def test_single_retry_uses_the_decision_not_a_bare_status_check():
 
 def test_bulk_retry_endpoint_exists_and_is_owner_scoped():
     src = _func_src(_API, "operations_retry_failed")
-    assert "pick_retryable" in src
-    assert "owner_id=$1" in src
+    # 14.12.2026: отбор кандидатов уехал в свою дверь
+    # (`_retry_failed_candidates`), а она уже зовёт `pick_retryable`. Ручка
+    # обязана ходить через эту дверь, а дверь — через общий отбор: иначе
+    # появится вторая копия правила «что можно перезапускать».
+    assert "_retry_failed_candidates(uid)" in src, (
+        "ручка больше не ходит через общий отбор кандидатов")
+    door = _func_src(_API, "_retry_failed_candidates")
+    assert "pick_retryable" in door, (
+        "отбор кандидатов перестал опираться на operation_retry.pick_retryable")
+    # Скоуп владельца переехал в ту же дверь вместе с отбором: ручка передаёт в
+    # неё uid, а запрос внутри двери берёт владельца. Искать `owner_id=$1` в
+    # теле ручки — значит требовать копию запроса там, где её быть не должно.
+    assert "_retry_failed_candidates(uid)" in src
+    assert "oq.owner_id=$1" in door, (
+        "отбор кандидатов на повтор перестал скоупиться по владельцу")
     # ОКНО ИДЕМПОТЕНТНОСТИ ЗДЕСЬ НУЖНО — прежнее требование было обратным и
     # опиралось на рассуждение, которое больше не верно: «повтор это намеренно
     # та же операция с теми же params, окно приняло бы его за двойной тап».
@@ -144,7 +157,7 @@ def test_bulk_retry_reports_skipped_instead_of_failing_silently():
 
 
 def test_ui_shows_retry_for_incomplete_done_and_offers_bulk():
-    assert "function opCanRetry" in _UI
+    assert "function opCanRetry(o)" in source_of("opCanRetry")
     assert "opCanRetry(o)" in _UI
     assert "retryAllFailed" in _UI
     # Старое условие «только failed / mass_publish» в списке операций ушло.

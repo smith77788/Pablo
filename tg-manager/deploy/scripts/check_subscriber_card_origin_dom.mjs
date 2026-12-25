@@ -376,6 +376,8 @@ for(const width of [320,390]){
     await list.getByText('Fixture Beta').click();const b=await next();
     assert.deepEqual([a.body,b.body],[{bot_id:101,user_id:11},{bot_id:101,user_id:22}]);
     await b.reply({ok:true,contact_id:UUID_B});await a.reply({ok:true,contact_id:UUID_A});
+    // Карточка открывается, когда дойдёт ответ, а не через 100 мс: на занятой машине это дольше.
+    for(let i=0;i<50&&!opened.length;i++) await p.waitForTimeout(100);
     await p.waitForTimeout(100);
     assert.deepEqual(opened,[UUID_B]);
     assert.deepEqual(writes,[]);

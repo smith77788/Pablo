@@ -773,6 +773,7 @@ async function deleteGhost(id, _el) {
 function _ghostBulkRender(profiles) {
   const box = document.getElementById('ghostBulk'); if (!box) return;
   const on = profiles.filter(p=>p.enabled).length, off = profiles.length - on;
+  GHOST_BULK_ON = on;
   if (profiles.length < 2) { box.style.display = 'none'; return; }
   box.style.display = 'flex';
   txt('ghostBulk', (on ? `<button class="btn btn-s" style="flex:1;font-size:var(--fs-md)" onclick="ghostBulkToggle(false)">⏸ Выключить всех (${on})</button>` : '')
@@ -780,7 +781,13 @@ function _ghostBulkRender(profiles) {
 }
 
 async function ghostBulkToggle(enabled) {
-  if (!enabled && !await askConfirm('Выключить призрака на всех аккаунтах? Настройки сохранятся, включить можно так же одной кнопкой.')) return;
+  // Число стоит на кнопке, а подтверждение говорило «на всех аккаунтах»: на
+  // флоте, где призрак включён у двух из сорока, это читается как «у сорока».
+  const _gn = Number(GHOST_BULK_ON || 0);
+  if (!enabled && !await askConfirm((_gn
+      ? `Выключить призрака на ${num(_gn)} ${plural(_gn,'аккаунте','аккаунтах','аккаунтах')}?`
+      : 'Выключить призрака на всех аккаунтах?')
+    + ' Настройки сохранятся, включить можно так же одной кнопкой.')) return;
   try {
     const r = await api('/api/miniapp/ghost/bulk_toggle', {method:'PUT', body:JSON.stringify({enabled})});
     toast((enabled ? '▶️ Включено: ' : '⏸ Выключено: ') + num(r.changed||0));
@@ -938,6 +945,11 @@ function openRegCheckMore() {
   return _loadRegCheckHistory(history, true);
 }
 
+async function regFollows() {
+  try { (await import('/miniapp/entity_follows.js')).openFollows(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openRegCheck() {
   push('s-regcheck');
   const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
@@ -981,7 +993,7 @@ async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
       : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
-    txt('regCheckList', rendered);
+    txt('regCheckList', '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="regFollows()">📌 За кем слежу</button>' + rendered);
     txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;
@@ -1047,6 +1059,15 @@ function _regCheckRow(c) {
     + range
     + (extra.length ? '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">'
         + extra.join(' · ') + '</div>' : '')
+    // Дверь к наблюдению: id и тип объекта в строке уже есть, поэтому
+    // наблюдение ставится без повторного разбора ссылки. В боте такая кнопка
+    // была с самого начала, в мини-аппе — нет, и список наблюдения тоже.
+    + '<div style="display:flex;gap:6px;margin-top:8px">'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:var(--fs-sm)" onclick="fwFollow('
+    + Number(c.entity_id) + ", '" + escJs(String(c.entity_name || c.username || c.entity_id))
+    + '\')">📌 Следить</button>'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:var(--fs-sm)" onclick="openFollows()">👀 Наблюдение</button>'
+    + '</div>'
     + '</div>';
 }
 
@@ -1197,6 +1218,11 @@ async function openDmReport(id) {
       <div class="kpi-card"><div class="kpi-val" style="color:${left?'var(--orange)':'var(--hint)'}">${
         tot ? num(left) : '—'}</div><div class="kpi-lbl">Осталось</div></div>
     </div>`;
+    // Кампания, начатая до исправления журнала: часть получателей без id
+    // записана без имени — сервер объясняет это словами.
+    if (d.legacy_note) {
+      h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
+    }
     if (!_DMR_STATUSES.length) {
       h += empty('📭','Отправок ещё не было','Отчёт заполнится, как только кампания начнёт отправлять');
     } else {
@@ -1537,6 +1563,13 @@ async function submitWarmup() {
   }
   const ids = [...document.getElementById('warmupAccSel').selectedOptions].map(o=>parseInt(o.value)).filter(Boolean);
   if (!ids.length) { errEl.textContent='Выберите аккаунт'; return; }
+  // Сервер (`_WARMUP_MANY_MAX`) отбивает ВЕСЬ запрос, если выбрано больше:
+  // без этой проверки владелец узнавал о пределе уже после отбора.
+  if (ids.length > WARMUP_MANY_MAX) {
+    errEl.textContent = 'За раз — не больше ' + num(WARMUP_MANY_MAX)
+      + ' аккаунтов. Сейчас их ' + num(ids.length) + '.';
+    return;
+  }
   const payload = ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
   Object.assign(payload, {plan_type, profile_type, niche});
   if (custom_channels) payload.custom_channels = custom_channels;

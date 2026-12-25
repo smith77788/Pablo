@@ -53,7 +53,7 @@ async function _ldLoad(view = _ldView) {
   const seq = ++view.seq, editorScope = view.scope;
   const editorActive = () => _ldActive(view) && seq === view.seq;
   try {
-    const d = await api('/api/miniapp/leads', {editorScope, editorActive});
+    const d = await api('/api/miniapp/leads/desk', {editorScope, editorActive});
     if (!editorActive()) return;
     const title = document.getElementById('ldTplTitle')?.value;
     const body = document.getElementById('ldTplBody')?.value;

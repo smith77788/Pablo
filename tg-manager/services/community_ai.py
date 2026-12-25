@@ -754,6 +754,13 @@ async def run_loop(pool: asyncpg.Pool, interval: float = 600.0) -> None:
             raise
         except Exception:  # noqa: BLE001
             log.exception("community_ai.agents_tick")
+        try:
+            from services import community_core
+            await community_core.run_tick(pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("community_ai.core_tick")
         await asyncio.sleep(interval)
 
 

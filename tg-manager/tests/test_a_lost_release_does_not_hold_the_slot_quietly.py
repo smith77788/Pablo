@@ -329,9 +329,6 @@ SELF_REPAIRING = {
     "shutdown":
         "возврат при остановке процесса: не записали — поднимет "
         "`_reset_stale_running` при старте",
-    "recover":
-        "error_recovery: сброс зависшей 'running' → 'pending'; условие на "
-        "'running' не даёт поднять закрытую, а потерю подберёт сторож зависших",
     "_queue_recovery":
         "recovery_engine: та же форма, что и выше, и та же страховка",
     "_dead_letter_op":
