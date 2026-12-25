@@ -205,14 +205,25 @@ async def make_cover(pool, com: dict[str, Any], title: str, body: str) -> str:
 
 
 def strip_cover(body: str) -> str:
-    """Убрать обложку из начала тела (первая непустая строка-картинка)."""
+    """Убрать обложку (первую строку-картинку, где бы она ни стояла)."""
     lines = (body or "").split("\n")
-    i = next((n for n, x in enumerate(lines) if x.strip()), None)
-    if i is not None and re.fullmatch(r"!\[[^\]\n]*\]\(https?://\S+\)", lines[i].strip()):
-        lines = lines[i + 1:]
-    return "\n".join(lines).lstrip("\n")
+    i = next((n for n, x in enumerate(lines)
+              if re.fullmatch(r"!\[[^\]\n]*\]\(https?://\S+\)", x.strip())), None)
+    if i is None:
+        return body or ""
+    del lines[i]
+    if 0 < i < len(lines) and not lines[i - 1].strip() and not lines[i].strip():
+        del lines[i]          # не оставлять двойной пустой строки на месте картинки
+    return "\n".join(lines).strip("\n")
 
 
 def with_cover(body: str, url: str) -> str:
-    """Поставить обложку первой строкой тела (после строки-дубля заголовка нет)."""
-    return f"{cover_line(url)}\n\n{body}" if url and not has_cover(body) else body
+    """Поставить обложку под вступлением: заголовок → вступление → картинка →
+    остальной текст, как в постах каналов. Тело из одного абзаца — картинка сверху."""
+    if not url or has_cover(body):
+        return body
+    lines = (body or "").strip("\n").split("\n")
+    gap = next((n for n, x in enumerate(lines) if not x.strip()), None)
+    if gap is None:
+        return f"{cover_line(url)}\n\n{body}"
+    return "\n".join(lines[:gap] + ["", cover_line(url)] + lines[gap:])

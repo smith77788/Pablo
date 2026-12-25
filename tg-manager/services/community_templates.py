@@ -38,6 +38,28 @@ MAX_POSTS_PER_SECTION = 8
 # createForumTopic(icon_color). Любое другое Telegram отбивает.
 TOPIC_COLORS = (0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2, 0xFB6F5F)
 
+# Иконки тем Telegram берутся только из его набора (getForumTopicIconStickers).
+# Если эмодзи раздела в наборе нет, пробуем близкие по смыслу — иначе тема
+# остаётся цветным кружком с эмодзи в названии. Меняя таблицу, меняйте и
+# TOPIC_ICONS_VERSION: развёртывание обновит иконки уже созданных тем.
+TOPIC_ICONS_VERSION = "icons-2"
+TOPIC_ICON_FALLBACK: dict[str, tuple[str, ...]] = {
+    "📌": ("📝", "❗", "📣"), "🤝": ("💬", "🗣", "👥"), "📊": ("📈", "📉"),
+    "🌐": ("🌍", "🌎", "🔗", "💻"), "⚙": ("🛠", "🔧", "💻"), "🛒": ("🛍", "💰"),
+    "🧠": ("📚", "💡", "🎓"), "🔬": ("🧪", "🔭"), "🛡": ("🔒", "👮", "⚠"),
+    "📢": ("📣", "📰"), "💼": ("💰", "📁"), "📈": ("🔝", "📉"), "💡": ("⚡",),
+    "🏆": ("⭐", "👑"), "🔍": ("🔎",), "🔎": ("🔍",), "📅": ("📆", "🗓"),
+    "📚": ("📝", "🎓"), "❓": ("⁉", "🗣"), "✍": ("📝",), "🛟": ("🆘", "❓", "💬"),
+    "🗳": ("🗣", "💬"), "🆘": ("❗", "❓"), "🚀": ("🔥", "⚡", "🔝"), "⭐": ("🏆", "❤"),
+    "💎": ("💰",), "💬": ("🗣",), "🤖": ("💻",), "💰": ("💸", "💎"),
+}
+
+
+def topic_icon_candidates(emoji: str) -> list[str]:
+    """Эмодзи раздела и близкие к нему — в порядке предпочтения (без VS16)."""
+    e = (emoji or "").replace("\ufe0f", "")
+    return [e, *TOPIC_ICON_FALLBACK.get(e, ())] if e else []
+
 _KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
 PERMISSION_KEYS = (
@@ -136,7 +158,7 @@ _SOCIETY_RULES = """
 """.strip()
 
 _SOCIETY_WELCOME_TEXT = """
-👋 {name}, добро пожаловать в Infragram Society!
+👋 {username}, добро пожаловать в Infragram Society!
 
 Это сообщество практиков **Telegram-инфраструктуры**: сетки каналов, чаты, боты, SMM-панели и трафик.
 """.strip()
@@ -710,7 +732,7 @@ def _basic_rules(name: str, extra: list[str] | None = None) -> str:
 
 
 def _basic_welcome(name: str, first_step: str) -> dict[str, Any]:
-    return {"enabled": True, "text": f"👋 {{name}}, добро пожаловать в «{name}»!",
+    return {"enabled": True, "text": f"👋 {{username}}, добро пожаловать в «{name}»!",
             "steps_title": "Обязательно для новых участников",
             "steps": ["Прочитайте правила — они закреплены в первом разделе.", first_step],
             "footer": "Команды: /me — профиль, /find — найти участника, /kb — база знаний, /help — все команды.",

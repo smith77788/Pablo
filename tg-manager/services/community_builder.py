@@ -365,7 +365,8 @@ def build_items(cfg: dict[str, Any], avatar_digest: str = "") -> list[Item]:
     for s in _sections(cfg):
         title = ct.topic_title(s)
         items.append(Item(f"topic:{s['key']}", "topic", "topics", f"Раздел {title}",
-                          _hash(title, s.get("emoji"), s.get("icon_color"), s.get("general")),
+                          _hash(title, s.get("emoji"), s.get("icon_color"), s.get("general"),
+                                ct.TOPIC_ICONS_VERSION),
                           {"section": s}))
         items.append(Item(f"topic_state:{s['key']}", "topic_state", "topics",
                           f"{title}: {'только админы пишут' if s.get('closed') else 'открыт для участников'}",
@@ -789,7 +790,7 @@ async def _topic_icon(tg, hooks: Hooks, icons: dict[str, str] | None, emoji: str
                     icons.setdefault(e, st["custom_emoji_id"])
         except TgError:
             pass
-    return icons.get((emoji or "").replace("️", ""), ""), icons
+    return next((icons[e] for e in ct.topic_icon_candidates(emoji) if e in icons), ""), icons
 
 
 async def _apply_item(pool, tg, it: Item, *, com, cfg, chat_id: int, ledger, threads,

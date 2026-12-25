@@ -31,7 +31,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
                            Message)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from services.community_welcome import send_welcome
+from services.community_welcome import greet
 
 from bot.callbacks import GuardCb, BmCb
 from services import chat_guard as cg, join_check
@@ -338,7 +338,7 @@ async def _on_newcomers(message: Message, bot: Bot, pool: asyncpg.Pool,
             await _start_captcha(message, bot, pool, settings, u)
         else:
             if settings.get("welcome_text"):
-                await _greet_one(message, bot, settings, u)
+                await _greet_one(message, bot, settings, u, pool)
             if settings.get("newbie_restrict"):
                 await _restrict_newbie(bot, message.chat.id, u.id, settings)
 
@@ -353,7 +353,7 @@ async def _start_captcha(message: Message, bot: Bot, pool: asyncpg.Pool,
         # Нет прав ограничивать → капча бессмысленна, просто приветствуем.
         log_exc_swallow(log, "guard: captcha mute")
         if settings.get("welcome_text"):
-            await _greet_one(message, bot, settings, user)
+            await _greet_one(message, bot, settings, user, pool)
         return
     name = html.escape(user.full_name or (f"@{user.username}" if user.username else "друг"))
     timeout = int(settings.get("captcha_timeout") or 120)
@@ -384,18 +384,14 @@ async def _restrict_newbie(bot: Bot, chat_id: int, uid: int, settings: dict) -> 
         log_exc_swallow(log, "guard: newbie restrict")
 
 
-async def _greet_one(message: Message, bot: Bot, settings: dict, user) -> None:
-    """Отправить приветствие одному новичку (плейсхолдеры {name}/{chat})."""
-    tpl = str(settings.get("welcome_text") or "")
-    if not tpl:
-        return
-    name = html.escape(user.full_name or (f"@{user.username}" if user.username else "друг"))
-    text = tpl.replace("{name}", name).replace(
-        "{chat}", html.escape(message.chat.title or "чат"))
+async def _greet_one(message: Message, bot: Bot, settings: dict, user, pool=None) -> None:
+    """Отправить приветствие одному новичку ({username}/{name}/{chat})."""
     try:
-        sent = await send_welcome(bot, message.chat.id, text, settings)
+        sent = await greet(bot, message.chat.id, user, message.chat.title, settings, pool)
     except Exception:
         log_exc_swallow(log, "guard: welcome send")
+        return
+    if sent is None:
         return
     ttl = int(settings.get("welcome_ttl") or 0)
     if ttl > 0:
@@ -433,37 +429,31 @@ async def cb_captcha(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
     await callback.answer("Спасибо! Доступ открыт.")
     # Приветствие — после успешной капчи.
     if settings.get("welcome_text"):
-        name = html.escape(callback.from_user.full_name or "друг")
-        text = str(settings["welcome_text"]).replace("{name}", name).replace(
-            "{chat}", html.escape((callback.message.chat.title
-                                   if callback.message else "") or "чат"))
         try:
-            sent = await send_welcome(bot, chat_id, text, settings)
+            sent = await greet(bot, chat_id, callback.from_user,
+                               callback.message.chat.title if callback.message else "", settings, pool)
             ttl = int(settings.get("welcome_ttl") or 0)
-            if ttl > 0:
+            if sent and ttl > 0:
                 spawn(_delete_later(bot, chat_id, sent.message_id, ttl))
         except Exception:
             log_exc_swallow(log, "guard: post-captcha welcome")
 
 
 async def _greet_newcomers(message: Message, bot: Bot, settings: dict) -> None:
-    """Отправить приветствие новичкам с плейсхолдерами {name}/{chat}."""
+    """Отправить приветствие новичкам ({username}/{name}/{chat})."""
     tpl = str(settings.get("welcome_text") or "")
     if not tpl:
         return
     for u in (message.new_chat_members or []):
         if getattr(u, "is_bot", False):
             continue
-        name = html.escape(u.full_name or (f"@{u.username}" if u.username else "друг"))
-        text = tpl.replace("{name}", name).replace(
-            "{chat}", html.escape(message.chat.title or "чат"))
         try:
-            sent = await send_welcome(bot, message.chat.id, text, settings)
+            sent = await greet(bot, message.chat.id, u, message.chat.title, settings)
         except Exception:
             log_exc_swallow(log, "guard: welcome send")
             continue
         ttl = int(settings.get("welcome_ttl") or 0)
-        if ttl > 0:
+        if sent and ttl > 0:
             spawn(_delete_later(bot, message.chat.id, sent.message_id, ttl))
 
 
@@ -803,7 +793,7 @@ def _panel_text(s: dict) -> str:
     lines.append(f"🤬 Стоп-слов: <b>{len(sw)}</b> — команда "
                  "<code>/stopword добавить|удалить|список слово</code>.")
     lines.append("👋 Приветствие: " + ("<b>задано</b>" if s.get("welcome_text") else
-                 "<i>нет</i> — <code>/welcome текст</code> ({name}, {chat})"))
+                 "<i>нет</i> — <code>/welcome текст</code> ({username}, {name}, {chat})"))
     return "\n".join(lines)
 
 
@@ -1010,7 +1000,7 @@ async def cb_how(callback: CallbackQuery, bot: Bot, pool: asyncpg.Pool) -> None:
         "• <code>/kick</code> — удалить из чата\n"
         "• <code>/warn</code> · <code>/unwarn</code> — предупреждения\n"
         "• <code>/del</code> — удалить сообщение\n"
-        "• <code>/welcome текст</code> — приветствие ({name}, {chat})",
+        "• <code>/welcome текст</code> — приветствие ({username}, {name}, {chat})",
         parse_mode="HTML", reply_markup=kb.as_markup())
 
 

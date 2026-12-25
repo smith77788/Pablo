@@ -9,6 +9,7 @@ import re
 
 from services import community_post_format as pf
 from services import community_welcome as cw
+from services import community_templates as ct
 
 LEGACY = """👋 {name}, добро пожаловать в Infragram Society!
 
@@ -24,7 +25,7 @@ LEGACY = """👋 {name}, добро пожаловать в Infragram Society!
 
 def test_legacy_single_field_is_split_into_fields():
     w = cw.normalize({"enabled": True, "text": LEGACY, "ttl": 20})
-    assert w["text"] == "👋 {name}, добро пожаловать в Infragram Society!\n\nЭто сообщество практиков Telegram-инфраструктуры."
+    assert w["text"] == "👋 {username}, добро пожаловать в Infragram Society!\n\nЭто сообщество практиков Telegram-инфраструктуры."
     assert w["steps_title"] == "С чего начать"
     assert w["steps"] == ["Прочитайте правила в 📌 Headquarters.", "Представьтесь в 🤝 Networking.",
                           "Заполните профиль командой /me."]
@@ -42,7 +43,7 @@ def test_text_without_steps_stays_intact():
 
 def test_requirements_are_highlighted_in_the_message():
     h = cw.render_html(cw.normalize({"text": LEGACY}))
-    assert h.startswith("<b>👋 {name}, добро пожаловать в Infragram Society!</b>")
+    assert h.startswith("<b>👋 {username}, добро пожаловать в Infragram Society!</b>")
     assert "<b>📋 С чего начать:</b>\n<blockquote>1️⃣ Прочитайте правила" in h
     assert "3️⃣ Заполните профиль командой /me.</blockquote>" in h
     assert h.rstrip().endswith("все команды.</i>")
@@ -70,7 +71,6 @@ def test_buttons_resolve_to_topics_and_skip_missing_sections():
 
 
 def test_templates_ship_structured_welcome():
-    from services import community_templates as ct
     for t in ct.builtin_templates():
         w = ct.validate_config(t)["welcome"]
         assert w["steps"], t["key"]
@@ -98,7 +98,7 @@ def test_chat_guard_sends_buttons_under_welcome():
     assert sent["reply_markup"] is None
     # Обработчик «Охраны чатов» шлёт приветствие только через этот помощник.
     src = open("bot/handlers/chat_guard.py", encoding="utf-8").read()
-    assert src.count("await send_welcome(") == 3
+    assert src.count("await greet(") == 3
 
 
 def test_builder_messages_get_bold_titles_and_labels():
@@ -145,3 +145,118 @@ def test_builder_messages_are_sent_and_edited_as_html():
     (m1, p1), (m2, p2) = calls
     assert m1 == "sendMessage" and p1["parse_mode"] == "HTML" and p1["text"] == "<b>Правила</b>\n\nТекст &lt;x&gt;"
     assert m2 == "editMessageText" and p2["parse_mode"] == "HTML"
+
+
+def _user(uid=7, username="", full_name="Анна <Б>"):
+    from types import SimpleNamespace
+    return SimpleNamespace(id=uid, username=username, full_name=full_name, first_name=full_name)
+
+
+def test_username_placeholder_makes_members_findable():
+    """{username} — @ник: по нему новичка находят поиском в истории чата.
+    Без ника — упоминание по id с именем, оно тоже ведёт в профиль."""
+    tpl = "<b>👋 {username}, добро пожаловать в {chat}!</b> {name}"
+    assert cw.fill(tpl, _user(username="anna_b"), "Society") == \
+        "<b>👋 @anna_b, добро пожаловать в Society!</b> Анна &lt;Б&gt;"
+    assert cw.fill(tpl, _user(), "") == \
+        '<b>👋 <a href="tg://user?id=7">Анна &lt;Б&gt;</a>, добро пожаловать в чат!</b> Анна &lt;Б&gt;'
+
+
+def test_template_greeting_switches_to_username_once():
+    assert cw.normalize({"text": "👋 {name}, привет!", "steps": []})["text"] == "👋 {username}, привет!"
+    # {name} в другом месте текста — выбор владельца, не трогаем.
+    assert cw.normalize({"text": "Привет! Рады, {name}.", "steps": []})["text"] == "Привет! Рады, {name}."
+    assert all("{name}" not in cw.normalize(t["config"]["welcome"] if "config" in t else t["welcome"])["text"]
+               for t in (ct.builtin(x["key"]) for x in ct.builtin_templates()))
+
+
+def test_chat_guard_fills_placeholders_in_one_place():
+    src = open("bot/handlers/chat_guard.py", encoding="utf-8").read()
+    assert '.replace("{name}"' not in src and "send_welcome" not in src
+
+
+def test_topic_icon_falls_back_to_a_similar_telegram_icon():
+    """Эмодзи раздела нет в наборе иконок Telegram — берём близкую по смыслу,
+    а не оставляем цветной кружок. Только из того, что вернул Telegram."""
+    import asyncio
+
+    from services import community_builder as cb
+
+    class Tg:
+        async def call(self, method, **_p):
+            assert method == "getForumTopicIconStickers"
+            return [{"emoji": "📣", "custom_emoji_id": "111"}, {"emoji": "🔎", "custom_emoji_id": "222"}]
+
+    async def go():
+        icons = None
+        got = []
+        for e in ("📢", "🔍", "🛟", "📣"):
+            icon, icons = await cb._topic_icon(Tg(), None, icons, e)
+            got.append(icon)
+        return got
+    assert asyncio.run(go()) == ["111", "222", "", "111"]
+    assert ct.topic_icon_candidates("⚙️")[0] == "⚙"
+
+
+def test_ai_posts_get_links_to_deployed_sections_only():
+    import asyncio
+
+    from services import community_ai as cai
+
+    class Pool:
+        async def fetch(self, _sql, _cid):
+            return [{"item_key": "topic:market", "tg_thread_id": 5}, {"item_key": "topic:bots", "tg_thread_id": 7}]
+
+    com = {"id": 1, "tg_chat_id": -1001234, "chat_info": {"username": "society"},
+           "config": {"sections": [{"key": "market", "emoji": "📊", "title": "Рынок", "purpose": "Цены и спрос"},
+                                   {"key": "bots", "emoji": "🤖", "title": "Боты", "description": "Готовые боты"},
+                                   {"key": "jobs", "emoji": "💼", "title": "Работа", "purpose": "Вакансии"}]}}
+    links = asyncio.run(cai.section_links(Pool(), com, skip="bots"))
+    # «Работа» ещё не создана в группе, «Боты» — текущий раздел поста.
+    assert links == [("📊 Рынок", "Цены и спрос", "https://t.me/society/5")]
+    assert asyncio.run(cai.section_links(Pool(), {**com, "tg_chat_id": None})) == []
+
+
+
+def test_builder_group_greets_with_current_settings_not_the_old_copy():
+    """Баг 25.12: после выкладки нового вида новички Society получали старое
+    простое приветствие — «Охрана чатов» слала копию, сохранённую прошлым
+    развёртыванием. Теперь для группы конструктора берутся текущие настройки."""
+    import asyncio
+
+    from services import community_builder as cb
+
+    legacy = ("👋 {name}, добро пожаловать в Infragram Society!\n\nС чего начать:\n"
+              "1. Прочитайте правила.\n2. Представьтесь.\n\nКоманды: /find, /help.")
+    com = {"id": 3, "chat_info": {}, "config": {"welcome": {"enabled": True, "text": legacy}}}
+    sent = {}
+
+    class Bot:
+        async def send_message(self, chat_id, text, **kw):
+            sent.update(chat_id=chat_id, text=text, **kw)
+            return "msg"
+
+    async def by_chat(_pool, chat_id):
+        return com if chat_id == -100123 else None
+
+    async def threads(_pool, _cid):
+        return {"hq": 11, "networking": 12}
+
+    old = {"welcome_text": "старый простой текст {name}", "welcome_buttons": []}
+    mp = __import__("pytest").MonkeyPatch()
+    mp.setattr(cb, "community_by_chat", by_chat)
+    mp.setattr(cb, "section_threads", threads)
+    try:
+        assert asyncio.run(cw.greet(Bot(), -100123, _user(username="bino"), "Society", old, pool=object())) == "msg"
+        assert sent["text"].startswith("<b>👋 @bino, добро пожаловать в Infragram Society!</b>")
+        assert "<blockquote>1️⃣ Прочитайте правила." in sent["text"]
+        assert [b.text for row in sent["reply_markup"].inline_keyboard for b in row] == ["📌 Правила", "🤝 Представиться"]
+        # Чат не из конструктора — как раньше, по настройкам «Охраны чатов».
+        asyncio.run(cw.greet(Bot(), -5, _user(), "Чат", old, pool=object()))
+        assert sent["text"] == "старый простой текст Анна &lt;Б&gt;"
+        # Приветствие выключено в конструкторе — не шлём ничего.
+        com["config"]["welcome"]["enabled"] = False
+        sent.clear()
+        assert asyncio.run(cw.greet(Bot(), -100123, _user(), "S", old, pool=object())) is None and not sent
+    finally:
+        mp.undo()
