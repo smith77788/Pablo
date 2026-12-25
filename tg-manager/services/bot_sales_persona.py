@@ -2014,22 +2014,27 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
                   count(*) FILTER (WHERE handed_off) AS handoffs
            FROM bot_sales_dialogs WHERE persona_id=$1 AND owner_id=$2""",
         persona_id, owner_id)
+    from services.order_status import IN_SQL as _PAID_IN
     o = await pool.fetchrow(
-        """SELECT count(*) AS total,
-                  count(*) FILTER (WHERE status IN ('confirmed','shipping','done')) AS confirmed,
-                  COALESCE(SUM(total_cents) FILTER (WHERE status IN ('confirmed','shipping','done')),0) AS revenue
-           FROM bot_sales_orders WHERE persona_id=$1 AND owner_id=$2""",
+        f"""SELECT count(*) AS total,
+                   count(*) FILTER (WHERE status IN {_PAID_IN}) AS confirmed,
+                   COALESCE(SUM(total_cents) FILTER (WHERE status IN {_PAID_IN}),0) AS revenue
+            FROM bot_sales_orders WHERE persona_id=$1 AND owner_id=$2""",
         persona_id, owner_id)
     # Выручка складывается ПО ВАЛЮТАМ: у каждого заказа своя (`currency`), и
     # одно «итого» из рублей с долларами — красивое и неверное число. Тот же
     # разрыв был у воронки сделок (`pipeline()` отдаёт `by_currency`).
+    # Состояния — ТЕ ЖЕ, что в счёте подтверждённых заказов выше. Раньше здесь
+    # спрашивалось только подтверждённое, и заказы, уехавшие в «в пути» и
+    # «выполнен», в выручку не попадали: экран писал конверсию 15% и выручку
+    # ноль у работающего менеджера.
     cur = await pool.fetch(
-        """SELECT COALESCE(NULLIF(currency,''),'USD') AS currency,
-                  count(*) AS orders,
-                  COALESCE(SUM(total_cents),0) AS revenue
-           FROM bot_sales_orders
-          WHERE persona_id=$1 AND owner_id=$2 AND status='confirmed'
-          GROUP BY 1 ORDER BY 3 DESC""",
+        f"""SELECT COALESCE(NULLIF(currency,''),'USD') AS currency,
+                   count(*) AS orders,
+                   COALESCE(SUM(total_cents),0) AS revenue
+            FROM bot_sales_orders
+           WHERE persona_id=$1 AND owner_id=$2 AND status IN {_PAID_IN}
+           GROUP BY 1 ORDER BY 3 DESC""",
         persona_id, owner_id)
     by_currency = [{"currency": str(r["currency"]),
                     "orders": int(r["orders"] or 0),
