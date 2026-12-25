@@ -117,7 +117,7 @@ async def classify(messages: list[dict], *, owner_id: Optional[int] = None) -> d
         "цену или скидку), complaint (жалоба, возврат, недоволен), question "
         "(другой вопрос), other (остальное).\n\n" + _DATA_NOTE + "\n\n"
         "Разговор:\n" + _transcript(messages, limit=8, chars=2500))
-    raw = await ai_gateway.complete(prompt, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(prompt, local_only=True, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=10, temperature=0)
     intent = parse_intent(raw)
     by = "model"
@@ -168,7 +168,7 @@ async def draft_reply(messages: list[dict], *, owner_id: Optional[int] = None,
     r = await ai_gateway.chat(
         [{"role": "system", "content": system},
          {"role": "user", "content": "Разговор:\n" + _transcript(messages)}],
-        task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
+        local_only=True, task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
         temperature=0.5)
     if not r.text:
         return {"draft": None, "reason": _reason(r)}
@@ -187,7 +187,7 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None) -> 
     r = await ai_gateway.chat(
         [{"role": "system", "content": system},
          {"role": "user", "content": "Разговор:\n" + _transcript(messages, limit=60, chars=9000)}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
     if not r.text:
         return {"summary": None, "reason": _reason(r)}
@@ -195,6 +195,8 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None) -> 
 
 
 def _reason(r: ai_gateway.AiReply) -> str:
+    if getattr(r, "privacy_blocked", False):
+        return "Локальная модель недоступна; переписка не передаётся внешнему ИИ. Можно ответить вручную."
     if r.limited:
         return "Дневной лимит ИИ по тарифу исчерпан — обновится завтра"
     if not r.providers:
