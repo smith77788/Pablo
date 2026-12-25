@@ -72,6 +72,7 @@ from bot.handlers import net_broadcast as net_bc_handler
 from bot.handlers import network_bulk as net_bulk_handler
 from bot.handlers import ranking as ranking_handler
 from bot.handlers import accounts as accounts_handler
+from bot.handlers import keep_online as keep_online_handler
 from bot.handlers import referral as referral_handler
 from bot.handlers import channel_ops as channel_ops_handler
 from bot.handlers import admin as admin_handler
@@ -697,6 +698,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     from bot.handlers import budget_radar as budget_radar_handler
     dp.include_router(budget_radar_handler.router)
     dp.include_router(accounts_handler.router)
+    dp.include_router(keep_online_handler.router)
     dp.include_router(referral_handler.router)
     dp.include_router(channel_ops_handler.router)
     dp.include_router(health_handler.router)
@@ -1640,6 +1642,10 @@ async def main() -> None:
             _resilient("shadowban_monitor", shadowban_monitor.run, pool, bot)
         )
         _spawn(_resilient("op_worker", op_worker.run, pool, bot))
+        # «Держать в сети» по режимам владельца — в том же процессе, что и
+        # op_worker: общее подключение аккаунта живёт в процессе.
+        from services import keep_online as _keep_online
+        _spawn(_resilient("keep_online", _keep_online.run, pool, bot))
         _spawn(
             _resilient("behavioral_engine", behavioral_engine.run, pool, bot)
         )

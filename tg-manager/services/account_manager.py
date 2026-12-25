@@ -275,6 +275,24 @@ class _HealthTransportHold:
         self.retry_at = 0.0
 
 
+async def _yield_soft_hold(key: str) -> bool:
+    """Попросить «держать в сети» отпустить сессию. True — сессия свободна.
+
+    Держатель присутствия держит общее подключение часами, а проверка здоровья
+    и переподключение без общего режима идут ОТДЕЛЬНЫМ подключением на
+    мьютексе сессии. Без уступки они навсегда получали бы «сессия занята».
+    Никогда не бросает: сбой здесь — это просто «занято», как раньше.
+    """
+    try:
+        from services import shared_sessions as _shared
+        return await _shared.yield_soft(key)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.debug("yield_soft failed", exc_info=True)
+        return False
+
+
 class SessionBusyError(ConnectionError):
     """Сессия уже держится другим подключением — временно недоступна.
 
@@ -2246,7 +2264,14 @@ async def connect_client(session_string: str = "", device: dict | None = None,
     _skey = _session_key(session_string, device)
     _wait_budget = _SESSION_ACQUIRE_WAIT_S if retry_auth_dup else 0.0
     _waited = 0.0
+    _yield_asked = False
     while not _try_acquire_session(_skey):
+        if not _yield_asked:
+            # Сессию держит только «держать в сети» — он уступает отдельному
+            # подключению сразу, а не заставляет ждать (services/keep_online).
+            _yield_asked = True
+            if await _yield_soft_hold(_skey):
+                continue
         if _waited >= _wait_budget:
             raise SessionBusyError(
                 f"acc={(device or {}).get('id')}: сессия занята другим подключением "
@@ -5115,7 +5140,8 @@ async def check_account_status_full(
     _skey = _session_key(session_string, _acc)
     readonly = not check_spambot and not check_sessions and on_alive is None
     health_hold = _HealthTransportHold() if readonly else None
-    if not _try_acquire_session(_skey, health_hold):
+    if not _try_acquire_session(_skey, health_hold) and not (
+            await _yield_soft_hold(_skey) and _try_acquire_session(_skey, health_hold)):
         cleanup_pending = readonly and _retry_health_transport_close(_skey)
         return {
             "status": "active",
