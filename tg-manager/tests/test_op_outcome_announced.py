@@ -404,7 +404,9 @@ def _terminal_writes_anywhere():
                 if not re.search(r"UPDATE\s+operation_queue", sql):
                     continue
                 set_part = re.split(r"\bWHERE\b", sql, flags=re.I)[0]
-                if "finished_at" not in set_part:
+                # `finished_at=NULL` — не закрытие, а снятие отметки: строку
+                # открывают заново (новый проход постоянной операции фермы).
+                if not re.search(r"finished_at\s*=\s*(?!NULL\b)", set_part, re.I):
                     continue
                 fn, span = "?", None
                 for g in ast.walk(tree):
