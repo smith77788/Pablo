@@ -19,7 +19,8 @@ LIMIT = 5
 _PRICE = re.compile(r"\b(?:до|не\s+дороже|<=?)\s*(\d[\d\s]{0,9})", re.I)
 _MENTION = re.compile(r"@\w+")
 _WORD = re.compile(r"[a-zа-яёіїєґ0-9]{3,}", re.I)
-_STOP = {"для", "или", "как", "что", "где", "есть", "нужен", "нужна", "нужно", "нужны",
+_COMPARE = ("сравни", "сравнить", "сравнение", "compare")
+_STOP = {"сравни", "сравнить", "сравнение", "compare", "для", "или", "как", "что", "где", "есть", "нужен", "нужна", "нужно", "нужны",
          "хочу", "купить", "куплю", "ищу", "подскажите", "посоветуйте", "кто", "продаёт",
          "продает", "грн", "руб", "рублей", "гривен", "usd", "eur", "цена", "недорого"}
 
@@ -77,7 +78,7 @@ async def search(pool, query: dict, limit: int = LIMIT) -> list[dict]:
         return []
     pats = ["%" + w + "%" for w in words]
     rows = await pool.fetch(
-        "SELECT pr.id, pr.name, pr.price_cents, pr.currency, p.city, "
+        "SELECT pr.id, pr.owner_id, pr.name, pr.price_cents, pr.currency, p.city, "
         "  COALESCE(NULLIF(p.name, ''), mb.first_name) AS shop, mb.username AS bot_username, "
         "  (SELECT count(*) FROM unnest($1::text[]) w "
         "   WHERE lower(pr.name || ' ' || pr.description) LIKE w "
@@ -117,6 +118,55 @@ async def set_in_search(pool, owner_id: int, on: bool) -> None:
         int(owner_id), bool(on))
 
 
+def wants_compare(text: str) -> bool:
+    """Запрос начинается со «сравни»: одна карточка-сравнение вместо списка. ЧИСТАЯ."""
+    t = _MENTION.sub(" ", text or "").strip().lower()
+    return t.startswith(_COMPARE)
+
+
+def compare_text(query: dict, items: list[dict], proven: dict[int, int]) -> str:
+    """Сравнение предложений сети в одном сообщении (HTML). ЧИСТАЯ.
+
+    proven: owner_id → выполненных заказов за полгода у продавцов, открывших историю."""
+    from services.bot_sales_persona import format_price
+    asked = " ".join(query["words"]) or "товар"
+    if not items:
+        return f"🔎 Сравнивать пока нечего: «{html.escape(asked)}» в сети Infragram не продают."
+    ranked = sorted(items, key=lambda it: int(it.get("price_cents") or 0))
+    cheapest = int(ranked[0].get("price_cents") or 0)
+    lines = [f"📊 <b>Сравнение: {html.escape(asked)}</b>", ""]
+    for i, it in enumerate(ranked, 1):
+        cents = int(it.get("price_cents") or 0)
+        price = format_price(cents, it.get("currency") or "USD")
+        shop = html.escape(str(it.get("shop") or it.get("bot_username") or "магазин")[:30])
+        city = f", {html.escape(it['city'])}" if it.get("city") else ""
+        trust = proven.get(int(it.get("owner_id") or 0))
+        mark = f" · ✅ {trust} выполненных заказов" if trust else " · история не открыта"
+        cheap = " · дешевле всех" if i == 1 and len(ranked) > 1 and cents < int(
+            ranked[1].get("price_cents") or 0) else ""
+        diff = ""
+        if i > 1 and cheapest and cents > cheapest:
+            diff = f" · +{round((cents - cheapest) * 100 / cheapest)}%"
+        lines.append(f"{i}. <b>{html.escape(it['name'][:50])}</b> — {price}{cheap}{diff}\n"
+                     f"   {shop}{city}{mark}")
+    lines += ["", "«История открыта» значит, что продавец сам показал число выполненных "
+                  "заказов в Infragram."]
+    return "\n".join(lines)
+
+
+async def proven_counts(pool, owner_ids: list[int]) -> dict[int, int]:
+    """Выполненные заказы за полгода у продавцов, открывших историю (seller_check)."""
+    if not owner_ids:
+        return {}
+    rows = await pool.fetch(
+        "SELECT o.owner_id, count(*) AS n FROM bot_sales_orders o "
+        "JOIN seller_public s ON s.owner_id=o.owner_id AND s.published "
+        "WHERE o.owner_id = ANY($1::bigint[]) AND o.status='done' "
+        "AND o.created_at > now() - interval '180 days' GROUP BY o.owner_id",
+        list({int(x) for x in owner_ids}))
+    return {int(r["owner_id"]): int(r["n"]) for r in rows}
+
+
 async def inline_results(pool, text: str, limit: int = LIMIT) -> list:
     """Те же предложения сети как inline-результаты: «@бот пуховик до 5000» в начале
     сообщения в любом чате. Работает без гостевого режима."""
@@ -126,6 +176,17 @@ async def inline_results(pool, text: str, limit: int = LIMIT) -> list:
     items = await search(pool, query, limit)
     from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
                                InlineQueryResultArticle, InputTextMessageContent)
+    if wants_compare(text) and items:
+        proven = await proven_counts(pool, [it.get("owner_id") or 0 for it in items])
+        _t, rows = render(query, sorted(items, key=lambda it: int(it.get("price_cents") or 0)), "")
+        return [InlineQueryResultArticle(
+            id="netcmp", title=f"📊 Сравнить {len(items)} предложений сети",
+            description="Цена, разница в процентах, проверенность продавца",
+            input_message_content=InputTextMessageContent(
+                message_text=compare_text(query, items, proven), parse_mode="HTML"),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=b["text"], url=b["url"]) for b in row]
+                for row in rows]))]
     from services.bot_sales_persona import format_price
     out = []
     for it in items:
