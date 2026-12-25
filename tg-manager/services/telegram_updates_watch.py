@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 
 CHANGELOG_URL = "https://core.telegram.org/bots/api-changelog"
 STATE_KEY = "tg_bot_api_seen_version"
+_RECEIPT_PREFIX = "tg_bot_api_notice:"
 CHECK_EVERY_S = 6 * 3600
 _FETCH_TIMEOUT_S = 30
 
@@ -140,10 +141,84 @@ async def _seen(pool) -> str | None:
 
 
 async def _remember(pool, version: str) -> None:
-    await pool.execute(
-        "INSERT INTO platform_settings(key, value, updated_at) VALUES($1,$2,NOW()) "
-        "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()",
-        STATE_KEY, version)
+    # Concurrent sweeps must never move the global version backwards.
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "INSERT INTO platform_settings(key, value, updated_at) VALUES($1,$2,NOW()) "
+            "ON CONFLICT (key) DO NOTHING", STATE_KEY, version)
+        current = await conn.fetchval(
+            "SELECT value FROM platform_settings WHERE key=$1 FOR UPDATE", STATE_KEY)
+        if version_key(version) > version_key(current):
+            await conn.execute(
+                "UPDATE platform_settings SET value=$2, updated_at=NOW() WHERE key=$1",
+                STATE_KEY, version)
+
+
+async def _admit(pool, key: str) -> str:
+    # Claim commits before any external request. A lost commit response is
+    # NOT authorization to send. No time-based reclaim of a dispatched notice.
+    async with pool.acquire() as conn, conn.transaction():
+        created = await conn.fetchval(
+            "INSERT INTO platform_settings(key,value,updated_at) VALUES($1,'dispatching',NOW()) "
+            "ON CONFLICT(key) DO NOTHING RETURNING key", key)
+        if created == key:
+            return "new"
+        return await conn.fetchval("SELECT value FROM platform_settings WHERE key=$1", key)
+
+
+async def _finish(pool, key: str, outcome: str) -> bool:
+    saved = await pool.fetchval(
+        "UPDATE platform_settings SET value=$2, updated_at=NOW() "
+        "WHERE key=$1 AND value='dispatching' RETURNING key", key, outcome)
+    return saved == key
+
+
+async def _notice(pool, bot, uid: int, rel: dict) -> bool:
+    """True only for a durable accepted/held receipt, not an assumed delivery."""
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNotFound
+    from services import notify_topics
+
+    # The event is an official version + recipient, not a hash of message text.
+    version = ".".join(str(part) for part in version_key(rel["version"]))
+    key = f"{_RECEIPT_PREFIX}{version}:{uid}"
+    try:
+        claim = await _admit(pool, key)
+    except Exception:
+        log.warning("telegram_updates_watch: admission unconfirmed; no dispatch")
+        return False
+    if claim != "new":
+        # In-flight or unknown must not be retried by another sweep or restart.
+        if claim not in ("delivered", "held"):
+            log.warning("telegram_updates_watch: prior notice unresolved")
+        return claim in ("delivered", "held")
+    try:
+        receipt = await notify_topics.send(pool, bot, uid, "deploy", alert_text(rel),
+                                           parse_mode=None, strict_receipt=True)
+    except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound):
+        # A typed, definitive Telegram rejection is retryable in a later
+        # sweep. Strict send did not try another destination after ambiguity.
+        try:
+            await pool.execute(
+                "DELETE FROM platform_settings WHERE key=$1 AND value='dispatching'", key)
+        except Exception:
+            log.warning("telegram_updates_watch: rejection receipt unconfirmed")
+        return False
+    except Exception:
+        outcome = "unknown"
+    else:
+        mid = getattr(receipt, "message_id", None)
+        outcome = ("held" if receipt is notify_topics.HELD else
+                   "delivered" if type(mid) is int and mid > 0 else "unknown")
+    # Cancel and process death leave the durable dispatching marker. Unknown
+    # remains quarantined even if persisting the outcome itself fails.
+    try:
+        saved = await _finish(pool, key, outcome)
+    except Exception:
+        saved = False
+    if not saved or outcome == "unknown":
+        log.warning("telegram_updates_watch: delivery receipt unresolved")
+        return False
+    return True
 
 
 async def _fetch_page() -> str:
@@ -156,7 +231,8 @@ async def _fetch_page() -> str:
 
 
 async def check_once(pool, bot, *, fetch=None, recipients=None) -> list[dict]:
-    """Одна проверка. Возвращает релизы, о которых сообщили (для тестов и журнала).
+    """Одна проверка. Возвращает непрерывный ряд релизов с подтверждённым приёмом уведомлений.
+    Отложенный приём не означает доставку в Telegram.
 
     fetch / recipients — подмены для тестов; по умолчанию сеть и общая дверь
     получателей платформенных алертов.
@@ -179,24 +255,29 @@ async def check_once(pool, bot, *, fetch=None, recipients=None) -> list[dict]:
         return []
     if recipients is None:
         from bot.utils.subscription import platform_alert_recipients
-        recipients = await platform_alert_recipients(pool)
+        try:
+            recipients = await platform_alert_recipients(pool, strict=True)
+        except Exception:
+            log.warning("telegram_updates_watch: recipient snapshot unavailable")
+            return []
     if not recipients:
         log.warning("telegram_updates_watch: вышел Bot API %s, но сообщить некому — "
                     "отметка не сдвинута", latest["version"])
         return []
-    delivered = False
+    complete = []
+    contiguous = True
     for rel in fresh:
-        text = alert_text(rel)
-        for uid in recipients:
-            try:
-                from services import notify_topics
-                await notify_topics.send(pool, bot, int(uid), "deploy", text, parse_mode=None)
-                delivered = True
-            except Exception:
-                log.warning("telegram_updates_watch: не доставлено uid=%s", uid, exc_info=True)
-    if delivered:
-        await _remember(pool, latest["version"])
-    return fresh
+        accepted = []
+        for uid in sorted({int(value) for value in recipients}):
+            accepted.append(await _notice(pool, bot, uid, rel))
+        if contiguous and accepted and all(accepted):
+            await _remember(pool, rel["version"])
+            complete.append(rel)
+        else:
+            # Continue to admit newer notices, but do not conceal the gap.
+            # Their own receipts prevent repeats on subsequent sweeps.
+            contiguous = False
+    return complete
 
 
 async def run(pool, bot) -> None:

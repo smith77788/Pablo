@@ -1168,7 +1168,8 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
                parse_mode: str | None = "HTML", project=None, link=None,
                target: Target | None = None, topic: str | None = None,
                private_only: bool = False, batchable: bool = True,
-               outbox_claim: tuple[int, int] | None = None, **kwargs):
+               outbox_claim: tuple[int, int] | None = None,
+               strict_receipt: bool = False, **kwargs):
     """Отправить уведомление владельцу в его тему. Возвращает сообщение Telegram.
 
     Темы выключены — ровно прежний вызов `bot.send_message(owner_id, ...)`.
@@ -1179,7 +1180,10 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     Режим темы: «без звука» — сообщение приходит тихо; «сводкой раз в час» —
     уведомление без кнопок ложится в сводку темы (flush_due), и тогда вместо
     сообщения возвращается HELD. Кому нужно само сообщение (его id), передаёт
-    batchable=False."""
+    batchable=False.
+
+    strict_receipt=True: an event-deduplicated caller needs a positive message
+    receipt; only a definitive destination rejection may trigger fallback."""
     uid = int(owner_id)
     if topic == OWNER_SECURITY_DM:
         # Even a precomputed group target cannot override this recipient.
@@ -1191,9 +1195,21 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     # delayed row would also lack a durable privacy flag, so never batch it.
     if private_only and (target.chat_id != uid or target.mode == "group"):
         target = Target(chat_id=uid)
+    def checked(message, chat_id, thread_id=None):
+        if strict_receipt:
+            actual_chat = getattr(getattr(message, "chat", None), "id", None)
+            actual_thread = getattr(message, "message_thread_id", None)
+            if (not _held_ack(message, chat_id, thread_id)
+                    or type(actual_chat) is not int or actual_chat != chat_id
+                    or (thread_id is not None and (type(actual_thread) is not int
+                                                   or actual_thread != thread_id))):
+                raise DigestAdmissionUnknown("notification response unconfirmed")
+        return message
+
     if target.thread_id is None:
-        return await bot.send_message(uid, text, parse_mode=parse_mode,
+        sent = await bot.send_message(uid, text, parse_mode=parse_mode,
                                       reply_markup=reply_markup, **kwargs)
+        return checked(sent, uid)
     markup = group_safe_markup(reply_markup) if target.mode == "group" else reply_markup
     if (target.topic_mode == "batch" and batchable and not private_only and markup is None
             and await _hold(pool, uid, target, pref, text, parse_mode, outbox_claim=outbox_claim)):
@@ -1207,9 +1223,12 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
             sent = await bot.send_message(target.chat_id, body(target, text),
                                           parse_mode=parse_mode, reply_markup=markup,
                                           message_thread_id=target.thread_id, **kwargs)
+            checked(sent, target.chat_id, target.thread_id)
             await _count(pool, uid, target.topic_key)
             return sent
         except Exception as exc:
+            if strict_receipt and not _held_destination_rejected(exc):
+                raise
             if is_transient(exc):
                 raise
             from database import db as _db
@@ -1238,8 +1257,9 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
             log.warning("notify_topics: в тему не ушло owner=%s mode=%s: %s — шлём в личку",
                         uid, target.mode, str(exc)[:160])
             break
-    return await bot.send_message(uid, text, parse_mode=parse_mode,
+    sent = await bot.send_message(uid, text, parse_mode=parse_mode,
                                   reply_markup=reply_markup, **kwargs)
+    return checked(sent, uid)
 
 
 async def send_photo(pool, bot, owner_id: int, pref: str, photo, *, caption=None,
