@@ -1349,6 +1349,14 @@ async def _process_bot(
                 from services import consent_campaign as _ccamp
                 if await _ccamp.try_auto_approve(pool, http, token, cjr):
                     continue
+                if bot_row and bot_row.get("added_by"):
+                    # Заявка — это лид: менеджер продаж здоровается (по включению).
+                    try:
+                        from services import join_lead as _jl
+                        await _jl.maybe_greet(pool, http, token, bot_id,
+                                              int(bot_row["added_by"]), cjr)
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: заявка-лид bot={bot_id}")
                 if main_bot and bot_row and bot_row.get("added_by"):
                     try:
                         await _ben.notify_join_request(

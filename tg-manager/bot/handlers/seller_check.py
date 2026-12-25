@@ -51,6 +51,14 @@ async def _menu_kb(pool, user_id: int):
         else:
             kb.button(text="🛍 Показывать товары в поиске из любого чата",
                       callback_data=SellerCb(action="search"))
+    if has_shop:
+        from services import join_lead
+        if await join_lead.enabled(pool, user_id):
+            kb.button(text="🙈 Не писать подавшим заявку",
+                      callback_data=SellerCb(action="unjoin"))
+        else:
+            kb.button(text="🤝 Писать подавшим заявку в мой канал",
+                      callback_data=SellerCb(action="join"))
     kb.button(text="✖️ Отменить", callback_data=BmCb(action="main"))
     kb.adjust(1)
     return kb.as_markup()
@@ -132,6 +140,19 @@ async def cb_search(call: CallbackQuery, callback_data: SellerCb, pool: asyncpg.
                "ответ с кнопкой написать вашему менеджеру.")
     else:
         txt = "🙈 Товары убраны из поиска в чатах."
+    await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))
+    await call.answer()
+
+
+@router.callback_query(SellerCb.filter(F.action.in_({"join", "unjoin"})))
+async def cb_join(call: CallbackQuery, callback_data: SellerCb, pool: asyncpg.Pool) -> None:
+    from services import join_lead
+    on = callback_data.action == "join"
+    await join_lead.set_enabled(pool, call.from_user.id, on)
+    txt = ("🤝 Включено. Когда человек подаст заявку в канал или группу, где бот вашего "
+           "менеджера продаж — админ, менеджер напишет ему и спросит, что он ищет. "
+           "Заявки одобряете вы, как раньше." if on else
+           "🙈 Менеджер больше не пишет подавшим заявку.")
     await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))
     await call.answer()
 
