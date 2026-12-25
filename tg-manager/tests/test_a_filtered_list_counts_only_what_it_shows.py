@@ -133,11 +133,14 @@ def test_the_count_carries_the_same_filter_as_the_page(query, needle):
         f"параметры счётчика не из набора страницы: {ca} против {pa}")
 
 
-def test_without_a_filter_both_count_everything():
+def test_without_a_filter_both_count_every_client():
+    """Без среза остаются владелец и определение клиента, больше ничего."""
+    from services.contacts_hub.repository import CRM_PEOPLE_SQL
+    everyone = _where(f"WHERE owner_id=$1 AND {CRM_PEOPLE_SQL}")
     pool = _Pool()
     _call(pool)
     (pq, _), (cq, _) = _page_and_count(pool)
-    assert _where(pq) == _where(cq) == {"owner_id=$1"}, (
+    assert _where(pq) == _where(cq) == everyone, (
         f"без среза условия разные: {sorted(_where(pq))} / {sorted(_where(cq))}")
 
 
