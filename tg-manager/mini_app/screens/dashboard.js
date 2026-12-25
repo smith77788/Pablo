@@ -141,6 +141,8 @@ async function _udLoad() {
       body.innerHTML = _udRangeRow(rng) + _udRenderAnalytics(d, rng);
       _UD_ANALYTICS = d;
       _udCopyScope = scope;
+      mountModuleLayout('dashboard_analytics', document.getElementById('udLayoutEditor'),
+        document.getElementById('udLayoutBlocks'), () => current() && STACK.at(-1) === 's-uni-dash', _udReload);
     }
   } catch (e) {
     if (current()) {
@@ -320,21 +322,21 @@ function _udRenderAnalytics(d, rng) {
 
   const seo = d.seo || {};
   const geo = d.geo || {};
-  const extra = [];
+  let seoCard = '', geoCard = '';
   if (seo.tracked_keywords || seo.pending_suggestions) {
-    extra.push(card('🔍 SEO',
+    seoCard = card('🔍 SEO',
       '<div style="display:flex;gap:8px">' +
       _udChip('🔑', _udNum(seo.tracked_keywords), 'Ключей', 'var(--blue,#38bdf8)') +
       _udChip('💡', _udNum(seo.pending_suggestions), 'Подсказок', 'var(--purple,#a78bfa)') +
-      '</div>'));
+      '</div>');
   }
   if (geo.plans) {
-    extra.push(card('🌍 География',
+    geoCard = card('🌍 География',
       '<div style="display:flex;gap:8px">' +
       _udChip('🗺', _udNum(geo.plans), 'Планов', 'var(--fg)') +
       _udChip('▶️', _udNum(geo.running), 'В работе', 'var(--orange,#f59e0b)') +
       _udChip('✅', _udNum(geo.done), 'Готово', 'var(--green,#3bb6a6)') +
-      '</div>'));
+      '</div>');
   }
 
   // «Скопировать сводку» — цифры аналитики текстом, чтобы вставить в отчёт
@@ -342,7 +344,8 @@ function _udRenderAnalytics(d, rng) {
   const copyBar = '<div style="margin:0 0 10px"><button class="btn btn-s" style="width:100%" ' +
     'onclick="udCopyAnalytics()">📋 Скопировать сводку</button></div>';
 
-  return chips + copyBar + pulseCard + charts + topCard + extra.join('') + actCard;
+  return _moduleLayoutAnalytics(copyBar, {overview: chips, pulse: pulseCard, trends: charts,
+    top: topCard, seo: seoCard, geo: geoCard, activity: actCard});
 }
 
 // Текстовая сводка аналитики из последнего ответа — по валютам ничего не
@@ -405,4 +408,18 @@ function _udRenderMore() {
   return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">' +
     'Все детальные дашборды и статистики — в одном месте:</div>' +
     `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${tiles}</div>`;
+}
+
+async function openAudienceAnalytics() {
+  push('s-audience-analytics');
+  mountAudienceModuleLayout();
+  loadAudienceAnalytics();
+}
+
+function _moduleLayoutAnalytics(copyBar, blocks) {
+  const sections = Object.keys(_moduleLayoutCatalog('dashboard_analytics'))
+    .filter(id => id !== 'coverage').map(id => '<section data-layout-block="' + id + '">' + (blocks[id] || '') + '</section>');
+  sections.push('<section data-layout-block="coverage" hidden><div class="hint-box">' +
+    '<b>Как читать показатели</b><p>Дни без записей журнала показаны нулём.</p></div></section>');
+  return copyBar + '<div id="udLayoutEditor"></div><div id="udLayoutBlocks">' + sections.join('') + '</div>';
 }
