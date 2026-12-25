@@ -406,6 +406,16 @@ def _terminal_writes_anywhere():
                 set_part = re.split(r"\bWHERE\b", sql, flags=re.I)[0]
                 if "finished_at" not in set_part:
                     continue
+                # Снятие финала — это ОТКРЫТИЕ строки заново, а не закрытие:
+                # постоянная операция фермы отлёжки каждый проход ставит
+                # status='pending' и обнуляет finished_at. Перепись ловила её
+                # как «терминальная запись мимо объявляющей двери» только
+                # потому, что ищет слово finished_at. Пропускаем ровно эту
+                # форму: финал снят И статус записан нетерминальным словом.
+                _st = re.search(r"status\s*=\s*'(\w+)'", set_part, re.I)
+                if (re.search(r"finished_at\s*=\s*NULL", set_part, re.I)
+                        and _st and _st.group(1).lower() not in _TERMINAL):
+                    continue
                 fn, span = "?", None
                 for g in ast.walk(tree):
                     if (isinstance(g, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -425,6 +435,10 @@ def test_the_terminal_census_sees_the_fetch_shaped_writes():
             f"`{name}` закрывает операцию через RETURNING, но перепись его не "
             "видит — отбор снова смотрит только на execute")
     assert "_run_op_task" in found, "перепись не видит обычную запись финала"
+    # И обратное: снятие финала (новый проход постоянной операции) переписью
+    # не считается закрытием, иначе храповик краснеет на открытии строки.
+    assert "_reopen_farm_operation" not in found, (
+        "перепись считает открытие строки заново закрытием операции")
 
 
 def test_every_terminal_write_announces_or_hands_off():
