@@ -420,6 +420,14 @@ async def edit_draft(pool: asyncpg.Pool, community_id: int, draft_id: int, *, ti
     return draft_out(r) if r else None
 
 
+# Единственная причина отказа рисовальщика обложек. Имя нужно не ради
+# красоты: дверь мини-аппа отдаёт владельцу ЭТУ строку, и сторож
+# русских отказов (tests/test_server_errors_are_russian.py) читает её по
+# имени — вычисленный текст он, справедливо, не пропускает.
+COVER_FAILED_MESSAGE = (
+    "Обложку нарисовать не удалось: бесплатные генераторы сейчас недоступны, попробуйте позже")
+
+
 async def redraw_cover(pool: asyncpg.Pool, com: dict[str, Any], draft_id: int) -> Optional[dict[str, Any]]:
     """Нарисовать черновику новую обложку (кнопка в мини-аппе): старая строка
     картинки в начале тела заменяется. {"error": …} — если не получилось."""
@@ -431,7 +439,7 @@ async def redraw_cover(pool: asyncpg.Pool, com: dict[str, Any], draft_id: int) -
     forced = {**com, "ai_settings": {**merge_settings(com.get("ai_settings")), "cover_images": True}}
     url = await cover.make_cover(pool, forced, r["title"] or "", r["body"] or "")
     if not url:
-        return {"error": "Обложку нарисовать не удалось: бесплатные генераторы сейчас недоступны, попробуйте позже"}
+        return {"error": COVER_FAILED_MESSAGE}
     body = cover.with_cover(cover.strip_cover(r["body"] or ""), url)
     r = await pool.fetchrow(
         """UPDATE cb_ai_drafts SET body=$3 WHERE id=$1 AND community_id=$2

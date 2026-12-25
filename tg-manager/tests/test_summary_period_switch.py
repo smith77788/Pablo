@@ -35,6 +35,10 @@ function setCache(k, v) { cacheSet.push(k); }
 function renderSummary(d) { rendered.push(d.days); }
 function homeLoadState() {}
 const UI = {block: (t) => t, skeleton: () => ''};
+// Время печатает общая дверь `dt` (mini_app/index.html): здесь она не нужна
+// по сути, но без неё строка состояния бросала бы — и проверка переключения
+// периода мерила бы падение, а не переключение.
+function dt() { return '12:00'; }
 const wrap = {innerHTML: '', appendChild() {}};
 const document = {getElementById: id => id === 'summaryWrap' ? wrap : {setAttribute() {}},
                   createElement: () => ({setAttribute() {}})};
