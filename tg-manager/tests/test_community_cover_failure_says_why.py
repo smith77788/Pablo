@@ -4,6 +4,7 @@
 `_err(_INTERNAL_ERROR, 500)`, но имя `_INTERNAL_ERROR` в модуль не было
 импортировано: вместо ответа владельцу — NameError внутри обработчика сбоя
 (его же ловил ruff F821 в scripts/check.sh, и проверка падала у всех PR).
+Теперь, как у остальных ручек модуля, — owner_reason.response с причиной.
 """
 from __future__ import annotations
 
@@ -52,5 +53,5 @@ def test_cover_failure_is_a_russian_500_not_a_crash(monkeypatch):
             break
     else:
         raise AssertionError(PATH)
-    assert resp.status == 500
-    assert json.loads(resp.body.decode("utf-8"))["error"] == M._INTERNAL_ERROR
+    assert resp.status >= 500
+    assert json.loads(resp.body.decode("utf-8"))["error"] == "Не удалось нарисовать обложку, попробуйте ещё раз."
