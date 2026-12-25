@@ -217,14 +217,20 @@ def _call(pool, method, path, body=None):
 
 
 def test_clients_tab_shows_contacts_and_deletes_from_both(pool):
-    """Шаг 3: вкладка «Клиенты» — это «Контакты». Человек, заведённый в
-    «Контактах», виден во вкладке; клиент, добавленный во вкладке, виден в
+    """Шаг 3: вкладка «Клиенты» — это «Контакты». Человек из
+    «Контактов», попавший в воронку, виден во вкладке, а просто знакомый из
+    адресной книги нет; клиент, добавленный во вкладке, виден в
     «Контактах»; удаление убирает его из обеих таблиц."""
     _run(pool.execute("DELETE FROM crm_contacts WHERE owner_id=$1", OWNER))
     _run(pool.execute("DELETE FROM unified_contacts WHERE owner_id=$1", OWNER))
     _run(pool.execute(
         "INSERT INTO unified_contacts (owner_id, username, first_name, tags) "
-        "VALUES ($1, 'from_hub', 'Из контактов', ARRAY['hub'])", OWNER))
+        "VALUES ($1, 'from_hub', 'Из контактов', ARRAY['hub']), "
+        "($1, 'just_friend', 'Знакомый', ARRAY['hub'])", OWNER))
+    _run(pool.execute(
+        "INSERT INTO contact_crm (contact_id, owner_id) "
+        "SELECT id, owner_id FROM unified_contacts WHERE owner_id=$1 AND username='from_hub'",
+        OWNER))
     st, d = _call(pool, "POST", "/api/miniapp/crm/contact",
                   {"first_name": "Из вкладки", "phone": "+75550001122", "tags": ["crm"]})
     assert st == 200, d
