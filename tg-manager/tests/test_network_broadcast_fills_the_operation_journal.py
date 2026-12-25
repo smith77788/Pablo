@@ -167,10 +167,7 @@ def test_the_parse_row_names_the_account_that_did_it(monkeypatch):
 
     monkeypatch.setattr(parser, "parse_members", _members)
 
-    class _P(_Pool):
-        pass
-
-    pool = _P()
+    pool = _Pool()
     _run(intel._exec_parse_audience(pool, object(), 930, 55,
                                     {"source_ref": "@club", "parse_type": "members"}))
     ok = _rows(pool, "ok")
