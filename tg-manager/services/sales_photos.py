@@ -82,9 +82,16 @@ async def save_upload(pool, product_id: int, owner_id: int, data: bytes) -> str:
     return ""
 
 
-async def load_upload(pool, product_id: int) -> tuple[str, bytes] | None:
+async def load_upload(pool, product_id: int, owner_id: int | None = None) -> tuple[str, bytes] | None:
+    """Read a stored photo only within the verified current product owner."""
+    if (type(owner_id) is not int or owner_id <= 0
+            or type(product_id) is not int or product_id <= 0):
+        return None
     row = await pool.fetchrow(
-        "SELECT mime, data FROM bot_sales_product_photos WHERE product_id=$1", int(product_id))
+        "SELECT ph.mime, ph.data FROM bot_sales_product_photos ph "
+        "JOIN bot_sales_products p ON p.id=ph.product_id "
+        "WHERE ph.product_id=$1 AND ph.owner_id=$2 AND p.owner_id=$2",
+        product_id, owner_id)
     return (str(row["mime"]), bytes(row["data"])) if row else None
 
 
