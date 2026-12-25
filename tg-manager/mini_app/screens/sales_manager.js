@@ -205,7 +205,7 @@ async function openSalesManager(botId) {
   try {
     const [pers, bots] = await Promise.all([
       api('/api/miniapp/sales/personas'),
-      api('/api/miniapp/bots').catch(() => ({ bots: [] })),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
     ]);
     _spBots = bots.bots || [];
     _spAccounts = pers.accounts || [];
@@ -2074,7 +2074,7 @@ async function spHome(arg) {
   try {
     const [d, bots] = await Promise.all([
       api('/api/miniapp/sales/home'),
-      api('/api/miniapp/bots').catch(() => ({ bots: [] })),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
     ]);
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };

@@ -21,7 +21,7 @@ async function openPpDetail(packId, packName) {
   try {
     const [pack, botsD, chD] = await Promise.all([
       api(`/api/miniapp/presence_pack/${packId}`),
-      api('/api/miniapp/bots'),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT),
       api('/api/miniapp/channels'),
     ]);
     PP_BOT_SEL = pack.bot_id || null;

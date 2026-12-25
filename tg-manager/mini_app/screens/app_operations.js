@@ -907,7 +907,7 @@ async function copyFunnelToBot() {
   }
   const unlock=lockFunnelEditor(view);
   try {
-    const d=await api('/api/miniapp/bots', {editorScope:scope,editorActive:active});
+    const d=await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT, {editorScope:scope,editorActive:active});
     if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
     const list=Array.isArray(d?.bots)?d.bots:[];
     const options=list.flatMap(bot=>{
@@ -1217,7 +1217,7 @@ async function _netbcLoadBots() {
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   txt('netbcTotal', '0'); txt('netbcSelCount', '0');
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">

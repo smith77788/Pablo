@@ -18,7 +18,7 @@ async function loadAudiencePerBot() {
   ++APB_REV;
   txt('apbBody', APB_WAIT);
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = listOf(d, 'bots').flatMap(b => {
       const id = Number(b.bot_id || b.id);
       return Number.isSafeInteger(id) && id > 0 ? [[id, b]] : [];

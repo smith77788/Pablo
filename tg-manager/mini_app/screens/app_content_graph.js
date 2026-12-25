@@ -1966,7 +1966,7 @@ async function openAutofunnelModal() {
   sel.innerHTML='<option value="">Загрузка…</option>';
   showModal('mo-autofunnel');
   try {
-    const bots = await api('/api/miniapp/bots');
+    const bots = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const list = bots.bots||bots||[];
     sel.innerHTML=list.length?list.map(b=>`<option value="${b.bot_id}">@${esc(b.username||'')} ${esc(b.first_name||'')}</option>`).join(''):'<option value="">Нет ботов</option>';
   } catch(e) { sel.innerHTML='<option value="">Ошибка загрузки</option>'; }
