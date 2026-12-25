@@ -109,13 +109,15 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             bad = bad_body_response(request, exc)
             return bad if bad is not None else _err("Не удалось разобрать запрос", 400)
-        text = str((body or {}).get("text") or "").strip()
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
+        text = str(body.get("text") or "").strip()
         if not text:
             return _err("Пустой ответ", 400)
         if len(text) > 4000:
             return _err("Слишком длинный ответ (больше 4000 знаков)", 400)
         try:
-            bot_id = int((body or {}).get("bot_id") or 0)
+            bot_id = int(body.get("bot_id") or 0)
         except (TypeError, ValueError):
             bot_id = 0
         try:
@@ -127,24 +129,62 @@ def setup_routes(app: web.Application, pool) -> None:
                     WHERE rs.user_id=$1 AND mb.added_by=$2
                       AND ($3::bigint = 0 OR rs.bot_id = $3)
                     ORDER BY rs.last_activity DESC LIMIT 1""", pid, uid, bot_id)
-            if not sess:
-                return _err("Этому человеку можно ответить только в Telegram: "
-                            "через релей бота он не писал", 404)
+        except Exception:
+            log.warning("inbox_reply: lookup unavailable")
+            return _err("Не удалось определить диалог. Ответ не отправлялся.", 503)
+        if not sess:
+            return _err("Этому человеку можно ответить только в Telegram: "
+                        "через релей бота он не писал", 404)
+
+        def unknown():
+            return _json_resp({"ok": False, "code": "delivery_unknown",
+                               "delivery": "unknown",
+                               "error": "Telegram не подтвердил итог отправки. "
+                                        "Проверьте переписку перед повтором."}, 503)
+
+        try:
             import aiohttp as _aiohttp
             from services import bot_api as _bapi
             async with _aiohttp.ClientSession() as http:
-                # Бот шлёт с parse_mode=HTML: текст владельца экранируем, иначе
-                # «<» в ответе ломает отправку целиком.
-                ok, _ = await _bapi.send_message(http, sess["token"], sess["user_id"],
-                                                 _html.escape(text))
-            if not ok:
-                return _err("Не удалось отправить: человек мог заблокировать бота", 409)
-            await _db.save_relay_message(pool, sess["id"], "out", text)
-            return _json_resp({"ok": True})
-        except Exception as exc:
-            log.exception("inbox_reply uid=%s", uid)
-            return _owner_reason.response(
-                exc, fallback="Ответ не отправлен.")
+                # Неидемпотентный POST: потерянный ответ не даёт права повторить.
+                receipt = await _bapi._call(http, sess["token"], "sendMessage",
+                    chat_id=sess["user_id"], text=_html.escape(text),
+                    parse_mode="HTML", retry_ambiguous=False)
+            if not isinstance(receipt, dict) or receipt.get("outcome_unknown") is True:
+                return unknown()
+            if receipt.get("ok") is not True:
+                code = receipt.get("error_code")
+                if receipt.get("ok") is not False or type(code) is not int or code not in {400, 401, 403, 404, 429}:
+                    return unknown()
+                payload = {"ok": False, "code": "telegram_rejected", "delivery": "rejected",
+                           "error": "Telegram отклонил отправку."}
+                if code == 429:
+                    payload["error"] = "Telegram ограничил отправку. Дождитесь окончания паузы."
+                    retry_after = _bapi.retry_after_of(receipt)
+                    if retry_after is not None:
+                        payload["retry_after"] = retry_after
+                return _json_resp(payload, 429 if code == 429 else 409)
+            result = receipt.get("result")
+            chat = result.get("chat") if isinstance(result, dict) else None
+            mid = result.get("message_id") if isinstance(result, dict) else None
+            if (type(mid) is not int or mid <= 0 or not isinstance(chat, dict)
+                    or type(chat.get("id")) is not int or chat["id"] != pid):
+                return unknown()
+        except Exception:
+            log.warning("inbox_reply: delivery unconfirmed")
+            return unknown()
+
+        try:
+            await _db.save_relay_message(pool, sess["id"], "out", text, require_receipt=True)
+        except Exception:
+            # Доставка уже подтверждена. Ошибка записи не означает, что
+            # Telegram не получил ответ, и не является сигналом для повтора.
+            log.warning("inbox_reply: confirmed delivery, journal unconfirmed")
+            return _json_resp({"ok": False, "code": "delivery_record_unavailable",
+                               "delivery": "confirmed", "journal": "unconfirmed",
+                               "error": "Telegram подтвердил отправку, но запись в журнале "
+                                        "не подтверждена. Не отправляйте ответ повторно."}, 503)
+        return _json_resp({"ok": True})
 
     @_cached_user(ttl=30, stale=300)
     async def money_funnel_get(request: web.Request) -> web.Response:

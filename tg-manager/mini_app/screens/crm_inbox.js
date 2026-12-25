@@ -97,6 +97,7 @@ async function openInbox(waiting) {
   const waitingOnly = _ibWaiting;
   _mountClassicScreen('s-inbox', '📥 Входящие', () => openInbox(), {titleId:true});
   push('s-inbox');
+  try { crmAct('look', 's-inbox'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
