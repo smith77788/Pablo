@@ -2070,6 +2070,7 @@ async function spHome(arg) {
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
     if (to === 'market') return spMarket();
+    if (to === 'network') return import('/miniapp/sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
     if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
@@ -2168,7 +2169,7 @@ async function spHome(arg) {
       tool('👥', 'Команда', 'team') +
       tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
       tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
-      tool('🌍', 'Спрос города', 'market') + '</div>';
+      tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть Infragram', 'network') + '</div>';
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');
