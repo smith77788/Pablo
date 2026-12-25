@@ -80,8 +80,6 @@ def test_the_provider_can_reach_every_order():
     дотянуться до остальных не мог ничем — ни среза, ни поиска на этом экране
     нет. Деньги при этом считаются по всем.
     """
-    from tests.miniapp_source import js_function
-
     draw = js_function("_mpRenderProviderOrders")
     assert "fn:" in draw and "mpProviderOrdersMore" in draw, (
         "у остатка снова нет кнопки — заказы за двадцатым недостижимы")

@@ -662,25 +662,31 @@ async function openComplaints(seed = '', category = '') {
 // Короткие русские слова для разбивки журнала по состояниям. Длинные
 // подписи строк приходят с сервера (status_label), здесь нужны именно
 // короткие — и ни одного машинного слова на экране.
-const CMP_STATUS_RU = {
-  submitted: 'отправлено',
-  sent: 'отправлено',
-  send_failed: 'не ушло',
-  no_mailbox: 'нет ящика',
-  needs_review: 'нужна проверка',
-  draft: 'черновик',
-  '?': 'без состояния',
-};
-
 function _cmpStatusRu(code) {
-  return CMP_STATUS_RU[code] || String(code || 'без состояния');
+  // Словарь внутри функции: код вне функций в ленивом куске исполнился бы
+  // при загрузке модуля (храповик tests/test_miniapp_app_modules_load_order).
+  const words = {
+    submitted: 'отправлено',
+    sent: 'отправлено',
+    send_failed: 'не ушло',
+    no_mailbox: 'нет ящика',
+    needs_review: 'нужна проверка',
+    draft: 'черновик',
+    '?': 'без состояния',
+  };
+  return words[code] || String(code || 'без состояния');
 }
 
 // Журнал дел: страница и настоящая догрузка. Раньше бралась одна страница в
 // тридцать записей и под ней стояло «остальные не поместились» — тридцать
 // первое дело нельзя было открыть ни поиском по срезу, ни кнопкой.
-let CMP_HIST_ROWS = [];
-let CMP_HIST_TOTAL = 0;
+function _cmpHist() {
+  // Состояние живёт на объекте, а не в переменной модуля: код вне функций в
+  // ленивом куске исполнился бы при загрузке, а объявлять его в index.html —
+  // значит платить байтами первого открытия.
+  if (!window._cmpHistState) window._cmpHistState = {rows: [], total: 0};
+  return window._cmpHistState;
+}
 
 async function loadMoreComplaintHistory() {
   await _loadComplaintHistory(true);
@@ -694,19 +700,20 @@ async function _loadComplaintHistory(more) {
     const qs = new URLSearchParams();
     if (q) qs.set('q', q);
     if (st) qs.set('status', st);
-    if (more) qs.set('offset', String(CMP_HIST_ROWS.length));
+    const H = _cmpHist();
+    if (more) qs.set('offset', String(H.rows.length));
     const suffix = qs.toString() ? ('?' + qs.toString()) : '';
     const d = await api('/api/miniapp/complaint/history' + suffix) || {};
     const page = Array.isArray(d.email) ? d.email : [];
     if (more) {
-      const known = new Set(CMP_HIST_ROWS.map(r => String(r.ref_id)));
-      CMP_HIST_ROWS = CMP_HIST_ROWS.concat(page.filter(r => !known.has(String(r.ref_id))));
+      const known = new Set(H.rows.map(r => String(r.ref_id)));
+      H.rows = H.rows.concat(page.filter(r => !known.has(String(r.ref_id))));
     } else {
-      CMP_HIST_ROWS = page;
+      H.rows = page;
     }
-    CMP_HIST_TOTAL = Number(d.total || CMP_HIST_ROWS.length);
-    let rows = CMP_HIST_ROWS;
-    const note = UI.more({shown: rows.length, total: CMP_HIST_TOTAL,
+    H.total = Number(d.total || H.rows.length);
+    let rows = H.rows;
+    const note = UI.more({shown: rows.length, total: H.total,
       fn: 'loadMoreComplaintHistory', allLabel: 'Показаны все дела'});
     const bySt = {};
     rows.forEach(r => {

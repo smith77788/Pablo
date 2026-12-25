@@ -345,8 +345,6 @@ def test_the_order_slices_do_not_invent_their_own_words():
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
 def test_the_order_slice_counts_every_order_not_the_page(monkeypatch):
-    import asyncio
-
     monkeypatch.setenv(S.SALES_SWITCH, "1")
 
     import asyncpg
