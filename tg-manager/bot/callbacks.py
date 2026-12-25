@@ -952,4 +952,4 @@ class AgentAddrCb(CallbackData, prefix="agad"):
 class SellerCb(CallbackData, prefix="slc"):
     """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
 
-    action: str      # again | pub | unpub
+    action: str      # again | pub | unpub | search | unsearch

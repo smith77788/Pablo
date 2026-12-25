@@ -40,6 +40,17 @@ async def _menu_kb(pool, user_id: int):
             kb.button(text="🙈 Скрыть мою историю продаж", callback_data=SellerCb(action="unpub"))
         else:
             kb.button(text="✅ Открыть мою историю продаж", callback_data=SellerCb(action="pub"))
+    has_shop = await pool.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM bot_sales_personas WHERE owner_id=$1 "
+        "AND bot_id IS NOT NULL)", int(user_id))
+    if has_shop:
+        from services import net_search
+        if await net_search.in_search(pool, user_id):
+            kb.button(text="🙈 Убрать товары из поиска в чатах",
+                      callback_data=SellerCb(action="unsearch"))
+        else:
+            kb.button(text="🛍 Показывать товары в поиске из любого чата",
+                      callback_data=SellerCb(action="search"))
     kb.button(text="✖️ Отменить", callback_data=BmCb(action="main"))
     kb.adjust(1)
     return kb.as_markup()
@@ -106,6 +117,22 @@ async def cb_again(call: CallbackQuery, state: FSMContext, pool: asyncpg.Pool) -
     await state.set_state(SellerCheckFSM.waiting)
     await call.message.answer(ASK, parse_mode="HTML",
                               reply_markup=await _menu_kb(pool, call.from_user.id))
+    await call.answer()
+
+
+@router.callback_query(SellerCb.filter(F.action.in_({"search", "unsearch"})))
+async def cb_search(call: CallbackQuery, callback_data: SellerCb, pool: asyncpg.Pool) -> None:
+    from services import net_search
+    on = callback_data.action == "search"
+    await net_search.set_in_search(pool, call.from_user.id, on)
+    if on:
+        me = await call.bot.get_me()
+        txt = ("🛍 Товары в поиске. Когда в любом чате кто-то напишет "
+               f"«@{me.username} что ищет», ваши подходящие товары в наличии попадут в "
+               "ответ с кнопкой написать вашему менеджеру.")
+    else:
+        txt = "🙈 Товары убраны из поиска в чатах."
+    await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))
     await call.answer()
 
 

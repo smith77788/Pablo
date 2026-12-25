@@ -630,6 +630,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # ожидания пересылки — раньше общих обработчиков текста.
     from bot.handlers import seller_check as seller_check_handler
     dp.include_router(seller_check_handler.router)
+    # Покупки из любого чата: гостевые сообщения главного бота.
+    from bot.handlers import net_search as net_search_handler
+    dp.include_router(net_search_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1430,6 +1433,8 @@ async def main() -> None:
     _allowed_updates = [
         "message", "callback_query", "inline_query",
         "chosen_inline_result", "pre_checkout_query",
+        # Покупки из любого чата: упоминание главного бота в чате, где его нет.
+        "guest_message",
         # «Хранилище» (Echo Vault): без этих типов Telegram НЕ доставит
         # business-апдейты и архив останется пустым.
         "business_connection", "business_message",
