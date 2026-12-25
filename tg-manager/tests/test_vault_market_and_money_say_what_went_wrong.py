@@ -5,7 +5,8 @@
 есть, текст длиннее поля, связанная запись удалена, база или сервис не
 ответили — в русскую причину с кодом. Пачки 1–7 перевели на него экраны
 аккаунтов, платежей, запусков, продаж, контента и управления; шесть модулей
-остались с `_err(_INTERNAL_ERROR, 500)`, и на них владелец получал «Повторите
+остались с `_err(_INTERNAL_ERROR, 500)` (к ним добавились цели роста,
+личные рассылки, ядро сообщества и пул Cloudflare), и на них владелец получал «Повторите
 позже» на любую поломку: на занятое имя услуги, на архив без прав, на
 переполненный диск облака — одинаково. Повторять было нечего: причина не
 менялась от повтора, а узнать её человек не мог.
@@ -26,12 +27,14 @@ import re
 import pytest
 
 from services import (
-    mini_app_cloud, mini_app_community_builder, mini_app_crm, mini_app_fleet,
-    mini_app_infra, mini_app_mp, mini_app_vault,
+    mini_app_cf, mini_app_cloud, mini_app_community_builder,
+    mini_app_community_core, mini_app_crm, mini_app_dm, mini_app_fleet,
+    mini_app_growth_plan, mini_app_infra, mini_app_mp, mini_app_vault,
 )
 
-MODS = (mini_app_cloud, mini_app_community_builder, mini_app_crm,
-        mini_app_fleet, mini_app_infra, mini_app_mp, mini_app_vault)
+MODS = (mini_app_cf, mini_app_cloud, mini_app_community_builder,
+        mini_app_community_core, mini_app_crm, mini_app_dm, mini_app_fleet,
+        mini_app_growth_plan, mini_app_infra, mini_app_mp, mini_app_vault)
 
 
 @pytest.mark.parametrize("mod", MODS, ids=lambda m: m.__name__.rsplit(".", 1)[-1])

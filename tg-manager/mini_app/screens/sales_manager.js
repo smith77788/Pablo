@@ -2451,11 +2451,21 @@ async function spCrash(pid) {
     // Оценка может не приехать (старый сервер, прерванный прогон): «Сдал
     // undefined%» читается как поломка, прочерк — как «данных нет».
     const _score = Number(d.score);
-    const good = Number.isFinite(_score) && _score >= 80;
+    const known = Number.isFinite(_score);
+    const good = known && _score >= 80;
+    // Без оценки нельзя ни хвалить, ни ругать: красный прочерк и совет
+    // «поправьте отмеченное красным» обвиняли менеджера в провале там, где
+    // прогон просто не досчитался, а красного на экране не было вовсе.
+    const _tone = !known ? '' : (good ? 'ui-up' : 'ui-down');
+    const _sub = (d.passed == null && d.total == null)
+      ? 'покупатели не ответили'
+      : num(d.passed) + ' из ' + num(d.total) + ' покупателей';
     body.innerHTML = '<div class="ui-stats"><div class="ui-stat"><div class="ui-stat-lbl">Сдал</div>' +
-      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + num(d.score) + (Number.isFinite(_score) ? '%' : '') + '</div>' +
-      '<div class="ui-stat-sub">' + num(d.passed) + ' из ' + num(d.total) + ' покупателей</div></div></div>' +
-      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (good
+      '<div class="ui-stat-val ' + _tone + '">' + num(d.score) + (known ? '%' : '') + '</div>' +
+      '<div class="ui-stat-sub">' + esc(_sub) + '</div></div></div>' +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (!known
+        ? 'Оценка не посчиталась: итог прогона не пришёл. Прогоните тест ещё раз — настройки менеджера при этом не менялись.'
+        : good
         ? 'Менеджер готов к клиентам. Запускайте тест после каждой правки настроек.'
         : 'Поправьте отмеченное красным и запустите тест ещё раз.') + '</div>' +
       (d.results || []).map(r => '<div class="ui-alert ' + (r.ok ? '' : 'is-high') + '"><div class="ui-alert-body">' +

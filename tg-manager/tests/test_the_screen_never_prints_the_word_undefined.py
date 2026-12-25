@@ -180,3 +180,24 @@ def test_a_session_time_is_never_invalid_date():
     assert "Number.isFinite" in body, "отметка времени берётся сырой"
     assert "isNaN(dt.getTime())" in body, (
         "toLocaleString не бросает, а печатает «Invalid Date» — это и видел обход")
+
+
+def test_the_words_screen_offers_what_it_advises():
+    """«Добавьте популярные слова в описание бота» — и ни одной кнопки.
+
+    Экран «Что пишут боту» давал совет и список, но сделать с ним на экране
+    было нечего: владелец переписывал слова глазами в другое окно. Кнопка
+    кладёт их в буфер по убыванию частоты, без чисел — такой список и
+    вставляют в описание и в ответы.
+    """
+    body = js_function("openBotWords")
+    assert "botWordsCopy" in body, "совет без кнопки — на экране по-прежнему нечего нажать"
+    copy = js_function("botWordsCopy")
+    assert "copyToClipboard(" in copy, "кнопка ничего не кладёт в буфер"
+    assert "BOT_WORDS_COPY_MAX" in copy, (
+        "список уходит в буфер целиком: сотню слов в описание бота не вставляют")
+    # Потолок назван на самой кнопке, а не только в отказе.
+    assert "_bwCopyCount()" in body and "plural(" in body, (
+        "кнопка не говорит, сколько слов скопирует")
+    assert "Пока нечего копировать" in copy, (
+        "на пустом списке кнопка молча ничего не делает")

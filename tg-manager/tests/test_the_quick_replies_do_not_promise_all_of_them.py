@@ -69,3 +69,20 @@ def test_the_total_falls_back_to_the_page_and_never_to_nan():
         assert "Number.isFinite" in src, (
             f"{fn} верит total на слово — без него подпись напечатает NaN")
         assert "templates.length" in src
+
+
+def test_the_ecosystem_picker_admits_its_ceiling():
+    """Та же молчаливая обрезка — в выпадашке экосистем фабрики ботов.
+
+    Запрос берёт первые 300 (`?limit=300`), ручка отдаёт `page.total`, а
+    список показывал ровно то, что пришло. Владелец листает, не находит
+    экосистему и решает, что она удалена: привязка делается один раз при
+    создании бота, и ошибиться здесь дороже, чем в поиске.
+    """
+    src = js_function("_bfLoadEcosystems")
+    assert "page.total" in src, "обрезка не замечается — ручка про неё говорит"
+    assert "Показаны первые" in src, "список молча обрезан"
+    assert "disabled" in src, (
+        "строка-пояснение выбирается как экосистема — привяжут пустоту")
+    assert "_ecoTotal>options.length" in src.replace(" ", ""), (
+        "пояснение показывается и там, где всё поместилось")

@@ -137,7 +137,17 @@ async function vaultQuickReplies() {
       _vqTotal = Number(r && r.total);
       if (!Number.isFinite(_vqTotal)) _vqTotal = templates.length;
     }
-    catch (_) { templates = []; }
+    catch (e) {
+      // Пустой список при сбое читается как «шаблонов нет», и владелец заводит
+      // их заново (тот же разбор, что в crm_inbox.js). Набор НЕ кэшируем —
+      // следующее открытие чата попробует снова.
+      if (!vaultDraftKey(view) || request !== _vqRequest ||
+          box !== document.getElementById('vchatQuick')) return;
+      box.innerHTML = '<p class="hint" role="status">⚠️ Быстрые ответы не загрузились: '
+        + esc(errRu(e, 'ответ не пришёл'))
+        + ' <button class="btn btn-s" onclick="vaultQuickReplies()">Повторить</button></p>';
+      return;
+    }
     if (!vaultDraftKey(view) || request !== _vqRequest) return;
     _vqTpl = templates;
   }
