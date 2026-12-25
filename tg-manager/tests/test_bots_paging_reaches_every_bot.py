@@ -44,6 +44,10 @@ class _Pool:
 
     async def fetch(self, q, *a):
         self.calls.append((q, a))
+        # A nonempty catalogue page accompanies the fixture's nonzero count.
+        if "SELECT DISTINCT mb.bot_id" in q:
+            return [{"bot_id": 123456, "username": "fixture", "first_name": "Fixture",
+                     "is_active": True, "subscriber_count": 0, "total_users": 0}]
         return []
 
     async def fetchrow(self, q, *a):

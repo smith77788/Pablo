@@ -194,42 +194,43 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import list_sort
         order = list_sort.order_by("bots", q.get("sort"), q.get("dir"))
         try:
-            rows = await pool.fetch(
-                _BOTS_SQL.format(health=_BOT_HEALTH_COLS, visible=_BOTS_VISIBLE_SQL,
-                                 needle=_NEEDLE_SQL,
-                                 group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
-                                       " mb.tg_blocked_at, mb.tg_block_reason",
-                                 order=order),
-                uid, limit, offset, like_or_all(bare), bare)
+            try:
+                rows = await pool.fetch(
+                    _BOTS_SQL.format(health=_BOT_HEALTH_COLS, visible=_BOTS_VISIBLE_SQL,
+                                     needle=_NEEDLE_SQL,
+                                     group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
+                                           " mb.tg_blocked_at, mb.tg_block_reason",
+                                     order=order),
+                    uid, limit, offset, like_or_all(bare), bare)
+            except asyncpg.UndefinedColumnError:
+                # Older schema: preserve the fallback for missing columns,
+                # but an unavailable fallback is not a confirmed empty list.
+                log.warning("bots: нет колонок здоровья, показываем список без них")
+                rows = await pool.fetch(
+                    _BOTS_SQL.format(health="", visible=_BOTS_VISIBLE_SQL, group="",
+                                     needle=_NEEDLE_SQL,
+                                     order=list_sort.order_by("bots", None)),
+                    uid, limit, offset, like_or_all(bare), bare)
+            total = await pool.fetchval(
+                f"""SELECT COUNT(DISTINCT mb.bot_id) FROM managed_bots mb
+                    WHERE ({_BOTS_VISIBLE_SQL})"""
+                + _NEEDLE_SQL.replace("$4", "$2").replace("$5", "$3"),
+                uid, like_or_all(bare), bare)
+            if (not isinstance(rows, list) or type(total) is not int or total < len(rows)
+                    or (not rows and total > offset)):
+                raise ValueError("invalid catalogue receipt")
+            rows = [{**dict(row), "bot_id_text": str(row["bot_id"])} for row in rows]
         except Exception:
-            log.warning("bots uid=%d: нет колонок здоровья, показываем список без них", uid)
-            # Без колонок здоровья сортировать по сбоям нечем — порядок по умолчанию.
-            rows = await _safe_fetch(
-                pool, _BOTS_SQL.format(health="", visible=_BOTS_VISIBLE_SQL, group="",
-                                       needle=_NEEDLE_SQL,
-                                       order=list_sort.order_by("bots", None)),
-                uid, limit, offset, like_or_all(bare), bare)
-        # Честное состояние каждого бота. Раньше бот с отозванным токеном
-        # выглядел здесь ровно как рабочий: подписчики ему писали, ответа не
-        # было, и об этом знал только серверный лог.
+            log.warning("bots: список недоступен")
+            return _json_resp({"error": "Список ботов недоступен. Обновите.", "code": "unavailable"}, 503)
+        # Health enrichment is optional; keep the confirmed list/count.
         try:
             from services import bot_health as _bh
 
-            rows = [{**dict(r), "health": _bh.describe(dict(r))} for r in (rows or [])]
+            rows = [{**r, "health": _bh.describe(r)} for r in rows]
         except Exception:
-            log.debug("bots: состояние ботов недоступно uid=%s", uid)
-        # Считаем то же поле, что отдаёт список (DISTINCT mb.bot_id): один бот
-        # лежит отдельной строкой у каждого владельца, и счёт по строкам обещал
-        # бы страницы, которых нет.
-        # Общее число — ПО ТОМУ ЖЕ срезу, что список: иначе «показано 3 из 412»
-        # стояло бы под тремя найденными и читалось как обрыв загрузки.
-        total = await _safe_count(pool,
-            f"""SELECT COUNT(DISTINCT mb.bot_id) FROM managed_bots mb
-                WHERE ({_BOTS_VISIBLE_SQL})"""
-            + _NEEDLE_SQL.replace("$4", "$2").replace("$5", "$3"),
-            uid, like_or_all(bare), bare)
-        rows = [{**dict(row), "bot_id_text": str(row["bot_id"])} for row in (rows or [])]
-        return _json_resp({"bots": rows, "total": int(total or 0),
+            log.debug("bots: состояние ботов недоступно")
+        return _json_resp({"bots": rows, "total": total,
                            "resource_menu": True, "q": needle,
                            "offset": offset, "limit": limit})
 

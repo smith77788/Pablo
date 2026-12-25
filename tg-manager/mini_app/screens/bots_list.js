@@ -75,6 +75,23 @@ function _botListCacheKey() {
   return /^\d+$/.test(owner) ? 'infragram_cache_bots:' + owner : null;
 }
 
+// Only confirmed catalogue receipts can replace the list or its cache.
+function _botPageReceipt(d, offset) {
+  const invalid = () => { throw new Error('Список ботов не подтверждён. Повторите загрузку.'); };
+  if (!Array.isArray(d?.bots) || !Number.isSafeInteger(d.total) || d.total < d.bots.length ||
+      (!d.bots.length && d.total > offset) || (d.offset != null && d.offset !== offset)) invalid();
+  const ids = new Set();
+  for (const b of d.bots) {
+    if (!b) invalid();
+    const id = catalogResourceId(b, 'bot');
+    if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n ||
+        ids.has(id) || (typeof b.bot_id === 'number' ? !Number.isInteger(b.bot_id) || Number(id) !== b.bot_id
+          : typeof b.bot_id !== 'string' || b.bot_id !== id)) invalid();
+    ids.add(id);
+  }
+  return d.bots;
+}
+
 async function loadBots() {
   const scope = _botListSession();
   if (!scope) return;
@@ -114,15 +131,16 @@ async function loadBots() {
   // Прежний ОБЩИЙ ключ убираем здесь же: `infragram_cache_bots` без id
   // владельца мог показать чужой флот.
   try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
-  if (BOTS.length && typeof uxStale === 'function') uxStale('botList', true);
+  if (BOTS.length && typeof uxStale === 'function') { uxStale('botList', false); uxStale('botList', true); }
   try {
     const d = await api(query, {editorScope:scope});
     if (_botListSession() !== scope || gen!==_botListGen) return;
+    const rows = _botPageReceipt(d, 0);
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
-    BOTS = d.bots||[];
+    BOTS = rows;
     BOT_OFFSET = BOTS.length;
-    BOT_TOTAL = (d.total!=null?d.total:BOTS.length);
+    BOT_TOTAL = d.total;
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
@@ -131,8 +149,10 @@ async function loadBots() {
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
     if (_botListSession() !== scope || gen!==_botListGen) return;
-    if (typeof uxStale === 'function') uxStale('botList', false);
+    if (typeof uxStale === 'function') uxStale('botList', !!BOTS.length);
     if (BOTS.length) {
+      const note = document.getElementById('botList-stale');
+      if (note) note.textContent = 'Показаны последние данные. Обновление не удалось.';
       renderBotLoadMore(_botsFiltered().length);
       if (_botListSort===fleetSortQS('bots')) toast('⚠️ ' + errRu(e, 'Не удалось обновить список'));
       return;
@@ -171,15 +191,24 @@ async function loadMoreBots(wasFocused = false) {
   try {
     const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort, {editorScope:scope});
     if (_botListSession() !== scope || gen!==_botListGen) return;
-    const more = d.bots||[];
+    const more = _botPageReceipt(d, BOT_OFFSET);
     // Пустая страница (ботов удалили между запросами) — дальше идти некуда,
     // иначе кнопка «загрузить ещё» осталась бы вечной.
-    if (!more.length) { BOT_TOTAL = BOTS.length; }
-    else {
+    if (!more.length) {
+      BOT_TOTAL = d.total;
+      if (d.total < BOT_OFFSET || d.total < BOTS.length) {
+        // Count confirmed, identities of deleted rows unknown: retain old
+        // snapshot as stale and require an explicit list refresh.
+        _botListSort = null;
+        if (typeof uxStale === 'function') uxStale('botList', true);
+        const note = document.getElementById('botList-stale');
+        if (note) note.textContent = 'Список изменился. Показаны последние данные: обновите список.';
+      }
+    } else {
       const known = new Set(BOTS.map(b=>String(b.bot_id)));
       more.forEach(b => { if (!known.has(String(b.bot_id))) BOTS.push(b); });
       BOT_OFFSET += more.length;
-      if (d.total!=null) BOT_TOTAL = d.total;
+      BOT_TOTAL = d.total;
     }
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
@@ -233,10 +262,11 @@ function handleBotSearch(v) {
       const d = await api('/api/miniapp/bots?limit=200&q=' + encodeURIComponent(needle),
                           {editorScope:scope});
       if (BOT_SEARCH !== needle || _botListSession() !== scope) return;
+      const rows = _botPageReceipt(d, 0);
       BOT_SEARCH_SERVER = needle;
       const known = new Set(BOTS.map(b => String(b.bot_id)));
       let added = 0;
-      for (const b of listOf(d, 'bots')) {
+      for (const b of rows) {
         if (!known.has(String(b.bot_id))) { BOTS.push(b); added++; }
       }
       if (added) { renderBotFilterChips(); renderBots(); }
