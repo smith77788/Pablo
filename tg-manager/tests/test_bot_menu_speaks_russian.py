@@ -244,7 +244,7 @@ def test_slang_probe_sees_known_examples_and_spares_username():
     assert not _SLANG.search('"Введите юзернейм (без @)"')
 
 
-_BARE_USERNAME = re.compile(r"(?<![@_\w/.])[Uu]sername(?![_\w(=])")
+_BARE_USERNAME = re.compile(r"(?<![@_\w/.])(?<!\{(?=username\}))[Uu]sername(?![_\w(=])")
 
 
 def _russian_literal_parts(src: str):
@@ -276,7 +276,8 @@ def _russian_literal_parts(src: str):
 def test_no_bare_english_username_in_bot_texts():
     """«⏭ Без username», «Введите username» — английское слово в тексте для
     владельца; по-русски «юзернейм». «@username» в примерах — это образец
-    ввода, его не трогаем."""
+    ввода, его не трогаем. Подстановка «{username}» тоже: её набирают ровно
+    так, переведённая она не сработает."""
     bad = []
     for p in sorted(BOT.rglob("*.py")):
         if p.name == "ai_tools.py":
@@ -291,6 +292,12 @@ def test_username_probe_sees_a_known_example():
     src = 'kb.button(text="⏭ Без username")\nx = f"Юзер @{username} — пример @username"\n'
     hits = [part for _, part in _russian_literal_parts(src) if _BARE_USERNAME.search(part)]
     assert hits == ['"⏭ Без username"']
+
+
+def test_username_probe_spares_only_the_exact_placeholder():
+    assert not _BARE_USERNAME.search("/welcome текст ({username}, {name})")
+    for text in ("Введите username", "({username}, username)", "{username", "username}"):
+        assert _BARE_USERNAME.search(text), text
 
 
 _ENGLISH_LABELS = re.compile(

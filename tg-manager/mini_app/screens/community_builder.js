@@ -691,7 +691,7 @@ function cbPaneStructure() {
   h += '</details><details class="cb-advanced"><summary style="padding:12px 16px;min-height:44px;cursor:pointer">Приветствие новых участников</summary>' + _cbCard(
     `<label class="chk-row"><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
     'Вступление' + `<textarea class="inp" rows="4" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
-    _cbHint('{name} — имя участника. Первая строка выйдет жирным. **жирный**, __курсив__ — как в постах.') +
+    _cbHint('{username} — @ник участника, {name} — имя. Первая строка выйдет жирным. **жирный**, __курсив__ — как в постах.') +
     cbSetWelcome('@fields', w) +
     '<details><summary>👁 Как увидит новичок</summary><div id="cb-wel-prev" style="padding:6px 0">' + cbSetWelcome('@prev', w) + '</div></details>' +
     _cbHint('Приветствие отправляет бот «Охраны чатов». Изменения уйдут в группу после «Сохранить» и развёртывания.') +

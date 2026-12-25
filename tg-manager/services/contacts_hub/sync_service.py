@@ -295,9 +295,11 @@ async def sync_all_accounts(pool, owner_id: int) -> dict:
     for acc, res in zip(accounts, results):
         label = acc['first_name'] or acc['phone'] or f"#{acc['id']}"
         if res.get('error'):
-            details.append({'account': label, 'ok': False, 'reason': res['error']})
+            details.append({'account': label, 'account_id': acc['id'], 'ok': False,
+                            'reason': res['error']})
         else:
-            details.append({'account': label, 'ok': True, 'synced': res.get('synced', 0)})
+            details.append({'account': label, 'account_id': acc['id'], 'ok': True,
+                            'synced': res.get('synced', 0)})
 
     total_synced = sum(r.get('synced', 0) for r in results)
     total_created = sum(r.get('created', 0) for r in results)

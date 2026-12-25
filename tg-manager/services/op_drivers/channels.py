@@ -2128,20 +2128,29 @@ async def _exec_channel_import_all(
                 # иначе список «Мои каналы» распухает чужими подписками.
                 channels = [d for d in typed if d.get("is_admin") or d.get("is_creator")]
                 total_foreign += len(typed) - len(channels)
+                _imp = 0
                 if channels:
                     # add_managed_channels — НЕ upsert_managed_channels(): get_dialogs(limit=200)
                     # отдаёт максимум 200 ДИАЛОГОВ (не 200 каналов), поэтому channels — частичный
                     # срез при >200 диалогов у аккаунта. upsert_managed_channels() удалила бы
                     # ВСЕ ранее сохранённые каналы аккаунта перед вставкой этого среза.
                     imported = await add_managed_channels(pool, owner_id, acc["id"], channels)
+                    _imp = imported
                     total_imported += imported
                     total_disabled += len(channels) - imported
+                await _w._journal_account_outcome(
+                    pool, op_id, idx + 1, acc, ok=True,
+                    message=_w.import_outcome_message("каналов", _imp, len(channels),
+                                                      len(typed) - len(channels)))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 _w.log.warning("_exec_channel_import_all acc=%s: %s", acc.get("id"), exc)
                 acc_label = acc.get("first_name") or acc.get("phone") or str(acc["id"])
                 errors.append(f"• {acc_label}: {str(exc)[:60]}")
+                await _w._journal_account_outcome(
+                    pool, op_id, idx + 1, acc, ok=False,
+                    message=f"каналы не прочитаны: {str(exc)[:200] or type(exc).__name__}")
 
             await _w._safe_execute(
                     pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -2185,6 +2194,8 @@ async def _exec_channel_add(
     try:
         res = await account_manager.join_channel(acc["session_str"], link, _acc=acc)
         if "error" in res:
+            await _w._journal_error(pool, op_id, 1, link, str(res["error"]),
+                                    where="channel_add", acc_id=int(acc["id"]))
             return {"status": "failed", "summary": f"❌ {res['error']}"}
         title = res.get("title") or link
         # Явное подключение снимает отметку отключения в той же транзакции.
@@ -2197,6 +2208,8 @@ async def _exec_channel_add(
                 "type": res.get("type") or "channel", "members": res.get("members") or 0,
             }], reconnect=True,
         )
+        await _w._journal_done(pool, op_id, 1, link, f"добавлен в управление: {title}",
+                               acc_id=int(acc["id"]))
         return {
             "status": "done",
             "channel_id": res["channel_id"],

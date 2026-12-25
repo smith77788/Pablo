@@ -469,7 +469,8 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px">' +
       '<button class="btn btn-s" style="flex:1" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
       '<button class="btn btn-s" style="flex:1" onclick="spPrice(0)">📋 Прайс списком</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spCopy(0)">📑 Копия точки</button></div>';
+      '<button class="btn btn-s" style="flex:1" onclick="spCopy(0)">📑 Копия точки</button>' +
+      '<button class="btn btn-s" style="flex:1" onclick="spGeoDeploy(0)">🌍 Во все города</button></div>';
   }
   // Пресеты — быстрый старт: заполняют поля под типовой бизнес.
   h += '<div class="sec">🎨 Быстрый старт (пресет)</div>';
@@ -2044,6 +2045,15 @@ async function spCopy(step) {
       '<select id="spCloneBot" class="inp" style="width:100%;margin-bottom:8px">' + opts + '</select>' +
       '<button class="btn btn-p" style="width:100%" onclick="spCopy(1)">Создать копию</button>';
   }
+}
+
+// ── Точка во все города Гео-сети ─────────────────────────────────────────────────
+// ES-модуль mini_app/geo_shop_deploy.js грузится по нажатию «🌍 Во все города».
+async function spGeoDeploy(step) {
+  const p = _spCurrent;
+  if (!p || !p.id) return;
+  try { (await import('/miniapp/geo_shop_deploy.js')).geoDeploy(step, p); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть экран')); }
 }
 
 // ── Главный экран продаж (services/sales_home.py) ──────────────────────────────

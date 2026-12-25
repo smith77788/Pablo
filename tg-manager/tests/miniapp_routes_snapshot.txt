@@ -1839,6 +1839,7 @@ POST /api/miniapp/sales/persona/{pid}/crash
 POST /api/miniapp/sales/persona/{pid}/delivery
 POST /api/miniapp/sales/persona/{pid}/example
 POST /api/miniapp/sales/persona/{pid}/faq
+POST /api/miniapp/sales/persona/{pid}/geo_deploy
 POST /api/miniapp/sales/persona/{pid}/learn
 POST /api/miniapp/sales/persona/{pid}/learn/file
 POST /api/miniapp/sales/persona/{pid}/niche
