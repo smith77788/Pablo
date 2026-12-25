@@ -208,6 +208,41 @@ async def cleanup_dead_proxies(pool, owner_id: int) -> dict:
     return result
 
 
+async def cleanup_dead_unassigned(pool, owner_id: int) -> tuple[list[int], int]:
+    """Общая дверь «Очистить мёртвые» для бота и мини-аппа → (удалённые id, пропущено).
+
+    Удаляет подтверждённо-мёртвые (is_alive IS FALSE) прокси, не назначенные ни
+    одному аккаунту; проверка назначения — в самом DELETE (без гонки). Пропущенные
+    мёртвые — назначенные, их не трогаем ради изоляции. Удаление пишется в журнал
+    ручных действий: раньше мини-апп писал, а бот — нет, и чистка из бота
+    пропадала из истории.
+    """
+    removed = await pool.fetch(
+        """DELETE FROM user_proxies up
+           WHERE up.owner_id=$1 AND up.is_alive IS FALSE
+             AND NOT EXISTS (
+                 SELECT 1 FROM tg_accounts a
+                 WHERE a.owner_id=$1 AND a.proxy_id=up.id)
+           RETURNING id""", int(owner_id))
+    try:
+        skipped = await pool.fetchval(
+            """SELECT COUNT(*) FROM user_proxies up
+               WHERE up.owner_id=$1 AND up.is_alive IS FALSE
+                 AND EXISTS (SELECT 1 FROM tg_accounts a
+                             WHERE a.owner_id=$1 AND a.proxy_id=up.id)""",
+            int(owner_id)) or 0
+    except Exception:
+        log.debug("cleanup_dead_unassigned: пропущенные не посчитаны owner=%s", owner_id)
+        skipped = 0
+    ids = [int(r["id"]) for r in removed]
+    if ids:
+        from database.db import record_manual_action
+
+        await record_manual_action(pool, int(owner_id), "proxy_cleanup_dead",
+                                   target=",".join(str(i) for i in ids[:50]))
+    return ids, int(skipped)
+
+
 async def export_proxies(pool, owner_id: int, fmt: str = "csv") -> dict:
     """Экспорт прокси с маскированием кредов.
 

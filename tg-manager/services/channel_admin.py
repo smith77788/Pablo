@@ -3007,8 +3007,12 @@ async def _wait_ai(pool, admin: dict, retry_at: Optional[datetime], now: datetim
     at = retry_at or now + timedelta(minutes=15)
     at = min(max(at, now + timedelta(minutes=5)), now + timedelta(hours=1))
     at = into_window(at, admin)
+    # Время в поясе владельца: «продолжу в 14:05 UTC» у владельца в Киеве
+    # значило 16:05 (services/owner_time).
+    from services import owner_time
+    zone = await owner_time.owner_zone(pool, int(admin["owner_id"]))
     msg = (f"{AI_WAIT_PREFIX}: лимит запросов у всех моделей, продолжу в "
-           f"{at.strftime('%H:%M')} UTC")
+           f"{owner_time.fmt_local(at, zone, year=False)[-5:]}")
     prev = admin.get("last_error") or ""
     await pool.execute(
         "UPDATE va_channel_admin SET next_post_at=$3, last_error=$4, updated_at=now() "

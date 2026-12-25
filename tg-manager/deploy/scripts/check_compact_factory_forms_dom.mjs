@@ -31,7 +31,8 @@ try {
      const u=new URL(route.request().url());
      if(u.host!=='infragram.test')return route.abort();
      if(u.pathname==='/api/miniapp/auth'&&route.request().method()==='POST'){
-      assert.deepEqual(route.request().postDataJSON(),{initData:'fixture-only'});
+      const {tz,...signIn}=route.request().postDataJSON();
+      assert.deepEqual(signIn,{initData:'fixture-only'});assert.equal(typeof tz,'string');
       return route.fulfill({json:{token:'fixture-only',user_id:1}});
      }
      // The signed shell requests transient boot state via these two POSTs.

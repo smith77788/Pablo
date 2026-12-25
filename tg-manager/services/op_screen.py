@@ -140,7 +140,15 @@ def stop_confirm(d: dict) -> dict | None:
 
 # ── История ──────────────────────────────────────────────────────────────────
 
-def history(d: dict, now: datetime) -> list[dict]:
+def _until(at: datetime, zone) -> str:
+    """Время отсрочки в поясе владельца (services/owner_time); без пояса — UTC с пометкой."""
+    if zone is None:
+        return at.strftime("%d.%m %H:%M") + " UTC"
+    from services.owner_time import fmt_local
+    return fmt_local(at, zone, year=False)
+
+
+def history(d: dict, now: datetime, zone=None) -> list[dict]:
     ev: list[dict] = []
 
     def add(at, kind, text, actor=None, target=None):
@@ -156,7 +164,7 @@ def history(d: dict, now: datetime) -> list[dict]:
         reason = str(d.get("error_msg") or "")
         add(d.get("created_at"), "deferred",
             ("Система отложила действие: пауза Telegram" if _is_flood(reason)
-             else "Запуск запланирован") + f" до {sch.strftime('%d.%m %H:%M')} UTC",
+             else "Запуск запланирован") + f" до {_until(sch, zone)}",
             "система")
     add(d.get("started_at"), "started", "Исполнитель взял операцию в работу", "система")
     for f in (d.get("accounts_impact") or [])[:10]:
@@ -374,14 +382,14 @@ def params_policy(d: dict) -> str:
 
 
 def extras(d: dict, params: dict | None = None, now: datetime | None = None, *,
-           executor_result: object = None) -> dict:
+           executor_result: object = None, zone=None) -> dict:
     now = now or datetime.now(timezone.utc)
     params = params if isinstance(params, dict) else {}
     return {
         "header": header(d, params),
         "admission": admission(d),
         "stop_confirm": stop_confirm(d),
-        "history": history(d, now),
+        "history": history(d, now, zone),
         "guard": guard(d, now),
         "outcome": outcome(d, executor_result=executor_result),
         "params_policy": params_policy(d),
