@@ -67,20 +67,29 @@ async def _exec_group_import_all(
                 # «Моя инфраструктура» = группы, где аккаунт создатель или админ.
                 groups = [d for d in typed if d.get("is_admin") or d.get("is_creator")]
                 total_foreign += len(typed) - len(groups)
+                _imp = 0
                 if groups:
                     # add_managed_channels — НЕ upsert_managed_channels(): get_dialogs(limit=200)
                     # отдаёт максимум 200 ДИАЛОГОВ (не 200 групп), поэтому groups — частичный
                     # срез при >200 диалогов у аккаунта. upsert_managed_channels() удалила бы
                     # ВСЕ ранее сохранённые каналы/группы аккаунта перед вставкой этого среза.
                     imported = await add_managed_channels(pool, owner_id, acc["id"], groups)
+                    _imp = imported
                     total_imported += imported
                     total_disabled += len(groups) - imported
+                await _w._journal_account_outcome(
+                    pool, op_id, idx + 1, acc, ok=True,
+                    message=_w.import_outcome_message("групп", _imp, len(groups),
+                                                      len(typed) - len(groups)))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 _w.log.warning("_exec_group_import_all acc=%s: %s", acc.get("id"), exc)
                 acc_label = acc.get("first_name") or acc.get("phone") or str(acc["id"])
                 errors.append(f"• {acc_label}: {str(exc)[:60]}")
+                await _w._journal_account_outcome(
+                    pool, op_id, idx + 1, acc, ok=False,
+                    message=f"группы не прочитаны: {str(exc)[:200] or type(exc).__name__}")
 
             await _w._safe_execute(
                     pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)

@@ -13424,6 +13424,7 @@ from services.op_drivers.profile import (  # noqa: E402,F401  (после все
     _warmup_day_now,
     account_outcome_row,
     account_target,
+    import_outcome_message,
 )
 
 
@@ -13566,8 +13567,10 @@ from services.op_drivers.community import (  # noqa: E402,F401  (после вс
     _exec_crosspost_run,
     _exec_deploy_network,
     _exec_promote_all_admins,
+    _journal_crosspost,
     _node_members_already,
     _select_reconcile_admin_targets,
+    crosspost_target,
 )
 
 

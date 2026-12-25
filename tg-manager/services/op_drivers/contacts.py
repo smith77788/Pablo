@@ -295,6 +295,14 @@ async def _exec_contacts_sync(
         return {"status": "partial", "ok": 0, "failed": 0,
                 "summary": "⏳ Синхронизация прервана по таймауту (20 мин) — часть "
                            "контактов сохранена. Запустите ещё раз, чтобы дособрать."}
+    # Журнал целей: строка на аккаунт — кто сколько контактов отдал и почему нет.
+    for _step, d in enumerate(res.get("details") or [], 1):
+        _lbl = str(d.get("account") or "")
+        _acc = {"id": d.get("account_id"), "first_name": None if _lbl.startswith("#") else _lbl}
+        await _w._journal_account_outcome(
+            pool, op_id, _step, _acc, ok=bool(d.get("ok")),
+            message=(f"контактов собрано: {int(d.get('synced') or 0)}" if d.get("ok")
+                     else f"не синхронизирован: {str(d.get('reason') or 'причина неизвестна')[:200]}"))
     synced = int(res.get("total_synced", 0) or 0)
     created = int(res.get("total_created", 0) or 0)
     found = int(res.get("accounts_found", 0) or 0)
