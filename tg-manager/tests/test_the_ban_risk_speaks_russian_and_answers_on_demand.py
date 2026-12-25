@@ -96,13 +96,28 @@ def test_the_alert_labels_the_score_in_russian():
 
 
 def test_the_account_statuses_have_russian_names():
-    assert "_ACC_STATUS_RU" in ENGINE, (
+    """Подписи берутся из словаря продукта, а не из своего списка.
+
+    Раньше у модуля был собственный `_ACC_STATUS_RU`, и один и тот же аккаунт
+    читался на разных экранах разными словами (круг 31). Теперь сюда идут
+    слова из `services/account_status`, а в модуле остаются только состояния,
+    которых в словаре нет.
+    """
+    import re
+
+    from services import account_status
+    from services.behavioral_engine import _acc_status_ru
+
+    assert "_acc_status_ru(" in ENGINE, (
         "статус аккаунта подставлялся в причину сырым ключом"
     )
     for key in ("cooldown", "spamblock", "banned"):
-        assert f'"{key}"' in ENGINE[ENGINE.index("_ACC_STATUS_RU"):][:600], (
-            f"у статуса «{key}» нет русской подписи"
-        )
+        label = _acc_status_ru(key)
+        assert label and label != key, f"у статуса «{key}» нет русской подписи"
+        assert re.search(r"[а-яё]", label, re.I), (
+            f"подпись статуса «{key}» не по-русски: {label}")
+    # Слова словаря обязаны доходить без подмены — иначе разнобой вернётся.
+    assert _acc_status_ru("banned") == account_status.ru_label("banned")
 
 
 def test_the_door_uses_the_owned_snapshot():
