@@ -117,6 +117,18 @@ async def _recover_owner(
     return actions
 
 
+async def recover_now(pool: asyncpg.Pool, owner_id: int) -> list[RecoveryAction]:
+    """Ручной прогон самопочинки по одному владельцу — ЕДИНСТВЕННАЯ дверь для UI.
+
+    И бот («Здоровье инфраструктуры»), и мини-апп зовут её, а не `_recover_owner`
+    напрямую: иначе у двух поверхностей разъезжается `report_trigger`, и записи
+    в `recovery_events` перестают отличать ручной прогон от фонового. Бота здесь
+    нет намеренно — сообщения о находках владельцу отправлять не надо, он сам
+    смотрит на результат прогона.
+    """
+    return await _recover_owner(pool, None, owner_id, report_trigger="manual")
+
+
 # ─── Account Recovery ─────────────────────────────────────────────────────────
 
 
@@ -793,6 +805,7 @@ async def _operation_recovery(
 async def _log_recovery_event(pool: asyncpg.Pool, action: RecoveryAction) -> int | None:
     """Записать действие по восстановлению в recovery_events."""
     try:
+
         row = await pool.fetchrow(
             """INSERT INTO recovery_events
                (owner_id, recovery_type, target_type, target_id, trigger,
@@ -828,6 +841,7 @@ async def log_manual_recovery(
     status: str = "success",
 ) -> int | None:
     """Записать ручное действие по восстановлению (из UI)."""
+
     try:
         row = await pool.fetchrow(
             """INSERT INTO recovery_events
@@ -857,6 +871,7 @@ async def log_manual_recovery(
 async def take_health_snapshot(pool: asyncpg.Pool, owner_id: int) -> int:
     """Сделать снапшот состояния системы и вернуть health_score 0-100."""
     try:
+
         acc_row = await pool.fetchrow(
             """SELECT
                    COUNT(*) FILTER (WHERE is_active) AS total,

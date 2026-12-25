@@ -1,0 +1,580 @@
+"""Оформление публикаций сообщества: разметка поста → сообщение Telegram.
+
+ИИ-менеджер (и владелец в редакторе черновика) пишет текст в простой
+«разметке поста» — её легко читать и править руками:
+
+    > Крючок: одна мысль, ради которой стоит читать        → цитата
+    >> Главная мысль                                        → крупная цитата
+    | Шапка | таблицы |  … строки таблицы                    → таблица
+    >>> Подробнее  … текст …  <<<                           → раскрывающийся блок
+    ## Подзаголовок                                        → заголовок блока
+    - пункт / 1. пункт                                     → список
+    **жирный**, __курсив__, *курсив*, ~~зачёркнутый~~, ||спойлер||
+    [текст](https://адрес)                                 → ссылка
+    ![подпись](https://адрес-картинки)                     → картинка
+    [[Текст кнопки|https://адрес]]                         → кнопка под постом
+    ---                                                    → разделитель
+
+Абзацы — через пустую строку. Старые черновики простым текстом остаются
+корректными: это просто абзацы.
+
+Из одной разметки собираются три вида сообщения:
+  • ``rich``  — форматированное сообщение Telegram (sendRichMessage, Bot API
+    10.1+): крупный заголовок, цитата, подзаголовки, списки, картинки,
+    кнопки внутри поста и подпись — как в каналах с «журнальными» постами;
+  • ``html``  — обычное сообщение с parse_mode=HTML: жирный заголовок,
+    цитата, курсивная подпись, кнопки под сообщением;
+  • ``plain`` — чистый текст без разметки: последний запасной вариант.
+
+Безопасность: весь текст экранируется до вставки тегов, теги ставит только
+этот модуль; ссылки и кнопки — только http(s) и tg://. Модель не может
+подсунуть свой HTML: он экранируется как текст.
+"""
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+STYLES = {
+    "rich": "Журнальное оформление Telegram: заголовок, цитата, подзаголовки, кнопки внутри поста",
+    "html": "Классическое: жирный заголовок, цитата, выделения, кнопки под постом",
+    "plain": "Простой текст без оформления",
+}
+DEFAULT_STYLE = "rich"
+# Обычное сообщение: 4096 символов после разбора разметки (UTF-16).
+MAX_TEXT = 4096
+# Форматированное сообщение: 32768 символов текста (Bot API, Rich messages).
+MAX_RICH = 32768
+MAX_BUTTONS = 6
+MAX_BUTTON_TEXT = 40
+MAX_TABLE_COLS = 6
+
+_URL = re.compile(r"^(?:https?://|tg://)[^\s<>\"']+$", re.I)
+_LINK = re.compile(r"\[([^\[\]\n]{1,300})\]\(([^()\s]{1,2000})\)")
+_IMAGE_LINE = re.compile(r"^!\[([^\[\]\n]{0,300})\]\(([^()\s]{1,2000})\)$")
+_BUTTON = re.compile(r"\[\[([^\[\]|\n]{1,120})\|([^\[\]\s|]{1,2000})\]\]")
+_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*$")
+_BULLET = re.compile(r"^[-•*▪▫◦]\s+(.+)$")
+_NUMBERED = re.compile(r"^(\d{1,3})[.)]\s+(.+)$")
+_RULE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,}|—{3,}|━{3,})$")
+# Порядок важен при совпадении начала: ** раньше *, __ раньше одиночных.
+_EMPH: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("link", _LINK),
+    ("b", re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", re.S)),
+    ("s", re.compile(r"~~(?=\S)(.+?)(?<=\S)~~", re.S)),
+    ("spoiler", re.compile(r"\|\|(?=\S)(.+?)(?<=\S)\|\|", re.S)),
+    ("i", re.compile(r"__(?=\S)(.+?)(?<=\S)__", re.S)),
+    ("i", re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")),
+)
+
+
+def is_url(url: str) -> bool:
+    return bool(_URL.match((url or "").strip()))
+
+
+# ── Разбор разметки ──────────────────────────────────────────────────────────
+
+@dataclass
+class Block:
+    kind: str                      # p | h | quote | aside | ul | ol | hr | img | table | details
+    lines: list[str] = field(default_factory=list)
+    url: str = ""
+    start: int = 1
+    rows: list[list[str]] = field(default_factory=list)
+    children: list["Block"] = field(default_factory=list)
+
+
+@dataclass
+class Post:
+    title: str
+    blocks: list[Block]
+    buttons: list[tuple[str, str]]
+    signature: str = ""
+
+
+def parse(title: str, body: str, *, signature: str = "") -> Post:
+    """Разметку — в блоки. Первая строка тела, повторяющая заголовок, —
+    выбрасывается (раньше заголовок дублировали в тело)."""
+    title = _strip_md_heading((title or "").strip())
+    lines = (body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and title and _plain_inline(_strip_md_heading(lines[0].strip())).strip() == _plain_inline(title).strip():
+        lines.pop(0)
+    buttons: list[tuple[str, str]] = []
+    blocks = _parse_blocks(lines, buttons, nested=False)
+    return Post(title=title, blocks=blocks, buttons=buttons[:MAX_BUTTONS], signature=(signature or "").strip())
+
+
+def _table_row(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _parse_blocks(lines: list[str], buttons: list[tuple[str, str]], *, nested: bool) -> list[Block]:
+    blocks: list[Block] = []
+
+    def cur(kind: str) -> Block:
+        if not blocks or blocks[-1].kind != kind or kind in ("h", "hr", "img"):
+            blocks.append(Block(kind))
+        return blocks[-1]
+
+    gap = True
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
+        if not line:
+            gap = True
+            continue
+        if not nested and line.startswith(">>>"):
+            # Раскрывающийся блок «Подробнее»: до строки <<< или до конца.
+            inner: list[str] = []
+            while i < len(lines) and lines[i].strip() != "<<<":
+                inner.append(lines[i])
+                i += 1
+            i += 1
+            kids = _parse_blocks(inner, buttons, nested=True)
+            if kids:
+                b = Block("details", lines=[line[3:].strip() or "Подробнее"])
+                b.children = kids
+                blocks.append(b)
+            gap = True
+            continue
+        if line == "<<<":
+            continue
+        btns = _BUTTON.findall(line)
+        if btns and not _BUTTON.sub("", line).strip():
+            for text, url in btns:
+                if is_url(url) and text.strip():
+                    buttons.append((text.strip()[:MAX_BUTTON_TEXT], url.strip()))
+            gap = True
+            continue
+        m = _IMAGE_LINE.match(line)
+        if m and is_url(m.group(2)):
+            b = cur("img")
+            b.url, b.lines = m.group(2), ([m.group(1).strip()] if m.group(1).strip() else [])
+            gap = True
+            continue
+        if _RULE.match(line):
+            cur("hr")
+            gap = True
+            continue
+        m = _HEADING.match(line)
+        if m:
+            cur("h").lines.append(m.group(1).strip())
+            gap = True
+            continue
+        if line.startswith("|") and line.endswith("|") and len(line) > 2:
+            row = _table_row(line)
+            if all(re.fullmatch(r":?-{2,}:?", c) for c in row if c):
+                continue          # строка-разделитель под шапкой
+            if gap or not blocks or blocks[-1].kind != "table":
+                blocks.append(Block("table"))
+            if len(blocks[-1].rows) < 30:
+                blocks[-1].rows.append(row[:MAX_TABLE_COLS])
+            gap = False
+            continue
+        if line.startswith(">>"):
+            text = line.lstrip(">").strip()
+            if text:
+                cur("aside").lines.append(text)
+            gap = False
+            continue
+        if line.startswith(">"):
+            text = line.lstrip(">").strip()
+            if gap and blocks and blocks[-1].kind == "quote":
+                blocks.append(Block("quote"))
+            if text:
+                cur("quote").lines.append(text)
+            gap = False
+            continue
+        m = _BULLET.match(line)
+        if m:
+            cur("ul").lines.append(m.group(1).strip())
+            gap = False
+            continue
+        m = _NUMBERED.match(line)
+        if m:
+            if not blocks or blocks[-1].kind != "ol":
+                blocks.append(Block("ol", start=int(m.group(1))))
+            blocks[-1].lines.append(m.group(2).strip())
+            gap = False
+            continue
+        if gap or not blocks or blocks[-1].kind != "p":
+            blocks.append(Block("p"))
+        blocks[-1].lines.append(line)
+        gap = False
+    return [b for b in blocks if b.lines or b.rows or b.kind in ("hr", "img")]
+
+
+def _strip_md_heading(s: str) -> str:
+    m = _HEADING.match(s)
+    s = m.group(1) if m else s
+    if s.startswith("**") and s.endswith("**") and len(s) > 4:
+        s = s[2:-2]
+    return s.strip()
+
+
+def clean_title(title: str) -> str:
+    """Заголовок от модели — без разметки и обрамляющих кавычек."""
+    t = _plain_inline(_strip_md_heading((title or "").strip().lstrip(">").strip()))
+    if len(t) > 2 and t[0] + t[-1] in ('«»', '""', "''", "“”"):
+        t = t[1:-1].strip()
+    return t[:200]
+
+
+# ── Строчное оформление ──────────────────────────────────────────────────────
+
+def _inline(text: str, wrap: Callable[[str, str, str], str], esc: Callable[[str], str]) -> str:
+    """Рекурсивный разбор выделений: самое раннее совпадение, внутри — снова.
+    Так теги всегда вложены правильно, и Telegram не получит «<b><i></b></i>»."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(text):
+        best: Optional[tuple[int, str, re.Match[str]]] = None
+        for kind, rx in _EMPH:
+            m = rx.search(text, pos)
+            if m and (best is None or m.start() < best[0]):
+                best = (m.start(), kind, m)
+        if best is None:
+            break
+        start, kind, m = best
+        out.append(esc(text[pos:start]))
+        if kind == "link":
+            label, url = m.group(1), m.group(2)
+            inner = _inline(label, wrap, esc)
+            out.append(wrap("a", inner, url) if is_url(url) else inner)
+        else:
+            out.append(wrap(kind, _inline(m.group(1), wrap, esc), ""))
+        pos = m.end()
+    out.append(esc(text[pos:]))
+    return "".join(out)
+
+
+def _esc(s: str) -> str:
+    return html.escape(s, quote=False)
+
+
+_TAGS = {"b": ("<b>", "</b>"), "i": ("<i>", "</i>"), "s": ("<s>", "</s>"),
+         "spoiler": ("<tg-spoiler>", "</tg-spoiler>")}
+
+
+def _html_wrap(kind: str, inner: str, url: str) -> str:
+    if kind == "a":
+        return f'<a href="{html.escape(url, quote=True)}">{inner}</a>'
+    o, c = _TAGS[kind]
+    return o + inner + c
+
+
+def _plain_wrap(kind: str, inner: str, url: str) -> str:
+    if kind == "a":
+        return inner if inner.strip() == url else f"{inner} ({url})"
+    return inner
+
+
+def inline_html(text: str) -> str:
+    return _inline(text, _html_wrap, _esc)
+
+
+def _plain_inline(text: str) -> str:
+    return _inline(text, _plain_wrap, lambda s: s)
+
+
+def _u16(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+# ── Сборка сообщений ─────────────────────────────────────────────────────────
+
+def _cut(text: str, budget: int) -> str:
+    """Обрезка разметки по видимой длине на границе слова, с «…»."""
+    if _u16(_plain_inline(text)) <= budget:
+        return text
+    words = text.split(" ")
+    while words and _u16(_plain_inline(" ".join(words))) > max(budget - 1, 0):
+        words.pop()
+    t = " ".join(words).rstrip(" ,.;:—-")
+    # Обрезанное выделение не должно остаться без пары: снимаем разметку.
+    if t.count("**") % 2 or t.count("__") % 2 or t.count("||") % 2 or t.count("~~") % 2:
+        t = _plain_inline(t)
+    return (t + "…") if t else ""
+
+
+def _block_size(b: Block) -> int:
+    """Видимая длина блока в обычном сообщении (с запасом на переносы)."""
+    if b.kind == "table":
+        return sum(sum(_u16(_plain_inline(c)) + 3 for c in r) + 3 for r in b.rows) + 2
+    if b.kind == "details":
+        return _u16(_plain_inline(b.lines[0])) + 2 + sum(_block_size(c) for c in b.children)
+    if b.kind == "img":
+        return _u16(_plain_inline(b.lines[0])) + 2 if b.lines else 0
+    return sum(_u16(_plain_inline(x)) + 3 for x in b.lines) + 2
+
+
+def _fit(post: Post, budget: int, reserve: int) -> list[Block]:
+    """Блоки, которые помещаются в лимит видимого текста. Хвостовой
+    подзаголовок (призыв к действию) по возможности сохраняется."""
+    left = budget - reserve
+    tail: list[Block] = []
+    if post.blocks and post.blocks[-1].kind == "h":
+        tail = [post.blocks[-1]]
+        left -= _block_size(tail[0])
+    out: list[Block] = []
+    for b in post.blocks[:len(post.blocks) - len(tail)]:
+        size = _block_size(b)
+        if size <= left:
+            out.append(b)
+            left -= size
+            continue
+        if b.kind in ("p", "quote", "aside", "ul", "ol") and left > 40:
+            kept = Block(b.kind, url=b.url, start=b.start)
+            for x in b.lines:
+                need = _u16(_plain_inline(x)) + 3
+                if need <= left:
+                    kept.lines.append(x)
+                    left -= need
+                else:
+                    cut = _cut(x, left - 3)
+                    if cut:
+                        kept.lines.append(cut)
+                    left = 0
+                    break
+            if kept.lines:
+                out.append(kept)
+        break
+    return out + tail
+
+
+def _rich_block(b: Block) -> str:
+    j = "<br>".join
+    if b.kind == "p":
+        return "<p>" + j(inline_html(x) for x in b.lines) + "</p>"
+    if b.kind == "h":
+        return f"<h3>{inline_html(b.lines[0])}</h3>"
+    if b.kind == "quote":
+        return "<blockquote>" + j(inline_html(x) for x in b.lines) + "</blockquote>"
+    if b.kind == "aside":
+        return "<aside>" + j(inline_html(x) for x in b.lines) + "</aside>"
+    if b.kind == "ul":
+        return "<ul>" + "".join(f"<li>{inline_html(x)}</li>" for x in b.lines) + "</ul>"
+    if b.kind == "ol":
+        start = f' start="{b.start}"' if b.start != 1 else ""
+        return f"<ol{start}>" + "".join(f"<li>{inline_html(x)}</li>" for x in b.lines) + "</ol>"
+    if b.kind == "hr":
+        return "<hr/>"
+    if b.kind == "img":
+        cap = f"<figcaption>{inline_html(b.lines[0])}</figcaption>" if b.lines else ""
+        return f'<figure><img src="{html.escape(b.url, quote=True)}"/>{cap}</figure>'
+    if b.kind == "table":
+        head, *rest = b.rows
+        rows = ["<tr>" + "".join(f"<th>{inline_html(c)}</th>" for c in head) + "</tr>"]
+        rows += ["<tr>" + "".join(f"<td>{inline_html(c)}</td>" for c in r) + "</tr>" for r in rest]
+        return "<table>" + "".join(rows) + "</table>"
+    if b.kind == "details":
+        return (f"<details><summary>{inline_html(b.lines[0])}</summary>"
+                + "".join(_rich_block(c) for c in b.children) + "</details>")
+    return ""
+
+
+def to_rich_html(post: Post) -> str:
+    """HTML для sendRichMessage (стиль «Rich HTML» из Bot API)."""
+    parts: list[str] = []
+    if post.title:
+        parts.append(f"<h2>{inline_html(post.title)}</h2>")
+    parts += [_rich_block(b) for b in _fit(post, MAX_RICH, 400)]
+    for i, (text, url) in enumerate(post.buttons):
+        style = ' style="success"' if i == 0 else ""
+        parts.append(f'<tg-button-row><tg-button type="url"{style} url="{html.escape(url, quote=True)}">'
+                     f"{_esc(text)}</tg-button></tg-button-row>")
+    if post.signature:
+        parts.append(f"<footer>{inline_html(post.signature)}</footer>")
+    return "".join(parts) or "<p>…</p>"
+
+
+def _keyboard(post: Post) -> Optional[dict[str, Any]]:
+    if not post.buttons:
+        return None
+    return {"inline_keyboard": [[{"text": t, "url": u}] for t, u in post.buttons]}
+
+
+def _first_image(post: Post) -> str:
+    return next((b.url for b in post.blocks if b.kind == "img" and b.url.lower().startswith("http")), "")
+
+
+def _classic_block(b: Block, wrap_html: bool, in_quote: bool = False) -> str:
+    """Блок обычного сообщения. Внутри цитаты (раскрывающийся блок) вложенных
+    цитат не бывает: Telegram их не принимает."""
+    inl = inline_html if wrap_html else _plain_inline
+
+    def bold(t: str) -> str:
+        return f"<b>{inl(t)}</b>" if wrap_html else inl(t)
+
+    def italic(t: str) -> str:
+        return f"<i>{inl(t)}</i>" if wrap_html else inl(t)
+
+    if b.kind == "p":
+        return "\n".join(inl(x) for x in b.lines)
+    if b.kind == "h":
+        return bold(b.lines[0])
+    if b.kind in ("quote", "aside"):
+        body = "\n".join((italic(x) if b.kind == "aside" else inl(x)) for x in b.lines)
+        if wrap_html and not in_quote:
+            return f"<blockquote>{body}</blockquote>"
+        return "❝ " + body
+    if b.kind == "ul":
+        return "\n".join("• " + inl(x) for x in b.lines)
+    if b.kind == "ol":
+        return "\n".join(f"{b.start + i}. {inl(x)}" for i, x in enumerate(b.lines))
+    if b.kind == "hr":
+        return "— — —"
+    if b.kind == "img":
+        cap = italic(b.lines[0]) if b.lines else ""
+        return cap if wrap_html else "\n".join(x for x in (cap, b.url) if x)
+    if b.kind == "table":
+        head, *rest = b.rows
+        if not rest:
+            return bold(" · ".join(head))
+        lines = []
+        for r in rest:
+            first, *other = r + [""] * (len(head) - len(r))
+            pairs = [f"{inl(h)}: {inl(v)}" for h, v in zip(head[1:], other) if v]
+            lines.append("• " + bold(first) + (" — " + "; ".join(pairs) if pairs else ""))
+        return "\n".join(lines)
+    if b.kind == "details":
+        inner = "\n\n".join(x for x in (_classic_block(c, wrap_html, True) for c in b.children) if x)
+        if wrap_html and not in_quote:
+            return f"<blockquote expandable>{bold(b.lines[0])}\n{inner}</blockquote>"
+        return inl(b.lines[0]) + "\n" + inner
+    return ""
+
+
+def _classic(post: Post, wrap_html: bool) -> str:
+    inl = inline_html if wrap_html else _plain_inline
+    sig = _u16(_plain_inline(post.signature)) + 2 if post.signature else 0
+    title = _u16(_plain_inline(post.title)) + 2 if post.title else 0
+    btn = sum(_u16(t) + _u16(u) + 3 for t, u in post.buttons) if not wrap_html else 0
+    out: list[str] = []
+    if post.title:
+        out.append(f"<b>{inl(post.title)}</b>" if wrap_html else _plain_inline(post.title))
+    out += [_classic_block(b, wrap_html) for b in _fit(post, MAX_TEXT, title + sig + btn + 16)]
+    if not wrap_html and post.buttons:
+        out.append("\n".join(f"{t}: {u}" for t, u in post.buttons))
+    if post.signature:
+        out.append(f"<i>{inl(post.signature)}</i>" if wrap_html else inl(post.signature))
+    text = "\n\n".join(x for x in out if x.strip()).strip() or "…"
+    if not wrap_html and _u16(text) > MAX_TEXT:
+        text = text[: MAX_TEXT - 1] + "…"
+    return text
+
+
+def build_attempts(title: str, body: str, *, style: str = DEFAULT_STYLE,
+                   signature: str = "") -> list[tuple[str, str, dict[str, Any]]]:
+    """Варианты отправки от лучшего к запасному: [(метод, вид, параметры)].
+
+    Следующий вариант пробуется только если Telegram ОТКАЗАЛ в предыдущем
+    (сообщение не создано) — см. community_builder.run_publish."""
+    post = parse(title, body, signature=signature)
+    kb = _keyboard(post)
+    img = _first_image(post)
+    preview: dict[str, Any] = ({"url": img, "prefer_large_media": True, "show_above_text": True}
+                               if img else {"is_disabled": True})
+    attempts: list[tuple[str, str, dict[str, Any]]] = []
+    if style == "rich":
+        attempts.append(("sendRichMessage", "rich", {"rich_message": {"html": to_rich_html(post)}}))
+    if style in ("rich", "html"):
+        p: dict[str, Any] = {"text": _classic(post, True), "parse_mode": "HTML", "link_preview_options": preview}
+        if kb:
+            p["reply_markup"] = kb
+        attempts.append(("sendMessage", "html", p))
+    attempts.append(("sendMessage", "plain", {"text": _classic(post, False),
+                                              "link_preview_options": {"is_disabled": True}}))
+    return attempts
+
+
+def _preview_block(b: Block) -> str:
+    j = "<br>".join
+    if b.kind == "p":
+        return "<p>" + j(inline_html(x) for x in b.lines) + "</p>"
+    if b.kind == "h":
+        return f'<div style="font-weight:600;margin-top:8px">{inline_html(b.lines[0])}</div>'
+    if b.kind == "quote":
+        return "<blockquote>" + j(inline_html(x) for x in b.lines) + "</blockquote>"
+    if b.kind == "aside":
+        return '<blockquote style="font-style:italic;font-size:1.08em">' + j(inline_html(x) for x in b.lines) + "</blockquote>"
+    if b.kind in ("ul", "ol"):
+        return f"<{b.kind}>" + "".join(f"<li>{inline_html(x)}</li>" for x in b.lines) + f"</{b.kind}>"
+    if b.kind == "hr":
+        return "<hr>"
+    if b.kind == "img":
+        return f'<div style="color:var(--hint)">🖼 {inline_html(b.lines[0]) if b.lines else _esc(b.url)}</div>'
+    if b.kind == "table":
+        return ('<table style="border-collapse:collapse">' + "".join(
+            "<tr>" + "".join(f"<td>{inline_html(c)}</td>" for c in r) + "</tr>" for r in b.rows) + "</table>")
+    if b.kind == "details":
+        return (f"<details><summary>{inline_html(b.lines[0])}</summary>"
+                + "".join(_preview_block(c) for c in b.children) + "</details>")
+    return ""
+
+
+def preview_html(title: str, body: str, *, signature: str = "") -> str:
+    """Предпросмотр для мини-аппа: тот же разбор, теги веб-страницы.
+    Весь текст экранирован здесь, сервером; ссылки — только http(s)/tg."""
+    post = parse(title, body, signature=signature)
+    parts: list[str] = []
+    if post.title:
+        parts.append(f'<div style="font-weight:700;font-size:1.15em;margin-bottom:6px">{inline_html(post.title)}</div>')
+    parts += [_preview_block(b) for b in post.blocks]
+    parts += [f'<div style="margin-top:6px;padding:6px;border-radius:8px;text-align:center;border:1px solid var(--hint)">{_esc(t)}</div>' for t, _u in post.buttons]
+    if post.signature:
+        parts.append(f'<div style="font-style:italic;color:var(--hint);margin-top:8px">{inline_html(post.signature)}</div>')
+    # Ссылки предпросмотра открываются в новой вкладке, без доступа к окну мини-аппа.
+    return "".join(parts).replace('<a href="', '<a target="_blank" rel="noopener noreferrer" href="')
+
+
+# ── Защита от выдуманных адресов ─────────────────────────────────────────────
+
+def keep_known_links(body: str, allowed: set[str]) -> str:
+    """Ссылки, картинки и кнопки из ответа модели остаются, только если их
+    адрес есть в данных (источники). Выдуманный адрес — ссылка становится
+    текстом, кнопка и картинка убираются."""
+    allowed = {u.strip().rstrip("/") for u in allowed if u}
+
+    def ok(url: str) -> bool:
+        return url.strip().rstrip("/") in allowed
+
+    lines = []
+    for line in (body or "").split("\n"):
+        s = line.strip()
+        m = _IMAGE_LINE.match(s)
+        if m and not ok(m.group(2)):
+            continue
+        if _BUTTON.search(s):
+            s2 = _BUTTON.sub(lambda mm: mm.group(0) if ok(mm.group(2)) else "", s).strip()
+            if not s2:
+                continue
+            line = s2
+        line = _LINK.sub(lambda mm: mm.group(0) if ok(mm.group(2)) else mm.group(1), line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+MARKUP_GUIDE = (
+    "Оформи текст разметкой поста — по ней публикация получит оформление Telegram:\n"
+    "• первая строка ответа — заголовок: коротко и цепко, без кавычек и разметки;\n"
+    "• сразу за ним — одна строка-«крючок», начни её с «> »: мысль, ради которой стоит читать;\n"
+    "• дальше абзацы по 2–3 предложения, между абзацами — пустая строка;\n"
+    "• **жирным** выдели 1–3 ключевых слова или цифры, не больше; __курсив__ — редко;\n"
+    "• если в тексте есть смысловые части — подзаголовок строкой «## Подзаголовок»;\n"
+    "• перечисления — строки, начинающиеся с «- » или «1. »;\n"
+    "• главную мысль можно вынести крупной цитатой — строка с «>> » (не больше одной на пост);\n"
+    "• сравнение по нескольким признакам — таблицей: строки вида «| Признак | Вариант А | Вариант Б |», "
+    "первая строка — шапка;\n"
+    "• если материал длинный, второстепенные детали спрячь под спойлер: строка «>>> Подробнее», "
+    "дальше текст, в конце строка «<<<» — участник раскроет блок сам;\n"
+    "• закончи коротким призывом к участникам отдельной строкой «## Призыв»;\n"
+    "• ссылки — только [текст](адрес) и только на адреса из блока ДАННЫЕ; кнопку можно добавить "
+    "отдельной строкой [[Текст кнопки|адрес]] — тоже только с адресом из ДАННЫХ.\n"
+    "Никакого другого Markdown и HTML."
+)

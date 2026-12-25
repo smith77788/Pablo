@@ -1070,10 +1070,20 @@ async def set_payout_status(pool, payout_id: int, status: str, *, by: int,
 
 
 # ── Уведомления ──────────────────────────────────────────────────────────────
-async def notify(pool, user_id: int, text: str, bot=None, reply_markup=None) -> None:
-    """Сообщение от главного бота. Не дошло сразу — ляжет в очередь повторов."""
+async def notify(pool, user_id: int, text: str, bot=None, reply_markup=None,
+                 pref: str | None = None) -> None:
+    """Сообщение от главного бота. Не дошло сразу — ляжет в очередь повторов.
+
+    `pref` — это уведомление владельцу магазина: оно идёт в его тему
+    (services/notify_topics.py). Покупателю — без pref, как раньше."""
     try:
         if bot is not None:
+            if pref:
+                from services import notify_topics
+                await notify_topics.send(pool, bot, int(user_id), pref, text,
+                                         disable_web_page_preview=True,
+                                         reply_markup=reply_markup)
+                return
             await bot.send_message(int(user_id), text, parse_mode="HTML",
                                    disable_web_page_preview=True, reply_markup=reply_markup)
             return

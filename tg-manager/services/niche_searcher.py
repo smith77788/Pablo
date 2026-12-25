@@ -14,7 +14,6 @@ import logging
 import re
 from typing import Any
 
-import asyncpg
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -364,29 +363,6 @@ def rank_groups(groups: list[dict], keywords: list[str],
         scored.append((score, g))
     scored.sort(key=lambda t: t[0], reverse=True)
     return [g for _, g in scored]
-
-
-# ── Утилита: уже вступленные группы ──────────────────────────────────────────
-
-async def get_joined_group_ids(
-    pool: asyncpg.Pool,
-    owner_id: int,
-    acc_ids: list[int],
-) -> set[int]:
-    """Вернуть set channel_id групп которые уже есть в managed_channels."""
-    if not acc_ids:
-        return set()
-    try:
-        rows = await pool.fetch(
-            "SELECT channel_id FROM managed_channels "
-            "WHERE owner_id=$1 AND acc_id = ANY($2::bigint[]) "
-            "AND type IN ('megagroup', 'supergroup', 'group', 'chat')",
-            owner_id, acc_ids,
-        )
-        return {int(r["channel_id"]) for r in rows}
-    except Exception as exc:
-        log.warning("niche_searcher: get_joined_group_ids failed: %s", exc)
-        return set()
 
 
 # ── Фильтр найденного по настройкам Агента роста ─────────────────────────────

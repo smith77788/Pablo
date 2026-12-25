@@ -101,3 +101,38 @@ def test_карточка_аккаунта_всегда_даёт_вернуть_
     src = pathlib.Path(__file__).resolve().parent.parent.joinpath(
         "services", "account_sales.py").read_text(encoding="utf-8")
     assert 'text="↩️ Вернуть менеджеру"' in src and 'action="ret", b=account_key' in src
+
+
+def test_пульт_мини_аппа_видит_и_аккаунты():
+    from services import mini_app_sales_desk as D
+    assert "a.owner_id = $1" in D._ACC_SQL and "d.bot_id < 0" in D._ACC_SQL
+    v = D.row_view({"bot_id": -42, "customer_chat_id": 5, "bot_username": "shop_acc",
+                    "history": [{"role": "user", "content": "есть доставка?"}]}, 7)
+    assert v["bot_id"] == -42 and v["bot"].endswith("· аккаунт") and v["last"] == "есть доставка?"
+
+
+def test_забрать_диалог_аккаунта_проверяет_владельца():
+    seen = []
+
+    class P:
+        async def fetchrow(self, q, *a):
+            seen.append((q, a))
+            return {"id": 1}
+
+    assert run(sd.take_dialog(P(), 7, -42, 555)) is True
+    q, a = seen[0]
+    assert "tg_accounts" in q and "managed_bots" not in q and a == (7, 42, -42, 555)
+
+
+def test_ответ_из_мини_аппа_через_бизнес_бота_без_aiogram(monkeypatch):
+    from services import bot_api
+    calls = []
+
+    async def fake_call(http, token, method, **kw):
+        calls.append((method, kw))
+        return {"ok": True}
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    why = run(sd.deliver_staff_text(Pool(conn="bc1"), None, None, 7, -42, 555, "Привет"))
+    assert why is None and calls[0][0] == "sendMessage"
+    assert calls[0][1]["business_connection_id"] == "bc1" and calls[0][1]["chat_id"] == 555

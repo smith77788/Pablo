@@ -487,6 +487,17 @@ async function openVaultChat(chatId) {
   await reloadVaultChat();
 }
 
+// Хвост запроса среза. Срезы «только медиа/удалённые/изменённые» —
+// булевы (`media_only=1`), а направление у сервера принимает ЗНАЧЕНИЕ
+// (`direction=in|out`): собранный одной формулой `f+'=1'` он дал бы
+// `in=1`, то есть параметр, которого ручка не знает, и срез молча
+// показывал бы всё подряд.
+function vaultFilterQS() {
+  if (VAULT_FILTER === 'all') return '';
+  if (VAULT_FILTER === 'in' || VAULT_FILTER === 'out') return 'direction=' + VAULT_FILTER;
+  return VAULT_FILTER + '=1';
+}
+
 function setVaultFilter(f) {
   VAULT_FILTER = f;
   document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === f));
@@ -507,7 +518,7 @@ async function reloadVaultChat() {
   const body = document.getElementById('vchatBody');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const qs = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1') : '';
+    const qs = vaultFilterQS() ? ('?' + vaultFilterQS()) : '';
     const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+qs));
     if (request !== _vaultHistory || !vaultViewCurrent(view)) return;
     const msgs = d.messages || [];
@@ -539,7 +550,7 @@ async function loadOlderVaultMessages() {
   const request = _vaultOlder = {};
   more.innerHTML = 'Загружаю…';
   try {
-    const base = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1&') : '?';
+    const base = vaultFilterQS() ? ('?' + vaultFilterQS() + '&') : '?';
     const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+base+'offset='+VAULT_CHAT_OFFSET));
     if (history !== _vaultHistory || !vaultViewCurrent(view)) return;
     const msgs = d.messages || [];

@@ -55,3 +55,30 @@ def test_строки_проверки_цен():
     assert "исправить" in " ".join(sw.ai_lines({"guard": "price", "guard_detail": "5500"}, P))
     assert "запасной" in " ".join(sw.ai_lines({"guard": "price", "blocked": True}, P))
     assert "не ответил" in sw.ai_lines({"ai_down": "error"}, P)[0]
+
+
+def test_короткий_номер_после_просьбы_о_телефоне(monkeypatch):
+    # Живая проверка 24.12.2026: «911» после «уточните телефон» — переспрос без ИИ.
+    _stub(monkeypatch, reply="не должен звать модель")
+    hist = [{"role": "assistant", "content": "Пришлите, пожалуйста, номер телефона"}]
+    r = run(sw.explain(None, P, "911", hist))
+    assert r["reply"].startswith("Похоже, в номере опечатка")
+    assert any("Номер с ошибкой" in w for w in r["why"])
+
+
+def test_длинный_неверный_номер(monkeypatch):
+    _stub(monkeypatch, reply="не должен звать модель")
+    r = run(sw.explain(None, P, "704938385950", []))
+    assert r["reply"].startswith("Похоже, в номере опечатка")
+
+
+def test_цифры_без_просьбы_о_телефоне_идут_в_ии(monkeypatch):
+    _stub(monkeypatch)
+    r = run(sw.explain(None, P, "911", [{"role": "assistant", "content": "Какой цвет?"}]))
+    assert r["reply"] == "Есть латте за 60 UAH"
+
+
+def test_обещание_позвать_человека_отмечено(monkeypatch):
+    _stub(monkeypatch, reply="Оператор уже спешит к вам в чат")
+    r = run(sw.explain(None, P, "у вас есть доставка?", []))
+    assert any("обещание позвать человека" in w for w in r["why"])

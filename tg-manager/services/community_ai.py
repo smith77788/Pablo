@@ -29,6 +29,7 @@ from typing import Any, Optional
 import asyncpg
 
 from services import community_i18n as ci
+from services import community_post_format as pf
 from services import community_society as soc
 
 log = logging.getLogger(__name__)
@@ -82,8 +83,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "live_relay": False,
     # Вопрос-приглашение: вопросом можно поделиться с человеком вне чата.
     "relay_share": False,
+    # Оформление публикаций (community_post_format): rich — журнальный пост
+    # Telegram (заголовок, цитата, кнопки внутри), html — классическая
+    # разметка, plain — простой текст. Подпись внизу поста; пусто — название
+    # сообщества.
+    "post_style": "rich",
+    "signature_on": True,
+    "signature": "",
 }
 LIVE_MODES = ("mentions", "questions")
+POST_STYLES = pf.STYLES
 _LENGTH = {"short": "до 600 знаков", "medium": "800–1500 знаков", "long": "2000–3000 знаков"}
 _MSK = timezone(timedelta(hours=3))
 
@@ -109,10 +118,14 @@ def clean_settings(data: dict[str, Any], current: dict[str, Any]) -> dict[str, A
     for k in ("tone", "audience", "forbidden"):
         if k in data:
             s[k] = str(data[k] or "")[:300]
+    if data.get("post_style") in pf.STYLES:
+        s["post_style"] = data["post_style"]
+    if "signature" in data:
+        s["signature"] = " ".join(str(data["signature"] or "").split())[:120]
     if data.get("length") in _LENGTH:
         s["length"] = data["length"]
     for k in ("emoji", "fact_check", "daily_digest", "weekly_digest", "live_answers",
-              "live_relay", "relay_share"):
+              "live_relay", "relay_share", "signature_on"):
         if k in data:
             s[k] = bool(data[k])
     if data.get("live_mode") in LIVE_MODES:
@@ -238,10 +251,12 @@ def _style_block(com: dict[str, Any], s: dict[str, Any], lang: str = "") -> str:
         f"Ты — редактор Telegram-сообщества «{name}». {cfg.get('description') or ''}".strip(),
         f"Аудитория: {s.get('audience') or 'участники сообщества'}.",
         f"Тон: {s.get('tone')}. Объём: {_LENGTH.get(s.get('length'), _LENGTH['medium'])}.",
-        "Эмодзи — умеренно, для структуры." if s.get("emoji") else "Без эмодзи.",
-        ("Пиши по-русски, простым текстом без Markdown и HTML." if lang == ci.DEFAULT_LANG else
-         f"Пиши только на языке: {ci.model_name(lang)} — весь текст, включая заголовок. "
-         "Простым текстом без Markdown и HTML."),
+        ("Эмодзи — умеренно: одно в заголовке или подзаголовке как акцент, не в каждой строке."
+         if s.get("emoji") else "Без эмодзи."),
+        ("Пиши по-русски." if lang == ci.DEFAULT_LANG else
+         f"Пиши только на языке: {ci.model_name(lang)} — весь текст, включая заголовок."),
+        (pf.MARKUP_GUIDE if s.get("post_style") != "plain"
+         else "Простым текстом без Markdown и HTML; абзацы — через пустую строку."),
         "Не выдавай себя за участника сообщества и не придумывай реплики, отзывы, цифры или кейсы людей.",
         "Если факт не подтверждён источником из блока ДАННЫЕ — не утверждай его как факт.",
         f"Запрещено: {s.get('forbidden')}.",
@@ -313,6 +328,9 @@ async def generate_draft(pool: asyncpg.Pool, com: dict[str, Any], kind: str, *, 
     title, body = soc.parse_listing(text)
     if not body:
         title, body = (topic or DRAFT_KINDS[kind])[:200], text.strip()
+    title = pf.clean_title(title)
+    # Ссылки, кнопки и картинки модели — только на адреса из данных.
+    body = pf.keep_known_links(body, {x.get("link") or "" for x in sources})
     fact = {}
     if s.get("fact_check") and kind in ("news", "post", "education", "kb_update"):
         fact = await fact_check(com, body, sources)
@@ -361,6 +379,8 @@ async def fact_check(com: dict[str, Any], body: str, sources: list[dict[str, str
 
 def draft_out(r: Any) -> dict[str, Any]:
     d = soc._row(r)
+    # Предпросмотр оформления для мини-аппа; текст экранирован сервером.
+    d["preview_html"] = pf.preview_html(d.get("title") or "", d.get("body") or "")
     for k in ("sources", "fact_check"):
         if isinstance(d.get(k), str):
             try:
@@ -447,23 +467,23 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
     head = ci.t(lg, "digest_daily" if period == "daily" else "digest_weekly")
     lines = [head, ""]
     if active_secs:
-        lines.append(ci.t(lg, "digest_active"))
+        lines.append("## " + ci.t(lg, "digest_active").rstrip(":"))
         lines += [f"• {t} — {n} {ci.t(lg, 'digest_msgs')}" for n, t in active_secs[:5]]
         lines.append("")
     if listings:
-        lines.append(ci.t(lg, "digest_listings"))
+        lines.append("## " + ci.t(lg, "digest_listings").rstrip(":"))
         lines += [f"• {ci.listing_kind(lg, r['kind']) or soc.LISTING_KINDS.get(r['kind'], '')}: {r['title']}"
                   for r in listings]
         lines.append("")
     if new_members:
-        lines.append(ci.t(lg, "digest_members", joined=joined, profiles=len(new_members)))
+        lines.append("## " + ci.t(lg, "digest_members", joined=joined, profiles=len(new_members)).rstrip(":"))
         for r in new_members:
             who = r["full_name"] or ("@" + r["username"] if r["username"] else ci.t(lg, "digest_member"))
             what = ", ".join(x for x in (r["specialization"], r["company"]) if x)
             lines.append(f"• {who} — {what}")
         lines.append("")
     if kb:
-        lines.append(ci.t(lg, "digest_kb"))
+        lines.append("## " + ci.t(lg, "digest_kb").rstrip(":"))
         lines += [f"• {r['title']}" for r in kb]
         lines.append("")
     lines.append(ci.t(lg, "digest_footer"))
@@ -754,6 +774,13 @@ async def run_loop(pool: asyncpg.Pool, interval: float = 600.0) -> None:
             raise
         except Exception:  # noqa: BLE001
             log.exception("community_ai.agents_tick")
+        try:
+            from services import community_core
+            await community_core.run_tick(pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("community_ai.core_tick")
         await asyncio.sleep(interval)
 
 

@@ -91,3 +91,24 @@ def test_empty_state_and_counters_are_compact():
     assert "width:44px" in body[".empty-ico.has-svg"]
     grid = next(b for s, b in body.items() if s.startswith(".cards > .card:has(> .card-ico)"))
     assert "grid-template-columns:auto" in grid
+
+
+def test_lists_keep_one_gutter_and_icon_buttons_stay_narrow():
+    """Партия 3: на заполненных данных списки в обёртке с id стояли от края до края
+    («Активность ресурсов», «Показать ещё»), в обёртке со своим отступом — вдвое
+    от края («Пульс-отчёт», «Ход разогрева»), а кнопка-значок в конце строки
+    растягивалась до 88 px и сжимала текст строки в столбик."""
+    rules = [(", ".join(sels), b) for sels, b in _rules(DENSITY)]
+
+    def body(fragment):
+        return next(b for s, b in rules if fragment in s)
+
+    assert "margin-left:16px" in body("div[id]:not([class]):not([style]) > .card")
+    pager = body('div[id]:not([class]):not([style]) > .btn[style*="width:100%"]')
+    assert "calc(100% - 32px)" in pager and "margin-left:16px" in pager
+    assert "margin-left:0" in body('[style*="padding:0 16px"], [style*="margin:0 16px"]) > .lst')
+    assert "margin-left:0" in body('[style*="display:grid"] > .card')
+    icon = body(".li-right) > .btn")
+    width = int(re.search(r"min-width:(\d+)px", icon).group(1))
+    assert 34 <= width < 88
+    assert "padding:0 16px" in body("#botList.bc-grid")
