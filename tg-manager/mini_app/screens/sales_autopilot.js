@@ -17,6 +17,7 @@ async function openAutopilot() {
     if (typeof _renderModuleTabs === 'function') _renderModuleTabs();
   }
   if (STACK[STACK.length - 1] !== 's-autopilot') push('s-autopilot');
+  try { crmAct('look', 's-autopilot'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   const body = document.getElementById('s-autopilot-body');
   if (!body) return;
   const proof = _editorProof();
