@@ -238,3 +238,52 @@ def test_editor_prompt_asks_for_markup_unless_plain():
     com = {"title": "Клуб", "config": {}}
     assert "> " in cai._style_block(com, cai.merge_settings({}))
     assert "Простым текстом" in cai._style_block(com, cai.merge_settings({"post_style": "plain"}))
+
+
+# ── Объявления и события участников ──────────────────────────────────────────
+
+LISTING = {"kind": "offer", "status": "approved", "title": "Закупка **рекламы**",
+           "body": "Ниша финансы.\n[[Скидка|https://evil.example]]\n\nВторой абзац <b>x</b>",
+           "category": "Реклама", "price": 15000, "author_name": "Иван", "tags": ["реклама", "финансы"]}
+
+
+def test_listing_is_formatted_but_member_markup_stays_text():
+    from services import community_society as soc
+    post = soc.listing_post(LISTING, verified=True)
+    rich, html_, plain = pf.attempts_for(post, "rich")
+    h = rich[2]["rich_message"]["html"]
+    assert h.startswith("<h2>✅ ")
+    # Разметка участника не превращается в выделение, кнопку или тег.
+    assert "**рекламы**" in h and "<b>рекламы</b>" not in h
+    assert "tg-button" not in h and "[[Скидка|https://evil.example]]" in h
+    assert "&lt;b&gt;x&lt;/b&gt;" in h
+    assert "<li>Категория: Реклама</li>" in h and "<li>Цена: 15 000 ₽</li>" in h
+    assert "<blockquote>Заказать: ответьте" in h
+    assert "<footer>Автор: Иван · #реклама #финансы</footer>" in h
+    assert "reply_markup" not in html_[2] and "<b>✅ " in html_[2]["text"]
+    assert "**рекламы**" in plain[2]["text"]
+
+
+def test_legacy_listing_text_is_unchanged():
+    from services import community_society as soc
+    t = soc.listing_text(LISTING, verified=True)
+    assert t.startswith("✅ ") and "Категория: Реклама" in t and "Автор: Иван" in t and "#реклама #финансы" in t
+
+
+def test_event_post_has_time_as_quote():
+    from datetime import datetime, timezone
+    from services import community_society as soc
+    ev = {"title": "Вебинар", "starts_at": datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc),
+          "details": "Разбор **кейсов**"}
+    h = pf.attempts_for(soc.event_post(ev), "rich")[0][2]["rich_message"]["html"]
+    assert h == ("<h2>📅 Вебинар</h2><blockquote>🕒 30.12.2026 18:00 (МСК)</blockquote>"
+                 "<p>Разбор **кейсов**</p>")
+    assert soc.event_text(ev).startswith("📅 Вебинар\nКогда: 30.12.2026 18:00 (МСК)")
+
+
+def test_long_member_text_is_cut_safely():
+    from services import community_society as soc
+    post = soc.listing_post({**LISTING, "body": "слово " * 2000})
+    text = pf.attempts_for(post, "html")[0][2]["text"]
+    assert len(re.sub(r"<[^>]+>", "", text).encode("utf-16-le")) // 2 <= pf.MAX_TEXT
+    assert text.count("<b>") == text.count("</b>") and "…" in text
