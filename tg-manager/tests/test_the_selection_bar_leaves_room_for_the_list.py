@@ -22,7 +22,7 @@ import re
 
 from tests.miniapp_source import miniapp_source
 
-_WRAPS = ("accSelBar", "chSelBar", "botSelBar")
+_WRAPS = ("accSelBar", "chSelBar", "botSelBar", "ppSelBar")
 
 
 def _block(src: str, head: str) -> str:
@@ -112,9 +112,15 @@ def test_the_toggle_and_the_gap_are_not_separated():
     """Место выделяется там же, где полоса показывается, — иначе разойдутся."""
     src = _all_sources()
     for wrap in _WRAPS:
-        show = src.index(f"getElementById('{wrap}').style.display")
-        tail = src[show:show + 700]
-        assert f"syncSelBarGap('{wrap}')" in tail, (
+        # Показ полосы пишут по-разному: где-то
+        # `getElementById('x').style.display`, где-то сначала `const bar =
+        # getElementById('x')`, а потом `bar.style.display`. Проверять форму
+        # записи значит краснеть на здоровом коде, поэтому ищем ЛЮБОЕ
+        # упоминание полосы, рядом с которым стоит запас.
+        spots = [i for i in range(len(src))
+                 if src.startswith(f"'{wrap}'", i)]
+        assert spots, f"полоса {wrap} не упоминается нигде"
+        assert any(f"syncSelBarGap('{wrap}')" in src[i:i + 700] for i in spots), (
             f"у {wrap} показ полосы и запас под неё разъехались по разным "
             "местам: следующая правка тронет одно и не тронет другое")
 
@@ -127,8 +133,41 @@ def test_the_probe_still_bites_a_separated_toggle():
     проверка перестанет видеть расхождение вовсе.
     """
     far = ("getElementById('botSelBar').style.display = 'none';\n"
-           + "  noop();\n" * 300
-           + "  syncSelBarGap('botSelBar');\n")
-    show = far.index("getElementById('botSelBar').style.display")
+           + "  noop();\n" * 300)
+    show = far.index("'botSelBar'")
     assert "syncSelBarGap('botSelBar')" not in far[show:show + 700], (
         "окно соседства стало бесконечным — расхождение больше не видно")
+
+def test_the_box_is_found_under_both_of_its_names():
+    """Ящик экрана называется `.sb` ИЛИ `.sub-sb` — и это разные классы.
+
+    `querySelector('.sb')` второй не находит: «sub-sb» — отдельное имя, а не
+    «sb» внутри него. На таких экранах (каналы, пул прокси) запас доставался
+    самому `.screen`, то есть пространству ПОД ящиком, а последняя строка
+    внутри ящика оставалась под полосой. Вторая ветка — прокручиваемый ящик —
+    спасала только длинный список: короткий не прокручивается вовсе.
+
+    Обход в режиме сбоя сервера нашёл это 25.12.2026 на пуле прокси: пустое
+    состояние «Добавьте SOCKS5/HTTP прокси» и его же кнопка «➕ Добавить»
+    лежали под полосой выделения — то есть добавить первый прокси из режима
+    выбора было НЕЧЕМ.
+    """
+    fn = _helper()
+    assert "'.sub-sb'" in fn, (
+        "помощник снова ищет ящик под одним именем — на половине экранов "
+        "запас уйдёт мимо")
+    i_sb = fn.index("'.sb'")
+    i_sub = fn.index("'.sub-sb'")
+    assert i_sb < i_sub, (
+        "порядок имён важен: `.sb` — внешний ящик там, где есть оба")
+
+
+def test_a_short_list_also_gets_its_room():
+    """Пустое состояние не прокручивается: ветка «прокручиваемый ящик» для
+    него не срабатывает вовсе, и место обязан дать держатель."""
+    fn = _helper()
+    i_scrolled = fn.index("scrollHeight - el.clientHeight")
+    i_boxes = fn.index("const boxes = [scrolled, holder]")
+    assert i_scrolled < i_boxes, (
+        "держатель больше не попадает в список ящиков — короткий список "
+        "снова окажется под полосой")
