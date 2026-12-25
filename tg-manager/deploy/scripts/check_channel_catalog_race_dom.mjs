@@ -30,8 +30,8 @@ async function fixture(t,width,shortcuts=false) {
     assert.ok(statusReads.length,'Expected status request');
     return statusReads.shift();
   }
-  const next = async () => {
-    for(let i=0; i<200 && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
+  const next = async (steps=200) => {
+    for(let i=0; i<steps && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a catalogue request');
     return requests.shift();
   };
@@ -43,7 +43,7 @@ async function fixture(t,width,shortcuts=false) {
     if(route==='/api/miniapp/channels') {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,reply:async (channels,total=channels.length,status=200)=>{
-        await r.fulfill({status,json:{channels,total,detail:'Тестовый сбой',counts:{all:8,channel:4,group:4}}});
+        await r.fulfill({status,json:status===503?{error:'Каталог каналов временно недоступен'}:{channels,total,detail:'Тестовый сбой',counts:{all:8,channel:4,group:4}}});
         resolve();
       }}));
       return;
@@ -278,4 +278,44 @@ for(const width of [320,390]) test(width+'px catalogue refresh keeps the current
   assert.equal(requests.length,0);
   assert.equal(await p.locator('#chSelCount').textContent(),'Выбрано: 1');
   assert.equal(writes.filter(x=>x.endsWith('/groups/import_all')).length,0);
+});
+
+for(const width of [320,390]) test(width+'px catalogue 503 shows retry; genuine empty remains distinct',async t=>{
+  const {p,next,writes}=await fixture(t,width);
+  await p.evaluate(()=>{openChannels();});
+  const first=await next();
+  await first.reply([],0,503);
+  for(let i=0;i<2;i++){
+    const repeated=await next(450);
+    assert.equal(repeated.u.href,first.u.href);
+    await repeated.reply([],0,503);
+  }
+  await p.locator('#chList button').first().waitFor();
+  assert.equal(await p.locator('#chList').getByText('Нет каналов и чатов',{exact:true}).count(),0);
+  assert.equal(await p.locator('#ch-cnt').textContent(),'');
+  await p.locator('#chList button').first().click();
+  await (await next()).reply([row(-501,'Recovered catalogue')],2);
+  await p.getByText('Recovered catalogue',{exact:true}).waitFor();
+  await p.locator('#chLoadMore button').click();
+  const failed=await next();
+  assert.equal(failed.u.searchParams.get('offset'),'1');
+  await failed.reply([],0,503);
+  for(let i=0;i<2;i++){
+    const repeated=await next(450);
+    assert.equal(repeated.u.href,failed.u.href);
+    await repeated.reply([],0,503);
+  }
+  await p.getByRole('button',{name:/Повторить загрузку/}).waitFor();
+  assert.deepEqual(await names(p),['Recovered catalogue']);
+  assert.equal(await p.locator('#ch-cnt').textContent(),'Найдено: 2');
+  await p.getByRole('button',{name:/Повторить загрузку/}).click();
+  const retry=await next();
+  assert.equal(retry.u.searchParams.get('offset'),'1');
+  await retry.reply([row(-502,'Recovered second page')],2);
+  await p.getByText('Recovered second page',{exact:true}).waitFor();
+  assert.deepEqual(await names(p),['Recovered catalogue','Recovered second page']);
+  await p.evaluate(()=>{void reloadChannels();});
+  await (await next()).reply([],0);
+  await p.getByText('Нет каналов и чатов',{exact:true}).waitFor();
+  assert.deepEqual(writes,[]);
 });

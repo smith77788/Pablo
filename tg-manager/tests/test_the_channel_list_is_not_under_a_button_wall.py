@@ -92,3 +92,16 @@ def test_direct_catalogue_actions_preserve_route_and_require_current_choice():
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert "# pass 2" in run.stdout, run.stdout
+
+
+def test_catalogue_503_retry_is_distinct_from_empty_on_mobile():
+    if not os.getenv("CI") and (not NODE or not os.getenv("CHROME_BIN")):
+        pytest.skip("нужен Chromium")
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        ["node", "--test", "--test-reporter=tap", "--test-name-pattern=catalogue 503",
+         "deploy/scripts/check_channel_catalog_race_dom.mjs"],
+        cwd=root, text=True, capture_output=True, check=False, timeout=50,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "# pass 2" in run.stdout, run.stdout
