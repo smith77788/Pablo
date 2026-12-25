@@ -879,7 +879,12 @@ def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None
 # токены в сутки. Одна живая фраза держит канал живым и тратит долю экономно.
 FARM_POST_MAX_CHARS = 200
 FARM_POST_MIN_CHARS = 15
-FARM_POST_MAX_TOKENS = 120
+# Потолок токенов — не длина поста, а запас: Groq отдаёт рассуждающую модель
+# (gpt-oss-20b), которая сперва тратит токены на рассуждение. При потолке 120
+# после выкладки 25.12 она стала возвращать пустой ответ на каждый пост фермы,
+# а запрос при этом списывался с доли фермы. Длину держит промпт (одна фраза)
+# и обрезка, а платят за потраченные токены, не за потолок.
+FARM_POST_MAX_TOKENS = 500
 
 
 def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, str]:
