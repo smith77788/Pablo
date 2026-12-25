@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 from services import community_post_format as pf
 from services import community_welcome as cw
@@ -148,7 +149,6 @@ def test_builder_messages_are_sent_and_edited_as_html():
 
 
 def _user(uid=7, username="", full_name="Анна <Б>"):
-    from types import SimpleNamespace
     return SimpleNamespace(id=uid, username=username, full_name=full_name, first_name=full_name)
 
 
@@ -258,5 +258,45 @@ def test_builder_group_greets_with_current_settings_not_the_old_copy():
         com["config"]["welcome"]["enabled"] = False
         sent.clear()
         assert asyncio.run(cw.greet(Bot(), -100123, _user(), "S", old, pool=object())) is None and not sent
+    finally:
+        mp.undo()
+
+
+def test_zero_ttl_means_the_welcome_stays():
+    """Баг 25.12: владелец поставил срок 0 («не удалять»), а приветствие всё
+    равно исчезало — бот брал старый срок из копии прошлого развёртывания."""
+    import asyncio
+
+    from services import bg_tasks
+    from services import community_builder as cb
+
+    com = {"id": 3, "chat_info": {}, "config": {"welcome": {"enabled": True, "text": "Привет", "steps": [], "ttl": 0}}}
+    spawned = []
+
+    class Bot:
+        async def send_message(self, chat_id, text, **kw):
+            return SimpleNamespace(message_id=55)
+
+    async def by_chat(_pool, chat_id):
+        return com if chat_id == -100123 else None
+
+    async def threads(_pool, _cid):
+        return {}
+
+    mp = __import__("pytest").MonkeyPatch()
+    mp.setattr(cb, "community_by_chat", by_chat)
+    mp.setattr(cb, "section_threads", threads)
+    mp.setattr(bg_tasks, "spawn", lambda coro: (spawned.append(coro), coro.close()))
+    try:
+        old = {"welcome_text": "x", "welcome_ttl": 60}
+        asyncio.run(cw.greet(Bot(), -100123, _user(), "S", old, pool=object()))
+        assert spawned == []
+        com["config"]["welcome"]["ttl"] = 120
+        asyncio.run(cw.greet(Bot(), -100123, _user(), "S", old, pool=object()))
+        assert len(spawned) == 1
+        # 0 в «Охране чатов» тоже значит «не удалять».
+        asyncio.run(cw.greet(Bot(), -100123, _user(), "S", {**old, "welcome_ttl": 0}, pool=object()))
+        asyncio.run(cw.greet(Bot(), -5, _user(), "S", {**old, "welcome_ttl": 0}, pool=object()))
+        assert len(spawned) == 1
     finally:
         mp.undo()

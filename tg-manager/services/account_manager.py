@@ -1939,6 +1939,9 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
     # (0.4 МБ/с на весь процесс). Подмена на нативный — до первого соединения
     # и идемпотентно, чтобы её не обошёл ни один путь создания клиента.
     telethon_crypto.install()
+    # Голые ссылки и @ники — кликабельными, как у официального клиента.
+    from services import telethon_links
+    telethon_links.install()
 
     # Единственная точка потребления сессии → здесь же расшифровываем.
     # decrypt_token — passthrough для legacy-plaintext, поэтому старые строки
