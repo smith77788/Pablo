@@ -85,3 +85,36 @@ def test_загрузка_проверяет_формат_размер_и_вла
     assert run(sp.save_upload(p, 9, 8, jpg)) == "Товар не найден" and p.conn.saved == []
     p = Pool(True)
     assert run(sp.save_upload(p, 9, 7, jpg)) == "" and p.conn.saved[0][2] == "image/jpeg"
+
+
+def test_stored_photo_requires_matching_current_owner():
+    """Exercise the actual read statement against an isolated SQL fixture."""
+    import asyncio
+    import sqlite3
+
+    async def scenario():
+        with sqlite3.connect(":memory:") as conn:
+            conn.row_factory = sqlite3.Row
+            conn.executescript("""
+                CREATE TABLE bot_sales_products(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL);
+                CREATE TABLE bot_sales_product_photos(
+                    product_id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, mime TEXT, data BLOB);
+                INSERT INTO bot_sales_products VALUES(9,7),(10,8),(11,7);
+                INSERT INTO bot_sales_product_photos VALUES
+                    (9,7,'image/png',X'0001'),(10,7,'image/png',X'0002'),(11,8,'image/png',X'0003');
+            """)
+            class Pool:
+                reads = 0
+                async def fetchrow(self, query, *args):
+                    self.reads += 1
+                    return conn.execute(query, args).fetchone()
+            pool = Pool()
+            assert await sp.load_upload(pool, 9) is None
+            assert await sp.load_upload(pool, 9, None) is None
+            assert await sp.load_upload(pool, 9, True) is None
+            assert pool.reads == 0
+            assert await sp.load_upload(pool, 9, 8) is None
+            assert await sp.load_upload(pool, 10, 7) is None
+            assert await sp.load_upload(pool, 11, 7) is None
+            assert await sp.load_upload(pool, 9, 7) == ("image/png", b"\x00\x01")
+    asyncio.run(scenario())

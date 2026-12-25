@@ -67,8 +67,28 @@ def _collect_sql(node: ast.AST) -> str:
     return txt
 
 
-@functools.lru_cache(maxsize=1)
-def _var_sql() -> dict[str, str]:
+def _is_a_plain_sql_value(node: ast.AST) -> bool:
+    """Значение — САМ текст SQL, а не результат запроса этим текстом.
+
+    `result = await pool.execute("UPDATE operation_queue SET status='pending' …")`
+    тоже содержит нужный литерал, но имя `result` держит ОТВЕТ базы. Приняв
+    такое за карту переменных, перепись подставляла этот SQL в каждый вызов,
+    где рядом стоит `result`, и объявляла находкой `_json.dumps(result)` в
+    другой функции того же файла. Разрешены только строка, f-строка,
+    конкатенация и фрагменты-условия `op_status.sql_*_list()`.
+    """
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            name = ast.unparse(sub.func)
+            if not name.endswith(("sql_terminal_list", "sql_in_flight_list")):
+                return False
+        if isinstance(sub, (ast.Await, ast.Attribute, ast.Subscript)):
+            return False
+    return True
+
+
+@functools.lru_cache(maxsize=32)
+def _var_sql(src: str | None = None) -> dict[str, str]:
     """Переменные, которым присвоена строка-SQL (в т.ч. скобочная конкатенация).
 
     Нужно, потому что запрос отбора операций вынесен в переменную
@@ -76,18 +96,27 @@ def _var_sql() -> dict[str, str]:
     смотрела только строковые ЛИТЕРАЛЫ в аргументах вызова — и переставала видеть
     SQL, как только его выносили из вызова. Детектор, слепой к заведомо живому
     запросу, сломан сам: учим его резолвить переменную.
+
+    Резолвить надо В ТОМ ЖЕ файле, который разбираем. Пока карта строилась
+    всегда из одного `op_worker.py`, перепись по остальным модулям теряла их
+    собственные вынесенные условия: `recovery_engine` держит условие
+    наблюдения в `_QUEUE_OBSERVATION_MATCH` (там есть `status='running'`), и
+    его аккуратная запись выглядела для переписи записью без условия вовсе.
+    Класс тот же, что в CLAUDE.md: находка в зрелом коде — сначала вопрос к
+    измерителю.
     """
     out: dict[str, str] = {}
-    for n in ast.walk(ast.parse(_src())):
+    for n in ast.walk(ast.parse(_src() if src is None else src)):
         if (isinstance(n, ast.Assign) and len(n.targets) == 1
-                and isinstance(n.targets[0], ast.Name)):
+                and isinstance(n.targets[0], ast.Name)
+                and _is_a_plain_sql_value(n.value)):
             s = _collect_sql(n.value)
             if s.strip():
                 out[n.targets[0].id] = re.sub(r"\s+", " ", s)
     return out
 
 
-def _sql_with_markers(node: ast.Call) -> str:
+def _sql_with_markers(node: ast.Call, src: str | None = None) -> str:
     """SQL вызова; готовые фрагменты-условия заменяются маркером.
 
     Условие бывает собрано не литералом, а вызовом `op_status.sql_*_list()` —
@@ -104,8 +133,8 @@ def _sql_with_markers(node: ast.Call) -> str:
                 name = ast.unparse(sub.func)
                 if name.endswith(("sql_terminal_list", "sql_in_flight_list")):
                     txt += " __STATUS_GUARD__ "
-            elif isinstance(sub, ast.Name) and sub.id in _var_sql():
-                txt += " " + _var_sql()[sub.id]
+            elif isinstance(sub, ast.Name) and sub.id in _var_sql(src):
+                txt += " " + _var_sql(src)[sub.id]
     return re.sub(r"\s+", " ", txt)
 
 
@@ -116,7 +145,7 @@ def fate_writes(src: str) -> list[tuple[int, str, bool]]:
     for n in ast.walk(tree):
         if not isinstance(n, ast.Call):
             continue
-        sql = _sql_with_markers(n)
+        sql = _sql_with_markers(n, src)
         if not _sets_non_terminal(sql):
             continue
         where = sql.split("WHERE", 1)[1] if "WHERE" in sql.upper() else ""
@@ -193,7 +222,7 @@ def test_the_claim_query_cannot_start_an_operation_twice():
     claim = None
     for n in ast.walk(ast.parse(src)):
         if isinstance(n, ast.Call):
-            sql = _sql_with_markers(n)
+            sql = _sql_with_markers(n, src)
             if "UPDATE operation_queue SET status = 'running'" in sql \
                     and "picked" in sql:
                 claim = sql
@@ -209,11 +238,13 @@ def test_the_claim_query_cannot_start_an_operation_twice():
 # ── Та же проверка по ВСЕМУ дереву, а не по одному файлу ────────────────────
 #
 # Выше читается `services/op_worker.py`, и имя файла обещает свойство целиком.
-# Но операцию возвращают в очередь и другие модули: `services/error_recovery.py`
-# и `services/recovery_engine.py` поднимают зависшую своим UPDATE. Сейчас оба
-# условие на статус ставят — но ничто их на этом не держало, а цена ошибки
-# здесь максимальная: владелец нажал «Отмена», а движок восстановления вернул
-# операцию в 'pending' и флот сделал то, что человек запретил.
+# Но операцию возвращают в очередь и другие модули: `services/recovery_engine.py`
+# поднимает зависшую своим UPDATE. Условие на статус он ставит — но ничто его на
+# этом не держало, а цена ошибки здесь максимальная: владелец нажал «Отмена», а
+# движок восстановления вернул операцию в 'pending' и флот сделал то, что
+# человек запретил. (Второй такой модуль, `services/error_recovery.py`, был
+# мёртвым дублем этого движка и 13.12.2026 удалён; самопроверка ниже держится
+# на живом.)
 #
 # Тот же урок, что и у переписи отмены: проверка, читающая один файл при имени
 # про свойство, — это выбор «кого судить» по списку путей.
@@ -250,8 +281,8 @@ def _fate_writes_everywhere():
 def test_the_tree_census_reaches_the_other_modules():
     """Самопроверка: перепись обязана видеть модули ВНЕ op_worker."""
     seen = {rel for rel, _, _, _ in _fate_writes_everywhere()}
-    for rel in (os.path.join("services", "error_recovery.py"),
-                os.path.join("services", "recovery_engine.py")):
+    for rel in (os.path.join("services", "recovery_engine.py"),
+                os.path.join("services", "op_worker.py")):
         assert rel in seen, (
             f"перепись не видит {rel}, хотя он возвращает операцию в очередь — "
             "отбор снова сузился до одного файла")
@@ -282,3 +313,27 @@ def test_the_census_bites_when_status_is_not_the_first_column():
         "запись со статусом НЕ первой колонкой не найдена — порядок колонок "
         "прячет от переписи самый опасный вид записи")
     assert not found[0][2], "...и она должна считаться записью без условия"
+
+
+_ANSWER_OF_THE_BASE = '''
+async def f(pool, op_id):
+    result = await pool.execute(
+        "UPDATE operation_queue SET status='pending', started_at=NULL "
+        "WHERE id=$1 AND status='running'",
+        op_id)
+    return _json.dumps(result, ensure_ascii=False)
+'''
+
+
+def test_the_answer_of_the_base_is_not_a_map_of_sql():
+    """Имя, которому присвоен ОТВЕТ базы, не подставляется как текст запроса.
+
+    Иначе `_json.dumps(result)` в другой функции того же файла выглядит
+    записью в очередь без условия на статус — находка на ровном месте.
+    """
+    assert "result" not in _var_sql(_ANSWER_OF_THE_BASE), (
+        "имя ответа базы попало в карту SQL-переменных")
+    found = fate_writes(_ANSWER_OF_THE_BASE)
+    assert len(found) == 1 and found[0][2], (
+        f"перепись нашла {len(found)} записей вместо одной (и та — с условием): "
+        f"{found}")

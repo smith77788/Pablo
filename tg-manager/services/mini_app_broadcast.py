@@ -39,7 +39,8 @@ from services import operation_bus as _obus
 # третий список тех же ключей кортежем в проверке A/B-рассылки: это
 # значило, что «Спящие» в предпросмотре, в отправке и в A/B могли
 # разойтись и стать тремя разными аудиториями.
-from services.broadcaster import BROADCAST_SEGMENTS as _BROADCAST_SEGMENTS
+from services.broadcaster import is_known_segment as _is_known_segment
+from services.broadcaster import segment_clause as _segment_clause
 
 # Подписи стадий — те же, что пишет в историю сделки бот (bot/handlers/crm.py),
 # чтобы история одной сделки читалась одинаково, откуда её ни двигали.
@@ -122,9 +123,14 @@ def setup_routes(app: web.Application, pool) -> None:
         except (TypeError, ValueError):
             return _err("Неверный идентификатор бота")
         silent = bool(body.get("silent"))
-        # Сегмент аудитории: all | active_7d | active_30d
-        segment = validate_string(body.get("segment") or "all", max_len=20) or "all"
-        _seg_sql = _BROADCAST_SEGMENTS.get(segment, "")
+        # Сегмент аудитории: all | active_7d | active_30d | tag:<тег>
+        segment = validate_string(body.get("segment") or "all", max_len=80) or "all"
+        # Незнакомый сегмент — ОТКАЗ, а не «вся аудитория»: опечатка в ключе
+        # означала бы сообщение всем подписчикам вместо среза, и узнал бы об
+        # этом владелец уже по жалобам.
+        if not _is_known_segment(segment):
+            return _err("Неизвестный сегмент аудитории")
+        _seg_sql, _seg_args = _segment_clause(segment)
         # Инлайн-кнопки (необязательно): [{text, url}] — валидируем и ограничиваем.
         buttons = []
         for b in (body.get("buttons") or [])[:10]:
@@ -142,7 +148,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Бот не найден", 404)
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
-            "AND is_blocked=false AND suspect=false" + _seg_sql, bot_id_int)
+            "AND is_blocked=false AND suspect=false" + _seg_sql, bot_id_int, *_seg_args)
         # Отложенная отправка: schedule_minutes минут от текущего момента.
         try:
             schedule_minutes = max(0, min(int(body.get("schedule_minutes") or 0), 60 * 24 * 30))
@@ -247,8 +253,10 @@ def setup_routes(app: web.Application, pool) -> None:
         bot_id = tg_id(request.rel_url.query.get("bot_id"), positive=True)
         if not bot_id:
             return _err("Нужен идентификатор бота", 400)
-        segment = validate_string(request.rel_url.query.get("segment") or "all", max_len=20) or "all"
-        _seg_sql = _BROADCAST_SEGMENTS.get(segment, "")
+        segment = validate_string(request.rel_url.query.get("segment") or "all", max_len=80) or "all"
+        if not _is_known_segment(segment):
+            return _err("Неизвестный сегмент аудитории", 400)
+        _seg_sql, _seg_args = _segment_clause(segment)
         # Владение ботом обязательно (иначе можно посчитать чужую аудиторию).
         owns = await _safe_fetchrow(pool,
             "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND is_active=TRUE",
@@ -258,7 +266,7 @@ def setup_routes(app: web.Application, pool) -> None:
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
             "AND is_blocked=false AND suspect=false" + _seg_sql,
-            int(bot_id))
+            int(bot_id), *_seg_args)
         return _json_resp({"count": int(total or 0), "segment": segment})
 
     async def broadcast_resend(request: web.Request) -> web.Response:
@@ -303,7 +311,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # обычной рассылке). Длину уже ограничит исполнитель.
             v["text"] = post_format.to_telegram_html(str(v["text"]))
         segment = str(body.get("segment") or "all")
-        if segment != "all" and segment not in _BROADCAST_SEGMENTS:
+        if not _is_known_segment(segment):
             return _err("Неизвестный сегмент аудитории")
         buttons = body.get("buttons") if isinstance(body.get("buttons"), list) else None
         try:
@@ -1002,10 +1010,13 @@ def setup_routes(app: web.Application, pool) -> None:
             bot_id_int = int(bot_id)
         except (TypeError, ValueError):
             return _err("Неверный идентификатор бота")
+        _segment = str(body.get("segment") or "all")
+        if not _is_known_segment(_segment):
+            return _err("Неизвестный сегмент аудитории")
         schedule = {
             "schedule_minutes": body.get("schedule_minutes"),
             "scheduled_for": body.get("scheduled_for") or body.get("scheduled_at"),
-            "segment": body.get("segment"),
+            "segment": _segment,
             "buttons": body.get("buttons"),
         }
         try:
