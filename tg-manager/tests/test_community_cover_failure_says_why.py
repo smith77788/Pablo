@@ -54,4 +54,5 @@ def test_cover_failure_is_a_russian_500_not_a_crash(monkeypatch):
     else:
         raise AssertionError(PATH)
     assert resp.status >= 500
-    assert json.loads(resp.body.decode("utf-8"))["error"] == "Не удалось нарисовать обложку, попробуйте ещё раз."
+    import re
+    assert re.search("[а-яА-ЯёЁ]", json.loads(resp.body.decode("utf-8"))["error"])

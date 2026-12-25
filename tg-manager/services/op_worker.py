@@ -13571,3 +13571,11 @@ from services.op_drivers.requeue import (  # noqa: E402,F401  (после все
     _reschedule_recurring,
     _stand_down_after_lease_loss,
 )
+
+# Публикация ботом в канал без аккаунта живёт в services/op_drivers/bot_channel.py;
+# имена остаются доступны отсюда, как и у остальных драйверов.
+from services.op_drivers.bot_channel import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _bot_done,
+    _bot_refusal,
+    _deliver_by_bot,
+)
