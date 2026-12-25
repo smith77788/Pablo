@@ -25,6 +25,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
@@ -188,14 +189,17 @@ def fill(tpl: str, user: Any, chat_title: str) -> str:
             .replace("{chat}", html.escape(chat_title or "чат")))
 
 
-async def live(pool: Any, chat_id: int, settings: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
-    """Шаблон и кнопки приветствия на момент вступления.
+async def live(pool: Any, chat_id: int, settings: dict[str, Any]) -> tuple[str, list[dict[str, str]], int]:
+    """Шаблон, кнопки и срок жизни приветствия на момент вступления.
 
     Для группы из конструктора — из настроек сообщества прямо сейчас, а не из
     копии в «Охране чатов»: копия обновлялась только развёртыванием, и после
-    выкладки нового вида новички ещё получали старый простой текст.
-    Для остальных чатов — из настроек «Охраны чатов», как раньше."""
-    fallback = (str(settings.get("welcome_text") or ""), list(settings.get("welcome_buttons") or []))
+    выкладки нового вида новички ещё получали старый простой текст, а
+    приветствие удалялось по старому сроку, хотя владелец поставил 0.
+    Для остальных чатов — из настроек «Охраны чатов», как раньше.
+    Срок 0 значит «не удалять»: где бы владелец ни поставил 0, приветствие остаётся."""
+    guard_ttl = _ttl(settings.get("welcome_ttl"))
+    fallback = (str(settings.get("welcome_text") or ""), list(settings.get("welcome_buttons") or []), guard_ttl)
     if pool is None:
         return fallback
     from services import community_builder as cb
@@ -205,18 +209,39 @@ async def live(pool: Any, chat_id: int, settings: dict[str, Any]) -> tuple[str, 
             return fallback
         w = normalize((com.get("config") or {}).get("welcome") or {})
         if not w["enabled"]:
-            return "", []
+            return "", [], 0
         threads = await cb.section_threads(pool, com["id"])
         username = (com.get("chat_info") or {}).get("username") or ""
-        return render_html(w), resolve_buttons(w, chat_id=int(chat_id), threads=threads, username=username)
+        ttl = min(guard_ttl, w["ttl"]) if guard_ttl and w["ttl"] else 0
+        return (render_html(w), resolve_buttons(w, chat_id=int(chat_id), threads=threads, username=username), ttl)
     except Exception:  # noqa: BLE001 — без свежих настроек приветствуем по копии
         log.warning("community_welcome: настройки сообщества не прочитаны, chat=%s", chat_id, exc_info=True)
         return fallback
 
 
+def _ttl(v: Any) -> int:
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _delete_later(bot, chat_id: int, message_id: int, ttl: int) -> None:
+    try:
+        await asyncio.sleep(max(1, int(ttl)))
+        await bot.delete_message(chat_id, message_id)
+    except Exception:  # noqa: BLE001 — уже удалено или нет прав: не страшно
+        log.info("community_welcome: приветствие не удалено, chat=%s", chat_id, exc_info=True)
+
+
 async def greet(bot, chat_id: int, user: Any, chat_title: str, settings: dict[str, Any], pool: Any = None):
-    """Приветствовать одного новичка. None — приветствие выключено."""
-    tpl, buttons = await live(pool, chat_id, settings)
+    """Приветствовать одного новичка; удалить через срок, если он не 0.
+    None — приветствие выключено."""
+    from services.bg_tasks import spawn
+    tpl, buttons, ttl = await live(pool, chat_id, settings)
     if not tpl:
         return None
-    return await send_welcome(bot, chat_id, fill(tpl, user, chat_title), {**settings, "welcome_buttons": buttons})
+    sent = await send_welcome(bot, chat_id, fill(tpl, user, chat_title), {**settings, "welcome_buttons": buttons})
+    if ttl > 0 and getattr(sent, "message_id", None):
+        spawn(_delete_later(bot, chat_id, sent.message_id, ttl))
+    return sent
