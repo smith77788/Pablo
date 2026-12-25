@@ -17,8 +17,9 @@ CONFIRM_WORD = "ПОДТВЕРЖДАЮ"
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_data
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _content_disposition, _err, _get_uid, _json_resp,
+        _content_disposition, _err, _get_uid, _json_resp,
         alert_owner_drain, bad_body_response, log, require_owner_pin,
     )
 
@@ -28,9 +29,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             blob, counts = await owner_data.export_owner_data(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("my_data_export uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Выгрузка данных не собрана.")
         return web.Response(
             body=blob, content_type="application/zip",
             headers={
