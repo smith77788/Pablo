@@ -123,6 +123,7 @@ function _dkScreen() {
 async function openDeals() {
   _dkScreen();
   push('s-deals');
+  try { crmAct('look', 's-deals'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await loadDealsBoard();
 }
 
@@ -260,7 +261,7 @@ function _dkRender() {
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
     const shown = col.cards.length + col.deals.length;
     const total = _dkCount(col);
-    return '<div class="dk-col" data-stage="' + esc(col.stage) + '">' +
+    return '<div class="dk-col crm-s-' + esc(col.stage) + '" data-stage="' + esc(col.stage) + '">' +
       '<div class="dk-colhdr" style="background:' + (DK_TONE[col.stage] || 'transparent') + ';border-radius:var(--radius-lg) var(--radius-lg) 0 0">' +
         '<div class="dk-colname">' + esc(col.label) + ' <span class="dk-cnt">' + num(total) + '</span>' +
           '<button class="dk-add icon-tap" aria-label="Добавить сделку в «' + esc(col.label) + '»" ' +
