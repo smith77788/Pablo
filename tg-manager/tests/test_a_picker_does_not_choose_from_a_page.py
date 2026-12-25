@@ -40,8 +40,13 @@ HTML = miniapp_everything()
 
 
 def test_the_clone_targets_are_the_whole_fleet():
-    assert "/api/miniapp/bots?limit=5000" in CLA, (
+    # Число больше не пишется здесь руками: все выпадашки ботов берут один
+    # BOT_PICK_LIMIT (круг 31), иначе цифры снова разойдутся по экранам.
+    # Храповик поэтому проверяет и вызов, и само значение имени.
+    assert "/api/miniapp/bots?limit=' + BOT_PICK_LIMIT" in CLA, (
         "перенос профиля выбирает цели из страницы в 500 ботов")
+    assert re.search(r"const BOT_PICK_LIMIT\s*=\s*5000", HTML), (
+        "BOT_PICK_LIMIT больше не равен потолку ручки (max_val=5000)")
     assert "Никого не нашлось" not in CLA_CODE, (
         "пустой ответ поиска снова не называет, среди скольких искали")
     assert "Среди ' + num(CLA.bots.length)" in CLA

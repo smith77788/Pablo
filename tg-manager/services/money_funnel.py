@@ -33,7 +33,9 @@ from datetime import datetime, timedelta, timezone
 log = logging.getLogger(__name__)
 
 ATTRIBUTION_WINDOW_DAYS = 30
-PAID_ORDER_STATUSES = ("confirmed", "shipping", "done")  # shipping — «в пути»
+from services.order_status import PAID as PAID_ORDER_STATUSES  # одна дверь набора
+# (services/order_status.py): раньше этот кортеж был записан заново в каждом
+# месте, и они разошлись — см. выручку менеджера, бравшую только confirmed.
 NO_CAMPAIGN = 0           # ключ корзины «Без рассылки»
 STEPS = ("reached", "subscribed", "replied", "bought")
 STEP_LABEL = {

@@ -17,6 +17,20 @@ let _ibHost = null;
 // Поиск по списку: по имени, нику и последнему сообщению. Длинный список
 // разговоров иначе листался глазами.
 let _ibQuery = '';
+// Сколько разговоров в ТЕКУЩЕМ срезе (вкладка «Все» или «Ждут ответа») и
+// есть ли ещё страница. Экран писал «Все · 30 000» и показывал сотню: до сто
+// первого нельзя было добраться никаким действием, а поиск шёл по той же
+// сотне и «ничего не найдено» читалось как «такого человека нет».
+let _ibShownTotal = 0;
+// Срез по источнику: «покажи тех, кто пишет ботам-продавцам». Источники
+// лежали в каждом разговоре и показывались подписью, а отобрать по ним было
+// нечем. Числа и слова приходят с сервера — своего словаря источников экран
+// не заводит.
+let _ibSource = '';
+let _ibBySource = null;
+let _ibSourceLabels = null;
+let _ibHasMore = false;
+let _ibLoadingMore = false;
 let _ibListEpoch = 0;
 let _ibThreadEpoch = 0;
 let _ibAiEpoch = 0;
@@ -89,18 +103,25 @@ async function openInbox(waiting) {
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api(waitingOnly ? '/api/miniapp/inbox?waiting=1' : '/api/miniapp/inbox');
+    const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
     if (!_ibListIsCurrent(epoch)) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
       return;
     }
     _ibRows = d.threads || [];
+    _ibShownTotal = (d.shown_total != null) ? Number(d.shown_total)
+                                            : Number(d.total || _ibRows.length);
+    _ibHasMore = !!d.has_more;
+    if (d.by_source) _ibBySource = d.by_source;
+    if (d.source_labels) _ibSourceLabels = d.source_labels;
     _ibWaitingCount = Number(d.waiting || 0);
     txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
     let out = '<div class="seg" style="margin:8px 16px">' +
       '<div class="seg-opt' + (_ibWaiting ? '' : ' on') + '" role="button" tabindex="0" onclick="openInbox(false)">Все · ' + num(d.total || 0) + '</div>' +
       '<div class="seg-opt' + (_ibWaiting ? ' on' : '') + '" role="button" tabindex="0" onclick="openInbox(true)">⏳ Ждут ответа · ' + num(d.waiting || 0) + '</div>' +
       '</div>';
+    out += _ibSourceChips();
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
@@ -113,6 +134,15 @@ async function openInbox(waiting) {
       out += '<div style="margin:0 16px 8px"><input id="ibSearch" class="inp" type="search" ' +
         'placeholder="🔍 Имя, ник или текст" value="' + esc(_ibQuery) + '" oninput="inboxFilter(this.value)" style="width:100%"></div>';
     }
+    if (!_ibRows.length && _ibSource) {
+      // Под срезом «пусто» — неправда о всём ящике: переписка есть, просто не
+      // из этого источника.
+      out += empty('🔍', 'В этом источнике пусто',
+        'Снимите срез, чтобы увидеть остальные разговоры.',
+        {label: 'Показать все', fn: "inboxSource('')"});
+      body.innerHTML = out;
+      return;
+    }
     if (!_ibRows.length) {
       out += empty('📥', _ibWaiting ? 'Все ответили' : 'Входящих пока нет',
         'Сюда собираются ответы людей: на аккаунты с включённым слушателем, в Хранилище бизнес-аккаунта, в релей бота и ботам-продавцам.',
@@ -121,24 +151,8 @@ async function openInbox(waiting) {
       return;
     }
     out += '<div class="ib-split"><div class="ib-list"><div class="lst" style="margin:0 16px">';
-    out += _ibRows.map(function (t, i) {
-      const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
-      const ch = (t.channels || []).map(function (c) {
-        return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
-      }).join(' · ');
-      return '<div class="row ib-row' + (t.unread ? ' ib-unread' : '') + (t.waiting ? ' ib-wait' : '') + '" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
-        '<div class="row-body">' +
-          '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
-            (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
-              (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
-            (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
-          '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
-        '</div>' +
-        '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
-        '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">' + ch + '</div>' +
-      '</div>';
-    }).join('');
-    out += '</div></div>' +
+    out += _ibRowsHtml(_ibRows, 0);
+    out += '</div>' + _ibMoreHtml() + '</div>' +
       '<div class="ib-pane" id="s-inbox-pane">' +
         '<div style="padding:40px 16px;text-align:center;color:var(--hint);font-size:var(--fs-md)">Выберите разговор слева</div>' +
       '</div></div>';
@@ -414,6 +428,102 @@ function _ibDraftKey(t) { return 'inbox_' + Number((t || {}).peer_user_id || 0);
 function _ibKeepDraft() {
   const ta = _ibEl('ibReplyText');
   if (ta && _ibPeer) saveDraft(_ibDraftKey(_ibPeer), ta.value);
+}
+
+// Разметка строк списка. Вынесена, чтобы догрузка дописывала ТЕ ЖЕ строки:
+// индекс в data-i обязан совпадать с местом разговора в _ibRows, иначе тап по
+// догруженной строке открыл бы чужую переписку.
+function _ibRowsHtml(rows, base) {
+  const from = Number(base || 0);
+  return rows.map(function (t, k) {
+    const i = from + k;
+    const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+    const ch = (t.channels || []).map(function (c) {
+      return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
+    }).join(' · ');
+    return '<div class="row ib-row' + (t.unread ? ' ib-unread' : '') + (t.waiting ? ' ib-wait' : '') + '" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
+      '<div class="row-body">' +
+        '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
+          (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
+            (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
+          (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
+        '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
+      '</div>' +
+      '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
+      '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">' + ch + '</div>' +
+    '</div>';
+  }).join('');
+}
+
+// Остаток — честной строкой, как в списках ботов и прокси. Поиск идёт по
+// загруженным разговорам, и об этом сказано прямо: иначе «ничего не найдено»
+// читалось бы как «такого человека нет».
+function _ibMoreHtml() {
+  if (!_ibHasMore) return '';
+  return '<div id="ibLoadMore" style="margin:8px 16px">'
+    + '<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" '
+    + 'onclick="uxMoreGuard(this,()=>(loadMoreInbox()))">Загрузить ещё · показано '
+    + num(_ibRows.length) + ' из ' + num(_ibShownTotal) + '</button>'
+    + '<div class="lst-more-note">Поиск идёт по загруженным ' + num(_ibRows.length)
+    + ' из ' + num(_ibShownTotal) + ' — догрузите остальные, если нужного нет.</div></div>';
+}
+
+async function loadMoreInbox() {
+  if (_ibLoadingMore || !_ibHasMore) return;
+  _ibLoadingMore = true;
+  const epoch = _ibListEpoch;
+  const box = document.getElementById('ibLoadMore');
+  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/inbox?offset=' + _ibRows.length
+      + (_ibWaiting ? '&waiting=1' : '')
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
+    if (!_ibListIsCurrent(epoch)) return;
+    const known = new Set(_ibRows.map(function (t) { return String(t.peer_user_id); }));
+    const add = (d.threads || []).filter(function (t) { return !known.has(String(t.peer_user_id)); });
+    if (!add.length) { _ibHasMore = false; }
+    else {
+      _ibRows = _ibRows.concat(add);
+      _ibHasMore = !!d.has_more;
+      if (d.shown_total != null) _ibShownTotal = Number(d.shown_total);
+      const list = document.querySelector('#s-inbox .ib-list .lst');
+      if (list) list.insertAdjacentHTML('beforeend', _ibRowsHtml(add, _ibRows.length - add.length));
+    }
+  } catch (e) {
+    // Крутилка снимается здесь же: выход из ошибки должен быть виден.
+    toast('⚠️ ' + errRu(e, 'Не удалось догрузить'));
+  } finally {
+    _ibLoadingMore = false;
+    const b2 = document.getElementById('ibLoadMore');
+    if (b2) b2.outerHTML = _ibMoreHtml();
+    if (_ibQuery) inboxFilter(_ibQuery);
+  }
+}
+
+// Чипы источников. Пустой срез не показываем, кроме включённого: иначе
+// снять его будет нечем. Слова — с сервера (unified_inbox.SOURCE_LABEL).
+function _ibSourceChips() {
+  const by = _ibBySource, names = _ibSourceLabels;
+  if (!by || !names) return '';
+  const keys = Object.keys(by).filter(function (k) {
+    return Number(by[k]) > 0 || _ibSource === k;
+  });
+  if (keys.length < 2 && !_ibSource) return '';
+  const all = Object.keys(by).reduce(function (n, k) { return n + Number(by[k] || 0); }, 0);
+  const chip = function (k, label, n) {
+    return '<span class="lf-chip' + (_ibSource === k ? ' on' : '') + '" role="button" tabindex="0"'
+      + ' aria-pressed="' + (_ibSource === k) + '" onclick="inboxSource(\'' + escJs(k) + '\')">'
+      + esc(label) + ' ' + num(n) + '</span>';
+  };
+  return '<div class="lf-chips" role="group" aria-label="Источник переписки" style="margin:0 16px 8px">'
+    + chip('', 'Все', all)
+    + keys.map(function (k) { return chip(k, names[k] || k, by[k]); }).join('') + '</div>';
+}
+
+function inboxSource(src) {
+  if (_ibSource === String(src || '')) return;
+  _ibSource = String(src || '');
+  return openInbox();
 }
 
 function inboxFilter(q) {

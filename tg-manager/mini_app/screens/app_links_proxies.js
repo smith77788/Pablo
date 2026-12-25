@@ -1540,9 +1540,20 @@ function openProxyPool(filter) {
   loadProxyPool();
 }
 
+// Срез уходит на сервер: «🔴 Мёртвые» показывает ВСЕХ мёртвых парка, а не
+// мёртвых среди загруженной страницы. Поиск остаётся на клиенте — адрес
+// прокси лежит в базе зашифрованным, искать по нему запросом нечем.
+function _ppStateQS() {
+  return (PP_FILTER && PP_FILTER !== 'all') ? '&state=' + encodeURIComponent(PP_FILTER) : '';
+}
+
 function _ppApplyCounts(d) {
   const c = (d.counts && d.counts.total != null) ? d.counts : null;
   PP_TOTAL = (d.total != null) ? d.total : _proxyPoolData.length;
+  // В плитке «Всего» — весь парк и при срезе: «живых 3 из 500» это ответ,
+  // «живых 3 из 3» — тавтология. PP_TOTAL же считает текущий срез, потому
+  // что по нему идёт догрузка.
+  const parkTotal = (c && c.total != null) ? c.total : PP_TOTAL;
   const page = _proxyPoolData;
   const known = c && c.alive != null;
   // Без серверного агрегата считать можно только по загруженному. Пока парк не
@@ -1557,7 +1568,7 @@ function _ppApplyCounts(d) {
     const l = page.filter(p=>p.latency_ms).map(p=>p.latency_ms);
     avgLat = l.length ? Math.round(l.reduce((a,b)=>a+b,0)/l.length) : null;
   }
-  txt('pp-total', num(PP_TOTAL));
+  txt('pp-total', num(parkTotal));
   txt('pp-alive', partial ? '—' : num(alive));
   txt('pp-dead', partial ? '—' : num(dead));
   txt('pp-avg-latency', (partial || avgLat == null) ? '—' : avgLat+'мс');
@@ -1572,7 +1583,7 @@ async function loadProxyPool() {
     // список обратно до одной страницы.
     const want = Math.min(Math.max(PP_PAGE, _proxyPoolData.length), 1000);
     fleetToolsInit('proxies');
-    const d = await api('/api/miniapp/proxies?limit='+want+'&offset=0'+fleetSortQS('proxies'));
+    const d = await api('/api/miniapp/proxies?limit='+want+'&offset=0'+_ppStateQS()+fleetSortQS('proxies'));
     _proxyPoolData = d.proxies||[];
     _ppApplyCounts(d);
     renderProxyPoolBars(_proxyPoolData);
@@ -1590,7 +1601,7 @@ async function loadMoreProxies() {
   const box = document.getElementById('ppLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/proxies?limit='+PP_PAGE+'&offset='+_proxyPoolData.length+fleetSortQS('proxies'));
+    const d = await api('/api/miniapp/proxies?limit='+PP_PAGE+'&offset='+_proxyPoolData.length+_ppStateQS()+fleetSortQS('proxies'));
     const known = new Set(_proxyPoolData.map(p=>String(p.id)));
     (d.proxies||[]).forEach(p => { if (!known.has(String(p.id))) _proxyPoolData.push(p); });
     _ppApplyCounts(d);
@@ -1633,9 +1644,11 @@ function renderPpLoadMore() {
   if (!box) return;
   const loaded = _proxyPoolData.length;
   if (loaded >= PP_TOTAL || !PP_TOTAL) { box.innerHTML=''; return; }
-  const narrowed = (PP_FILTER !== 'all') || !!PP_SEARCH.trim();
+  // Срез теперь считает сервер, поэтому оговорка осталась только у поиска:
+  // по адресу прокси запросом не поищешь — он лежит зашифрованным.
+  const narrowed = !!PP_SEARCH.trim();
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreProxies()))">Загрузить ещё · показано ${num(loaded)} из ${num(PP_TOTAL)}</button>`
-    + (narrowed ? `<div class="lst-more-note">Поиск и фильтр идут по загруженным ${num(loaded)} из ${num(PP_TOTAL)} — догрузите остальные, если нужного нет.</div>` : '');
+    + (narrowed ? `<div class="lst-more-note">Поиск идёт по загруженным ${num(loaded)} из ${num(PP_TOTAL)} — догрузите остальные, если нужного нет.</div>` : '');
 }
 
 function renderProxyPoolBars(items) {
@@ -1713,7 +1726,14 @@ function resetPpFilters() {
   const seg = document.querySelectorAll('#proxyPoolSeg .seg-opt');
   seg.forEach(o=>o.classList.remove('on'));
   if (seg.length) seg[0].classList.add('on');
-  PP_FILTER = 'all';
+  if (PP_FILTER !== 'all') {
+    PP_FILTER = 'all';
+    _proxyPoolData = [];
+    txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ppLoadMore','');
+    loadProxyPool();
+    return;
+  }
   renderProxyPoolList(_ppFiltered());
   renderPpLoadMore();
 }
@@ -1721,9 +1741,14 @@ function resetPpFilters() {
 function proxyPoolFilter(filter, el) {
   document.querySelectorAll('#proxyPoolSeg .seg-opt').forEach(o=>o.classList.remove('on'));
   if(el) el.classList.add('on');
+  if (PP_FILTER === filter) return;
   PP_FILTER = filter;
-  renderProxyPoolList(_ppFiltered());
-  renderPpLoadMore();
+  // Перезагружаем с сервера: иначе срез резал бы только загруженное.
+  // Накопленную страницу сбрасываем, чтобы «показано N из M» считало срез.
+  _proxyPoolData = [];
+  txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ppLoadMore','');
+  loadProxyPool();
 }
 
 async function proxyPoolCheckAll() {

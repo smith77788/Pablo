@@ -240,7 +240,7 @@ function _plOpenPicker(title) {
 async function plPickBot() {
   const activeBox = _plOpenPicker('📨 Выберите бота');
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     const box = activeBox();
     if (!box) return;

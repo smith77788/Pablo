@@ -123,6 +123,7 @@ async function loadBots() {
     BOTS = d.bots||[];
     BOT_OFFSET = BOTS.length;
     BOT_TOTAL = (d.total!=null?d.total:BOTS.length);
+    BOT_COUNTS = d.counts || null;
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
@@ -181,6 +182,7 @@ async function loadMoreBots(wasFocused = false) {
       BOT_OFFSET += more.length;
       if (d.total!=null) BOT_TOTAL = d.total;
     }
+    if (d.counts) BOT_COUNTS = d.counts;
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
@@ -263,8 +265,18 @@ function renderBotFilterChips() {
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.botFilter : null;
   const by = {ok:0, problem:0, off:0};
   BOTS.forEach(b => { const st=_botState(b); if (st==='ok') by.ok++; else if (st==='off') by.off++; else by.problem++; });
+  // Числа на чипах — ПО ВСЕМУ парку (сервер считает их отдельным запросом и
+  // тем же bot_health.describe). Раньше считалось по загруженной странице в
+  // 500 ботов: число врало, а чип с нулём среди загруженных вообще не
+  // показывался — бот с отозванным токеном за границей страницы оставался и
+  // непосчитанным, и недостижимым. Под серверным поиском агрегат не про то,
+  // что на экране, поэтому там честно считаем найденное.
+  const searching = !!(BOT_SEARCH && BOT_SEARCH_SERVER === BOT_SEARCH);
+  const park = (!searching && BOT_COUNTS && BOT_COUNTS.total != null) ? BOT_COUNTS : null;
+  const all = park ? park.total : BOTS.length;
+  if (park) { by.ok = park.ok||0; by.problem = park.problem||0; by.off = park.off||0; }
   // Пустой срез не показываем: чип, за которым никого нет, — обещание без содержания.
-  const defs = [['all','Все',BOTS.length], ['problem','⚠️ Проблема',by.problem],
+  const defs = [['all','Все',all], ['problem','⚠️ Проблема',by.problem],
                 ['ok','🟢 Работают',by.ok], ['off','⏸ Выключены',by.off]];
   const vis = defs.filter(([k,,n]) => k==='all' || n>0);
   // Активный срез мог опустеть после перезагрузки — иначе список остался бы
@@ -279,7 +291,7 @@ function renderBotFilterChips() {
   box.innerHTML = vis.map(([k,lbl,n]) =>
     `<span class="lf-chip${BOT_FILTER===k?' on':''}" data-bot-filter="${k}" role="button" tabindex="0" aria-pressed="${BOT_FILTER===k}" onclick="filterBots('${k}')">${lbl} ${n}</span>`).join('');
   if (focused) {
-    // The list was redrawn; hand keyboard focus back only if it was in the filter group.
+    // Список перерисован: возвращаем фокус клавиатуры, только если он был в группе чипов.
     const chips = [...box.children];
     (chips.find(chip => chip.dataset.botFilter === focused) || chips[0])?.focus({preventScroll:true});
   }

@@ -1114,7 +1114,7 @@ async function invConsent(act) {
     const sel = $('invConsentBot');
     if (sel && !sel.options.length) {
       try {
-        const b = await api('/api/miniapp/bots');
+        const b = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
         sel.innerHTML = listOf(b, 'bots').map(x => '<option value="' + x.bot_id + '">@' + esc(x.username || x.bot_id) + '</option>').join('');
       } catch (e) { /* без списка ботов сводка всё равно полезна */ }
     }

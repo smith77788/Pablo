@@ -16,7 +16,8 @@ import logging
 log = logging.getLogger(__name__)
 
 DAYS = 14
-_DONE = ("confirmed", "shipping", "done")
+from services.order_status import PAID as _DONE  # одна дверь набора
+# (services/order_status.py), а не свой кортеж в каждом модуле.
 
 
 def shape_days(rows: list[dict]) -> list[dict]:
