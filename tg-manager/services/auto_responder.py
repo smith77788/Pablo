@@ -635,6 +635,13 @@ async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, para
             from services import deal_mediator as _dm
             return await _dm.claim(pool, http, token, bot_id, int(chat_id), param,
                                    bot_row=bot_row)
+        if param.startswith("gift_"):
+            # Подарок без адреса: получатель открыл свою ссылку.
+            from services import sales_gift as _gift
+            reply = await _gift.claim(pool, bot_id, int(chat_id), param)
+            if reply:
+                await bot_api.send_message(http, token, chat_id, reply)
+                return True
         if param.startswith("bp-") and param[3:].isdigit():
             from services import blind_price as _bp
             reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
@@ -1775,6 +1782,13 @@ async def _process_bot(
                         continue
                 except Exception:
                     log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # Получатель подарка прислал адрес — в заказ, менеджеру не отдаём.
+                try:
+                    from services import sales_gift as _gift
+                    if await _gift.on_message(pool, http, token, bot_id, int(chat_id), text):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: подарок bot={bot_id}")
                 # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
                 _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _res = None
