@@ -194,6 +194,10 @@
    "kind": "bot_command",
    "title": "/my_data"
   },
+  "bot_cmd:/myorders": {
+   "kind": "bot_command",
+   "title": "/myorders"
+  },
   "bot_cmd:/notifychannel": {
    "kind": "bot_command",
    "title": "/notifychannel"
@@ -285,6 +289,10 @@
   "bot_cmd:/self_promo": {
    "kind": "bot_command",
    "title": "/self_promo"
+  },
+  "bot_cmd:/seller": {
+   "kind": "bot_command",
+   "title": "/seller"
   },
   "bot_cmd:/site": {
    "kind": "bot_command",
