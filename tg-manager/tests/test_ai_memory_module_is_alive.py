@@ -51,7 +51,10 @@ def test_ai_reply_rule_reads_and_writes_memory():
 
 
 def test_sales_persona_reads_and_writes_memory():
-    body = _func(_src("services/bot_sales_persona.py"), "handle_incoming")
+    src = _src("services/bot_sales_persona.py")
+    # Ход разговора вынесен из handle_incoming: память живёт в нём, а вход его зовёт.
+    assert "_handle_turn(" in _func(src, "handle_incoming")
+    body = _func(src, "_handle_turn")
     assert "semantic_memory.build_memory_prompt(" in body
     assert "semantic_memory.remember_turn(" in body
 
