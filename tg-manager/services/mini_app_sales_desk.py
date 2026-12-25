@@ -13,9 +13,11 @@ POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/return — вернуть бот
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/reply  — {text}: ответ клиенту от имени бота
 GET  /api/miniapp/sales/order/{oid}/invoice.docx        — счёт по заказу (как «📄 Счёт» в боте), по пропуску
 
-Ответ отсюда — только для бота-продавца (bot_id > 0): сообщение этого бота
-через Bot API. Клиентов менеджера на аккаунте здесь нет: их видно и им отвечают
-в разделе аккаунта.
+Ответ бота-продавца (bot_id > 0) — сообщение этого бота через Bot API.
+Клиенты менеджера на аккаунте флота (bot_id < 0, services/account_sales) здесь
+тоже есть, но только у владельца аккаунта; ответ им уходит от имени аккаунта
+через бизнес-бота (services/sales_desk.deliver_staff_text), а без него — с
+причиной, почему не ушёл.
 """
 from __future__ import annotations
 
@@ -43,6 +45,18 @@ SELECT d.bot_id, d.customer_chat_id, d.handed_off_at, d.last_at, d.assigned_user
  LIMIT $2
 """
 
+# Диалоги менеджера на аккаунте флота у людей: только аккаунты спрашивающего.
+_ACC_SQL = """
+SELECT d.bot_id, d.customer_chat_id, d.handed_off_at, d.last_at, d.assigned_user_id, d.history,
+       a.username AS bot_username, a.first_name AS bot_first_name,
+       NULL::text AS username, NULL::text AS first_name, NULL::text AS last_name
+  FROM bot_sales_dialogs d
+  JOIN tg_accounts a ON a.id = -d.bot_id AND a.owner_id = $1
+ WHERE d.handed_off AND d.bot_id < 0
+ ORDER BY d.last_at DESC
+ LIMIT $2
+"""
+
 
 def row_view(r: dict, me: int) -> dict:
     """Строка списка для мини-аппа. ЧИСТАЯ."""
@@ -52,8 +66,9 @@ def row_view(r: dict, me: int) -> dict:
         return v.isoformat() if v is not None and hasattr(v, "isoformat") else None
     assigned = r.get("assigned_user_id")
     return {"bot_id": int(r["bot_id"]), "chat_id": int(r["customer_chat_id"]),
-            "bot": sd.bot_label({"username": r.get("bot_username"),
-                                 "first_name": r.get("bot_first_name")}, int(r["bot_id"])),
+            "bot": (sd.bot_label({"username": r.get("bot_username"),
+                                  "first_name": r.get("bot_first_name")}, int(r["bot_id"]))
+                    + (" · аккаунт" if int(r["bot_id"]) < 0 else "")),
             "client": sd.who({"username": r.get("username"), "first_name": r.get("first_name"),
                               "last_name": r.get("last_name")}, int(r["customer_chat_id"])),
             "last": sd.last_customer_text(r.get("history"))[:_PREVIEW],
@@ -88,7 +103,7 @@ def setup_routes(app: web.Application, pool) -> None:
             chat_id = int(request.match_info["chat_id"])
         except (KeyError, ValueError):
             return None, None
-        return (bot_id, chat_id) if bot_id > 0 and chat_id != 0 else (None, None)
+        return (bot_id, chat_id) if bot_id != 0 and chat_id != 0 else (None, None)
 
     async def desk(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -96,7 +111,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             from services import sales_team as st
-            rows = await pool.fetch(_LIST_SQL, int(uid), LIMIT)
+            rows = list(await pool.fetch(_LIST_SQL, int(uid), LIMIT)) + list(
+                await pool.fetch(_ACC_SQL, int(uid), LIMIT))
+            rows.sort(key=lambda r: r["last_at"] or r["handed_off_at"], reverse=True)
+            rows = rows[:LIMIT]
             return _json_resp({"dialogs": [row_view(dict(r), uid) for r in rows],
                                "shift": shift_view(await st.teams_of(pool, uid)),
                                "limit": LIMIT, "auto_return_hours": sd.AUTO_RETURN_HOURS})
@@ -148,10 +166,15 @@ def setup_routes(app: web.Application, pool) -> None:
         if error:
             return _err(error, 400)
         try:
-            owner = await pool.fetchval(
-                "SELECT mb.added_by FROM managed_bots mb WHERE mb.bot_id = $2 AND mb.deleted_at IS NULL AND "
-                "(mb.added_by = $1 OR EXISTS (SELECT 1 FROM sales_team t "
-                " WHERE t.owner_id = mb.added_by AND t.user_id = $1))", int(uid), bot_id)
+            if bot_id < 0:
+                owner = await pool.fetchval(
+                    "SELECT owner_id FROM tg_accounts WHERE id = $2 AND owner_id = $1",
+                    int(uid), -bot_id)
+            else:
+                owner = await pool.fetchval(
+                    "SELECT mb.added_by FROM managed_bots mb WHERE mb.bot_id = $2 AND mb.deleted_at IS NULL AND "
+                    "(mb.added_by = $1 OR EXISTS (SELECT 1 FROM sales_team t "
+                    " WHERE t.owner_id = mb.added_by AND t.user_id = $1))", int(uid), bot_id)
             if not owner:
                 return _err("Этот диалог не найден среди ваших ботов", 404)
             import aiohttp
