@@ -626,6 +626,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)
+    # Проверка продавца пересылкой: /seller и ?start=seller. Держит состояние
+    # ожидания пересылки — раньше общих обработчиков текста.
+    from bot.handlers import seller_check as seller_check_handler
+    dp.include_router(seller_check_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
