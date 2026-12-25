@@ -65,7 +65,6 @@ def test_заказ_принят_с_записанными_телефоном_и
 
 def test_пока_человек_не_ответил_менеджер_говорит_и_пересылает(monkeypatch):
     import asyncio
-    from services import bot_sales_persona as bsp
 
     async def turn(*a, **k):
         return {"reply": "Отвечу пока сам", "silent": False, "handoff": False}
