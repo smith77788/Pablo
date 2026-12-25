@@ -203,7 +203,7 @@ async def _cache_put(pool, key: str, dst: str, unit: dict[str, Any]) -> None:
 
 async def _default_complete(prompt: str, **kw: Any) -> Optional[str]:
     from services import ai_gateway
-    return await ai_gateway.complete(prompt, task=ai_gateway.TASK_ASSISTANT, **kw)
+    return await ai_gateway.complete(prompt, task=ai_gateway.TASK_ASSISTANT, local_only=True, **kw)
 
 
 async def _translate_unit(pool, owner_id: int, unit: dict[str, Any], src: str, dst: str,

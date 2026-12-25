@@ -886,7 +886,7 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
                 pool, account_key(account_id), int(owner_id), customer, text,
                 username=(getattr(sender, "username", None) or ""),
                 name=_display_name(sender), persona=persona)
-            if res and res.get("forward_to_staff"):
+            if res and res.get("silent") and res.get("forward_to_staff"):
                 # Диалог у человека: сообщение клиента — в тему его сделки, ответ
                 # оттуда уйдёт клиенту от имени аккаунта (services/sales_desk).
                 await _forward_to_deal_topic(pool, bot, owner_id, account_id, customer,

@@ -63,7 +63,7 @@ def alerts(now: dict, *, ai_down: bool, personas: list[dict]) -> list[dict]:
     Каждая тревога несёт `go` — куда ведёт кнопка в мини-аппе."""
     out = []
     if ai_down:
-        out.append({"key": "ai", "text": "ИИ не отвечает клиентам: бот передаёт диалоги людям",
+        out.append({"key": "ai", "text": "Сервис ИИ не отвечает; результат передачи диалогов не подтверждён",
                     "go": "journal"})
     if now.get("handoffs"):
         out.append({"key": "handoffs",
@@ -80,8 +80,7 @@ def alerts(now: dict, *, ai_down: bool, personas: list[dict]) -> list[dict]:
                     "text": f"Вопросов ждут ответа для базы знаний: {now['kb_pending']}",
                     "go": "knowledge"})
     if personas and not any(p.get("is_active") and p.get("bot_id") for p in personas):
-        out.append({"key": "off", "text": "Ни один менеджер не работает: включите его и "
-                                          "назначьте боту", "go": "manager"})
+        out.append({"key": "off", "text": "Нет включённой конфигурации с назначенным ботом", "go": "manager"})
     return out
 
 
@@ -113,7 +112,7 @@ def order_row(r: dict) -> dict:
 
 
 async def home(pool, owner_id: int) -> dict:
-    from services import ai_watch
+    from services import ai_gateway, ai_watch
     oid = int(owner_id)
     now = dict(await pool.fetchrow(_NOW_SQL, oid) or {})
     now = {k: int(v or 0) for k, v in now.items()}
@@ -132,6 +131,7 @@ async def home(pool, owner_id: int) -> dict:
         demand = await sales_demand.top(pool, oid, limit=8)
     except Exception:
         log.debug("sales_home: спрос не прочитан owner=%s", oid, exc_info=True)
-    return {"now": now, "personas": personas, "revenue": rev, "recent": recent, "demand": demand,
+    return {"inference_available": ai_gateway.local_model_available() is True,
+            "now": now, "personas": personas, "revenue": rev, "recent": recent, "demand": demand,
             "week": week, "steps": sales_director.steps(week) if week else [],
             "alerts": alerts(now, ai_down=ai_watch.is_down(), personas=personas)}

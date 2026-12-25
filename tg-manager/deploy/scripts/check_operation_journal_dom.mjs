@@ -107,6 +107,17 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='executor-availability'&&id===22){
+            const unavailable=mode==='executor-partial'||mode==='executor-failed';
+            const executors=mode==='executor-partial'||mode==='executor-healthy'?[{id:31,name:'Fixture executor',chosen:true,stopped:false,acc_status:'active'}]:[];
+            return route.fulfill({json:{id,label:'Проверка исполнителей',status:'done',op_type:'check_accounts_health',executors_unavailable:unavailable,executors}});
+          }
+          if(packets==='params-availability'&&id===22){
+            const unavailable=mode!=='params-empty';
+            return route.fulfill({json:{id,label:'Проверка параметров',status:'done',
+              op_type:'check_accounts_health',params_view_unavailable:unavailable,
+              params_view:unavailable?[{label:'Статус параметров',value:'Не удалось подтвердить все параметры.'}]:[]}});
+          }
           if(holdDetail&&id===22){gotDetail();await detailRelease;}
           if(mode.startsWith('card-no-journal')){
             const st=mode.endsWith('-paused')?'paused':'failed';
@@ -148,6 +159,38 @@ try {
     if(packets){
       await page.evaluate(()=>openOpDetail(22));
       const review=page.locator('#opdetBody');
+      if(packets==='executor-availability'){
+        const open=async m=>{mode=m;await page.evaluate(()=>openOpDetail(22));await review.getByRole('tab',{name:/^Исполнители/}).click();};
+        await review.getByRole('tab',{name:/^Исполнители/}).click();
+        await review.getByText('Нет подтверждённых данных об исполнителях.',{exact:true}).waitFor();
+        assert.equal(await review.getByText(/исполнителей подбирал флот/).count(),0);
+        await open('executor-failed');
+        await review.getByText('Данные об исполнителях неполные.',{exact:true}).waitFor();
+        await open('executor-partial');
+        await review.getByText('Fixture executor',{exact:true}).waitFor();
+        await review.getByText('Данные об исполнителях неполные.',{exact:true}).waitFor();
+        await open('executor-healthy');
+        await review.getByText('Fixture executor',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Данные об исполнителях неполные.',{exact:true}).count(),0);
+        assert.equal(writes,0);
+        console.log('verified executor availability at '+width+'px');
+        await page.close();continue;
+      }
+      if(packets==='params-availability'){
+        await review.getByRole('tab',{name:'Параметры',exact:true}).click();
+        await review.getByText('Не удалось подтвердить все параметры.',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Параметров для показа нет.',{exact:true}).count(),0);
+        mode='params-empty';
+        await page.evaluate(()=>openOpDetail(22));
+        await review.getByRole('tab',{name:'Параметры',exact:true}).click();
+        await review.getByText('Параметров для показа нет.',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Не удалось подтвердить все параметры.',{exact:true}).count(),0);
+        assert.equal(writes,0);
+        assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+        console.log('verified parameter availability at '+width+'px');
+        await page.close();
+        continue;
+      }
       await page.getByRole('tab',{name:/^Цели/}).click();
       if(packets==='export-scope'){
         const journal=review.locator('#opdetJournal');

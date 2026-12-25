@@ -72,25 +72,14 @@ def test_extract_text_skips_thinking():
     assert ai_claude._extract_text(_Msg([])) == ""
 
 
-# ── complete() шлёт ровно спецификацию и склеивает текст ─────────────────────
-async def test_complete_sends_exact_spec(monkeypatch):
+# ── Arbitrary input is not authorized even with configured credentials ──
+async def test_complete_refuses_before_sdk(monkeypatch):
     sink = {}
     monkeypatch.setattr(ai_claude, "_key", lambda name: "sk-ant-test")
-    monkeypatch.setattr(ai_claude, "MODEL", "claude-opus-4-8")
-    monkeypatch.setattr(ai_claude, "EFFORT", "xhigh")
     monkeypatch.setattr(anthropic, "AsyncAnthropic", _fake_client_factory(sink))
-
-    text = await ai_claude.complete("СИСТЕМА", "ЮЗЕР")
-
-    assert text == "Привет мир"  # thinking-блок пропущен, текст склеен
-    kw = sink["stream_kwargs"]
-    assert kw["model"] == "claude-opus-4-8"
-    assert kw["max_tokens"] == 64000
-    assert kw["thinking"] == {"type": "adaptive"}
-    assert kw["output_config"] == {"effort": "xhigh"}
-    assert kw["system"] == "СИСТЕМА"
-    assert kw["messages"] == [{"role": "user", "content": "ЮЗЕР"}]
-    assert sink["init_kwargs"]["api_key"] == "sk-ant-test"
+    with pytest.raises(ai_claude.PrivateInferenceUnavailable):
+        await ai_claude.complete("СИСТЕМА", "ЮЗЕР")
+    assert sink == {}
 
 
 async def test_complete_raises_without_key(monkeypatch):

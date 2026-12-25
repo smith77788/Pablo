@@ -244,7 +244,7 @@ async def _notify(http, owner_id: int, findings: list[dict], reviewed: int, pool
     if pool is not None:
         from services import notify_topics
         return await notify_topics.send_api(pool, http, token, int(owner_id), "advice", text,
-                                            reply_markup=kb)
+                                            reply_markup=kb, private_only=True)
     try:
         ok, _ = await bot_api.send_message(http, token, int(owner_id), text, reply_markup=kb)
     except Exception:

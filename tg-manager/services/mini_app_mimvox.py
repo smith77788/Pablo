@@ -1,11 +1,11 @@
-"""Авторизованный предпросмотр озвучки; публикация остаётся явным действием."""
+"""Legacy authenticated speech route; refuse before reading private input."""
 from aiohttp import web
 
 from services import mimvox
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _err, _get_uid, _json_resp, bad_body_response
+    from services.mini_app_api import _err, _get_uid, _json_resp
 
     client = mimvox.Client()
 
@@ -19,23 +19,7 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Требуется вход в Infragram", 401)
-        try:
-            data = await request.json()
-        except Exception as exc:
-            bad = bad_body_response(request, exc)
-            if bad is not None:
-                return bad
-            return _err("Не удалось прочитать параметры озвучки", 400)
-        if not isinstance(data, dict):
-            return _err("Неверные параметры озвучки", 400)
-        try:
-            audio, mime = await client.speech(uid, data)
-        except mimvox.MimvoxError as exc:
-            return _err(str(exc), exc.status)
-        return web.Response(body=audio, content_type=mime, headers={
-            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": 'attachment; filename="infragram-voice.' + data.get("format", "mp3") + '"',
-        })
+        return _err(mimvox.PRIVACY_BLOCKED, 503)
 
     app.router.add_get("/api/miniapp/mimvox", mimvox_overview)
     app.router.add_post("/api/miniapp/mimvox/speech", mimvox_speech)

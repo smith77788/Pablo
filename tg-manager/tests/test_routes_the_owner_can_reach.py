@@ -76,6 +76,14 @@ from miniapp_source import api_files, miniapp_source, module_files  # noqa: E402
 # (mini_app/queue_notifications_view.js). Тем же коммитом измеритель читает
 # и ES-модули mini_app/*.js (облако и другие экраны живут там) — осталось 2.
 CEILING = 2
+# 25.12.2026: старые клиенты сохраняют ровно два закрытых Mimvox-маршрута.
+# Новый экран объясняет отказ без вызова и без передачи черновика.
+# Эти маршруты не считаются забытыми рабочими функциями; потолок 2 сохранён.
+# Реальный контракт отказа проверяет test_voice_private_boundary.
+_PRIVACY_LEGACY = {
+    "GET /api/miniapp/mimvox  (mini_app_mimvox.py)",
+    "POST /api/miniapp/mimvox/speech  (mini_app_mimvox.py)",
+}
 
 _ROUTE = re.compile(
     r'app\.router\.add_(get|post|put|patch|delete)\(\s*"(/api/miniapp/[^"]+)"')
@@ -126,7 +134,11 @@ def test_the_detector_would_call_a_fresh_route_unreachable():
 
 
 def test_the_number_of_unreachable_routes_only_shrinks():
-    bad = _unreachable()
+    measured = set(_unreachable())
+    assert _PRIVACY_LEGACY <= measured, (
+        "закрытый маршрут исчез или снова стал достижим — пересмотрите записанное решение",
+        sorted(_PRIVACY_LEGACY - measured))
+    bad = sorted(measured - _PRIVACY_LEGACY)
     assert len(bad) <= CEILING, (
         f"маршрутов, которых не нажать ни на одном экране, стало {len(bad)} "
         f"вместо {CEILING}. Новая ручка без экрана — работа, о которой владелец "

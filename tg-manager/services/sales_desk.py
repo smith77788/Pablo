@@ -49,6 +49,7 @@ KIND_HEAD = {
 # Почему продавец сам передал клиента: ИИ не ответил (services/ai_watch).
 AI_DOWN_NOTE = {
     "ai_error": "⚠️ ИИ сейчас не отвечает, поэтому бот передал клиента вам.",
+    "ai_privacy": "🔒 Локальная модель недоступна; для этого ответа внешний вызов заблокирован. Диалог передан вам.",
     "ai_limit": "⚠️ Лимит ИИ по тарифу на сегодня исчерпан, поэтому бот передал "
                 "клиента вам.",
 }
@@ -176,7 +177,7 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
     label = f"{who(u, chat_id)} · {bot_label(bot_row, bot_id)}"
     for person in people:
         where = {"chat_id": int(person)}
-        if int(person) == int(owner_id):
+        if int(person) == int(owner_id) and not (kind == "message" and not assigned_user_id):
             deal = await deal_target(pool, http, token, int(owner_id), int(bot_id),
                                      int(chat_id), label)
             if deal:

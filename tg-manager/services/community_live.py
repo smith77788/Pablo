@@ -103,19 +103,28 @@ def _addressed(text: str, bot_username: str, is_reply_to_bot: bool) -> bool:
     return False
 
 
-def replied_to_bot(message: Any, bot_username: str) -> bool:
-    """Ответил ли человек на сообщение бота.
+def explicit_reply(message: Any) -> Any:
+    """Сообщение, на которое человек действительно ответил, или None.
 
     В теме форума Telegram ставит в `reply_to_message` служебное «тема создана»,
     даже когда человек ни на что не отвечал. Темы сообщества создаёт сам бот, и
-    без этой проверки КАЖДОЕ сообщение в любой теме считалось обращением к боту:
-    он отвечал на всё подряд, а при пустой базе — отпиской «в базе ничего нет»."""
+    без этой проверки КАЖДОЕ сообщение в любой теме выглядело реплаем боту: живой
+    агент отвечал на всё подряд, а /trust, /rep, /intro, /order брали автором
+    «ответа» бота-создателя темы вместо участника."""
     r = getattr(message, "reply_to_message", None)
-    if not r or not bot_username:
-        return False
+    if not r:
+        return None
     if getattr(r, "forum_topic_created", None) is not None:
-        return False
+        return None
     if getattr(message, "is_topic_message", False) and r.message_id == getattr(message, "message_thread_id", None):
+        return None
+    return r
+
+
+def replied_to_bot(message: Any, bot_username: str) -> bool:
+    """Ответил ли человек на сообщение бота (корень темы форума — не ответ)."""
+    r = explicit_reply(message)
+    if not r or not bot_username:
         return False
     u = getattr(r, "from_user", None)
     return bool(u and u.is_bot and (u.username or "").lower() == bot_username.lower())
@@ -123,12 +132,7 @@ def replied_to_bot(message: Any, bot_username: str) -> bool:
 
 def replied_to_person(message: Any) -> bool:
     """Реплай другому участнику (служебное «тема создана» — не реплай)."""
-    r = getattr(message, "reply_to_message", None)
-    if not r or getattr(r, "forum_topic_created", None) is not None:
-        return False
-    if getattr(message, "is_topic_message", False) and r.message_id == getattr(message, "message_thread_id", None):
-        return False
-    u = getattr(r, "from_user", None)
+    u = getattr(explicit_reply(message), "from_user", None)
     return bool(u and not u.is_bot)
 
 
@@ -254,8 +258,11 @@ async def respond(pool: asyncpg.Pool, com: dict[str, Any], *, text: str, chat_id
         # Обратились напрямую, но в базе пусто — коротко и честно, один раз.
         if addressed:
             _mark(chat_id, user_id)
-            msg = ("🤖 В базе знаний сообщества по этому вопросу пока ничего нет. "
-                   "Можно спросить участников или уточнить вопрос.")
+            if res.get("found") and not res.get("ai"):
+                msg = "🤖 В базе есть подходящие материалы, но локальная модель сейчас недоступна."
+            else:
+                msg = ("🤖 В базе знаний сообщества по этому вопросу пока ничего нет. "
+                       "Можно спросить участников или уточнить вопрос.")
             return {"text": msg, "parts": [msg], "parse_mode": None}
         return None
     _mark(chat_id, user_id)

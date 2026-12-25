@@ -119,6 +119,7 @@ async function _udLoad() {
   body.innerHTML = UI.skeleton(6);
   try {
     if (_udTabCur === 'attention') {
+      _UD_ITEMS = [];
       const d = await api('/api/miniapp/dashboard/attention');
       if (current()) body.innerHTML = _udRenderAttention(d);
     } else if (_udTabCur === 'infra') {
@@ -142,7 +143,11 @@ async function _udLoad() {
       _udCopyScope = scope;
     }
   } catch (e) {
-    if (current()) { _UD_ANALYTICS = _udCopyScope = null; body.innerHTML = errHtml(errRu(e), '_udReload()'); }
+    if (current()) {
+      _UD_ANALYTICS = _udCopyScope = null;
+      if (_udTabCur === 'attention') _UD_ITEMS = [];
+      body.innerHTML = errHtml(errRu(e), '_udReload()');
+    }
   }
 }
 
@@ -192,20 +197,23 @@ async function _udAct(idx) {
 }
 
 function _udRenderAttention(d) {
-  d = d || {};
-  _UD_ITEMS = d.items || [];
-  if (!_UD_ITEMS.length) {
+  _UD_ITEMS = [];
+  if (!Array.isArray(d?.items) || d.total!==d.items.length
+      || d.items.some(i=>!i||typeof i.title!=='string'||!Object.hasOwn(_UD_SEV,i.severity)||i.kind==='bots_unavailable'&&i.action)
+      || d.high!==d.items.filter(i=>i.severity==='high').length)
+    throw Error('Сводка недоступна');
+  if (!d.items.length) {
     return '<div style="text-align:center;padding:44px 20px">' +
-      '<div style="font-size:40px">✅</div>' +
-      '<div style="font-weight:700;margin-top:10px">Всё в порядке</div>' +
+      '<div style="font-size:40px">ℹ️</div>' +
+      '<div style="font-weight:700;margin-top:10px">Подтверждённых предупреждений нет</div>' +
       '<div style="color:var(--hint);font-size:var(--fs-md);margin-top:6px">' +
-      'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
+      'Сводка не подтверждает полную проверку.</div></div>';
   }
   const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
-    (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
-            : `Пунктов: ${d.total} — срочного нет`) + '</div>';
+    (d.items.some(i=>i.kind==='bots_unavailable') ? 'Проверка неполная' : d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
+            : `Пунктов: ${d.total} — срочного не подтверждено`) + '</div>';
 
-  return head + _UD_ITEMS.map((it, i) => {
+  const html = head + d.items.map((it, i) => {
     const sev = _UD_SEV[it.severity] || _UD_SEV.info;
     const a = it.action;
     const btn = a
@@ -221,6 +229,8 @@ function _udRenderAttention(d) {
       `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
   }).join('');
+  _UD_ITEMS = d.items;
+  return html;
 }
 
 // ── Вкладка «Аналитика» ─────────────────────────────────────────────────────
@@ -236,7 +246,7 @@ function _udChip(ico, val, lbl, color) {
 // Мини-спарклайн из массива чисел / [{value}].
 function _udLine(series, color) {
   const vals = (series || []).map(p => typeof p === 'object' ? (p.value || 0) : (p || 0));
-  if (vals.length < 2) return '<div class="empty-inline">Пока мало точек для графика: нужно хотя бы два дня данных</div>';
+  if (vals.length < 2) return '<div class="empty-inline">Пока мало точек для графика: нужно 2 дня</div>';
   const W = 300, H = 54, max = Math.max(1, ...vals), min = Math.min(...vals);
   const rng = (max - min) || 1;
   const pts = vals.map((v, i) => {

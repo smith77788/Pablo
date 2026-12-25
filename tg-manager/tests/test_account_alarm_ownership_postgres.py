@@ -124,6 +124,7 @@ async def test_account_alarm_records_and_sends_only_current_owned_evidence(monke
                 assert rows == [(owner, account_alarm.KIND_WEB_LOGIN)]
                 sent.assert_awaited_once()
                 assert sent.await_args.args[2:4] == (owner, "restriction")
+                assert sent.await_args.kwargs["topic"] == "owner_security_dm"
                 assert dedup
             elif case in {"transfer_during_preparation", "transfer_after_reservation", "successor_dedup",
                          "replace_session_during_preparation"}:

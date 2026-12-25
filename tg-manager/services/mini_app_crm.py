@@ -54,10 +54,14 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.ai_inbox_assist import label_threads
             label_threads(out.get("threads") or [])
             return _json_resp(out)
+        except _ui.InboxUnavailable:
+            log.warning("inbox_list: unavailable")
+            return _err("Входящие временно недоступны. Обновите список.", 503)
         except Exception as exc:
-            log.exception("inbox_list uid=%s", uid)
+            log.warning("inbox_list: failed")
             return _owner_reason.response(
                 exc, fallback="Не удалось прочитать входящие.")
+
 
     async def inbox_thread(request: web.Request) -> web.Response:
         uid = _get_uid(request)

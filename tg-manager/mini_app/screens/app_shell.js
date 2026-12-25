@@ -1236,8 +1236,8 @@ async function loadAiStatus() {
   if (!box) return;
   try {
     const d = await api('/api/miniapp/ai/status');
-    if (!d.configured) {
-      box.innerHTML = `<div class="li" style="cursor:default"><div class="ava ava-orange">⚠️</div><div class="li-body"><div class="li-name">ИИ не настроен</div><div class="li-sub">${esc(d.hint||'Авто-ответы с ИИ работать не будут.')}</div></div></div>`;
+    if (d.inference_available !== true) {
+      box.innerHTML = `<div class="li" style="cursor:default"><div class="ava ava-orange">⚠️</div><div class="li-body"><div class="li-name">ИИ недоступен</div><div class="li-sub">${esc(d.hint||'Доступность модели не подтверждена.')}</div></div></div>`;
       return;
     }
     // Claude — основной путь ИИ, но в списке providers его нет (он не
@@ -1253,6 +1253,11 @@ async function testAi(btn) {
   if (btn) btn.textContent = 'Проверяю…';
   try {
     const d = await api('/api/miniapp/ai/test', {method:'POST'});
+    if(d.inference_available !== true){
+      box.innerHTML = empty('🧠','ИИ недоступен',d.hint||'Доступность модели не подтверждена.');
+      toast('ИИ недоступен');
+      return;
+    }
     const provs = d.providers||[];
     box.innerHTML = provs.length ? provs.map(p=>`<div class="li" style="cursor:default"><div class="ava ${p.ok?'ava-green':'ava-red'}">${p.ok?'✅':'❌'}</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${p.ok ? p.ms+' мс' : esc(p.reason||'сбой')}${(p.models||[p.model]).filter(Boolean).length ? ' · '+esc((p.models||[p.model]).filter(Boolean).join(', ')) : ''}</div></div><span class="badge ${p.ok?'b-gr':'b-rd'}">${p.ok?'работает':'сбой'}</span></div>`).join('') : empty('🧠','ИИ не настроен','Задайте ключи провайдеров ИИ');
     toast(d.any_ok ? '✅ ИИ отвечает' : '⚠️ ИИ не отвечает');

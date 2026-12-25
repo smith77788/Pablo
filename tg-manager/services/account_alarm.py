@@ -537,7 +537,7 @@ async def record(pool, acc: dict, found: dict, bot=None, *, confirmed_revision: 
                 break
             # Секретное слово в хвост (services/owner_safeword): тревога без
             # него — подделка.
-            from services import owner_safeword
+            from services import owner_safeword, notify_topics
             text = (build_alert(label, e, twofa_on=twofa_on, declined=declined)
                     + await owner_safeword.line(pool, owner))
             # Reserve only for an owned, still-current snapshot. A positive
@@ -553,7 +553,7 @@ async def record(pool, acc: dict, found: dict, bot=None, *, confirmed_revision: 
             delivered = await db.notify_if_enabled(
                 pool, bot, owner, "restriction", text,
                 reply_markup=alert_keyboard(acc_id, kind, twofa_on=twofa_on, declined=declined),
-                dedup_key=key)
+                dedup_key=key, topic=notify_topics.OWNER_SECURITY_DM)
             if delivered is False:
                 await _release_alarm_reservation(pool, owner, key, stamp)
         except Exception as exc:
