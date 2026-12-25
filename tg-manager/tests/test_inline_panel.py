@@ -437,3 +437,28 @@ async def test_run_now_rechecks_before_using_old_confirmation(monkeypatch):
     _, _, note = await panel.render(pool, 1, c, "a", "run_now.77.1;all")
     execute.assert_not_awaited()
     assert "недоступно" in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_stage", ["write", "readback"])
+async def test_inline_control_never_claims_no_change_if_receipt_is_unknown(monkeypatch, failure_stage):
+    pool = FakePool()
+    bot = SimpleNamespace(edit_message_text=AsyncMock())
+    chat = SimpleNamespace(type="private", id=42)
+    msg = SimpleNamespace(chat=chat, edit_text=AsyncMock())
+    cb = SimpleNamespace(from_user=SimpleNamespace(id=42), message=msg,
+                         inline_message_id=None, answer=AsyncMock())
+    read = AsyncMock(side_effect=[_op(status="pending"), RuntimeError("synthetic readback failure")])
+    effect = AsyncMock(side_effect=RuntimeError("synthetic receipt failure")) if failure_stage == "write" else (
+        AsyncMock(return_value=(True, "Операция приостановлена.")))
+    monkeypatch.setattr(panel, "read_op", read)
+    monkeypatch.setitem(controls.ACTIONS, "pause", effect)
+    data = panel.PanelCb(v="a", k="pause.77.1;all", o=panel.owner_tag(42), d=1)
+    await panel.panel_callback(cb, data, bot, pool)
+    effect.assert_awaited_once_with(pool, 77, 42)
+    assert read.await_count == (1 if failure_stage == "write" else 2)
+    assert cb.answer.await_args.args == (
+        "Не удалось подтвердить результат. Обновите экран и проверьте состояние перед повтором.",)
+    assert cb.answer.await_args.kwargs["show_alert"] is True
+    msg.edit_text.assert_not_awaited()
+    bot.edit_message_text.assert_not_awaited()

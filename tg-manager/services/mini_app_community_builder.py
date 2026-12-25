@@ -1323,13 +1323,20 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        com = await cb.get_community(pool, uid, cid)
         from services import chat_guard
-        guard = await chat_guard.get_chat(pool, com["tg_chat_id"])
-        warns = await chat_guard.list_warnings(pool, com["tg_chat_id"], limit=50) if guard else []
-        return _json_resp({"mod_log": await soc.mod_log_list(pool, cid, limit=100),
-                           "guard": guard, "warnings": warns,
-                           "pending_listings": len(await soc.list_listings(pool, cid, status="pending", limit=100))})
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                com = await cb.get_community(conn, uid, cid)
+                if not com or com["status"] == "archived":
+                    return _err("Настройки охраны недоступны для этого сообщества", 403)
+                chat_id = com["tg_chat_id"]
+                if await conn.fetchval("SELECT 1 FROM guard_chats WHERE chat_id=$1 AND owner_id<>$2", chat_id, uid):
+                    return _err("Настройки охраны недоступны для этого сообщества", 403)
+                guard = await chat_guard.get_chat(conn, chat_id)
+                warns = await chat_guard.list_warnings(conn, chat_id, limit=50) if guard else []
+                return _json_resp({"mod_log": await soc.mod_log_list(conn, cid, limit=100),
+                                   "guard": guard, "warnings": warns,
+                                   "pending_listings": len(await soc.list_listings(conn, cid, status="pending", limit=100))})
 
     async def cb_moderation_save(request: web.Request) -> web.Response:
         """Приветствие и модерация: правка в конфигурации + сразу в «Охрану чатов»."""
@@ -1344,8 +1351,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if isinstance(data.get("moderation"), dict):
             cfg["moderation"] = {**(cfg.get("moderation") or {}), **data["moderation"]}
         try:
-            cfg = await cb.save_config(pool, uid, cid, cfg)
-            settings = await cb.apply_moderation(pool, uid, com["tg_chat_id"], cfg, title=com["title"])
+            settings = await cb.save_and_apply_moderation(pool, uid, cid, com["tg_chat_id"], cfg, title=com["title"])
+        except cb.ModerationScopeDenied:
+            return _err("Настройки охраны недоступны для этого сообщества", 403)
         except ct.ConfigError as e:
             return _err(str(e), 400)
         return _json_resp({"ok": True, "guard": settings})

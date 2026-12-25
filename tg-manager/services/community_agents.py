@@ -590,8 +590,8 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
         elif kind == "moderation":
             cfg = dict(com["config"])
             cfg["moderation"] = {**(cfg.get("moderation") or {}), **(p.get("set") or {})}
-            cfg = await cb.save_config(pool, com["owner_id"], com["id"], cfg)
-            await cb.apply_moderation(pool, com["owner_id"], int(com["tg_chat_id"]), cfg, title=com.get("title") or "")
+            await cb.save_and_apply_moderation(pool, com["owner_id"], com["id"], int(com["tg_chat_id"]), cfg,
+                                               title=com.get("title") or "")
             result = "настройки охраны обновлены"
         elif kind == "growth":
             result = "шаг принят; эффект будет проверен через 14 дней"

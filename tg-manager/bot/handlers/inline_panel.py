@@ -446,8 +446,8 @@ async def panel_callback(callback: CallbackQuery, callback_data: PanelCb, bot: B
                                           bot=bot, inline_message_id=inline_id, shared=not private_here)
     except Exception as exc:
         log.warning("inline panel %s failed: %s", callback_data.v, type(exc).__name__)
-        await callback.answer("Не удалось загрузить экран. Ничего не изменено, попробуйте ещё раз.",
-                              show_alert=True)
+        await callback.answer(controls.panel_failure_message(
+            callback_data.v == "a" or callback_data.v in LAUNCH_VIEWS), show_alert=True)
         return
     await callback.answer(note[:190], show_alert=bool(note) and callback_data.v in {"a", "x"})
     try:
