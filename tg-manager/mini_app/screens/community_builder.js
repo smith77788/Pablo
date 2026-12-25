@@ -690,8 +690,13 @@ function cbPaneStructure() {
     `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" ${c.pin_rules !== false ? 'checked' : ''} onchange="cbSetRoot('pin_rules', this.checked)"> закрепить правила</label>`);
   h += '</details><details class="cb-advanced"><summary style="padding:12px 16px;min-height:44px;cursor:pointer">Приветствие новых участников</summary>' + _cbCard(
     `<label class="chk-row"><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
-    `<textarea class="inp" rows="7" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
-    _cbHint('{name} — имя участника. Приветствие отправляет бот «Охраны чатов».') +
+    'Вступление' + `<textarea class="inp" rows="4" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
+    _cbHint('{name} — имя участника. Первая строка выйдет жирным. **жирный**, __курсив__ — как в постах.') +
+    _cbWelcomeSteps(w) + 'Подвал (команды, мелким курсивом)' +
+    `<textarea class="inp" rows="2" oninput="cbSetWelcome('footer', this.value)">${esc(w.footer || '')}</textarea>` +
+    _cbWelcomeButtons(w) +
+    '<details><summary>👁 Как увидит новичок</summary><div id="cb-wel-prev" style="padding:6px 0">' + _cbWelcomePreview(w) + '</div></details>' +
+    _cbHint('Приветствие отправляет бот «Охраны чатов». Изменения уйдут в группу после «Сохранить» и развёртывания.') +
     'Удалять приветствие через, сек (0 — не удалять)<input class="inp" type="number" min="0" max="86400" value="' + Number(w.ttl || 0) + '" oninput="cbSetWelcome(\'ttl\', Number(this.value))">');
   const nav = c.navigation || {};
   h += '</details><details class="cb-advanced"><summary style="padding:12px 16px;min-height:44px;cursor:pointer">Навигация и команды</summary>' + _cbCard(
@@ -760,7 +765,52 @@ async function cbUploadAvatar(inp) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
 }
 function cbSetRoot(k, v) { CB.cfg[k] = v; _cbMark(); }
-function cbSetWelcome(k, v) { CB.cfg.welcome = CB.cfg.welcome || {}; CB.cfg.welcome[k] = v; _cbMark(); }
+function cbSetWelcome(k, v) {
+  CB.cfg.welcome = CB.cfg.welcome || {}; CB.cfg.welcome[k] = v; _cbMark();
+  const p = document.getElementById('cb-wel-prev'); if (p) p.innerHTML = _cbWelcomePreview(CB.cfg.welcome);
+}
+function _cbWelcomeSteps(w) {
+  const steps = w.steps || [];
+  return '<div style="margin-top:8px;font-weight:600">📋 Требования к новичку — выделяются в приветствии</div>' +
+    `Заголовок<input class="inp" maxlength="120" value="${esc(w.steps_title || 'Обязательно для новых участников')}" oninput="cbSetWelcome('steps_title', this.value)">` +
+    steps.map((t, i) => `<div style="display:flex;gap:6px;align-items:center"><span>${i + 1}.</span>` +
+      `<input class="inp" maxlength="300" value="${esc(t)}" oninput="cbWelcomeStep(${i}, this.value)">${UI.button('✖️', 'cbWelcomeStepDel', i)}</div>`).join('') +
+    (steps.length < 10 ? _cbBtn('➕ Добавить требование', 'cbWelcomeStepAdd()', 'sec') : '');
+}
+function _cbWelcomeRedraw() { cbPaneStructure(); const d = document.querySelectorAll('details.cb-advanced')[1]; if (d) d.open = true; }
+function cbWelcomeStep(i, v) { const w = CB.cfg.welcome; w.steps = (w.steps || []).slice(); w.steps[i] = v; cbSetWelcome('steps', w.steps); }
+function cbWelcomeStepAdd() { const w = CB.cfg.welcome = CB.cfg.welcome || {}; w.steps = (w.steps || []).concat(['']); _cbMark(); _cbWelcomeRedraw(); }
+function cbWelcomeStepDel(i) { const w = CB.cfg.welcome; w.steps = (w.steps || []).filter((_, j) => j !== Number(i)); _cbMark(); _cbWelcomeRedraw(); }
+function _cbWelcomeButtons(w) {
+  const btns = w.buttons || [];
+  const opts = (t) => '<option value="">— ссылка —</option>' + _cbSections().map(s =>
+    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('');
+  return '<div style="margin-top:8px;font-weight:600">Кнопки под приветствием</div>' +
+    btns.map((b, i) => {
+      const sec = String(b.target || '').startsWith('section:');
+      return `<div style="border-top:1px solid var(--hint);padding-top:6px;margin-top:6px">Текст<input class="inp" maxlength="40" value="${esc(b.text || '')}" oninput="cbWelcomeBtn(${i}, 'text', this.value)">` +
+        `Ведёт в раздел<select class="inp" onchange="cbWelcomeBtn(${i}, 'target', this.value || 'https://')">${opts(b.target)}</select>` +
+        (sec ? '' : `Ссылка<input class="inp" value="${esc(b.target || '')}" placeholder="https://…" oninput="cbWelcomeBtn(${i}, 'target', this.value)">`) +
+        UI.button('🗑 Убрать кнопку', 'cbWelcomeBtnDel', i) + '</div>';
+    }).join('') + (btns.length < 4 ? _cbBtn('➕ Добавить кнопку', 'cbWelcomeBtnAdd()', 'sec') : '');
+}
+function cbWelcomeBtn(i, k, v) {
+  const w = CB.cfg.welcome; w.buttons = (w.buttons || []).map(b => Object.assign({}, b)); w.buttons[i][k] = v; _cbMark();
+  if (k === 'target') _cbWelcomeRedraw();
+  else { const p = document.getElementById('cb-wel-prev'); if (p) p.innerHTML = _cbWelcomePreview(w); }
+}
+function cbWelcomeBtnAdd() { const w = CB.cfg.welcome = CB.cfg.welcome || {}; w.buttons = (w.buttons || []).concat([{text: '📌 Правила', target: 'section:hq'}]); _cbMark(); _cbWelcomeRedraw(); }
+function cbWelcomeBtnDel(i) { const w = CB.cfg.welcome; w.buttons = (w.buttons || []).filter((_, j) => j !== Number(i)); _cbMark(); _cbWelcomeRedraw(); }
+function _cbWelcomePreview(w) {
+  const lines = String(w.text || '').split('\n');
+  let h = lines.map((l, i) => i === 0 ? `<b>${esc(l)}</b>` : esc(l)).join('<br>');
+  const steps = (w.steps || []).filter(x => String(x).trim());
+  if (steps.length) h += `<div style="margin-top:8px"><b>📋 ${esc(w.steps_title || 'Обязательно для новых участников')}:</b></div>` +
+    '<div style="border-left:3px solid var(--accent,#5b8cff);padding:4px 8px;margin:4px 0">' + steps.map((t, i) => `${i + 1}. ${esc(t)}`).join('<br>') + '</div>';
+  if (w.footer) h += `<div style="margin-top:8px;font-style:italic;color:var(--hint)">${esc(w.footer)}</div>`;
+  h += (w.buttons || []).filter(b => b.text).map(b => `<div style="margin-top:6px;padding:6px;border-radius:8px;text-align:center;border:1px solid var(--hint)">${esc(b.text)}</div>`).join('');
+  return h;
+}
 function cbSetNav(k, v) { CB.cfg.navigation = CB.cfg.navigation || {}; CB.cfg.navigation[k] = v; _cbMark(); }
 function cbSetPerm(k) { CB.cfg.permissions = CB.cfg.permissions || {}; CB.cfg.permissions[k] = !CB.cfg.permissions[k]; _cbMark(); }
 function cbSetSec(i, k, v) { CB.cfg.sections[i][k] = v; _cbMark(); }

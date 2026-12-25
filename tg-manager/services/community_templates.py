@@ -135,18 +135,17 @@ _SOCIETY_RULES = """
 Модерация: три предупреждения — временное ограничение. Решения администрации можно обжаловать в 📌 Headquarters.
 """.strip()
 
-_SOCIETY_WELCOME = """
+_SOCIETY_WELCOME_TEXT = """
 👋 {name}, добро пожаловать в Infragram Society!
 
-Это сообщество практиков Telegram-инфраструктуры: сетки каналов, чаты, боты, SMM-панели и трафик.
-
-С чего начать:
-1. Прочитайте правила в 📌 Headquarters.
-2. Представьтесь в 🤝 Networking: чем занимаетесь, что ищете, чем можете помочь.
-3. Заполните профиль командой /me — так вас найдут партнёры и заказчики.
-
-Команды: /find — найти специалиста, /offer — опубликовать предложение, /kb — поиск по базе знаний, /help — все команды.
+Это сообщество практиков **Telegram-инфраструктуры**: сетки каналов, чаты, боты, SMM-панели и трафик.
 """.strip()
+_SOCIETY_STEPS = [
+    "Прочитайте правила в 📌 Headquarters.",
+    "Представьтесь в 🤝 Networking: чем занимаетесь, что ищете, чем можете помочь.",
+    "Заполните профиль командой /me — так вас найдут партнёры и заказчики.",
+]
+_SOCIETY_FOOTER = "Команды: /find — найти специалиста, /offer — опубликовать предложение, /kb — поиск по базе знаний, /help — все команды."
 
 
 def _society_sections() -> list[dict[str, Any]]:
@@ -669,7 +668,12 @@ def _society() -> dict[str, Any]:
         },
         "permissions": _perm(),
         "rules": _SOCIETY_RULES,
-        "welcome": {"enabled": True, "text": _SOCIETY_WELCOME, "ttl": 0},
+        "welcome": {"enabled": True, "text": _SOCIETY_WELCOME_TEXT,
+                    "steps_title": "Обязательно для новых участников", "steps": _SOCIETY_STEPS,
+                    "footer": _SOCIETY_FOOTER,
+                    "buttons": [{"text": "📌 Правила", "target": "section:hq"},
+                                {"text": "🤝 Представиться", "target": "section:networking"}],
+                    "ttl": 0},
         "moderation": {
             "antispam_links": False, "antispam_forward": True, "captcha": True,
             "captcha_timeout": 180, "antiflood": True, "flood_count": 7,
@@ -705,10 +709,12 @@ def _basic_rules(name: str, extra: list[str] | None = None) -> str:
     return "\n".join(lines)
 
 
-def _basic_welcome(name: str, first_step: str) -> str:
-    return (f"👋 {{name}}, добро пожаловать в «{name}»!\n\n"
-            f"Правила закреплены в первом разделе. {first_step}\n\n"
-            "Команды: /me — профиль, /find — найти участника, /kb — база знаний, /help — все команды.")
+def _basic_welcome(name: str, first_step: str) -> dict[str, Any]:
+    return {"enabled": True, "text": f"👋 {{name}}, добро пожаловать в «{name}»!",
+            "steps_title": "Обязательно для новых участников",
+            "steps": ["Прочитайте правила — они закреплены в первом разделе.", first_step],
+            "footer": "Команды: /me — профиль, /find — найти участника, /kb — база знаний, /help — все команды.",
+            "buttons": [{"text": "📌 Правила", "target": "section:hq"}], "ttl": 0}
 
 
 def _simple(key: str, title: str, kind: str, description: str, group_desc: str,
@@ -722,7 +728,7 @@ def _simple(key: str, title: str, kind: str, description: str, group_desc: str,
                   "avatar": {"mode": "generate", "url": ""}},
         "permissions": permissions or _perm(),
         "rules": _basic_rules(title, rules_extra),
-        "welcome": {"enabled": True, "text": _basic_welcome(title, first_step), "ttl": 0},
+        "welcome": _basic_welcome(title, first_step),
         "moderation": {"antispam_links": False, "antispam_forward": True,
                        "captcha": True, "captcha_timeout": 180, "antiflood": True,
                        "flood_count": 7, "flood_window": 10, "newbie_restrict": False,
@@ -1039,8 +1045,8 @@ def validate_config(raw: Any) -> dict[str, Any]:
         ttl = max(0, min(int(w.get("ttl") or 0), 86400))
     except (TypeError, ValueError):
         ttl = 0
-    cfg["welcome"] = {"enabled": bool(w.get("enabled", True)),
-                      "text": _s(w.get("text"), 2000), "ttl": ttl}
+    from services import community_welcome as cw
+    cfg["welcome"] = {**cw.normalize(w), "ttl": ttl}
     m = raw.get("moderation") if isinstance(raw.get("moderation"), dict) else {}
     mod: dict[str, Any] = {}
     for k in MODERATION_KEYS:
