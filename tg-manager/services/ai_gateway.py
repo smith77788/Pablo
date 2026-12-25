@@ -226,11 +226,6 @@ async def _record(owner_id: Optional[int], task: str, reply: AiReply) -> None:
         log.warning("ai_gateway: учёт расхода не записан (owner=%s): %s", owner_id, exc)
 
 
-def local_model_available() -> bool:
-    """There is no verified isolated local inference backend."""
-    return False
-
-
 def _privacy_refusal() -> AiReply:
     return AiReply(privacy_blocked=True, errors=[PRIVACY_MESSAGE])
 
@@ -290,6 +285,15 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
                          local_only: bool = True) -> AiReply:
     """Reject opaque media and caption without examining or encoding either."""
     return _privacy_refusal()
+
+
+def local_model_available() -> bool:
+    """No verified in-process/local model is registered in this gateway.
+
+    External endpoints, including a provider labelled «local», are not proof
+    of local data residency. Do not enable a fallback for private material.
+    """
+    return False
 
 
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,

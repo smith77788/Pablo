@@ -1001,6 +1001,10 @@ def setup_routes(app: web.Application, pool) -> None:
             if (body.get("geo") or "").strip() and not bgeo:
                 return _err("Неизвестная страна в фильтре", 400)
             btag = _norm_tag(body.get("tag"))
+            # A filter/count cannot identify the rows the owner reviewed.
+            # Refuse even legacy clients before resolving or mutating any row.
+            if op == "delete":
+                return _err("Удаление всего среза недоступно. Отметьте конкретные аккаунты.", 409)
             where, wargs = _accounts_where(uid, flt, stage, qterm, admin=admin,
                                            acc_pool=bpool, geo=bgeo, tag=btag)
             if planned_pool:
@@ -1137,12 +1141,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _json_resp({"ok": True, "count": n, "capped": capped})
             if op == "delete":
                 # Тот же код Infragram, что у удаления одного аккаунта: иначе
-                # массовое удаление «всех по фильтру» обходило стену.
+                # массовое удаление обходило стену.
                 gate = await require_owner_pin(request, pool, uid)
                 if gate is not None:
                     return gate
-                # Жёсткое удаление аккаунтов (напр. массово — невоскрешаемые:
-                # фильтр 'dead'). Необратимо. Связанные строки: часть таблиц имеет
+                # Жёсткое удаление только явно выбранных аккаунтов.
+                # Необратимо. Связанные строки: часть таблиц имеет
                 # FK ON DELETE CASCADE/SET NULL (trust/health history, flood_log,
                 # gifts и т.п.) и чистится сразу; таблицы БЕЗ FK
                 # (account_status_events/daily_stats/rehab_state) остаются висячими,
