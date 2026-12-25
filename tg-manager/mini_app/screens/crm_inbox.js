@@ -126,7 +126,7 @@ async function openInbox(waiting) {
       const ch = (t.channels || []).map(function (c) {
         return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
       }).join(' · ');
-      return '<div class="row ib-row" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
+      return '<div class="row ib-row' + (t.unread ? ' ib-unread' : '') + (t.waiting ? ' ib-wait' : '') + '" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
         '<div class="row-body">' +
           '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
             (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
