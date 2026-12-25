@@ -58,3 +58,34 @@ def test_the_screen_still_names_the_live_states():
     front = _front_map()
     for code in ("warming", "cooldown", "active", "paused", "quarantine"):
         assert front.get(code), f"пропала подпись живого состояния «{code}»"
+
+
+def test_no_python_module_keeps_its_own_words_for_a_known_status():
+    """Второй набор слов на сервере — та же беда, что и на экране.
+
+    `behavioral_engine` держал свой словарь и подписывал «деактивирован»,
+    «сессия истекла», «удалён» там, где продукт говорит «аккаунт удалён»,
+    «сессия отозвана», «аккаунт удалён в Telegram».
+    """
+    # ОСОЗНАННОЕ исключение: это не подписи, а объяснения причины выбытия
+    # целыми предложениями («нужна повторная авторизация»). Они живут рядом с
+    # подписями и заменить их подписью нельзя — иначе уведомление перестанет
+    # говорить, что делать.
+    allowed = {"account_monitor.py"}
+    guilty = []
+    for path in (ROOT / "services").glob("*.py"):
+        if path.name == "account_status.py" or path.name in allowed:
+            continue
+        src = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"\{[^{}]{0,400}?\}", src, re.S):
+            body = m.group(0)
+            keys = set(re.findall(r"[\"']([a-z_]+)[\"']\s*:", body))
+            known = keys & set(account_status.RU_LABEL)
+            # Словарь считается вторым набором, если подписывает хотя бы два
+            # статуса словаря русскими словами.
+            if len(known) >= 2 and re.search(r"[А-Яа-яЁё]", body):
+                line = src.count(chr(10), 0, m.start()) + 1
+                guilty.append(f"{path.name}:{line} [{sorted(known)[:3]}]")
+    assert not guilty, (
+        "эти наборы подписывают статусы своими словами вместо "
+        f"account_status.ru_label:\n  " + "\n  ".join(guilty))
