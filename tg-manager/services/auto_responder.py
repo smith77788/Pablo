@@ -660,10 +660,18 @@ def _channel_kb(channels) -> dict | None:
     return {"inline_keyboard": rows} if rows else None
 
 
-async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
+async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None,
+                               draft_id: int | None = None) -> bool:
     """Ответ менеджера «по-человечески»: печатает… → пауза под длину → короткие
-    сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло."""
+    сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло.
+
+    draft_id — ход «ответа потоком» (services/draft_stream): вместо паузы в
+    тишине клиент видит, как ответ дописывается. Паузу это НЕ удлиняет: куски
+    черновика показываются внутри той же задержки, а настоящее сообщение
+    уходит ровно как раньше. Без рубильника и без поддержки Telegram всё
+    работает по-старому."""
     from services import bot_sales_persona as _bsp
+    from services import draft_stream
     chunks = _bsp.split_reply(text, max_chunks=2)
     if not chunks:
         return False
@@ -674,8 +682,17 @@ async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) ->
                                 chat_id=chat_id, action="typing")
         except Exception:
             pass
+        wait = _bsp.typing_delay(chunk)
+        shown = 0
+        if draft_id and i == 0:
+            # Открываем первый кусок ответа внутри той же паузы: шаг
+            # анимации равен доле задержки, поэтому ответ не приходит позже.
+            steps = draft_stream.STEPS
+            shown = await draft_stream.reveal(
+                http, token, chat_id, draft_id, chunk,
+                steps=steps, pace=max(0.0, wait / max(1, steps)))
         try:
-            await asyncio.sleep(_bsp.typing_delay(chunk))
+            await asyncio.sleep(0.0 if shown else wait)
         except Exception:
             pass
         rkb = reply_markup if i == len(chunks) - 1 else None
@@ -1792,6 +1809,17 @@ async def _process_bot(
                 # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
                 _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _res = None
+                # Ответ потоком: «Думаю…» в чате у клиента ДО модели — именно
+                # эти секунды он и ждёт (services/draft_stream).
+                _draft_id = None
+                try:
+                    from services import draft_stream as _ds
+                    if _ds.enabled():
+                        _draft_id = _ds.draft_id_for(chat_id)
+                        await _ds.thinking(http, token, chat_id, _draft_id)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: черновик ответа bot={bot_id}")
+                    _draft_id = None
                 try:
                     from services import bot_sales_persona as _bsp
                     _owner = (bot_row or {}).get("added_by")
@@ -1820,7 +1848,8 @@ async def _process_bot(
                         _rkb = {"inline_keyboard": (_rkb or {}).get("inline_keyboard", []) + _bp_rows}
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
-                        await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                        await _deliver_sales_reply(http, token, chat_id, _reply, _rkb,
+                                                   draft_id=_draft_id)
                         await _send_product_photos(pool, http, token, int(_owner), chat_id, _res.get("photos"))
                     if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
                         await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
