@@ -558,6 +558,26 @@ class Hooks:
     progress: Callable[[int], Awaitable[None]]
     declare_total: Callable[[int], Awaitable[None]]
     pause: Callable[[float], Awaitable[Any]]
+    # Строка журнала операции по элементу: (шаг, цель, итог, пояснение).
+    # Итог — 'ok' | 'skip' | 'partial' | 'error'. Нет крючка — не пишем.
+    item: Optional[Callable[[int, str, str, str], Awaitable[None]]] = None
+
+
+# Итог элемента развёртывания → статус строки журнала операции.
+_ITEM_JOURNAL = {"create": "ok", "update": "ok", "skip": "skip",
+                 "blocked": "partial", "failed": "error"}
+
+
+async def _note_item(hooks: "Hooks", step: int, target: str, result: str, note: Any) -> None:
+    """Отдать итог элемента в журнал операции. Сбой журнала прогон не роняет."""
+    if hooks.item is None:
+        return
+    try:
+        await hooks.item(int(step), str(target)[:200],
+                         _ITEM_JOURNAL.get(result, result), str(note or "")[:300])
+    except Exception:  # noqa: BLE001 - журнал не важнее самого развёртывания
+        log.warning("community journal step=%s target=%s: запись не прошла", step, target,
+                    exc_info=True)
 
 
 async def _claim(pool, community_id: int, it: Item, op_id: int) -> bool:
@@ -659,11 +679,12 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
     threads = await section_threads(pool, community_id)
     cancelled = False
 
-    for it in items:
+    for _step, it in enumerate(items, 1):
         p = preview[it.key]
         if p["action"] in ("skip", "blocked"):
             skipped += 1
             report.append({"key": it.key, "label": it.label, "result": p["action"], "note": p["reason"]})
+            await _note_item(hooks, _step, it.label or it.key, p["action"], p["reason"])
             continue
         if await hooks.is_cancelled():
             cancelled = True
@@ -677,6 +698,8 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
                 note, icons = note
             done += 1
             report.append({"key": it.key, "label": it.label, "result": p["action"], "note": note})
+            await _note_item(hooks, _step, it.label or it.key, p["action"],
+                             note or ("создано" if p["action"] == "create" else "обновлено"))
         except TgError as e:
             failed += 1
             msg = describe_tg_error(e.description)
@@ -685,11 +708,14 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
                           status="failed", error=msg[:300], op_id=op_id,
                           thread_id=row.get("tg_thread_id"), message_id=row.get("tg_message_id"))
             report.append({"key": it.key, "label": it.label, "result": "failed", "note": msg})
+            await _note_item(hooks, _step, it.label or it.key, "failed", msg)
             log.warning("community_deploy op=%s item=%s: %s", op_id, it.key, e.description)
         except Exception as e:  # noqa: BLE001 - один элемент не роняет весь прогон
             failed += 1
             report.append({"key": it.key, "label": it.label, "result": "failed",
                            "note": "внутренняя ошибка: " + type(e).__name__})
+            await _note_item(hooks, _step, it.label or it.key, "failed",
+                             "внутренняя ошибка: " + type(e).__name__)
             log.exception("community_deploy op=%s item=%s", op_id, it.key)
         await hooks.progress(done + failed)
         await hooks.pause(random.uniform(*_PAUSE))
@@ -1242,7 +1268,8 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
     members = [m for m in await soc.club_eligible_members(pool, community_id, club_id) if not m.get("invite_link")]
     await hooks.declare_total(len(members))
     made = delivered = failed = 0
-    for m in members:
+    for _step, m in enumerate(members, 1):
+        _who = (f"@{m['username']}" if m.get("username") else f"id {m['tg_user_id']}")
         if await hooks.is_cancelled():
             break
         # Дверь: строка приглашения занимается ДО создания ссылки.
@@ -1259,6 +1286,8 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
                                club_id, m["tg_user_id"])
             failed += 1
             log.warning("club invite club=%s user=%s: %s", club_id, m["tg_user_id"], e.description)
+            await _note_item(hooks, _step, _who, "failed",
+                             "ссылка не создана: " + describe_tg_error(e.description))
             continue
         url = link.get("invite_link") or ""
         await pool.execute("UPDATE cb_club_invites SET invite_link=$3 WHERE club_id=$1 AND tg_user_id=$2",
@@ -1268,8 +1297,10 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
             await _tg(tg, hooks, "sendMessage", chat_id=m["tg_user_id"],
                       text=f"🔐 Вам открыт доступ в закрытый клуб «{club['title']}». Персональная ссылка: {url}")
             delivered += 1
+            await _note_item(hooks, _step, _who, "create", "ссылка создана и отправлена в ЛС")
         except TgError:
-            pass
+            await _note_item(hooks, _step, _who, "create",
+                             "ссылка создана, в ЛС не дошла — выдайте её из экрана клуба")
         await soc.mod_log(pool, community_id, "owner", "club_invite", m["tg_user_id"], club["title"])
         await hooks.progress(made + failed)
         await hooks.pause(random.uniform(*_PAUSE))
