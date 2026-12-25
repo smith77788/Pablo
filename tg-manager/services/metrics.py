@@ -270,7 +270,7 @@ _HELP = {
         "yield (держатель присутствия уступил сессию отдельному подключению)"),
     "infragram_keep_online_pings_total": (
         "Отметки «в сети» (account.updateStatus) от держателя присутствия флота"),
-    "infragram_keep_online_failures_total": (
+    "infragram_keep_online_drops_total": (
         "Сбои держателя присутствия: подключение или отметка «в сети» не прошли"),
     "infragram_keep_online_reconnects_total": (
         "Переподключения держателя присутствия после потери подключения"),

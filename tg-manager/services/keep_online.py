@@ -357,23 +357,28 @@ class Keeper:
     # -- чтение из базы --
     async def refresh(self) -> None:
         from services import account_status as _st
-        rows = await self.pool.fetch(
-            """SELECT a.id, a.owner_id, a.session_str, a.is_active, a.acc_status,
-                      a.cooldown_until, a.keep_online_modes, a.keep_online_state,
-                      a.device_model, a.system_version, a.app_version,
-                      a.lang_code, a.system_lang_code, a.proxy_id,
-                      p.proxy_url, p.geo_country,
-                      a.username, a.first_name, a.phone
-                 FROM tg_accounts a
-                 LEFT JOIN user_proxies p ON p.id = a.proxy_id AND p.is_active = TRUE
-                WHERE a.keep_online_modes <> '{}'
-                ORDER BY a.owner_id, a.id""")
+        from database import db as _db
+        # Общая выборка аккаунта под Telethon: устройство, прокси и релей —
+        # те же, что у операций, иначе держатель выходил бы в Telegram другим
+        # человеком (tests/test_no_new_adhoc_account_selects.py).
+        rows = await self.pool.fetch(_db.telethon_accounts_query(
+            "a.keep_online_modes <> '{}' ORDER BY a.owner_id, a.id",
+            extra_cols="a.is_active, a.cooldown_until, a.keep_online_modes, a.keep_online_state"))
+        policies: dict[int, Any] = {}
         per_owner: dict[int, int] = {}
         cap = max_per_owner()
         fresh: dict[int, dict] = {}
         for r in rows:
             d = dict(r)
             d["alive"] = not _st.is_dead(d.get("acc_status"))
+            owner = int(d["owner_id"])
+            if owner not in policies:
+                try:
+                    policies[owner] = await _db.get_proxy_policy(self.pool, owner)
+                except Exception:
+                    policies[owner] = None
+            if policies[owner] is not None:
+                d["proxy_policy"] = policies[owner]
             n = per_owner.get(int(d["owner_id"]), 0) + 1
             per_owner[int(d["owner_id"])] = n
             d["over_cap"] = n > cap
@@ -473,9 +478,7 @@ class Keeper:
     async def _connect(self, a: _Acc, row: dict) -> bool:
         from services import account_manager as am
         from services import shared_sessions
-        dev = {k: row.get(k) for k in (
-            "id", "owner_id", "device_model", "system_version", "app_version",
-            "lang_code", "system_lang_code", "proxy_url", "proxy_id", "geo_country")}
+        dev = {k: v for k, v in row.items() if k not in ("session_str", "over_cap", "alive")}
         client = am._make_client(row["session_str"], dev, low_risk=True)
         if not isinstance(client, shared_sessions.SharedClient):
             # Общий режим выключился между чтением и коннектом: держать
@@ -529,7 +532,7 @@ class Keeper:
         a.fails += 1
         a.retry_at = self.clock() + min(900.0, 60.0 * (2 ** (a.fails - 1)))
         a.state, a.note = "error", note
-        _metric("infragram_keep_online_failures_total", 1)
+        _metric("infragram_keep_online_drops_total", 1)
         if a.fails >= ALERT_AFTER_FAILS and not a.alerted:
             a.alerted = True
             await self._alert(row, note)
