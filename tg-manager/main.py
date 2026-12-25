@@ -637,6 +637,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Все заказы покупателя у продавцов сети: /myorders и ?start=orders.
     from bot.handlers import buyer_orders as buyer_orders_handler
     dp.include_router(buyer_orders_handler.router)
+    # Поручение покупателя: /errand, /errands и ?start=errand. Держит состояние
+    # ожидания текста — раньше общих обработчиков текста.
+    from bot.handlers import buyer_errand as buyer_errand_handler
+    dp.include_router(buyer_errand_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1616,6 +1620,10 @@ async def main() -> None:
         # Гарантия ответа: клиент ждёт дольше срока → напоминание (services/crm_reply_timer).
         from services import crm_reply_timer as _crm_reply_timer
         _spawn(_resilient("crm_reply_timer", _crm_reply_timer.run, pool, bot))
+        # Поручение покупателя: сеть сама ищет и пишет тому, кто просил
+        # (services/buyer_errand).
+        from services import buyer_errand as _buyer_errand
+        _spawn(_resilient("buyer_errand", _buyer_errand.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
