@@ -92,6 +92,26 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import list_sort
         _order = list_sort.order_by("proxies", request.query.get("sort"),
                                     request.query.get("dir"))
+        # Срез — на СЕРВЕРЕ. Экран пула резал загруженную страницу у себя, и
+        # у владельца с парком больше страницы вкладка «🔴 Мёртвые» показывала
+        # мёртвых только среди загруженных: остальные оставались невидимыми,
+        # пока вручную не догрузишь весь парк. Полоска «Мёртвые» в командном
+        # центре ведёт сюда же и обещает именно срез.
+        _STATE_SQL = {
+            "alive": " AND is_alive IS TRUE",
+            "dead": " AND is_alive IS FALSE",
+            "unchecked": " AND is_alive IS NULL",
+            "backup": " AND COALESCE(is_backup, FALSE) IS TRUE",
+        }
+        state = (request.query.get("state") or "").strip().lower()
+        if state not in _STATE_SQL:
+            state = ""
+        _where = "owner_id=$1" + _STATE_SQL.get(state, "")
+        # Запасной запрос идёт без колонки is_backup (лаг миграции) — там
+        # срез по резерву невозможен, и честнее отдать парк целиком, чем
+        # выдать пустоту за «резервных нет».
+        _where_nb = "owner_id=$1" + ("" if state == "backup"
+                                     else _STATE_SQL.get(state, ""))
         # is_backup может ещё не примениться (лаг миграции) — тогда селект с колонкой
         # упадёт; фолбэк без неё, чтобы список прокси НИКОГДА не ломался.
         # acc_count — сколько аккаунтов сидит на прокси. Без него мёртвый прокси
@@ -108,13 +128,13 @@ def setup_routes(app: web.Application, pool) -> None:
                           latency_avg_ms AS latency_ms,
                           (SELECT COUNT(*) FROM tg_accounts a
                             WHERE a.owner_id=$1 AND a.proxy_id=user_proxies.id) AS acc_count
-                   FROM user_proxies WHERE owner_id=$1
+                   FROM user_proxies WHERE {_where}
                    ORDER BY {_order}, id LIMIT $2 OFFSET $3""", uid, limit, offset)
         except Exception:
             rows = await _safe_fetch(pool,
-                """SELECT id, label, proxy_url, proxy_type, is_active, is_alive, last_check, created_at
-                   FROM user_proxies WHERE owner_id=$1
-                   ORDER BY created_at DESC, id LIMIT $2 OFFSET $3""", uid, limit, offset)
+                f"""SELECT id, label, proxy_url, proxy_type, is_active, is_alive, last_check, created_at
+                    FROM user_proxies WHERE {_where_nb}
+                    ORDER BY created_at DESC, id LIMIT $2 OFFSET $3""", uid, limit, offset)
             rows = [dict(r, is_backup=False, acc_count=0, latency_ms=None) for r in rows]
         # proxy_url хранится зашифрованным. Расшифровываем для показа — но
         # МАСКИРУЕМ логин и пароль: экран печатает только хост (везде стоит
@@ -191,8 +211,13 @@ def setup_routes(app: web.Application, pool) -> None:
         # Счётчики — по ВСЕМУ парку, а не по странице: иначе плитки на экране
         # пула утверждали бы то, чего не проверяли.
         total = await _safe_count(
+            pool, f"SELECT COUNT(*) FROM user_proxies WHERE {_where}", uid)
+        # Плитки экрана считают ВЕСЬ парк и при срезе тоже: «живых 3 из 500»
+        # — это ответ, а «живых 3 из 3» — тавтология. Поэтому counts.total
+        # остаётся числом всего парка, а total — числом в текущем срезе.
+        park_total = total if not state else await _safe_count(
             pool, "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid)
-        counts = {"total": total}
+        counts = {"total": park_total}
         try:
             agg = await pool.fetchrow(
                 """SELECT COUNT(*) FILTER (WHERE is_alive IS TRUE)  AS alive,
@@ -262,6 +287,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "proxies": out,
             "total": total,
+            "state": state or "all",
             "counts": counts,
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(out) < total},
