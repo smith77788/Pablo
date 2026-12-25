@@ -138,3 +138,69 @@ def test_chat_warmup_does_not_call_groq_without_a_share(pool, monkeypatch):
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(AsyncOpenAI=Boom))
     text, why = _run(chat_warmup._groq_complete_detailed("s", "u"))
     assert text is None and why == llm_share.REFUSED
+
+
+# ── Журнал: штатный отказ по лимитам не заливает прод ─────────────────────────
+#
+# 21–25.12.2026 ферма каналов на каждом такте спрашивала фоновый ИИ, получала
+# «доля исчерпана / на паузе» и писала одну и ту же строку WARNING: от 1,5 до
+# 5,3 тысячи в сутки. Настоящие ошибки (например, падение архива правок) в
+# журнале тонули.
+
+def _rationed_reply():
+    return ai_gateway.AiReply(errors=[
+        f"openrouter: {llm_share.REFUSED}",
+        "groq/openai/gpt-oss-20b: на паузе по лимиту",
+        "anthropic/claude-x: на паузе по лимиту",
+    ])
+
+
+def test_rationed_means_no_provider_was_asked():
+    assert _rationed_reply().rationed
+    real = ai_gateway.AiReply(errors=["groq/g1: APIConnectionError: boom"])
+    assert not real.rationed, "сбой провайдера — не штатный отказ по лимиту"
+    mixed = _rationed_reply()
+    mixed.errors.append("gemini/g: пустой ответ")
+    assert not mixed.rationed
+    assert not ai_gateway.AiReply().rationed, "без причин — не отказ по лимиту"
+    assert not ai_gateway.AiReply(text="ок", errors=["x: на паузе по лимиту"]).rationed
+
+
+def test_rationed_refusals_are_logged_once_per_window(monkeypatch, caplog):
+    monkeypatch.setattr(ai_gateway, "_RATIONED_LOG", {})
+    caplog.set_level("WARNING", logger="services.ai_gateway")
+    t0 = 1000.0
+    for i in range(50):
+        ai_gateway._warn_no_answer("background", _rationed_reply(), now=t0 + i)
+    lines = [r for r in caplog.records if "нет ответа" in r.getMessage()]
+    assert len(lines) == 1
+    later = t0 + ai_gateway.RATIONED_LOG_WINDOW_S + 1
+    ai_gateway._warn_no_answer("background", _rationed_reply(), now=later)
+    lines = [r.getMessage() for r in caplog.records if "нет ответа" in r.getMessage()]
+    assert len(lines) == 2 and "ещё 49 таких же" in lines[1]
+
+
+def test_real_failures_are_still_logged_every_time(monkeypatch, caplog):
+    monkeypatch.setattr(ai_gateway, "_RATIONED_LOG", {})
+    caplog.set_level("WARNING", logger="services.ai_gateway")
+    for i in range(3):
+        ai_gateway._warn_no_answer(
+            "background", ai_gateway.AiReply(errors=["groq/g1: APIConnectionError: boom"]), now=float(i))
+    assert len([r for r in caplog.records if "нет ответа" in r.getMessage()]) == 3
+
+
+def test_a_used_share_is_read_once_per_call_not_per_model(gateway, pool, monkeypatch):
+    monkeypatch.setenv("LLM_BG_DAILY_OPENROUTER", "0")
+    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [
+        ai_providers.AiProvider("openrouter", "k", "http://x", [f"m{i}:free" for i in range(30)])])
+    reads = []
+    real_room = llm_share.room
+
+    async def counting_room(provider):
+        reads.append(provider)
+        return await real_room(provider)
+    monkeypatch.setattr(llm_share, "room", counting_room)
+    r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
+    assert not r.ok and r.rationed
+    assert reads == ["openrouter"], f"доля перечитана {len(reads)} раз"
+    assert gateway == []

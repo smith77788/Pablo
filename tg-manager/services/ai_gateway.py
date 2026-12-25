@@ -150,6 +150,17 @@ class AiReply:
     def ok(self) -> bool:
         return bool(self.text)
 
+    @property
+    def rationed(self) -> bool:
+        """Никто не ответил, потому что никого и не спрашивали: каждый провайдер
+        на паузе по лимиту или фон исчерпал свою дневную долю. Это не сбой, а
+        штатное «ИИ на сегодня кончился» — запросов наружу не было."""
+        return (not self.ok and bool(self.errors)
+                and all(e.endswith(_PAUSED) or e.endswith(llm_share.REFUSED)
+                        for e in self.errors))
+
+
+_PAUSED = ": на паузе по лимиту"
 
 # Сколько моделей одного провайдера пробовать за вызов (паузы и снятые не в счёт).
 _TRIES_PER_PROVIDER = 4
@@ -249,7 +260,7 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
     reply.providers.append("anthropic")
     model = ai_claude.CHAT_MODEL
     if await llm_gate.blocked_until("anthropic", model):
-        reply.errors.append(f"anthropic/{model}: на паузе по лимиту")
+        reply.errors.append(f"anthropic/{model}{_PAUSED}")
         return False
     try:
         # Таймаут вызывающего доходит до Claude: раньше здесь всегда стояли
@@ -303,10 +314,14 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
             # Одна строка на провайдера, а не на каждую из десятков моделей.
             paused[prov.name] = paused.get(prov.name, 0) + 1
             if paused[prov.name] == 1:
-                reply.errors.append(f"{prov.name}/{model}: на паузе по лимиту")
+                reply.errors.append(f"{prov.name}/{model}{_PAUSED}")
             continue
         if task == TASK_BACKGROUND:
             # Фон не доедает бесплатный дневной лимит: остаток — клиентам и CRM.
+            # Исчерпанную долю провайдера второй раз не перечитываем: у
+            # OpenRouter десятки бесплатных моделей, и каждая давала запрос в базу.
+            if prov.name in shared_out:
+                continue
             if not await llm_share.room(prov.name):
                 if prov.name not in shared_out:
                     shared_out.add(prov.name)
@@ -513,8 +528,33 @@ async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND
     r = await chat(messages, task=task, owner_id=owner_id, max_tokens=max_tokens,
                    temperature=temperature, timeout=timeout)
     if not r.ok:
-        log.warning("ai_gateway.complete: нет ответа (%s): %s", task, "; ".join(r.errors)[:300])
+        _warn_no_answer(task, r)
     return r.text
+
+
+# Штатный отказ по лимитам («все на паузе / доля фона исчерпана») повторяется на
+# каждом вызове: в декабре 2026 ферма каналов давала 3–5 тысяч одинаковых строк
+# в сутки, и настоящие ошибки в журнале тонули. Такой отказ пишем раз в окно по
+# задаче, с числом повторов; любая другая неудача — как раньше, каждый раз.
+RATIONED_LOG_WINDOW_S = 15 * 60
+_RATIONED_LOG: dict[str, list[float]] = {}  # задача → [когда писали, сколько промолчали]
+
+
+def _warn_no_answer(task: str, reply: AiReply, *, now: Optional[float] = None) -> None:
+    why = "; ".join(reply.errors)[:300]
+    if not reply.rationed:
+        log.warning("ai_gateway.complete: нет ответа (%s): %s", task, why)
+        return
+    now = time.monotonic() if now is None else now
+    last = _RATIONED_LOG.get(task)
+    if last is not None and now - last[0] < RATIONED_LOG_WINDOW_S:
+        last[1] += 1
+        return
+    skipped = int(last[1]) if last else 0
+    _RATIONED_LOG[task] = [now, 0]
+    log.warning("ai_gateway.complete: нет ответа (%s), лимиты ИИ%s: %s", task,
+                f" (ещё {skipped} таких же за {RATIONED_LOG_WINDOW_S // 60} мин)"
+                if skipped else "", why)
 
 
 async def owner_usage(pool, owner_id: int, *, days: int = 30) -> list[dict]:
