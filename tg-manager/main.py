@@ -633,6 +633,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Покупки из любого чата: гостевые сообщения главного бота.
     from bot.handlers import net_search as net_search_handler
     dp.include_router(net_search_handler.router)
+    # Все заказы покупателя у продавцов сети: /myorders и ?start=orders.
+    from bot.handlers import buyer_orders as buyer_orders_handler
+    dp.include_router(buyer_orders_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
