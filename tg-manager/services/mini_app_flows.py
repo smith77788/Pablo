@@ -291,8 +291,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 note = "Таких событий ещё не было: узлы получили пустые данные"
         elif node["type"] == "trigger.operation":
             np_ = node.get("params") or {}
+            from services import op_status
             last = await pool.fetchrow(
-                """SELECT id, op_type, status, label, done_items, total_items, error_msg
+                f"""SELECT id, op_type, status, label, done_items, total_items, {op_status.sql_error_reason()} AS error_msg
                      FROM operation_queue
                     WHERE owner_id=$1 AND status = ANY($2::text[])
                       AND ($3 = '' OR op_type = $3)

@@ -351,8 +351,9 @@ async def scan_operations(pool, now_ms: int | None = None) -> int:
         d = dict(r)
         d["graph"] = _as_dict(d["graph"])
         by_owner.setdefault(d["owner_id"], []).append(d)
+    from services import op_status
     ops = await pool.fetch(
-        """SELECT id, owner_id, op_type, status, label, done_items, total_items, error_msg,
+        f"""SELECT id, owner_id, op_type, status, label, done_items, total_items, {op_status.sql_error_reason()} AS error_msg,
                   (extract(epoch FROM finished_at) * 1000)::bigint AS fin_ms
              FROM operation_queue
             WHERE owner_id = ANY($1::bigint[])
