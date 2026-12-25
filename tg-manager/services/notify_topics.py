@@ -748,20 +748,122 @@ async def counts_24h(pool, owner_id: int) -> dict[str, int]:
     return {r["topic_key"]: int(r["n"] or 0) for r in rows}
 
 
-async def _hold(pool, owner_id: int, target: Target, pref: str, text: str,
-                parse_mode) -> bool:
-    """Отложить уведомление в сводку темы. Не вышло — False, уйдёт сразу."""
-    stored = text if parse_mode == "HTML" else __import__("html").escape(text)
+class DigestAdmissionUnknown(RuntimeError):
+    """An admission may have committed; never immediately send again."""
+
+
+class DigestClaimRetired(RuntimeError):
+    """The exact outbox claim is no longer owned by this attempt."""
+
+
+class DigestTransferFailed(RuntimeError):
+    """The outbox transfer did not commit; its original row remains retryable."""
+
+
+async def _digest_admission_readback(pool, uid, chat_id, key, row_id, pref, outbox_claim) -> bool:
     try:
-        await pool.execute(
-            "INSERT INTO notification_topic_held (owner_id, chat_id, topic_key, pref, text) "
-            "VALUES ($1, $2, $3, $4, $5)",
-            int(owner_id), int(target.chat_id), target.topic_key, pref, stored)
+        found = await pool.fetchval(
+            "SELECT id FROM notification_topic_held "
+            "WHERE id=$1 AND owner_id=$2 AND chat_id=$3 AND topic_key=$4",
+            row_id, uid, chat_id, key)
     except Exception:
-        log.warning("notify_topics: в сводку не отложено owner=%s — шлём сразу", owner_id,
-                    exc_info=True)
-        return False
-    await _count(pool, owner_id, target.topic_key)
+        found = None
+    if found == row_id:
+        return True
+    # Missing is not proof of failure: the digest worker may have consumed it.
+    # Preserve just an unresolved receipt, not private content, if storage is up.
+    if outbox_claim is None:
+        try:
+            await pool.execute(
+                "INSERT INTO notification_topic_held "
+                "(id, owner_id, chat_id, topic_key, pref, text, delivery_state, attempted_at) "
+                "VALUES ($1, $2, $3, $4, $5, 'Приём в сводку не подтверждён', 'unknown', now()) "
+                "ON CONFLICT (id) DO NOTHING", row_id, uid, chat_id, key, pref)
+        except Exception:
+            log.warning("notify_topics: unresolved digest admission could not be stored")
+    return False
+
+
+def _digest_admission_unknown_metric() -> None:
+    log.warning("notify_topics: digest admission result unknown; no immediate fallback")
+    try:
+        from services import metrics
+        metrics.inc("infragram_notifications_digest_admission_unknown_total")
+    except Exception:
+        pass
+
+
+async def _hold(pool, owner_id: int, target: Target, pref: str, text: str,
+                parse_mode, *, outbox_claim: tuple[int, int] | None = None) -> bool:
+    """Admit once; a lost COMMIT reply is not a definite failure."""
+    uid, chat_id, key = int(owner_id), int(target.chat_id), target.topic_key
+    stored = text if parse_mode == "HTML" else __import__("html").escape(text)
+    row_id = None
+    committing = committed = False
+    try:
+        async with pool.acquire() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            try:
+                if outbox_claim is not None:
+                    rid, attempt = outbox_claim
+                    removed = await conn.fetchval(
+                        "DELETE FROM notification_outbox "
+                        "WHERE id=$1 AND user_id=$2 AND attempts=$3 RETURNING id",
+                        rid, uid, attempt)
+                    if removed != rid:
+                        raise DigestClaimRetired("digest outbox claim retired")
+                row_id = await conn.fetchval(
+                    "INSERT INTO notification_topic_held (owner_id, chat_id, topic_key, pref, text) "
+                    "VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                    uid, chat_id, key, pref, stored)
+                if type(row_id) is not int or row_id <= 0:
+                    raise RuntimeError("digest admission did not return an id")
+                committing = True
+                await tx.commit()
+                committed = True
+            finally:
+                if not committing:
+                    try:
+                        await tx.rollback()
+                    except Exception:
+                        log.warning("notify_topics: rollback of uncommitted digest not acknowledged")
+    except DigestClaimRetired:
+        raise
+    except asyncio.CancelledError:
+        # Preserve process cancellation. A cancelled COMMIT may have succeeded;
+        # make a bounded best-effort readback before propagating it, never send.
+        if committing:
+            _digest_admission_unknown_metric()
+            if not committed:
+                try:
+                    async with asyncio.timeout(2.0):
+                        await _digest_admission_readback(pool, uid, chat_id, key,
+                                                         row_id, pref, outbox_claim)
+                except Exception:
+                    log.warning("notify_topics: cancelled digest admission readback unavailable")
+        raise
+    except Exception:
+        if not committing:
+            # No commit was issued; this transaction cannot have admitted the notice.
+            if outbox_claim is not None:
+                raise DigestTransferFailed("digest transfer not committed") from None
+            log.warning("notify_topics: digest admission not committed; direct fallback")
+            return False
+        if not committed:
+            try:
+                async with asyncio.timeout(2.0):
+                    confirmed = await _digest_admission_readback(
+                        pool, uid, chat_id, key, row_id, pref, outbox_claim)
+            except asyncio.CancelledError:
+                _digest_admission_unknown_metric()
+                raise
+            except Exception:
+                confirmed = False
+            if not confirmed:
+                _digest_admission_unknown_metric()
+                raise DigestAdmissionUnknown("digest admission result unknown") from None
+    await _count(pool, uid, key)
     return True
 
 
@@ -1065,7 +1167,8 @@ async def change_mode_here(pool, user_id: int, chat_id: int, thread_id: int | No
 async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=None,
                parse_mode: str | None = "HTML", project=None, link=None,
                target: Target | None = None, topic: str | None = None,
-               private_only: bool = False, batchable: bool = True, **kwargs):
+               private_only: bool = False, batchable: bool = True,
+               outbox_claim: tuple[int, int] | None = None, **kwargs):
     """Отправить уведомление владельцу в его тему. Возвращает сообщение Telegram.
 
     Темы выключены — ровно прежний вызов `bot.send_message(owner_id, ...)`.
@@ -1093,7 +1196,7 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
                                       reply_markup=reply_markup, **kwargs)
     markup = group_safe_markup(reply_markup) if target.mode == "group" else reply_markup
     if (target.topic_mode == "batch" and batchable and not private_only and markup is None
-            and await _hold(pool, uid, target, pref, text, parse_mode)):
+            and await _hold(pool, uid, target, pref, text, parse_mode, outbox_claim=outbox_claim)):
         # Сводкой раз в час: ляжет в сводку темы (flush_due). Кнопки сводке не
         # передать, поэтому уведомление с кнопками идёт сразу, но без звука.
         return HELD
@@ -1215,9 +1318,9 @@ class ApiBot:
 async def send_api(pool, http, token: str, owner_id: int, pref: str, text: str, *,
                    reply_markup=None, parse_mode: str | None = "HTML", topic: str | None = None,
                    project=None, link=None, private_only: bool = False) -> bool:
-    """`send` для кода, что шлёт главным ботом через services/bot_api. True — доставлено.
+    """`send` через services/bot_api. True — принят Telegram или в сводку.
 
-    Сбой — False, как у bot_api.send_message: решение о повторе у вызывающего."""
+    False — подтверждения нет; неопределённый приём нельзя повторять вслепую."""
     from services import bot_api
 
     async def call(method, **params):
@@ -1228,6 +1331,8 @@ async def send_api(pool, http, token: str, owner_id: int, pref: str, text: str, 
                    parse_mode=parse_mode, topic=topic, project=project, link=link,
                    private_only=private_only)
         return True
+    except DigestAdmissionUnknown:
+        return False  # Unconfirmed admission must not be counted as delivered.
     except Exception as exc:
         log.warning("notify_topics: владельцу %s не ушло (%s): %s", owner_id, pref,
                     str(exc)[:160])

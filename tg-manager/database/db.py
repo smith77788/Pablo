@@ -4638,7 +4638,7 @@ async def notify_if_enabled(
 
     Возвращает False РОВНО на временном сбое доставки — то есть «стоит
     попробовать снова». True — доставлено, отключено владельцем, придержано
-    анти-спамом или отказ, который повторять бессмысленно (заблокированный бот,
+    анти-спамом, неопределённый приём в сводку (повтор запрещён), или отказ (заблокированный бот,
     удалённый аккаунт: повтор только жжёт лимиты Telegram).
 
     Раньше функция возвращала None на всех исходах, и вызывающий не мог
@@ -4765,6 +4765,10 @@ async def notify_if_enabled(
                     await _feed_remember_message(
                         pool, _live_row.get("id"), getattr(_msg, "message_id", None))
                 return True
+            except _topics.DigestAdmissionUnknown:
+                # True is terminal/no-retry, not proof of delivery. The
+                # feed records the event; the admission path records uncertainty.
+                return True
             except Exception as exc:
                 # Ошибка разметки/длины: тем же HTML Telegram отклонит и на
                 # повторе. Но отчёт владельцу нужен — шлём простым текстом,
@@ -4778,6 +4782,8 @@ async def notify_if_enabled(
                             pool, bot, user_id, pref, _plain, parse_mode=None,
                             reply_markup=reply_markup, project=project, link=link,
                             target=_target)
+                        return True
+                    except _topics.DigestAdmissionUnknown:
                         return True
                     except Exception as exc2:
                         # Простой текст тоже не ушёл — дальше по общей логике.

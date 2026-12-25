@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 import asyncio
 from types import SimpleNamespace
 
@@ -645,10 +647,29 @@ class _ModePool(_Pool):
         self.held: list[tuple] = []
         self.counted: list[tuple] = []
 
-    async def execute(self, q, *a):
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    def transaction(self):
+        class Tx:
+            async def start(self):
+                return None
+
+            async def commit(self):
+                return None
+
+            async def rollback(self):
+                return None
+        return Tx()
+
+    async def fetchval(self, q, *a):
         if q.startswith("INSERT INTO notification_topic_held"):
             self.held.append(a)
-            return "INSERT 0 1"
+            return len(self.held)
+        return await super().fetchval(q, *a)
+
+    async def execute(self, q, *a):
         if q.startswith("INSERT INTO notification_topic_counts"):
             self.counted.append((a[1], a[2]))
             return "INSERT 0 1"
@@ -697,10 +718,10 @@ def test_caller_that_needs_the_message_is_never_batched():
 
 def test_batch_hold_failure_sends_at_once():
     class _Broken(_ModePool):
-        async def execute(self, q, *a):
+        async def fetchval(self, q, *a):
             if q.startswith("INSERT INTO notification_topic_held"):
-                raise RuntimeError("база недоступна")
-            return await super().execute(q, *a)
+                raise RuntimeError("synthetic rejection before commit")
+            return await super().fetchval(q, *a)
 
     pool, bot = _Broken({"c:stats": "batch"}), _Bot()
     _run(T.send(pool, bot, OWNER, "reports", "отчёт"))
@@ -813,3 +834,39 @@ def test_batch_digest_loop_is_started():
     import pathlib
     main = (pathlib.Path(__file__).resolve().parents[1] / "main.py").read_text("utf-8")
     assert "_notify_topics.run_batches" in main
+
+
+def test_notify_if_enabled_ambiguous_admission_never_retries_or_enqueues(monkeypatch):
+    from database import db
+    from services import notify_outbox, quiet_hours
+
+    async def settings(*a, **k):
+        return {p: True for p in db.NOTIFY_PREFS}
+
+    async def no_feed(*a, **k):
+        return None
+
+    async def not_quiet(*a, **k):
+        return False
+
+    attempts = []
+    async def unknown(*a, **k):
+        attempts.append(1)
+        raise T.DigestAdmissionUnknown("synthetic ambiguous commit")
+
+    async def forbidden(*a, **k):
+        raise AssertionError("ambiguous admission is not retryable")
+
+    monkeypatch.setattr(db, "get_notification_settings", settings)
+    monkeypatch.setattr(db, "_feed_record", no_feed)
+    monkeypatch.setattr(quiet_hours, "should_hold", not_quiet)
+    monkeypatch.setattr(notify_outbox, "enqueue", forbidden)
+    monkeypatch.setattr(T, "send", unknown)
+    db._notify_cooldown.clear()
+    pool, bot = _Pool(mode="dm"), _Bot()
+    try:
+        assert _run(db.notify_if_enabled(pool, bot, OWNER, "reports", "synthetic"))
+        assert _run(db.notify_if_enabled(pool, bot, OWNER, "reports", "synthetic"))
+        assert attempts == [1] and not bot.sent
+    finally:
+        db._notify_cooldown.clear()

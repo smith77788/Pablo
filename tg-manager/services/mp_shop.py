@@ -1076,10 +1076,10 @@ async def notify(pool, user_id: int, text: str, bot=None, reply_markup=None,
 
     `pref` — это уведомление владельцу магазина: оно идёт в его тему
     (services/notify_topics.py). Покупателю — без pref, как раньше."""
+    from services import notify_topics
     try:
         if bot is not None:
             if pref:
-                from services import notify_topics
                 await notify_topics.send(pool, bot, int(user_id), pref, text,
                                          disable_web_page_preview=True,
                                          reply_markup=reply_markup)
@@ -1087,6 +1087,8 @@ async def notify(pool, user_id: int, text: str, bot=None, reply_markup=None,
             await bot.send_message(int(user_id), text, parse_mode="HTML",
                                    disable_web_page_preview=True, reply_markup=reply_markup)
             return
+    except notify_topics.DigestAdmissionUnknown:
+        return  # Do not enqueue a second copy after an ambiguous digest admission.
     except Exception:
         log.warning("mp_shop.notify: прямая отправка не прошла uid=%s", user_id, exc_info=True)
     from services import notify_outbox
