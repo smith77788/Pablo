@@ -1412,6 +1412,22 @@ def setup_routes(app: web.Application, pool) -> None:
                                  section_key=str(data.get("section_key") or ""))
         return _json_resp({"ok": True, "draft": d}) if d else _err("Черновик не найден или уже опубликован", 404)
 
+    async def cb_ai_draft_cover(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        try:
+            d = await cai.redraw_cover(pool, com, _int(request.match_info.get("did"), 0) or 0)
+        except Exception:
+            log.exception("cb_ai_draft_cover uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if d is None:
+            return _err("Черновик не найден или уже опубликован", 404)
+        if d.get("error"):
+            return _err(d["error"], 503)
+        return _json_resp({"ok": True, "draft": d})
+
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
@@ -1568,6 +1584,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft", cb_ai_draft_create)
     app.router.add_put("/api/miniapp/cb/community/{cid}/ai/draft/{did}", cb_ai_draft_edit)
     app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft/{did}/publish", cb_ai_draft_publish)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft/{did}/cover", cb_ai_draft_cover)
     app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft/{did}/reject", cb_ai_draft_reject)
     app.router.add_post("/api/miniapp/cb/community/{cid}/ai/source", cb_ai_source_add)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/ai/source/{sid}", cb_ai_source_delete)
