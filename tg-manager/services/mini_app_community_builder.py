@@ -1193,6 +1193,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if key not in cag.AGENTS:
             return _err("Неизвестный агент", 404)
         com = await cb.get_community(pool, uid, cid)
+        if not com:
+            return _err("Сообщество недоступно", 404)
         return _json_resp({"ok": True, **await cag.run_agent(pool, com, key)})
 
     async def cb_agent_action(request: web.Request) -> web.Response:
