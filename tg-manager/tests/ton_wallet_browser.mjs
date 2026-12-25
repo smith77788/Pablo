@@ -56,6 +56,13 @@ try {
   const start = source.indexOf('function push(sid)');
   const end = source.indexOf('// ── Модули из нескольких экранов',start);
   assert.ok(start>0 && end>start);
+  // Общие двери разбора (`num`…`ago`, включая `dt` и `exactNum`) объявлены
+  // в index.html отдельным блоком: экран зовёт их по имени, и без них
+  // «кошелёк обновлён» не появился бы вовсе. Берём настоящий код, не заглушки.
+  const hStart = source.indexOf('function num(v)');
+  const hEnd = source.indexOf('function empty(ico', hStart);
+  assert.ok(hStart > 0 && hEnd > hStart, 'блок общих дверей не найден');
+  await page.addScriptTag({content: source.slice(hStart, hEnd)});
   await page.addScriptTag({content:source.slice(start,end)});
   await page.evaluate(()=>{openTonWallet();openTonWallet()});
   assert.ok(await page.evaluate(()=>tonWalletStore().api));

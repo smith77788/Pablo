@@ -163,7 +163,7 @@ function renderStrikeList() {
       const open = op.op_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openOpDetail(${Number(op.op_id)})"` : '';
       // Отложенный заход настойчивой эскалации — отдельная подача, не «в очереди».
       if (op.escalation) {
-        const when = op.scheduled_for ? new Date(op.scheduled_for).toLocaleString('ru-RU') : '';
+        const when = op.scheduled_for ? dt(op.scheduled_for) : '';
         return `<div class="row"${open}>
           <div class="row-ico" style="background:var(--bg-red-16)">🔁</div>
           <div class="row-body">
@@ -231,7 +231,7 @@ function openStrikeDetail(i) {
     // нет). Значок «ещё активна» читался как «операция идёт», хотя все
     // аккаунты отработали, а в списке операций её нет.
     + '<div style="margin-bottom:10px"><span class="badge b-gy">Операция завершена</span> ' + _strikeDownBadge(m.verified_status, m.blocked)
-    + (op.created_at ? ' <span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(new Date(op.created_at).toLocaleString('ru-RU')) + '</span>' : '') + '</div>'
+    + (op.created_at ? ' <span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(dt(op.created_at)) + '</span>' : '') + '</div>'
     + '<div style="font-size:var(--fs-base);max-height:55vh;overflow-y:auto">'
     + (op.reason ? row('Причина', esc(op.reason)) : '')
     + row('Всего жалоб', num(m.reports_total || 0))

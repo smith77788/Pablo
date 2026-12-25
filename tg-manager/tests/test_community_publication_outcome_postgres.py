@@ -9,9 +9,9 @@ from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
 
 
 def _first_method(target):
-    # ИИ-публикации и материалы базы знаний сначала идут форматированным
-    # сообщением Telegram (services/community_post_format.py).
-    return "sendRichMessage" if target in ("kb", "draft") else "sendMessage"
+    # Публикации сообществ сначала идут форматированным сообщением Telegram
+    # (services/community_post_format.py); опросы — sendPoll, здесь их нет.
+    return "sendRichMessage"
 
 
 def _table(target):
