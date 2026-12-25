@@ -1000,6 +1000,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/parser/submit", submit_parse_job)
     app.router.add_post("/api/miniapp/parser/runs/combine", parser_runs_combine)
     app.router.add_post("/api/miniapp/parser/audience/delete", parsed_audience_delete)
+    # Парсер материалов: документы и публикации с доказательствами (screens/doc_lab.js).
+    from services import mini_app_doclab
+    mini_app_doclab.setup_routes(app, pool)
     app.router.add_get("/api/miniapp/mesh/tasks", mesh_tasks)
     app.router.add_post("/api/miniapp/mesh/task", mesh_task_create)
     app.router.add_post("/api/miniapp/mesh/task/{task_id}/drop", mesh_task_drop)

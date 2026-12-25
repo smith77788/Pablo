@@ -55,6 +55,7 @@
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
   "screens/direct_invite.js": 9100,
+  "screens/doc_lab.js": 12049,
   "screens/eco_overlaps.js": 3564,
   "screens/editorial.js": 5346,
   "screens/farm_job_controls.js": 2389,
@@ -137,5 +138,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1248000
+  "total": 1260900
 }
