@@ -16,7 +16,6 @@ from services.logger import log_exc_swallow
 
 import asyncpg
 from bot.utils import danger_gate
-from services.owned_account_delete import delete_owned
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -45,10 +44,10 @@ from bot.utils.subscription import get_plan, locked_text
 from bot.utils import tariffs
 from bot.utils.event_status import mark_handled_error
 from bot.utils.op_helpers import retry_kb, safe_answer, safe_edit, terminal_kb
-from bot.utils.picker_cap import cap_text, cap_text_append
 from config import TG_API_ID, TG_API_HASH
 from database import db
 from services import story_manager
+from services.account_cleanup_review import CleanupReviews, CleanupRow, IDLE, ROW_SCOPE, verified_expiry
 from services.account_manager import (
     check_account_health,
     check_account_status_full,
@@ -2883,259 +2882,214 @@ async def cb_reauth_list(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
 # ── Purge expired sessions (by DB status, no Telegram check) ─────────────────
 
 
+_cleanup_reviews = CleanupReviews()
+_cleanup_columns = "id, first_name, health_state_revision, xmin::text AS row_tx, ctid::text AS row_location"
+
+
+def _cleanup_origin(callback: CallbackQuery):
+    message = callback.message
+    uid = callback.from_user.id
+    if not isinstance(message, Message) or message.chat.type != "private" or message.chat.id != uid:
+        return None
+    return callback.bot.id, uid, message.chat.id, message.message_id
+
+
+def _cleanup_back(action="menu"):
+    return InlineKeyboardBuilder().button(text="◀️ Аккаунты", callback_data=AccCb(action=action)).as_markup()
+
+
+async def _probe_expired_cleanup_row(pool, owner, row):
+    args = row.scope_args(owner)
+    try:
+        # If the row was replaced, never fall back to an old or different session.
+        if not await pool.fetchval(f"SELECT EXISTS(SELECT 1 FROM tg_accounts WHERE {ROW_SCOPE})", *args):
+            return "unknown"
+        acc = await db.get_account_for_telethon(pool, row.account_id, owner)
+        if not acc or not acc.get("session_str") or not await pool.fetchval(
+            f"SELECT EXISTS(SELECT 1 FROM tg_accounts WHERE {ROW_SCOPE})", *args
+        ):
+            return "unknown"
+        result = await check_account_status_full(acc["session_str"], _acc=acc, check_spambot=False)
+        if verified_expiry(result):
+            return "expired"
+        return "checked" if result.get("status") == "active" and not result.get("session_busy") else "unknown"
+    except Exception:
+        return "unknown"
+
+
+async def _edit_cleanup_review(callback, origin, nonce, text, kb):
+    kb.button(text="❌ Отмена", callback_data=AccCb(action="cleanup_cancel", acc_id=nonce))
+    kb.adjust(1)
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb.as_markup())
+    except Exception:
+        _cleanup_reviews.take(nonce, origin)
+        raise
+
+
 @router.callback_query(AccCb.filter(F.action == "purge_expired"))
-async def cb_purge_expired_sessions(
-    callback: CallbackQuery, pool: asyncpg.Pool
-) -> None:
-    uid = callback.from_user.id
+async def cb_purge_expired_sessions(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    origin = _cleanup_origin(callback)
+    if origin is None:
+        await callback.answer("Подтвердите в личном чате с ботом.", show_alert=True)
+        return
+    _cleanup_reviews.invalidate(origin)
     await safe_answer(callback)
-
     try:
-        expired = await pool.fetch(
-            """SELECT id, first_name, phone FROM tg_accounts
-               WHERE owner_id=$1 AND acc_status='session_expired'
-               ORDER BY added_at DESC""",
-            uid,
+        candidates = await pool.fetch(
+            f"""SELECT {_cleanup_columns} FROM tg_accounts
+                WHERE owner_id=$1 AND acc_status='session_expired' AND {IDLE}
+                ORDER BY added_at DESC, id DESC LIMIT 16""", origin[1],
         )
-    except Exception as e:
-        log.warning('handler error in cb_purge_expired_sessions: %s', e)
-        expired = []
-    if not expired:
-        await callback.message.edit_text(
-            "✅ <b>Нет кандидатов на очистку по истёкшей сессии</b>",
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardBuilder()
-            .button(text="◀️ Назад", callback_data=AccCb(action="menu"))
-            .as_markup(),
-        )
+    except Exception:
+        mark_handled_error("expiry review read failed")
+        await callback.message.edit_text("Не удалось прочитать список. Ничего не удалено.", reply_markup=_cleanup_back())
         return
-
-    lines = [f"🧹 <b>Перепроверить и удалить {len(expired)} кандидатов?</b>\n"]
-    for a in expired[:10]:
-        label = escape(a.get("first_name") or a.get("phone") or f"id{a['id']}")
-        lines.append(f"• 🔑 {label}")
-    if len(expired) > 10:
-        lines.append(f"<i>... и ещё {len(expired) - 10}</i>")
-    lines.append(
-        "\n<i>Перед удалением каждый аккаунт будет перепроверен через Telegram ещё раз.</i>"
-    )
-
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text=f"✅ Перепроверить и удалить {len(expired)}",
-        callback_data=AccCb(action="purge_expired_confirm"),
-    )
-    kb.button(text="❌ Отмена", callback_data=AccCb(action="menu"))
-    kb.adjust(1)
-
-    await callback.message.edit_text(
-        "\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup()
-    )
-
-
-@router.callback_query(AccCb.filter(F.action == "purge_expired_confirm"))
-async def cb_purge_expired_confirm(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
-    uid = callback.from_user.id
-    if await danger_gate.refused(pool, uid, callback):
+    if not candidates:
+        await callback.message.edit_text("Нет свободных кандидатов по сохранённым статусам.", reply_markup=_cleanup_back())
         return
-    await callback.answer("🧹 Удаляю...")
-
-    try:
-        candidates = [
-            acc
-            for acc in await db.get_tg_accounts(pool, uid)
-            if acc.get("acc_status") == "session_expired"
-        ]
-        delete_ids: list[int] = []
-        for acc in candidates:
-            acc_dict = await db.get_account_for_telethon(pool, acc["id"], uid)
-            session_str = (
-                (acc_dict.get("session_str") if acc_dict else None)
-                or acc.get("session_str")
-                or ""
-            )
-            if not session_str:
-                continue
-            result = await check_account_status_full(
-                session_str,
-                _acc=dict(acc_dict) if acc_dict else None,
-                check_spambot=False,
-            )
-            if result.get("status") == "session_expired" and result.get("auth_error"):
-                delete_ids.append(acc["id"])
-
-        deleted = await delete_owned(pool, uid, delete_ids, what="мёртвых сессий")
-    except Exception as exc:
-        mark_handled_error(f"purge_expired_confirm: {exc}")
-        await callback.message.edit_text(
-            f"❌ <b>Ошибка при удалении:</b> <code>{owner_error(exc)}</code>",
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardBuilder()
-            .button(text="◀️ Назад", callback_data=AccCb(action="menu"))
-            .as_markup(),
-        )
-        return
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="➕ Добавить аккаунт", callback_data=AccCb(action="add"))
-    kb.button(text="◀️ Аккаунты", callback_data=AccCb(action="menu"))
-    kb.adjust(1)
-
-    if deleted == 0:
-        await callback.message.edit_text(
-            "✅ <b>Подтверждённо мёртвых сессий не найдено</b>\n\n"
-            "Старые статусы не подтвердились повторной проверкой, поэтому ничего не удалено.",
-            parse_mode="HTML",
-            reply_markup=kb.as_markup(),
-        )
-        return
-
-    await callback.message.edit_text(
-        f"✅ <b>Удалено {deleted} аккаунтов с подтверждённо мёртвой сессией</b>\n\n"
-        "Добавьте аккаунты заново через QR-код или номер телефона.",
-        parse_mode="HTML",
-        reply_markup=kb.as_markup(),
+    rows = candidates[:15]
+    nonce = _cleanup_reviews.stage(origin, "purge", [CleanupRow.from_record(row) for row in rows])
+    lines = [f"🧹 <b>Перепроверить и удалить до {len(rows)} аккаунтов?</b>", ""]
+    lines += ["• " + escape(str(row["first_name"] or f"ID {row['id']}")[:80]) for row in rows]
+    if len(candidates) > len(rows):
+        lines.append("Будут проверены только перечисленные аккаунты. Остальные не затронуты.")
+    lines.append("Удаление пройдёт только при подтверждении Telegram для той же сессии.")
+    kb = InlineKeyboardBuilder().button(
+        text=f"Перепроверить и удалить до {len(rows)}",
+        callback_data=AccCb(action="cleanup_purge_v1", acc_id=nonce),
     )
-
-
-# ── Delete dead (session_expired) accounts ────────────────────────────────────
+    await _edit_cleanup_review(callback, origin, nonce, "\n".join(lines), kb)
 
 
 @router.callback_query(AccCb.filter(F.action == "del_dead"))
-async def cb_del_dead_accounts(
-    callback: CallbackQuery, pool: asyncpg.Pool, state: FSMContext
-) -> None:
-    uid = callback.from_user.id
-    accounts = await db.get_tg_accounts(pool, uid)
-    if not accounts:
-        await show_no_accounts(callback)
+async def cb_del_dead_accounts(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    origin = _cleanup_origin(callback)
+    if origin is None:
+        await callback.answer("Подтвердите в личном чате с ботом.", show_alert=True)
+        return
+    _cleanup_reviews.invalidate(origin)
+    await safe_answer(callback)
+    await callback.message.edit_text("🔍 Проверяю сессии свободных аккаунтов…")
+    try:
+        accounts = await pool.fetch(
+            f"""SELECT {_cleanup_columns}, ({IDLE}) AS idle FROM tg_accounts
+                WHERE owner_id=$1 ORDER BY added_at DESC, id DESC""", origin[1],
+        )
+    except Exception:
+        mark_handled_error("expiry scan read failed")
+        await callback.message.edit_text("Не удалось прочитать список. Ничего не удалено.", reply_markup=_cleanup_back())
+        return
+    dead, unknown = [], 0
+    for acc in accounts:
+        row = CleanupRow.from_record(acc)
+        result = await _probe_expired_cleanup_row(pool, origin[1], row) if acc["idle"] else "unknown"
+        if result == "expired":
+            dead.append((row, acc["first_name"]))
+            if len(dead) == 15:
+                break
+        elif result == "unknown":
+            unknown += 1
+    if not dead:
+        await callback.message.edit_text(
+            f"Подтверждённых отозванных сессий не найдено. Не удалось проверить: {unknown}. Ничего не удалено.",
+            reply_markup=_cleanup_back(),
+        )
+        return
+    nonce = _cleanup_reviews.stage(origin, "scan", [row for row, _ in dead])
+    lines = [f"⚠️ <b>Удалить {len(dead)} аккаунтов с подтверждённо отозванной сессией?</b>", ""]
+    lines += ["• " + escape(str(label or f"ID {row.account_id}")[:80]) for row, label in dead]
+    lines.append("Перед удалением проверим эти сессии ещё раз. Изменившиеся записи не затронем.")
+    kb = InlineKeyboardBuilder().button(
+        text=f"🗑 Да, удалить {len(dead)}", callback_data=AccCb(action="cleanup_scan_v1", acc_id=nonce),
+    )
+    await _edit_cleanup_review(callback, origin, nonce, "\n".join(lines), kb)
+
+
+@router.callback_query(AccCb.filter(F.action == "cleanup_cancel"))
+async def cb_expired_cleanup_cancel(callback: CallbackQuery, callback_data: AccCb) -> None:
+    if not _cleanup_reviews.take(callback_data.acc_id, _cleanup_origin(callback)):
+        await callback.answer("Это подтверждение уже устарело.", show_alert=True)
         return
     await safe_answer(callback)
+    await callback.message.edit_text("Удаление отменено.", reply_markup=_cleanup_back())
 
-    await callback.message.edit_text(
-        "🔍 <b>Проверяю статус сессий...</b>\nЭто займёт ~30 сек.",
-        parse_mode="HTML",
+
+async def _execute_expired_cleanup(callback, callback_data, pool, kind):
+    owner_id = callback.from_user.id
+    origin = _cleanup_origin(callback)
+    receipt = (
+        _cleanup_reviews.take(callback_data.acc_id, origin, kind)
+        if origin is not None and origin[1] == owner_id else None
     )
-
-    from services import account_manager
-
-    dead_ids: list[int] = []
-    for acc in accounts:
+    if not receipt:
+        await callback.answer("Подтверждение устарело. Откройте проверку заново.", show_alert=True)
+        return
+    await safe_answer(callback)
+    deleted, unknown = 0, 0
+    for row in receipt.rows:
+        if not _cleanup_reviews.fresh(receipt):
+            break
+        if await _probe_expired_cleanup_row(pool, owner_id, row) != "expired":
+            continue
         try:
-            acc_dict = await db.get_account_for_telethon(pool, acc["id"], uid)
-            session_str = (
-                (acc_dict.get("session_str") if acc_dict else None)
-                or acc.get("session_str")
-                or ""
-            )
-            if not session_str:
-                continue
-            result = await account_manager.check_account_status_full(
-                session_str,
-                _acc=dict(acc_dict) if acc_dict else None,
-                check_spambot=False,
-            )
-            if result.get("status") == "session_expired" and result.get("auth_error"):
-                dead_ids.append(acc["id"])
-        except Exception as e:
-            if any(
-                x in str(e).lower()
-                for x in ("auth", "key is not registered", "registered in the system")
-            ):
-                dead_ids.append(acc["id"])
-
-    if not dead_ids:
-        kb = InlineKeyboardBuilder()
-        kb.button(text="◀️ Назад", callback_data=AccCb(action="menu"))
-        await callback.message.edit_text(
-            "✅ <b>Мёртвых сессий не найдено</b>\n\nВсе аккаунты активны.",
-            parse_mode="HTML",
-            reply_markup=kb.as_markup(),
-        )
-        return
-
-    # Раньше здесь шло удаление сразу после проверки: одно нажатие — и аккаунтов
-    # нет. Соседняя кнопка «Перепроверить и удалить просроченные» на этом же
-    # экране список ПОКАЗЫВАЕТ и спрашивает, а эта — нет. Ключ сессии не
-    # восстанавливается: аккаунт заводят заново по QR или номеру.
-    await state.update_data(del_dead_ids=dead_ids)
-    by_id = {a["id"]: a for a in accounts}
-    shown = cap_text(dead_ids, 15)
-    lines = [f"⚠️ <b>Удалить {len(dead_ids)} аккаунтов с мёртвой сессией?</b>", ""]
-    for acc_id in shown:
-        a = by_id.get(acc_id) or {}
-        lines.append(
-            "• 🔑 " + escape(str(a.get("first_name") or a.get("phone") or f"id{acc_id}"))
-        )
-    cap_text_append(lines, dead_ids, shown, "аккаунтов")
-    lines.append("")
-    lines.append(
-        "<i>Ключ сессии Telegram уже отозван — войти этими аккаунтами нельзя, "
-        "но запись со всеми настройками и привязками удалится совсем.</i>"
-    )
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text=f"🗑 Да, удалить {len(dead_ids)}", callback_data=AccCb(action="del_dead_do")
-    )
-    kb.button(text="◀️ Отмена", callback_data=AccCb(action="menu"))
-    kb.adjust(1)
-    await callback.message.edit_text(
-        "\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup()
-    )
-
-
-@router.callback_query(AccCb.filter(F.action == "del_dead_do"))
-async def cb_del_dead_accounts_do(
-    callback: CallbackQuery, pool: asyncpg.Pool, state: FSMContext
-) -> None:
-    uid = callback.from_user.id
-    if await danger_gate.refused(pool, uid, callback):
-        return
-    dead_ids = (await state.get_data()).get("del_dead_ids") or []
-    await state.update_data(del_dead_ids=None)
-    if not dead_ids:
-        # Список живёт в состоянии диалога; если оно потерялось (перезапуск,
-        # другой экран), удалять «на память» нельзя — просим проверить заново.
-        kb = InlineKeyboardBuilder()
-        kb.button(text="🔍 Проверить заново", callback_data=AccCb(action="del_dead"))
-        kb.button(text="◀️ Аккаунты", callback_data=AccCb(action="menu"))
-        kb.adjust(1)
-        await callback.message.edit_text(
-            "Список мёртвых аккаунтов устарел — проверьте сессии заново.",
-            parse_mode="HTML",
-            reply_markup=kb.as_markup(),
-        )
-        return
-    await callback.answer("🗑 Удаляю...")
-
-    # Считаем реально удалённые: «Удалено 7» печаталось и при семи сбоях.
-    deleted = await delete_owned(pool, uid, dead_ids, what="мёртвых аккаунтов")
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="➕ Добавить аккаунт", callback_data=AccCb(action="add"))
-    kb.button(text="◀️ Аккаунты", callback_data=AccCb(action="menu"))
-    kb.adjust(1)
-    failed = len(dead_ids) - deleted
-    if not deleted:
-        text = (
-            f"❌ <b>Не удалось удалить ни один из {len(dead_ids)} аккаунтов</b>\n\n"
-            f"Записи остались на месте — попробуйте ещё раз."
-        )
-    elif failed:
-        text = (
-            f"⚠️ <b>Удалено {deleted} из {len(dead_ids)}</b>\n\n"
-            f"Не удалось удалить: <b>{failed}</b> — они остались в списке.\n"
-            f"Попробуйте повторить проверку."
-        )
+            async with pool.acquire() as conn, conn.transaction():
+                await conn.execute("SET LOCAL lock_timeout = '750ms'; SET LOCAL statement_timeout = '3500ms'")
+                # A busy row may not postpone this consent past its expiry.
+                admitted = await conn.fetchval(
+                    f"SELECT id FROM tg_accounts WHERE {ROW_SCOPE} FOR UPDATE NOWAIT",
+                    *row.scope_args(owner_id),
+                )
+                if not _cleanup_reviews.fresh(receipt):
+                    break
+                if admitted is None:
+                    continue
+                actual = await conn.fetchval(
+                    f"DELETE FROM tg_accounts WHERE {ROW_SCOPE} RETURNING id",
+                    *row.scope_args(owner_id),
+                )
+                if actual is not None:
+                    await db.record_manual_action(conn, owner_id, "account_delete", target=str(actual), require_audit=True)
+            deleted += int(actual is not None)
+        except asyncpg.LockNotAvailableError:
+            # PostgreSQL reported lock refusal; the scoped transaction aborted.
+            continue
+        except Exception:
+            # A connection loss at COMMIT is not proof of rollback. No retry.
+            unknown += 1
+            mark_handled_error("expiry cleanup outcome unconfirmed")
+    skipped = len(receipt.rows) - deleted - unknown
+    if deleted:
+        danger_gate.done(pool, owner_id, "account_delete", f"мёртвых сессий: {deleted}")
+        text = f"✅ Удаление подтверждено: {deleted}."
     else:
-        text = (
-            f"🗑 <b>Удалено {deleted} мёртвых аккаунтов</b>\n\n"
-            f"Ключи сессий были отозваны Telegram.\n"
-            f"Добавьте аккаунты заново через QR-код или номер телефона."
-        )
-    await callback.message.edit_text(
-        text, parse_mode="HTML", reply_markup=kb.as_markup()
-    )
+        text = "⚠️ Не удалось подтвердить ни одного удаления."
+    if skipped:
+        text += f" Пропущено без удаления: {skipped}."
+    if unknown:
+        text += f" Исход не подтверждён: {unknown}. Проверьте список; не повторяйте действие вслепую."
+    await callback.message.edit_text(text, reply_markup=_cleanup_back())
+
+
+@router.callback_query(AccCb.filter(F.action == "cleanup_purge_v1"))
+async def cb_purge_expired_confirm(callback: CallbackQuery, callback_data: AccCb, pool: asyncpg.Pool) -> None:
+    # Код Infragram проверяется до того, как взять подтверждение: отказ не тратит список.
+    if await danger_gate.refused(pool, callback.from_user.id, callback):
+        return
+    await _execute_expired_cleanup(callback, callback_data, pool, "purge")
+
+
+@router.callback_query(AccCb.filter(F.action == "cleanup_scan_v1"))
+async def cb_del_dead_accounts_do(callback: CallbackQuery, callback_data: AccCb, pool: asyncpg.Pool) -> None:
+    if await danger_gate.refused(pool, callback.from_user.id, callback):
+        return
+    await _execute_expired_cleanup(callback, callback_data, pool, "scan")
+
+
+@router.callback_query(AccCb.filter(F.action.in_({"purge_expired_confirm", "del_dead_do"})))
+async def cb_cleanup_legacy_confirm(callback: CallbackQuery) -> None:
+    # A pre-upgrade button cannot confer an unbound deletion approval.
+    await callback.answer("Подтверждение устарело. Откройте проверку заново.", show_alert=True)
 
 
 # ── Dialogs stats ──────────────────────────────────────────────────────────────

@@ -192,7 +192,7 @@ async def review(pool, owner_id: int, d: dict) -> dict | None:
               + transcript(d["history"]))
     reply = await ai_gateway.chat(
         [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
     return parse_verdict(reply.text or "")
 
