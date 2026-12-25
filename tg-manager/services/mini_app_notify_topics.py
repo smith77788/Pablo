@@ -17,7 +17,6 @@ has_topics_enabled); включает его владелец бота в @BotFa
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 
 from aiohttp import web
 
@@ -27,43 +26,9 @@ _DM_TTL_S = 300.0
 _dm_cache: dict[str, float | bool] = {}
 
 
-class TopicApiError(Exception):
-    """Отказ Bot API: текст — описание Telegram (по нему notify_topics судит о причине)."""
-
-
-class ApiBot:
-    """Главный бот через Bot API — те методы, что зовёт notify_topics."""
-
-    def __init__(self, call):
-        self._call = call
-
-    async def _ok(self, method: str, **params) -> dict:
-        r = await self._call(method, **params)
-        if not r.get("ok"):
-            raise TopicApiError(str(r.get("description") or "ошибка Telegram"))
-        return r.get("result") or {}
-
-    async def create_forum_topic(self, chat_id, name, icon_color=None):
-        res = await self._ok("createForumTopic", chat_id=chat_id, name=name, icon_color=icon_color)
-        return SimpleNamespace(message_thread_id=int(res.get("message_thread_id") or 0))
-
-    async def reopen_forum_topic(self, chat_id, message_thread_id):
-        return await self._ok("reopenForumTopic", chat_id=chat_id,
-                              message_thread_id=message_thread_id)
-
-    async def pin_chat_message(self, chat_id, message_id, disable_notification=None):
-        return await self._ok("pinChatMessage", chat_id=chat_id, message_id=message_id,
-                              disable_notification=disable_notification)
-
-    async def edit_forum_topic(self, chat_id, message_thread_id, name=None):
-        return await self._ok("editForumTopic", chat_id=chat_id,
-                              message_thread_id=message_thread_id, name=name)
-
-    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None,
-                           message_thread_id=None, **_):
-        res = await self._ok("sendMessage", chat_id=chat_id, text=text, parse_mode=parse_mode,
-                             message_thread_id=message_thread_id)
-        return SimpleNamespace(message_id=int(res.get("message_id") or 0))
+# Адаптер Bot API живёт в notify_topics: им же шлют фоновые уведомления.
+TopicApiError = T.TopicApiError
+ApiBot = T.ApiBot
 
 
 async def _dm_topics_available(call) -> bool | None:
