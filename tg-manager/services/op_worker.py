@@ -230,7 +230,7 @@ async def _journal_write(
             # работать сессией с уже снятой арендой — AUTH_KEY_DUPLICATED),
             # но и молчать о потерянной отметке нельзя.
             _note_protective_write_cancelled(
-                where or "journal", log_ctx,
+                where or "journal", "",
                 "отметка о сделанной цели потеряна, повторный прогон сделает "
                 "её второй раз")
             raise
@@ -238,11 +238,10 @@ async def _journal_write(
             last = e
             if attempt == 1:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
-    report_error(last, extra={"context": f"op_worker_journal_write{log_ctx}",
-                              "query": query[:100]})
+    report_error(last, redact_details=True)
     log.error(
-        "op_worker: отметка в журнале целей не записалась%s (%s) — повторный "
-        "прогон может сделать эту цель второй раз", log_ctx, last,
+        "op_worker: отметка в журнале целей не записалась — повторный "
+        "прогон может сделать эту цель второй раз",
     )
     _reliability_metric("infragram_journal_write_failures_total", where=where or "journal")
     return "ERROR"
@@ -277,7 +276,7 @@ async def _journal_writemany(
             return await pool.executemany(query, _rows) or "INSERT"
         except asyncio.CancelledError:
             _note_protective_write_cancelled(
-                where or "journal", log_ctx,
+                where or "journal", "",
                 f"пачка из {len(_rows)} отметок потеряна, повторный прогон "
                 "сделает эти цели второй раз")
             raise
@@ -285,12 +284,10 @@ async def _journal_writemany(
             last = e
             if attempt == 1:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
-    report_error(last, extra={"context": f"op_worker_journal_writemany{log_ctx}",
-                              "query": query[:100]})
+    report_error(last, redact_details=True)
     log.error(
-        "op_worker: пачка отметок в журнале целей не записалась%s (%d строк, %s) "
-        "— повторный прогон может сделать эти цели второй раз",
-        log_ctx, len(_rows), last,
+        "op_worker: пачка отметок в журнале целей не записалась (%d строк) "
+        "— повторный прогон может сделать эти цели второй раз", len(_rows),
     )
     _reliability_metric("infragram_journal_write_failures_total",
                         where=where or "journal_batch")
@@ -491,14 +488,14 @@ async def _journal_fetch(
             last = e
             if attempt == 1:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
-    report_error(last, extra={"context": f"op_worker_journal{log_ctx}"})
+    report_error(last, redact_details=True)
     log.error(
-        "op_worker: журнал целей не прочитался%s (%s) — операция уйдёт на "
-        "повтор, иначе повторила бы уже сделанное", log_ctx, last,
+        "op_worker: журнал целей не прочитался — операция уйдёт на "
+        "повтор, иначе повторила бы уже сделанное",
     )
     _reliability_metric("infragram_journal_read_failures_total", where=where or "journal")
     raise JournalUnreadable(
-        "журнал целей недоступен, прогон отложен до повтора") from last
+        "журнал целей недоступен, прогон отложен до повтора") from None
 
 
 async def _safe_fetchval(pool: asyncpg.Pool, query: str, *args, log_ctx: str = ""):
@@ -9727,16 +9724,16 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
                 "строка успеха потеряна, следующая попытка сделает эту цель "
                 "второй раз")
             raise
-        except Exception as exc:
+        except Exception:
             if _attempt == 1:
                 log.warning(
-                    "журнал op=%s: строка успеха для %r не записана (%s), повторяю",
-                    op_id, target, str(exc)[:120])
+                    "журнал op=%s шаг=%s: строка успеха не записана, повторяю",
+                    op_id, step_num)
                 await asyncio.sleep(0.3)
                 continue
             log.error(
-                "журнал op=%s: СТРОКА УСПЕХА ПОТЕРЯНА для %r — следующая "
-                "попытка сделает эту цель второй раз", op_id, target)
+                "журнал op=%s шаг=%s: СТРОКА УСПЕХА ПОТЕРЯНА — следующая "
+                "попытка сделает эту цель второй раз", op_id, step_num)
             _reliability_metric("infragram_journal_write_failures_total")
             return False
     return False
