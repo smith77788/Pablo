@@ -323,6 +323,24 @@ function refShare() {
   try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(REF_LINK, 'Ссылка скопирована'); }
 }
 
+// Первое действие: короткий выбор вместо одного инвайта — инвайту нужна
+// собранная аудитория и своя группа, у новичка их нет.
+function _onboardFirstList() {
+  return [
+    {value:'openWarmup',     label:'🔥 Прогреть аккаунт',    sub:'Безопасный старт: аккаунт ведёт себя как живой, первый день — сегодня'},
+    {value:'openParser',     label:'🎯 Собрать аудиторию',   sub:'Участники группы или канала конкурента — база для инвайта и рассылки'},
+    {value:'openMassInvite', label:'📨 Пригласить в группу', sub:'Если аудитория уже собрана'},
+  ];
+}
+
+// Магазин открывается в чате с ботом: туда проще прислать ссылку на канал или фото прайса.
+function openShopInBot() {
+  const u = (window._botUsername||'').replace(/^@/,'');
+  if (!u) { toast('Откройте чат с ботом и отправьте /shop'); return; }
+  const url = `https://t.me/${u}?start=sell`;
+  try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(url, 'Ссылка скопирована'); }
+}
+
 function refRenderList() {
   // Три состояния, а показывали два: ждали 'paid', который сервер не отдавал
   // никогда, и оплативший реферал выглядел как просто зарегистрированный.

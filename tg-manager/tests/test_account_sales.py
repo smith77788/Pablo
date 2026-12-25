@@ -316,7 +316,12 @@ def test_дожим_и_напоминания_не_пишут_первыми_с_
     src = _read("services/bot_sales_persona.py")
     i = src.index("async def list_followup_due")
     assert "JOIN managed_bots" in src[i:i + 1500]
-    assert "JOIN managed_bots" in _read("services/sales_repeat.py")
+    # Повторные продажи берут точки из sales_points: там боты и магазины Infragram
+    # (ключи положительные), а менеджера аккаунта с отрицательным ключом нет.
+    from services import sales_points
+    assert "JOIN {sales_points.SQL} mb ON mb.bot_id = o.bot_id" in _read("services/sales_repeat.py")
+    assert "FROM managed_bots" in sales_points.SQL and "account" not in sales_points.SQL
+    assert sales_points.shop_key(1) > 0
 
 
 def test_экран_назначает_менеджера_аккаунту():

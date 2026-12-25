@@ -621,6 +621,16 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
     dp.include_router(inline_crm_handler.router)
+    from bot.handlers import sales_group_card as sales_group_card_handler
+    dp.include_router(sales_group_card_handler.router)
+    from bot.handlers import sales_shop as sales_shop_handler
+    dp.include_router(sales_shop_handler.router)
+    from bot.handlers import sales_forgotten as sales_forgotten_handler
+    dp.include_router(sales_forgotten_handler.router)
+    from bot.handlers import pay_check as pay_check_handler
+    dp.include_router(pay_check_handler.router)
+    from bot.handlers import sales_secret as sales_secret_handler
+    dp.include_router(sales_secret_handler.router)
     # Вопрос-приглашение сообщества: ссылка /start cbq_<токен> раньше общего /start.
     from bot.handlers import community_live_handler
     dp.include_router(community_live_handler.guest_router)

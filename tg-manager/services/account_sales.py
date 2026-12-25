@@ -672,7 +672,9 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
     Отвечать клиенту владелец будет прямо с аккаунта, кнопки «ответить ботом»
     здесь не нужны."""
     from services.logger import log_exc_swallow
-    if not (res.get("handoff") or (res.get("order_confirmed") and res.get("order_id"))):
+    from services.sales_desk import KIND_HEAD, order_event
+    event_kind = order_event(res)
+    if not (res.get("handoff") or event_kind):
         return
     try:
         from database import db
@@ -718,16 +720,18 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
                                        project=sales_desk.deal_project(
                                            account_key(account_id), int(customer),
                                            f"{who} · аккаунт"))
-        if res.get("order_confirmed") and res.get("order_id"):
-            msg = ("🛒 <b>Новый заказ</b>\n" + head + f"\n<i>ID: {customer}</i>\n\n" +
+        if event_kind:
+            msg = (f"<b>{KIND_HEAD[event_kind]}</b>\n" + head + f"\n<i>ID: {customer}</i>\n\n" +
                    html.escape((res.get("order_summary") or "")[:1500]))
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
-                                       dedup_key=f"acc_sales_order:{int(res['order_id'])}",
+                                       dedup_key=f"acc_sales_order:{int(res['order_id'])}" + (
+                                           f":{event_kind}:{time.time_ns()}"
+                                           if event_kind != "order" else ""),
                                        project=sales_desk.deal_project(
                                            account_key(account_id), int(customer),
                                            f"{who} · аккаунт"))
-            from services import sales_desk
-            await sales_desk.order_to_crm(pool, int(owner_id), int(res["order_id"]))
+            if event_kind != "cancelled":
+                await sales_desk.order_to_crm(pool, int(owner_id), int(res["order_id"]))
     except Exception:
         log_exc_swallow(log, f"account_sales: уведомление владельцу acc={account_id}")
 

@@ -118,6 +118,10 @@
    "kind": "bot_command",
    "title": "/forget"
   },
+  "bot_cmd:/forgotten": {
+   "kind": "bot_command",
+   "title": "/forgotten"
+  },
   "bot_cmd:/gifts": {
    "kind": "bot_command",
    "title": "/gifts"
@@ -293,6 +297,10 @@
   "bot_cmd:/seller": {
    "kind": "bot_command",
    "title": "/seller"
+  },
+  "bot_cmd:/shop": {
+   "kind": "bot_command",
+   "title": "/shop"
   },
   "bot_cmd:/site": {
    "kind": "bot_command",

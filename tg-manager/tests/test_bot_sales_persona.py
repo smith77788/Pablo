@@ -671,9 +671,9 @@ def test_delivery_promo_postgres():
                     pool, BOT, OWN, CHAT, "ул. Ленина, 5, кв. 3", name="П")
                 assert r.get("order_confirmed") and "Адрес: ул. Ленина, 5" in r["order_summary"]
             o = (await bsp.list_orders(pool, OWN, bot_id=BOT))[0]
-            # 2×1000 = 2000, скидка 10% = 200, итог 1800
+            # 2×1000 = 2000, скидка 10% = 200, доставка курьером 500 — итог 2300
             assert o["discount_cents"] == 200, o["discount_cents"]
-            assert o["total_cents"] == 1800 and o["promo_code"] == "SALE10"
+            assert o["total_cents"] == 2300 and o["promo_code"] == "SALE10"
             assert o["status"] == "confirmed"
             assert await bsp.delete_delivery(pool, dlv["id"], OWN) is True
             assert await bsp.delete_promo(pool, promo["id"], OWN) is True

@@ -7,6 +7,18 @@ import asyncpg
 import pytest
 
 
+async def _heartbeat_until_free(w, aid):
+    """Такты heartbeat, пока бронь не снята. Проверке брони отведено 0,2 с:
+    не успела на медленной машине, значит по замыслу бронь остаётся до
+    следующего такта. Продлевать её нельзя ни на одном из них."""
+    for _ in range(50):
+        assert await w.renew_leases() == 0
+        if not await w.accounts_busy_now([aid]):
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail("брошенная бронь так и не снята")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("commit", ["none", "ours", "foreign"])
 @pytest.mark.parametrize("route", ["single", "batch", "shared"])
@@ -85,14 +97,15 @@ async def test_cancelled_provisional_is_not_renewed_or_released(monkeypatch, com
                     "UPDATE tg_accounts SET op_lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
                     aid,
                 )
-                assert await w.renew_leases() == 0
-                assert not await w.accounts_busy_now([aid])
+                await _heartbeat_until_free(w, aid)
             elif commit == "foreign":
                 assert before[1] == "fixture-other"
-                assert not await w.accounts_busy_now([aid])
+                await _heartbeat_until_free(w, aid)
+                assert await state() == before
             else:
                 assert before == (False, None, None)
-                assert not await w.accounts_busy_now([aid])
+                await _heartbeat_until_free(w, aid)
+                assert await state() == before
         finally:
             resume.set()
             async with w._accounts_lock:
@@ -254,7 +267,7 @@ async def test_lost_claim_reply_is_reconciled_without_renewal(monkeypatch, commi
                 await pool.execute("""
                     UPDATE tg_accounts SET op_lease_until=now()-interval '1 second' WHERE id=$1
                 """, aid)
-                assert await w.renew_leases() == 0
+            await _heartbeat_until_free(w, aid)
             assert aid not in w._daily_provisional_leases
             assert await attempt(aid) == [aid]
             if route == "single":

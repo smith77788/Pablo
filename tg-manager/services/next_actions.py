@@ -231,15 +231,15 @@ def build_suggestions(state: dict) -> list[dict]:
         if not state.get("bots", 0):
             s.append(
                 {
-                    "id": "add_first_bot",
+                    "id": "open_first_shop",
                     "priority": 100,
-                    "icon": "🤖",
-                    "title": "Подключите своего бота",
-                    "reason": "Вставьте токен от @BotFather — ИИ-менеджер начнёт "
-                    "отвечать клиентам и принимать заказы.",
-                    "cta": "Подключить бота",
+                    "icon": "🛍",
+                    "title": "Откройте магазин из своего канала",
+                    "reason": "Пришлите боту ссылку на канал или прайс: витрина соберётся сама, "
+                    "свой бот не нужен.",
+                    "cta": "Открыть магазин",
                     "nav": "bots",
-                    "fn": "openBotAddModal",
+                    "fn": "openShopInBot",
                 }
             )
     elif acc == 0:
