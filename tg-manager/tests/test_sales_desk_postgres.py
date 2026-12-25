@@ -48,7 +48,12 @@ def test_передача_сообщения_возврат_и_напомина�
     from services import bot_sales_persona as bsp
     from services import sales_desk as sd
 
+    from tests.test_private_crm_egress import no_providers
+    external_calls = no_providers(monkeypatch)
+    actual_completion = bsp._run_completion
+    completions = []
     async def _fake(persona, messages):
+        completions.append("synthetic_local")
         return "Конечно, расскажу", {"providers": ["x"], "provider": "x", "model": "m",
                                      "errors": [], "latency_ms": 1}
     monkeypatch.setattr(bsp, "_run_completion", _fake)
@@ -68,13 +73,26 @@ def test_передача_сообщения_возврат_и_напомина�
             # Молчать, пока никто не взял, значило бы оставить клиента без
             # ответа вовсе.
             r2 = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "я жду, ответьте")
-            assert not r2["silent"] and r2["reply"], "без взявшего человека бот обязан ответить"
-            assert r2["forward_to_staff"], "сообщение не ушло человеку"
+            # Ожидание без назначенного человека: локальный ответ и
+            # пересылка в пульт, а не ложное молчание после передачи.
+            assert not r2["silent"] and r2["forward_to_staff"] and r2["reply"]
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
-            assert {"role": "user", "content": "я жду, ответьте"} in hist, \
-                "сообщение при передаче не пропадает"
+            assert d["handed_off"] and d["assigned_user_id"] is None
+            assert hist[-2:] == [{"role": "user", "content": "я жду, ответьте"},
+                                 {"role": "assistant", "content": r2["reply"]}]
+            assert completions == ["synthetic_local"]
 
+            # Без локальной модели сообщение всё равно сохраняется и
+            # передаётся человеку; ни одного обращения к провайдеру.
+            monkeypatch.setattr(bsp, "_run_completion", actual_completion)
+            unavailable = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "у меня ещё один вопрос")
+            assert unavailable["silent"] and unavailable["forward_to_staff"]
+            assert not unavailable["reply"] and not external_calls
+            d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
+            hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
+            assert hist[-1] == {"role": "user", "content": "у меня ещё один вопрос"}
+            monkeypatch.setattr(bsp, "_run_completion", _fake)
             # А как только человек ВЗЯЛ диалог, бот молчит: говорить поверх
             # живого оператора нельзя, но сообщение ему всё равно уходит.
             await pool.execute("UPDATE bot_sales_dialogs SET assigned_user_id=$2 WHERE id=$1",
@@ -85,6 +103,7 @@ def test_передача_сообщения_возврат_и_напомина�
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
             assert hist[-1] == {"role": "user", "content": "и ещё вопрос"}, \
                 "сообщение при передаче не пропадает"
+            assert completions == ["synthetic_local"] and not external_calls
 
             # 10 минут без ответа → напоминание, один раз
             await pool.execute("UPDATE bot_sales_dialogs SET handed_off_at=now() - "
@@ -95,10 +114,17 @@ def test_передача_сообщения_возврат_и_напомина�
             assert not [x for x in await sd.due_reminders(pool) if x["owner_id"] == _OWNER]
 
             # Ответ человека: в историю, и диалог остаётся у человека
-            await sd.on_staff_reply(pool, _BOT, 501, "Здравствуйте, я Анна")
+            await sd.on_staff_reply(pool, _BOT, 501, "Здравствуйте, я Анна", _OWNER)
             d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
             hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
             assert hist[-1]["role"] == "assistant" and d["handed_off"]
+            assert d["assigned_user_id"] == _OWNER
+            r_assigned = await bsp.handle_incoming(pool, _BOT, _OWNER, 501, "вопрос оператору")
+            assert r_assigned["silent"] and r_assigned["forward_to_staff"]
+            assert completions == ["synthetic_local"] and not external_calls
+            d = await bsp.get_or_create_dialog(pool, _BOT, 501, _OWNER, p["id"])
+            hist = d["history"] if isinstance(d["history"], list) else json.loads(d["history"])
+            assert hist[-1] == {"role": "user", "content": "вопрос оператору"}
 
             # Чужой владелец вернуть не может, свой — может
             assert not await sd.return_to_bot(pool, _OTHER, _BOT, 501)

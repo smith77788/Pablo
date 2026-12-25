@@ -234,7 +234,10 @@ def test_finished_operation_starts_matching_flow_once_per_op():
     run = pool.runs[0]
     assert run[3] == "operation" and run[4] == 70
     ctx = json.loads(run[8])
-    assert ctx["event"]["op_name"] == "Инвайт в клуб"
+    assert "Инвайт в клуб" not in json.dumps(ctx, ensure_ascii=False)
+    assert "FloodWait" not in json.dumps(ctx)
+    assert ctx["event"]["op_name"] == "Массовый инвайт участников в группы"
+    assert ctx["operation_privacy_version"] == 1
     assert ctx["event"]["status_ru"] == "с ошибкой" and ctx["event"]["done"] == 3
     assert pool.ops_args[2] == 500 and pool.ops_args[3] == 1000
     assert pool.cursor_writes == [1000]

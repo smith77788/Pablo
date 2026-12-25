@@ -43,7 +43,6 @@ _RUNS_PER_WINDOW = 60
 _WINDOW_MIN = 10
 _LOG_MAX = 300
 _NODE_OUT_MAX = 4000
-_HTTP_MAX_BODY = 64 * 1024
 
 
 def _as_dict(raw) -> dict:
@@ -292,25 +291,29 @@ _OPS_BATCH = 200
 
 
 def operation_ctx(op: dict) -> dict:
-    """Данные прогона от завершённой операции."""
+    """Typed operation receipt only; raw label/error stay in the owner journal."""
     try:
         from services.operation_bus import OP_REGISTRY
-    except Exception:  # реестр недоступен — подпись из названия операции
+    except Exception:
         OP_REGISTRY = {}
-    meta = OP_REGISTRY.get(op.get("op_type") or "") or {}
-    status = str(op.get("status") or "")
+    op_type = op.get("op_type")
+    meta = OP_REGISTRY.get(op_type) if isinstance(op_type, str) else None
+    status = op.get("status")
+    status = status if isinstance(status, str) and status in fe.OP_STATUS_RU else ""
     data = {
         "op_id": op.get("id"),
-        "op_type": op.get("op_type") or "",
-        "op_name": (str(op.get("label") or "").strip()[:80]
-                    or meta.get("description") or "операция"),
+        "op_type": op_type if meta else "",
+        "op_name": (meta or {}).get("description") or "операция",
         "status": status,
-        "status_ru": fe.OP_STATUS_RU.get(status, status),
+        "status_ru": fe.OP_STATUS_RU.get(status, "итог неизвестен"),
         "done": int(op.get("done_items") or 0),
         "total": int(op.get("total_items") or 0),
-        "error": str(op.get("error_msg") or "")[:500],
+        "error": ("Подробности в журнале операции."
+                  if status in ("failed", "partial", "cancelled") else ""),
     }
-    return initial_ctx("operation.finished", data)
+    ctx = initial_ctx("operation.finished", data)
+    ctx["operation_privacy_version"] = 1
+    return ctx
 
 
 async def _ops_cursor(pool) -> int | None:
@@ -351,9 +354,8 @@ async def scan_operations(pool, now_ms: int | None = None) -> int:
         d = dict(r)
         d["graph"] = _as_dict(d["graph"])
         by_owner.setdefault(d["owner_id"], []).append(d)
-    from services import op_status
     ops = await pool.fetch(
-        f"""SELECT id, owner_id, op_type, status, label, done_items, total_items, {op_status.sql_error_reason()} AS error_msg,
+        """SELECT id, owner_id, op_type, status, done_items, total_items,
                   (extract(epoch FROM finished_at) * 1000)::bigint AS fin_ms
              FROM operation_queue
             WHERE owner_id = ANY($1::bigint[])
@@ -447,9 +449,21 @@ def _person(ctx: dict) -> tuple[int, int]:
     return bot_id, chat_id
 
 
+_LEGACY_OPERATION_PRIVACY = "Запуск требует проверки приватности: старые данные операции сохранены в истории"
+
+
+def _operation_context_allowed(run: dict, ctx: dict) -> bool:
+    if run.get("trigger_kind") != "operation" and ctx.get("event_type") != "operation.finished":
+        return True
+    version = ctx.get("operation_privacy_version")
+    return type(version) is int and version == 1
+
+
 async def run_node(pool, http, main_bot, run: dict, node: dict, ctx: dict
                    ) -> tuple[str, dict, datetime | None]:
     """Исполнить узел: (выход, его данные, «не раньше» для следующих)."""
+    if not _operation_context_allowed(run, ctx):
+        raise NodeError(_LEGACY_OPERATION_PRIVACY)
     t = node["type"]
     p = node.get("params") or {}
     owner = int(run["owner_id"])
@@ -663,39 +677,10 @@ async def repeat_operation(pool, owner: int, op_id: int) -> int:
 
 
 async def _http(http, p: dict, ctx: dict) -> dict:
-    import aiohttp
-
-    from services.security import guarded_session, resolve_url_is_public
-    url = fe.render(p.get("url") or "", ctx).strip()
-    if not url.startswith(("https://", "http://")):
-        raise NodeError("адрес запроса должен начинаться с https://")
-    if not await resolve_url_is_public(url):
-        raise NodeError("адрес внутренний или не найден: запросы во внутренние сети запрещены")
-    if http is None:
-        raise NodeError("нет сетевого соединения")
-    method = "GET" if p.get("method") == "GET" else "POST"
-    kw: dict[str, Any] = {"timeout": aiohttp.ClientTimeout(total=10), "allow_redirects": False}
-    if method == "POST":
-        body = fe.render(p.get("body") or "", ctx)
-        try:
-            kw["json"] = json.loads(body) if body.strip() else {}
-        except ValueError:
-            kw["data"] = body.encode("utf-8")
-            kw["headers"] = {"Content-Type": "text/plain; charset=utf-8"}
-    try:
-        async with guarded_session(http) as safe, safe.request(method, url, **kw) as resp:
-            raw = await resp.content.read(_HTTP_MAX_BODY)
-            status = resp.status
-    except Exception:
-        raise NodeError("сервис не ответил (сеть или тайм-аут 10 с)") from None
-    text = raw.decode("utf-8", "replace")
-    try:
-        parsed: Any = json.loads(text) if text.strip() else None
-    except ValueError:
-        parsed = text[:2000]
-    if not 200 <= status < 300:
-        raise NodeError(f"сервис ответил кодом {status}")
-    return {"status": status, "body": _small(parsed)}
+    # An arbitrary HTTP recipient can be a model provider. A configured URL
+    # is not a verified data-processing boundary; refuse before rendering,
+    # DNS, constructing a session or accessing any context.
+    raise NodeError("HTTP-запрос недоступен: внешняя передача не подтверждена правилами приватности")
 
 
 # ── Ведение прогона ─────────────────────────────────────────────────────────
@@ -730,11 +715,16 @@ async def advance(pool, http, main_bot, run: dict, *, budget: int = 60) -> None:
     ctx = _as_dict(run.get("ctx"))
     nlog = _as_list(run.get("node_log"))
     steps = int(run.get("steps") or 0)
-    if run.get("flow_name") is None:
+    permitted = _operation_context_allowed(run, ctx)
+    if permitted and run.get("flow_name") is None:
         run["flow_name"] = await pool.fetchval(
-            "SELECT name FROM flow_definitions WHERE id=$1", run["flow_id"]) or ""
-    status, error = "running", None
-    for _ in range(budget):
+            "SELECT name FROM flow_definitions WHERE id=$1 AND owner_id=$2",
+            run["flow_id"], run["owner_id"]) or ""
+    status, error = ("running", None) if permitted else ("failed", _LEGACY_OPERATION_PRIVACY)
+    # Old receipts may already contain copied private values in vars/nodes.
+    # Preserve the owner journal and pending queue, but retire the run without
+    # interpreting any node or following error edges.
+    for _ in range(budget if permitted else 0):
         i = _ready_index(queue, _now())
         if i is None:
             break
@@ -805,14 +795,15 @@ async def _alert_failure(pool, main_bot, run: dict, error: str) -> None:
         earlier = await pool.fetchval(
             """SELECT 1 FROM flow_runs
                 WHERE flow_id=$1 AND id<>$2 AND status='failed' AND NOT is_test AND steps>0
-                  AND finished_at > now() - make_interval(mins => $3)""",
-            run["flow_id"], run["id"], _ALERT_EVERY_MIN)
+                  AND finished_at > now() - make_interval(mins => $3)
+                  AND owner_id=$4""",
+            run["flow_id"], run["id"], _ALERT_EVERY_MIN, int(run["owner_id"]))
         if earlier:
             return
         from database import db
-        name = html.escape(str(run.get("flow_name") or "цепочка"))
-        card = (f"⚠️ Цепочка <b>{name}</b> остановилась с ошибкой\n"
-                f"{html.escape(str(error)[:400])}\n"
+        # The owner may route op_complete to a group. Do not embed a raw
+        # title or exception in that notification; the owner has the journal.
+        card = ("⚠️ Одна из цепочек остановилась с ошибкой\n"
                 "Подробности — в «🧩 Конструкторе», в истории её запусков.")
         await db.notify_if_enabled(pool, main_bot, int(run["owner_id"]), "op_complete", card,
                                    dedup_key=f"flow_fail:{run['flow_id']}")

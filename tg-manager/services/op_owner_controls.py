@@ -27,6 +27,13 @@ from services import op_status
 log = logging.getLogger(__name__)
 
 
+def panel_failure_message(may_write: bool) -> str:
+    """A failed readback is not proof that the control had no effect."""
+    if may_write:
+        return "Не удалось подтвердить результат. Обновите экран и проверьте состояние перед повтором."
+    return "Не удалось загрузить экран. Обновите его."
+
+
 def _count(result) -> int:
     tail = str(result or "").rsplit(" ", 1)[-1]
     return int(tail) if tail.isdigit() else 0

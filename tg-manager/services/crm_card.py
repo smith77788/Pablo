@@ -6,8 +6,9 @@
 факты из переписки. Здесь сделка читается первой (от неё зависят факты из
 переписки), а остальное — одновременно. Набор полей ответа тот же.
 
-ПРАВИЛА. Каждая часть, кроме сделки и ленты, fail-soft: её сбой пишется в
-лог, а карточка открывается без этого блока, как и раньше.
+ПРАВИЛА. Каждая часть, кроме сделки и ленты, fail-soft: в лог идёт только
+фиксированная отметка о сбое без текста исключения и данных клиента,
+а карточка открывается без этого блока, как и раньше.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ async def _history(pool, uid, cid, crm):
         from services.contacts_hub.crm_engine import get_stage_history
         return {"history": await get_stage_history(pool, uid, cid) if crm else []}
     except Exception:
-        log.warning("uch_crm_get: история этапов недоступна", exc_info=True)
+        log.warning("uch_crm_get: история этапов недоступна")
         return {"history": []}
 
 
@@ -33,7 +34,7 @@ async def _promises(pool, uid, cid):
         out["promises"] = await list_for_contact(pool, uid, cid)
         out["wishes"] = await list_wishes(pool, uid, cid)
     except Exception:
-        log.warning("uch_crm_get: обещания недоступны", exc_info=True)
+        log.warning("uch_crm_get: обещания недоступны")
         out["promises"] = []
     return out
 
@@ -46,7 +47,7 @@ async def _pacts(pool, uid, cid):
         out["pact_send"] = deal_pacts.send_enabled()
         out["pact_word"] = (await pact_reputation.safe_for_owner(pool, uid) or {}).get("line")
     except Exception:
-        log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
+        log.warning("uch_crm_get: договорённости недоступны")
         out["pacts"] = []
     return out
 
@@ -63,7 +64,7 @@ async def _shared_profile(pool, uid, cid):
             return {"shared_profile": None}
         return {"shared_profile": await client_profile.shared_with(pool, uid, int(tg)) or None}
     except Exception:
-        log.warning("uch_crm_get: профиль клиента недоступен", exc_info=True)
+        log.warning("uch_crm_get: профиль клиента недоступен")
         return {"shared_profile": None}
 
 
@@ -73,7 +74,7 @@ async def _economics(pool, uid, cid):
         eco = await economics(pool, uid, cid)
         return {"economics": eco} if eco and eco.get("losing") else {}
     except Exception:
-        log.warning("uch_crm_get: расчёт клиента недоступен", exc_info=True)
+        log.warning("uch_crm_get: расчёт клиента недоступен")
         return {}
 
 
@@ -83,7 +84,7 @@ async def _from_chat(pool, uid, cid, crm):
         ev = await crm_evidence.for_contact(pool, uid, cid, crm)
         return {"from_chat": ev} if ev and (ev.get("facts") or ev.get("suggestion")) else {}
     except Exception:
-        log.warning("uch_crm_get: разбор переписки недоступен", exc_info=True)
+        log.warning("uch_crm_get: разбор переписки недоступен")
         return {}
 
 

@@ -531,7 +531,22 @@ def describe_tg_error(desc: str) -> str:
         return "без изменений"
     if "photo" in d and ("invalid" in d or "crop" in d):
         return "Telegram не принял картинку аватара"
-    return desc[:200] if desc else "ошибка Telegram"
+    # The Bot API's description can contain private input, URLs or credentials.
+    # Preserve known local explanations verbatim; never reflect unknown text.
+    if desc in (
+        "Неизвестен итог отправки Telegram",
+        "ссылка на загруженный аватар неверна — загрузите картинку заново",
+        "загруженный аватар больше не хранится — загрузите картинку заново",
+        "раздел ещё не создан",
+        "раздел для навигации ещё не создан",
+        "раздел уже создаётся другим прогоном или создание было прервано",
+        "сообщение уже публикуется другим прогоном или публикация была прервана",
+        "нет вариантов отправки",
+        "не удалось поставить аватар",
+        "Настройки охраны недоступны для этого сообщества",
+    ):
+        return desc
+    return "Telegram вернул ошибку без доступного безопасного описания" if desc else "ошибка Telegram"
 
 
 async def inspect_chat(tg, chat_id: int | str, bot_id: int) -> dict[str, Any]:
@@ -596,8 +611,7 @@ async def _note_item(hooks: "Hooks", step: int, target: str, result: str, note: 
         await hooks.item(int(step), str(target)[:200],
                          _ITEM_JOURNAL.get(result, result), str(note or "")[:300])
     except Exception:  # noqa: BLE001 - журнал не важнее самого развёртывания
-        log.warning("community journal step=%s target=%s: запись не прошла", step, target,
-                    exc_info=True)
+        log.warning("community journal: запись не прошла")
 
 
 async def _claim(pool, community_id: int, it: Item, op_id: int) -> bool:
@@ -729,14 +743,14 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
                           thread_id=row.get("tg_thread_id"), message_id=row.get("tg_message_id"))
             report.append({"key": it.key, "label": it.label, "result": "failed", "note": msg})
             await _note_item(hooks, _step, it.label or it.key, "failed", msg)
-            log.warning("community_deploy op=%s item=%s: %s", op_id, it.key, e.description)
+            log.warning("community_deploy op=%s step=%s: %s", op_id, _step, msg)
         except Exception as e:  # noqa: BLE001 - один элемент не роняет весь прогон
             failed += 1
             report.append({"key": it.key, "label": it.label, "result": "failed",
                            "note": "внутренняя ошибка: " + type(e).__name__})
             await _note_item(hooks, _step, it.label or it.key, "failed",
                              "внутренняя ошибка: " + type(e).__name__)
-            log.exception("community_deploy op=%s item=%s", op_id, it.key)
+            log.warning("community_deploy op=%s step=%s: внутренняя ошибка", op_id, _step)
         await hooks.progress(done + failed)
         await hooks.pause(random.uniform(*_PAUSE))
 
@@ -869,7 +883,7 @@ async def _apply_item(pool, tg, it: Item, *, com, cfg, chat_id: int, ledger, thr
                                     thread_id=threads[s["key"]], pin=it.data.get("pin"), row=row,
                                     op_id=op_id, hooks=hooks, markup={"inline_keyboard": buttons[:40]})
     if it.kind == "moderation":
-        await apply_moderation(pool, owner_id, chat_id, cfg, title=cfg["group"]["title"])
+        await apply_moderation(pool, owner_id, chat_id, cfg, community_id=cid, title=cfg["group"]["title"])
         await _record(pool, cid, it.key, it.kind, h=it.hash, op_id=op_id)
         return "приветствие и модерация включены в «Охране чатов»"
     if it.kind == "commands":
@@ -988,31 +1002,66 @@ async def _apply_message(pool, tg, *, cid, chat_id, key, h, text, thread_id, pin
     return "опубликовано"
 
 
-async def apply_moderation(pool, owner_id: int, chat_id: int, cfg: dict[str, Any], *, title: str = "") -> dict:
-    """Приветствие и модерация → настройки «Охраны чатов» этой группы."""
-    from services import chat_guard
-    await chat_guard.register_chat(pool, owner_id, chat_id, title=title or "")
-    from services import community_welcome as cw
+class ModerationScopeDenied(TgError):
+    def __init__(self):
+        super().__init__("Настройки охраны недоступны для этого сообщества")
+
+
+async def _apply_moderation_connection(conn, owner_id: int, community_id: int, chat_id: int,
+                                       cfg: dict[str, Any], *, title: str) -> dict:
+    """Resolve links and update the guard only within the exact owned community."""
+    from services import chat_guard, community_welcome as cw
+    com = await conn.fetchrow(
+        "SELECT id, chat_info FROM cb_communities WHERE id=$1 AND owner_id=$2 "
+        "AND tg_chat_id=$3 AND status<>'archived' FOR UPDATE", community_id, owner_id, chat_id)
+    if not com:
+        raise ModerationScopeDenied()
     w = cw.normalize(cfg.get("welcome") or {})
-    settings = None
     html_text = cw.render_html(w) if w["enabled"] else ""
+    changes = {"welcome_text": html_text or None, "welcome_buttons": []}
     if html_text:
-        # Приветствие из полей конструктора: требования выделены, кнопки ведут
-        # в разделы-темы этой группы (адреса тем — из журнала развёртывания).
-        com = await community_by_chat(pool, chat_id)
-        threads = await section_threads(pool, com["id"]) if com else {}
-        username = ((com or {}).get("chat_info") or {}).get("username") or ""
-        buttons = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username)
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", html_text)
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_buttons", buttons)
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_ttl", int(w.get("ttl") or 0))
-    else:
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", None)
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_buttons", [])
-    for k, v in (cfg.get("moderation") or {}).items():
-        if k in chat_guard.DEFAULT_SETTINGS:
-            settings = await chat_guard.set_setting(pool, chat_id, k, v)
-    return settings or {}
+        threads = await section_threads(conn, community_id)
+        username = (_jsonb(com["chat_info"]) or {}).get("username") or ""
+        changes["welcome_buttons"] = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username)
+        changes["welcome_ttl"] = int(w.get("ttl") or 0)
+    changes.update({k: v for k, v in (cfg.get("moderation") or {}).items()
+                    if k in ct.MODERATION_KEYS and k in chat_guard.DEFAULT_SETTINGS})
+    # The guard is globally unique by chat_id. The owner predicate must be in
+    # the conflict UPDATE itself, not a prior check that can race an insertion.
+    # Patch individual keys atomically rather than overwriting another writer's
+    # complete settings snapshot. Nothing is changed on a foreign conflict.
+    result = await conn.fetchrow(
+        """INSERT INTO guard_chats(owner_id, chat_id, title, username, is_active, settings)
+           VALUES($1,$2,$3,'',TRUE,$4::jsonb || $5::jsonb)
+           ON CONFLICT(chat_id) DO UPDATE SET
+             is_active=TRUE,
+             title=COALESCE(NULLIF(EXCLUDED.title,''), guard_chats.title),
+             settings=$4::jsonb || CASE WHEN jsonb_typeof(guard_chats.settings)='object'
+                                        THEN guard_chats.settings ELSE '{}'::jsonb END || $5::jsonb,
+             updated_at=now()
+           WHERE guard_chats.owner_id=EXCLUDED.owner_id
+           RETURNING settings""",
+        owner_id, chat_id, title or "", json.dumps(chat_guard.DEFAULT_SETTINGS),
+        json.dumps(changes, ensure_ascii=False))
+    if not result:
+        raise ModerationScopeDenied()
+    return chat_guard.merge_settings(result["settings"])
+
+
+async def apply_moderation(pool, owner_id: int, chat_id: int, cfg: dict[str, Any],
+                           *, community_id: int, title: str = "") -> dict:
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            return await _apply_moderation_connection(conn, owner_id, community_id, chat_id, cfg, title=title)
+
+
+async def save_and_apply_moderation(pool, owner_id: int, community_id: int, chat_id: int,
+                                    cfg: dict[str, Any], *, title: str = "") -> dict:
+    """A refused guard write also rolls back the corresponding config change."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            cfg = await save_config(conn, owner_id, community_id, cfg)
+            return await _apply_moderation_connection(conn, owner_id, community_id, chat_id, cfg, title=title)
 
 
 # ── Публикации сообщества (операция community_publish) ──────────────────────
@@ -1346,7 +1395,7 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
             await pool.execute("DELETE FROM cb_club_invites WHERE club_id=$1 AND tg_user_id=$2",
                                club_id, m["tg_user_id"])
             failed += 1
-            log.warning("club invite club=%s user=%s: %s", club_id, m["tg_user_id"], e.description)
+            log.warning("community club invite step=%s: %s", _step, describe_tg_error(e.description))
             await _note_item(hooks, _step, _who, "failed",
                              "ссылка не создана: " + describe_tg_error(e.description))
             continue

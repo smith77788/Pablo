@@ -258,8 +258,11 @@ async def respond(pool: asyncpg.Pool, com: dict[str, Any], *, text: str, chat_id
         # Обратились напрямую, но в базе пусто — коротко и честно, один раз.
         if addressed:
             _mark(chat_id, user_id)
-            msg = ("🤖 В базе знаний сообщества по этому вопросу пока ничего нет. "
-                   "Можно спросить участников или уточнить вопрос.")
+            if res.get("found") and not res.get("ai"):
+                msg = "🤖 В базе есть подходящие материалы, но локальная модель сейчас недоступна."
+            else:
+                msg = ("🤖 В базе знаний сообщества по этому вопросу пока ничего нет. "
+                       "Можно спросить участников или уточнить вопрос.")
             return {"text": msg, "parts": [msg], "parse_mode": None}
         return None
     _mark(chat_id, user_id)

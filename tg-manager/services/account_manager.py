@@ -4916,7 +4916,7 @@ def effective_account_status(
     return normalized
 
 
-async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
+async def authorizations_snapshot(client, *, require_complete: bool = False) -> tuple[list[dict], int] | None:
     """Чужие авторизации и время создания НАШЕЙ — одним запросом.
 
     Время нашей нужно автозащите: Telegram не даёт закрывать чужие сеансы из
@@ -4950,16 +4950,28 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
 
     out: list[dict] = []
     own_created = 0
+    current_count = 0
+    seen: set[int] = set()
     for a in auths:
         if getattr(a, "current", False):
+            current_count += 1
             own_created = _ts(getattr(a, "date_created", 0))
             continue
+        raw_hash = getattr(a, "hash", 0)
         try:
-            h = int(getattr(a, "hash", 0) or 0)
+            h = int(raw_hash or 0)
         except (TypeError, ValueError):
+            if require_complete:
+                return None
             continue
+        if require_complete and (type(raw_hash) is not int or not -(2**63) <= h < 2**63 or h in seen):
+            return None
         if not h:
+            if require_complete:
+                return None
             continue
+        if require_complete:
+            seen.add(h)
         app = " ".join(str(x) for x in (getattr(a, "app_name", ""), getattr(a, "app_version", ""))
                        if x).strip()
         out.append({
@@ -4973,6 +4985,9 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
             "created": _ts(getattr(a, "date_created", 0)),
             "active": _ts(getattr(a, "date_active", 0)),
         })
+    # Owner-facing reads must not label an incomplete snapshot as a clear list.
+    if require_complete and current_count != 1:
+        return None
     return out, own_created
 
 

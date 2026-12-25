@@ -32,7 +32,7 @@ function _ibShowPaused(body, refreshFn) {
   // Do not paint private messages or mark them read off-screen. If the
   // operator returns via Back, offer retry instead of a permanent spinner.
   if (body.isConnected) body.innerHTML = '<div style="padding:16px" role="status">' +
-    'Загрузка приостановлена после выхода с экрана. ' +
+    'Загрузка прервана при выходе. ' +
     '<button class="btn btn-s" type="button" onclick="' + refreshFn + '">Обновить</button></div>';
 }
 function _ibEl(id) {
@@ -59,6 +59,18 @@ function _ibWhen(ts) {
 // открыть экран. Плитка с ждущими открывает сразу фильтр ждущих.
 var _ibWaitingCount = 0;
 let _ibBadgeAt = 0;
+function _ibValidateList(d, waiting, limit) {
+  const {threads,total,waiting:w,unread}=d||{};
+  if (![total,w,unread].every(n=>Number.isSafeInteger(n)&&n>=0)||w>total
+      || !Array.isArray(threads)||threads.length!==Math.min(waiting?w:total,limit)
+      || threads.some(t=>!Number.isSafeInteger(t?.peer_user_id)||t.peer_user_id<1
+        || !Array.isArray(t.channels)||t.channels.some(c=>!c||typeof c!=='object')))
+    throw Error('Недоступно');
+}
+function _ibBadge(d) {
+  _ibWaitingCount = d?.waiting || 0;
+  txt('m-inbox-cnt', !d ? 'Недоступно' : (_ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : '')));
+}
 async function loadInboxBadge() {
   if (Date.now() - _ibBadgeAt < 60e3) return;   // не чаще раза в минуту
   _ibBadgeAt = Date.now();
@@ -66,9 +78,9 @@ async function loadInboxBadge() {
   try {
     const d = await api('/api/miniapp/inbox?waiting=1&limit=1');
     if (epoch !== _ibListEpoch) { _ibBadgeAt = 0; return; }
-    _ibWaitingCount = Number(d.waiting || 0);
-    txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
-  } catch (_) { _ibBadgeAt = 0; }
+    _ibValidateList(d,true,1);
+    _ibBadge(d);
+  } catch (_) { _ibBadgeAt = 0; if (epoch === _ibListEpoch) _ibBadge(); }
 }
 
 // Вход из подсказки копайлота «N горячих ждут ответа» — сразу фильтр ждущих.
@@ -94,9 +106,8 @@ async function openInbox(waiting) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
       return;
     }
-    _ibRows = d.threads || [];
-    _ibWaitingCount = Number(d.waiting || 0);
-    txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
+    _ibValidateList(d,waitingOnly,100);
+    _ibBadge(d);
     let out = '<div class="seg" style="margin:8px 16px">' +
       '<div class="seg-opt' + (_ibWaiting ? '' : ' on') + '" role="button" tabindex="0" onclick="openInbox(false)">Все · ' + num(d.total || 0) + '</div>' +
       '<div class="seg-opt' + (_ibWaiting ? ' on' : '') + '" role="button" tabindex="0" onclick="openInbox(true)">⏳ Ждут ответа · ' + num(d.waiting || 0) + '</div>' +
@@ -104,24 +115,24 @@ async function openInbox(waiting) {
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
-    const _ibUnread = _ibRows.filter(function (t) { return Number(t.unread) > 0; });
+    const _ibUnread = d.threads.filter(function (t) { return Number(t.unread) > 0; });
     if (_ibUnread.length > 1) {
       out += '<div style="margin:0 16px 8px"><button class="btn btn-s" style="width:100%" onclick="inboxReadAll()">' +
         '👁 Прочитать все · ' + num(_ibUnread.length) + '</button></div>';
     }
-    if (_ibRows.length > 5 || _ibQuery) {
+    if (d.threads.length > 5 || _ibQuery) {
       out += '<div style="margin:0 16px 8px"><input id="ibSearch" class="inp" type="search" ' +
         'placeholder="🔍 Имя, ник или текст" value="' + esc(_ibQuery) + '" oninput="inboxFilter(this.value)" style="width:100%"></div>';
     }
-    if (!_ibRows.length) {
+    if (!d.threads.length) {
       out += empty('📥', _ibWaiting ? 'Все ответили' : 'Входящих пока нет',
-        'Сюда собираются ответы людей: на аккаунты с включённым слушателем, в Хранилище бизнес-аккаунта, в релей бота и ботам-продавцам.',
+        'Ответы из активных слушателей, Хранилища бизнес-аккаунта, релея и ботов-продавцов.',
         {label: '📇 К контактам', fn: 'openContacts()'});
       body.innerHTML = out;
       return;
     }
     out += '<div class="ib-split"><div class="ib-list"><div class="lst" style="margin:0 16px">';
-    out += _ibRows.map(function (t, i) {
+    out += d.threads.map(function (t, i) {
       const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
       const ch = (t.channels || []).map(function (c) {
         return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
@@ -140,9 +151,10 @@ async function openInbox(waiting) {
     }).join('');
     out += '</div></div>' +
       '<div class="ib-pane" id="s-inbox-pane">' +
-        '<div style="padding:40px 16px;text-align:center;color:var(--hint);font-size:var(--fs-md)">Выберите разговор слева</div>' +
+        '<div style="padding:40px 16px;text-align:center;color:var(--hint);font-size:var(--fs-md)">Выберите разговор</div>' +
       '</div></div>';
     body.innerHTML = out;
+    _ibRows = d.threads;
     if (_ibQuery) inboxFilter(_ibQuery);
     // На широком экране сразу открыт первый разговор: пустая правая половина
     // ничего не сообщает, а первый в списке — тот, кто ждёт дольше всех.
@@ -153,7 +165,7 @@ async function openInbox(waiting) {
       if (target) openInboxThread(Number(target.dataset.i));
     }
   } catch (e) {
-    if (_ibListIsCurrent(epoch)) body.innerHTML = errHtml(errRu(e), 'openInbox()');
+    if (_ibListIsCurrent(epoch)) { _ibRows = []; _ibBadge(); body.innerHTML = errHtml(errRu(e), 'openInbox()'); }
     else if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
   }
 }
@@ -233,7 +245,7 @@ async function openInboxThread(i) {
     }).join('');
     out += '</div>';
     if (d.truncated) {
-      out += '<div style="margin:0 16px 8px;font-size:var(--fs-xs);color:var(--hint)">Показаны последние сообщения — более ранние сюда не вошли.</div>';
+      out += '<div style="margin:0 16px 8px;font-size:var(--fs-xs);color:var(--hint)">Показаны только последние сообщения.</div>';
     }
     const canRelay = (t.channels || []).some(function (c) { return c.source === 'relay'; });
     // ИИ для оператора: черновик ответа и сводка — по кнопке, а не сами:
@@ -269,8 +281,8 @@ async function openInboxThread(i) {
     }
     if (!canRelay) {
       out += '<div style="margin:0 16px 16px;font-size:var(--fs-xs);color:var(--hint);line-height:1.4">' +
-        'Ответить отсюда можно, только если человек писал в релей бота. Аккаунт флота в это время держит слушатель, ' +
-        'и второе подключение к той же сессии Telegram оборвёт её — поэтому ответ аккаунтом идёт из самого Telegram.</div>';
+        'Здесь ответ доступен только через релей бота. Аккаунт занят слушателем; второе подключение оборвёт сессию. ' +
+        'Ответьте из Telegram.</div>';
     }
     body.innerHTML = out;
     if (canRelay) _ibQuickReplies();
@@ -320,11 +332,11 @@ async function inboxAiDraft() {
     if (ta && ta.value === initialReply && !initialReply.trim()) {
       ta.value = d.draft;
       _ibKeepDraft();
-      box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
+      box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">Проверьте черновик в поле ответа и отправьте сами.</div>';
     } else {
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) +
         '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
-        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
+        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Текст не изменён; скопируйте предложение.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
     }
   } catch (e) {
     if (!current()) return;

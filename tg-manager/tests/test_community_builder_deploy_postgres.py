@@ -348,9 +348,9 @@ def test_members_reputation_and_digest(pool, community):
     cid = community["id"]
     _run(soc.touch_member(pool, cid, 1, username="a", full_name="Анна", joined=True))
     _run(soc.update_profile(pool, cid, 1, soc.parse_profile_text(
-        "Специализация: закупка трафика\nКомпания: TrafficLab\nИщу: разработчика ботов\nИнтересы: трафик, боты")))
+        "Специализация: закупка трафика\nКомпания: TrafficLab\nИщу: разработчика ботов\nИнтересы: трафик, боты\nВидимость: публичная")))
     _run(soc.touch_member(pool, cid, 2, username="b", full_name="Борис", joined=True))
-    _run(soc.update_profile(pool, cid, 2, soc.parse_profile_text("разработчик ботов; BotForge; делаю ботов")))
+    _run(soc.update_profile(pool, cid, 2, {**soc.parse_profile_text("разработчик ботов; BotForge; делаю ботов"), "visibility": "public"}))
     assert _run(soc.give_rep(pool, cid, 1, 2))["ok"] is True
     assert _run(soc.give_rep(pool, cid, 1, 2))["ok"] is False, "одна благодарность на пару в сутки"
     assert _run(soc.give_rep(pool, cid, 2, 2))["ok"] is False

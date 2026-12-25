@@ -360,6 +360,8 @@ async function flQueue(kind) {
 // Вернулись во вкладку браузера — сразу свежие цифры, а не через 20 секунд.
 try {
   document.addEventListener('visibilitychange', () => {
+    // On page dismissal even checking a cold lazy function can trigger sync XHR.
+    if (document.visibilityState === 'hidden') return;
     if (_flVisible() && _flAutoOn()) _flLoad(true);
   });
 } catch (_) {}

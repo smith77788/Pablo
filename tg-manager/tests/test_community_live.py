@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+
+import pytest
 
 from services import community_live as live
 
@@ -19,7 +22,14 @@ def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-def setup_function(_):
+@pytest.fixture(autouse=True)
+def isolated_clock_and_rate_limits(monkeypatch):
+    # These tests exercise the reply path after its startup cooldown. Hosted
+    # runners may have a cold monotonic clock; keep the test clock independent
+    # of machine uptime without changing any production cooldown.
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+    live.reset_rate_limits()
+    yield
     live.reset_rate_limits()
 
 
@@ -254,6 +264,18 @@ def test_topic_root_is_not_a_reply_to_bot():
     assert not live.replied_to_bot(NS(reply_to_message=other, is_topic_message=False, message_thread_id=None),
                                    "infrabot")
     assert not live.replied_to_bot(NS(reply_to_message=None), "infrabot")
+
+
+def test_local_model_unavailable_is_not_missing_knowledge(monkeypatch):
+    _fake_answer(monkeypatch, {"answer": "", "found": True, "ai": False,
+                               "sources": [{"title": "Внутренний материал", "body": "Только для базы"}]})
+    com = {**COM, "ai_settings": {**COM["ai_settings"], "live_relay": True}}
+    res = _run(live.respond(None, com, text="@mybot где инструкция?", chat_id=51, user_id=92,
+                            bot_username="mybot", is_reply_to_bot=False))
+    assert "материалы" in res["text"] and "недоступна" in res["text"]
+    assert "Внутренний материал" not in res["text"] and "relay" not in res
+    assert _run(live.respond(None, com, text="где инструкция?", chat_id=52, user_id=93,
+                             bot_username="mybot", is_reply_to_bot=False)) is None
 
 
 def test_explicit_reply_skips_topic_root():

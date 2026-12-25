@@ -278,6 +278,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(f"От «{fe.node_title(node)}» не идёт ни одной связи: "
                         "соедините его со следующим узлом", 400)
         ev_type, ev, bot_id, chat_id, note = "manual", {}, None, None, ""
+        operation_context = None
         if node["type"] == "trigger.event":
             want_ev = (node.get("params") or {}).get("event")
             last = await pool.fetchrow(
@@ -292,16 +293,14 @@ def setup_routes(app: web.Application, pool) -> None:
                 note = "Таких событий ещё не было: узлы получили пустые данные"
         elif node["type"] == "trigger.operation":
             np_ = node.get("params") or {}
-            from services import op_status
             last = await pool.fetchrow(
-                f"""SELECT id, op_type, status, label, done_items, total_items, {op_status.sql_error_reason()} AS error_msg
+                """SELECT id, op_type, status, done_items, total_items
                      FROM operation_queue
                     WHERE owner_id=$1 AND status = ANY($2::text[])
                       AND ($3 = '' OR op_type = $3)
                     ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT 1""",
                 uid, sorted(fe.outcome_statuses(np_.get("outcome"))), np_.get("op_type") or "")
-            ctx0 = fr.operation_ctx(dict(last) if last else {})
-            ev_type, ev = ctx0["event_type"], ctx0["event"]
+            operation_context = fr.operation_ctx(dict(last) if last else {})
             note = ("Данные — последняя такая операция" if last
                     else "Таких операций ещё не было: узлы получили пустые данные")
         elif node["type"] == "trigger.webhook":
@@ -309,6 +308,7 @@ def setup_routes(app: web.Application, pool) -> None:
             ev = d.get("sample") if isinstance(d.get("sample"), dict) else {}
         try:
             rid = await fr.start_run(pool, flow, node["id"],
+                                     operation_context if operation_context is not None else
                                      fr.initial_ctx(ev_type, ev, bot_id, chat_id),
                                      kind="test", is_test=True)
         except Exception as exc:

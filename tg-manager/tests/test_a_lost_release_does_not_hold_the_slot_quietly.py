@@ -417,6 +417,28 @@ def _is_a_verification_stand(rel: str) -> bool:
             and parts[-1].startswith("check_"))
 
 
+# UPDATE RETURNING is a write too, even when executed through fetchrow/fetchval.
+# These specific owner-facing transitions have receipt checks, propagate a
+# failed statement/transaction, and never acknowledge a missing receipt as
+# success. Keep the exceptions exact (file + symbol + method), not a global
+# exemption for every function called "approve". Actual rejected-write tests:
+# tests/test_returning_owner_status_receipt_postgres.py.
+RETURNING_OWNER_RECEIPTS = {
+    ("services/instagram_campaign.py", "control_campaign", "fetchrow"):
+        "transactional owner/status CAS, missing receipt 409, API failure otherwise",
+    ("services/op_owner_controls.py", "request_pause", "fetchrow"):
+        "owner UPDATE RETURNING; missing receipt 404/409, rejected write propagates",
+    ("services/op_owner_controls.py", "resume_one_transition", "fetchrow"):
+        "owner UPDATE RETURNING; missing receipt 404/409, rejected write propagates",
+    ("services/op_owner_controls.py", "approve", "fetchrow"):
+        "owner waiting_approval UPDATE RETURNING; rejected receipt propagates",
+}
+
+
+def _returning_owner_receipt(rel, fn, door):
+    return (rel.replace("\\", "/"), fn, door)
+
+
 def _status_writes():
     """Все записи, меняющие СТАТУС операции в `operation_queue`, по ВСЕМУ дереву.
 
@@ -448,7 +470,7 @@ def _status_writes():
                     continue
                 door = ast.unparse(node.func).split(".")[-1]
                 if door not in ("_safe_execute", "_retrying_execute", "execute",
-                                "_op_closed_by_us"):
+                                "fetchval", "fetchrow", "fetch", "_op_closed_by_us"):
                     continue
                 sql = " ".join(ast.unparse(a) for a in node.args[:3])
                 if not _sets_a_status(sql):
@@ -463,6 +485,10 @@ def test_the_status_census_sees_both_kinds():
     found = {fn for _, fn, _, _ in _status_writes()}
     assert "_run_op_task" in found, (
         "перепись не видит запись финала — отбор сломан, а не код чист")
+    receipts = [_returning_owner_receipt(rel, fn, door) for rel, fn, door, _ in _status_writes()]
+    assert all(receipts.count(key) == 1 for key in RETURNING_OWNER_RECEIPTS), (
+        "Each reviewed RETURNING write must remain unique in the census")
+    assert receipts.count(("services/operation_bus.py", "_reopen_farm_operation", "fetchval")) == 1
     for name in {**SELF_REPAIRING, **REPORTED_TO_THE_OWNER,
                  **FAILS_CLOSED_ON_LOSS}:
         assert name in found, (
@@ -498,7 +524,8 @@ def test_every_status_write_is_retried_or_excused():
            if door not in RETRYING_DOORS
            and fn not in SELF_REPAIRING
            and fn not in REPORTED_TO_THE_OWNER
-           and fn not in FAILS_CLOSED_ON_LOSS]
+           and fn not in FAILS_CLOSED_ON_LOSS
+           and _returning_owner_receipt(rel, fn, door) not in RETURNING_OWNER_RECEIPTS]
     assert not bad, (
         "запись статуса операции идёт дверью без повтора и счётчика: "
         f"{bad}. Потерянная запись оставляет строку в прежнем состоянии, "

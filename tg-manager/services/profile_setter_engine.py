@@ -330,7 +330,7 @@ async def list_sessions(session_string: str, _acc: dict | None) -> dict[str, Any
     except ConnectFailed as _cf:
         return {"ok": False, "error": str(_cf)}
     try:
-        snap = await _am.authorizations_snapshot(client)
+        snap = await _am.authorizations_snapshot(client, require_complete=True)
         if snap is None:
             return {"ok": False, "error": "Telegram не отдал список сеансов — повторите позже"}
         foreign, own_created = snap

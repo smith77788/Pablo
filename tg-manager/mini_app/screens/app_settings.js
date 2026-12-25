@@ -1509,9 +1509,8 @@ function _aiaRender(st) {
   const usage = Array.isArray(st.usage) ? st.usage : [];
   const pauses = Array.isArray(st.pauses) ? st.pauses : [];
   const free = provs.filter(p => p.configured && !(p.paused || []).some(x => !String(x.key).includes('/')));
-  const head = free.length
-    ? `✅ Могут отвечать: ${free.map(p => esc(p.label)).join(', ')}`
-    : '⚠️ Сейчас ни один провайдер не может ответить: ИИ во всех модулях молчит и даёт подсказки по правилам.';
+  const head = '⚠️ '+esc(st.hint||'Локальная модель недоступна; внешняя передача запрещена')+
+    (free.length ? '<br>Ключи настроены: '+free.map(p=>esc(p.label)).join(', ') : '');
   const rows = provs.map(p => {
     const id = escJs(p.id);
     const src = p.stored ? 'ключ задан здесь' : (p.from_server ? 'ключ из настроек сервера' : 'ключ не задан');
@@ -1538,7 +1537,7 @@ function _aiaRender(st) {
       <div style="font-size:var(--fs-md);line-height:1.4">${head}</div>
       ${rows}
       <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--sep)">
-        <span style="font-size:var(--fs-base)">🆓 Claude без ключа<div style="font-size:var(--fs-sm);color:var(--hint)">Работает, только если доступ к Claude настроен на сервере</div></span>
+        <span style="font-size:var(--fs-base)">🆓 Claude без ключа<div style="font-size:var(--fs-sm);color:var(--hint)">Только проверка связи при настроенном доступе</div></span>
         <input type="checkbox" ${st.ambient ? 'checked' : ''} onchange="aiaAmbient(this.checked)">
       </label>
       ${use}
@@ -1611,6 +1610,7 @@ async function aiaCheck() {
     const list = (r && Array.isArray(r.providers)) ? r.providers : [];
     out.innerHTML = list.length ? list.map(p => `<div style="font-size:var(--fs-sm);padding:2px 0">
         ${p.ok ? '✅' : '❌'} ${esc(p.name)}${p.model ? ' · ' + esc(p.model) : ''} — ${p.ok ? num(p.ms) + ' мс' : esc(p.reason || 'не отвечает')}</div>`).join('')
-      : '<div style="font-size:var(--fs-sm)">⚠️ Ни один ключ не задан.</div>';
+      : '<div style="font-size:var(--fs-sm)">⚠️ Связь с провайдерами не подтверждена.</div>';
+    out.innerHTML += '<div style="font-size:var(--fs-sm)">'+esc(r.hint||'Проверка связи не подтверждает доступность локальной модели.')+'</div>';
   } catch (e) { out.innerHTML = `<div style="font-size:var(--fs-sm)">⚠️ ${esc(errRu(e, 'Проверка не удалась'))}</div>`; }
 }

@@ -308,10 +308,10 @@ async def alert_drain(pool, owner_id: int, kind: str, detail: str | None = None)
         bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
         # Секретное слово в хвост (services/owner_safeword): сигнал без него —
         # подделка.
-        from services import owner_safeword
+        from services import owner_safeword, notify_topics
         text = build_drain_alert(kind, detail) + await owner_safeword.line(pool, int(owner_id))
         await db.notify_if_enabled(pool, bot, int(owner_id), "restriction", text,
-                                   dedup_key=f"owner_drain:{owner_id}:{kind}")
+                                   dedup_key=f"owner_drain:{owner_id}:{kind}", topic=notify_topics.OWNER_SECURITY_DM)
     except Exception as exc:
         log.warning("owner_guard.alert_drain owner=%s: %s", owner_id, exc)
     finally:

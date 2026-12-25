@@ -1071,7 +1071,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     await conn.execute("UPDATE cb_brain_imported SET processed_at='infinity' WHERE source_id=$1 AND processed_at IS NULL", sid)
             return _json_resp({"ok": True, "paused": True})
         if data.get("consent") is not True:
-            return _err("Подтвердите передачу текста выбранной ИИ-модели для разбора.", 400)
+            return _err("Подтвердите разрешение на локальный разбор архива.", 400)
         if not await pool.fetchval(
                 """SELECT 1 FROM cb_brain_imported i JOIN cb_brain_sources s ON s.id=i.source_id
                    WHERE s.community_id=$1 AND (i.processed_at IS NULL OR i.processed_at=\'infinity\') LIMIT 1""", cid):
@@ -1087,10 +1087,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 """UPDATE cb_brain_imported SET processed_at=NULL WHERE processed_at='infinity'
                    AND source_id IN (SELECT id FROM cb_brain_sources WHERE community_id=$1)""", cid)
             await cag.configure(conn, cid, "knowledge_curator",
-                                {"enabled": True, "autonomy": "auto", "every_hours": 1})
+                                {"enabled": True, "autonomy": "review", "every_hours": 1})
             await conn.execute(
                 "UPDATE cb_agents SET last_run_at=NULL WHERE community_id=$1 AND agent_key='knowledge_curator'", cid)
-        return _json_resp({"ok": True, "scheduled": True, "every_hours": 1, "max_threads": 30})
+        return _json_resp({"ok": True, "scheduled": True, "every_hours": 1, "max_threads": 30, "waiting_local_model": True})
 
     async def cb_brain_import_delete(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1193,6 +1193,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if key not in cag.AGENTS:
             return _err("Неизвестный агент", 404)
         com = await cb.get_community(pool, uid, cid)
+        if not com:
+            return _err("Сообщество недоступно", 404)
         return _json_resp({"ok": True, **await cag.run_agent(pool, com, key)})
 
     async def cb_agent_action(request: web.Request) -> web.Response:
@@ -1321,13 +1323,20 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        com = await cb.get_community(pool, uid, cid)
         from services import chat_guard
-        guard = await chat_guard.get_chat(pool, com["tg_chat_id"])
-        warns = await chat_guard.list_warnings(pool, com["tg_chat_id"], limit=50) if guard else []
-        return _json_resp({"mod_log": await soc.mod_log_list(pool, cid, limit=100),
-                           "guard": guard, "warnings": warns,
-                           "pending_listings": len(await soc.list_listings(pool, cid, status="pending", limit=100))})
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                com = await cb.get_community(conn, uid, cid)
+                if not com or com["status"] == "archived":
+                    return _err("Настройки охраны недоступны для этого сообщества", 403)
+                chat_id = com["tg_chat_id"]
+                if await conn.fetchval("SELECT 1 FROM guard_chats WHERE chat_id=$1 AND owner_id<>$2", chat_id, uid):
+                    return _err("Настройки охраны недоступны для этого сообщества", 403)
+                guard = await chat_guard.get_chat(conn, chat_id)
+                warns = await chat_guard.list_warnings(conn, chat_id, limit=50) if guard else []
+                return _json_resp({"mod_log": await soc.mod_log_list(conn, cid, limit=100),
+                                   "guard": guard, "warnings": warns,
+                                   "pending_listings": len(await soc.list_listings(conn, cid, status="pending", limit=100))})
 
     async def cb_moderation_save(request: web.Request) -> web.Response:
         """Приветствие и модерация: правка в конфигурации + сразу в «Охрану чатов»."""
@@ -1342,8 +1351,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if isinstance(data.get("moderation"), dict):
             cfg["moderation"] = {**(cfg.get("moderation") or {}), **data["moderation"]}
         try:
-            cfg = await cb.save_config(pool, uid, cid, cfg)
-            settings = await cb.apply_moderation(pool, uid, com["tg_chat_id"], cfg, title=com["title"])
+            settings = await cb.save_and_apply_moderation(pool, uid, cid, com["tg_chat_id"], cfg, title=com["title"])
+        except cb.ModerationScopeDenied:
+            return _err("Настройки охраны недоступны для этого сообщества", 403)
         except ct.ConfigError as e:
             return _err(str(e), 400)
         return _json_resp({"ok": True, "guard": settings})
@@ -1429,24 +1439,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        com = await cb.get_community(pool, uid, cid)
-        try:
-            d = await cai.redraw_cover(pool, com, _int(request.match_info.get("did"), 0) or 0)
-        except Exception as exc:
-            log.exception("cb_ai_draft_cover uid=%s", uid)
-            return _owner_reason.response(
-                exc, fallback="Обложка не сгенерирована.")
-        if d is None:
-            return _err("Черновик не найден или уже опубликован", 404)
-        if d.get("error"):
-            # У рисовальщика одна причина отказа, и она объявлена именем:
-            # владельцу уходит ровно она, а не вычисленная строка. Текст тот
-            # же, что пришёл канонной веткой; имя нужно потому, что храповик
-            # русских отказов 5xx вычисленную строку не пропускает
-            # (test_server_errors_are_russian).
-            log.info("cb_ai_draft_cover uid=%s: %s", uid, d["error"])
-            return _err(cai.COVER_FAILED_MESSAGE, 503)
-        return _json_resp({"ok": True, "draft": d})
+        return _err(cai.COVER_FAILED_MESSAGE, 503)
+
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)

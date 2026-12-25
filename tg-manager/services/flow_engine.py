@@ -122,7 +122,7 @@ NODE_TYPES: dict[str, dict] = {
         "group": "trigger", "ico": "🧰", "label": "Операция завершилась",
         "desc": "Ваша массовая операция закончилась: парсер, инвайт, публикация, "
                 "прогрев и другие. Данные: {{event.op_name}}, {{event.status_ru}}, "
-                "{{event.done}} из {{event.total}}, {{event.error}}.",
+                "{{event.done}} из {{event.total}}, {{event.error}} (только общая отметка; детали в журнале операции).",
         "outputs": ["main"],
         "fields": [
             _f("op_type", "Какая операция", "optype", optional=True),
@@ -234,7 +234,7 @@ NODE_TYPES: dict[str, dict] = {
     },
     "act.http": {
         "group": "action", "ico": "🌐", "label": "HTTP-запрос",
-        "desc": "Отправить данные в другую систему. Ответ доступен как {{узел.body}}.",
+        "desc": "Внешняя передача приостановлена до подтверждённого контура приватности. Настройки узла сохранены.",
         "outputs": ["main"],
         "fields": [
             _f("method", "Метод", "select", default="POST",

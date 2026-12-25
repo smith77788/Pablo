@@ -1,23 +1,9 @@
-"""Единая точка обращения к ИИ для разговоров и подсказок.
+"""Boundary for arbitrary AI inputs.
 
-ЗАЧЕМ. До этого модуля каждый потребитель звал модели по-своему: продавец в
-боте сам перебирал OpenAI-совместимых провайдеров, AI-автоответ ходил прямо в
-api.openai.com с зашитой gpt-4o-mini, а контент — через spintax_ai.complete.
-Отсюда три беды: лимиты бесплатных моделей (services/llm_gate) видел только
-контент, расход нельзя было посчитать по владельцу, а живой клиент получал
-«дайте секунду…» всякий раз, когда бесплатная модель упиралась в квоту.
-
-Шлюз делает три вещи:
-  • МАРШРУТ ПО ЗАДАЧЕ. TASK_CUSTOMER (ответ живому клиенту) идёт сперва на
-    надёжную модель: Claude, затем платные OpenAI-совместимые, бесплатные — в
-    запас. TASK_BACKGROUND (выжимки, разметка) — наоборот, сперва бесплатные:
-    там задержка в минуту ничего не стоит.
-  • ЛИМИТЫ. Перед запросом модель сверяется с паузами llm_gate; 429 ставит
-    паузу, а не повторяется на каждом сообщении.
-  • УЧЁТ НА ВЛАДЕЛЬЦА. llm_owner_usage: вызовы, удачные ответы и токены по
-    владельцу, задаче и дню — основа для лимита по тарифу.
-
-Ответ — AiReply; text=None значит «никто не ответил», причины в errors.
+No verified isolated local inference backend is configured. Opaque text,
+history and media are therefore denied before provider selection, quota,
+serialization or logging. Provider connectivity diagnostics and historical
+usage are not inference authorization.
 """
 from __future__ import annotations
 
@@ -57,6 +43,7 @@ _DEFAULT_LIMITS: dict[str, tuple[Optional[int], Optional[int]]] = {
     "paid": (None, None),
 }
 LIMIT_MESSAGE = "дневной лимит ИИ по тарифу исчерпан"
+PRIVACY_MESSAGE = "Локальная модель недоступна; внешняя передача запрещена"
 _PLAN_LABELS = (("free", "Бесплатный"), ("paid", "Платный"))
 
 
@@ -156,7 +143,7 @@ class AiReply:
         """Никто не ответил, потому что никого и не спрашивали: каждый провайдер
         на паузе по лимиту или фон исчерпал свою дневную долю. Это не сбой, а
         штатное «ИИ на сегодня кончился» — запросов наружу не было."""
-        return (not self.ok and bool(self.errors)
+        return (not self.privacy_blocked and not self.ok and bool(self.errors)
                 and all(e.endswith(_PAUSED) or e.endswith(llm_share.REFUSALS)
                         for e in self.errors))
 
@@ -204,11 +191,7 @@ def order_candidates(providers: list, task: str, *, prefer_provider: str = "",
         models = list(prov.models or [])
         if prefer_model and prov.name.lower() == pref:
             models = [prefer_model] + [m for m in models if m != prefer_model]
-        # Все модели провайдера: сколько из них ПРОБОВАТЬ за один вызов, решает
-        # _try_openai_compatible (_TRIES_PER_PROVIDER), а модели на паузе и
-        # снятые пропускаются, не занимая попытку. Раньше здесь была отсечка
-        # [:4] до проверки пауз: четыре модели на паузе — и пятая, живая,
-        # не пробовалась вовсе.
+        # Pure historical ordering; not permission to call a provider.
         for m in models:
             rest.append((prov, m))
 
@@ -236,6 +219,8 @@ async def record_usage(owner_id: Optional[int], task: str, *, ok: bool,
 
 async def _record(owner_id: Optional[int], task: str, reply: AiReply) -> None:
     """Учёт вызова на владельца. Сбой записи не мешает ответу, но и не молчит."""
+    if reply.privacy_blocked:
+        return
     pool = _pool()
     if pool is None or not owner_id or reply.limited:
         return
@@ -253,164 +238,19 @@ async def _record(owner_id: Optional[int], task: str, reply: AiReply) -> None:
         log.warning("ai_gateway: учёт расхода не записан (owner=%s): %s", owner_id, exc)
 
 
-async def _try_claude(system: str, history: list[dict], max_tokens: int,
-                      reply: AiReply, timeout: float = 25.0) -> bool:
-    from services import ai_claude
-    if not ai_claude.enabled():
-        return False
-    reply.providers.append("anthropic")
-    model = ai_claude.CHAT_MODEL
-    if await llm_gate.blocked_until("anthropic", model):
-        reply.errors.append(f"anthropic/{model}{_PAUSED}")
-        return False
-    try:
-        # Таймаут вызывающего доходит до Claude: раньше здесь всегда стояли
-        # 30 секунд по умолчанию (и ещё две повторные попытки SDK), что бы
-        # ни просил вызывающий, — шаг сценария с таймаутом 15 с ждал Claude
-        # до полутора минут.
-        text, usage = await ai_claude.chat(system, history, max_tokens=max_tokens,
-                                           timeout=timeout, max_retries=1)
-    except Exception as exc:  # noqa: BLE001 - failover на следующего провайдера
-        if not await llm_gate.note_limit("anthropic", model, exc):
-            await llm_gate.note_call("anthropic", ok=False)
-        reply.errors.append(f"anthropic/{model}: {type(exc).__name__}: {str(exc)[:140]}")
-        return False
-    await llm_gate.note_ok("anthropic", model)
-    reply.text, reply.provider, reply.model = text, "anthropic", model
-    reply.input_tokens = usage.get("input_tokens", 0)
-    reply.output_tokens = usage.get("output_tokens", 0)
-    return True
-
-
-async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: int,
-                                 temperature: float, prefer_provider: str,
-                                 prefer_model: str, timeout: float,
-                                 reply: AiReply, share: str = "") -> bool:
-    from services import ai_providers
-    # Список бесплатных моделей OpenRouter — из живого каталога (раз в 6 часов).
-    await ai_providers.refresh_openrouter_models()
-    providers = ai_providers.configured_providers()
-    for p in providers:
-        if p.name not in reply.providers:
-            reply.providers.append(p.name)
-    if not providers:
-        return False
-    try:
-        from openai import AsyncOpenAI
-    except ImportError as exc:
-        reply.errors.append(f"openai lib: {exc}")
-        return False
-    clients: dict[str, Any] = {}
-    tries: dict[str, int] = {}
-    paused: dict[str, int] = {}
-    shared_out: set[str] = set()
-    for prov, model in order_candidates(providers, task, prefer_provider=prefer_provider,
-                                        prefer_model=prefer_model):
-        if tries.get(prov.name, 0) >= _TRIES_PER_PROVIDER:
-            continue
-        scope = llm_gate.retirement_scope(prov)
-        if await llm_gate.model_retired(prov.name, model, scope=scope):
-            continue
-        if await llm_gate.blocked_until(prov.name, model):
-            # Одна строка на провайдера, а не на каждую из десятков моделей.
-            paused[prov.name] = paused.get(prov.name, 0) + 1
-            if paused[prov.name] == 1:
-                reply.errors.append(f"{prov.name}/{model}{_PAUSED}")
-            continue
-        if task == TASK_BACKGROUND:
-            # Фон не доедает бесплатный дневной лимит: остаток — клиентам и CRM.
-            # Исчерпанную долю провайдера второй раз не перечитываем: у
-            # OpenRouter десятки бесплатных моделей, и каждая давала запрос в базу.
-            if prov.name in shared_out:
-                continue
-            refused = await llm_share.refusal(prov.name, share)
-            if refused:
-                shared_out.add(prov.name)
-                reply.errors.append(f"{prov.name}: {refused}")
-                continue
-            await llm_share.note(prov.name, share)
-        tries[prov.name] = tries.get(prov.name, 0) + 1
-        try:
-            client = clients.get(prov.name)
-            if client is None:
-                client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
-                                     timeout=timeout)
-                clients[prov.name] = client
-            resp = await client.chat.completions.create(
-                model=model, messages=messages, max_tokens=max_tokens,
-                temperature=temperature)
-            choice = resp.choices[0]
-            text = (choice.message.content or "").strip()
-            if not text:
-                await llm_gate.note_call(prov.name, ok=False)
-                reply.errors.append(f"{prov.name}/{model}: пустой ответ")
-                continue
-        except Exception as exc:  # noqa: BLE001 - failover по моделям и провайдерам
-            if not await llm_gate.note_limit(prov.name, model, exc):
-                await llm_gate.note_call(prov.name, ok=False)
-            if model_gone(exc):
-                # Снятая модель (404 / «No endpoints found») не тратит попытку
-                # каждого следующего вызова: запоминаем на месяц для этого ключа.
-                await llm_gate.note_retired(prov.name, model, scope=scope)
-                tries[prov.name] -= 1
-            reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}: {str(exc)[:140]}")
-            continue
-        await llm_gate.note_ok(prov.name, model)
-        usage = getattr(resp, "usage", None)
-        reply.text, reply.provider, reply.model = text, prov.name, model
-        reply.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-        reply.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-        return True
-    return False
+def _privacy_refusal() -> AiReply:
+    return AiReply(privacy_blocked=True, errors=[PRIVACY_MESSAGE])
 
 
 async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
                prefer_model: str = "", timeout: float = 25.0,
-               local_only: bool = False, share: str = "") -> AiReply:
-    """Один ответ модели на диалог в формате OpenAI ([{role, content}], первым —
-    system). Никогда не кидает: неудача — AiReply с text=None и причинами.
-
-    share — полоса фона внутри его дневной доли (llm_share.FARM для фермы
-    каналов): у полосы своя меньшая доля, чтобы CRM хватало всегда."""
+               local_only: bool = True, share: str = "") -> AiReply:
+    """Opaque dialogue is never sent externally; local_only=False is not authorization."""
     if task not in TASKS:
-        raise ValueError(f"неизвестная задача ИИ: {task}")
-    if local_only:
-        return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
-    started = time.monotonic()
-    reply = AiReply()
-    allowed, info = await check_limit(owner_id, task)
-    if not allowed:
-        reply.limited = True
-        reply.errors.append(f"{LIMIT_MESSAGE}: тариф {info.get('plan')}, "
-                            f"{info.get('used')} из {info.get('limit')}")
-        return reply
-    system = "\n\n".join(str(m.get("content") or "") for m in messages
-                         if m.get("role") == "system")
-    history = [m for m in messages if m.get("role") != "system"]
-    try:
-        done = False
-        # Явный выбор владельца уважаем: если он назвал не-Anthropic провайдера,
-        # Claude идёт в запас, а не первым.
-        claude_first = task != TASK_BACKGROUND and (
-            not prefer_provider or prefer_provider.lower() in ("anthropic", "claude"))
-        if claude_first:
-            done = await _try_claude(system, history, max_tokens, reply, timeout)
-        if not done:
-            done = await _try_openai_compatible(
-                messages, task, max_tokens, temperature, prefer_provider,
-                prefer_model, timeout, reply, share)
-        if not done and not claude_first:
-            await _try_claude(system, history, max_tokens, reply, timeout)
-    except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
-        reply.errors.append(f"шлюз: {type(exc).__name__}: {str(exc)[:140]}")
-    reply.latency_ms = int((time.monotonic() - started) * 1000)
-    await _record(owner_id, task, reply)
-    if task == TASK_CUSTOMER:
-        from services import ai_watch  # сторож: все модели молчат → тревога админам
-        ai_watch.note(reply.ok, reply.errors, limited=reply.limited)
-    return reply
+        raise ValueError("неизвестная задача ИИ")
+    return _privacy_refusal()
 
 
 # ── Зрение: что на картинке ─────────────────────────────────────────────────
@@ -454,77 +294,9 @@ def image_media_type(data: bytes) -> str:
 
 async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
                          hint: str = "", timeout: float = 30.0,
-                         local_only: bool = False) -> AiReply:
-    """Описание картинки по-русски. Никогда не кидает: неудача — text=None.
-
-    `hint` — подпись к картинке, если есть (помогает понять, о чём она)."""
-    if local_only:
-        return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
-    reply = AiReply()
-    started = time.monotonic()
-    mt = image_media_type(data or b"")
-    if not mt or len(data) > VISION_MAX_BYTES:
-        reply.errors.append("не картинка или слишком большая")
-        return reply
-    allowed, info = await check_limit(owner_id, TASK_BACKGROUND)
-    if not allowed:
-        reply.limited = True
-        reply.errors.append(f"{LIMIT_MESSAGE}: тариф {info.get('plan')}")
-        return reply
-    import base64
-    b64 = base64.b64encode(data).decode()
-    ask = "Опиши картинку." + (f" Подпись к ней: {hint[:300]}" if hint else "")
-    try:
-        from services import ai_claude
-        if ai_claude.enabled():
-            reply.providers.append("anthropic")
-            try:
-                text, usage = await ai_claude.describe_image(
-                    VISION_SYSTEM, b64, mt, ask, timeout=timeout)
-                reply.text, reply.provider, reply.model = text, "anthropic", usage.get("model", "")
-                reply.input_tokens = usage.get("input_tokens", 0)
-                reply.output_tokens = usage.get("output_tokens", 0)
-            except Exception as exc:  # noqa: BLE001 - failover
-                reply.errors.append(f"anthropic: {type(exc).__name__}: {str(exc)[:140]}")
-        if not reply.text:
-            from services import ai_providers
-            msgs = [{"role": "system", "content": VISION_SYSTEM},
-                    {"role": "user", "content": [
-                        {"type": "text", "text": ask},
-                        {"type": "image_url",
-                         "image_url": {"url": f"data:{mt};base64,{b64}"}}]}]
-            for prov in ai_providers.configured_providers():
-                models = [m for m in (prov.models or []) if vision_capable(m)]
-                if not models:
-                    continue
-                if prov.name not in reply.providers:
-                    reply.providers.append(prov.name)
-                from openai import AsyncOpenAI
-                client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
-                                     timeout=timeout)
-                for model in models[:2]:
-                    try:
-                        resp = await client.chat.completions.create(
-                            model=model, messages=msgs, max_tokens=200, temperature=0.2)
-                        text = (resp.choices[0].message.content or "").strip()
-                    except Exception as exc:  # noqa: BLE001
-                        reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}")
-                        continue
-                    if text:
-                        usage = getattr(resp, "usage", None)
-                        reply.text, reply.provider, reply.model = text, prov.name, model
-                        reply.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-                        reply.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-                        break
-                if reply.text:
-                    break
-    except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
-        reply.errors.append(f"зрение: {type(exc).__name__}: {str(exc)[:140]}")
-    if reply.text:
-        reply.text = " ".join(reply.text.split())[:400]
-    reply.latency_ms = int((time.monotonic() - started) * 1000)
-    await _record(owner_id, TASK_BACKGROUND, reply)
-    return reply
+                         local_only: bool = True) -> AiReply:
+    """Reject opaque media and caption without examining or encoding either."""
+    return _privacy_refusal()
 
 
 def local_model_available() -> bool:
@@ -539,20 +311,9 @@ def local_model_available() -> bool:
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
                    temperature: float = 0.7, timeout: float = 25.0,
-                   local_only: bool = False, share: str = "") -> Optional[str]:
-    """Один промпт → текст или None. Для генераторов без диалога."""
-    if local_only:
-        # Fail closed before assembling a dialogue or entering any provider.
-        return None
-    messages: list[dict] = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
-    r = await chat(messages, task=task, owner_id=owner_id, max_tokens=max_tokens,
-                   temperature=temperature, timeout=timeout, share=share)
-    if not r.ok:
-        _warn_no_answer(task, r)
-    return r.text
+                   local_only: bool = True, share: str = "") -> Optional[str]:
+    """No text is generated when isolated local inference is unavailable."""
+    return None
 
 
 # Штатный отказ по лимитам («все на паузе / доля фона исчерпана») повторяется на

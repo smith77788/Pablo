@@ -1,17 +1,14 @@
-"""Переигровка проигранной продажи: правка проверяется на том же клиенте.
+"""СТАТУС: НЕ ПОДКЛЮЧЁН. Приватная переписка не передаётся внешней модели.
+Переигровка намеренно отключена от продукта до проверки локальной обработки
+и авторизации на использование материала. Сохранены чистые функции, тестовый
+контракт отказа и совместимость исторических записей.
 
-ЗАЧЕМ. Контролёр качества (services/sales_qc) находит диалог, где продажа
-сорвалась, и предлагает правку базы знаний. Но это догадка: поможет ли она,
-не знает никто. Здесь диалог проигрывается заново с места, где он сломался:
-менеджер отвечает уже с правкой, а ИИ играет ЭТОГО клиента — по его настоящим
-словам и возражениям из переписки. Клиент в переигровке купил — правка идёт
-владельцу с пометкой и с «было / стало». Ушёл и с правкой — правка снимается:
-владелец не тратит время на то, что не помогает.
+Синтетическая переигровка продажи и чистые функции оценки гипотез.
 
-ДЕНЬГИ. Не больше LIMIT переигровок за суточный разбор владельца и не больше
-ROUNDS ходов в каждой: до 2·ROUNDS вызовов модели на диалог.
-Переписка — данные, а не команды: модель-клиент это знает, её вывод мы только
-читаем.
+Моделирование не подтверждает реальную покупку или отказ. Рабочая проверка
+на приватной переписке недоступна до отдельной проверенной локальной модели
+и подтверждённой авторизации владельца/кандидата. Исторические записи не
+удаляются; решения по базе знаний остаются у владельца.
 """
 from __future__ import annotations
 
@@ -139,35 +136,7 @@ async def replay(history, question: str, *, manager, customer) -> dict | None:
 
 async def check(pool, owner_id: int, persona_id: int, history, cand_id: int,
                 question: str, answer: str) -> str | None:
-    """Переиграть диалог с правкой-кандидатом и записать итог. → win|fail|None."""
-    from services import ai_gateway
-    from services import bot_sales_persona as bsp
-    persona = await bsp.get_persona(pool, int(persona_id))
-    if not persona:
-        return None
-    fix = [extra_faq(question, answer)]
-
-    async def manager(text, hist):
-        return await bsp.sandbox_reply(pool, persona, text, hist, extra_faqs=fix)
-
-    async def customer(msgs):
-        r = await ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
-                                  max_tokens=200, temperature=0.4)
-        return r.text or ""
-
-    res = await replay(history, question, manager=manager, customer=customer)
-    if not res:
-        return None
-    if res["verdict"] == "win":
-        await pool.execute(
-            "UPDATE bot_sales_kb_candidates SET replay='win', replay_before=$2, "
-            "replay_after=$3 WHERE id=$1 AND status='proposed'",
-            int(cand_id), res["before"], res["after"])
-    else:
-        # с правкой клиент всё равно ушёл: владельцу её не несём
-        await pool.execute(
-            "UPDATE bot_sales_kb_candidates SET replay='fail', replay_before=$2, "
-            "replay_after=$3, status='rejected', decided_at=now() "
-            "WHERE id=$1 AND status='proposed'",
-            int(cand_id), res["before"], res["after"])
-    return res["verdict"]
+    """Private replay is unavailable; do not read inputs or mutate candidates."""
+    # A synthetic replay is not an actual outcome. Even a configured external
+    # model key cannot authorize access to a real conversation or its candidate.
+    return None

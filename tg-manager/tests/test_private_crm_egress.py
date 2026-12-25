@@ -18,8 +18,17 @@ def no_providers(monkeypatch):
         return True, {}
     async def no_record(*a, **kw):
         return None
-    monkeypatch.setattr(ai_gateway, '_try_claude', never)
-    monkeypatch.setattr(ai_gateway, '_try_openai_compatible', never)
+    from services import ai_claude, ai_providers
+    def no_discovery(*args, **kwargs):
+        calls.append(args)
+        return []
+    def no_client(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("SDK construction not permitted")
+    monkeypatch.setattr(ai_providers, 'configured_providers', no_discovery)
+    monkeypatch.setattr(ai_providers, 'refresh_openrouter_models', never)
+    monkeypatch.setattr(ai_claude, 'enabled', no_discovery)
+    monkeypatch.setattr(ai_claude, '_make_client', no_client)
     monkeypatch.setattr(ai_gateway, 'check_limit', limits)
     monkeypatch.setattr(ai_gateway, '_record', no_record)
     return calls

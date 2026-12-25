@@ -221,7 +221,8 @@ def test_alert_goes_out_once_with_a_button(monkeypatch):
     from database import db
     sent = []
 
-    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None, topic=None):
+        assert topic == "owner_security_dm"
         assert (owner, pref, dedup_key) == (7, "restriction", f"accsec:5:{al.KIND_RESET_REQUESTED}:{NOW}")
         sent.append((text, reply_markup))
         return True

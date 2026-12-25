@@ -71,15 +71,31 @@ def test_sales_persona_reads_and_writes_memory():
     промолчит, когда обёртка перестанет её звать.
     """
     src = _src("services/bot_sales_persona.py")
-    outer = _func(src, "handle_incoming")
-    inner_name = "_handle_turn"
-    assert inner_name + "(" in outer, (
-        "обёртка больше не зовёт ход менеджера — проверять нечего")
-    body = outer + "\n" + _func(src, inner_name)
-    assert "semantic_memory.build_memory_prompt(" in body, (
-        "факты о клиенте не попадают в ответ менеджера")
-    assert "semantic_memory.remember_turn(" in body, (
-        "ход диалога не пишется в память")
+    entry = _func(src, "handle_incoming")
+    assert "res = await _handle_turn(" in entry and "return res" in entry
+    body = _func(src, "_handle_turn")
+    assert "await semantic_memory.build_memory_prompt(" in body
+    assert "await semantic_memory.remember_turn(" in body
+
+
+def test_sales_persona_public_entry_awaits_the_turn(monkeypatch):
+    from services import bot_sales_persona as bsp
+
+    pool = object()
+    calls = []
+    result = {"silent": True}
+
+    async def worker(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+
+    monkeypatch.setattr(bsp, "_handle_turn", worker)
+    persona = {"owner_id": 7}
+    actual = _run(bsp.handle_incoming(pool, 2, 7, 9, "fixture",
+                                      username="fixture", name="fixture", persona=persona))
+    assert actual is result
+    assert calls == [((pool, 2, 7, 9, "fixture"),
+                      {"username": "fixture", "name": "fixture", "persona": persona})]
 
 
 # ── Поведение remember_turn ───────────────────────────────────────────────────

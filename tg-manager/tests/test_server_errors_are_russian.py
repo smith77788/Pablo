@@ -122,6 +122,33 @@ def test_the_engine_phrase_probe_reads_a_real_constant():
         "фразой считается что угодно с подходящим именем — это дыра")
 
 
+def _mimvox_privacy_phrase(node, path: Path) -> str | None:
+    """Только фиксированная фраза закрытого маршрута, не произвольный атрибут."""
+    if path.name != "mini_app_mimvox.py" or not (
+        isinstance(node, ast.Attribute) and node.attr == "PRIVACY_BLOCKED"
+        and isinstance(node.value, ast.Name) and node.value.id == "mimvox"
+    ):
+        return None
+    tree = ast.parse((SERVICES / "mimvox.py").read_text("utf-8"))
+    values = [stmt.value for stmt in tree.body if isinstance(stmt, ast.Assign)
+              and any(isinstance(target, ast.Name) and target.id == "PRIVACY_BLOCKED"
+                      for target in stmt.targets)]
+    if len(values) != 1 or not isinstance(values[0], ast.Constant):
+        return None
+    value = values[0].value
+    return value if isinstance(value, str) else None
+
+
+def test_mimvox_phrase_probe_is_exact():
+    path = SERVICES / "mini_app_mimvox.py"
+    reference = ast.parse("mimvox.PRIVACY_BLOCKED", mode="eval").body
+    phrase = _mimvox_privacy_phrase(reference, path)
+    assert phrase and CYRILLIC.search(phrase) and "Внешняя передача запрещена" in phrase
+    for other in ("mimvox.anything", "other.PRIVACY_BLOCKED", "str(exc)"):
+        assert _mimvox_privacy_phrase(ast.parse(other, mode="eval").body, path) is None
+    assert _mimvox_privacy_phrase(reference, SERVICES / "mini_app_other.py") is None
+
+
 def test_every_server_refusal_speaks_russian():
     bad = []
     for p in _modules():
@@ -139,6 +166,9 @@ def test_every_server_refusal_speaks_russian():
             # у литерала, и даже сильнее — один текст на все интерфейсы
             # продукта, бот и мини-апп. Проверяем не форму записи, а сам
             # текст: константу читаем и требуем русского (см. _engine_phrase).
+            privacy = _mimvox_privacy_phrase(msg, p)
+            if privacy is not None and CYRILLIC.search(privacy):
+                continue
             if _engine_phrase(msg) is not None:
                 phrase = _engine_phrase(msg)
                 if CYRILLIC.search(phrase):

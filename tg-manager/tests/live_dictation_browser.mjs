@@ -24,7 +24,9 @@ try {
     Object.defineProperty(window, 'isSecureContext', {value:true});
     window.recognitions=[]; window.sent=0;
     window.SpeechRecognition=class {
-      constructor(){recognitions.push(this)} start(){this.onstart?.()} abort(){this.aborted=true} stop(){this.stopped=true}
+      static async available(options){if(options.processLocally!==true)throw Error('external availability');return 'available'}
+      get processLocally(){return this.local===true} set processLocally(v){this.local=v}
+      constructor(){recognitions.push(this)} start(){if(!this.processLocally)throw Error('external start');this.onstart?.()} abort(){this.aborted=true} stop(){this.stopped=true}
       emit(text, final){const r=[{transcript:text}];r.isFinal=final;this.onresult?.({resultIndex:0,results:[r]})}
     };
     window.VAULT_CHAT=17;window.VAULT_READ_ONLY=false;window.VAULT_CAN_REPLY=true;
@@ -40,6 +42,11 @@ try {
     };
     push('s-vaultchat');document.getElementById('vchatComposer').style.display='flex';
   });
+  // Load the real current screen-mount entry after stripping global scripts.
+  const shell=fs.readFileSync('mini_app/screens/app_settings.js','utf8');
+  const begin=shell.indexOf('function _mountClassicScreen('), end=shell.indexOf('// Поле ответа в Хранилище',begin);
+  assert.ok(begin>=0&&end>begin);
+  await page.addScriptTag({content:shell.slice(begin,end)});
   for(const file of ['live_dictation','vault_dialogs','crm_inbox']) await page.addScriptTag({content:fs.readFileSync('mini_app/screens/'+file+'.js','utf8')});
   await page.evaluate(()=>liveDictationMountVault());
   async function measure(context) {
@@ -51,6 +58,7 @@ try {
     if(context==='inbox') await page.evaluate(async()=>{_ibRows=[{peer_user_id:18,name:'Клиент',channels:[{source:'relay'}]}];await openInboxThread(0)});
     await measure(context);
     await page.locator('#'+context+'Dictation [data-dictation-start]').click();
+    await page.waitForFunction(()=>recognitions.at(-1)?.processLocally===true);
     await measure(context);
     await page.evaluate(()=>recognitions.at(-1).emit('Ещё распознаётся',false));
     const editor=page.locator(context==='vault'?'#vchatInput':'#ibReplyText');
@@ -59,7 +67,9 @@ try {
     assert.equal(await editor.inputValue(),'Готовый текст');
     await editor.fill('Правка оператора');
     assert.ok(await page.evaluate(()=>recognitions.at(-1).aborted));
+    const previousCount=await page.evaluate(()=>recognitions.length);
     await page.locator('#'+context+'Dictation [data-dictation-start]').click();
+    await page.waitForFunction(n=>recognitions.length===n+1,previousCount);
     await page.evaluate(()=>push('s-home'));
     await page.waitForFunction(()=>recognitions.at(-1).aborted);
     assert.equal(await page.evaluate(()=>sent),0);

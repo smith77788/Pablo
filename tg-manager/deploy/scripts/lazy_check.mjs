@@ -79,7 +79,7 @@ const NOISE = /Failed to load resource|net::ERR_|EventSource|Synchronous XMLHttp
 async function open(base, { noIdle = true } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await ctx.newPage();
-  await page.route('**://telegram.org/**', r => r.abort());
+  await page.route('**/*', r => new URL(r.request().url()).hostname === '127.0.0.1' ? r.continue() : r.abort());
   await page.addInitScript((noIdle) => {
     if (noIdle) window.__lzNoIdle = true;
     const WA = { ready(){}, expand(){}, initData: 'stub', initDataUnsafe: { user: { id: 1, first_name: 'T' } },

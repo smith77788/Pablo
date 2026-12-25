@@ -27,6 +27,22 @@ from bot.utils.owner_error import owner_error
 log = logging.getLogger(__name__)
 router = Router()
 
+
+def _private_owner_message(message: Message) -> bool:
+    return (message.chat.type == "private" and message.from_user is not None
+            and message.chat.id == message.from_user.id)
+
+
+def _private_owner_callback(call: CallbackQuery) -> bool:
+    return (isinstance(call.message, Message) and call.message.chat.type == "private"
+            and call.message.chat.id == call.from_user.id)
+
+
+# The curator handles private client histories and owner decisions. Reject
+# group, inaccessible and mismatched-chat events before handlers read anything.
+router.message.filter(_private_owner_message)
+router.callback_query.filter(_private_owner_callback)
+
 MAX_FILE_BYTES = 20 * 1024 * 1024     # больше Bot API скачать не даст
 _PREVIEW = 900
 
@@ -48,6 +64,10 @@ async def _card(pool, owner_id: int, offset: int = 0) -> tuple[str, object]:
     if not rows and offset:
         offset = 0
         rows = await sc.pending(pool, owner_id, limit=1, offset=0)
+    if not rows:
+        kb.button(text="🔄 Обновить", callback_data=KnowledgeCb(action="menu"))
+        return ("🧠 <b>Куратор знаний</b>\n\nСписок изменился. Обновите его, "
+                "чтобы проверить кандидатов.", kb.as_markup())
     cand = rows[0]
     answer = cand["answer"] or "Ответа пока нет: бот не знал, что сказать."
     text = (f"🧠 <b>Куратор знаний</b> — на решении {total}\n\n"
@@ -55,11 +75,9 @@ async def _card(pool, owner_id: int, offset: int = 0) -> tuple[str, object]:
             f"Источник: {sc.SOURCE_LABEL.get(cand['source'], cand['source'])}\n\n"
             f"❓ {html.escape(cand['question'][:_PREVIEW])}\n\n"
             f"💬 {html.escape(answer[:_PREVIEW])}")
-    if cand.get("replay") == "win":
-        text += ("\n\n✅ <b>Проверено переигровкой:</b> с этим ответом клиент из "
-                 "сорвавшегося диалога купил.\n"
-                 f"Было: {html.escape((cand.get('replay_before') or '—')[:300])}\n"
-                 f"Стало: {html.escape((cand.get('replay_after') or '—')[:300])}")
+    if cand.get("replay") in ("win", "fail"):
+        text += ("\n\nℹ️ Историческая симуляция ответа: реальная покупка не подтверждена. "
+                 "Решение остаётся за вами.")
     if cand["kind"] == "gap":
         kb.button(text="✍️ Ответить", callback_data=KnowledgeCb(action="answer", i=cand["id"]))
     else:

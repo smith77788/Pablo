@@ -1737,9 +1737,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             from services.contacts_hub.crm_engine import pipeline
-            return _json_resp(await pipeline(pool, uid))
+            result = await pipeline(pool, uid)
+            # A missing optional-source count is not a proven zero. Older
+            # clients coerce null to zero, so never return that as a 200.
+            if result["promises_broken"] is None or result["wishes_waiting"] is None:
+                return _json_resp({"error": "Сводка недоступна. Обновите.", "code": "unavailable"}, 503)
+            return _json_resp(result)
         except Exception as exc:
-            log.exception("uch_crm_pipeline")
+            log.warning("uch_crm_pipeline: unavailable")
             return _owner_reason.response(exc)
 
     async def uch_crm_get(request: web.Request) -> web.Response:
@@ -1752,7 +1757,7 @@ def setup_routes(app: web.Application, pool) -> None:
             out = await crm_card.card(pool, uid, cid)
             return _json_resp(out)
         except Exception as exc:
-            log.exception("uch_crm_get")
+            log.warning("uch_crm_get: карточка недоступна")
             return _owner_reason.response(exc)
 
     async def uch_crm_next_step(request: web.Request) -> web.Response:

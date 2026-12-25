@@ -152,7 +152,7 @@ def test_a_failing_automatic_run_warns_the_owner_once_an_hour(pool):
         assert run["status"] == "failed"
         assert "выключены в настройках" in run["error"]
         alerts = [t for t in bot.sent if "остановилась с ошибкой" in t]
-        assert len(alerts) == 1 and "Заказы" in alerts[0]
+        assert len(alerts) == 1 and "Заказы" not in alerts[0] and "выключены в настройках" not in alerts[0]
         r2 = await fr.start_run(pool, flow, "n1", fr.initial_ctx("order.created", {}),
                                 kind="event", trigger_event_id=2)
         await _drive(pool, bot, r2)
@@ -181,7 +181,10 @@ def test_a_finished_operation_starts_the_chain_once(pool):
             "WHERE owner_id=$1 AND trigger_kind='operation'", OWNER)
         ctx = json.loads(row["ctx"]) if isinstance(row["ctx"], str) else row["ctx"]
         assert row["trigger_event_id"] == op_id
-        assert ctx["event"]["op_name"] == "Инвайт в клуб" and ctx["event"]["done"] == 4
+        assert ctx["event"]["op_name"] == "Массовый инвайт участников в группы" and ctx["event"]["done"] == 4
+        assert "Инвайт в клуб" not in json.dumps(ctx, ensure_ascii=False)
+        assert "FloodWait" not in json.dumps(ctx)
+        assert ctx["operation_privacy_version"] == 1
         # Повторный проход по тому же окну не запускает цепочку второй раз.
         await pool.execute("UPDATE automation_cursors SET last_id=$2 WHERE consumer=$1",
                            fr._OPS_CURSOR, db_ms - 10 * 60_000)

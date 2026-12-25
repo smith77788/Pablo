@@ -107,24 +107,24 @@ def gateway(monkeypatch, pool):
     return calls
 
 
-def test_background_stops_on_a_used_share_and_goes_to_paid(gateway, pool, monkeypatch):
+def test_background_does_not_fall_back_to_paid(gateway, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_DAILY_OPENROUTER", "0")
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
-    assert gateway == ["o1"] and r.model == "o1"
-    assert any(llm_share.REFUSED in e for e in r.errors)
+    assert gateway == [] and r.privacy_blocked and r.model is None
+    assert pool.used == {}
 
 
-def test_background_with_room_is_counted(gateway, pool):
+def test_background_privacy_refusal_is_not_counted(gateway, pool):
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
-    assert r.model == "f1:free" and pool.used.get("openrouter:bg") == 1
+    assert gateway == [] and r.privacy_blocked and pool.used == {}
 
 
-def test_the_assistant_is_not_held_by_the_background_share(gateway, pool, monkeypatch):
+def test_assistant_privacy_refusal_has_no_provider_or_budget_use(gateway, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_DAILY_GROQ", "0")
     monkeypatch.setattr(ai_providers, "configured_providers", lambda: [
         ai_providers.AiProvider("groq", "k", "http://x", ["g1"])])
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_ASSISTANT))
-    assert r.model == "g1" and "groq:bg" not in pool.used
+    assert gateway == [] and r.privacy_blocked and "groq:bg" not in pool.used
 
 
 def test_chat_warmup_does_not_call_groq_without_a_share(pool, monkeypatch):
@@ -138,7 +138,7 @@ def test_chat_warmup_does_not_call_groq_without_a_share(pool, monkeypatch):
             raise AssertionError("Groq не должен вызываться")
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(AsyncOpenAI=Boom))
     text, why = _run(chat_warmup._groq_complete_detailed("s", "u"))
-    assert text is None and why == llm_share.REFUSED
+    assert text is None and why == chat_warmup.privacy_reason()
 
 
 # ── Журнал: штатный отказ по лимитам не заливает прод ─────────────────────────
@@ -164,6 +164,7 @@ def test_rationed_means_no_provider_was_asked():
     mixed.errors.append("gemini/g: пустой ответ")
     assert not mixed.rationed
     assert not ai_gateway.AiReply().rationed, "без причин — не отказ по лимиту"
+    assert not ai_gateway.AiReply(privacy_blocked=True, errors=[llm_share.REFUSED]).rationed
     assert not ai_gateway.AiReply(text="ок", errors=["x: на паузе по лимиту"]).rationed
 
 
@@ -190,7 +191,7 @@ def test_real_failures_are_still_logged_every_time(monkeypatch, caplog):
     assert len([r for r in caplog.records if "нет ответа" in r.getMessage()]) == 3
 
 
-def test_a_used_share_is_read_once_per_call_not_per_model(gateway, pool, monkeypatch):
+def test_private_gateway_does_not_read_share_or_try_models(gateway, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_DAILY_OPENROUTER", "0")
     monkeypatch.setattr(ai_providers, "configured_providers", lambda: [
         ai_providers.AiProvider("openrouter", "k", "http://x", [f"m{i}:free" for i in range(30)])])
@@ -202,8 +203,8 @@ def test_a_used_share_is_read_once_per_call_not_per_model(gateway, pool, monkeyp
         return await real_refusal(provider, lane)
     monkeypatch.setattr(llm_share, "refusal", counting_refusal)
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
-    assert not r.ok and r.rationed
-    assert reads == ["openrouter"], f"доля перечитана {len(reads)} раз"
+    assert not r.ok and r.privacy_blocked and not r.rationed
+    assert reads == [] and pool.used == {}
     assert gateway == []
 
 
@@ -237,16 +238,16 @@ def test_the_farm_also_stops_on_the_whole_background_share(pool, monkeypatch):
     assert _run(llm_share.refusal("groq", llm_share.FARM)) == llm_share.REFUSED
 
 
-def test_gateway_routes_the_farm_through_its_lane(gateway, pool, monkeypatch):
+def test_gateway_farm_lane_does_not_authorize_external_data(gateway, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_FARM_DAILY_OPENROUTER", "1")
     msgs = [{"role": "user", "content": "u"}]
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
-    assert r.model == "f1:free" and pool.used["openrouter:bg:farm"] == 1
+    assert r.privacy_blocked and r.model is None and pool.used == {}
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
-    assert r.model == "o1", "полоса фермы исчерпана — бесплатный не зовём"
-    assert any(e.endswith(llm_share.REFUSED_LANE[llm_share.FARM]) for e in r.errors)
+    assert r.privacy_blocked and r.model is None and pool.used == {}
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND))
-    assert r.model == "f1:free", "фон без полосы (CRM) бесплатный ещё получает"
+    assert r.privacy_blocked and r.model is None and pool.used == {}
+    assert gateway == []
 
 
 def test_farm_posts_ask_the_ai_for_one_phrase_through_the_farm_lane(monkeypatch):
@@ -270,6 +271,25 @@ def test_farm_posts_ask_the_ai_for_one_phrase_through_the_farm_lane(monkeypatch)
     assert src == "ai" and text.startswith("Утро")
     assert seen["share"] == llm_share.FARM
     assert seen["max_tokens"] == rf.FARM_POST_MAX_TOKENS
+
+
+def test_share_compatibility_cannot_override_opaque_input_refusal(gateway, pool, monkeypatch):
+    class Opaque:
+        def __str__(self):
+            raise AssertionError("private input was inspected")
+        def __iter__(self):
+            raise AssertionError("private input was iterated")
+
+    def bomb(*args, **kw):
+        raise AssertionError("private input reached provider or quota lookup")
+    monkeypatch.setattr(ai_providers, "configured_providers", bomb)
+    monkeypatch.setattr(llm_share, "refusal", bomb)
+    monkeypatch.setattr(ai_gateway, "check_limit", bomb)
+    reply = _run(ai_gateway.chat(Opaque(), local_only=False, share=llm_share.FARM))
+    text = _run(ai_gateway.complete(Opaque(), system=Opaque(), local_only=False,
+                                    share=llm_share.FARM))
+    assert reply.privacy_blocked and not reply.rationed and not reply.providers
+    assert text is None and gateway == [] and pool.used == {}
 
 
 def test_farm_ai_calls_leave_room_for_a_reasoning_model(monkeypatch):

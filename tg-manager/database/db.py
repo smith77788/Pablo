@@ -1955,8 +1955,10 @@ async def save_relay_message(
     direction: str,
     text: str,
     forwarded_msg_id: int | None = None,
+    *,
+    require_receipt: bool = False,
 ) -> None:
-    await pool.execute(
+    tag = await pool.execute(
         "INSERT INTO relay_messages(session_id,direction,text,forwarded_msg_id) "
         "VALUES($1,$2,$3,$4)",
         session_id,
@@ -1964,6 +1966,8 @@ async def save_relay_message(
         text,
         forwarded_msg_id,
     )
+    if require_receipt and tag != "INSERT 0 1":
+        raise RuntimeError("relay journal insert unconfirmed")
 
 
 # Ответ через релей — в database/repos/relay.py (привязан к владельцу).
