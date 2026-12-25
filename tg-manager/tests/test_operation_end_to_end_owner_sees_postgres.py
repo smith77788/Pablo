@@ -144,15 +144,15 @@ async def test_invite_card_gives_each_target_its_outcome(migrated_local_dsn, mon
     assert (row["partial"], row["failed"], row["stuck"]) == (1, 0, 0), row
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "S1/S2, передано B 22.12.2026: флуд аккаунта пишется в журнал строкой с "
-    "целью «account error» (английский текст), и карточка считает его второй "
-    "упавшей целью; отложенная на завтра цель в счётчике целей не видна"))
 @pytest.mark.asyncio
 async def test_invite_card_counts_only_real_targets(migrated_local_dsn, monkeypatch, double):
     seen = await _invite_scenario(migrated_local_dsn, monkeypatch, double)
-    targets = [r["target"] for r in seen["log"]["logs"]]
+    logs = seen["log"]["logs"]
+    targets = [r["target"] for r in logs if not r.get("service")]
     assert all(t.startswith("@") for t in targets), f"в журнале не цели: {targets}"
+    # Флуд аккаунта — служебная строка: подписана по-русски, не цель.
+    service = [r["target"] for r in logs if r.get("service")]
+    assert service == ["Отказ аккаунту"], service
     failed = sum(s["n"] for s in seen["card"]["targets"]["states"] if s["key"] == "failed")
     assert failed == 1, f"упала одна цель (@s12_shy), карточка пишет {failed}"
 

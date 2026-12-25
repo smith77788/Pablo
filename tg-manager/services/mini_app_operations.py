@@ -1199,6 +1199,10 @@ def setup_routes(app: web.Application, pool) -> None:
             row.pop("id")
             row.pop("target_key")
             row["target"] = labels.get(target_id) or row["target"]
+            service = _obus.SERVICE_TARGET_LABELS.get((row["target"] or "").strip())
+            if service:
+                # Строка о работе (флуд аккаунта, сверка), а не о человеке.
+                row["target"], row["service"] = service, True
             acc_id = row["acc_id"]
             row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None
             receipt = publication_evidence(entry.get("op_type"), row["status"], row["message"])
