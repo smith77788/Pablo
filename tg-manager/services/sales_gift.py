@@ -112,15 +112,16 @@ async def on_message(pool, http, token: str, bot_id: int, chat_id: int, text: st
                                f"🎁 Получатель указал адрес. Заказ №{row['order_id']} "
                                "подтверждён, сообщим, когда он будет в пути.")
     try:
-        import html as _html
         from services import notify_topics
         from services.sales_desk import _main_token
         main = _main_token()
         if main:
+            # Delivery details stay in the owner-scoped order. Even a generic
+            # receipt is private; the leads category can route to a group.
             await notify_topics.send_api(
                 pool, http, main, int(row["owner_id"]), "leads",
-                f"🎁 <b>Подарок: заказ №{row['order_id']} подтверждён</b>\n"
-                f"Адрес получателя: {_html.escape(text[:200])}")
+                f"🎁 <b>Подарок: получены данные доставки заказа №{int(row['order_id'])}</b>\n"
+                "Подробности — в карточке заказа.", private_only=True)
     except Exception:
         log.warning("sales_gift: владельцу не сообщили о подарке %s", row["order_id"])
     return True
