@@ -43,6 +43,7 @@
   "services/document_reader.py|B608|cur.execute('SELECT * FROM \"%s\" LIMIT %d' % (": "имя таблицы из присланной SQLite экранировано кавычками (\" → \"\"), база открыта только на чтение (sqlite_untrusted)",
   "services/flood_engine.py|B608|\"\"\"UPDATE tg_accounts": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
   "services/flood_guard.py|B608|\"UPDATE bot_users SET suspect=TRUE, flagged_at=now() WHERE \" + _RECENT_SQL,": "условие — константа модуля _RECENT_SQL, минуты идут параметром $2",
+  "services/geo_shop_network.py|B608|f\"UPDATE bot_sales_personas SET {', '.join(sets)}, updated_at=now() \"": "колонки — только из константы CITY_TEXT_FIELDS, пересечённой со схемой таблицы, значения и id — параметрами $n",
   "services/infra_hub.py|B608|f\"UPDATE tg_accounts SET pool=$2 WHERE {' AND '.join(where)}\", *args)": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
   "services/instagram_crm.py|B608|await conn.execute(f\"UPDATE instagram_threads SET {field}=$3 WHERE owner_id=$1 AND id=$2\", int(owner_id), row[\"id\"], new_value)": "поле выбирается словарём действий в коде (stage/tags/opted_out)",
   "services/intent_sensor.py|B608|f\"UPDATE vault_intent_rules SET {', '.join(sets)} \"": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
