@@ -1543,15 +1543,19 @@ async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str)
     created_at — начало текущего прохода: по нему очередь справедлива к другим
     операциям владельца, а список показывает строку на своём месте.
     """
-    await conn.execute(
-        """UPDATE operation_queue
+    done = await conn.execute(
+        f"""UPDATE operation_queue
               SET status='pending', params=$2::jsonb, label=$3, result=NULL,
                   created_at=now(), started_at=NULL, finished_at=NULL, scheduled_for=NULL,
                   done_items=0, error_msg=NULL, last_error=NULL, retry_count=0,
                   revive_count=0, revive_mark=0, revive_total=0, acct_wait_since=NULL,
                   notified_at=NULL, claimed_by=NULL, journal_pruned=FALSE,
                   requires_approval=FALSE, pause_requested=FALSE
-            WHERE id=$1""", op_id, params_json, label)
+            WHERE id=$1 AND status IN {op_status.sql_terminal_list()}
+              AND status <> 'cancelled'""", op_id, params_json, label)
+    if done != "UPDATE 1":
+        # Отменённую владельцем не поднимаем; постановка откатывается целиком.
+        raise RuntimeError(f"проход фермы не вернулся в очередь: операция {op_id}")
 
 
 async def submit(

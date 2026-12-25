@@ -20,6 +20,7 @@ try {
     function esc(s) { let n = document.createElement('div'); n.textContent = s; return n.innerHTML; }
     const num = String, opRu = s => s;
     const _opLifeBadge = o => ['fixture', o.lifecycle];
+    const _opFarmBadge = () => null, _opFarmLine = () => '';
     const _opDetTime = s => s;
     const _opSnapshotTiming = () => ({wall:null,stopping:false});
     const opCanRetry = () => false, opCanRetryTargets = () => false;

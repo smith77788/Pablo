@@ -201,3 +201,14 @@ assert.equal(_opFarmLine({lifecycle:'done'}),'');
 """
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_operation_is_never_written_back(pool):
+    """Сама запись смотрит на статус: отмену не поднимает и о потере не молчит."""
+    from services import operation_bus
+    op = await _submit(pool)
+    await _close(pool, op, "cancelled")
+    with pytest.raises(RuntimeError):
+        await operation_bus._reopen_farm_operation(pool, op, "{}", "Ферма")
+    assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op) == "cancelled"
