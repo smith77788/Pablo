@@ -461,3 +461,133 @@ async function runAccRegenVersions() {
     reloadAccounts();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
 }
+
+// ── «Держать в сети» (services/keep_online) ─────────────────────────
+// Флажки режимов сочетаются: круглосуточно, днём, вечером, смешанный.
+const KO_MODES = [
+  ['always', 'Круглосуточно', 'в сети всё время'],
+  ['day', 'Днём (9–18)', 'с 9:00 до 18:00 по местному времени'],
+  ['evening', 'Вечером (18–24)', 'с 18:00 до полуночи по местному времени'],
+  ['mixed', 'Смешанный', 'заходит в случайное время на случайный срок — от секунд до десятков минут'],
+];
+
+// Диалог: флажки режимов и (для флота) кому — весь флот, пул или проект.
+// Возвращает {modes, scope, value} или null.
+function keepOnlineDialog(title, current, groups) {
+  return new Promise(res => {
+    const bg = document.createElement('div');
+    bg.className = 'mbg show';
+    bg.style.zIndex = '9999';
+    const on = new Set(current || []);
+    const checks = KO_MODES.map(([k, t, h]) =>
+      '<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 2px;cursor:pointer">'
+      + '<input type="checkbox" data-ko="' + k + '"' + (on.has(k) ? ' checked' : '') + ' style="margin-top:3px">'
+      + '<span><b>' + esc(t) + '</b><br><span style="font-size:var(--fs-xs);color:var(--hint)">' + esc(h) + '</span></span></label>').join('');
+    const opt = (list, kind) => (list || []).map(g =>
+      '<option value="' + kind + ':' + esc(g.name) + '">' + esc(g.name) + ' · ' + num(g.count) + '</option>').join('');
+    const scopeHtml = groups ? '<div style="margin:6px 0 4px;font-size:var(--fs-sm);color:var(--hint)">Кому:</div>'
+      + '<select id="_koScope" style="width:100%;padding:9px;border-radius:10px;margin-bottom:6px">'
+      + '<option value="all:">🌐 Весь флот</option>'
+      + ((groups.pools || []).length ? '<optgroup label="Пулы">' + opt(groups.pools, 'pool') + '</optgroup>' : '')
+      + ((groups.projects || []).length ? '<optgroup label="Проекты">' + opt(groups.projects, 'project') + '</optgroup>' : '')
+      + '</select>' : '';
+    bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true"><div class="modal-title">' + esc(title) + '</div>'
+      + scopeHtml + '<div style="max-height:46vh;overflow-y:auto">' + checks + '</div>'
+      + '<div style="font-size:var(--fs-xs);color:var(--hint);margin:4px 0 8px">Без отметок режим выключится. Флуд-паузы, карантин и мёртвые аккаунты пропускаются сами.</div>'
+      + '<button class="btn btn-p" id="_koOk" style="width:100%">Применить</button>'
+      + '<button class="btn btn-d" id="_koNo" style="width:100%;margin-top:8px">Отмена</button></div>';
+    document.body.appendChild(bg);
+    let finished = false;
+    const done = v => { if (finished) return; finished = true; bg.remove(); res(v); };
+    bg.querySelector('#_koOk').onclick = () => {
+      const modes = [...bg.querySelectorAll('[data-ko]')].filter(c => c.checked).map(c => c.dataset.ko);
+      const raw = groups ? bg.querySelector('#_koScope').value : 'ids:';
+      const i = raw.indexOf(':');
+      done({modes, scope: raw.slice(0, i), value: raw.slice(i + 1)});
+    };
+    bg.querySelector('#_koNo').onclick = () => done(null);
+    bg.onkeydown = e => { if (e.key === 'Escape') done(null); };
+    bg.onclick = e => { if (e.target === bg) done(null); };
+  });
+}
+
+function keepOnlineToast(r, n) {
+  const what = r.label && r.label !== 'выключено' ? '🟢 Режим «' + r.label + '»' : '⏹ Режим «в сети» выключен';
+  toast(what + ': ' + num(r.count || 0) + (n ? ' из ' + num(n) : '')
+    + (r.capped ? ' · не вошло сверх ' + num(FLEET_MASS_CAP) + ': ' + num(r.capped) : ''));
+}
+
+// Выбранным в списке аккаунтам или всему срезу (общая массовая дверь).
+async function runAccKeepOnline() {
+  const selection = _massSel();
+  const n = _massSelCount();
+  if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
+  const pick = await keepOnlineDialog('Режим «в сети»: ' + num(n) + ' акк.', [], null);
+  if (!pick) return;
+  try {
+    const r = await api('/api/miniapp/accounts/mass', {method: 'POST',
+      body: JSON.stringify({op: 'keep_online', modes: pick.modes, ...selection})});
+    keepOnlineToast(r, n);
+    toggleAccSelMode();
+    reloadAccounts();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+}
+
+// Весь флот, пул или проект разом.
+async function openFleetKeepOnline() {
+  let g;
+  try { g = await api('/api/miniapp/accounts/keep_online'); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось прочитать пулы и проекты')); return; }
+  const pick = await keepOnlineDialog('Режим «в сети» для флота · включён у ' + num(g.enabled_count || 0), [], g);
+  if (!pick) return;
+  try {
+    const r = await api('/api/miniapp/accounts/keep_online', {method: 'POST',
+      body: JSON.stringify({modes: pick.modes, scope: pick.scope, value: pick.value || null})});
+    keepOnlineToast(r, 0);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+}
+
+// Блок в карточке аккаунта: состояние и флажки режимов.
+function accKeepOnlineHtml(k) {
+  const on = new Set(k.modes || []);
+  const color = k.state === 'online' ? 'var(--green)' : k.state === 'error' ? 'var(--red)' : 'var(--hint)';
+  const btns = KO_MODES.map(([key, t]) => '<button type="button" class="btn btn-s' + (on.has(key) ? ' btn-p' : '')
+    + '" style="margin:6px 6px 0 0" data-ko-mode="' + key + '">' + (on.has(key) ? '✅ ' : '⬜ ') + esc(t) + '</button>').join('');
+  return '<div class="card" style="padding:10px 12px"><div style="font-weight:600;font-size:var(--fs-md)">🟢 Держать в сети · '
+    + '<span style="color:' + color + '">' + esc(k.state_title || '') + '</span></div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">Режим: ' + esc(k.label || 'выключено')
+    + (k.note ? ' · ' + esc(k.note) : '') + '</div>' + btns
+    + '<div><button type="button" class="btn btn-s" style="margin-top:8px" data-ko-fleet="1">Для флота, пула или проекта…</button></div></div>';
+}
+
+async function loadAccKeepOnline(accId, isCurrent, session) {
+  const el = document.getElementById('acdKeepOnline');
+  if (!el?.isConnected || !isCurrent?.()) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/account/' + accId + '/keep_online',
+      {editorScope: session, editorActive: () => el.isConnected && isCurrent()});
+  } catch (e) {
+    if (el.isConnected && isCurrent()) el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">'
+      + esc(errRu(e, 'Режим «в сети» не прочитался')) + '</div>';
+    return;
+  }
+  if (!el.isConnected || !isCurrent() || d?.account_id !== accId || !d.keep_online) return;
+  const paint = k => {
+    el.innerHTML = accKeepOnlineHtml(k);
+    el.querySelector('[data-ko-fleet]').onclick = () => openFleetKeepOnline();
+    for (const b of el.querySelectorAll('[data-ko-mode]')) b.onclick = async () => {
+      if (!isCurrent()) return;
+      const next = new Set(k.modes || []);
+      const key = b.dataset.koMode;
+      if (next.has(key)) next.delete(key); else next.add(key);
+      b.disabled = true;
+      try {
+        const r = await api('/api/miniapp/account/' + accId + '/keep_online', {method: 'POST',
+          body: JSON.stringify({modes: [...next]}), editorScope: session, editorActive: () => el.isConnected && isCurrent()});
+        if (el.isConnected && isCurrent() && r?.keep_online) paint(r.keep_online);
+      } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сохранить режим')); b.disabled = false; }
+    };
+  };
+  paint(d.keep_online);
+}

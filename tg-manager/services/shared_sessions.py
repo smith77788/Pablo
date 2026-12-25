@@ -544,6 +544,75 @@ def release(entry: _Entry) -> None:
         pass
 
 
+# ── Мягкие держатели ─────────────────────────────────────────────────────────
+#
+# «Держать в сети» (services/keep_online) держит общее подключение ради одного
+# присутствия, а не ради дела. Всё, что работает через общее подключение
+# (операции, прогрев), этого не замечает. Но часть путей открывает ОТДЕЛЬНОЕ
+# подключение на мьютексе сессии: проверка здоровья, переподключение при
+# выключенном общем режиме. Пока держит хоть кто-то, такой путь получает
+# «сессия занята», а держатель присутствия держит часами — проверка никогда
+# бы не прошла. Поэтому мягкий держатель уступает: по `yield_soft` он
+# отпускает ссылку, и если других держателей нет, подключение закрывается
+# сразу (а не через простой), освобождая сессию тому, кто её ждёт.
+
+# (id цикла, ключ сессии) → {номер держателя: как уступить}
+_soft: dict[tuple[int, str], dict[int, Callable[[], Awaitable[None]]]] = {}
+
+
+def register_soft(key: str, token: int, on_yield: Callable[[], Awaitable[None]]) -> None:
+    """Пометить держателя `token` подключения `key` мягким (уступает по просьбе)."""
+    _soft.setdefault(_entry_key(key), {})[int(token)] = on_yield
+
+
+def unregister_soft(key: str, token: int) -> None:
+    try:
+        ek = _entry_key(key)
+    except RuntimeError:
+        return
+    bucket = _soft.get(ek)
+    if bucket is None:
+        return
+    bucket.pop(int(token), None)
+    if not bucket:
+        _soft.pop(ek, None)
+
+
+async def yield_soft(key: str) -> bool:
+    """Попросить мягких держателей сессии `key` уступить её.
+
+    True — подключение закрыто и сессия свободна: вызывающий может сразу
+    повторить захват. False — уступать нечего или подключение держит ещё и
+    дело (тогда оно и дальше общее, отдельному пути придётся подождать, как
+    раньше). Никогда не бросает.
+    """
+    try:
+        ek = _entry_key(key)
+    except RuntimeError:
+        return False
+    bucket = _soft.get(ek)
+    entry = _entries.get(ek)
+    if not bucket or entry is None or entry.client is None:
+        return False
+    if entry.refs > len(bucket):
+        return False
+    for on_yield in list(bucket.values()):
+        try:
+            await on_yield()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.debug("shared_sessions: мягкий держатель не уступил", exc_info=True)
+    _soft.pop(ek, None)
+    if entry.refs > 0:
+        return False
+    if entry.idle_handle is not None:
+        entry.idle_handle.cancel()
+        entry.idle_handle = None
+    await _close_entry(entry, "yield")
+    return entry.client is None
+
+
 def holders(key: str) -> int:
     """Сколько держателей у общего подключения (0 — нет подключения)."""
     try:
@@ -579,6 +648,7 @@ async def close_all() -> int:
             n += 1
             await _close_client(client)
     _entries.clear()
+    _soft.clear()
     return n
 
 

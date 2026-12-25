@@ -1127,6 +1127,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 changed = int(result.split()[-1])
                 return _json_resp({"ok": True, "count": changed, "stage": target_stage,
                                    "capped": capped})
+            if op == "keep_online":
+                # «Держать в сети» выбранным аккаунтам или всему срезу —
+                # чистое DB-действие, сам держатель — services/keep_online.
+                from services import keep_online as _ko
+                if admin:
+                    return _err("Режим «в сети» ставится только своим аккаунтам", 400)
+                modes = _ko.normalize_modes(body.get("modes"))
+                if modes is None or "modes" not in body:
+                    return _err("Выберите режимы: круглосуточно, днём, вечером или смешанный", 400)
+                changed = await _ko.set_modes(pool, uid, ids, modes)
+                return _json_resp({"ok": True, "count": changed, "selected": n,
+                                   "label": _ko.modes_label(modes), "capped": capped})
             if op == "detach_proxy":
                 # Снять прокси у выбранных аккаунтов — чтобы работать БЕЗ прокси
                 # (прямое соединение). Чистое DB-действие. После этого аккаунт

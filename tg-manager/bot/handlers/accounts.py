@@ -17,6 +17,7 @@ from services.logger import log_exc_swallow
 import asyncpg
 from bot.utils import danger_gate
 from services.owned_account_delete import delete_owned
+from services.keep_online import describe as ko_describe
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -39,7 +40,7 @@ _ACC_MENU_PAGE = 20
 _POOLS_SHOWN = 10
 _POOL_ACCS_SHOWN = 5
 
-from bot.callbacks import AccCb, BmCb, BotCb, ChanCb, MassOpCb, AutoRegCb
+from bot.callbacks import AccCb, BmCb, BotCb, ChanCb, MassOpCb, AutoRegCb, KeepOnlineCb
 from bot.keyboards import subscription_locked_markup
 from bot.utils.subscription import get_plan, locked_text
 from bot.utils import tariffs
@@ -364,8 +365,9 @@ def _acc_detail_markup(
         text="📊 История операций",
         callback_data=AccCb(action="op_history", acc_id=acc_id),
     )
+    kb.button(text="🟢 В сети", callback_data=KeepOnlineCb(action="card", acc_id=acc_id))
     kb.button(text="◀️ Мои аккаунты", callback_data=AccCb(action="menu"))
-    kb.adjust(2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 1)
+    kb.adjust(2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 1, 1)
     return kb.as_markup()
 
 
@@ -621,7 +623,9 @@ async def _show_accounts_menu(
         kb.row(
             InlineKeyboardButton(
                 text="🏊 По пулам", callback_data=AccCb(action="pools_view").pack()
-            )
+            ),
+            InlineKeyboardButton(
+                text="🟢 Онлайн флота", callback_data=KeepOnlineCb(action="fleet").pack()),
         )
         if expired_cnt > 0:
             kb.row(
@@ -1523,6 +1527,8 @@ async def cb_view_account(
         lines.append(last_op_line)
     lines.append("")
     lines.append(f"Прокси: {proxy_line}")
+    _ko = ko_describe(acc)
+    lines.append(f"🟢 В сети: <b>{escape(_ko['label'])}</b> · {escape(_ko['state_title'])}")
     if pool_name:
         lines.append(f"🏊 Пул: <b>{escape(pool_name)}</b>")
     else:

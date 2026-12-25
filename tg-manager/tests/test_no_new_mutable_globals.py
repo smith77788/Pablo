@@ -432,6 +432,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/shared_sessions.py:_db_mode": (
         "кэш режима из platform_settings; каждый процесс перечитывает раз в 30 с"),
     "services/shared_sessions.py:_db_owners": "то же — владельцы режима канарейки",
+    "services/shared_sessions.py:_soft": (
+        "мягкие держатели общих подключений этого процесса (keep_online): как и "
+        "_entries, подключение Telegram живёт только в своём процессе"),
     "services/shared_sessions.py:_db_read_at": "момент последнего чтения режима",
     "services/shared_sessions.py:_forced": (
         "переключатель флага для тестов; в проде флаг читается из окружения"),

@@ -947,3 +947,20 @@ class AgentAddrCb(CallbackData, prefix="agad"):
 
     action: str
     item: int = 0
+
+
+class KeepOnlineCb(CallbackData, prefix="kon"):
+    """«Держать в сети» (services/keep_online, bot/handlers/keep_online).
+
+    action: card — экран аккаунта; tog — переключить режим mode у аккаунта;
+    off — выключить у аккаунта; fleet — экран флота; pick — выбрать пул или
+    проект (scope); sel — флажки режимов для выбора (mask — выбранные режимы
+    битами, gi — номер пула/проекта в списке); apply — применить.
+    """
+
+    action: str
+    acc_id: int = 0
+    mode: str = ""
+    scope: str = ""
+    gi: int = 0
+    mask: int = 0
