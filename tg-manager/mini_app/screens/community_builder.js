@@ -692,10 +692,8 @@ function cbPaneStructure() {
     `<label class="chk-row"><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
     'Вступление' + `<textarea class="inp" rows="4" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
     _cbHint('{name} — имя участника. Первая строка выйдет жирным. **жирный**, __курсив__ — как в постах.') +
-    _cbWelcomeSteps(w) + 'Подвал (команды, мелким курсивом)' +
-    `<textarea class="inp" rows="2" oninput="cbSetWelcome('footer', this.value)">${esc(w.footer || '')}</textarea>` +
-    _cbWelcomeButtons(w) +
-    '<details><summary>👁 Как увидит новичок</summary><div id="cb-wel-prev" style="padding:6px 0">' + _cbWelcomePreview(w) + '</div></details>' +
+    _cbWelFields(w) +
+    '<details><summary>👁 Как увидит новичок</summary><div id="cb-wel-prev" style="padding:6px 0">' + _cbWelPrev(w) + '</div></details>' +
     _cbHint('Приветствие отправляет бот «Охраны чатов». Изменения уйдут в группу после «Сохранить» и развёртывания.') +
     'Удалять приветствие через, сек (0 — не удалять)<input class="inp" type="number" min="0" max="86400" value="' + Number(w.ttl || 0) + '" oninput="cbSetWelcome(\'ttl\', Number(this.value))">');
   const nav = c.navigation || {};
@@ -767,41 +765,45 @@ async function cbUploadAvatar(inp) {
 function cbSetRoot(k, v) { CB.cfg[k] = v; _cbMark(); }
 function cbSetWelcome(k, v) {
   CB.cfg.welcome = CB.cfg.welcome || {}; CB.cfg.welcome[k] = v; _cbMark();
-  const p = document.getElementById('cb-wel-prev'); if (p) p.innerHTML = _cbWelcomePreview(CB.cfg.welcome);
+  const p = document.getElementById('cb-wel-prev'); if (p) p.innerHTML = _cbWelPrev(CB.cfg.welcome);
 }
-function _cbWelcomeSteps(w) {
-  const steps = w.steps || [];
+// Поля приветствия: требования и кнопки. Одна точка входа на все правки —
+// каждое имя функции стоит байтов в карте ленивых кусков первого открытия.
+function cbWel(op, i, k, v) {
+  const w = CB.cfg.welcome = CB.cfg.welcome || {};
+  const steps = (w.steps || []).slice(), btns = (w.buttons || []).map(b => Object.assign({}, b));
+  i = Number(i);
+  if (op === 'step') { steps[i] = k; w.steps = steps; return cbSetWelcome('steps', steps); }
+  if (op === 'btn') { btns[i][k] = v; w.buttons = btns; if (k !== 'target') return cbSetWelcome('buttons', btns); }
+  if (op === 'step+') w.steps = steps.concat(['']);
+  if (op === 'step-') w.steps = steps.filter((_, j) => j !== i);
+  if (op === 'btn+') w.buttons = btns.concat([{text: '📌 Правила', target: 'section:hq'}]);
+  if (op === 'btn-') w.buttons = btns.filter((_, j) => j !== i);
+  _cbMark(); cbPaneStructure();
+  const d = document.querySelectorAll('details.cb-advanced')[1]; if (d) d.open = true;
+}
+function _cbWelFields(w) {
+  const steps = w.steps || [], btns = w.buttons || [];
+  const opts = (t) => '<option value="">— ссылка —</option>' + _cbSections().map(s =>
+    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('');
   return '<div style="margin-top:8px;font-weight:600">📋 Требования к новичку — выделяются в приветствии</div>' +
     `Заголовок<input class="inp" maxlength="120" value="${esc(w.steps_title || 'Обязательно для новых участников')}" oninput="cbSetWelcome('steps_title', this.value)">` +
     steps.map((t, i) => `<div style="display:flex;gap:6px;align-items:center"><span>${i + 1}.</span>` +
-      `<input class="inp" maxlength="300" value="${esc(t)}" oninput="cbWelcomeStep(${i}, this.value)">${UI.button('✖️', 'cbWelcomeStepDel', i)}</div>`).join('') +
-    (steps.length < 10 ? _cbBtn('➕ Добавить требование', 'cbWelcomeStepAdd()', 'sec') : '');
-}
-function _cbWelcomeRedraw() { cbPaneStructure(); const d = document.querySelectorAll('details.cb-advanced')[1]; if (d) d.open = true; }
-function cbWelcomeStep(i, v) { const w = CB.cfg.welcome; w.steps = (w.steps || []).slice(); w.steps[i] = v; cbSetWelcome('steps', w.steps); }
-function cbWelcomeStepAdd() { const w = CB.cfg.welcome = CB.cfg.welcome || {}; w.steps = (w.steps || []).concat(['']); _cbMark(); _cbWelcomeRedraw(); }
-function cbWelcomeStepDel(i) { const w = CB.cfg.welcome; w.steps = (w.steps || []).filter((_, j) => j !== Number(i)); _cbMark(); _cbWelcomeRedraw(); }
-function _cbWelcomeButtons(w) {
-  const btns = w.buttons || [];
-  const opts = (t) => '<option value="">— ссылка —</option>' + _cbSections().map(s =>
-    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('');
-  return '<div style="margin-top:8px;font-weight:600">Кнопки под приветствием</div>' +
+      `<input class="inp" maxlength="300" value="${esc(t)}" oninput="cbWel('step', ${i}, this.value)">` +
+      _cbBtn('✖️', `cbWel('step-', ${i})`, 'sec') + '</div>').join('') +
+    (steps.length < 10 ? _cbBtn('➕ Добавить требование', "cbWel('step+')", 'sec') : '') +
+    'Подвал (команды, мелким курсивом)' +
+    `<textarea class="inp" rows="2" oninput="cbSetWelcome('footer', this.value)">${esc(w.footer || '')}</textarea>` +
+    '<div style="margin-top:8px;font-weight:600">Кнопки под приветствием</div>' +
     btns.map((b, i) => {
       const sec = String(b.target || '').startsWith('section:');
-      return `<div style="border-top:1px solid var(--hint);padding-top:6px;margin-top:6px">Текст<input class="inp" maxlength="40" value="${esc(b.text || '')}" oninput="cbWelcomeBtn(${i}, 'text', this.value)">` +
-        `Ведёт в раздел<select class="inp" onchange="cbWelcomeBtn(${i}, 'target', this.value || 'https://')">${opts(b.target)}</select>` +
-        (sec ? '' : `Ссылка<input class="inp" value="${esc(b.target || '')}" placeholder="https://…" oninput="cbWelcomeBtn(${i}, 'target', this.value)">`) +
-        UI.button('🗑 Убрать кнопку', 'cbWelcomeBtnDel', i) + '</div>';
-    }).join('') + (btns.length < 4 ? _cbBtn('➕ Добавить кнопку', 'cbWelcomeBtnAdd()', 'sec') : '');
+      return `<div style="border-top:1px solid var(--hint);padding-top:6px;margin-top:6px">Текст<input class="inp" maxlength="40" value="${esc(b.text || '')}" oninput="cbWel('btn', ${i}, 'text', this.value)">` +
+        `Ведёт в раздел<select class="inp" onchange="cbWel('btn', ${i}, 'target', this.value || 'https://')">${opts(b.target)}</select>` +
+        (sec ? '' : `Ссылка<input class="inp" value="${esc(b.target || '')}" placeholder="https://…" oninput="cbWel('btn', ${i}, 'target', this.value)">`) +
+        _cbBtn('🗑 Убрать кнопку', `cbWel('btn-', ${i})`, 'sec') + '</div>';
+    }).join('') + (btns.length < 4 ? _cbBtn('➕ Добавить кнопку', "cbWel('btn+')", 'sec') : '');
 }
-function cbWelcomeBtn(i, k, v) {
-  const w = CB.cfg.welcome; w.buttons = (w.buttons || []).map(b => Object.assign({}, b)); w.buttons[i][k] = v; _cbMark();
-  if (k === 'target') _cbWelcomeRedraw();
-  else { const p = document.getElementById('cb-wel-prev'); if (p) p.innerHTML = _cbWelcomePreview(w); }
-}
-function cbWelcomeBtnAdd() { const w = CB.cfg.welcome = CB.cfg.welcome || {}; w.buttons = (w.buttons || []).concat([{text: '📌 Правила', target: 'section:hq'}]); _cbMark(); _cbWelcomeRedraw(); }
-function cbWelcomeBtnDel(i) { const w = CB.cfg.welcome; w.buttons = (w.buttons || []).filter((_, j) => j !== Number(i)); _cbMark(); _cbWelcomeRedraw(); }
-function _cbWelcomePreview(w) {
+function _cbWelPrev(w) {
   const lines = String(w.text || '').split('\n');
   let h = lines.map((l, i) => i === 0 ? `<b>${esc(l)}</b>` : esc(l)).join('<br>');
   const steps = (w.steps || []).filter(x => String(x).trim());
