@@ -27,6 +27,7 @@ from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
 from services.op_owner_controls import request_pause, request_run_now, resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
+from services import farm_standing_op
 from services import outcome_codes as _outcomes
 
 # Фоновые движки S1 в очереди, чьи чистые плановые прогоны список прячет.
@@ -461,6 +462,12 @@ def setup_routes(app: web.Application, pool) -> None:
                        " AND oq.params @> '{\"scheduled\":true}'::jsonb"
                        " AND NOT EXISTS (SELECT 1 FROM operation_log ql"
                        " WHERE ql.op_id=oq.id AND ql.status <> 'ok'))")
+        # Ферма: одна строка на отлёжку, задание и заказ. Прошлые проходы,
+        # накопленные до единой операции, видны по фильтру своего типа.
+        _farm_types = [t for t in farm_standing_op.KEYS if t not in op_type_filter]
+        if _farm_types:
+            _args.append(_farm_types)
+            _scope += farm_standing_op.hide_superseded_sql(f"${len(_args)}")
         # Тап по сводной строке сессии — ходы этой сессии.
         _sid_raw = (request.query.get("session_id") or "").strip()
         if _sid_raw:
@@ -525,6 +532,14 @@ def setup_routes(app: web.Application, pool) -> None:
         # типов отвечает «не поддержано», — тот же тупик, только с тапом.
         for r in rows:
             r["retry_targets_ok"] = _obus.supports_retry_failed(str(r["op_type"]))
+        # Постоянная отлёжка: вместо «—» — что ферма сделала за сутки.
+        # Подпись вспомогательна: её сбой не прячет список.
+        tend = next((r for r in rows if r["op_type"] == "farm_tend"), None)
+        if tend is not None:
+            try:
+                tend["farm_day"] = await farm_standing_op.day_counts(pool, uid)
+            except Exception as exc:
+                log.warning("operations: farm day counts unavailable (%s)", type(exc).__name__)
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
