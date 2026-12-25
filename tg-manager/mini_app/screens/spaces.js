@@ -243,7 +243,7 @@ function openSpaces(what, arg) {
       return block('', `<div class="spc-acts">${btn('✏️ Новый черновик', 'newBranch', '', 'btn-p')}</div>` +
           hint('Черновик — отдельная линия правок. Его можно свести с основной версией по полям или удалить.'))
         + block('Журнал решений', S.hist.versions.map((v, i) => `<div class="spc-card"><b>${esc(v.reason || v.source_label)}</b>` +
-          hint(`${new Date(v.created_at).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})} · ${v.source_label}`) +
+          hint(`${dt(v.created_at, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})} · ${v.source_label}`) +
           list(v.changes.slice(0, 4), ICON) + (v.changes.length > 4 ? hint(`и ещё ${v.changes.length - 4}`) : '') +
           `<div class="spc-acts">${v.parent_id ? btn('Отменить это решение', 'undo', v.id) : ''}${i ? btn('Вернуть эту версию', 'restore', v.id) : ''}` +
           v.changes.filter(c => c.kind === 'del' && !S.d.space.nodes[c.id]).slice(0, 3).map(c => btn('Вернуть ' + c.text, 'revive', v.parent_id + '|' + c.id)).join('') +

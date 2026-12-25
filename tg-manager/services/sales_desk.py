@@ -457,8 +457,13 @@ async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, custom
         token = db._dec_bot_rows([row])[0].get("token") if row else None
         if not token:
             return "Бот этого диалога не найден среди ваших ботов."
-        from services import bot_api
-        ok, _ = await bot_api.send_message(http, token, int(customer), html.escape(text))
+        from services import bot_api, channel_dm
+        route = await channel_dm.route_for(pool, int(bot_id), int(customer))
+        if route:
+            # клиент писал в личку канала — ответ туда же, в его тему
+            ok = await channel_dm.send(http, token, route, html.escape(text), parse_mode="HTML")
+        else:
+            ok, _ = await bot_api.send_message(http, token, int(customer), html.escape(text))
         if not ok:
             return "Telegram не принял сообщение: клиент мог заблокировать бота."
     else:

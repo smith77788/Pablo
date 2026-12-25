@@ -145,11 +145,23 @@ class AiReply:
     output_tokens: int = 0
     latency_ms: int = 0
     limited: bool = False
+    privacy_blocked: bool = False
 
     @property
     def ok(self) -> bool:
         return bool(self.text)
 
+    @property
+    def rationed(self) -> bool:
+        """Никто не ответил, потому что никого и не спрашивали: каждый провайдер
+        на паузе по лимиту или фон исчерпал свою дневную долю. Это не сбой, а
+        штатное «ИИ на сегодня кончился» — запросов наружу не было."""
+        return (not self.ok and bool(self.errors)
+                and all(e.endswith(_PAUSED) or e.endswith(llm_share.REFUSALS)
+                        for e in self.errors))
+
+
+_PAUSED = ": на паузе по лимиту"
 
 # Сколько моделей одного провайдера пробовать за вызов (паузы и снятые не в счёт).
 _TRIES_PER_PROVIDER = 4
@@ -249,7 +261,7 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
     reply.providers.append("anthropic")
     model = ai_claude.CHAT_MODEL
     if await llm_gate.blocked_until("anthropic", model):
-        reply.errors.append(f"anthropic/{model}: на паузе по лимиту")
+        reply.errors.append(f"anthropic/{model}{_PAUSED}")
         return False
     try:
         # Таймаут вызывающего доходит до Claude: раньше здесь всегда стояли
@@ -273,7 +285,7 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
 async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: int,
                                  temperature: float, prefer_provider: str,
                                  prefer_model: str, timeout: float,
-                                 reply: AiReply) -> bool:
+                                 reply: AiReply, share: str = "") -> bool:
     from services import ai_providers
     # Список бесплатных моделей OpenRouter — из живого каталога (раз в 6 часов).
     await ai_providers.refresh_openrouter_models()
@@ -303,16 +315,20 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
             # Одна строка на провайдера, а не на каждую из десятков моделей.
             paused[prov.name] = paused.get(prov.name, 0) + 1
             if paused[prov.name] == 1:
-                reply.errors.append(f"{prov.name}/{model}: на паузе по лимиту")
+                reply.errors.append(f"{prov.name}/{model}{_PAUSED}")
             continue
         if task == TASK_BACKGROUND:
             # Фон не доедает бесплатный дневной лимит: остаток — клиентам и CRM.
-            if not await llm_share.room(prov.name):
-                if prov.name not in shared_out:
-                    shared_out.add(prov.name)
-                    reply.errors.append(f"{prov.name}: {llm_share.REFUSED}")
+            # Исчерпанную долю провайдера второй раз не перечитываем: у
+            # OpenRouter десятки бесплатных моделей, и каждая давала запрос в базу.
+            if prov.name in shared_out:
                 continue
-            await llm_share.note(prov.name)
+            refused = await llm_share.refusal(prov.name, share)
+            if refused:
+                shared_out.add(prov.name)
+                reply.errors.append(f"{prov.name}: {refused}")
+                continue
+            await llm_share.note(prov.name, share)
         tries[prov.name] = tries.get(prov.name, 0) + 1
         try:
             client = clients.get(prov.name)
@@ -351,11 +367,17 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
 async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
-               prefer_model: str = "", timeout: float = 25.0) -> AiReply:
+               prefer_model: str = "", timeout: float = 25.0,
+               local_only: bool = False, share: str = "") -> AiReply:
     """Один ответ модели на диалог в формате OpenAI ([{role, content}], первым —
-    system). Никогда не кидает: неудача — AiReply с text=None и причинами."""
+    system). Никогда не кидает: неудача — AiReply с text=None и причинами.
+
+    share — полоса фона внутри его дневной доли (llm_share.FARM для фермы
+    каналов): у полосы своя меньшая доля, чтобы CRM хватало всегда."""
     if task not in TASKS:
         raise ValueError(f"неизвестная задача ИИ: {task}")
+    if local_only:
+        return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
     started = time.monotonic()
     reply = AiReply()
     allowed, info = await check_limit(owner_id, task)
@@ -378,7 +400,7 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         if not done:
             done = await _try_openai_compatible(
                 messages, task, max_tokens, temperature, prefer_provider,
-                prefer_model, timeout, reply)
+                prefer_model, timeout, reply, share)
         if not done and not claude_first:
             await _try_claude(system, history, max_tokens, reply, timeout)
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
@@ -431,10 +453,13 @@ def image_media_type(data: bytes) -> str:
 
 
 async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
-                         hint: str = "", timeout: float = 30.0) -> AiReply:
+                         hint: str = "", timeout: float = 30.0,
+                         local_only: bool = False) -> AiReply:
     """Описание картинки по-русски. Никогда не кидает: неудача — text=None.
 
     `hint` — подпись к картинке, если есть (помогает понять, о чём она)."""
+    if local_only:
+        return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
     reply = AiReply()
     started = time.monotonic()
     mt = image_media_type(data or b"")
@@ -502,19 +527,57 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
     return reply
 
 
+def local_model_available() -> bool:
+    """No verified in-process/local model is registered in this gateway.
+
+    External endpoints, including a provider labelled «local», are not proof
+    of local data residency. Do not enable a fallback for private material.
+    """
+    return False
+
+
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
-                   temperature: float = 0.7, timeout: float = 25.0) -> Optional[str]:
+                   temperature: float = 0.7, timeout: float = 25.0,
+                   local_only: bool = False, share: str = "") -> Optional[str]:
     """Один промпт → текст или None. Для генераторов без диалога."""
+    if local_only:
+        # Fail closed before assembling a dialogue or entering any provider.
+        return None
     messages: list[dict] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     r = await chat(messages, task=task, owner_id=owner_id, max_tokens=max_tokens,
-                   temperature=temperature, timeout=timeout)
+                   temperature=temperature, timeout=timeout, share=share)
     if not r.ok:
-        log.warning("ai_gateway.complete: нет ответа (%s): %s", task, "; ".join(r.errors)[:300])
+        _warn_no_answer(task, r)
     return r.text
+
+
+# Штатный отказ по лимитам («все на паузе / доля фона исчерпана») повторяется на
+# каждом вызове: в декабре 2026 ферма каналов давала 3–5 тысяч одинаковых строк
+# в сутки, и настоящие ошибки в журнале тонули. Такой отказ пишем раз в окно по
+# задаче, с числом повторов; любая другая неудача — как раньше, каждый раз.
+RATIONED_LOG_WINDOW_S = 15 * 60
+_RATIONED_LOG: dict[str, list[float]] = {}  # задача → [когда писали, сколько промолчали]
+
+
+def _warn_no_answer(task: str, reply: AiReply, *, now: Optional[float] = None) -> None:
+    why = "; ".join(reply.errors)[:300]
+    if not reply.rationed:
+        log.warning("ai_gateway.complete: нет ответа (%s): %s", task, why)
+        return
+    now = time.monotonic() if now is None else now
+    last = _RATIONED_LOG.get(task)
+    if last is not None and now - last[0] < RATIONED_LOG_WINDOW_S:
+        last[1] += 1
+        return
+    skipped = int(last[1]) if last else 0
+    _RATIONED_LOG[task] = [now, 0]
+    log.warning("ai_gateway.complete: нет ответа (%s), лимиты ИИ%s: %s", task,
+                f" (ещё {skipped} таких же за {RATIONED_LOG_WINDOW_S // 60} мин)"
+                if skipped else "", why)
 
 
 async def owner_usage(pool, owner_id: int, *, days: int = 30) -> list[dict]:

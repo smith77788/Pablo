@@ -635,6 +635,13 @@ async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, para
             from services import deal_mediator as _dm
             return await _dm.claim(pool, http, token, bot_id, int(chat_id), param,
                                    bot_row=bot_row)
+        if param.startswith("gift_"):
+            # Подарок без адреса: получатель открыл свою ссылку.
+            from services import sales_gift as _gift
+            reply = await _gift.claim(pool, bot_id, int(chat_id), param)
+            if reply:
+                await bot_api.send_message(http, token, chat_id, reply)
+                return True
         if param.startswith("bp-") and param[3:].isdigit():
             from services import blind_price as _bp
             reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
@@ -1349,6 +1356,14 @@ async def _process_bot(
                 from services import consent_campaign as _ccamp
                 if await _ccamp.try_auto_approve(pool, http, token, cjr):
                     continue
+                if bot_row and bot_row.get("added_by"):
+                    # Заявка — это лид: менеджер продаж здоровается (по включению).
+                    try:
+                        from services import join_lead as _jl
+                        await _jl.maybe_greet(pool, http, token, bot_id,
+                                              int(bot_row["added_by"]), cjr)
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: заявка-лид bot={bot_id}")
                 if main_bot and bot_row and bot_row.get("added_by"):
                     try:
                         await _ben.notify_join_request(
@@ -1393,6 +1408,12 @@ async def _process_bot(
             # базу подписчиков. Дочерний бот при инвайте Мать-Дочка попадает в
             # чат — без этой отсечки он спамит в него на каждое сообщение.
             if not _is_dm_update(upd):
+                # Личка канала продавца (Bot API 9.2): отвечает менеджер продаж.
+                try:
+                    from services import channel_dm as _cdm
+                    await _cdm.handle(pool, http, token, bot_id, bot_row, upd)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: личка канала bot={bot_id}")
                 continue
             chat_id = msg.get("chat", {}).get("id")
             # Bot API 10.5: приглашение владельцем разрешает диалог без /start.
@@ -1761,6 +1782,13 @@ async def _process_bot(
                         continue
                 except Exception:
                     log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # Получатель подарка прислал адрес — в заказ, менеджеру не отдаём.
+                try:
+                    from services import sales_gift as _gift
+                    if await _gift.on_message(pool, http, token, bot_id, int(chat_id), text):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: подарок bot={bot_id}")
                 # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
                 _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _res = None

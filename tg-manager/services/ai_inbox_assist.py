@@ -117,7 +117,7 @@ async def classify(messages: list[dict], *, owner_id: Optional[int] = None) -> d
         "цену или скидку), complaint (жалоба, возврат, недоволен), question "
         "(другой вопрос), other (остальное).\n\n" + _DATA_NOTE + "\n\n"
         "Разговор:\n" + _transcript(messages, limit=8, chars=2500))
-    raw = await ai_gateway.complete(prompt, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(prompt, local_only=True, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=10, temperature=0)
     intent = parse_intent(raw)
     by = "model"
@@ -168,7 +168,7 @@ async def draft_reply(messages: list[dict], *, owner_id: Optional[int] = None,
     r = await ai_gateway.chat(
         [{"role": "system", "content": system},
          {"role": "user", "content": "Разговор:\n" + _transcript(messages)}],
-        task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
+        local_only=True, task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
         temperature=0.5)
     if not r.text:
         return {"draft": None, "reason": _reason(r)}
@@ -187,7 +187,7 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None) -> 
     r = await ai_gateway.chat(
         [{"role": "system", "content": system},
          {"role": "user", "content": "Разговор:\n" + _transcript(messages, limit=60, chars=9000)}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
     if not r.text:
         return {"summary": None, "reason": _reason(r)}
@@ -195,6 +195,8 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None) -> 
 
 
 def _reason(r: ai_gateway.AiReply) -> str:
+    if getattr(r, "privacy_blocked", False):
+        return "Локальная модель недоступна; переписка не передаётся внешнему ИИ. Можно ответить вручную."
     if r.limited:
         return "Дневной лимит ИИ по тарифу исчерпан — обновится завтра"
     if not r.providers:
@@ -249,7 +251,8 @@ def setup_routes(app, pool) -> None:
     POST, а не GET: каждый вызов тратит обращение к ИИ из дневного лимита, и
     предзагрузка ссылок не должна его списывать."""
     from services import unified_inbox as _ui
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log as _log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log as _log
 
     def _peer(request):
         try:
@@ -287,9 +290,10 @@ def setup_routes(app, pool) -> None:
                 out["state"] = state
             out["intent"] = await classify(msgs, owner_id=uid)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("inbox ai_draft")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Черновик ответа не составлен.")
 
     async def ai_summary(request):
         try:
@@ -300,9 +304,10 @@ def setup_routes(app, pool) -> None:
             out = await summarize(msgs, owner_id=uid)
             out["intent"] = await classify(msgs, owner_id=uid)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("inbox ai_summary")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Пересказ переписки не составлен.")
 
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-draft", ai_draft)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-summary", ai_summary)

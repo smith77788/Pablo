@@ -158,6 +158,22 @@ def test_edit_keeps_history(pool):
     assert len(hist) == 1 and hist[0].startswith("ENC:")
 
 
+def test_edit_of_unarchived_message_with_unix_edit_date(pool):
+    """aiogram отдаёт edit_date целым Unix-временем: правка сообщения, которого
+    нет в архиве, раньше падала на вставке msg_date (TIMESTAMPTZ) и терялась."""
+    _clean(pool)
+    from services import vault_service as v
+    _run(v.upsert_connection(pool, CONN, OWNER, 777, True, True, {}))
+    msg = _msg(50, 31, 50, "правка без оригинала")
+    msg.edit_date = 1798160550
+    _run(v.record_edit(pool, msg, OWNER))
+    row = _run(pool.fetchrow(
+        "SELECT msg_date, is_edited FROM vault_messages WHERE owner_id=$1 AND chat_id=50 "
+        "AND msg_id=31", OWNER))
+    assert row is not None and row["is_edited"] is True
+    assert int(row["msg_date"].timestamp()) == 1798160550
+
+
 def test_delete_marks_but_keeps_content(pool):
     """Суть хранилища: удаление у пользователя НЕ стирает контент из архива."""
     _clean(pool)

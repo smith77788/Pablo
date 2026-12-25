@@ -497,6 +497,13 @@ class VaCb(CallbackData, prefix="va"):
     r: str = ""  # why: код причины отказа (channel_admin.REJECT_REASONS)
 
 
+class CheckupCb(CallbackData, prefix="ckp"):
+    """Разбор канала по @имени (services/channel_checkup.py)."""
+    action: str  # ask — спросить имя канала; admin — «веди канал сам» по разбору;
+    # lead — вести канал, куда добавили бота
+    id: int = 0  # channel_checkups.id; у lead — id канала
+
+
 class QuickPostCb(CallbackData, prefix="qp"):
     action: str  # start, cancel, toggle, page, sel_all, desel_all, chans_done,
     # back_to_text, back_to_chans, back_to_timing, timing, publish, save_template
@@ -947,3 +954,9 @@ class AgentAddrCb(CallbackData, prefix="agad"):
 
     action: str
     item: int = 0
+
+
+class SellerCb(CallbackData, prefix="slc"):
+    """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
+
+    action: str      # again | pub | unpub | search | unsearch | join | unjoin

@@ -148,7 +148,7 @@ async function openOperationCleanup(opId, context = null) {
         list.style.cssText = listStyle;
         for (const entry of history) {
           const line = document.createElement('li');
-          const time = entry.occurred_at ? new Date(entry.occurred_at).toLocaleString('ru-RU') : '';
+          const time = entry.occurred_at ? dt(entry.occurred_at) : '';
           const label = historyLabels[entry.action];
           line.textContent = [label, entry.target, time].filter(Boolean).join(' · ');
           list.append(line);
@@ -166,7 +166,7 @@ async function openOperationCleanup(opId, context = null) {
         let loading = false;
         for (const receipt of receipts) {
           const date = receipt.saved_at
-            ? new Date(receipt.saved_at).toLocaleString('ru-RU') : 'Дата не сохранена';
+            ? dt(receipt.saved_at) : 'Дата не сохранена';
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'btn btn-s';

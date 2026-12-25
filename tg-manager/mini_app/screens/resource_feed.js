@@ -60,8 +60,7 @@ function rfRender() {
       {label:RF.source||RF.topic||RF.q?'Сбросить фильтры':'Каналы и источники',fn:RF.source||RF.topic||RF.q?'rfReset()':'openChannels()'}));return;
   }
   txt('rfBody',`<p>Показано ${num(RF.rows.length)} из ${num(RF.page.total||0)}</p>`+RF.rows.map((r,i)=>{
-    const date=new Date(r.published_at);
-    const when=Number.isNaN(date.getTime())?'':date.toLocaleString('ru-RU');
+    const when=dt(r.published_at);
     // URL заново ограничен публичными t.me ссылками; остальной контент — текст.
     const url=/^https:\/\/t\.me\/[A-Za-z][A-Za-z0-9_]{3,31}\/[0-9]+$/.test(r.url||'')?r.url:'';
     return `<article class="card" style="overflow-wrap:anywhere"><strong>@${esc(r.source)}</strong><div class="hint">${esc(when)}</div><p class="hint">${esc(r.reason)}</p>

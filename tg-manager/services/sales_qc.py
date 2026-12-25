@@ -124,8 +124,17 @@ def summary_text(findings: list[dict], reviewed: int, candidates: int) -> str:
         lines.append(f"— {html.escape(str(who))}: {html.escape(f.get('reason') or KIND_LABEL[f['kind']])}")
     if len(bad) > 5:
         lines.append(f"…и ещё {len(bad) - 5}.")
-    if candidates:
-        lines += ["", f"Куратору знаний ушло исправлений: {candidates}. В базу они попадут "
+    wins = sum(1 for f in bad if f.get("replay") == "win")
+    fails = sum(1 for f in bad if f.get("replay") == "fail")
+    if wins or fails:
+        line = (f"Переиграл проигранные продажи с исправлением: клиент купил в {wins}, "
+                f"ушёл в {fails}.")
+        if fails:
+            line += " Исправления, которые не помогли, я снял."
+        lines += ["", line]
+    left = candidates - fails
+    if left > 0:
+        lines += ["", f"Куратору знаний ушло исправлений: {left}. В базу они попадут "
                       "после вашего одобрения."]
     return "\n".join(lines)
 
@@ -183,7 +192,7 @@ async def review(pool, owner_id: int, d: dict) -> dict | None:
               + transcript(d["history"]))
     reply = await ai_gateway.chat(
         [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
     return parse_verdict(reply.text or "")
 
@@ -206,7 +215,9 @@ async def save(pool, owner_id: int, d: dict, v: dict) -> dict:
         int(owner_id), d.get("persona_id"), int(d["id"]), int(d["bot_id"]),
         int(d["customer_chat_id"]), v["kind"], v["reason"], cand, d["last_at"])
     return {"kind": v["kind"], "reason": v["reason"], "candidate": cand,
-            "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"]}
+            "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"],
+            "replayable": bool(cand and v["answer"] and v["kind"] in ("lost", "wrong")),
+            "question": v["question"], "answer": v["answer"]}
 
 
 async def run_owner(pool, http, owner_id: int) -> dict:
@@ -214,7 +225,8 @@ async def run_owner(pool, http, owner_id: int) -> dict:
     await pool.execute(
         "INSERT INTO bot_sales_qc_runs(owner_id, ran_at) VALUES($1, now()) "
         "ON CONFLICT (owner_id) DO UPDATE SET ran_at = now()", int(owner_id))
-    findings, reviewed = [], 0
+    from services import sales_replay
+    findings, reviewed, replays = [], 0, 0
     for d in await dialogs_to_review(pool, owner_id):
         try:
             v = await review(pool, owner_id, d)
@@ -224,7 +236,17 @@ async def run_owner(pool, http, owner_id: int) -> dict:
         if not v:
             continue
         reviewed += 1
-        findings.append(await save(pool, owner_id, d, v))
+        f = await save(pool, owner_id, d, v)
+        if f.get("replayable") and replays < sales_replay.LIMIT:
+            replays += 1
+            try:
+                f["replay"] = await sales_replay.check(
+                    pool, owner_id, int(d["persona_id"]), d["history"], int(f["candidate"]),
+                    f["question"], f["answer"])
+            except Exception:
+                log.warning("sales_qc: переигровка диалога %s не удалась", d["id"],
+                            exc_info=True)
+        findings.append(f)
     out = {"reviewed": reviewed, "findings": findings, "sent": False}
     if reviewed:
         out["sent"] = await _notify(http, owner_id, findings, reviewed, pool=pool)

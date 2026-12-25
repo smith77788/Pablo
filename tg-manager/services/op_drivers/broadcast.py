@@ -367,6 +367,15 @@ async def _exec_mass_publish(
     if not mp_text:
         return {"status": "failed", "summary": "⚠️ Текст сообщения не указан"}
 
+    # Канал без аккаунта ведёт сам бот; все проверки содержания выше уже пройдены.
+    if params.get("via_bot"):
+        from services.op_drivers import bot_channel
+        if len(explicit_channel_ids) != 1:
+            return {"status": "failed", "summary": "⚠️ Бот публикует только в один канал за раз"}
+        return await bot_channel._deliver_by_bot(
+            pool, bot, op_id, owner_id, explicit_channel_ids[0], mp_text,
+            photo=media_bytes if media_type == "photo" else None, pillar=params.get("pillar"))
+
     # Анти-детект ссылок. Если в тексте есть ссылка/упоминание канала, публикация
     # его «бустит»: та же ссылка в десятки каналов залпом = сигнатура накрутки,
     # за которую Telegram сносит ЦЕЛЕВОЙ канал. Поднимаем межканальный разнос до
@@ -1150,7 +1159,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=False, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
@@ -1160,6 +1169,7 @@ async def _exec_network_broadcast(
         users = await _w.db.get_unique_network_users(pool, owner_id)
         by_bot: dict = defaultdict(list)
         token_map: dict = {}
+        username_map: dict = {x["bot_id"]: x.get("username") for x in bots_all}
         for u in users:
             by_bot[u["bot_id"]].append(u["user_id"])
             token_map[u["bot_id"]] = u["token"]
@@ -1177,7 +1187,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, bid, token_map[bid], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=username_map.get(bid),
             ):
                 continue
             total_started += 1
@@ -1203,7 +1213,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
@@ -1236,7 +1246,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
