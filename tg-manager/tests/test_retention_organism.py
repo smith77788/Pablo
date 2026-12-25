@@ -120,8 +120,10 @@ def test_pulse_action_routes_retention():
     Подпись кнопки — по-русски: в ней оставалось английское «welcome»."""
     html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
     assert "if (k==='retention') return openRetention();" in html
-    assert "retention:'Удержание приглашённых'" in html
-    assert "welcome'" not in html.split("function pulseActionLabel")[1][:900]
+    shell = open(os.path.join(ROOT, "mini_app", "screens", "app_shell.js"), encoding="utf-8").read()
+    label = shell.split("function pulseActionLabel", 1)[1].split("\n}", 1)[0]
+    assert "retention:'Удержание приглашённых'" in label
+    assert "welcome'" not in label
     # Запрет на возврат к прежнему ответу: подсказка про отток не должна снова
     # вести на масс-инвайт — это «лить ещё людей в ту же дырку».
     assert "if (k==='retention') return openMassInvite();" not in html
