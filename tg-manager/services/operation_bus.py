@@ -1551,7 +1551,7 @@ async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str)
                   revive_count=0, revive_mark=0, revive_total=0, acct_wait_since=NULL,
                   notified_at=NULL, claimed_by=NULL, journal_pruned=FALSE,
                   requires_approval=FALSE, pause_requested=FALSE
-            WHERE id=$1""", op_id, params_json, label)
+            WHERE id=$1 AND status IN ('done','partial','failed')""", op_id, params_json, label)
 
 
 async def submit(
