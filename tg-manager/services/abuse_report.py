@@ -846,11 +846,11 @@ async def history(pool, owner_id: int, limit: int = 30, *,
     sql_new = (
         "SELECT ref_id, target, category, status, recipient, created_at, sent_at, "
         "channel, api_status, user_confirmed_at, evidence, context "
-        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC, ref_id DESC "
+        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC, id DESC "
         f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}")
     sql_old = (
         "SELECT ref_id, target, category, status, recipient, created_at, sent_at "
-        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC, ref_id DESC "
+        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC, id DESC "
         f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}")
     try:
         rows = await pool.fetch(sql_new, *args, lim, off)

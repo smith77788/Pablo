@@ -149,8 +149,14 @@ def fate_writes(src: str) -> list[tuple[int, str, bool]]:
         if not _sets_non_terminal(sql):
             continue
         where = sql.split("WHERE", 1)[1] if "WHERE" in sql.upper() else ""
+        # «status <> 'cancelled'» — такое же условие на статус, как «=» и
+        # «NOT IN»: постоянная операция фермы отлёжки поднимает УЖЕ закрытую
+        # строку, поэтому терминальные статусы ей разрешены, а запрещена
+        # ровно отмена владельца. Без «<>» перепись считала такую запись
+        # незащищённой.
         guarded = ("__STATUS_GUARD__" in sql
-                   or re.search(r"status\s*(=|IN|NOT\s+IN)", where, re.I) is not None)
+                   or re.search(r"status\s*(=|<>|!=|IN|NOT\s+IN)", where, re.I)
+                   is not None)
         out.append((n.lineno, sql[:70], bool(guarded)))
     return sorted(out)
 
@@ -192,6 +198,22 @@ async def f(pool, op_id):
         f" AND status NOT IN {op_status.sql_terminal_list()}",
         op_id)
 '''
+
+
+_GUARDED_AGAINST_CANCEL = '''
+async def f(pool, op_id):
+    await pool.execute(
+        "UPDATE operation_queue SET status='pending', started_at=NULL "
+        "WHERE id=$1 AND status <> 'cancelled'",
+        op_id)
+'''
+
+
+def test_a_guard_against_cancellation_counts():
+    """Запись, которой запрещена отмена, защищена — это и есть условие."""
+    found = fate_writes(_GUARDED_AGAINST_CANCEL)
+    assert found and found[0][2], (
+        "перепись не признаёт «status <> \'cancelled\'» условием на статус")
 
 
 def test_the_census_bites():

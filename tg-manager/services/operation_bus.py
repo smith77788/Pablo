@@ -1542,6 +1542,11 @@ async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str)
 
     created_at — начало текущего прохода: по нему очередь справедлива к другим
     операциям владельца, а список показывает строку на своём месте.
+
+    Условие на статус стоит в самой записи, хотя строку уже держит
+    `farm_standing_op.admit` (advisory-замок транзакции плюс FOR UPDATE и
+    проверка отмены): отмена владельца — последнее слово, и ни один путь не
+    должен поднимать отменённую операцию, даже если замок однажды уедет.
     """
     await conn.execute(
         """UPDATE operation_queue
@@ -1551,7 +1556,7 @@ async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str)
                   revive_count=0, revive_mark=0, revive_total=0, acct_wait_since=NULL,
                   notified_at=NULL, claimed_by=NULL, journal_pruned=FALSE,
                   requires_approval=FALSE, pause_requested=FALSE
-            WHERE id=$1""", op_id, params_json, label)
+            WHERE id=$1 AND status <> 'cancelled'""", op_id, params_json, label)
 
 
 async def submit(
