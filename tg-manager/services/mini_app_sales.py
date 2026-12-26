@@ -181,29 +181,6 @@ def setup_routes(app: web.Application, pool) -> None:
         _acs.forget_account(account_id)
         return _json_resp({"ok": True, "persona": r})
 
-    async def sp_unassign(request):
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            pid = int(request.match_info["pid"])
-        except (KeyError, ValueError):
-            return _err("Неверный идентификатор", 400)
-        try:
-            d = await request.json()
-        except Exception:
-            d = {}
-        if isinstance(d, dict) and d.get("target") == "account":
-            from services import account_sales as _acs
-            p = await _sp_owned(uid, pid)
-            if not p:
-                return _err("Не найдено", 404)
-            ok = await _bsp.unassign_from_account(pool, pid, uid)
-            if p.get("account_id"):
-                _acs.forget_account(int(p["account_id"]))
-            return _json_resp({"ok": ok})
-        return _json_resp({"ok": await _bsp.unassign_from_bot(pool, pid, uid)})
-
     async def sp_product_add(request):
         uid = _get_uid(request)
         if not uid:
@@ -835,7 +812,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_patch("/api/miniapp/sales/persona/{pid}", sp_update)
     app.router.add_delete("/api/miniapp/sales/persona/{pid}", sp_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/assign", sp_assign)
-    app.router.add_post("/api/miniapp/sales/persona/{pid}/unassign", sp_unassign)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/product", sp_product_add)
     app.router.add_patch("/api/miniapp/sales/product/{prid}", sp_product_update)
     app.router.add_delete("/api/miniapp/sales/product/{prid}", sp_product_delete)
