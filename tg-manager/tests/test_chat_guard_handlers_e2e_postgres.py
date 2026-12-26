@@ -162,7 +162,8 @@ def test_promotion_registers_guard(pool, monkeypatch):
     async def _tg(_bot):
         yield _Tg()
 
-    monkeypatch.setattr(h, "_main_bot_tg", _tg)
+    from bot.handlers import chat_guard_activation as act
+    monkeypatch.setattr(act, "_main_bot_tg", _tg)
     event = SimpleNamespace(
         chat=SimpleNamespace(id=CHAT, type="supergroup", title="Мой чат", username="mych"),
         from_user=SimpleNamespace(id=OWNER, full_name="Owner", username="own"),

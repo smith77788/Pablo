@@ -16,7 +16,8 @@ import pytest
 
 pytest.importorskip("aiogram.exceptions")
 
-import bot.handlers.chat_guard as H  # noqa: E402
+import bot.handlers.chat_guard as G  # noqa: E402
+import bot.handlers.chat_guard_activation as H  # noqa: E402
 from services import chat_guard as cg  # noqa: E402
 
 CHAT = -1001234567890
@@ -94,7 +95,7 @@ def _event(old_status, *, old_restrict=True, new_restrict=True):
 
 def test_promotion_sends_one_rich_post_with_buttons(tg):
     bot = _Bot()
-    asyncio.run(H.on_my_status(_event("left"), bot, _Store()))
+    asyncio.run(G.on_my_status(_event("left"), bot, _Store()))
     assert [m for m, _ in tg.calls] == ["sendRichMessage"]
     params = tg.calls[0][1]
     assert params["chat_id"] == CHAT
@@ -108,13 +109,13 @@ def test_promotion_sends_one_rich_post_with_buttons(tg):
 def test_rights_change_of_an_admin_bot_does_not_repeat_the_post(tg):
     """Регресс: пост активации уходил заново при каждой правке прав бота."""
     bot = _Bot()
-    asyncio.run(H.on_my_status(_event("administrator"), bot, _Store()))
+    asyncio.run(G.on_my_status(_event("administrator"), bot, _Store()))
     assert tg.calls == [] and bot.sent == []
 
 
 def test_lost_right_gets_a_short_note_instead_of_the_post(tg):
     bot = _Bot()
-    asyncio.run(H.on_my_status(_event("administrator", new_restrict=False), bot, _Store()))
+    asyncio.run(G.on_my_status(_event("administrator", new_restrict=False), bot, _Store()))
     assert tg.calls == []
     assert len(bot.sent) == 1 and "блокировка пользователей" in bot.sent[0][1]
 

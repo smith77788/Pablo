@@ -729,6 +729,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # чтобы системные сообщения/команды модерации обрабатывались первыми; когда
     # чат не под охраной, хендлер поднимает SkipHandler и апдейт идёт дальше.
     dp.include_router(chat_guard_handler.router)
+    # Кнопки поста «Модератор активирован» (GuardCb wset/wpanel/wrights).
+    from bot.handlers import chat_guard_activation as chat_guard_activation_handler
+    dp.include_router(chat_guard_activation_handler.router)
     # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     # Ядро сообщества — раньше общих команд и заявок: чего не обслуживает, отдаёт дальше.
