@@ -394,7 +394,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def feature_open(request: web.Request) -> web.Response:
-        """Человек открыл плитку «Разделов» или главной: отметить (раз в сутки)."""
+        """Плитки «Разделов» и главной, которые человек открыл: пачкой, раз в сутки на плитку."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -403,12 +403,14 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Не удалось разобрать запрос")
         from services import feature_opens as _fo
-        entry = _fo.validate(body.get("entry") if isinstance(body, dict) else None)
-        if entry is None:
-            return _err("Такой плитки нет", 400)
+        raw = body.get("entries") if isinstance(body, dict) else None
+        if not isinstance(raw, list) or not raw or len(raw) > 50:
+            return _err("Нужен список плиток, не больше 50", 400)
+        entries = [e for e in (_fo.validate(x) for x in raw) if e]
         try:
-            await _fo.record(pool, uid, entry)
-            return _json_resp({"ok": True})
+            for entry in dict.fromkeys(entries):
+                await _fo.record(pool, uid, entry)
+            return _json_resp({"ok": True, "recorded": len(set(entries))})
         except Exception as exc:
             log.exception("feature_open uid=%d", uid)
             return _owner_reason.response(exc)

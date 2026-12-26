@@ -82,23 +82,28 @@ def test_wiring():
 
 _RUN = r"""
 const vm = require('vm');
-const store = {}, sent = [];
+const store = {}, sent = [], listeners = {};
+const doc = {visibilityState: 'visible', addEventListener: (ev, fn) => { listeners[ev] = fn; }};
 const ctx = {
   localStorage: {getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }},
-  api: (p, o) => { sent.push([p, JSON.parse(o.body).entry]); return Promise.reject(new Error('сеть')); },
-  Date, JSON, Object, String, Promise,
+  api: (p, o) => { sent.push([p, JSON.parse(o.body).entries]); return Promise.reject(new Error('сеть')); },
+  document: doc, Date, JSON, Object, String, Promise,
 };
 vm.createContext(ctx);
 vm.runInContext(process.argv[1], ctx);
 vm.runInContext("featureOpened('openVault();'); featureOpened('openVault()'); featureOpened('openCrm()')", ctx);
-setTimeout(() => console.log(JSON.stringify(sent)), 10);
+const beforeHide = sent.length;
+doc.visibilityState = 'hidden'; listeners.visibilitychange();
+vm.runInContext("featureOpened('openCrm()'); featureOpensFlush()", ctx);
+setTimeout(() => console.log(JSON.stringify({beforeHide, sent})), 10);
 """
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
-def test_the_app_reports_a_tile_once_a_day_and_a_network_error_is_silent():
+def test_a_tap_writes_nothing_and_the_day_goes_out_in_one_batch():
     res = subprocess.run(["node", "-e", _RUN, JS], capture_output=True, text=True, timeout=60, check=False)
     assert res.returncode == 0, res.stderr[-1500:]
-    sent = json.loads(res.stdout.strip().splitlines()[-1])
-    url = "/api/miniapp/discovery/opened"
-    assert sent == [[url, "openVault()"], [url, "openCrm()"]]
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+    assert out["beforeHide"] == 0, "нажатие плитки само ничего не отправляет"
+    assert out["sent"] == [["/api/miniapp/discovery/opened", ["openVault()", "openCrm()"]]], \
+        "одна пачка при сворачивании, повтор за день не уходит"

@@ -54,17 +54,39 @@ function discoveryResolve(onclick) {
   }).catch(() => {});
 }
 
-// Какие плитки люди открывают (services/feature_opens.py): раз в сутки на
-// плитку, без ожидания ответа. По сводке админ видит функции, до которых
-// почти никто не доходит, — кандидатов на дверь заметнее.
+// Какие плитки люди открывают (services/feature_opens.py). Открытие только
+// запоминается (раз в сутки на плитку), а уходит на сервер одной пачкой, когда
+// человек сворачивает приложение: нажатие плитки ничего не пишет на сервер и
+// не ждёт сети. По сводке админ видит функции, до которых почти никто не
+// доходит, — кандидатов на дверь заметнее.
+const FEATURE_OPENS_KEY = 'infragram_opened_pending';
+let _featureFlushWired = false;
+
 function featureOpened(onclick) {
   const entry = _discCall(onclick);
   if (!entry) return;
-  const key = 'infragram_opened_' + new Date().toISOString().slice(0, 10);
-  let seen = {};
-  try { seen = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (_) { seen = {}; }
-  if (seen[entry]) return;
-  seen[entry] = 1;
-  try { localStorage.setItem(key, JSON.stringify(seen)); } catch (_) {}
-  api('/api/miniapp/discovery/opened', {method: 'POST', body: JSON.stringify({entry})}).catch(() => {});
+  const day = new Date().toISOString().slice(0, 10);
+  let st = {};
+  try { st = JSON.parse(localStorage.getItem(FEATURE_OPENS_KEY) || '{}') || {}; } catch (_) { st = {}; }
+  if (st.day !== day) st = {day, sent: [], pending: []};
+  if (st.sent.includes(entry) || st.pending.includes(entry)) return;
+  st.pending.push(entry);
+  try { localStorage.setItem(FEATURE_OPENS_KEY, JSON.stringify(st)); } catch (_) {}
+  if (!_featureFlushWired) {
+    _featureFlushWired = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') featureOpensFlush();
+    });
+  }
+}
+
+function featureOpensFlush() {
+  let st = {};
+  try { st = JSON.parse(localStorage.getItem(FEATURE_OPENS_KEY) || '{}') || {}; } catch (_) { return; }
+  const entries = (st.pending || []).slice(0, 50);
+  if (!entries.length) return;
+  st.sent = (st.sent || []).concat(entries);
+  st.pending = (st.pending || []).slice(entries.length);
+  try { localStorage.setItem(FEATURE_OPENS_KEY, JSON.stringify(st)); } catch (_) {}
+  api('/api/miniapp/discovery/opened', {method: 'POST', body: JSON.stringify({entries})}).catch(() => {});
 }
