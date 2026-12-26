@@ -190,6 +190,10 @@
    "kind": "bot_command",
    "title": "/level"
   },
+  "bot_cmd:/links": {
+   "kind": "bot_command",
+   "title": "/links"
+  },
   "bot_cmd:/list": {
    "kind": "bot_command",
    "title": "/list"

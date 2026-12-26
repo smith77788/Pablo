@@ -690,6 +690,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Переезд с другой CRM: /move — выгрузка сделок (services/crm_import).
     from bot.handlers import crm_import as crm_import_handler
     dp.include_router(crm_import_handler.router)
+    # Сторож подключений: /links — связи, от которых зависит ответ (services/link_watch).
+    from bot.handlers import link_watch as link_watch_handler
+    dp.include_router(link_watch_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1696,6 +1699,10 @@ async def main() -> None:
         # (services/second_touch).
         from services import second_touch as _second_touch
         _spawn(_resilient("second_touch", _second_touch.run, pool, bot))
+        # Сторож подключений: порванная связь находится до того, как клиент
+        # останется без ответа (services/link_watch).
+        from services import link_watch as _link_watch
+        _spawn(_resilient("link_watch", _link_watch.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
