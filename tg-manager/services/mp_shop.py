@@ -623,9 +623,12 @@ async def confirm_usdt_payment(pool, checkout: dict, tx_hash: str) -> list[dict]
             o = await _paid_in_tx(conn, r["id"], charge)
             if o:
                 paid.append(o)
-        # Деньги пришли, а заказ уже отменён: сумма не пропадает, а ложится на
-        # баланс магазина покупателя — как возврат.
-        lost = [r for r in rows if r["status"] == "cancelled" and not any(o["id"] == r["id"] for o in paid)]
+        # Деньги пришли, а заказ уже не ждёт оплаты (покупатель его отменил):
+        # сумма не пропадает, а ложится на баланс магазина покупателя — как
+        # возврат. Счёт засчитывается один раз (claim_in_tx), поэтому дважды
+        # одну корзину так не зачислить.
+        paid_ids = {o["id"] for o in paid}
+        lost = [r for r in rows if r["id"] not in paid_ids]
         lost_cents = sum(int(r["total_cents"]) for r in lost)
         if lost_cents:
             await conn.execute(
