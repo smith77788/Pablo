@@ -136,36 +136,45 @@ def drive(monkeypatch, owner: int, scenario) -> None:
     async def main():
         async with asyncpg.create_pool(DSN, min_size=4, max_size=10) as pool:
             # База может быть долгоживущей: след прошлого прогона не должен влиять на этот.
-            for table in ("geo_projects", "operation_queue", "global_presence_plans", "managed_channels", "tg_accounts"):
-                await pool.execute(f"DELETE FROM {table} WHERE owner_id=ANY($1::bigint[])", [owner, owner + 1])
-            app = web.Application()
-            mini_app_api.setup_routes(app, pool)
-            async with TestClient(TestServer(app)) as client:
-                s = Stand(pool, client, owner, secret)
-                s.accounts = [await s.account("Первый"), await s.account("Второй")]
+            async def wipe():
+                for table in ("geo_projects", "operation_queue", "global_presence_plans", "managed_channels",
+                              "tg_accounts"):
+                    await pool.execute(f"DELETE FROM {table} WHERE owner_id=ANY($1::bigint[])", [owner, owner + 1])
 
-                async def create(_session, title, **_kw):
-                    s.calls.append(title)
-                    outcome = s.outcome.get(title)
-                    if isinstance(outcome, BaseException):
-                        raise outcome
-                    return outcome or {"channel_id": owner * 1000 + len(s.calls), "access_hash": 1, "title": title}
+            await wipe()
+            try:
+                app = web.Application()
+                mini_app_api.setup_routes(app, pool)
+                async with TestClient(TestServer(app)) as client:
+                    s = Stand(pool, client, owner, secret)
+                    s.accounts = [await s.account("Первый"), await s.account("Второй")]
 
-                async def active(_pool, _owner, *_a, **_kw):
-                    return [dict(r) for r in await pool.fetch(
-                        "SELECT id, phone, session_str, 0.9 AS trust_score FROM tg_accounts WHERE owner_id=$1 ORDER BY id",
-                        owner)]
+                    async def create(_session, title, **_kw):
+                        s.calls.append(title)
+                        outcome = s.outcome.get(title)
+                        if isinstance(outcome, BaseException):
+                            raise outcome
+                        return outcome or {"channel_id": owner * 1000 + len(s.calls), "access_hash": 1, "title": title}
 
-                async def claim(ids, *_a, **_kw):
-                    return list(ids)
+                    async def active(_pool, _owner, *_a, **_kw):
+                        return [dict(r) for r in await pool.fetch(
+                            "SELECT id, phone, session_str, 0.9 AS trust_score FROM tg_accounts WHERE owner_id=$1 ORDER BY id",
+                            owner)]
 
-                monkeypatch.setattr(account_manager, "create_channel", create)
-                monkeypatch.setattr(account_manager, "set_channel_username", AsyncMock(return_value=None))
-                monkeypatch.setattr(account_manager, "set_channel_photo", AsyncMock(return_value=None))
-                monkeypatch.setattr(account_manager, "post_to_channel", AsyncMock(return_value={"msg_id": 1}))
-                monkeypatch.setattr(resource_selector, "select_all_active", active)
-                monkeypatch.setattr(op_worker, "try_claim_accounts", claim)
-                await scenario(s)
+                    async def claim(ids, *_a, **_kw):
+                        return list(ids)
+
+                    monkeypatch.setattr(account_manager, "create_channel", create)
+                    monkeypatch.setattr(account_manager, "set_channel_username", AsyncMock(return_value=None))
+                    monkeypatch.setattr(account_manager, "set_channel_photo", AsyncMock(return_value=None))
+                    monkeypatch.setattr(account_manager, "post_to_channel", AsyncMock(return_value={"msg_id": 1}))
+                    monkeypatch.setattr(resource_selector, "select_all_active", active)
+                    monkeypatch.setattr(op_worker, "try_claim_accounts", claim)
+                    await scenario(s)
+            finally:
+                # Сценарий правки после запуска оставляет операцию «pending»: без чистки
+                # её забирает воркер соседнего теста той же части прогона.
+                await wipe()
 
     asyncio.run(main())
 
