@@ -1899,6 +1899,13 @@
    "title": "Список бывших участников",
    "depth": 6
   },
+  "control:cbcore-usdt_wallet": {
+   "kind": "control",
+   "where": "js:_cbcoreRender",
+   "control": "input",
+   "title": "Ваш кошелёк USDT в сети TRC-20 — сюда придут деньги",
+   "depth": 6
+  },
   "control:cbl-link": {
    "kind": "control",
    "where": "js:cbFromLinkCard",
