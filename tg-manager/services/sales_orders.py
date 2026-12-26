@@ -499,8 +499,8 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
                 from services import sales_gift
                 if sales_gift.is_gift(text):
                     ask = await sales_gift.offer(pool, bot_id, oid) or ask
-                elif int(bot_id) > 0:
-                    ask = ((ask or "") + sales_gift.HINT).strip()
+                elif ask and int(bot_id) > 0:   # модель спросила сама — не дописываем
+                    ask = (ask + sales_gift.HINT).strip()
             notes.append(ask)
         elif lack:
             notes.append("Минимальная сумма заказа — "
