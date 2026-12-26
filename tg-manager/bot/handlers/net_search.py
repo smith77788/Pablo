@@ -30,6 +30,11 @@ async def guest_search(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log.warning("net_search: поиск не удался", exc_info=True)
         items = []
+    if not items:
+        # Незакрытый спрос — в карту сети (services/demand_map, изобретение №12).
+        from services import demand_map
+        await demand_map.record_miss(pool, query.get("words") or [],
+                                     message.text or message.caption or "")
     text, rows = ns.render(query, items, me.username or "")
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=b["text"], url=b["url"]) for b in row] for row in rows

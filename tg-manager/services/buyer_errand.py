@@ -286,6 +286,14 @@ async def sweep(pool, http, token: str = "", *, now: datetime | None = None) -> 
             continue
         if not item:
             await mark_checked(pool, int(errand["id"]))
+            # Поручение без находки — незакрытый спрос сети (services/demand_map).
+            try:
+                from services import demand_map, net_search
+                await demand_map.record_miss(
+                    pool, net_search.parse(errand.get("query_text") or "").get("words") or [],
+                    errand.get("query_text") or "", source=demand_map.SOURCE_ERRAND)
+            except Exception:
+                log.debug("buyer_errand: спрос не записан", exc_info=True)
             continue
         # Сначала закрываем поручение, и только закрыв — пишем человеку:
         # потерянная отправка молчалива, а вот второе письмо по одному
