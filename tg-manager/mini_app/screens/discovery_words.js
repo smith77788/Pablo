@@ -53,3 +53,18 @@ function discoveryResolve(onclick) {
     _discWords[entry] = ((_discWords[entry] || '') + ' ' + miss.q).trim();
   }).catch(() => {});
 }
+
+// Какие плитки люди открывают (services/feature_opens.py): раз в сутки на
+// плитку, без ожидания ответа. По сводке админ видит функции, до которых
+// почти никто не доходит, — кандидатов на дверь заметнее.
+function featureOpened(onclick) {
+  const entry = _discCall(onclick);
+  if (!entry) return;
+  const key = 'infragram_opened_' + new Date().toISOString().slice(0, 10);
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (_) { seen = {}; }
+  if (seen[entry]) return;
+  seen[entry] = 1;
+  try { localStorage.setItem(key, JSON.stringify(seen)); } catch (_) {}
+  api('/api/miniapp/discovery/opened', {method: 'POST', body: JSON.stringify({entry})}).catch(() => {});
+}

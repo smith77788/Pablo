@@ -209,6 +209,13 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("admin_stats: discovery words report failed", exc_info=True)
                 stats["discovery_words"] = None
+            # Какие функции почти никто не открывает: кандидаты на дверь заметнее.
+            try:
+                from services import feature_opens as _fo
+                stats["feature_opens"] = await _fo.report(pool, limit=15)
+            except Exception:
+                log.warning("admin_stats: feature opens report failed", exc_info=True)
+                stats["feature_opens"] = None
             _ADMIN_STATS_CACHE["stats"] = (_time.monotonic(), stats)
             return _json_resp(stats)
         except Exception as exc:
@@ -384,6 +391,26 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "first": first})
         except Exception as exc:
             log.exception("discovery_word uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    async def feature_open(request: web.Request) -> web.Response:
+        """Человек открыл плитку «Разделов» или главной: отметить (раз в сутки)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос")
+        from services import feature_opens as _fo
+        entry = _fo.validate(body.get("entry") if isinstance(body, dict) else None)
+        if entry is None:
+            return _err("Такой плитки нет", 400)
+        try:
+            await _fo.record(pool, uid, entry)
+            return _json_resp({"ok": True})
+        except Exception as exc:
+            log.exception("feature_open uid=%d", uid)
             return _owner_reason.response(exc)
 
     async def discovery_words(request: web.Request) -> web.Response:
@@ -895,6 +922,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/door_moves/outcome", door_move_outcome)
     app.router.add_post("/api/miniapp/discovery/word", discovery_word)
     app.router.add_get("/api/miniapp/discovery/words", discovery_words)
+    app.router.add_post("/api/miniapp/discovery/opened", feature_open)
     app.router.add_get("/api/miniapp/admin/llm_quota", admin_llm_quota)
     app.router.add_get("/api/miniapp/admin/user/{user_id}", admin_user_detail)
     app.router.add_get("/api/miniapp/admin/user/{user_id}/assets", admin_user_assets)
