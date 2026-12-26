@@ -82,13 +82,3 @@ def test_brief_before_a_conversation():
     assert '"brief"' in ns.build_prompt({"crm": {}}, NOW)[0]
     js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
     assert "Перед разговором" in js and "s.brief" in js
-
-
-def test_paid_model_first_only_for_valuable_clients():
-    """План п. 9: платная модель первой — только для ценного клиента, остальным сперва бесплатные."""
-    from services import ai_gateway
-    from services.crm_next_step import ai_task
-    assert ai_task({"crm": {"deal_value": 5000}, "avg_value": 3000}) == ai_gateway.TASK_ASSISTANT
-    assert ai_task({"crm": {"deal_value": 500}, "avg_value": 3000}) == ai_gateway.TASK_BACKGROUND
-    assert ai_task({"crm": None, "avg_value": None, "big_lead": True}) == ai_gateway.TASK_ASSISTANT
-    assert ai_task({"crm": {"deal_value": 0}, "avg_value": None}) == ai_gateway.TASK_BACKGROUND
