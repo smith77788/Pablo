@@ -72,7 +72,7 @@ def test_без_сообщения_клиента_черновика_нет(monk
 def test_лимит_тарифа_объясняется_по_русски(monkeypatch):
     _gw(monkeypatch, None, limited=True)
     out = _run(ia.summarize(_MSGS, owner_id=5))
-    assert out["summary"] is None and "лимит" in out["reason"]
+    assert out["summary"] and out["by"] == "rules" and "лимит" in out["reason"]
 
 
 def test_классификация_падает_на_фразы_если_модель_не_по_формату(monkeypatch):

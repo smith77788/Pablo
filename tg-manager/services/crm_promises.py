@@ -64,7 +64,10 @@ _CUE = re.compile(
     r"сделаю|сделаем|подготов|привез|достав|верну|вернем|обеща|договор|бронь|"
     r"заброн|резерв|предоплат|"
     r"есть ли|нет ли|будет ли|когда будет|появит|сообщите|в наличии|наличи|"
-    r"размер|цвет|дешевле|скидк|дорого")
+    r"размер|цвет|дешевле|скидк|дорого|"
+    r"сьогодні|середу|четвер|п.?ятниц|субот|неділ|надішл|відправ|плачу|сплат|дзвоню|"
+    r"телефоную|зроблю|зробимо|приїд|поверн|немає|повідомте|завезу|занесу|внес|скин|"
+    r"пришле|вышл|наберу|куплю|возьму|законч|нету|сможем|смогу")
 
 
 def has_cue(text: Optional[str]) -> bool:
@@ -392,12 +395,36 @@ async def _own_messages(pool, owner_id: int, telegram_user_id: int,
     return out
 
 
+async def _known_promises(pool, owner_id: int, contact_id: str) -> list[dict]:
+    rows = await pool.fetch(
+        "SELECT who, due_at, quote FROM crm_promises WHERE owner_id=$1 AND contact_id=$2::uuid "
+        "AND source='ai' AND quote IS NOT NULL ORDER BY id DESC LIMIT 200", owner_id, str(contact_id))
+    return [dict(r) for r in rows]
+
+
+def _same_promise(p: dict, known: list[dict]) -> bool:
+    """Обещание из той же реплики с тем же днём срока уже есть. ЧИСТАЯ.
+
+    Модель и правила называют одно и то же разными словами («оплатить заказ» и
+    «завтра точно оплачу»), и отпечаток текста повтор не ловит."""
+    from services.dialog_rules import norm
+    quote = norm(p.get("quote")).strip(" .!?")
+    if len(quote) < 6:
+        return False
+    for k in known:
+        old = norm(k.get("quote")).strip(" .!?")
+        if (len(old) >= 6 and k["who"] == p["who"] and k["due_at"] == p["due_at"]
+                and (old in quote or quote in old)):
+            return True
+    return False
+
+
 async def scan_contact(pool, owner_id: int, contact_id: str, *,
                        now: Optional[datetime] = None, days: int = SCAN_DAYS,
                        only_new: bool = False) -> Optional[dict]:
     """Разобрать переписку клиента. None — контакта нет у владельца.
 
-    {found, added, by: model|none, note?}. only_new — только сообщения после
+    {found, added, by: model|rules|none, note?}. only_new — только сообщения после
     прошлого разбора (фон); кнопка в карточке читает все 7 дней."""
     from services import ai_gateway
 
@@ -440,13 +467,16 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
     system, user = build_prompt(msgs[-40:], tz, now)
-    raw = await ai_gateway.complete(user, system=system, local_only=True, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=700, temperature=0.1)
+    by = "model"
     if raw is None:
-        # ИИ не ответил (лимит, нет ключа) — отметку не двигаем: следующий
-        # обход прочтёт те же сообщения.
-        return {"found": 0, "added": 0, "by": "none",
-                "privacy_blocked": True, "note": "Локальная модель недоступна; переписка не передаётся внешнему ИИ, сообщения останутся на разбор."}
+        # Модель не ответила (лимит, ключ, сбой): разбираем правилами на своём
+        # сервере. Кнопка «Найти обещания в переписке» работает всегда.
+        from services import dialog_rules
+        by = "rules"
+        raw = json.dumps({"promises": dialog_rules.promises(msgs[-40:], tz),
+                          "wishes": dialog_rules.wishes(msgs[-40:])}, ensure_ascii=False)
     found = parse_promises(raw, tz, today=now.astimezone(tz).date())
     wishes = parse_wishes(raw)
     added = 0
@@ -464,7 +494,10 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 w["quote"], w["fingerprint"])
         except Exception:
             log.warning("crm_promises: не записать желание owner=%s", owner_id, exc_info=True)
+    known = await _known_promises(pool, owner_id, contact_id) if found else []
     for p in found:
+        if _same_promise(p, known):
+            continue    # то же обещание уже записано другим способом разбора
         try:
             if await add(pool, owner_id, contact_id, p["who"], p["text"], p["due_at"],
                          status=p["status"], source="ai", quote=p["quote"],
@@ -477,7 +510,9 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
         "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
         "scanned_at = NOW()", owner_id, str(contact_id), newest)
-    return {"found": len(found), "added": added, "wishes": len(wishes), "by": "model"}
+    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by,
+            "note": "" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
+            else "В переписке за 7 дней обещаний со сроком не нашлось."}
 
 
 # Клиенты бота-продавца с новыми сообщениями за 7 дней и ещё не разобранные.
@@ -508,9 +543,9 @@ async def scan_recent(pool) -> int:
             log.warning("crm_promises: разбор не удался owner=%s", owner, exc_info=True)
             continue
         if res and (res.get("privacy_blocked") or res.get("note", "").startswith("ИИ")):
-            skip_owner.add(owner)   # лимит владельца — не долбим до следующего обхода
+            skip_owner.add(owner)   # отказ — не долбим до следующего обхода
             continue
-        if res and res.get("by") == "model":
+        if res and res.get("by") in ("model", "rules"):
             done += 1
         # Диалог разобран (или свежих реплик нет): отметка не ниже времени
         # диалога, иначе реплики бота без своего времени возвращали бы его

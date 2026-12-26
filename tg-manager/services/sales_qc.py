@@ -24,7 +24,7 @@ import re
 
 log = logging.getLogger(__name__)
 
-REVIEW_LIMIT = 10          # диалогов на ИИ за сутки на владельца (экономия токенов)
+REVIEW_LIMIT = 10          # диалогов в разбор за сутки на владельца (экономия токенов)
 OWNERS_PER_SWEEP = 3       # владельцев за один проход пульта (раз в 5 минут)
 QUIET_HOURS = 2            # диалог закончился: клиент молчит столько часов
 WINDOW_HOURS = 36          # и писал не раньше этого
@@ -192,9 +192,17 @@ async def review(pool, owner_id: int, d: dict) -> dict | None:
               + transcript(d["history"]))
     reply = await ai_gateway.chat(
         [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
-    return parse_verdict(reply.text or "")
+    verdict = parse_verdict(reply.text or "")
+    if verdict is None and not reply.text:
+        # Модель не ответила — вывод по признакам диалога. Раньше
+        # разбор молча кончался ничем, и сводка владельцу не приходила никогда.
+        from services import dialog_rules
+        v = dialog_rules.sales_verdict(_history(d["history"]), d["signals"],
+                                       fallback=d.get("fallback") or "")
+        verdict = v and {**v, "reason": v["reason"][:300]}
+    return verdict
 
 
 async def save(pool, owner_id: int, d: dict, v: dict) -> dict:

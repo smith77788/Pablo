@@ -106,11 +106,46 @@ def test_max_tokens_env_override(monkeypatch):
     assert ai_claude._max_tokens() == 64000  # битое значение → дефолт
 
 
-# Проверка запрета отправки произвольного текста: test_private_spintax_egress.py
+# ── spintax_ai предпочитает Claude, но делает failover ───────────────────────
+async def test_spintax_prefers_claude(monkeypatch):
+    import services.spintax_ai as spin
+
+    async def fake_claude(system, user):
+        return "ОТ CLAUDE"
+
+    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
+    monkeypatch.setattr(ai_claude, "complete", fake_claude)
+    # если Claude ответил — openai-провайдеры не трогаем
+    monkeypatch.setattr(spin, "configured_providers", lambda: (_ for _ in ()).throw(
+        AssertionError("не должно вызываться, Claude ответил")))
+
+    assert await spin.complete("s", "u") == "ОТ CLAUDE"
 
 
+async def test_spintax_failover_when_claude_empty(monkeypatch):
+    import services.spintax_ai as spin
+    from services.spintax_service import SpintaxServiceError
+
+    async def empty_claude(system, user):
+        return "   "  # пусто → failover
+
+    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
+    monkeypatch.setattr(ai_claude, "complete", empty_claude)
+    monkeypatch.setattr(spin, "configured_providers", lambda: [])  # нет openai-провайдеров
+
+    with pytest.raises(SpintaxServiceError):
+        await spin.complete("s", "u")
 
 
+async def test_spintax_no_ai_configured(monkeypatch):
+    import services.spintax_ai as spin
+    from services.spintax_service import SpintaxServiceError
+
+    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
+    monkeypatch.setattr(spin, "configured_providers", lambda: [])
+
+    with pytest.raises(SpintaxServiceError, match="ANTHROPIC_API_KEY"):
+        await spin.complete("s", "u")
 
 
 # ── Подключение без API-ключа: auth_token и ambient ──────────────────────────

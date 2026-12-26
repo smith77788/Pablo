@@ -1193,7 +1193,7 @@
 "test_presence_pack_rejects_foreign_channels.py": 0.0,
 "test_preset_placeholder_substitution.py": 0.0,
 "test_private_entity_check_tries_all_accounts.py": 0.0,
-"test_private_image_egress.py": 8.9,
+"test_image_choice_is_honest.py": 8.9,
 "test_process_roles.py": 0.1,
 "test_profile_apply_op.py": 0.0,
 "test_profile_setter_connect_failure.py": 0.0,

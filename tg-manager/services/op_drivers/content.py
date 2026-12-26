@@ -228,6 +228,11 @@ async def _exec_ai_comment(
     if not channels:
         return {"status": "failed", "summary": "⚠️ Не указаны каналы"}
 
+    from services import spintax_ai
+    if spintax_ai.unavailable_reason():
+        # До аккаунтов: иначе они вступали бы в чаты, чтобы ничего не написать.
+        return {"status": "failed", "summary": "⚠️ " + spintax_ai.unavailable_reason()}
+
     # Гард безопасности контента (ниша — единственный пользовательский текст;
     # сам коммент генерит LLM под постом, но нишу проверяем как контекст-инструкцию).
     verdict = await content_safety.enforce(
@@ -475,6 +480,13 @@ async def _exec_niche_presence(
               if a in ("join", "comment", "reaction")]
     if not wanted:
         return {"status": "failed", "summary": "⚠️ Не выбрано ни одного действия"}
+    from services import spintax_ai
+    no_ai = spintax_ai.unavailable_reason() if "comment" in wanted else ""
+    if no_ai:
+        # Вступления и реакции модели не требуют — делаем их, а не ничего.
+        wanted = [a for a in wanted if a != "comment"]
+        if not wanted:
+            return {"status": "failed", "summary": "⚠️ " + no_ai}
     acc_count = max(1, min(int(params.get("acc_count") or 3), 10))
 
     verdict = await content_safety.enforce(
@@ -647,6 +659,8 @@ async def _exec_niche_presence(
     summary = "🤝 Присутствие в нише: " + (", ".join(parts) if parts else "действий не вышло")
     if failed:
         summary += f"\n⚠️ Не удалось: {failed}"
+    if no_ai:
+        summary += f"\n💬 Комментарии пропущены. {no_ai}"
     if cancelled:
         return {"status": "cancelled", "ok": done, "failed": failed,
                 "summary": "🛑 Остановлено. " + summary}

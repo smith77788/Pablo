@@ -4,8 +4,8 @@
 копии проекта, план собирается заново, и вариант показывается, только если
 проблем стало меньше. Рядом стоит измеренный результат: было → станет.
 
-Текстовый помощник (`ask`) недоступен до появления проверенной локальной модели.
-Вопросы владельца и данные проекта не передаются внешним моделям; локальная проверка остаётся доступной.
+Текстовый помощник (`ask`) отвечает фактами проекта, посчитанными на своём сервере:
+вопросы владельца и данные проекта не передаются внешним моделям.
 """
 from __future__ import annotations
 
@@ -216,9 +216,49 @@ def parse_answer(text: str, known: set[str]) -> dict:
 
 
 async def ask(owner_id: int, question: str, design: dict, facts: dict, journal: list[dict]) -> dict:
-    """Данные проекта приватны, а проверенной локальной модели пока нет.
+    """Ответ по фактам проекта, посчитанный на своём сервере.
 
-    Не строим промпт, не обращаемся к провайдерам и не делаем fallback. Явный
-    отказ отличает защиту данных от ошибки/пустого ответа модели.
+    Вопрос и данные проекта не уходят внешним моделям: провайдеров здесь нет
+    вовсе. По ключевым словам выбирается, какие факты показать; вопрос не по
+    ним честно получает общую картину и перечень того, о чём можно спросить.
     """
-    return {"ok": False, "privacy_blocked": True, "answer": "", "refs": [], "dropped_refs": 0}
+    return answer(question, brief(design, facts, journal), advise(design, facts))
+
+
+def _says(question: str, *stems: str) -> bool:
+    return any(re.search(rf"(?<![а-яa-z]){s}", question) for s in stems)
+
+
+def answer(question: str, b: dict, advice: dict) -> dict:
+    """Вопрос словами → факты проекта. ЧИСТАЯ."""
+    q = question.lower().replace("ё", "е")
+    plan, counts, lines, refs = b["plan"], b["counts"], [], []
+
+    words = {w[:5] for w in re.findall(r"[a-zа-я0-9]{4,}", q)}
+    named = [r for r in b["resources"]
+             if (t := {w[:5] for w in re.findall(r"[a-zа-я0-9]{4,}", r["title"].lower().replace("ё", "е"))}) and t <= words]
+    for r in named[:5]:
+        lines.append(f"{r['title']}: {r['reason'] or 'замечаний нет'}.")
+        refs.append(r["address"])
+    if _says(q, "проблем", "ошиб", "почему", "меша", "конфликт", "не так", "исправ", "наруш"):
+        for f in advice["findings"][:5]:
+            fix = f" Что поможет: {f['fixes'][0]['title'].lower()}." if f["fixes"] else ""
+            lines.append(f"{f['text']} (ресурсов: {f['count']}).{fix}")
+            refs += f["addresses"][:2]
+        if not advice["findings"]:
+            lines.append("Противоречий в проекте проверка не нашла.")
+    if _says(q, "аккаунт", "кто созда", "исполнит"):
+        lines += advice["gaps"] or ["Все назначенные аккаунты готовы к работе."]
+    if _says(q, "журнал", "истори", "последн", "что было", "происходил") and b["journal"]:
+        lines += [f"{str(e['at'])[:10]}: {e['text']}" for e in b["journal"][:5]]
+    if _says(q, "сколько", "готов", "можно запус", "запустит", "статус", "состоян", "ждет", "ждут"):
+        lines.append(f"Готовы к созданию: {plan['ready']}, ждут другие ресурсы: {plan['waits']}, "
+                     f"заблокированы: {plan['blocked']}, нужно ваше решение: {plan['manual']}. "
+                     f"Уже подтверждены в Telegram: {counts['confirmed']} из {b['resources_total']}.")
+    if not lines:
+        lines = [f"В проекте ресурсов: {b['resources_total']}, готовы к созданию: {plan['ready']}, "
+                 f"заблокированы: {plan['blocked']}.",
+                 "Я отвечаю по данным проекта. Спросите, что готово, какие есть проблемы, "
+                 "готовы ли аккаунты, что было в журнале, или назовите ресурс."]
+    return {"ok": True, "answer": "\n".join(dict.fromkeys(lines))[:3000],
+            "refs": list(dict.fromkeys(refs))[:10], "dropped_refs": 0}

@@ -4775,6 +4775,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(
                 "Контент заблокирован политикой платформы: "
                 f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
+        from services import spintax_ai
+        if spintax_ai.unavailable_reason():
+            return _err(spintax_ai.unavailable_reason(), 409)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)
@@ -9758,7 +9761,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err("У поста @PostBot свои вложения: уберите описание картинки", 400)
             if not _ai_image_available():
                 from services import va_image
-                return _err(va_image.privacy_reason(), 400)
+                return _err(va_image.unavailable_reason(), 400)
             params["media_prompt"] = _mprompt
             params["media_type"] = "photo"
             # «Без картинки не публиковать»: иначе при сбое генерации пост
