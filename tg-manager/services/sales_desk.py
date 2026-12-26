@@ -283,10 +283,24 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
                                kind=kind, from_user=from_user, bot_row=bot_row,
                                summary=res.get("order_summary") or "")
         elif kind:
+            # Настройка словами (services/word_rules): правило владельца
+            # выбирает, кому первому уйдёт уведомление о заказе.
+            routed = None
+            try:
+                from services import word_rules as _wr
+                order_row = await pool.fetchrow(
+                    "SELECT id, total_cents, currency, contact, note"
+                    "  FROM bot_sales_orders WHERE id=$1", int(res["order_id"]))
+                if order_row:
+                    routed = await _wr.route_order(pool, int(owner_id), dict(order_row))
+            except Exception:
+                log.warning("sales_desk: правила словами не применились owner=%s",
+                            owner_id, exc_info=True)
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind=kind, from_user=from_user,
                                summary=res.get("order_summary") or "", bot_row=bot_row,
-                               order_id=int(res["order_id"]))
+                               order_id=int(res["order_id"]),
+                               assigned_user_id=routed)
             await order_to_crm(pool, owner_id, int(res["order_id"]))
     except Exception:
         log.warning("sales_desk: ход продавца не дошёл до людей bot=%s", bot_id,
