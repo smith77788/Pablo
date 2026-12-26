@@ -30,10 +30,11 @@ def _catalogue() -> str:
 
 def test_the_catalogue_has_a_vault_tile_that_opens_it():
     tile = re.search(
-        r'<div class="mgmt-tile" onclick="openVault\(\)">\s*'
+        r'<div class="mgmt-tile" onclick="openVault\(\)"[^>]*>\s*'
         r'<div class="mgmt-tile-ico">[^<]*</div>\s*'
         r'<div class="mgmt-tile-lbl">Хранилище</div>',
         _catalogue())
+    assert len(re.findall(r'class="mgmt-tile" onclick="openVault\(\)"', _catalogue())) == 1
     assert tile, (
         "в «Разделах» нет плитки Хранилища: без неё его нет ни в каталоге, ни "
         "в поиске, ни в боковом меню, а главная держит его в свёрнутом блоке")
@@ -47,7 +48,7 @@ def test_the_vault_tile_is_in_a_core_section_not_the_lab():
 
 
 def test_search_finds_the_vault_by_the_words_people_use():
-    m = re.search(r"'Хранилище':'([^']*)'", HTML[HTML.index("const MODULE_KEYWORDS"):])
+    m = re.search(r"'Хранилище':'([^']*)'", HTML[HTML.index("const MODULE_KEYWORDS"):].split("\n};", 1)[0])
     assert m, "у Хранилища нет синонимов для поиска по функциям"
     for word in ("архив", "переписка", "удалённые"):
         assert word in m.group(1), f"поиск «{word}» не найдёт Хранилище"

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -400,12 +401,50 @@ def _result(c: dict, issues: list[str], *, cancelled: bool, clear: bool) -> dict
             "notify_owner": bool(issues)}
 
 
+def parse_selected_channel_ids(raw: str) -> list[int]:
+    """Strict explicit read selection; no coercion or fallback to all channels."""
+    if not isinstance(raw, str) or len(raw) > 21 * MAX_CHANNELS:
+        raise ValueError("invalid selection")
+    parts = raw.split(",")
+    if not 1 <= len(parts) <= MAX_CHANNELS:
+        raise ValueError("invalid selection")
+    if any(not re.fullmatch(r"-?[1-9][0-9]{0,18}", part) for part in parts):
+        raise ValueError("invalid selection")
+    ids = [int(part) for part in parts]
+    if len(set(ids)) != len(ids) or any(not -(1 << 63) <= n < (1 << 63) for n in ids):
+        raise ValueError("invalid selection")
+    return ids
+
+
 async def list_upcoming(pool, owner_id: int, channel_id: int | None, *,
-                        limit: int) -> tuple[list[dict], int]:
-    """Что стоит в отложенных и когда выйдет (для экрана): (страница, всего)."""
+                        limit: int, channel_ids: list[int] | None = None) -> tuple[list[dict], int]:
+    """What is scheduled: (page, total). An explicit selection must be fully owned."""
+    if channel_ids is None:
+        return await _read_upcoming(pool, owner_id, channel_id, limit=limit)
+    if (channel_id is not None or not isinstance(channel_ids, list) or not 1 <= len(channel_ids) <= MAX_CHANNELS
+            or any(type(n) is not int or not -(1 << 63) <= n < (1 << 63) for n in channel_ids)):
+        raise ValueError("invalid selection")
+    wanted = parse_selected_channel_ids(",".join(map(str, channel_ids)))
+    # Membership, count and page must see the same read-only snapshot. A
+    # missing selection is not a verified empty list; don't expose which ID.
+    async with pool.acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            owned = await conn.fetch(
+                "SELECT DISTINCT channel_id FROM managed_channels WHERE owner_id=$1 AND channel_id=ANY($2::bigint[])",
+                owner_id, wanted)
+            if {r["channel_id"] for r in owned} != set(wanted):
+                raise PermissionError("selection unavailable")
+            return await _read_upcoming(conn, owner_id, None, channel_ids=wanted, limit=limit)
+
+
+async def _read_upcoming(pool, owner_id: int, channel_id: int | None, *,
+                         channel_ids: list[int] | None = None, limit: int) -> tuple[list[dict], int]:
     args: list[Any] = [owner_id]
     cond = ""
-    if channel_id:
+    if channel_ids is not None:
+        args.append(channel_ids)
+        cond = " AND p.channel_id=ANY($2::bigint[])"
+    elif channel_id:
         args.append(int(channel_id))
         cond = " AND p.channel_id=$2"
     where = (f"FROM channel_scheduled_posts p WHERE p.owner_id=$1 AND p.status='scheduled' "

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "about": "Функциональный геном Infragram. Собран deploy/scripts/functional_genome.py, сторож tests/test_every_feature_keeps_its_door.py. Не править руками, кроме поля retired.",
+ "about": "Функциональный геном Infragram. Собран deploy/scripts/functional_genome.py, сторож tests/test_every_feature_keeps_its_door.py. Не править руками, кроме проверенных полей retired и policy_blocked_api.",
  "features": {
   "bot_cmd:/about": {
    "kind": "bot_command",
@@ -1896,7 +1896,10 @@
    "api": [
     "/api/miniapp/channels",
     "/api/miniapp/narrative"
-   ]
+   ],
+   "policy_blocked_api": {
+    "/api/miniapp/channels": "Требование владельца 24.12: приватные данные не передаются внешним моделям; подготовка новой ИИ-кампании заблокирована до локальной модели. Просмотр, история и доступные действия существующих кампаний сохранены. Проверки private_narrative_egress и private_narrative_dom."
+   }
   },
   "tile:Настройки": {
    "kind": "catalogue_tile",
@@ -2482,7 +2485,7 @@
    "section": "sales",
    "title": "Хранилище",
    "purpose": "История переписки: удалённые и изменённые сообщения",
-   "search_words": "архив переписка диалоги личка удалённые изменённые",
+   "search_words": "архив переписка история диалоги личка личные сообщения удалённые изменённые бизнес vault echo",
    "entry": "openVault()",
    "opener": "openVault",
    "depth": 0,

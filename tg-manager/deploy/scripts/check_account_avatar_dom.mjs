@@ -31,7 +31,7 @@ try {
         freshProof = r.request().postDataJSON()?.initData === 'new-unverified-proof';
         return r.fulfill({json:{token:freshProof?'stub3':'stub',user_id:1}});
       }
-      if (p === '/api/miniapp/accounts') return r.fulfill({json:{accounts:[a,b],page:{filtered_total:2,has_more:false}}});
+      if (p === '/api/miniapp/accounts') return r.fulfill({json:{accounts:[a,b],page:{offset:0,limit:100,filtered_total:2,has_more:false}}});
       if (p === '/api/miniapp/account/32') {
         cardReads.push([p,r.request().headers().authorization]);
         return r.fulfill({json:{account:freshProof ? {...a,first_name:'Тест A после входа'} : a,avatar_eligible:true}});

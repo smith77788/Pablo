@@ -40,6 +40,14 @@ function _sumPeriodRow(days) {
 // валюту (больше всего заказов на сумму), остальные — подписью. Изменение к
 // прошлой неделе — тоже по основной валюте: сумма рублей с долларами дала бы
 // бессмысленный процент.
+function _sumMoneyValid(m) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const amounts = (v, valid) => v && typeof v === 'object' && !Array.isArray(v) &&
+    Object.entries(v).every(([c, n]) => c.trim() !== '' && c === c.toUpperCase() && valid(n));
+  return m && (m.complete === undefined || typeof m.complete === 'boolean') && count(m.orders) && count(m.deals_won) &&
+    amounts(m.by_currency, Number.isSafeInteger) && amounts(m.prev_by_currency, Number.isSafeInteger) &&
+    amounts(m.deals_by_currency, Number.isFinite);
+}
 function _sumMainCur(m) {
   const e = Object.entries((m && m.by_currency) || {}).filter(([, c]) => c).sort((a, b) => b[1] - a[1]);
   return e.length ? e[0][0] : null;
@@ -57,7 +65,7 @@ function _sumAmt(cur, val) {
   return sign.length > 1 ? v + ' ' + sign : sign + v;
 }
 function _sumMoney(m) {
-  if (!m) return null;
+  if (!_sumMoneyValid(m)) return null;
   const cur = _sumMainCur(m);
   if (cur) return _sumFmtCur(cur, m.by_currency[cur]);
   // Сделки приходят ПО ВАЛЮТАМ: берём самую крупную, остальные уходят в
@@ -67,16 +75,17 @@ function _sumMoney(m) {
     .sort((a, b) => b[1] - a[1]);
   if (d.length) return _sumAmt(d[0][0], d[0][1]);
   if (m.deals_won) return UI.num(m.deals_won) + ' ' + plural(m.deals_won, 'сделка', 'сделки', 'сделок');
-  return '0';
+  return m.complete !== true ? null : '0';
 }
 function _sumMoneySub(m) {
-  if (!m) return '';
+  if (!_sumMoneyValid(m)) return 'Данные о суммах не подтверждены';
   const cur = _sumMainCur(m);
   const rest = Object.entries(m.by_currency || {}).filter(([c, v]) => v && c !== cur)
     .map(([c, v]) => '+ ' + _sumFmtCur(c, v));
   const deals = Object.entries(m.deals_by_currency || {}).filter(([, v]) => v)
     .sort((a, b) => b[1] - a[1]);
-  const parts = ['заказов: ' + UI.num(m.orders)];
+  const parts = m.complete !== true ? ['Нет полных данных'] : [];
+  if (m.complete === true || m.orders) parts.push('заказов: ' + UI.num(m.orders));
   // Вторая и дальше валюты сделок — в подпись, каждая отдельной суммой.
   for (const [c, v] of (cur ? deals : deals.slice(1))) {
     parts.push('сделки: ' + _sumAmt(c, v));
@@ -85,6 +94,7 @@ function _sumMoneySub(m) {
   return rest.concat(parts).join(' · ');
 }
 function _sumMoneyDelta(m) {
+  if (!_sumMoneyValid(m) || m.complete !== true) return null;
   const cur = _sumMainCur(m);
   if (!cur) return null;
   const prev = (m.prev_by_currency || {})[cur] || 0;

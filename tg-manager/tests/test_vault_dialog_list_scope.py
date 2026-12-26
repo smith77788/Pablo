@@ -20,7 +20,7 @@ const search = {value: ''};
 let list = {};
 let pending = [];
 let rendered = [];
-let c = {document:{getElementById: id => id === 'vaultSearch' ? search : list},
+let c = {window:{addEventListener:()=>{}}, document:{addEventListener:()=>{},getElementById: id => id === 'vaultSearch' ? search : list},
          VAULT_OWNER_ID: 1, VAULT_FOLDER:'all', tg:{initData:'fixture'}, TK:'token',
          api: path => new Promise((res, rej) => pending.push({path, res, rej})),
          vaultPath: path => path,
@@ -93,7 +93,8 @@ let shown = true;
 const calls = [], notices = [];
 let callback;
 const c = {
-  document:{getElementById: id => ({
+  window:{addEventListener:()=>{}},
+  document:{addEventListener:()=>{},getElementById: id => ({
     vaultInfoBody:info, vaultNote:note,
     'mo-vault-info':{classList:{contains:()=>shown}},
   })[id]},

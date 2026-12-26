@@ -37,6 +37,7 @@
   "screens/bots_list.js": 10933,
   "screens/catalog_counters.js": 2130,
   "screens/channel_manage.js": 15494,
+  "screens/channel_scheduled_preview.js": 2516,
   "screens/channel_settings.js": 6537,
   "screens/chat_guard.js": 5089,
   "screens/clone_adapt.js": 7160,

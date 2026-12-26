@@ -183,6 +183,15 @@ function _accListUnique(rows, known = []) {
   });
 }
 
+function _accPageValid(ad, offset) {
+  const page = ad?.page;
+  return Array.isArray(ad?.accounts) && page?.offset === offset
+    && Number.isSafeInteger(page.limit) && page.limit > 0
+    && Number.isSafeInteger(page.filtered_total) && page.filtered_total >= 0
+    && page.has_more === (offset + ad.accounts.length < page.filtered_total)
+    && (ad.accounts.length > 0 || !page.has_more);
+}
+
 function _accListMetadata(page) {
   ACC_HAS_MORE = page?.has_more === true;
   ACC_FILTERED_TOTAL = Number.isSafeInteger(page?.filtered_total) && page.filtered_total >= 0
@@ -259,7 +268,7 @@ async function _accLoadFirst() {
   try {
     const ad = await api(query);
     if (!_accListCurrent(state)) return;
-    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+    if (!_accPageValid(ad, 0)) {
       throw new Error('Получена неполная страница');
     }
     catalogResourceMenus.account = ad.resource_menu === true;
@@ -459,7 +468,7 @@ async function loadMoreAccounts() {
   try {
     const ad = await api(request);
     if (!_accListCurrent(state) || offset !== ACC_OFFSET) return;
-    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+    if (!_accPageValid(ad, offset)) {
       throw new Error('Получена неполная страница');
     }
     const more = _accListUnique(ad.accounts,CUR_ACCS);

@@ -3119,7 +3119,7 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Входящие</div>
         <div class="mgmt-tile-val" id="m-inbox-cnt"></div>
       </div>
-      <div class="mgmt-tile" onclick="openVault()">
+      <div class="mgmt-tile" onclick="openVault()" role="button" tabindex="0">
         <div class="mgmt-tile-ico">🗄</div>
         <div class="mgmt-tile-lbl">Хранилище</div>
         <div class="mgmt-tile-val"></div>
@@ -11067,6 +11067,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    if (typeof vaultAnalyticsRetire==='function') vaultAnalyticsRetire();
     if(_accChannelsView) _clearAccountChannelView(true);
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
@@ -11074,6 +11075,7 @@ function _editorAuth() {
     globalThis._resetLoginBadge?.();
     globalThis._resetAccSurvival?.();
     globalThis._resetAccChPreview?.();
+    globalThis._resetChScheduled?.(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
@@ -12115,7 +12117,7 @@ const MODULE_KEYWORDS = {
   'Профили':'персоны персона личность аватар имя описание оформление аккаунтов',
   'Интеграции':'api ключи ключ api-ключ токен вебхук webhook sheets amocrm bitrix',
   'Сеть ботов':'задачи между ботами связки бот каналы пакет mesh рой кластер',
-  'Хранилище':'архив переписка диалоги личка удалённые изменённые',
+  'Хранилище':'архив переписка история диалоги личка личные сообщения удалённые изменённые бизнес vault echo',
   
   'Реферальная программа':'реферал приглашение код партнёрка',
   'Рабочие пространства':'воркспейс команда доступ участники контур',
@@ -12423,6 +12425,7 @@ function back() {
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
+  if (prev === 's-vault') vaultAnalyticsRetire();
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-accchannels') _checkAccountChannelView();
@@ -16024,12 +16027,19 @@ async function openVault(refreshOnly, folder) {
   document.getElementById('vaultConnect').style.display = 'none';
   const s = document.getElementById('vaultSearch'); if (s) s.value = '';
   txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
-  const owner = VAULT_OWNER_ID, token = vaultSession();
+  const analytics = document.getElementById('vaultAnalytics');
+  const view = {owner:VAULT_OWNER_ID, scope:_editorAuth(), ready:false};
+  analytics._vaultView = view;
+  analytics.innerHTML = '';
+  const current = () => vaultAnalyticsCurrent(analytics, view);
   try {
-    const st = await api(vaultPath('/api/miniapp/vault/status'));
-    if (owner !== VAULT_OWNER_ID || token !== vaultSession()) return;
+    const st = await api(vaultPath('/api/miniapp/vault/status'), {editorScope:view.scope,editorActive:current});
+    if (!current()) return;
     VAULT_VIEWER_ID = Number(st.viewer_id || 0) || null;
     VAULT_OWNER_ID = Number(st.owner_id || st.viewer_id || 0) || null;
+    view.ready = Number.isSafeInteger(VAULT_OWNER_ID) && VAULT_OWNER_ID > 0 &&
+      VAULT_OWNER_ID === (view.owner || VAULT_VIEWER_ID);
+    view.owner = VAULT_OWNER_ID;
     VAULT_READ_ONLY = !!st.read_only;
     VAULT_CAN_REPLY = !!st.can_reply;
     const settingsBtn = document.getElementById('vaultSettingsBtn');
@@ -16049,48 +16059,8 @@ async function openVault(refreshOnly, folder) {
       renderVaultStale(st.bot_username, diag);
     }
     await reloadVaultDialogs();
-  } catch(e) { if (owner === VAULT_OWNER_ID && token === vaultSession()) txt('vaultList', errHtml(errRu(e),'openVault()')); }
-  loadVaultAnalytics();
-}
-
-// Аналитика диалогов Хранилища — вспомогательная, fail-open (не мешает списку).
-async function loadVaultAnalytics() {
-  const el = document.getElementById('vaultAnalytics');
-  if (!el) return;
-  try {
-    const a = await api(vaultPath('/api/miniapp/vault/analytics'));
-    if (!a || !a.total) { el.innerHTML = ''; return; }
-    const rr = a.reply_rate_pct != null ? a.reply_rate_pct + '%' : '—';
-    const mr = a.median_response_min != null
-      ? (a.median_response_min < 60 ? Math.round(a.median_response_min) + ' мин'
-          : (a.median_response_min / 60).toFixed(1).replace('.',',') + ' ч')
-      : '—';
-    const bh = a.busiest_hour != null ? a.busiest_hour + ':00' : '—';
-    const cell = (v, l) => `<div style="flex:1;text-align:center">
-        <div style="font-size:16px;font-weight:700">${v}</div>
-        <div style="font-size:var(--fs-xs);color:var(--hint)">${l}</div></div>`;
-    const un = a.unanswered_dialogs || 0;
-    const unRow = un > 0
-      ? `<div style="margin-top:6px;font-size:var(--fs-sm);color:var(--amber,#f59e0b);text-align:center">⚠ ${un} ${plural(un,'диалог','диалога','диалогов')} без ответа</div>`
-      : '';
-    const peers = (a.top_peers || []).slice(0, 3);
-    const peersRow = peers.length
-      ? `<div style="margin-top:6px;font-size:var(--fs-xs);color:var(--hint)">Активные собеседники:</div>`
-        + peers.map(p => `<div class="row tap" style="padding:6px 8px" onclick="openVaultChat(${p.chat_id})">
-             <div style="flex:1;font-size:var(--fs-md)">${esc(p.name || ('#'+p.chat_id))}</div>
-             <div style="font-size:var(--fs-sm);color:var(--hint)">${p.count} сообщ.</div></div>`).join('')
-      : '';
-    el.innerHTML = `<div style="display:flex;gap:6px;background:var(--bg2);border-radius:12px;padding:10px 6px">
-        ${cell(a.dialogs || 0, 'диалогов')}
-        ${cell(rr, 'ответили')}
-        ${cell(mr, 'медиана ответа')}
-        ${cell(bh, 'час пик')}
-      </div>${unRow}${peersRow}`;
-  } catch (e) {
-    // Пустое место неотличимо от «переписок нет»: сводка пропадала молча.
-    el.innerHTML = errHtml(errRu(e, 'Сводка переписок не загрузилась'),
-                           retryCall('loadVaultAnalytics'));
-  }
+  } catch(e) { if (current()) txt('vaultList', errHtml(errRu(e),'openVault()')); }
+  if (current() && view.ready) loadVaultAnalytics();
 }
 
 // Хранилище включено, но давно ничего не приходит — тихо отвалилось.
@@ -19373,8 +19343,8 @@ function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' :
 // потеря. Не число — прочерк, а не «NaN»: сырой `Number(x).toLocaleString`
 // печатал NaN на пустой цене и на цене строкой.
 function exactNum(v, miss) {
-  const n = Number(v);
-  if (v === null || v === undefined || v === '' || !isFinite(n)) return miss === undefined ? '—' : miss;
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim()) ? Number(v) : NaN;
+  if (!Number.isFinite(n)) return miss === undefined ? '—' : miss;
   return n.toLocaleString('ru-RU');
 }
 function plural(n, one, few, many) {
@@ -19503,7 +19473,10 @@ function totalOf(d, rows) {
 function dtOf(ts) {
   // Ноль — это не 1 января 1970 года, а «времени нет»: так его присылают
   // и база, и Telegram. Печатать 01.01.1970 значит врать уверенно.
-  if (ts === null || ts === undefined || ts === '' || ts === 0 || ts === '0') return null;
+  if (typeof ts === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(ts);
+    if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > new Date(Date.UTC(+m[1], +m[2], 0)).getUTCDate()) return null;
+  } else if (!(ts instanceof Date) && !(typeof ts === 'number' && Number.isFinite(ts) && ts !== 0)) return null;
   const d = (ts instanceof Date) ? ts : new Date(typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts);
   return isNaN(d.getTime()) ? null : d;
 }
@@ -19520,6 +19493,10 @@ function ago(ts) {
   const _d = dtOf(ts);
   if (!_d) return '';
   const s=(Date.now()-_d)/1000;
+  if(s<0) {
+    const m = Math.ceil(-s/60);
+    return 'через '+(m<60 ? m+' мин' : m<1440 ? Math.floor(m/60)+' ч' : Math.floor(m/1440)+' дн');
+  }
   if(s<60) return 'только что';
   if(s<3600) return Math.floor(s/60)+' мин назад';
   if(s<86400) return Math.floor(s/3600)+' ч назад';
@@ -20467,6 +20444,7 @@ function renderAudSegChart(segments) {
 <script src="screens/editorial.js"></script>
 <script src="screens/va_workspace.js"></script>
 <script src="screens/va_admin.js"></script>
+<script src="screens/channel_scheduled_preview.js"></script>
 <script src="screens/channel_manage.js"></script>
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>

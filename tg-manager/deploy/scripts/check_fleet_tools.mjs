@@ -39,7 +39,7 @@ const server = http.createServer((req, res) => {
       let out = { ok: true };
       if (url.pathname === '/api/miniapp/auth') out = { ok: true, token: 'stub', user_id: 1 };
       else if (url.pathname === '/api/miniapp/accounts') out = { accounts: ACCS, stats: { total: 3 },
-        page: { filtered_total: 3, has_more: false } };
+        page: { offset: Number(url.searchParams.get("offset")||0), limit: 100, filtered_total: 3, has_more: false } };
       else if (url.pathname === '/api/miniapp/accounts/tags') out = { tags: [{ tag: 'прогрев', count: 2 }] };
       else if (url.pathname === '/api/miniapp/views') out = req.method === 'GET'
         ? { views: [{ id: 7, name: 'Мёртвые', params: { filter: 'dead', sort: 'trust', dir: 'asc' } }] }

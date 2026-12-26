@@ -706,3 +706,54 @@ for(const width of [320,390])test(`${width}px discovered bot management follows 
   assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'same bearer with different proof cannot open late result');
   assert.deepEqual(writes,[]);
 });
+
+for (const width of [320,390]) {
+  test(`${width}px: malformed bot page is unavailable and retains confirmed catalogue`, async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const initial=bots('Fixture confirmed bot',45,3);
+    await (await next()).reply(initial);
+    await list(p).getByText('Fixture confirmed bot',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const cached=await p.evaluate(()=>localStorage.getItem('infragram_cache_bots:1'));
+    for(const bad of [{},{bots:[],total:3},{bots:[null],total:1},{bots:[{bot_id_text:'45'}],total:1},{bots:[{bot_id:45,bot_id_text:'46'}],total:1},{bots:[...initial.bots,...initial.bots],total:2},{...initial,total:false}]){
+      await p.evaluate(()=>{window.fixtureRefresh=loadBots();});
+      await (await next()).reply(bad);
+      await p.evaluate(()=>window.fixtureRefresh);
+      assert.deepEqual(await p.evaluate(()=>[BOTS.map(x=>x.bot_id),BOT_TOTAL,BOT_OFFSET]),[[45],3,1]);
+      assert.equal(await p.evaluate(()=>localStorage.getItem('infragram_cache_bots:1')),cached);
+      await p.getByText(/Обновление не удалось/).waitFor();
+    }
+    await p.evaluate(()=>{window.fixtureAppend=loadMoreBots();});
+    const page=await next(); assert.equal(page.offset,'1');
+    await page.reply({bots:[],total:3});
+    await p.evaluate(()=>window.fixtureAppend);
+    assert.deepEqual(await p.evaluate(()=>[BOTS.map(x=>x.bot_id),BOT_TOTAL,BOT_OFFSET]),[[45],3,1]);
+    await p.getByRole('button',{name:/Повторить загрузку/}).waitFor();
+    await p.evaluate(()=>{window.fixtureAppend=loadMoreBots();});
+    const retry=await next(); assert.equal(retry.offset,'1');
+    await retry.reply(bots('Fixture next bot',46,3));
+    await p.evaluate(()=>window.fixtureAppend);
+    assert.deepEqual(await p.evaluate(()=>[BOTS.map(x=>x.bot_id),BOT_TOTAL,BOT_OFFSET]),[[45,46],3,2]);
+    await p.locator('#botSearch').fill('fixture-never-match');
+    const search=await next(); assert.equal(search.offset,null);
+    await search.reply({bots:[],total:2});
+    await p.waitForTimeout(100);
+    assert.notEqual(await p.evaluate(()=>BOT_SEARCH_SERVER),'fixture-never-match');
+    assert.equal(await p.getByText(/искали по всем ботам/).count(),0);
+    await p.evaluate(()=>resetBotFilters());
+    await p.evaluate(()=>{window.fixtureAppend=loadMoreBots();});
+    const shrink=await next(); assert.equal(shrink.offset,'2');
+    await shrink.reply({bots:[],total:1});
+    await p.evaluate(()=>window.fixtureAppend);
+    assert.deepEqual(await p.evaluate(()=>[BOTS.map(x=>x.bot_id),BOT_TOTAL]),[[45,46],1]);
+    await p.getByText(/Список изменился/).waitFor();
+    await p.getByRole('button',{name:/Повторить обновление/}).waitFor();
+    // Confirmed empty after a refresh is still a real empty catalogue.
+    await p.evaluate(()=>{window.fixtureRefresh=loadBots();});
+    await (await next()).reply({bots:[],total:0});
+    await p.evaluate(()=>window.fixtureRefresh);
+    assert.deepEqual(await p.evaluate(()=>[BOTS.length,BOT_TOTAL,BOT_OFFSET]),[0,0,0]);
+    assert.equal(await p.locator('#botList-stale').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}

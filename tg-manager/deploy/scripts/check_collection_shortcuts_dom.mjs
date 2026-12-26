@@ -33,7 +33,7 @@ async function fixture(t,width,names=false) {
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
     if(names) {
-      if(route==='/api/miniapp/accounts') return r.fulfill({json:{accounts:[namedAccount]}});
+      if(route==='/api/miniapp/accounts') return r.fulfill({json:{accounts:[namedAccount],page:{offset:0,limit:100,filtered_total:1,has_more:false}}});
       if(route==='/api/miniapp/bots') return r.fulfill({json:{bots:[namedBot],total:1}});
       if(route==='/api/miniapp/channels') return r.fulfill({json:{channels:[namedChannel],total:1}});
       if(route==='/api/miniapp/account/811') return r.fulfill({json:{account:namedAccount}});
@@ -79,14 +79,18 @@ for (const width of [320,390]) test(`${width}px: safe catalog and profile paths 
   const shown = id=>p.waitForFunction(id=>document.querySelector('.screen.show')?.id===id,id,{timeout:5000});
   await p.evaluate(()=>openChannels());
   await shown('s-channels');
-  const channels=p.getByRole('group',{name:'Управление каталогом каналов'});
-  await channels.getByRole('button',{name:'Импорт каналов и групп'}).click();
+  // Rare catalogue actions moved to the existing «Ещё» menu.
+  const more=()=>p.getByRole('button',{name:'Ещё действия с каналами'}).click();
+  const channels=p.getByRole('dialog',{name:'Ещё по каналам'});
+  await more();
+  await channels.getByRole('button',{name:/Импорт каталога/}).click();
   const picker=p.getByRole('dialog',{name:'Импорт в каталог'});
   await picker.getByRole('button',{name:/Каналы/}).waitFor();
   await picker.getByRole('button',{name:/Группы/}).waitFor();
   await picker.getByRole('button',{name:'Отмена'}).click();
-  await channels.getByRole('button',{name:'Обновить данные'}).waitFor();
-  await channels.getByRole('button',{name:'Удалённые и недоступные'}).click();
+  await more();
+  await channels.getByRole('button',{name:/Обновить данные/}).waitFor();
+  await channels.getByRole('button',{name:/Удалённые и недоступные/}).click();
   await p.locator('#mo-removed-channels.show').waitFor();
   await p.evaluate(()=>closeModal('mo-removed-channels'));
   await p.evaluate(()=>goTab('accounts'));
