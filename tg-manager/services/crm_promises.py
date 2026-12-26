@@ -64,7 +64,10 @@ _CUE = re.compile(
     r"сделаю|сделаем|подготов|привез|достав|верну|вернем|обеща|договор|бронь|"
     r"заброн|резерв|предоплат|"
     r"есть ли|нет ли|будет ли|когда будет|появит|сообщите|в наличии|наличи|"
-    r"размер|цвет|дешевле|скидк|дорого")
+    r"размер|цвет|дешевле|скидк|дорого|"
+    r"сьогодні|середу|четвер|п.?ятниц|субот|неділ|надішл|відправ|плачу|сплат|дзвоню|"
+    r"телефоную|зроблю|зробимо|приїд|поверн|немає|повідомте|завезу|занесу|внес|скин|"
+    r"пришле|вышл|наберу|куплю|возьму|законч|нету|сможем|смогу")
 
 
 def has_cue(text: Optional[str]) -> bool:
@@ -397,7 +400,7 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                        only_new: bool = False) -> Optional[dict]:
     """Разобрать переписку клиента. None — контакта нет у владельца.
 
-    {found, added, by: model|none, note?}. only_new — только сообщения после
+    {found, added, by: model|rules|none, note?}. only_new — только сообщения после
     прошлого разбора (фон); кнопка в карточке читает все 7 дней."""
     from services import ai_gateway
 
@@ -442,11 +445,15 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
     system, user = build_prompt(msgs[-40:], tz, now)
     raw = await ai_gateway.complete(user, system=system, local_only=True, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=700, temperature=0.1)
+    by = "model"
     if raw is None:
-        # ИИ не ответил (лимит, нет ключа) — отметку не двигаем: следующий
-        # обход прочтёт те же сообщения.
-        return {"found": 0, "added": 0, "by": "none",
-                "privacy_blocked": True, "note": "Локальная модель недоступна; переписка не передаётся внешнему ИИ, сообщения останутся на разбор."}
+        # Переписка не уходит внешнему ИИ, а своей модели нет: разбираем
+        # правилами на своём сервере. Раньше здесь стоял отказ, и кнопка
+        # «Найти обещания в переписке» не находила ничего никогда.
+        from services import dialog_rules
+        by = "rules"
+        raw = json.dumps({"promises": dialog_rules.promises(msgs[-40:], tz),
+                          "wishes": dialog_rules.wishes(msgs[-40:])}, ensure_ascii=False)
     found = parse_promises(raw, tz, today=now.astimezone(tz).date())
     wishes = parse_wishes(raw)
     added = 0
@@ -477,7 +484,9 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
         "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
         "scanned_at = NOW()", owner_id, str(contact_id), newest)
-    return {"found": len(found), "added": added, "wishes": len(wishes), "by": "model"}
+    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by,
+            "note": "" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
+            else "В переписке за 7 дней обещаний со сроком не нашлось."}
 
 
 # Клиенты бота-продавца с новыми сообщениями за 7 дней и ещё не разобранные.
@@ -508,9 +517,9 @@ async def scan_recent(pool) -> int:
             log.warning("crm_promises: разбор не удался owner=%s", owner, exc_info=True)
             continue
         if res and (res.get("privacy_blocked") or res.get("note", "").startswith("ИИ")):
-            skip_owner.add(owner)   # лимит владельца — не долбим до следующего обхода
+            skip_owner.add(owner)   # отказ — не долбим до следующего обхода
             continue
-        if res and res.get("by") == "model":
+        if res and res.get("by") in ("model", "rules"):
             done += 1
         # Диалог разобран (или свежих реплик нет): отметка не ниже времени
         # диалога, иначе реплики бота без своего времени возвращали бы его

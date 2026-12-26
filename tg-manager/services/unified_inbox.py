@@ -267,12 +267,14 @@ def merge_messages(fleet=None, vault=None, bots=None, limit: int = 200,
             items.append({"at": turn.get("at") or r.get("last_at"),
                           "direction": "in" if role == "user" else "out",
                           "text": str(turn.get("content") or ""), "source": SRC_BOT,
-                          "channel": f"Бот @{bu}" if bu else "Бот-продавец"})
+                          "channel": f"Бот @{bu}" if bu else "Бот-продавец",
+                          "bot_id": r.get("bot_id")})
     for r in relay or []:
         bu = r.get("bot_username")
         items.append({"at": r.get("created_at"), "direction": r.get("direction") or "in",
                       "text": r.get("text") or "", "source": SRC_RELAY,
-                      "channel": f"Релей @{bu}" if bu else "Релей бота"})
+                      "channel": f"Релей @{bu}" if bu else "Релей бота",
+                      "bot_id": r.get("bot_id")})
     # Сортировка устойчивая: реплики бота без своего времени остаются в
     # исходном порядке диалога.
     items.sort(key=lambda m: _ts(m["at"]))
@@ -449,7 +451,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
     for r in bots:
         r["history"] = _as_list(r.get("history"))
     relay = await (_safe if want(SRC_RELAY) else _none)(pool,
-        """SELECT m.direction, m.text, m.created_at, b.username AS bot_username
+        """SELECT m.direction, m.text, m.created_at, s.bot_id, b.username AS bot_username
              FROM relay_messages m
              JOIN relay_sessions s ON s.id = m.session_id
              JOIN managed_bots b ON b.bot_id = s.bot_id

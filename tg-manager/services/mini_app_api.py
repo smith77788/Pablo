@@ -4773,6 +4773,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(
                 "Контент заблокирован политикой платформы: "
                 f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
+        from services import spintax_ai
+        if spintax_ai.unavailable_reason():
+            return _err(spintax_ai.unavailable_reason(), 409)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)

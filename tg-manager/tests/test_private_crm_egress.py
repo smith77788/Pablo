@@ -33,8 +33,8 @@ def test_inbox_private_transcript_uses_rules_and_honest_unavailable(monkeypatch)
     summary = asyncio.run(ia.summarize(messages, owner_id=12))
     assert not calls
     assert intent['by'] == 'rules' and intent['intent'] == 'price'
-    assert draft['draft'] is None and 'локальн' in draft['reason'].lower()
-    assert summary['summary'] is None and 'локальн' in summary['reason'].lower()
+    assert draft['by'] == 'rules' and draft['draft'] and SENTINEL not in draft['draft']
+    assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
 
 
 def test_next_step_private_contact_never_leaves_gateway(monkeypatch):
@@ -46,10 +46,10 @@ def test_next_step_private_contact_never_leaves_gateway(monkeypatch):
     monkeypatch.setattr(ns, '_cache', {})
     ctx = {'name': SENTINEL, 'crm': {'stage': 'contact'}, 'transcript': SENTINEL}
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
-    assert not calls and result['by'] == 'rules' and 'локальн' in result['note'].lower()
+    assert not calls and result['by'] == 'rules' and 'на вашем сервере' in result['note']
 
 
-def test_promises_private_scan_does_not_advance_receipt_when_local_unavailable(monkeypatch):
+def test_promises_private_scan_is_done_by_rules_without_any_provider(monkeypatch):
     calls = no_providers(monkeypatch)
     from zoneinfo import ZoneInfo
     writes = []
@@ -67,9 +67,14 @@ def test_promises_private_scan_does_not_advance_receipt_when_local_unavailable(m
         return ZoneInfo('UTC')
     monkeypatch.setattr(cp, '_own_messages', messages)
     monkeypatch.setattr(cp, 'owner_tz', tz)
+    async def add(*a, **k):
+        assert a[3] == 'client' and k['source'] == 'ai'
+        return 1
+    monkeypatch.setattr(cp, 'add', add)
     result = asyncio.run(cp.scan_contact(Pool(), 12, '00000000-0000-0000-0000-000000000012', now=NOW, only_new=True))
-    assert not calls and not writes
-    assert result['by'] == 'none' and 'локальн' in result['note'].lower()
+    assert not calls
+    assert result['by'] == 'rules' and result['found'] == 1 and result['added'] == 1
+    assert any('crm_promise_scans' in w[0] for w in writes), 'разобранное не отмечено'
 
 
 def test_private_image_and_legacy_memory_cannot_use_provider_or_credentials(monkeypatch):

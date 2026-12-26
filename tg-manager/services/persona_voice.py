@@ -551,6 +551,21 @@ async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) 
         [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
         local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
         max_tokens=400, temperature=0.2)
+    if not r.text and getattr(r, "privacy_blocked", False):
+        # Переписка не уходит внешнему ИИ: дописываем прямо сказанное о себе
+        # правилами. Память при этом не чистим: правила видят не всё.
+        from services import dialog_rules
+        fresh = dialog_rules.self_statements(said, p.self_facts or "")
+        if not fresh:
+            return None
+        facts = "; ".join(x for x in [(p.self_facts or "").strip(" ;"), *fresh] if x)[:SELF_FACTS_MAX]
+        try:
+            await pool.execute("UPDATE persona_profiles SET self_facts=$2, self_facts_at=NOW() WHERE id=$1",
+                               int(persona_id), facts)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("persona_voice.consolidate persona=%s: не записано: %s", persona_id, exc)
+            return None
+        return facts
     if not r.text:
         # No local model/result means no consolidation, not an empty finding.
         # Do not advance freshness or prune the unprocessed memory.
@@ -758,6 +773,15 @@ async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
         local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
         temperature=0.2)
     notes = " ".join((r.text or "").split())[:PEER_NOTES_MAX]
+    if not notes and getattr(r, "privacy_blocked", False):
+        from services import dialog_rules
+        theirs = [str(x).partition(": ")[2] for x in row["lines"] if not str(x).startswith("Ты: ")]
+        old = (row["notes"] or "").strip(" ;")
+        new = dialog_rules.self_statements(theirs, old, limit=4)
+        name = dialog_rules.person_facts(theirs).get("name")
+        if name and name.lower() not in old.lower():
+            new.insert(0, f"зовут {name}")
+        notes = "; ".join(x for x in [old, *new] if x)[:PEER_NOTES_MAX] if new else ""
     if not notes:
         return ""
     try:

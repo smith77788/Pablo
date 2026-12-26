@@ -487,7 +487,7 @@ def ai_note(reply) -> str:
     if reply is None:
         return "ИИ сейчас не ответил" + _RULES
     if getattr(reply, "privacy_blocked", False):
-        return "Локальная модель недоступна; переписка не передаётся внешнему ИИ" + _RULES
+        return "Переписка остаётся на вашем сервере" + _RULES
     if getattr(reply, "limited", False):
         return "Дневной лимит ИИ по тарифу исчерпан" + _RULES
     if getattr(reply, "text", None):
