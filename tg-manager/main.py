@@ -720,6 +720,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/live_buyer).
     from bot.handlers import live_buyer as live_buyer_handler
     dp.include_router(live_buyer_handler.router)
+    # Вердикт по источнику: /verdict — доливать или остановить
+    # (services/source_verdict).
+    from bot.handlers import source_verdict as source_verdict_handler
+    dp.include_router(source_verdict_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
