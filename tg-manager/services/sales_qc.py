@@ -192,11 +192,11 @@ async def review(pool, owner_id: int, d: dict) -> dict | None:
               + transcript(d["history"]))
     reply = await ai_gateway.chat(
         [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
     verdict = parse_verdict(reply.text or "")
-    if verdict is None and getattr(reply, "privacy_blocked", False):
-        # Переписка не уходит внешнему ИИ — вывод по признакам диалога. Раньше
+    if verdict is None and not reply.text:
+        # Модель не ответила — вывод по признакам диалога. Раньше
         # разбор молча кончался ничем, и сводка владельцу не приходила никогда.
         from services import dialog_rules
         v = dialog_rules.sales_verdict(_history(d["history"]), d["signals"],

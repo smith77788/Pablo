@@ -359,7 +359,7 @@ async function inboxAiSummary() {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
     if (!current()) return;
     box.innerHTML = _ibAiIntent(d.intent) + (d.summary
-      ? '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
+      ? '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>' + _ibAiBasis({note: d.reason})
       : '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
   } catch (e) {
     if (!current()) return;

@@ -9759,7 +9759,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err("У поста @PostBot свои вложения: уберите описание картинки", 400)
             if not _ai_image_available():
                 from services import va_image
-                return _err(va_image.privacy_reason(), 400)
+                return _err(va_image.unavailable_reason(), 400)
             params["media_prompt"] = _mprompt
             params["media_type"] = "photo"
             # «Без картинки не публиковать»: иначе при сбое генерации пост

@@ -316,7 +316,7 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
     try:
         r = await ai_gateway.chat(
             [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
-            local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
             temperature=0.1)
     except Exception as exc:  # noqa: BLE001 - судья необязателен
         log.warning("persona_voice.pick_best: судья недоступен: %s", exc)
@@ -549,10 +549,10 @@ async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) 
             + "\nСообщения:\n" + "\n".join(f"- {t[:300]}" for t in said))
     r = await ai_gateway.chat(
         [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
         max_tokens=400, temperature=0.2)
-    if not r.text and getattr(r, "privacy_blocked", False):
-        # Переписка не уходит внешнему ИИ: дописываем прямо сказанное о себе
+    if not r.text:
+        # Модель не ответила (лимит, ключ, сбой): дописываем прямо сказанное о себе
         # правилами. Память при этом не чистим: правила видят не всё.
         from services import dialog_rules
         fresh = dialog_rules.self_statements(said, p.self_facts or "")
@@ -566,10 +566,6 @@ async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) 
             log.warning("persona_voice.consolidate persona=%s: не записано: %s", persona_id, exc)
             return None
         return facts
-    if not r.text:
-        # No local model/result means no consolidation, not an empty finding.
-        # Do not advance freshness or prune the unprocessed memory.
-        return None
     facts = " ".join(r.text.split()).strip(' "«»')
     if facts.upper().rstrip(".") in ("НЕТ", "NONE"):
         facts = ""
@@ -770,10 +766,10 @@ async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
             + "\nПоследние реплики:\n" + "\n".join(str(x) for x in row["lines"]))
     r = await ai_gateway.chat(
         [{"role": "system", "content": _PEER_SYSTEM}, {"role": "user", "content": user}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
         temperature=0.2)
     notes = " ".join((r.text or "").split())[:PEER_NOTES_MAX]
-    if not notes and getattr(r, "privacy_blocked", False):
+    if not notes:
         from services import dialog_rules
         theirs = [str(x).partition(": ")[2] for x in row["lines"] if not str(x).startswith("Ты: ")]
         old = (row["notes"] or "").strip(" ;")

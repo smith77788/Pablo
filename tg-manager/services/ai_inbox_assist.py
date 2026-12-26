@@ -118,7 +118,7 @@ async def classify(messages: list[dict], *, owner_id: Optional[int] = None) -> d
         "цену или скидку), complaint (жалоба, возврат, недоволен), question "
         "(другой вопрос), other (остальное).\n\n" + _DATA_NOTE + "\n\n"
         "Разговор:\n" + _transcript(messages, limit=8, chars=2500))
-    raw = await ai_gateway.complete(prompt, local_only=True, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(prompt, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=10, temperature=0)
     intent = parse_intent(raw)
     by = "model"
@@ -169,19 +169,18 @@ async def draft_reply(messages: list[dict], *, owner_id: Optional[int] = None,
     r = await ai_gateway.chat(
         [{"role": "system", "content": system},
          {"role": "user", "content": "Разговор:\n" + _transcript(messages)}],
-        local_only=True, task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
+        task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
         temperature=0.5)
-    if not r.text and getattr(r, "privacy_blocked", False):
-        # Переписка не уходит внешнему ИИ: черновик собирают правила из базы
+    if not r.text:
+        # Модель не ответила (лимит, ключ, сбой): черновик собирают правила из базы
         # знаний и прайса владельца, а без них — заготовка по типу сообщения.
         from services import dialog_rules
         last, kb = _last_incoming(messages), knowledge or {}
         text, basis = dialog_rules.draft(
             last, classify_text(last), faqs=kb.get("faqs"), products=kb.get("products"),
             currency=kb.get("currency") or "")
-        return {"draft": text, "reason": "", "by": "rules", "note": basis}
-    if not r.text:
-        return {"draft": None, "reason": _reason(r)}
+        return {"draft": text, "reason": _reason(r), "by": "rules",
+                "note": f"{_reason(r)}. Без ИИ: {basis}"}
     return {"draft": r.text.strip().strip('"«»'), "reason": "",
             "provider": r.provider, "model": r.model}
 
@@ -197,23 +196,22 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None, tz=
     r = await ai_gateway.chat(
         [{"role": "system", "content": system},
          {"role": "user", "content": "Разговор:\n" + _transcript(messages, limit=60, chars=9000)}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
-    if not r.text and getattr(r, "privacy_blocked", False):
+    if not r.text:
         from services import dialog_rules
         return {"summary": dialog_rules.summary(messages[-60:], tz or timezone.utc),
-                "reason": "", "by": "rules"}
-    if not r.text:
-        return {"summary": None, "reason": _reason(r)}
+                "reason": _reason(r), "by": "rules"}
     return {"summary": r.text.strip(), "reason": ""}
 
 
 def _reason(r: ai_gateway.AiReply) -> str:
+    """Почему ответила не модель — владельцу, чтобы было видно, что чинить."""
     if r.limited:
-        return "Дневной лимит ИИ по тарифу исчерпан — обновится завтра"
+        return "Дневной лимит ИИ по тарифу исчерпан, обновится завтра"
     if not r.providers:
         return "ИИ не настроен: не задан ни один ключ модели"
-    return "Модель сейчас не ответила — попробуйте ещё раз через минуту"
+    return "Модель сейчас не ответила"
 
 
 async def _reply_context(pool, owner_id: int, thread: dict, peer_id: Optional[int] = None):

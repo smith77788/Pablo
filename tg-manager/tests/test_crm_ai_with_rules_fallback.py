@@ -1,4 +1,8 @@
-"""Private CRM/inbox inputs never reach normal or fallback provider."""
+"""Переписка идёт модели (решение владельца 26.12.2026), а при её сбое — правилам.
+
+Запрет от 24.12.2026 на передачу переписки внешнему ИИ владелец снял карточкой:
+«Публичное и переписка, постоянно». Здесь проверяется, что каждая функция
+действительно обращается к модели и не остаётся без ответа, когда та молчит."""
 from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
@@ -25,19 +29,19 @@ def no_providers(monkeypatch):
     return calls
 
 
-def test_inbox_private_transcript_uses_rules_and_honest_unavailable(monkeypatch):
+def test_inbox_asks_model_then_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     messages = [{'direction': 'in', 'text': 'Сколько стоит? ' + SENTINEL}]
     intent = asyncio.run(ia.classify(messages, owner_id=12))
     draft = asyncio.run(ia.draft_reply(messages, owner_id=12, business=SENTINEL))
     summary = asyncio.run(ia.summarize(messages, owner_id=12))
-    assert not calls
+    assert calls, 'модель не спросили'
     assert intent['by'] == 'rules' and intent['intent'] == 'price'
     assert draft['by'] == 'rules' and draft['draft'] and SENTINEL not in draft['draft']
     assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
 
 
-def test_next_step_private_contact_never_leaves_gateway(monkeypatch):
+def test_next_step_asks_model_then_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     from services import crm_step_templates
     async def no_template(*a, **k):
@@ -46,10 +50,10 @@ def test_next_step_private_contact_never_leaves_gateway(monkeypatch):
     monkeypatch.setattr(ns, '_cache', {})
     ctx = {'name': SENTINEL, 'crm': {'stage': 'contact'}, 'transcript': SENTINEL}
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
-    assert not calls and result['by'] == 'rules' and 'на вашем сервере' in result['note']
+    assert calls and result['by'] == 'rules' and 'по правилам' in result['note']
 
 
-def test_promises_private_scan_is_done_by_rules_without_any_provider(monkeypatch):
+def test_promises_ask_model_then_use_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     from zoneinfo import ZoneInfo
     writes = []
@@ -59,6 +63,8 @@ def test_promises_private_scan_is_done_by_rules_without_any_provider(monkeypatch
             return {'telegram_user_id': 77}
         async def fetchval(self, *a):
             return None
+        async def fetch(self, *a):
+            return []
         async def execute(self, *a):
             writes.append(a)
     async def messages(*a, **k):
@@ -72,22 +78,14 @@ def test_promises_private_scan_is_done_by_rules_without_any_provider(monkeypatch
         return 1
     monkeypatch.setattr(cp, 'add', add)
     result = asyncio.run(cp.scan_contact(Pool(), 12, '00000000-0000-0000-0000-000000000012', now=NOW, only_new=True))
-    assert not calls
+    assert calls, 'модель не спросили'
     assert result['by'] == 'rules' and result['found'] == 1 and result['added'] == 1
     assert any('crm_promise_scans' in w[0] for w in writes), 'разобранное не отмечено'
 
 
-def test_private_image_and_legacy_memory_cannot_use_provider_or_credentials(monkeypatch):
+def test_stored_photo_can_still_be_kept_from_providers(monkeypatch):
     calls = no_providers(monkeypatch)
-    from services import semantic_memory
-    class NoExternalProvider:
-        def __getattr__(self, name):
-            raise AssertionError('legacy provider access: ' + name)
-    class NoWrite:
-        async def execute(self, *args):
-            raise AssertionError('must not persist unprocessed memory')
-    assert asyncio.run(semantic_memory.extract_facts(NoWrite(), 1, 2, SENTINEL, NoExternalProvider())) == {}
-    reply = asyncio.run(ai_gateway.describe_image(b'private fake bytes', hint=SENTINEL, owner_id=12, local_only=True))
+    reply = asyncio.run(ai_gateway.describe_image(b'fake bytes', hint=SENTINEL, owner_id=12, local_only=True))
     assert reply.privacy_blocked and not reply.text and not calls
 
 
@@ -104,7 +102,7 @@ def test_background_promises_do_not_mark_privacy_blocked_as_processed(monkeypatc
     assert asyncio.run(cp.scan_recent(Pool())) == 0 and not writes
 
 
-def test_sales_review_and_memory_do_not_export_history(monkeypatch):
+def test_sales_review_and_memory_ask_model(monkeypatch):
     from services import sales_qc, semantic_memory
     calls = no_providers(monkeypatch)
     class Pool:
@@ -114,12 +112,12 @@ def test_sales_review_and_memory_do_not_export_history(monkeypatch):
             raise AssertionError('unprocessed private facts must not be committed')
     assert asyncio.run(sales_qc.review(None, 12, {'signals':['test'], 'history':[{'role':'user','content':SENTINEL}]})) is None
     assert asyncio.run(semantic_memory.extract_facts_via_gateway(Pool(), 1, 2, 12)) == 0
-    assert not calls
+    assert calls
 
 
-def test_private_voice_judge_cannot_call_external_model(monkeypatch):
+def test_voice_judge_asks_model_then_ranks_locally(monkeypatch):
     from services import persona_voice
     calls = no_providers(monkeypatch)
     result, info = asyncio.run(persona_voice.pick_best(['Первый вариант.', 'Второй вариант.'], None, context=SENTINEL, owner_id=12, use_judge=True))
     assert result in {'Первый вариант.', 'Второй вариант.'}
-    assert info['by'] == 'rules' and not calls
+    assert info['by'] == 'rules' and calls

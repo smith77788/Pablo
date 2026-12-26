@@ -37,7 +37,7 @@ try {
       // The ordinary button may already be disabled by the existing preview gate.
       // Exercise the defensive handler too, as an old in-flight click/event could.
       await page.evaluate(()=>sendMassPublish());
-      assert.match(await page.locator('#mpErr').innerText(),/конфиденциальност/i);
+      assert.match(await page.locator('#mpErr').innerText(),/не подключена/i);
       assert.equal(await page.locator('#mpImagePrompt').inputValue(),'synthetic private prompt');
       assert.equal(await page.locator('#mpImageRequired').isChecked(),true);
       assert.equal(sends,0);

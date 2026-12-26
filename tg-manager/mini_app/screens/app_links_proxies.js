@@ -627,7 +627,7 @@ async function sendMassPublish() {
   const _imgWrap = document.getElementById('mpImageWrap');
   if (_imgPrompt && _imgWrap?.dataset.aiAvailable !== 'yes') {
     if (_imgWrap) _imgWrap.style.display = '';
-    errEl.textContent = 'Защита конфиденциальности: генерация картинок недоступна. Очистите описание, если хотите продолжить без ИИ-картинки.';
+    errEl.textContent = 'Генерация картинок не подключена. Очистите описание, если хотите продолжить без ИИ-картинки.';
     errEl.style.display = 'block'; return;
   }
   // Своё медиа (фото/видео/файл) — по одной ссылке на строку; несколько = альбом.

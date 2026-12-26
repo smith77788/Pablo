@@ -1,9 +1,8 @@
-"""Функции по переписке работают на своём сервере, без моделей (services/dialog_rules).
+"""Функции по переписке работают, даже когда модель не ответила (services/dialog_rules).
 
-24.12.2026 личные сообщения закрыли от внешнего ИИ, а замены не сделали:
-«Найти обещания в переписке», сводка, черновик, контроль качества и память
-всегда отвечали отказом. Здесь проверяется, что они дают результат, и что
-правила не выдумывают обещаний.
+Лимит, нет ключа, сбой провайдера — «Найти обещания в переписке», сводка,
+черновик, контроль качества и память всё равно дают результат. Здесь
+проверяется, что он есть и что правила не выдумывают обещаний.
 """
 from __future__ import annotations
 
@@ -83,8 +82,8 @@ def test_draft_uses_owner_facts_and_never_invents_price():
 
 def _closed(monkeypatch):
     async def chat(*a, **k):
-        assert k["local_only"] is True
-        return ai_gateway.AiReply(privacy_blocked=True)
+        assert not k.get("local_only"), "модель снова закрыта для переписки"
+        return ai_gateway.AiReply(errors=["нет ключа"])
     monkeypatch.setattr(ai_gateway, "chat", chat)
 
 
@@ -139,21 +138,37 @@ def test_persona_facts_are_added_and_memory_is_not_pruned(monkeypatch):
     assert len(sql) == 1 and "DELETE" not in sql[0][0]
 
 
+def test_same_promise_in_other_words_is_one_row():
+    from services.crm_promises import _same_promise
+    due = WED
+    known = [{"who": "client", "due_at": due, "quote": "завтра точно оплачу"}]
+    p = {"who": "client", "due_at": due, "quote": "Сегодня не смогу, но завтра точно оплачу."}
+    assert _same_promise(p, known)
+    assert not _same_promise({**p, "who": "us"}, known)
+    assert not _same_promise({**p, "due_at": due + timedelta(days=1)}, known)
+    assert not _same_promise({**p, "quote": None}, known)
+
+
 def test_spintax_works_from_the_dictionary():
-    from services import spintax_ai, spintax_service as ss
+    from services import spintax_service as ss
+
+    async def down(*_a):
+        raise ss.SpintaxServiceError("ИИ не ответил")
     text = "Здравствуйте! Пишите сейчас, {name}: https://t.me/x/сейчас"
-    out = asyncio.run(ss.generate_spins(text, complete=spintax_ai.complete, count=2))
+    out = asyncio.run(ss.generate_spins(text, complete=down, count=2))
     assert out and all(ss.is_valid_template(t) and "{name}" in t and "/x/сейчас" in t for t in out)
     assert ss.first_option_render(out[0]).startswith("Здравствуйте! Пишите сейчас")
-    with pytest.raises(ss.SpintaxServiceError, match="Конфиденциальность.*самому"):
-        asyncio.run(ss.generate_spins("synthetic text", complete=spintax_ai.complete, count=1))
+    with pytest.raises(ss.SpintaxServiceError, match="ИИ не ответил.*самому"):
+        asyncio.run(ss.generate_spins("synthetic text", complete=down, count=1))
 
 
-def test_comment_operation_refuses_before_touching_accounts():
-    from services import op_worker
+def test_comment_operation_refuses_before_touching_accounts(monkeypatch):
+    from services import ai_claude, op_worker, spintax_ai
+    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
+    monkeypatch.setattr(spintax_ai, "configured_providers", lambda: [])
     # Пул None: до базы и аккаунтов дело дойти не должно.
     r = asyncio.run(op_worker._exec_ai_comment(None, None, 1, 2, {"channels": ["x"]}))
-    assert r["status"] == "failed" and "внешнему ИИ" in r["summary"]
+    assert r["status"] == "failed" and "ИИ не подключён" in r["summary"]
 
 
 # ── Живая база: кнопка карточки и черновик от начала до конца ────────────────

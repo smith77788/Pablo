@@ -395,6 +395,30 @@ async def _own_messages(pool, owner_id: int, telegram_user_id: int,
     return out
 
 
+async def _known_promises(pool, owner_id: int, contact_id: str) -> list[dict]:
+    rows = await pool.fetch(
+        "SELECT who, due_at, quote FROM crm_promises WHERE owner_id=$1 AND contact_id=$2::uuid "
+        "AND source='ai' AND quote IS NOT NULL ORDER BY id DESC LIMIT 200", owner_id, str(contact_id))
+    return [dict(r) for r in rows]
+
+
+def _same_promise(p: dict, known: list[dict]) -> bool:
+    """Обещание из той же реплики с тем же днём срока уже есть. ЧИСТАЯ.
+
+    Модель и правила называют одно и то же разными словами («оплатить заказ» и
+    «завтра точно оплачу»), и отпечаток текста повтор не ловит."""
+    from services.dialog_rules import norm
+    quote = norm(p.get("quote")).strip(" .!?")
+    if len(quote) < 6:
+        return False
+    for k in known:
+        old = norm(k.get("quote")).strip(" .!?")
+        if (len(old) >= 6 and k["who"] == p["who"] and k["due_at"] == p["due_at"]
+                and (old in quote or quote in old)):
+            return True
+    return False
+
+
 async def scan_contact(pool, owner_id: int, contact_id: str, *,
                        now: Optional[datetime] = None, days: int = SCAN_DAYS,
                        only_new: bool = False) -> Optional[dict]:
@@ -443,13 +467,12 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
     system, user = build_prompt(msgs[-40:], tz, now)
-    raw = await ai_gateway.complete(user, system=system, local_only=True, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=700, temperature=0.1)
     by = "model"
     if raw is None:
-        # Переписка не уходит внешнему ИИ, а своей модели нет: разбираем
-        # правилами на своём сервере. Раньше здесь стоял отказ, и кнопка
-        # «Найти обещания в переписке» не находила ничего никогда.
+        # Модель не ответила (лимит, ключ, сбой): разбираем правилами на своём
+        # сервере. Кнопка «Найти обещания в переписке» работает всегда.
         from services import dialog_rules
         by = "rules"
         raw = json.dumps({"promises": dialog_rules.promises(msgs[-40:], tz),
@@ -471,7 +494,10 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 w["quote"], w["fingerprint"])
         except Exception:
             log.warning("crm_promises: не записать желание owner=%s", owner_id, exc_info=True)
+    known = await _known_promises(pool, owner_id, contact_id) if found else []
     for p in found:
+        if _same_promise(p, known):
+            continue    # то же обещание уже записано другим способом разбора
         try:
             if await add(pool, owner_id, contact_id, p["who"], p["text"], p["due_at"],
                          status=p["status"], source="ai", quote=p["quote"],

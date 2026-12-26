@@ -115,6 +115,6 @@ def require_download(params, media_bytes):
         if params.get("media_prompt"):
             from services import va_image
             if not va_image.image_generation_available():
-                return {"status": "failed", "summary": va_image.privacy_reason() + ". Пост не отправлен."}
+                return {"status": "failed", "summary": va_image.unavailable_reason() + ". Пост не отправлен."}
         return {"status": "failed", "summary": "Не удалось загрузить одобренное изображение. Пост не отправлен."}
     return None

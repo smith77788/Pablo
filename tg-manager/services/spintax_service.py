@@ -650,7 +650,7 @@ async def generate_spins(
     try:
         raw = await complete(system, script)
     except SpintaxServiceError as exc:
-        # Модель недоступна или закрыта для текста владельца: словарь замен на
+        # Модель недоступна (лимит, ключ, сбой): словарь замен на
         # своём сервере. Нечего заменить — прежняя причина и что сделать самому.
         from services import spintax_local
         ready = [t for t in spintax_local.templates(script, count) if is_valid_template(t)]
