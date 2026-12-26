@@ -18,7 +18,9 @@
     чтобы оговорка не превратилась в позицию прайса;
   * ничего не удаляем и не переписываем: уже существующий товар с тем же
     названием не трогаем вовсе;
-  * сколько позиций распознали, столько и показываем — без «и ещё много».
+  * сколько позиций распознали, столько и показываем — без «и ещё много»;
+  * очередь «ждут цену» — это сами товары с пометкой `attributes.shelf`, без
+    отдельной таблицы: нулевая цена и выключенность и есть очередь.
 """
 from __future__ import annotations
 
@@ -145,7 +147,12 @@ async def read_shelf(data: bytes, owner_id: int) -> list[str]:
 
 
 async def add_drafts(pool, persona_id: int, owner_id: int, names: list[str]) -> list[dict]:
-    """Завести позиции БЕЗ цены и выключенными. Уже существующие не трогаем."""
+    """Завести позиции БЕЗ цены и выключенными. Уже существующие не трогаем.
+
+    Очередь «ждут цену» — это сами товары с пометкой `attributes.shelf`: нулевая
+    цена и выключенность дают очередь без отдельной таблицы, а пометка не даёт
+    спутать их с товаром, который владелец выключил сам.
+    """
     out = []
     for name in names[:MAX_ITEMS]:
         clean = str(name or "").strip()[:NAME_MAX]
@@ -159,42 +166,44 @@ async def add_drafts(pool, persona_id: int, owner_id: int, names: list[str]) -> 
             continue
         pid = await pool.fetchval(
             """INSERT INTO bot_sales_products(persona_id, owner_id, name, price_cents,
-                                              in_stock, is_active)
-               VALUES($1,$2,$3,0,TRUE,FALSE) RETURNING id""",
+                                              in_stock, is_active, attributes)
+               VALUES($1,$2,$3,0,TRUE,FALSE,jsonb_build_object('shelf', true))
+               RETURNING id""",
             int(persona_id), int(owner_id), clean)
-        await pool.execute(
-            """INSERT INTO shelf_drafts(persona_id, owner_id, product_id, name)
-               VALUES($1,$2,$3,$4) ON CONFLICT (product_id) DO NOTHING""",
-            int(persona_id), int(owner_id), int(pid), clean)
         out.append({"id": int(pid), "name": clean})
     return out
 
 
 async def waiting(pool, persona_id: int, limit: int = MAX_ITEMS) -> list[dict]:
-    """Позиции, которым продавец ещё не назвал цену."""
+    """Позиции с полки, которым продавец ещё не назвал цену."""
     rows = await pool.fetch(
-        """SELECT d.id, d.product_id, d.name FROM shelf_drafts d
-             JOIN bot_sales_products p ON p.id = d.product_id
-            WHERE d.persona_id=$1 AND d.priced_at IS NULL
-            ORDER BY d.id LIMIT $2""", int(persona_id), int(limit))
+        """SELECT id AS product_id, name FROM bot_sales_products
+            WHERE persona_id=$1 AND NOT is_active AND price_cents = 0
+              AND attributes->>'shelf' = 'true'
+            ORDER BY id LIMIT $2""", int(persona_id), int(limit))
     return [dict(r) for r in rows]
 
 
 async def apply_prices(pool, persona_id: int, prices: dict[str, int]) -> int:
-    """Поставить названные цены и включить эти товары. Возвращает число позиций."""
+    """Поставить названные цены и включить эти товары. Возвращает число позиций.
+
+    Трогаем только позиции с полки, ждущие цену: товар, который владелец выключил
+    сам, голосом не включается.
+    """
     done = 0
     for name, cents in (prices or {}).items():
         if int(cents or 0) <= 0:
             continue
         row = await pool.fetchrow(
-            """UPDATE bot_sales_products SET price_cents=$3, is_active=TRUE, updated_at=now()
-                WHERE persona_id=$1 AND lower(name)=lower($2) RETURNING id""",
+            """UPDATE bot_sales_products
+                  SET price_cents=$3, is_active=TRUE,
+                      attributes = attributes - 'shelf', updated_at=now()
+                WHERE persona_id=$1 AND lower(name)=lower($2)
+                  AND attributes->>'shelf' = 'true' AND NOT is_active
+                RETURNING id""",
             int(persona_id), str(name), int(cents))
-        if not row:
-            continue
-        await pool.execute(
-            "UPDATE shelf_drafts SET priced_at=now() WHERE product_id=$1", int(row["id"]))
-        done += 1
+        if row:
+            done += 1
     return done
 
 

@@ -70,7 +70,6 @@ def test_дверь_заведена_в_проде():
     assert "shelf_catalog_handler.router" in main, "/shelf не включён в бота"
     h = (ROOT / "bot" / "handlers" / "shelf_catalog.py").read_text(encoding="utf-8")
     assert "transcribe" in h, "цены голосом не разбираются"
-    assert sorted(ROOT.glob("schema_v*_shelf_catalog.sql")), "очереди позиций нет в схеме"
     src = (ROOT / "services" / "shelf_catalog.py").read_text(encoding="utf-8")
     assert "Не пиши цены" in src or "не пиши цены" in src, "модель должна быть прямо предупреждена про цены"
 
@@ -137,6 +136,20 @@ def test_цена_включает_товар_и_снимает_его_из_оч
     assert int(row["price_cents"]) == 150000 and row["is_active"] is True
     left = [w["name"] for w in _run(sc.waiting(pool, persona))]
     assert left == ["Эклеры"]
+
+
+def test_выключенный_владельцем_товар_голосом_не_включается(pool):
+    """Позиция без пометки «с полки» — это решение владельца, и мы его не трогаем."""
+    persona = _run(_seed(pool))
+    _run(pool.execute(
+        "INSERT INTO bot_sales_products(persona_id, owner_id, name, price_cents, is_active) "
+        "VALUES($1,$2,'Медовик',0,FALSE)", persona, OWNER))
+    assert _run(sc.waiting(pool, persona)) == [], (
+        "чужая выключенная позиция попала в очередь «ждут цену»")
+    assert _run(sc.apply_prices(pool, persona, {"Медовик": 150000})) == 0
+    row = _run(pool.fetchrow(
+        "SELECT is_active FROM bot_sales_products WHERE persona_id=$1", persona))
+    assert row["is_active"] is False
 
 
 def test_нулевую_цену_не_ставим(pool):
