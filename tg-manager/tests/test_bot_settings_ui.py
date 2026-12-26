@@ -44,6 +44,35 @@ assert(element('botSettingsStatus').textContent.includes('недоступно')
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+
+def test_enabling_topics_shows_the_stars_fee_before_the_owner_confirms():
+    """Предупреждение о 15% видно под полем и стоит первым в подтверждении включения."""
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',disabled:false,style:{},focus(){},removeAttribute(){},classList:{contains(){return true}}});return elements.get(id)};
+let confirmations=[],posts=[];const scope={token:'fixture'};
+const warn='Пока темы включены, Telegram удерживает 15% с каждой покупки за Stars в этом боте, без возврата (п. 6.2.6 условий для разработчиков).';
+const data={bot:{first_name:'Бот'},settings:{has_topics_enabled:false,can_join_groups:true},fields:[{key:'can_join_groups',label:'Группы',type:'boolean'},{key:'has_topics_enabled',label:'Темы в личном чате с ботом',type:'boolean',enable_warning:warn}]};
+const ctx={window:{addEventListener(){}},document:{getElementById:element,addEventListener(){}},_editorAuth:()=>scope,showModal:()=>{},closeModal:()=>{},toast:()=>{},copyText:()=>{},errRu:(e,f)=>e.message||f,esc:x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),askConfirm:async text=>{confirmations.push(text);return false},api:async(url,opts)=>{if(opts?.method==='POST'){posts.push(opts);return {ok:true,applied:JSON.parse(opts.body).settings}}return data}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+const run=x=>vm.runInContext(x,ctx);
+(async()=>{
+await run('openBotSettings(7)');
+assert(element('botSettingsFields').innerHTML.includes('15%'),'warning is visible under the field');
+run("botSettingsChange(0,'false')");await run('saveBotSettings()');
+assert(!confirmations[0].includes('15%'),'no warning when topics are untouched');
+run("botSettingsChange(1,'true')");await run('saveBotSettings()');
+assert(confirmations[1].startsWith('⚠️ '+warn),confirmations[1]);
+assert(confirmations[1].length<=256);
+assert.equal(posts.length,0,'declined confirmation changes nothing');
+run("botSettingsChange(1,'false')");await run('saveBotSettings()');
+assert(!confirmations[2].includes('15%'),'turning topics off needs no warning');
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    result = subprocess.run(['node', '-e', script, str(ROOT/'mini_app/screens/bot_settings.js')], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_bot_profile_has_settings_entry_and_script():
     detail = (ROOT/'mini_app/screens/bot_detail.js').read_text()
     html = (ROOT/'mini_app/index.html').read_text()

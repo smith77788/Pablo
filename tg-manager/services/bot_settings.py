@@ -10,6 +10,9 @@ import re
 from services import bot_api
 
 API_VERSION = "10.5"
+TOPICS_STARS_FEE_WARNING = ("Пока темы включены, Telegram удерживает 15% с каждой покупки "
+                            "за Stars в этом боте, без возврата (п. 6.2.6 условий "
+                            "для разработчиков).")
 FIELDS = (
     {"key": "supports_inline_queries", "label": "Встроенный поиск через @имя бота", "type": "boolean"},
     {"key": "inline_query_placeholder", "label": "Подсказка встроенного поиска", "type": "string"},
@@ -21,7 +24,11 @@ FIELDS = (
     {"key": "can_manage_bots", "label": "Создание и управление другими ботами", "type": "boolean"},
     {"key": "supports_guest_queries", "label": "Гостевые обращения из других чатов", "type": "boolean"},
     {"key": "supports_join_request_queries", "label": "Обработка заявок на вступление", "type": "boolean"},
-    {"key": "has_topics_enabled", "label": "Темы в личном чате с ботом", "type": "boolean"},
+    {"key": "has_topics_enabled", "label": "Темы в личном чате с ботом", "type": "boolean",
+     # Условия для разработчиков, п. 6.2.6 (telegram.org/tos/bot-developers):
+     # пока темы в личке включены, Telegram удерживает невозвратные 15% со всех
+     # покупок за Stars в этом боте. Владелец должен видеть это до включения.
+     "enable_warning": TOPICS_STARS_FEE_WARNING},
     {"key": "allows_users_to_create_topics", "label": "Пользователи могут создавать и удалять темы", "type": "boolean"},
     {"key": "has_topic_sidebar", "label": "Показывать темы в боковой панели", "type": "boolean"},
     {"key": "can_communicate_with_bots", "label": "Общение с другими ботами", "type": "boolean"},

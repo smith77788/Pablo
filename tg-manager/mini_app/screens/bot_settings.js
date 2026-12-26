@@ -93,7 +93,9 @@ function botSettingsField(field,index,value) {
     input=`<input id="${esc(id)}" class="inp" maxlength="1024" value="${esc(known?value:'')}" oninput="${esc(change)}" placeholder="${esc(known?'':'Telegram не сообщил значение')}">`;
   }
   const current=known?botSettingsValue(field,value):'неизвестно';
-  return `<div class="field"><label class="field-label" for="${esc(id)}">${esc(field.label||field.key)}</label><div class="field-note">Сейчас: ${esc(current)}</div>${input}</div>`;
+  // Предупреждение пишет сервер (services/bot_settings.py): например, 15% с покупок за Stars при темах в личке.
+  const warning=typeof field.enable_warning==='string'&&field.enable_warning?`<div class="field-note">⚠️ ${esc(field.enable_warning)}</div>`:'';
+  return `<div class="field"><label class="field-label" for="${esc(id)}">${esc(field.label||field.key)}</label><div class="field-note">Сейчас: ${esc(current)}</div>${warning}${input}</div>`;
 }
 function botSettingsValue(field,value) {
   if(typeof value==='boolean') return value?'включено':'выключено';
@@ -123,8 +125,10 @@ async function saveBotSettings() {
   let saved=false;
   try {
     const lines=state.fields.filter(x=>Object.hasOwn(patch,x.key)).map(x=>(x.label||x.key)+': '+botSettingsValue(x,patch[x.key]));
+    // Предупреждение о включаемой настройке идёт первым: длинный список полей обрезается с конца.
+    const warnings=state.fields.filter(x=>patch[x.key]===true&&typeof x.enable_warning==='string'&&x.enable_warning).map(x=>'⚠️ '+x.enable_warning);
     // Telegram нативно принимает не больше 256 символов в подтверждении.
-    const question='Изменить настройки бота?\n\n'+lines.join('\n');
+    const question=(warnings.length?warnings.join('\n')+'\n\n':'')+'Изменить настройки бота?\n\n'+lines.join('\n');
     if (!await askConfirm(question.length>256 ? question.slice(0,253)+'…' : question) || !current()) return;
     status.textContent='Сохраняем настройки…';
     const receipt=await api('/api/miniapp/bot/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({settings:patch}),editorScope:scope,editorActive:current});
