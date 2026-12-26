@@ -724,6 +724,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/source_verdict).
     from bot.handlers import source_verdict as source_verdict_handler
     dp.include_router(source_verdict_handler.router)
+    # Продажи обратно в рекламу: /adpost — отчёт рекламщику
+    # (services/ad_conversions).
+    from bot.handlers import ad_conversions as ad_conversions_handler
+    dp.include_router(ad_conversions_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1734,6 +1738,10 @@ async def main() -> None:
         # останется без ответа (services/link_watch).
         from services import link_watch as _link_watch
         _spawn(_resilient("link_watch", _link_watch.run, pool, bot))
+        # Продажи обратно в рекламу: только тем, кто задал адрес отчёта
+        # (services/ad_conversions).
+        from services import ad_conversions as _ad_conversions
+        _spawn(_resilient("ad_conversions", _ad_conversions.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
