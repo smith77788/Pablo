@@ -96,12 +96,18 @@ async def words_for(pool, owner_id: int) -> dict[str, list[str]]:
     return out
 
 
-async def report(pool, limit: int = 20) -> list[dict]:
-    """Для админа: какими словами чаще всего ищут плитки, которых поиск не знал."""
+async def report(pool, limit: int) -> dict:
+    """Для админа: какими словами чаще всего ищут плитки, которых поиск не знал.
+
+    top — первые limit пар по числу владельцев, total — сколько пар всего,
+    чтобы экран мог сказать «показаны 20 из N».
+    """
     rows = await pool.fetch(
-        "SELECT word, entry, COUNT(*) AS owners FROM discovery_words "
-        "GROUP BY word, entry ORDER BY owners DESC, word LIMIT $1", int(limit))
+        "SELECT word, entry, COUNT(*) AS owners, COUNT(*) OVER () AS total "
+        "FROM discovery_words GROUP BY word, entry "
+        "ORDER BY owners DESC, word LIMIT $1", int(limit))
     known = catalogue_entries()
-    return [{"word": r["word"], "title": known.get(r["entry"], ""), "owners": int(r["owners"]),
-             "shared": int(r["owners"]) >= WORD_MIN_OWNERS}
-            for r in rows if r["entry"] in known]
+    top = [{"word": r["word"], "title": known.get(r["entry"], ""), "owners": int(r["owners"]),
+            "shared": int(r["owners"]) >= WORD_MIN_OWNERS}
+           for r in rows if r["entry"] in known]
+    return {"top": top, "total": int(rows[0]["total"]) if rows else 0}

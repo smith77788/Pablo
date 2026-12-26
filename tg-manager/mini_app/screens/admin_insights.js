@@ -22,7 +22,9 @@ function _admDoorMovesHtml(list) {
       + (m.shown ? Math.round(100 * m.opened / m.shown) + '%' : '—') + ') · сняли ' + num(m.dismissed)]);
 }
 
-function _admDiscoveryHtml(list) {
-  return _admListHtml('🔎 Чем ищут функции', list, w => ['«' + esc(w.word) + '»', esc(w.title),
+function _admDiscoveryHtml(rep) {
+  const top = (rep && rep.top) || [];
+  const head = '🔎 Чем ищут функции' + (rep && rep.total > top.length ? ' · ' + num(top.length) + ' из ' + num(rep.total) : '');
+  return _admListHtml(head, top, w => ['«' + esc(w.word) + '»', esc(w.title),
     num(w.owners) + (w.shared ? ' · общее' : '')]);
 }

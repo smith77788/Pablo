@@ -205,7 +205,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # Слова, которыми люди ищут функции и которых поиск не знал.
             try:
                 from services import discovery_words as _dw
-                stats["discovery_words"] = await _dw.report(pool)
+                stats["discovery_words"] = await _dw.report(pool, limit=20)
             except Exception:
                 log.warning("admin_stats: discovery words report failed", exc_info=True)
                 stats["discovery_words"] = None
@@ -393,7 +393,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         from services import discovery_words as _dw
         try:
-            return _json_resp({"words": await _dw.words_for(pool, uid)})
+            return _json_resp({"learned": await _dw.words_for(pool, uid)})
         except Exception as exc:
             log.exception("discovery_words uid=%d", uid)
             return _owner_reason.response(exc)

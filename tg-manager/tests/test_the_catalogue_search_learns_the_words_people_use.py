@@ -62,8 +62,9 @@ class _Pool:
             me, need = args
             return [{"entry": e, "word": w} for (e, w), os_ in sorted(agg.items())
                     if len(os_) >= need or me in os_]
-        return [{"word": w, "entry": e, "owners": len(os_)}
-                for (e, w), os_ in sorted(agg.items(), key=lambda kv: -len(kv[1]))]
+        rows = sorted(agg.items(), key=lambda kv: -len(kv[1]))
+        return [{"word": w, "entry": e, "owners": len(os_), "total": len(rows)}
+                for (e, w), os_ in rows][:args[0]]
 
 
 def test_a_word_works_for_its_author_at_once_and_for_others_only_when_confirmed():
@@ -78,14 +79,15 @@ def test_a_word_works_for_its_author_at_once_and_for_others_only_when_confirmed(
         await dw.record(pool, 2, "архив", vault)
         await dw.record(pool, 3, "архив", vault)
         stranger_after = await dw.words_for(pool, 9)
-        rep = await dw.report(pool)
+        rep = await dw.report(pool, 20)
         return mine, stranger_before, stranger_after, rep
 
     mine, before, after, rep = asyncio.run(go())
     assert mine == {vault: ["архив"]}
     assert before == {}, "слово одного человека к другим не попадает"
     assert after == {vault: ["архив"]}, f"после {dw.WORD_MIN_OWNERS} владельцев слово общее"
-    assert rep[0] == {"word": "архив", "title": "Хранилище", "owners": 3, "shared": True}
+    assert rep == {"top": [{"word": "архив", "title": "Хранилище", "owners": 3, "shared": True}],
+                   "total": 1}
 
 
 def test_routes_and_wiring():
@@ -93,7 +95,7 @@ def test_routes_and_wiring():
     assert 'add_get("/api/miniapp/discovery/words", discovery_words)' in ADMIN_PY
     body = ADMIN_PY.split("async def discovery_word(", 1)[1].split("async def ", 1)[0]
     assert body.index("_dw.validate(") < body.index("_dw.record("), "проверка до записи"
-    assert 'stats["discovery_words"] = await _dw.report(pool)' in ADMIN_PY
+    assert 'stats["discovery_words"] = await _dw.report(pool, limit=20)' in ADMIN_PY
     snap = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
     assert "POST /api/miniapp/discovery/word\n" in snap and "GET /api/miniapp/discovery/words\n" in snap
     assert '<script src="screens/discovery_words.js"></script>' in HTML
@@ -118,7 +120,7 @@ const ctx = {
   MODULE_DESCS: {}, MODULE_KEYWORDS: {},
   api: (path, opts) => {
     if (opts && opts.method === 'POST') { sent.push(JSON.parse(opts.body)); return Promise.resolve({ok: true}); }
-    return Promise.resolve({words});
+    return Promise.resolve({learned: words});
   },
   Date, JSON, Object, String, Promise, Array, console,
 };

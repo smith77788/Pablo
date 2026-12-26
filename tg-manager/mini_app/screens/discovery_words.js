@@ -21,7 +21,7 @@ function discoveryEnsureWords() {
   _discLoading = true;
   api('/api/miniapp/discovery/words').then(d => {
     const m = {};
-    Object.entries((d && d.words) || {}).forEach(([k, ws]) => { m[k] = (ws || []).join(' '); });
+    Object.entries((d && d.learned) || {}).forEach(([k, ws]) => { m[k] = (ws || []).join(' '); });
     _discWords = m;
     const inp = document.getElementById('moreSearch');
     if (inp && inp.value.trim()) filterMore(inp.value);
