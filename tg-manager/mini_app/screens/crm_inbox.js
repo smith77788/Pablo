@@ -311,6 +311,7 @@ function _ibAiBasis(d) {
   const bits = [];
   if (d && d.persona) bits.push('🎭 голосом персоны «' + esc(d.persona) + '»');
   if (d && d.state) bits.push('🧠 клиент: ' + esc(d.state));
+  if (d && d.note) bits.push(esc(d.note));
   return bits.length ? '<div style="font-size:var(--fs-xs);color:var(--hint);padding:2px 0 4px">' + bits.join(' · ') + '</div>' : '';
 }
 
@@ -322,7 +323,7 @@ async function inboxAiDraft() {
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
   const initialReply = _ibEl('ibReplyText')?.value;
-  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ ИИ пишет черновик…</div>';
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ Готовлю черновик…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST'});
     if (!current()) return;
@@ -353,7 +354,7 @@ async function inboxAiSummary() {
   const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
-  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ ИИ сводит разговор…</div>';
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ Готовлю сводку…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
     if (!current()) return;

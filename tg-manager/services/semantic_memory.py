@@ -144,6 +144,7 @@ FACT_KEYS: tuple[str, ...] = EXTRACTED_KEYS + (OWNER_NOTE_KEY,)
 # прохода модели, и владелец не понимал бы, почему «память сама откатилась».
 CONF_EXTRACTED = 0.9
 CONF_OWNER = 1.0
+CONF_RULES = 0.8   # правилами: не затирает ни модель, ни владельца
 
 
 async def _upsert_fact(pool: asyncpg.Pool, bot_id: int, user_id: int,
@@ -165,7 +166,7 @@ async def _upsert_fact(pool: asyncpg.Pool, bot_id: int, user_id: int,
 
 
 async def _persist_extracted(pool: asyncpg.Pool, bot_id: int, user_id: int,
-                             facts: dict) -> int:
+                             facts: dict, confidence: float = CONF_EXTRACTED) -> int:
     n = 0
     for key, value in (facts or {}).items():
         if not isinstance(key, str) or not isinstance(value, str):
@@ -176,7 +177,7 @@ async def _persist_extracted(pool: asyncpg.Pool, bot_id: int, user_id: int,
             continue
         try:
             if await _upsert_fact(pool, bot_id, user_id, key_clean, value_clean,
-                                  CONF_EXTRACTED):
+                                  confidence):
                 n += 1
         except Exception as exc:
             log.warning("semantic_memory: persist failed key=%s: %s", key_clean, exc)
@@ -243,6 +244,13 @@ async def extract_facts_via_gateway(pool: asyncpg.Pool, bot_id: int, user_id: in
         local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
         max_tokens=400, temperature=0.1,
     )
+    if not reply.text and getattr(reply, "privacy_blocked", False):
+        # Переписка не уходит внешнему ИИ: берём только прямо сказанное
+        # («меня зовут…», «я из…», «хочу купить…») правилами на своём сервере.
+        from services import dialog_rules
+        facts = dialog_rules.person_facts(
+            [r["text"] or "" for r in reversed(rows) if r["role"] == "user"])
+        return await _persist_extracted(pool, bot_id, user_id, facts, CONF_RULES)
     if not reply.text:
         return 0
     return await _persist_extracted(pool, bot_id, user_id, _parse_facts_json(reply.text))

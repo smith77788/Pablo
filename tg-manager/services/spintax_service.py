@@ -413,7 +413,8 @@ def count_group_variants(template: str) -> list[int]:
 def check_minimum_variants(template: str) -> list[str]:
     """Проверяет что все группы содержат минимум 3 варианта."""
     errors = []
-    variants = count_group_variants(template)
+    # {name}, {username} — подстановка владельца, а не группа вариантов.
+    variants = count_group_variants(re.sub(r"(?<!\\)\{[a-z_]{2,30}\}", "", template))
     for i, count in enumerate(variants):
         if count < MIN_VARIANTS_PER_GROUP:
             errors.append(
@@ -646,7 +647,18 @@ async def generate_spins(
     # исходного текста. Это by construction сохраняет текст 1-в-1 (без вставок,
     # перестановок и переписывания) — первый вариант каждой группы = ваше слово.
     system = build_synonym_prompt(count)
-    raw = await complete(system, script)
+    try:
+        raw = await complete(system, script)
+    except SpintaxServiceError as exc:
+        # Модель недоступна или закрыта для текста владельца: словарь замен на
+        # своём сервере. Нечего заменить — прежняя причина и что сделать самому.
+        from services import spintax_local
+        ready = [t for t in spintax_local.templates(script, count) if is_valid_template(t)]
+        if ready:
+            return ready
+        raise SpintaxServiceError(
+            f"{str(exc).rstrip('.')}. В словаре замен слов из этого текста нет. Варианты можно задать "
+            "самому: {слово|замена|ещё замена}.") from exc
     if not raw or not raw.strip():
         raise SpintaxServiceError("пустой ответ модели")
 
