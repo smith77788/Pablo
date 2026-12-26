@@ -514,6 +514,11 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_variants" placeholder="Варианты: S:5.00, M:6.00" class="inp" style="flex:1">' +
       '</div>' +
+      // Фото товара — в той же форме, где название и цена: его видит покупатель
+      // в магазине, и менеджер присылает его клиенту, когда тот спрашивает о товаре.
+      '<div class="field" style="margin:0 0 4px"><label for="np_photo">📷 Фото товара (JPEG, PNG или WebP, до 5 МБ)</label>' +
+      '<input type="file" id="np_photo" accept="' + SP_PHOTO_ACCEPT + '" onchange="spPhotoPicked(this)">' +
+      '<div id="np_photo_st" style="font-size:var(--fs-xs);color:var(--hint)">Покупатель увидит его в карточке товара</div></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Мин. заказ — минимум для заказа (напр. доставка от 2 г). Остаток пусто = ' +
       'неограниченно. Варианты — «название:цена» через запятую.</div>';
@@ -634,14 +639,77 @@ function _spRenderProducts(products) {
     if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
     const vNote = (Array.isArray(vs) && vs.length) ? ' · вариантов: ' + vs.length : '';
     const skuNote = pr.sku ? ' · арт. ' + esc(String(pr.sku)) : '';
-    return '<div class="row"><div class="row-body" onclick="spProduct(' + pr.id + ')"><div class="row-name">' + esc(pr.name) +
+    // Фото товара видно прямо в прайсе: миниатюра, если оно есть, и кнопка 📷,
+    // если нет. Раньше фото ставилось только в карточке, куда попадали
+    // нажатием на название, и владелец не находил, где его добавить.
+    const ph = _spPhotoOf(pr);
+    const thumb = pr.photo_url
+      ? '<img src="' + esc(pr.photo_url) + '" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:8px;flex:none;margin-right:8px">'
+      : '';
+    const phBtn = '<button class="btn btn-s" style="padding:5px 10px" aria-label="' +
+      (ph ? 'Заменить фото товара' : 'Добавить фото товара') + '" title="' +
+      (ph ? 'Заменить фото' : 'Добавить фото') + '" onclick="spRowPhoto(' + pr.id + ', this)">' +
+      (ph ? '🔄📷' : '📷+') + '</button>';
+    return '<div class="row">' + thumb + '<div class="row-body" onclick="spProduct(' + pr.id + ')"><div class="row-name">' + esc(pr.name) +
       '</div><div class="row-val">' + price + (pr.in_stock ? '' : ' · нет в наличии') +
-      minNote + stockNote + vNote + skuNote + '</div></div>' +
+      minNote + stockNote + vNote + skuNote + (ph ? ' · 📷 есть фото' : ' · без фото') + '</div></div>' + phBtn +
       '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить товар" ' +
       'onclick="spEditProduct(' + pr.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelProduct(' + pr.id + ')">✕</button></div>';
   }).join('');
+}
+
+// Фото товара из attributes.photo: ссылка https, 'upload' (файл на сервере) или ''.
+function _spPhotoOf(pr) {
+  let at = pr && pr.attributes;
+  if (typeof at === 'string') { try { at = JSON.parse(at); } catch (_) { at = {}; } }
+  return (at && at.photo) || '';
+}
+
+const SP_PHOTO_MAX = 5 * 1024 * 1024;
+const SP_PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp';
+
+// Загрузить фото товара с устройства. Возвращает ответ сервера (photo_url).
+async function _spUploadPhoto(prid, file) {
+  if (file.size > SP_PHOTO_MAX) throw new Error('Фото больше 5 МБ');
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'photo.jpg');
+  return api('/api/miniapp/sales/product/' + prid + '/photo', { method: 'POST', body: fd, timeoutMs: 120000 });
+}
+
+async function _spRefreshProducts() {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) return;
+  const d = await api('/api/miniapp/sales/persona/' + pid);
+  if (_spCurrent) _spCurrent._products = d.products || [];
+  const el = document.getElementById('spProducts');
+  if (el) el.innerHTML = _spRenderProducts(d.products || []);
+}
+
+// Кнопка 📷 в строке прайса: сразу выбрать фото с устройства и поставить товару.
+function spRowPhoto(prid, btn) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = SP_PHOTO_ACCEPT;
+  picker.style.display = 'none';
+  picker.onchange = async () => {
+    const file = picker.files && picker.files[0];
+    picker.remove();
+    if (!file) return;
+    const label = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+    try {
+      await _spUploadPhoto(prid, file);
+      await _spRefreshProducts();
+      toast('📷 Фото товара сохранено');
+    } catch (e) {
+      toast('⚠️ ' + errRu(e, 'Фото не загрузилось'));
+      if (btn) { btn.disabled = false; btn.textContent = label; }
+    }
+  };
+  document.body.appendChild(picker);
+  picker.click();
 }
 
 function _spRenderFaqs(faqs) {
@@ -1121,8 +1189,24 @@ function _spEditReset() {
     .forEach(id => _spVal(id, ''));
   _spVal('np_min_qty', '1');
   _spVal('np_unit', 'шт');
+  _spPhotoFieldReset('');
   const b = document.getElementById('np_save');
   if (b) b.textContent = '➕';
+}
+
+function _spPhotoFieldReset(note) {
+  const f = document.getElementById('np_photo');
+  if (f) f.value = '';
+  const st = document.getElementById('np_photo_st');
+  if (st) st.innerHTML = note || 'Покупатель увидит его в карточке товара';
+}
+
+function spPhotoPicked(input) {
+  const file = input.files && input.files[0], st = document.getElementById('np_photo_st');
+  if (!file || !st) return;
+  if (file.size > SP_PHOTO_MAX) { toast('Фото больше 5 МБ'); input.value = ''; return; }
+  st.innerHTML = 'Сохранится вместе с товаром<br><img src="' + URL.createObjectURL(file) +
+    '" alt="" style="max-width:100%;max-height:140px;border-radius:8px">';
 }
 
 function spEditProduct(prid) {
@@ -1142,6 +1226,10 @@ function spEditProduct(prid) {
   if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
   _spVal('np_variants', (Array.isArray(vs) ? vs : [])
     .map(v => (v.name || '') + ':' + ((v.price_cents || 0) / 100).toFixed(2)).join(', '));
+  _spPhotoFieldReset(_spPhotoOf(pr)
+    ? '📷 У товара есть фото' + (pr.photo_url ? '<br><img src="' + esc(pr.photo_url) +
+      '" alt="" style="max-width:100%;max-height:140px;border-radius:8px">' : '') + '<br>Выберите файл, чтобы заменить'
+    : 'Фото пока нет — выберите файл');
   const b = document.getElementById('np_save');
   if (b) b.textContent = '💾';
   const n = document.getElementById('np_name');
@@ -1176,18 +1264,28 @@ async function spAddProduct() {
   if (stockRaw !== '' || _SP_EDIT_PRID !== null) {
     body.stock_qty = stockRaw === '' ? '' : parseInt(stockRaw, 10);
   }
+  const photoEl = document.getElementById('np_photo');
+  const photo = photoEl && photoEl.files && photoEl.files[0];
+  if (photo && photo.size > SP_PHOTO_MAX) { toast('Фото больше 5 МБ'); return; }
   try {
+    let prid = _SP_EDIT_PRID;
     if (_SP_EDIT_PRID !== null) {
       await api('/api/miniapp/sales/product/' + _SP_EDIT_PRID,
         { method: 'PATCH', body: JSON.stringify(body) });
     } else {
-      await api('/api/miniapp/sales/persona/' + pid + '/product',
+      const r = await api('/api/miniapp/sales/persona/' + pid + '/product',
         { method: 'POST', body: JSON.stringify(body) });
+      prid = r && r.product && r.product.id;
     }
-    const d = await api('/api/miniapp/sales/persona/' + pid);
-    if (_spCurrent) _spCurrent._products = d.products || [];
-    document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
-    toast(_SP_EDIT_PRID !== null ? '💾 Товар изменён' : '➕ Товар добавлен');
+    // Товар уже сохранён; фото — вторым шагом. Если оно не загрузилось,
+    // товар не теряется, а владелец видит причину и ставит фото кнопкой 📷.
+    let photoErr = '';
+    if (photo && prid) {
+      try { await _spUploadPhoto(prid, photo); } catch (e) { photoErr = errRu(e, 'Фото не загрузилось'); }
+    }
+    await _spRefreshProducts();
+    const done = _SP_EDIT_PRID !== null ? '💾 Товар изменён' : '➕ Товар добавлен';
+    toast(photoErr ? done + ', но фото не загрузилось: ' + photoErr : done + (photo ? ' с фото' : ''));
     _spEditReset();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
@@ -1216,8 +1314,11 @@ function spProduct(prid) {
     f('pc_stock', 'Остаток (пусто — без учёта)', pr.stock_qty, 'number') +
     f('pc_var', 'Варианты: название:цена через запятую', vtxt) +
     '<div class="field"><label>Фото: клиент увидит его, когда спросит о товаре</label>' +
-    '<input type="file" accept="image/jpeg,image/png,image/webp" onchange="spPhotoUp(' + prid + ',this)">' +
-    '<div id="pc_ph_st" style="font-size:var(--fs-xs);color:var(--hint)">' + (ph === 'upload' ? '📷 Фото загружено' : '') + '</div></div>' +
+    '<input type="file" id="pc_photo_file" aria-label="Фото товара с устройства" accept="' + SP_PHOTO_ACCEPT + '" onchange="spPhotoUp(' + prid + ',this)">' +
+    '<div id="pc_ph_st" style="font-size:var(--fs-xs);color:var(--hint)">' + (ph === 'upload' ? '📷 Фото загружено' +
+      (pr.photo_url ? '<br><img src="' + esc(pr.photo_url) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">' : '') : '') + '</div>' +
+    (ph ? '<button class="btn btn-s" id="pc_ph_del" style="margin-top:6px" onclick="spPhotoRemove(' + prid + ')">🗑 Убрать фото</button>' : '') +
+    '</div>' +
     f('pc_photo', 'или ссылка https на фото', ph === 'upload' ? '' : ph) +
     (ph && ph !== 'upload' ? '<img src="' + esc(ph) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">' : '') +
     '<div class="field"><label class="chk-row"><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
@@ -1229,14 +1330,26 @@ let _spPhInit = '';
 async function spPhotoUp(prid, input) {
   const file = input.files && input.files[0], st = document.getElementById('pc_ph_st');
   if (!file) return;
-  if (file.size > 5 * 1024 * 1024) { toast('Фото больше 5 МБ'); return; }
-  const fd = new FormData();
-  fd.append('file', file, file.name || 'photo.jpg');
+  if (file.size > SP_PHOTO_MAX) { toast('Фото больше 5 МБ'); return; }
   st.textContent = 'Загружаю…';
   try {
-    await api('/api/miniapp/sales/product/' + prid + '/photo', { method: 'POST', body: fd, timeoutMs: 120000 });
+    await _spUploadPhoto(prid, file);
+    _spRefreshProducts().catch(() => {});
     st.innerHTML = '📷 Фото загружено<br><img src="' + URL.createObjectURL(file) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">';
   } catch (e) { st.textContent = '⚠️ ' + errRu(e, 'Фото не загрузилось'); }
+}
+
+async function spPhotoRemove(prid) {
+  if (!await askConfirm('Убрать фото у товара? Покупатели перестанут его видеть.')) return;
+  try {
+    await api('/api/miniapp/sales/product/' + prid, { method: 'PATCH', body: JSON.stringify({ photo: '' }) });
+    _spPhInit = '';
+    const st = document.getElementById('pc_ph_st'); if (st) st.textContent = 'Фото убрано';
+    const b = document.getElementById('pc_ph_del'); if (b) b.remove();
+    _spVal('pc_photo', '');
+    await _spRefreshProducts();
+    toast('Фото убрано');
+  } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spSaveProduct(prid) {

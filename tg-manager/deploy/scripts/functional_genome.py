@@ -200,7 +200,9 @@ def _opener(onclick: str) -> str:
 
 # ── сборка генома из кода ─────────────────────────────────────────────────
 _CONTROL = re.compile(r'<(input|select|textarea)\b([^>]*?)\bid="([A-Za-z][\w-]*)"([^>]*)>')
-_SKIP_TYPES = ("hidden", "file", "submit", "button")
+# Поле выбора файла — тоже элемент управления: 26.12.2026 владелец не нашёл, где
+# добавить фото товара, а исчезни такой выбор файла — геном бы этого не заметил.
+_SKIP_TYPES = ("hidden", "submit", "button")
 
 
 def _control_title(attrs: str, markup: str, cid: str, at: int) -> str:

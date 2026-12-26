@@ -248,7 +248,18 @@ async def item(pool, shop: dict, product_id: int) -> Optional[dict]:
     if not p:
         return None
     return {**p, "seller": shop["title"], "on_sale": bool(shop["persona"]["is_active"]),
-            "disclose_prices": shop["persona"].get("disclose_prices", True), "post": _attrs(p).get("post") or ""}
+            "disclose_prices": shop["persona"].get("disclose_prices", True), "post": _attrs(p).get("post") or "",
+            "photo": _photo(p)}
+
+
+def _photo(p: dict) -> str:
+    """Фото, которое владелец поставил товару сам (ссылка или файл), или ''."""
+    from services import sales_photos
+    try:
+        return sales_photos.buyer_url(p, sales_photos.server_base())
+    except Exception:  # noqa: BLE001 — без фото карточка всё равно открывается
+        log.debug("sales_shop: фото товара не собрано", exc_info=True)
+        return ""
 
 
 # ── Витрина покупателя ───────────────────────────────────────────────────────

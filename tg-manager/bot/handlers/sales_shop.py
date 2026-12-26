@@ -367,8 +367,10 @@ async def on_shop_button(callback: CallbackQuery, state: FSMContext, pool=None) 
             return
         text, rows = shop_svc.product_view(shop, p)
         kb = _kb(rows)
-        if p["post"]:       # фото товара — прямо из поста канала
-            preview = LinkPreviewOptions(url=f"https://t.me/{p['post']}", prefer_large_media=True, show_above_text=True)
+        # Фото товара: своё фото владельца первым, иначе — из поста канала.
+        photo = p.get("photo") or (f"https://t.me/{p['post']}" if p["post"] else "")
+        if photo:
+            preview = LinkPreviewOptions(url=photo, prefer_large_media=True, show_above_text=True)
     elif action == "o":
         text, again = await shop_svc.orders_text(pool, shop, user["id"])
         kb = _kb(([[{"text": "🔁 Повторить последний", "callback": f"sh:r:{token}"}]] if again else [])

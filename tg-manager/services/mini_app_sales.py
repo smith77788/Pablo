@@ -31,6 +31,12 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services.security import validate_string
 
+    def _with_photo_urls(products):
+        """У каждого товара — photo_url: то фото, что видит покупатель, или ''."""
+        from services import sales_photos
+        base = sales_photos.server_base()
+        return [{**p, "photo_url": sales_photos.buyer_url(p, base)} for p in products or []]
+
     def _with_platform(uid, out):
         """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
         if out is not None and _is_admin(uid):
@@ -97,7 +103,7 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import persona_targets
         return _json_resp({"persona": p,
                            "targets": await persona_targets.targets(pool, pid),
-                           "products": await _bsp.list_products(pool, pid),
+                           "products": _with_photo_urls(await _bsp.list_products(pool, pid)),
                            "faqs": await _bsp.list_faq(pool, pid),
                            "examples": await _bsp.list_examples(pool, pid),
                            "delivery": await _bsp.list_delivery(pool, pid),
@@ -283,7 +289,28 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
         if why:
             return _err(why, 404 if why == "Товар не найден" else 400)
-        return _json_resp({"ok": True})
+        return _json_resp({"ok": True, "photo_url": sales_photos.buyer_url(
+            {"id": prid, "attributes": {"photo": sales_photos.UPLOADED}}, sales_photos.server_base())})
+
+    async def sales_photo_public(request):
+        """GET /media/p/{prid}/{sig}: фото товара для покупателя, без входа."""
+        from services import sales_photos
+        try:
+            prid = int(request.match_info["prid"])
+        except (KeyError, ValueError):
+            return web.Response(status=404, text="not found")
+        got = await sales_photos.load_public(pool, prid, request.match_info.get("sig", ""))
+        if not got:
+            return web.Response(status=404, text="not found")
+        mime, data = got
+        return web.Response(body=data, headers={
+            "Content-Type": mime,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=300",
+            "Referrer-Policy": "no-referrer",
+        })
 
     async def sp_product_delete(request):
         uid = _get_uid(request)
@@ -816,6 +843,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_patch("/api/miniapp/sales/product/{prid}", sp_product_update)
     app.router.add_delete("/api/miniapp/sales/product/{prid}", sp_product_delete)
     app.router.add_post("/api/miniapp/sales/product/{prid}/photo", sp_product_photo)
+    app.router.add_get("/media/p/{prid}/{sig}", sales_photo_public)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/test", sp_test)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/stats", sp_stats)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/chat", sp_chat)
