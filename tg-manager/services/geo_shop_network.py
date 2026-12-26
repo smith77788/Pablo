@@ -209,13 +209,18 @@ async def city_bots(pool, owner_id: int) -> list[dict]:
 async def _personas_for_bots(pool, owner_id: int, bot_ids: list[int]) -> dict:
     if not bot_ids:
         return {}
+    # Менеджер бота — основной (p.bot_id) или добавленный к нему галочкой
+    # (sales_persona_extra): такой бот тоже «с менеджером».
     rows = await pool.fetch(
-        "SELECT p.id, p.name, p.bot_id, p.currency, p.payment_in_chat, p.stars_per_unit, "
+        "SELECT p.id, p.name, b.bot_id, p.currency, p.payment_in_chat, p.stars_per_unit, "
         "       COALESCE(p.payment_provider_token, '') <> '' AS has_token, "
         "       (SELECT count(*) FROM bot_sales_products pr "
         "         WHERE pr.persona_id = p.id AND pr.is_active) AS products "
-        "  FROM bot_sales_personas p "
-        " WHERE p.owner_id=$1 AND p.bot_id = ANY($2::bigint[]) AND p.is_active",
+        "  FROM unnest($2::bigint[]) AS b(bot_id) "
+        "  JOIN bot_sales_personas p ON p.bot_id = b.bot_id OR p.id = ("
+        "       SELECT e.persona_id FROM sales_persona_extra e "
+        "        WHERE e.kind = 'bot' AND e.target_id = b.bot_id) "
+        " WHERE p.owner_id=$1 AND p.is_active",
         int(owner_id), bot_ids)
     return {int(r["bot_id"]): dict(r) for r in rows}
 

@@ -1188,7 +1188,43 @@ async def get_persona_for_bot(pool, bot_id: int) -> dict | None:
     r = await pool.fetchrow(
         "SELECT * FROM bot_sales_personas WHERE bot_id=$1 AND is_active=TRUE LIMIT 1",
         bot_id)
+    if r is None:
+        return await _extra_persona(pool, "bot", bot_id)
     return _persona_out(r)
+
+
+async def _extra_persona(pool, kind: str, target_id: int) -> dict | None:
+    """Персона, которой бот или аккаунт добавлен вторым, третьим…
+    (sales_persona_extra). В ответе bot_id/account_id — именно этот бот или
+    аккаунт: дальше по коду ответ, заказ и топик идут от его имени."""
+    r = await pool.fetchrow(
+        "SELECT p.* FROM sales_persona_extra e JOIN bot_sales_personas p ON p.id = e.persona_id "
+        "WHERE e.kind=$1 AND e.target_id=$2 AND p.is_active=TRUE LIMIT 1",
+        kind, int(target_id))
+    out = _persona_out(r)
+    if out is not None:
+        out["bot_id" if kind == "bot" else "account_id"] = int(target_id)
+    return out
+
+
+async def _promote_extra(con, persona_id: int, kind: str) -> None:
+    """У персоны забрали первый бот или аккаунт — первым становится следующий
+    из добавленных, чтобы экран и проверки не решили, что менеджер без бота."""
+    row = await con.fetchrow(
+        "DELETE FROM sales_persona_extra WHERE (kind, target_id) = ("
+        "  SELECT kind, target_id FROM sales_persona_extra WHERE persona_id=$1 AND kind=$2 "
+        "  ORDER BY created_at, target_id LIMIT 1) RETURNING target_id, listener_set",
+        int(persona_id), kind)
+    if not row:
+        return
+    if kind == "bot":
+        await con.execute("UPDATE bot_sales_personas SET bot_id=$2, updated_at=now() WHERE id=$1",
+                          int(persona_id), int(row["target_id"]))
+    else:
+        await con.execute(
+            "UPDATE bot_sales_personas SET account_id=$2, account_listener_set=$3, "
+            "updated_at=now() WHERE id=$1",
+            int(persona_id), int(row["target_id"]), bool(row["listener_set"]))
 
 
 async def list_personas(pool, owner_id: int) -> list[dict]:
@@ -1251,9 +1287,13 @@ async def assign_to_bot(pool, persona_id: int, owner_id: int, bot_id: int) -> di
     (инвариант «один активный менеджер на бота»)."""
     async with pool.acquire() as con:
         async with con.transaction():
-            await con.execute(
+            moved = await con.fetch(
                 "UPDATE bot_sales_personas SET bot_id=NULL, updated_at=now() "
-                "WHERE bot_id=$1 AND id<>$2", bot_id, persona_id)
+                "WHERE bot_id=$1 AND id<>$2 RETURNING id", bot_id, persona_id)
+            await con.execute(
+                "DELETE FROM sales_persona_extra WHERE kind='bot' AND target_id=$1", int(bot_id))
+            for m in moved or ():
+                await _promote_extra(con, int(m["id"]), "bot")
             r = await con.fetchrow(
                 "UPDATE bot_sales_personas SET bot_id=$3, is_active=TRUE, updated_at=now() "
                 "WHERE id=$1 AND owner_id=$2 RETURNING *", persona_id, owner_id, bot_id)
@@ -1272,6 +1312,8 @@ async def get_persona_for_account(pool, account_id: int) -> dict | None:
     r = await pool.fetchrow(
         "SELECT * FROM bot_sales_personas WHERE account_id=$1 AND is_active=TRUE LIMIT 1",
         int(account_id))
+    if r is None:
+        return await _extra_persona(pool, "account", account_id)
     return _persona_out(r)
 
 
@@ -1283,7 +1325,9 @@ async def _account_listener_needed(con, owner_id: int, account_id: int,
         "SELECT EXISTS (SELECT 1 FROM virtual_managers WHERE owner_id=$1 "
         "  AND account_id=$2 AND enabled) "
         "OR EXISTS (SELECT 1 FROM bot_sales_personas WHERE owner_id=$1 "
-        "  AND account_id=$2 AND id<>$3)",
+        "  AND account_id=$2 AND id<>$3) "
+        "OR EXISTS (SELECT 1 FROM sales_persona_extra WHERE kind='account' "
+        "  AND target_id=$2 AND persona_id<>$3)",
         int(owner_id), int(account_id), int(persona_id)))
 
 
@@ -1337,10 +1381,17 @@ async def assign_to_account(pool, persona_id: int, owner_id: int, account_id: in
                 "SELECT bool_or(account_listener_set) FROM bot_sales_personas "
                 "WHERE account_id=$1 AND owner_id=$2 AND id<>$3",
                 int(account_id), int(owner_id), int(persona_id))
-            await con.execute(
+            # Аккаунт мог стоять у кого-то (и у этой же персоны) добавленным.
+            extra_set = await con.fetchval(
+                "DELETE FROM sales_persona_extra WHERE kind='account' AND target_id=$1 "
+                "RETURNING listener_set", int(account_id))
+            inherited = bool(inherited) or bool(extra_set)
+            moved = await con.fetch(
                 "UPDATE bot_sales_personas SET account_id=NULL, account_listener_set=FALSE, "
-                "updated_at=now() WHERE account_id=$1 AND owner_id=$2 AND id<>$3",
+                "updated_at=now() WHERE account_id=$1 AND owner_id=$2 AND id<>$3 RETURNING id",
                 int(account_id), int(owner_id), int(persona_id))
+            for m in moved or ():
+                await _promote_extra(con, int(m["id"]), "account")
             same = prev_acc is not None and int(prev_acc) == int(account_id)
             we_set = (bool(cur["account_listener_set"]) if same else False) or bool(inherited)
             if not acc["listener_enabled"]:
@@ -1376,8 +1427,9 @@ async def unassign_from_account(pool, persona_id: int, owner_id: int) -> bool:
 
 
 async def delete_persona(pool, persona_id: int, owner_id: int) -> bool:
-    # Сначала снять с аккаунта: так приём сообщений вернётся как было.
-    await unassign_from_account(pool, persona_id, owner_id)
+    # Сначала снять с аккаунтов: так приём сообщений вернётся как было.
+    from services import persona_targets
+    await persona_targets.set_accounts(pool, persona_id, owner_id, [])
     res = await pool.execute(
         "DELETE FROM bot_sales_personas WHERE id=$1 AND owner_id=$2",
         persona_id, owner_id)

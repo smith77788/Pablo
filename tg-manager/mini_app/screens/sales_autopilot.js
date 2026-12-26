@@ -73,7 +73,7 @@ function _autopilotRender(d) {
   if (today.length) {
     h += today.map(g => {
       const [ico, bg] = _AP_ICO[g.key] || ['•', 'var(--bg-blue-16)'];
-      return `<div class="sec" style="padding-top:6px">${esc(g.label)} · ${Number(g.n)}</div><div class="lst" style="margin:0 16px 6px">` +
+      return `<div class="sec" style="padding-top:6px">${esc(g.label)} · ${Number(g.n)}</div><div class="lst ap-today" style="margin:0 16px 6px">` +
         g.items.map(i => row(ico, bg, esc(i.name), esc(i.what), '›', `openCrmClient('${escJs(i.contact_id)}')`)).join('') +
         (g.n > g.items.length ? `<div class="row"><div class="row-val">и ещё ${Number(g.n) - g.items.length}</div></div>` : '') + '</div>';
     }).join('');

@@ -28,17 +28,52 @@ export function renderQueueCounters({all, done, running, pending, paused, failed
       ...(paused ? [['Пауза',paused,'var(--orange)']] : []),['Ошибки',failed,'var(--red)']].map(stat).join(''));
 }
 
+// Строки с одним ключом `group` (сервер: services/mini_app_notifications.py
+// ::describe) — одно событие для человека: операция от «принята» до итога,
+// сводка или совет, который повторяется по расписанию. Показываем самую
+// свежую строку группы, остальное — в истории под ней. Лента идёт от новых к
+// старым, поэтому первая встреченная строка группы и есть её итог.
+export function groupNotifications(rows) {
+  const out = [], byKey = new Map();
+  for (const it of rows) {
+    const key = typeof it.group === 'string' && it.group ? it.group : '';
+    const known = key && byKey.get(key);
+    if (known) {
+      known.items.push(it);
+      if (it.unread) known.unread = true;
+      continue;
+    }
+    const g = {head: it, items: [it], unread: !!it.unread};
+    if (key) byKey.set(key, g);
+    out.push(g);
+  }
+  return out;
+}
+
+const NF_DOOR_LABELS = {openInbox:'Открыть входящие',openAccountSessions:'Проверить сеансы',
+  openVaultConnect:'Проверить Хранилище',openVaAdmin:'Открыть администратора',openOpDetail:'Открыть операцию',openBot:'Открыть бота'};
+const NF_TONES = new Set(['ok','warn','bad','info','muted']);
+const times = k => (k % 10 >= 2 && k % 10 <= 4 && (k % 100 < 12 || k % 100 > 14)) ? 'раза' : 'раз';
+
 export function renderQueueNotifications({
   unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore, current = () => true,
 }) {
   compactQueueStyles();
   const focus = document.activeElement?.id;
-  txt('nfChips', `<select class="inp" id="nfCategory" aria-label="Категория уведомлений">
-    <option value="">Все категории</option>${kinds.map(k =>
-      `<option value="${esc(k.key)}"${pref===k.key?' selected':''}>${esc(k.label)}</option>`).join('')}</select>
-    <button class="btn btn-s" id="nfUnread" aria-label="Только непрочитанные" aria-pressed="${unreadOnly}">Новые${unread ? ' · '+num(unread) : ''}</button><button class="btn btn-s" id="nfRefresh" aria-label="Обновить уведомления">↻</button>`);
+  const n = v => (typeof num === 'function' ? num(v) : String(v));
+  // Чипы вместо выпадающего списка: категории видны сразу, и пустые не
+  // показываются (сервер считает события по категориям). Выбранная видна
+  // всегда, даже если события в ней закончились, — иначе отбор не снять.
+  const shown = kinds.filter(k => k.key === pref || k.count === undefined || k.count > 0);
+  txt('nfChips', `<div class="nf-chips" role="group" aria-label="Отбор уведомлений">
+    <button class="nf-chip" id="nfUnread" aria-pressed="${!!unreadOnly}" aria-label="Только непрочитанные">Новые${unread ? '<small>'+n(unread)+'</small>' : ''}</button>
+    <span class="nf-chip-sep" aria-hidden="true"></span>
+    <button class="nf-chip" id="nfKind-all" data-nf-kind="" aria-pressed="${!pref}">Все</button>${shown.map(k =>
+      `<button class="nf-chip" id="nfKind-${esc(k.key)}" data-nf-kind="${esc(k.key)}" aria-pressed="${pref===k.key}">${esc(k.label)}${k.unread ? '<small>'+n(k.unread)+'</small>' : ''}</button>`).join('')}
+    </div><button class="nf-chip" id="nfRefresh" aria-label="Обновить уведомления">↻</button>`);
   document.getElementById('nfRefresh')?.addEventListener('click', reload);
-  document.getElementById('nfCategory')?.addEventListener('change', e => setKind(e.currentTarget.value));
+  document.querySelectorAll('#nfChips [data-nf-kind]').forEach(el =>
+    el.addEventListener('click', () => setKind(el.dataset.nfKind)));
   document.getElementById('nfUnread')?.addEventListener('click', toggleUnread);
   const act = document.getElementById('nfReadAll');
   if (act) act.style.display = unread ? '' : 'none';
@@ -57,34 +92,52 @@ export function renderQueueNotifications({
     if (focus?.startsWith('nf')) document.getElementById(focus)?.focus({preventScroll:true});
     return;
   }
+  const groups = groupNotifications(rows.filter(it => /^[1-9][0-9]{0,18}$/.test(String(it.id))));
+  const when = it => it.live ? 'сейчас' : (it.created_at ? String(ago(it.created_at) || '').replace(/ назад$/, '').replace('только что', 'сейчас') : '');
+  const status = it => it.status && NF_TONES.has(it.status.tone) && it.status.label
+    ? `<span class="nf-st nf-${it.status.tone}">${esc(it.status.label)}</span> · ` : '';
   // Лента — это история, а историю читают по дням: без разделителей тридцать
   // строк «2 часа назад / вчера / 12 ноября» сливаются в одну стену.
   let dayBefore = '';
-  txt('nfList', rows.map(it => {
-    const id = it.id, day = dayLabel(it.created_at);
-    if (!/^[1-9][0-9]{0,18}$/.test(id)) return '';
-    const when = it.live ? 'идёт сейчас' : (it.created_at ? ago(it.created_at) : '');
+  txt('nfList', groups.map(g => {
+    const it = g.head, id = String(it.id), day = dayLabel(it.created_at);
     const sep = !it.live && day && day !== dayBefore ? `<div class="nav-cat">${esc(day)}</div>` : '';
     if (!it.live && day) dayBefore = day;
-    return sep + `<details id="nf-${id}"${expanded.has('nf-'+id)?' open':''}>
-      <summary id="nf-summary-${id}"><span aria-hidden="true">${esc(it.icon)}</span>
-        <span class="li-body">
-          <span class="li-name">${it.live || it.unread ? '<span style="color:var(--accent)">● </span>' : ''}${esc(it.title)}</span>
-          <span class="li-sub">${it.unread ? 'Новое · ' : ''}${esc(it.kind)} · ${esc(when)}</span>
-        </span><span aria-hidden="true">⌄</span>
-      </summary><div class="nf-extra">${esc(it.body || '')}${notificationDoor(it.link) ? '<div><button class="btn btn-s" data-nf-open>'+(
-        {openInbox:'Открыть входящие',openAccountSessions:'Проверить сеансы',openVaultConnect:'Проверить Хранилище',openVaAdmin:'Открыть администратора',openOpDetail:'Открыть операцию',openBot:'Открыть бота'}[it.link.fn] || 'Открыть')+' →</button></div>' : ''}</div></details>`;
+    const rest = g.items.slice(1);
+    const meta = status(it) + esc(it.kind || '') + (it.ref ? ' · ' + esc(it.ref) : '')
+      + (rest.length && !it.ref ? ' · ещё ' + n(rest.length) + ' ' + times(rest.length) : '');
+    const hist = rest.length ? `<ul class="nf-hist">${rest.slice(0, 5).map(x =>
+      `<li>${esc(x.status?.label || x.headline || x.title || '')} · ${esc(when(x))}</li>`).join('')}${
+      rest.length > 5 ? `<li>и ещё ${n(rest.length - 5)}</li>` : ''}</ul>` : '';
+    const door = notificationDoor(it.link);
+    const kindClass = /^notify_[a-z]+$/.test(it.kind_key || '') ? ' nf-k-' + it.kind_key : '';
+    return sep + `<details id="nf-${id}" class="nf-row${g.unread || it.live ? ' nf-new' : ''}"${expanded.has('nf-'+id)?' open':''}>
+      <summary id="nf-summary-${id}"><span class="nf-ico${kindClass}" aria-hidden="true">${esc(it.icon || '🔔')}</span>
+        <span class="nf-main">
+          <span class="nf-title">${g.unread ? '<span class="nf-sr">Новое. </span>' : ''}${esc(it.headline || it.title || '')}</span>
+          <span class="nf-meta">${meta}</span>
+        </span>
+        <span class="nf-side"><span>${esc(when(it))}</span>${g.unread || it.live ? '<span class="nf-dot" aria-hidden="true"></span>' : ''}</span>
+      </summary><div class="nf-extra">${esc(it.body || '')}${hist}${door ? '<div><button class="btn btn-s" data-nf-open>'+(
+        NF_DOOR_LABELS[it.link.fn] || 'Открыть')+' →</button></div>' : ''}</div></details>`;
   }).join(''));
+  const byId = new Map(groups.map(g => [String(g.head.id), g]));
+  const unreadIds = id => (byId.get(id)?.items || []).filter(x => x.unread).map(x => String(x.id));
   document.querySelectorAll('#nfList details').forEach(el => {
     const id = el.id.slice(3);
     el.querySelector('summary').addEventListener('click', () => {
-      if (el.isConnected && current() && !el.open) read(id);
+      const ids = unreadIds(id);
+      if (el.isConnected && current() && !el.open && ids.length) read(ids.length === 1 ? ids[0] : ids);
     });
     el.querySelector('[data-nf-open]')?.addEventListener('click', () => {
       if (!el.isConnected || !current()) return;
-      const link = rows.find(x => x.id === id)?.link;
+      const link = byId.get(id)?.head.link;
       const door = notificationDoor(link);
-      if (door) { read(id); door(link.arg); }
+      if (door) {
+        const ids = unreadIds(id);
+        if (ids.length) read(ids.length === 1 ? ids[0] : ids);
+        door(link.arg);
+      }
     });
   });
   txt('nfMore', hasMore
