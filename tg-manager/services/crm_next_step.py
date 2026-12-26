@@ -23,6 +23,11 @@
 лента с датой и временем, медиа подписаны, цифры и исход разговора
 посчитаны программой (`dialog_facts`) и поданы модели отдельной строкой, а
 строку «цен не было» при цифрах в переписке `guard_brief` выбрасывает.
+
+ДОРОГАЯ МОДЕЛЬ — ТОЛЬКО ДЛЯ ЦЕННЫХ (план CRM, п. 9). Надёжная платная модель
+идёт первой для клиента, чья сделка не меньше средней у владельца, или кто
+с первого сообщения просил крупный заказ (crm_big_leads). Остальным —
+сперва бесплатные модели (`ai_task`), платная остаётся в запасе.
 """
 from __future__ import annotations
 
@@ -316,6 +321,19 @@ def read_counts(msgs: list[dict]) -> dict:
         if m.get("source") in out:
             out[m["source"]] += 1
     return out
+
+
+_VALUE_SQL = ("SELECT (SELECT AVG(deal_value) FROM contact_crm WHERE owner_id = $1 AND deal_value > 0) AS avg_value, "
+              "EXISTS (SELECT 1 FROM crm_big_leads WHERE owner_id = $1 AND chat_id = $2::bigint) AS big")
+
+
+def ai_task(ctx: dict) -> str:
+    """Какой маршрут шлюза ИИ: платная модель первой только для ценного клиента. ЧИСТАЯ."""
+    from services import ai_gateway
+    deal = float((ctx.get("crm") or {}).get("deal_value") or 0)
+    avg = float(ctx.get("avg_value") or 0)
+    valuable = bool(ctx.get("big_lead")) or (deal > 0 and avg > 0 and deal >= avg)
+    return ai_gateway.TASK_ASSISTANT if valuable else ai_gateway.TASK_BACKGROUND
 
 
 def rule_step(ctx: dict, now: datetime) -> dict:
@@ -698,6 +716,11 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     except Exception:
         log.debug("crm_next_step: последний заказ недоступен", exc_info=True)
     try:
+        v = await pool.fetchrow(_VALUE_SQL, int(owner_id), c.get("telegram_user_id"))
+        ctx["avg_value"], ctx["big_lead"] = (v["avg_value"], bool(v["big"])) if v else (None, False)
+    except Exception:
+        log.debug("crm_next_step: ценность клиента недоступна", exc_info=True)
+    try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
         ctx["discount_rule"] = (crm_discount_guard.load_prompt_line(*await crm_discount_guard.load(pool, owner_id))
@@ -796,7 +819,7 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         # правила с «ИИ не ответил», хотя модель ответила (21.12.2026).
         reply = await ai_gateway.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=800,
+            task=ai_task(ctx), owner_id=owner_id, max_tokens=800,
             temperature=0.4, timeout=30.0)
     except Exception:
         log.warning("crm_next_step: шлюз ИИ упал owner=%s", owner_id, exc_info=True)
