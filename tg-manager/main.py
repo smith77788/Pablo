@@ -675,6 +675,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Нагрузка смены: /shift — сколько у кого диалогов (services/shift_load).
     from bot.handlers import shift_load as shift_load_handler
     dp.include_router(shift_load_handler.router)
+    # Три ответа под пальцем: кнопки готовых ответов (services/quick_replies).
+    from bot.handlers import quick_replies as quick_replies_handler
+    dp.include_router(quick_replies_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
