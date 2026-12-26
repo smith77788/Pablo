@@ -93,7 +93,7 @@ export function renderQueueNotifications({
     return;
   }
   const groups = groupNotifications(rows.filter(it => /^[1-9][0-9]{0,18}$/.test(String(it.id))));
-  const when = it => it.live ? 'сейчас' : (it.created_at ? String(ago(it.created_at) || '').replace(/ назад$/, '') : '');
+  const when = it => it.live ? 'сейчас' : (it.created_at ? String(ago(it.created_at) || '').replace(/ назад$/, '').replace('только что', 'сейчас') : '');
   const status = it => it.status && NF_TONES.has(it.status.tone) && it.status.label
     ? `<span class="nf-st nf-${it.status.tone}">${esc(it.status.label)}</span> · ` : '';
   // Лента — это история, а историю читают по дням: без разделителей тридцать

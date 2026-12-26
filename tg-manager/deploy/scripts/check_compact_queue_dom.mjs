@@ -151,7 +151,7 @@ try {
     if (!baseline) {
       assert.equal(ops.rows,1);
       assert.equal(ops.overflow,false);
-      assert.ok(ops.h<=52 && inbox<=50 && item<=58);
+      assert.ok(ops.h<=52 && inbox<=50 && item<=58, JSON.stringify({width,ops,inbox,item}));
       // Категории — чипы (26.12.2026): выбранный отмечен aria-pressed.
       const chip=key=>page.locator(`#nfChips [data-nf-kind="${key}"]`);
       const pressed=key=>document.querySelector(`#nfChips [data-nf-kind="${key}"]`)?.getAttribute('aria-pressed')==='true';
