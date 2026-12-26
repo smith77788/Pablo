@@ -149,3 +149,6 @@ def setup_routes(app: web.Application, pool) -> None:
     # Публичная страница «Сайт из CRM» (/p/<slug>) — тоже публичный адрес мини-аппа.
     from services import crm_site
     crm_site.setup_routes(app, pool)
+    # Машинный каталог той же витрины для чужих ИИ-ассистентов (/ai/<slug>/…).
+    from services import ai_catalog
+    ai_catalog.setup_routes(app, pool)
