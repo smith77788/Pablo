@@ -812,21 +812,6 @@ function _admOnboardingHtml(o) {
   return h;
 }
 
-// Указатель «функция переехала»: скольким показали, сколько открыли новой
-// дверью, сколько сняли. Числа — владельцы, не нажатия.
-function _admDoorMovesHtml(list) {
-  if (!list || !list.length) return '';
-  let h = '<div class="sec" style="margin-top:14px">🚪 Переехавшие функции</div><div class="lst">';
-  list.forEach(m => {
-    const opened = m.shown ? Math.round(100 * m.opened / m.shown) + '%' : '—';
-    h += '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.title)
-      + '</div><div class="hint">' + esc(m.to) + '</div></div><div class="row-val">'
-      + num(m.shown) + ' · открыли ' + num(m.opened) + ' (' + opened + ') · сняли ' + num(m.dismissed)
-      + '</div></div>';
-  });
-  return h + '</div>';
-}
-
 async function openAdminStats() {
   push('s-admin-stats');
   txt('adm-stats-body', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -849,6 +834,7 @@ async function openAdminStats() {
     html += '</div>';
     html += _admOnboardingHtml(s.onboarding);
     html += _admDoorMovesHtml(s.door_moves);
+    html += _admDiscoveryHtml(s.discovery_words);
     html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
     // Своим запросом: он читает общую память лимитов (llm_cooldowns) и

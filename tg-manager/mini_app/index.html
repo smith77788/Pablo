@@ -13290,6 +13290,7 @@ function trackUsage(onclick, label, icon) {
   e.count++; e.last = Date.now(); e.label = label; if (icon) e.icon = icon;
   m[onclick] = e;
   _freqSave(m);
+  if (typeof discoveryResolve === 'function') discoveryResolve(onclick);
 }
 // «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
@@ -20515,6 +20516,8 @@ function renderAudSegChart(segments) {
 <script src="screens/vault_connect.js"></script>
 <script src="screens/vault_promo.js"></script>
 <script src="screens/door_moves.js"></script>
+<script src="screens/discovery_words.js"></script>
+<script src="screens/admin_insights.js"></script>
 <script src="screens/resource_actions.js"></script>
 <script src="screens/money_funnel.js"></script>
 <script src="screens/cohorts.js"></script>
