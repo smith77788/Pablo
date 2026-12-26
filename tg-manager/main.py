@@ -651,6 +651,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # ожидания текста — раньше общих обработчиков текста.
     from bot.handlers import buyer_errand as buyer_errand_handler
     dp.include_router(buyer_errand_handler.router)
+    # Общий список покупок семьи: /list, /add и «+ молоко» в группе.
+    from bot.handlers import family_list as family_list_handler
+    dp.include_router(family_list_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1634,6 +1637,10 @@ async def main() -> None:
         # (services/buyer_errand).
         from services import buyer_errand as _buyer_errand
         _spawn(_resilient("buyer_errand", _buyer_errand.run, pool, bot))
+        # Общий список покупок: к пунктам сами подбираются продавцы сети
+        # (services/family_list).
+        from services import family_list as _family_list
+        _spawn(_resilient("family_list", _family_list.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
