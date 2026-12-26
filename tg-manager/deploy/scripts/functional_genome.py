@@ -95,8 +95,11 @@ class Source:
             end = _balanced(text, m.end(), "[{(", "]})")
             self.bodies.setdefault(m.group(1), text[m.start():end])
         self.names = frozenset(self.bodies)
+        # Функции экранов: в screens/*.js и во встроенных <script> страницы.
+        inline = "\n".join(re.findall(r"<script>([\s\S]*?)</script>", self.html))
         self.js_functions = frozenset(
-            m.group(1) for m in re.finditer(r"(?:async\s+)?function\s+([\w$]+)\s*\(", self.js))
+            m.group(1) for m in re.finditer(r"(?:async\s+)?function\s+([\w$]+)\s*\(",
+                                            self.js + "\n" + inline))
         self.screens = self._screen_markup()
         self.pushes: dict[str, set[str]] = collections.defaultdict(set)
         for name, body in self.bodies.items():
@@ -134,10 +137,21 @@ class Source:
 
     def depths(self) -> dict[str, int]:
         """Глубина каждой функции от видимых корней (BFS по вызовам и экранам)."""
-        roots = self.calls(self.catalogue()) | self.calls(self.home_visible()) | self.calls(self.tabbar())
+        # «Разделы» видны целиком (кнопки под плитками, «Баг-репорт» внизу),
+        # главная — без свёрнутых блоков.
+        roots = (self.calls(self.catalogue()) | self.calls(self.screens.get("s-more", ""))
+                 | self.calls(self.home_visible()) | self.calls(self.tabbar()))
         seen = {r: 0 for r in roots}
-        queue = collections.deque(roots)
-        opened = {"s-more", "s-home"}
+        # Экраны-вкладки (боты, аккаунты, рассылки) открывает нижняя панель:
+        # их функции — глубина 1, и от них обход идёт дальше. Раньше им только
+        # ставилась глубина, а всё, что открывается из них, считалось
+        # недостижимым (окно расписания рассылки и т.п.).
+        tab_screens = ("s-bots", "s-accounts", "s-broadcasts")
+        for sid in tab_screens:
+            for w in self.calls(self.screens.get(sid, "")):
+                seen.setdefault(w, 1)
+        queue = collections.deque(sorted(seen, key=seen.__getitem__))
+        opened = {"s-more", "s-home", *tab_screens}
         while queue:
             n = queue.popleft()
             nxt = self.calls(self.bodies.get(n, ""))
@@ -149,10 +163,6 @@ class Source:
                 if w not in seen:
                     seen[w] = seen[n] + 1
                     queue.append(w)
-        # Экраны-вкладки (боты, аккаунты, рассылки) открывает нижняя панель.
-        for sid in ("s-bots", "s-accounts", "s-broadcasts"):
-            for w in self.calls(self.screens.get(sid, "")):
-                seen.setdefault(w, 1)
         return seen
 
     def api_of(self, fn: str, hops: int = 1) -> list[str]:
@@ -227,7 +237,9 @@ def _controls(src: Source, depth: dict[str, int]) -> dict[str, dict[str, Any]]:
     его рисует). Поле без пути из видимых разделов записывается без глубины:
     тогда сторож следит только за тем, чтобы оно не исчезло.
     """
-    screen_depth: dict[str, int] = {}
+    # Главная, «Разделы» и вкладки нижней панели видны без перехода.
+    screen_depth: dict[str, int] = {sid: 0 for sid in
+                                    ("s-home", "s-more", "s-bots", "s-accounts", "s-broadcasts")}
     for fn, sids in src.pushes.items():
         if fn in depth:
             for sid in sids:
@@ -251,9 +263,42 @@ def _controls(src: Source, depth: dict[str, int]) -> dict[str, dict[str, Any]]:
             key = f"control:{cid}@{where}"
         out.setdefault(key, {k: v for k, v in f.items() if v not in (None, "")})
 
-    for sid, markup in src.screens.items():
+    # Окна (<div class="mbg" id="mo-…">) стоят в разметке между экранами, но к
+    # экрану перед ними не относятся: поле окна настроек бота нельзя считать
+    # полем соседнего экрана. Место поля — окно, глубина — у функций, которые
+    # это окно открывают.
+    html = src.html
+    marks = sorted([(m.start(), m.group(1)) for m in
+                    re.finditer(r'<div class="screen[^"]*" id="(s-[\w-]+)"', html)]
+                   + [(m.start(), m.group(1)) for m in
+                      re.finditer(r'<div class="mbg[^"]*"[^>]*?\bid="([\w-]+)"', html)])
+    modals = {w for _p, w in marks if not w.startswith("s-")}
+    # Окно открывают по имени ('mo-x'), через константу (const M = 'mo-x') или
+    # по префиксу ('mo-acc-' + kind) — все три считаются открытием окна.
+    text = src.html + "\n" + src.js
+    alias = {m.group(2): m.group(1) for m in
+             re.finditer(r"""(?m)^\s*(?:const|let|var)\s+([\w$]+)\s*=\s*['"]([\w-]+)['"]""", text)}
+    prefixes = set(re.findall(r"""['"](mo-[\w-]*-)['"]\s*\+|`(mo-[\w-]*-)\$\{""", text))
+    prefixes = {a or b for a, b in prefixes}
+    modal_depth: dict[str, int] = {}
+    for _pos, mid in marks:
+        if mid not in modals:
+            continue
+        keys = [f"'{mid}'"] + ([alias[mid]] if mid in alias else [])
+        pref = [p for p in prefixes if mid.startswith(p)]
+        ds = [depth[n] for n, b in src.bodies.items() if n in depth
+              and (any(k in b for k in keys) or any(p in b for p in pref))]
+        if ds:
+            modal_depth[mid] = min(ds)
+    for i, (st, where) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(html)
+        # Встроенный скрипт — не разметка экрана: его шаблоны разбирает
+        # проход по функциям ниже.
+        script = html.find("<script", st, end)
+        markup = html[st:script if script != -1 else end]
+        d = modal_depth.get(where) if where in modals else screen_depth.get(where)
         for m in _CONTROL.finditer(markup):
-            put(sid, screen_depth.get(sid), m, markup)
+            put(where, d, m, markup)
     js = {n: b for n, b in src.bodies.items() if n in src.js_functions}
     for fn, body in sorted(js.items()):
         for m in _CONTROL.finditer(body):
