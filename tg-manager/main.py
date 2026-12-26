@@ -603,6 +603,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.callback_query.middleware(OwnerZoneMiddleware())
 
     dp.include_router(notify_channel_handler.router)
+    # Пульт «Модератора чатов» в личке: ввод приветствия и стоп-слов держит
+    # состояние FSM — рано, чтобы общий текстовый обработчик не перехватил ввод.
+    from bot.handlers import chat_guard_remote as chat_guard_remote_handler
+    dp.include_router(chat_guard_remote_handler.router)
     # Темы уведомлений: /topics и ссылка «добавить бота» в группу. Рано: /start
     # с параметром topics в группе должен дойти сюда раньше общего /start.
     from bot.handlers import notify_topics_setup as notify_topics_handler
