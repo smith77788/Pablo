@@ -293,3 +293,52 @@ def test_attach_is_scoped_to_the_owner_and_their_bot():
 def test_managed_bot_handler_hands_new_bot_to_the_address():
     src = (ROOT / "bot/handlers/managed_bots.py").read_text(encoding="utf-8")
     assert "attach_own_bot(pool, creator_id" in src
+
+
+# ── Bot API 10.5: нажатие кнопки без message ─────────────────────────────────
+
+def _report_harness(monkeypatch, bound):
+    from services import bot_api
+    lookups, reported, answers = [], [], []
+
+    class Pool:
+        async def fetchval(self, sql, *args):
+            lookups.append(args)
+            return bound
+
+    async def fake_report(pool, address_id, user_id, reason=""):
+        reported.append((address_id, user_id))
+        return False
+
+    async def fake_call(http, token, method, **kw):
+        answers.append((method, kw.get("text")))
+        return {"ok": True}
+
+    monkeypatch.setattr(aa, "report", fake_report)
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    return Pool(), lookups, reported, answers
+
+
+def test_report_button_works_when_callback_comes_by_inline_message_id(monkeypatch):
+    pool, lookups, reported, answers = _report_harness(monkeypatch, 7)
+    cbq = {"id": "1", "data": f"{aa.VISITOR_CB}rep:7", "from": {"id": 42},
+           "inline_message_id": "AAAA"}
+    assert asyncio.run(aa.on_callback(pool, None, "t", 5, cbq)) is True
+    assert lookups == [(5, 42)]
+    assert reported == [(7, 42)]
+    assert answers == [("answerCallbackQuery", "Спасибо, жалоба принята.")]
+
+
+def test_inline_report_still_checks_the_bound_address(monkeypatch):
+    pool, lookups, reported, _ = _report_harness(monkeypatch, 8)
+    cbq = {"id": "1", "data": f"{aa.VISITOR_CB}rep:7", "from": {"id": 42},
+           "inline_message_id": "AAAA"}
+    assert asyncio.run(aa.on_callback(pool, None, "t", 5, cbq)) is True
+    assert lookups == [(5, 42)] and reported == []
+
+
+def test_report_without_message_or_inline_id_does_nothing(monkeypatch):
+    pool, lookups, reported, _ = _report_harness(monkeypatch, 7)
+    cbq = {"id": "1", "data": f"{aa.VISITOR_CB}rep:7", "from": {"id": 42}}
+    assert asyncio.run(aa.on_callback(pool, None, "t", 5, cbq)) is True
+    assert lookups == [] and reported == []
