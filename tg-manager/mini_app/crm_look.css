@@ -140,6 +140,12 @@
 .crm-x .co-table th:first-child,.crm-x .co-table td:first-child{position:sticky;left:0;background:var(--bg2)}
 .crm-x .co-table td{border-radius:6px}
 
+/* ── «Сегодня»: дела крупнее, значок — цветная плашка ── */
+.crm-x .ap-today .row{min-height:62px}
+.crm-x .ap-today .row-ico{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;font-size:18px;flex:0 0 38px}
+.crm-x .ap-today .row-name{font-weight:700}
+.crm-x .row-ico{border-radius:12px}
+
 /* ── Доска сделок: колонка с цветной кромкой этапа, карточка с полосой ── */
 .crm-x .dk-board{gap:12px;padding:8px 16px 18px}
 .crm-x .dk-col{border-radius:var(--radius-xl);box-shadow:var(--shadow);overflow:hidden}
