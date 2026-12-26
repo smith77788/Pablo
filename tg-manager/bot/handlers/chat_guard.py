@@ -44,7 +44,10 @@ router = Router()
 _GROUP = {"group", "supergroup"}
 _ADMIN_STATUSES = {"creator", "administrator"}
 # Права, которые просим при добавлении бота в чат (deeplink ?startgroup&admin=…).
-_WANT_RIGHTS = "delete_messages+restrict_members+ban_users+pin_messages"
+# Только имена из списка Telegram (core.telegram.org/api/links): бан входит в
+# restrict_members, а «ban_users» Telegram не знает. invite_users — чтобы заявки
+# на вступление приходили владельцу.
+_WANT_RIGHTS = "delete_messages+restrict_members+pin_messages+invite_users"
 _LINK_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|@[A-Za-z]\w{3,})", re.I)
 
 
@@ -174,33 +177,26 @@ async def on_my_status(event: ChatMemberUpdated, bot: Bot, pool: asyncpg.Pool) -
     new = event.new_chat_member
     status = getattr(new, "status", "")
     promoter = event.from_user
+    # Анонимный админ приходит как @GroupAnonymousBot: владельцем его не пишем.
+    owner = cg.owner_of(promoter)
+    from bot.handlers import chat_guard_activation as act
 
     if status == "administrator":
         rec = await cg.register_chat(
-            pool, promoter.id if promoter else 0, chat.id,
-            title=chat.title or "", username=chat.username or "")
+            pool, owner, chat.id, title=chat.title or "", username=chat.username or "")
         can_delete = bool(getattr(new, "can_delete_messages", False))
         can_restrict = bool(getattr(new, "can_restrict_members", False))
         if chat.type == "channel":
-            # В канал служебный текст модератора не пишем — его увидят все
-            # подписчики. Канал с ботом-админом годится приёмником уведомлений
-            # о ботах и заявках: говорим об этом владельцу в личку.
-            if promoter:
-                try:
-                    await bot.send_message(
-                        promoter.id,
-                        f"🔔 Бот подключён к каналу «{html.escape(chat.title or '')}».\n"
-                        "Сюда можно направить уведомления о запусках ботов и заявках: "
-                        "мини-апп → «Настройки» → «Каналы уведомлений».\n"
-                        "Заявки на вступление в этот канал теперь тоже приходят вам.",
-                        parse_mode="HTML")
-                except Exception:
-                    log_exc_swallow(log, "guard: channel connected DM")
+            # Сюда доходит канал, где у бота нет права публиковать (с правом —
+            # channel_checkup). В канал ничего не пишем — увидят подписчики;
+            # владельцу в личку — чего не хватает и кнопка, чтобы выдать.
+            await act.on_channel_without_post(bot, chat, getattr(event, "old_chat_member", None),
+                                              new, owner)
             return
         # Пост активации с кнопками — один раз, при выдаче админки; правка прав
         # уже-админа даёт только короткую заметку (chat_guard_activation).
-        from bot.handlers import chat_guard_activation as act
-        await act.on_promoted(bot, chat, getattr(event, "old_chat_member", None), new, rec["settings"])
+        await act.on_promoted(bot, chat, getattr(event, "old_chat_member", None), new,
+                              rec["settings"], pool=pool, owner_id=owner)
         log.info("chat_guard: активирован chat=%s owner=%s del=%s restrict=%s",
                  chat.id, rec.get("owner_id"), can_delete, can_restrict)
     elif status in {"left", "kicked", "member", "restricted"}:
@@ -209,16 +205,7 @@ async def on_my_status(event: ChatMemberUpdated, bot: Bot, pool: asyncpg.Pool) -
         old_status = getattr(getattr(event, "old_chat_member", None), "status", "")
         # Только что добавили обычным участником (без админки) → подсказываем.
         if status == "member" and old_status in {"left", "kicked", ""}:
-            try:
-                await bot.send_message(
-                    chat.id,
-                    "🛡 Спасибо, что добавили меня! Чтобы я чистил системные "
-                    "уведомления и модерировал чат, выдайте мне права "
-                    "<b>администратора</b> (удаление сообщений + блокировка "
-                    "пользователей). Как только выдадите — я активируюсь сам.",
-                    parse_mode="HTML")
-            except Exception:
-                log_exc_swallow(log, "guard: need-admin hint")
+            await act.need_admin_hint(bot, chat)
         log.info("chat_guard: деактивирован chat=%s (статус %s)", chat.id, status)
 
 
@@ -424,6 +411,18 @@ _ANY_MSG_FEATURE = ("antispam_links", "antispam_forward", "antiflood",
 
 
 clean_routes.register(router)
+
+
+@router.message(F.chat.type.in_(_GROUP), F.migrate_to_chat_id)
+async def on_migrated(message: Message, pool: asyncpg.Pool) -> None:
+    """Группа стала супергруппой: охрана, настройки и владелец переезжают на
+    новый id. Апдейт идёт дальше — другим модулям он тоже может быть нужен."""
+    from aiogram.dispatcher.event.bases import SkipHandler
+    try:
+        await cg.migrate_chat(pool, message.chat.id, int(message.migrate_to_chat_id))
+    except Exception:
+        log_exc_swallow(log, "guard: перенос охраны в супергруппу", chat_id=message.chat.id)
+    raise SkipHandler
 
 
 @router.message(F.chat.type.in_(_GROUP), F.from_user, ~F.from_user.is_bot)
@@ -897,10 +896,11 @@ async def _render_private_menu(callback: CallbackQuery, pool: asyncpg.Pool,
 
     lines = [
         "🛡 <b>Модератор чатов</b>\n",
-        "Добавьте бота администратором в свой чат — он мгновенно начнёт удалять "
-        "системные уведомления (вошёл/вышел/закреп/фото) и работать модератором "
-        "(бан/мьют/варны, антиспам, приветствия).\n",
-        "Как у Chatkeeper/JoinHide, только внутри вашей инфраструктуры.\n",
+        "Сделайте бота админом своего чата — он сразу начнёт убирать уведомления "
+        "«вошёл», «вышел», закрепы и смену фото, а ещё модерировать: бан, мьют, "
+        "предупреждения, капча, антифлуд, приветствие.\n",
+        "Нажмите на чат ниже — откроется пульт: защиту можно менять отсюда, "
+        "не заходя в чат.\n",
     ]
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Добавить бота в чат (админом)", url=add_url)
@@ -949,9 +949,10 @@ async def cb_how(callback: CallbackQuery, bot: Bot, pool: asyncpg.Pool) -> None:
         "ℹ️ <b>Как работает Модератор чатов</b>\n\n"
         "1️⃣ Нажмите «Добавить бота в чат» и выберите свой чат — Telegram сразу "
         "предложит выдать боту права админа (удаление сообщений, блокировка).\n"
-        "2️⃣ Как только бот получит админку — он пришлёт подтверждение и начнёт "
-        "чистить системные уведомления автоматически.\n"
-        "3️⃣ Настройки — команда <code>/guard</code> прямо в чате (для админов).\n\n"
+        "2️⃣ Как только бот получит админку — он пришлёт в чат пост с кнопками и "
+        "сразу начнёт чистить системные уведомления.\n"
+        "3️⃣ Настройки — кнопки в этом посте, пульт чата здесь в личке или команда "
+        "<code>/guard</code> в самом чате. «Строгая защита» включает всё одним нажатием.\n\n"
         "<b>Команды модерации</b> (в ответ на сообщение):\n"
         "• <code>/ban</code> · <code>/unban</code> — бан/разбан\n"
         "• <code>/mute 30</code> · <code>/unmute</code> — мьют на N мин / снять\n"
@@ -961,38 +962,6 @@ async def cb_how(callback: CallbackQuery, bot: Bot, pool: asyncpg.Pool) -> None:
         "• <code>/welcome текст</code> — приветствие ({username}, {name}, {chat})",
         parse_mode="HTML", reply_markup=kb.as_markup())
 
-
-@router.callback_query(GuardCb.filter(F.action == "view"))
-async def cb_view(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
-                  pool: asyncpg.Pool) -> None:
-    try:
-        await callback.answer()
-    except Exception:
-        log_exc_swallow(log, "guard: answer")
-    c = await cg.get_chat(pool, callback_data.chat_id)
-    if not c or c["owner_id"] != callback.from_user.id:
-        await callback.answer("Чат не найден", show_alert=True)
-        return
-    s = c["settings"]
-    title = html.escape(c["title"] or str(c["chat_id"]))
-    status = "🟢 активна" if c["is_active"] else "⚪️ бот не в чате / без прав"
-    on = lambda k: "вкл" if s.get(k) else "выкл"  # noqa: E731
-    kb = InlineKeyboardBuilder()
-    if c["is_active"]:
-        kb.button(text="🔎 Предпросмотр очистки", callback_data=GuardCb(
-            action="cleanup_preview", chat_id=c["chat_id"]))
-    kb.button(text="◀️ Назад", callback_data=GuardCb(action="menu"))
-    kb.adjust(1)
-    await callback.message.edit_text(
-        f"🛡 <b>{title}</b>\n\n"
-        f"Охрана: {status}\n"
-        f"🧹 Чистка системных: {on('clean_service')}\n"
-        f"   • вошёл: {on('clean_join')} · вышел: {on('clean_leave')} · "
-        f"прочее: {on('clean_other')}\n"
-        f"🔗 Антиспам ссылок: {on('antispam_links')} · пересылок: {on('antispam_forward')}\n"
-        f"👋 Приветствие: {'задано' if s.get('welcome_text') else 'нет'}\n\n"
-        "Менять настройки удобнее командой <code>/guard</code> внутри самого чата.",
-        parse_mode="HTML", reply_markup=kb.as_markup())
 
 async def _cleanup_preview(bot: Bot, pool: asyncpg.Pool, chat_id: int,
                            actor_id: int) -> tuple[list[tuple[int, int]], bool] | None:
