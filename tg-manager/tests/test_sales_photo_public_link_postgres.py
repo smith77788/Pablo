@@ -10,7 +10,7 @@ KEY = "1234567890:synthetic-test-token-not-real"
 
 @pytest.mark.asyncio
 async def test_public_photo_needs_signature_and_live_photo(migrated_local_dsn, monkeypatch):
-    monkeypatch.setenv("BOT_TOKEN", KEY)
+    monkeypatch.setattr(sales_photos, "_secret", lambda: KEY.encode())
     async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=2) as pool:
         persona = await pool.fetchval(
             "INSERT INTO bot_sales_personas(owner_id,name) VALUES(801,'Synthetic') RETURNING id")

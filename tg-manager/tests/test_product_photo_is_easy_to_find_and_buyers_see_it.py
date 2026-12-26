@@ -38,7 +38,7 @@ def test_форма_товара_и_прайс_показывают_где_до�
 
 
 def test_загруженное_фото_получает_подписанную_ссылку(monkeypatch):
-    monkeypatch.setenv("BOT_TOKEN", KEY)
+    monkeypatch.setattr(sp, "_secret", lambda: KEY.encode())
     url = sp.buyer_url(_uploaded(), BASE)
     sig = sp.public_sig(42)
     assert url == f"{BASE}/media/p/42/{sig}" and len(sig) == sp.SIG_LEN
@@ -48,17 +48,16 @@ def test_загруженное_фото_получает_подписанную
 
 
 def test_без_ключа_или_адреса_сервера_ссылки_нет(monkeypatch):
-    monkeypatch.delenv("BOT_TOKEN", raising=False)
-    monkeypatch.delenv("MANAGER_BOT_TOKEN", raising=False)
+    monkeypatch.setattr(sp, "_secret", lambda: b"")
     assert sp.public_sig(42) == "" and not sp.sig_ok(42, "")
     assert sp.buyer_url(_uploaded(), BASE) == ""
-    monkeypatch.setenv("BOT_TOKEN", KEY)
+    monkeypatch.setattr(sp, "_secret", lambda: KEY.encode())
     assert sp.buyer_url(_uploaded(), "http://insecure.example.com") == ""
     assert sp.buyer_url(_uploaded(), "") == ""
 
 
 def test_ссылка_владельца_отдаётся_как_есть_без_фото_пусто(monkeypatch):
-    monkeypatch.setenv("BOT_TOKEN", KEY)
+    monkeypatch.setattr(sp, "_secret", lambda: KEY.encode())
     link = {"id": 5, "attributes": {"photo": "https://cdn.example.com/p.jpg"}}
     assert sp.buyer_url(link, BASE) == "https://cdn.example.com/p.jpg"
     assert sp.buyer_url({"id": 5, "attributes": {}}, BASE) == ""
@@ -67,7 +66,7 @@ def test_ссылка_владельца_отдаётся_как_есть_без
 
 def test_витрина_магазина_показывает_фото_владельца_первым(monkeypatch):
     from services import sales_shop
-    monkeypatch.setenv("BOT_TOKEN", KEY)
+    monkeypatch.setattr(sp, "_secret", lambda: KEY.encode())
     monkeypatch.setattr(sp, "server_base", lambda: BASE)
     assert sales_shop._photo(_uploaded(7)) == f"{BASE}/media/p/7/{sp.public_sig(7)}"
     assert sales_shop._photo({"id": 7, "attributes": {"post": "chan/5"}}) == ""

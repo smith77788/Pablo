@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 from urllib.parse import urlsplit
 
 MAX_PER_TURN = 2
@@ -69,7 +68,12 @@ def photo_of(product: dict) -> str:
 
 
 def _secret() -> bytes:
-    return (os.getenv("BOT_TOKEN") or os.getenv("MANAGER_BOT_TOKEN") or "").encode()
+    """Ключ подписи — токен главного бота (config.BOT_TOKEN), b'' без него."""
+    try:
+        from config import BOT_TOKEN
+    except Exception:  # noqa: BLE001 — без настроенного бота ссылки просто нет
+        return b""
+    return str(BOT_TOKEN or "").encode()
 
 
 def public_sig(product_id) -> str:
