@@ -709,6 +709,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/shift_plan).
     from bot.handlers import shift_plan as shift_plan_handler
     dp.include_router(shift_plan_handler.router)
+    # Цена ошибки ИИ: /aicost — что стоила бы пойманная ошибка (services/ai_cost).
+    from bot.handlers import ai_cost as ai_cost_handler
+    dp.include_router(ai_cost_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

@@ -50,6 +50,10 @@
    "kind": "bot_command",
    "title": "/ai_comment"
   },
+  "bot_cmd:/aicost": {
+   "kind": "bot_command",
+   "title": "/aicost"
+  },
   "bot_cmd:/analyze": {
    "kind": "bot_command",
    "title": "/analyze"
