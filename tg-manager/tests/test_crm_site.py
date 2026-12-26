@@ -66,3 +66,46 @@ def test_mobile_viewport():
     page = cs.render(_d())
     assert 'name="viewport" content="width=device-width,initial-scale=1"' in page
     assert "minmax(220px,1fr)" in page
+
+
+# ── Витрина под каждого (Д2) ────────────────────────────────────────────────
+_CID = "0b7c1f2e-3a4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def test_showcase_link_is_signed(monkeypatch):
+    monkeypatch.setenv("BOT_TOKEN", "123456:" + "A" * 30)
+    param = cs.showcase_param("abc123", _CID)
+    assert param.startswith(_CID + ".")
+    assert cs.parse_showcase("abc123", param) == _CID
+    assert cs.parse_showcase("other1", param) is None              # чужая страница
+    assert cs.parse_showcase("abc123", _CID + ".0000000000000000") is None
+    assert cs.parse_showcase("abc123", "x") is None and cs.parse_showcase("abc123", None) is None
+
+
+def test_showcase_off_without_server_key(monkeypatch):
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.delenv("MANAGER_BOT_TOKEN", raising=False)
+    assert cs.showcase_param("abc123", _CID) is None
+
+
+def test_personal_puts_what_they_took_first():
+    prods = [{"name": "Свеча"}, {"name": "Мыло "}, {"name": "Крем"}]
+    out = cs.personal(prods, {"мыло"})
+    assert [p["name"] for p in out] == ["Мыло ", "Свеча", "Крем"] and out[0]["took"] and not out[1]["took"]
+
+
+def test_personal_page_marks_and_hides_from_search():
+    d = _d(personal=True, products=[{"name": "Мыло", "price_cents": 100, "currency": "UAH", "took": True}])
+    page = cs.render(d)
+    assert "Вы уже брали" in page and "Подборка для вас" in page and 'content="noindex"' in page
+    plain = cs.render(_d())
+    assert "Вы уже брали" not in plain and "noindex" not in plain
+
+
+def test_showcase_wired_into_card_and_route():
+    root = Path(__file__).resolve().parents[1]
+    assert "_showcase(pool, uid, cid)" in (root / "services" / "crm_card.py").read_text(encoding="utf-8")
+    src = (root / "services" / "crm_site.py").read_text(encoding="utf-8")
+    assert 'parse_showcase(slug, request.query.get("for"))' in src and '"private, no-store"' in src
+    js = (root / "mini_app" / "screens" / "crm_clients.js").read_text(encoding="utf-8")
+    assert "Скопировать витрину для клиента" in js

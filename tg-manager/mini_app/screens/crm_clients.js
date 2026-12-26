@@ -262,7 +262,7 @@ function crmAct(op, a, b) {
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
         pacts: d.pacts || [], pactSend: !!d.pact_send, pactWord: d.pact_word || '', profile: d.shared_profile || null,
-        fromChat: d.from_chat || null};
+        fromChat: d.from_chat || null, showcase: d.showcase_url || null};
     } catch (e) {
       if (!live()) return;
       state.dealError = errRu(e);
@@ -363,6 +363,7 @@ function crmAct(op, a, b) {
       ${pactsHtml(deal.pacts || [], deal.pactSend, deal.pactWord)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
+      ${deal.showcase ? `<button type="button" class="btn btn-s" style="width:100%;min-height:44px;margin-top:10px" onclick="copyText('${escJs(deal.showcase)}')">🛍 Скопировать витрину для клиента</button>` : ''}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
       ${econ(deal.economics)}
       ${crm ? '' : '<p style="color:var(--hint);margin:0 0 8px">Выберите этап воронки для клиента.</p>'}
