@@ -504,6 +504,11 @@
    "title": "🗄 Хранилище диалогов",
    "entry": "VaultCb(a=\"how\")"
   },
+  "control:abFiles": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:file"
+  },
   "control:abFollowupStrict": {
    "kind": "control",
    "where": "js:openAbResults",
@@ -589,6 +594,12 @@
    "where": "js:requestAccountLoginCode",
    "control": "input:password",
    "title": "Код входа",
+   "depth": 2
+  },
+  "control:achatFile": {
+   "kind": "control",
+   "where": "s-accchat",
+   "control": "input:file",
    "depth": 2
   },
   "control:achatInput": {
@@ -1460,6 +1471,13 @@
    "title": "Есть разрешение владельца чата на перенос знаний. Я проверил",
    "depth": 6
   },
+  "control:cb-brain-files": {
+   "kind": "control",
+   "where": "js:cbBrainImportHtml",
+   "control": "input:file",
+   "title": "Архивы переписки Telegram",
+   "depth": 6
+  },
   "control:cb-brain-q": {
    "kind": "control",
    "where": "js:cbPaneBrain",
@@ -2012,6 +2030,12 @@
    "title": "A/B-тест: разложить варианты по аудитории поровну",
    "depth": 2
   },
+  "control:ccwFile": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "input:file",
+   "depth": 2
+  },
   "control:ccwText": {
    "kind": "control",
    "where": "s-acccontacts",
@@ -2308,6 +2332,13 @@
    "control": "input:number",
    "title": "Тема форума (номер; только для одного канала-цели)",
    "depth": 3
+  },
+  "control:cloudFileInput": {
+   "kind": "control",
+   "where": "js:openCloud",
+   "control": "input:file",
+   "title": "Загрузить файл",
+   "depth": 0
   },
   "control:cmClearMode": {
    "kind": "control",
@@ -4247,6 +4278,13 @@
    "title": "Аккаунт для импорта",
    "depth": 1
   },
+  "control:igCrmImportFile": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "input:file",
+   "title": "Файл CSV",
+   "depth": 1
+  },
   "control:igCrmOptout": {
    "kind": "control",
    "where": "js:openInstagramCrm",
@@ -4809,6 +4847,12 @@
    "where": "s-massinvite",
    "control": "input:number",
    "title": "5 (людей за один заход)",
+   "depth": 0
+  },
+  "control:massInviteFile": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:file",
    "depth": 0
   },
   "control:massInviteGroup": {
@@ -5816,6 +5860,13 @@
    "control": "input:number",
    "depth": 2
   },
+  "control:np_photo": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:file",
+   "title": "Фото товара (JPEG, PNG или WebP, до 5 МБ)",
+   "depth": 2
+  },
   "control:np_price": {
    "kind": "control",
    "where": "js:_spRenderForm",
@@ -6308,6 +6359,13 @@
    "where": "js:spProduct",
    "control": "input:checkbox",
    "title": "Есть в наличии",
+   "depth": 4
+  },
+  "control:pc_photo_file": {
+   "kind": "control",
+   "where": "js:spProduct",
+   "control": "input:file",
+   "title": "Фото товара с устройства",
    "depth": 4
   },
   "control:phoneCheckInput": {
@@ -8077,6 +8135,12 @@
    "kind": "control",
    "where": "js:spWiz",
    "control": "select",
+   "depth": 2
+  },
+  "control:wzFile": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "input:file",
    "depth": 2
   },
   "control:wzLink": {
