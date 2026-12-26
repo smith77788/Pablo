@@ -492,6 +492,7608 @@
    "title": "🗄 Хранилище диалогов",
    "entry": "VaultCb(a=\"how\")"
   },
+  "control:abFollowupStrict": {
+   "kind": "control",
+   "where": "js:openAbResults",
+   "control": "input:checkbox",
+   "title": "Только при статзначимом победителе",
+   "depth": 3
+  },
+  "control:abTag": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "например: инвайт"
+  },
+  "control:accContMsgText": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "textarea",
+   "title": "Текст сообщения…",
+   "depth": 2
+  },
+  "control:accContSearch": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "input:text",
+   "title": "Поиск…",
+   "depth": 2
+  },
+  "control:accImportProxy": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:accImportProxyNew": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "или вставьте новый: socks5://user:pass@host:port"
+  },
+  "control:accImportText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "StringSession аккаунта…&#10;по одной сессии на строку"
+  },
+  "control:accPhone2fa": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:password",
+   "title": "пароль двухфакторной защиты"
+  },
+  "control:accPhoneCode": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "12345"
+  },
+  "control:accPhoneNum": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:tel",
+   "title": "71234567890"
+  },
+  "control:accPhoneRpm": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "например 4"
+  },
+  "control:accQr2fa": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:password",
+   "title": "облачный пароль"
+  },
+  "control:accSearch": {
+   "kind": "control",
+   "where": "s-accounts",
+   "control": "input:text",
+   "title": "Поиск: телефон / имя / @username"
+  },
+  "control:accountCodeValue": {
+   "kind": "control",
+   "where": "js:requestAccountLoginCode",
+   "control": "input:password",
+   "title": "Код входа",
+   "depth": 2
+  },
+  "control:achatInput": {
+   "kind": "control",
+   "where": "s-accchat",
+   "control": "input:text",
+   "title": "Сообщение…",
+   "depth": 2
+  },
+  "control:adIntelCh": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Каналы — по одному в строке, до 20 за раз"
+  },
+  "control:adIntelQ": {
+   "kind": "control",
+   "where": "s-adintel",
+   "control": "input:search",
+   "title": "Поиск по имени или тексту",
+   "depth": 0
+  },
+  "control:adIntelSort": {
+   "kind": "control",
+   "where": "s-adintel",
+   "control": "select",
+   "title": "Сортировка",
+   "depth": 0
+  },
+  "control:adm-bc-text": {
+   "kind": "control",
+   "where": "s-admin-broadcast",
+   "control": "textarea",
+   "title": "Введите текст сообщения…"
+  },
+  "control:admUsersQ": {
+   "kind": "control",
+   "where": "s-admin-users",
+   "control": "input:search",
+   "title": "Поиск: имя, @ник или id",
+   "depth": 5
+  },
+  "control:af-bot": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:af-msg": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "Привет! Это первое сообщение воронки…",
+   "depth": 0
+  },
+  "control:af-name": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Onboarding воронка",
+   "depth": 0
+  },
+  "control:af-seg": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:aiInput": {
+   "kind": "control",
+   "where": "s-uchai",
+   "control": "input:text",
+   "title": "Поиск по вашим контактам",
+   "depth": 1
+  },
+  "control:aiMemBody": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Например: «Наш основной канал — @brand, публикуем в 10:00 и "
+  },
+  "control:aiMemKind": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:aiMemPinned": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:checkbox",
+   "title": "Закрепить — ассистент учитывает запись в каждом ответе, а не"
+  },
+  "control:aiMemQ": {
+   "kind": "control",
+   "where": "s-aimemory",
+   "control": "input:search",
+   "title": "Поиск по записям и #тегам",
+   "depth": 1
+  },
+  "control:aiMemTags": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "канал, рассылки, цены"
+  },
+  "control:aiMemTitle": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Краткое описание"
+  },
+  "control:aicAccCount": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:aicChannels": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "textarea",
+   "title": "channel1&#10;https://t.me/channel2",
+   "depth": 0
+  },
+  "control:aicExtra": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:text",
+   "title": "например: пиши на «ты», без смайликов",
+   "depth": 0
+  },
+  "control:aicJoin": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:checkbox",
+   "title": "Вступать в обсуждение, если без этого нельзя писать",
+   "depth": 0
+  },
+  "control:aicMaxAge": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "select",
+   "depth": 0
+  },
+  "control:aicNiche": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:text",
+   "title": "например: крипта, фитнес",
+   "depth": 0
+  },
+  "control:aicSkipDone": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:checkbox",
+   "title": "Не писать под постом, где мы уже комментировали",
+   "depth": 0
+  },
+  "control:aicTone": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "select",
+   "depth": 0
+  },
+  "control:ak-name": {
+   "kind": "control",
+   "where": "s-apikeys",
+   "control": "input:text",
+   "title": "Мой сервис",
+   "depth": 1
+  },
+  "control:ak-readonly": {
+   "kind": "control",
+   "where": "s-apikeys",
+   "control": "input:checkbox",
+   "title": "Только чтение (без отправки сообщений от имени аккаунтов)",
+   "depth": 1
+  },
+  "control:alSearch": {
+   "kind": "control",
+   "where": "s-actionlog",
+   "control": "input:search",
+   "title": "Цель, причина, тип операции",
+   "depth": 0
+  },
+  "control:amCluster": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Пусто = без кластера",
+   "depth": 0
+  },
+  "control:amLabel": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Напр.: Основной / Клиент №…",
+   "depth": 0
+  },
+  "control:amStage": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:antText": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "Пометка для себя: назначение, кластер, статус…",
+   "depth": 0
+  },
+  "control:apAbout": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "необязательно)",
+   "depth": 0
+  },
+  "control:apAvatar": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "https://…",
+   "depth": 0
+  },
+  "control:apCurPass": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:password",
+   "depth": 0
+  },
+  "control:apFirst": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Имя",
+   "depth": 0
+  },
+  "control:apHint": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "depth": 0
+  },
+  "control:apHostBot": {
+   "kind": "control",
+   "where": "js:_apHosts",
+   "control": "select",
+   "depth": 4
+  },
+  "control:apLast": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "необязательно)",
+   "depth": 0
+  },
+  "control:apName": {
+   "kind": "control",
+   "where": "js:_apAgentForm",
+   "control": "input",
+   "title": "Кофейня Анны",
+   "depth": 3
+  },
+  "control:apNewPass": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:password",
+   "depth": 0
+  },
+  "control:apOp": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:apPrivAllow": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:apPrivKey": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:apResetCurPass": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:password",
+   "title": "действующий пароль",
+   "depth": 0
+  },
+  "control:apUsername": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "username",
+   "depth": 0
+  },
+  "control:apbPicker": {
+   "kind": "control",
+   "where": "js:loadAudiencePerBot",
+   "control": "select",
+   "title": "Выберите бота",
+   "depth": 2
+  },
+  "control:apxSel": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "title": "Прокси",
+   "depth": 0
+  },
+  "control:arButtons": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Текст кнопки | https://ссылка (по одной на строку)"
+  },
+  "control:arDelay": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "0 (пауза перед ответом)"
+  },
+  "control:arFromHour": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "с (0–23)"
+  },
+  "control:arKw": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Например: цена, помощь, привет"
+  },
+  "control:arMatch": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:arPriority": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "0 (выше — срабатывает раньше)"
+  },
+  "control:arText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Сообщение которое отправит бот…"
+  },
+  "control:arToHour": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "по (0–23)"
+  },
+  "control:arType": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:arp-count": {
+   "kind": "control",
+   "where": "s-autoreg",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:arp-country": {
+   "kind": "control",
+   "where": "s-autoreg",
+   "control": "select",
+   "depth": 0
+  },
+  "control:at-name": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Шаблон приветствия",
+   "depth": 0
+  },
+  "control:at-text": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "Текст шаблона…",
+   "depth": 0
+  },
+  "control:audSearch": {
+   "kind": "control",
+   "where": "s-parser",
+   "control": "input:text",
+   "title": "Имя, @ник или ID",
+   "depth": 0
+  },
+  "control:baAction": {
+   "kind": "control",
+   "where": "js:botAutoRender",
+   "control": "select",
+   "title": "Что сделать",
+   "depth": 5
+  },
+  "control:baFunnel": {
+   "kind": "control",
+   "where": "js:botAutoRender",
+   "control": "select",
+   "title": "Цепочка",
+   "depth": 5
+  },
+  "control:baName": {
+   "kind": "control",
+   "where": "js:botAutoRender",
+   "control": "input",
+   "title": "Название (необязательно)",
+   "depth": 5
+  },
+  "control:baText": {
+   "kind": "control",
+   "where": "js:botAutoRender",
+   "control": "textarea",
+   "depth": 5
+  },
+  "control:baTrigger": {
+   "kind": "control",
+   "where": "js:botAutoRender",
+   "control": "select",
+   "title": "Когда",
+   "depth": 5
+  },
+  "control:baTriggerValue": {
+   "kind": "control",
+   "where": "js:botAutoRender",
+   "control": "input",
+   "depth": 5
+  },
+  "control:bbButtons": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "textarea",
+   "title": "Кнопки: Текст | https://ссылка (по одной на строку)",
+   "depth": 4
+  },
+  "control:bbText": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "textarea",
+   "title": "Текст сообщения…",
+   "depth": 4
+  },
+  "control:bcastBot": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:bcastButtons": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Текст кнопки | https://ссылка&#10;Вторая кнопка | https://…"
+  },
+  "control:bcastSchedule": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:bcastSearch": {
+   "kind": "control",
+   "where": "s-broadcasts",
+   "control": "input:text",
+   "title": "Поиск: текст рассылки или @бот"
+  },
+  "control:bcastSegment": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:bcastSilent": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:checkbox",
+   "title": "Без звука (тихая отправка)"
+  },
+  "control:bcastText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Введите текст…"
+  },
+  "control:bcastTextB": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Оставьте пустым, если тест не нужен"
+  },
+  "control:beField": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:beTarget": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:beValue": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "input:text",
+   "title": "Новое значение",
+   "depth": 2
+  },
+  "control:beuInput": {
+   "kind": "control",
+   "where": "s-botnote",
+   "control": "input",
+   "title": "например, myshopapp",
+   "depth": 4
+  },
+  "control:bfCount": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:bfDesc": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "textarea",
+   "title": "Ваш персональный ассистент|Помощник для бизнеса}}",
+   "depth": 1
+  },
+  "control:bfEcosystem": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "select",
+   "depth": 1
+  },
+  "control:bfName": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "input:text",
+   "title": "Мой Ассистент|Мой Помощник|Мой Бот}}",
+   "depth": 1
+  },
+  "control:bfNameMode": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "select",
+   "depth": 1
+  },
+  "control:bfShortDesc": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "input:text",
+   "title": "Ассистент для вашего бизнеса|Бот-помощник}}",
+   "depth": 1
+  },
+  "control:bfSuffix": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "select",
+   "title": "Окончание @ в режиме перестановки",
+   "depth": 1
+  },
+  "control:bfToken": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "input:password",
+   "title": "1234567890:AAHxxxxxxxx…",
+   "depth": 1
+  },
+  "control:bfUsername": {
+   "kind": "control",
+   "where": "s-botfactory",
+   "control": "input:text",
+   "title": "myassistant|mypowerbot|myhelper}}",
+   "depth": 1
+  },
+  "control:boostAccCount": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:boostBotUsername": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "https://t.me/mybot или @mybot",
+   "depth": 0
+  },
+  "control:boostChannel": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "channel",
+   "depth": 0
+  },
+  "control:boostEmoji": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "Эмодзи реакции",
+   "depth": 0
+  },
+  "control:boostEmojiMode": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "select",
+   "depth": 0
+  },
+  "control:boostMsgId": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:number",
+   "title": "123",
+   "depth": 0
+  },
+  "control:boostMsgIds": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "123, 124, 125",
+   "depth": 0
+  },
+  "control:boostPayload": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "ref_XXXX",
+   "depth": 0
+  },
+  "control:boostPremiumOnly": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "select",
+   "depth": 0
+  },
+  "control:boostRate": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:boostSpread": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "select",
+   "depth": 0
+  },
+  "control:boostStartsPerAcc": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:boostSubTarget": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "channel или t.me/+hash",
+   "depth": 0
+  },
+  "control:boostTarget": {
+   "kind": "control",
+   "where": "s-boost",
+   "control": "input:text",
+   "title": "username",
+   "depth": 0
+  },
+  "control:botAddToken": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "1234567890:AAFxxxxxxxx…",
+   "depth": 0
+  },
+  "control:botSearch": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "input:text",
+   "title": "Поиск: имя или @username",
+   "depth": 4
+  },
+  "control:bpAccount": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:bpDesc": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "textarea",
+   "title": "До 512 символов",
+   "depth": 4
+  },
+  "control:bpGreet": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "textarea",
+   "title": "Сообщение, которое бот пришлёт на /start",
+   "depth": 4
+  },
+  "control:bpName": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "input",
+   "title": "До 64 символов",
+   "depth": 4
+  },
+  "control:bpShort": {
+   "kind": "control",
+   "where": "s-bots",
+   "control": "textarea",
+   "title": "До 120 символов",
+   "depth": 4
+  },
+  "control:bpText": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "textarea",
+   "title": "Новость|Обновление}}: текст поста…",
+   "depth": 2
+  },
+  "control:bpoAvatar": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:url",
+   "title": "https://example.com/avatar.jpg",
+   "depth": 0
+  },
+  "control:bpoDesc": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "Показывается до старта бота",
+   "depth": 0
+  },
+  "control:bpoName": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Отображаемое имя",
+   "depth": 0
+  },
+  "control:bpoShort": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "Показывается в профиле и при шаринге",
+   "depth": 0
+  },
+  "control:bs-ab-split": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:bs-ab-text": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "textarea",
+   "title": "Альтернативный текст…",
+   "depth": 1
+  },
+  "control:bs-ab-toggle": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "input:checkbox",
+   "title": "Включить A/B тестирование",
+   "depth": 1
+  },
+  "control:bs-bot": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "select",
+   "depth": 1
+  },
+  "control:bs-datetime": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "input",
+   "depth": 1
+  },
+  "control:bs-repeat": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "select",
+   "depth": 1
+  },
+  "control:bs-segment": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "select",
+   "depth": 1
+  },
+  "control:bs-text": {
+   "kind": "control",
+   "where": "s-broadcast-schedule",
+   "control": "textarea",
+   "title": "Введите текст…",
+   "depth": 1
+  },
+  "control:bsSearch": {
+   "kind": "control",
+   "where": "s-botsubs",
+   "control": "input",
+   "title": "Имя, @ник или ID подписчика",
+   "depth": 4
+  },
+  "control:capCount": {
+   "kind": "control",
+   "where": "js:openChAutopost",
+   "control": "select",
+   "depth": 2
+  },
+  "control:capEvery": {
+   "kind": "control",
+   "where": "js:openChAutopost",
+   "control": "select",
+   "depth": 2
+  },
+  "control:capStart": {
+   "kind": "control",
+   "where": "js:openChAutopost",
+   "control": "select",
+   "depth": 2
+  },
+  "control:capText": {
+   "kind": "control",
+   "where": "js:openChAutopost",
+   "control": "textarea",
+   "title": "Текст поста… Spintax: {Привет|Здравствуйте}!",
+   "depth": 2
+  },
+  "control:cb-ai-kind": {
+   "kind": "control",
+   "where": "js:cbPaneAi",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cb-ai-sec": {
+   "kind": "control",
+   "where": "js:cbPaneAi",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cb-ai-topic": {
+   "kind": "control",
+   "where": "js:cbPaneAi",
+   "control": "input",
+   "title": "например: как проверять канал перед посевом",
+   "depth": 5
+  },
+  "control:cb-brain-consent": {
+   "kind": "control",
+   "where": "js:cbBrainImportHtml",
+   "control": "input:checkbox",
+   "title": "Есть разрешение владельца чата на перенос знаний. Я проверил",
+   "depth": 6
+  },
+  "control:cb-brain-q": {
+   "kind": "control",
+   "where": "js:cbPaneBrain",
+   "control": "input",
+   "title": "Вопрос, как его задал бы участник",
+   "depth": 5
+  },
+  "control:cb-club-chat": {
+   "kind": "control",
+   "where": "js:cbPaneModeration",
+   "control": "input",
+   "title": "id -100… или @username",
+   "depth": 5
+  },
+  "control:cb-club-rep": {
+   "kind": "control",
+   "where": "js:cbPaneModeration",
+   "control": "input:number",
+   "depth": 5
+  },
+  "control:cb-club-title": {
+   "kind": "control",
+   "where": "js:cbPaneModeration",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-club-ver": {
+   "kind": "control",
+   "where": "js:cbPaneModeration",
+   "control": "input:checkbox",
+   "title": "только верифицированные",
+   "depth": 5
+  },
+  "control:cb-co-cat": {
+   "kind": "control",
+   "where": "js:cbPaneMembers",
+   "control": "input",
+   "title": "SMM-панель, сетка каналов, разработка…",
+   "depth": 5
+  },
+  "control:cb-co-desc": {
+   "kind": "control",
+   "where": "js:cbPaneMembers",
+   "control": "textarea",
+   "depth": 5
+  },
+  "control:cb-co-name": {
+   "kind": "control",
+   "where": "js:cbPaneMembers",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-co-ver": {
+   "kind": "control",
+   "where": "js:cbPaneMembers",
+   "control": "input:checkbox",
+   "title": "проверенная компания",
+   "depth": 5
+  },
+  "control:cb-co-web": {
+   "kind": "control",
+   "where": "js:cbPaneMembers",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-design-lang": {
+   "kind": "control",
+   "where": "js:cbPaneTemplates",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cb-design-text": {
+   "kind": "control",
+   "where": "js:cbPaneTemplates",
+   "control": "textarea",
+   "title": "Например: закрытый клуб владельцев Telegram-каналов о крипте",
+   "depth": 5
+  },
+  "control:cb-ev-details": {
+   "kind": "control",
+   "where": "js:_cbEventsHtml",
+   "control": "textarea",
+   "depth": 6
+  },
+  "control:cb-ev-kind": {
+   "kind": "control",
+   "where": "js:_cbEventsHtml",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cb-ev-opts": {
+   "kind": "control",
+   "where": "js:_cbEventsHtml",
+   "control": "textarea",
+   "depth": 6
+  },
+  "control:cb-ev-sec": {
+   "kind": "control",
+   "where": "js:_cbEventsHtml",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cb-ev-title": {
+   "kind": "control",
+   "where": "js:_cbEventsHtml",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-ev-when": {
+   "kind": "control",
+   "where": "js:_cbEventsHtml",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-ga-desc": {
+   "kind": "control",
+   "where": "js:cbGraphAddForm",
+   "control": "textarea",
+   "title": "Описание: цифры, условия, контакты для связи",
+   "depth": 6
+  },
+  "control:cb-ga-kind": {
+   "kind": "control",
+   "where": "js:cbGraphAddForm",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cb-ga-owner": {
+   "kind": "control",
+   "where": "js:cbGraphAddForm",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cb-ga-roles": {
+   "kind": "control",
+   "where": "js:cbGraphAddForm",
+   "control": "input",
+   "title": "Для проекта — нужные роли через запятую: разработчик ботов, ",
+   "depth": 6
+  },
+  "control:cb-ga-title": {
+   "kind": "control",
+   "where": "js:cbGraphAddForm",
+   "control": "input",
+   "title": "Название (например: «Канал о крипте 80К», «API парсинга чато",
+   "depth": 6
+  },
+  "control:cb-ga-vis": {
+   "kind": "control",
+   "where": "js:cbGraphAddForm",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cb-graph-q": {
+   "kind": "control",
+   "where": "js:cbPaneGraph",
+   "control": "input",
+   "title": "Поиск: навык, компания, актив…",
+   "depth": 5
+  },
+  "control:cb-import": {
+   "kind": "control",
+   "where": "js:cbPaneTemplates",
+   "control": "textarea",
+   "title": "Вставьте JSON шаблона (формат infragram.community.v1)",
+   "depth": 5
+  },
+  "control:cb-kb-body": {
+   "kind": "control",
+   "where": "js:_cbKbHtml",
+   "control": "textarea",
+   "depth": 6
+  },
+  "control:cb-kb-tags": {
+   "kind": "control",
+   "where": "js:_cbKbHtml",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-kb-title": {
+   "kind": "control",
+   "where": "js:_cbKbHtml",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-ls-body": {
+   "kind": "control",
+   "where": "js:cbPaneMarket",
+   "control": "textarea",
+   "depth": 5
+  },
+  "control:cb-ls-cat": {
+   "kind": "control",
+   "where": "js:cbPaneMarket",
+   "control": "input",
+   "title": "Трафик, разработка, дизайн…",
+   "depth": 5
+  },
+  "control:cb-ls-kind": {
+   "kind": "control",
+   "where": "js:cbPaneMarket",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cb-ls-price": {
+   "kind": "control",
+   "where": "js:cbPaneMarket",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-ls-title": {
+   "kind": "control",
+   "where": "js:cbPaneMarket",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-np-body": {
+   "kind": "control",
+   "where": "js:_cbDraftsHtml",
+   "control": "textarea",
+   "depth": 6
+  },
+  "control:cb-np-sec": {
+   "kind": "control",
+   "where": "js:_cbDraftsHtml",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cb-np-title": {
+   "kind": "control",
+   "where": "js:_cbDraftsHtml",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-tr-field": {
+   "kind": "control",
+   "where": "js:cbPaneTrust",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cb-tr-method": {
+   "kind": "control",
+   "where": "js:cbPaneTrust",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cb-tr-note": {
+   "kind": "control",
+   "where": "js:cbPaneTrust",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-tr-value": {
+   "kind": "control",
+   "where": "js:cbPaneTrust",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cb-vn-due": {
+   "kind": "control",
+   "where": "js:cbVentureOpen",
+   "control": "input:date",
+   "depth": 6
+  },
+  "control:cb-vn-ms": {
+   "kind": "control",
+   "where": "js:cbVentureOpen",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-vn-role": {
+   "kind": "control",
+   "where": "js:cbVentureOpen",
+   "control": "input",
+   "depth": 6
+  },
+  "control:cb-vn-stage": {
+   "kind": "control",
+   "where": "js:cbVentureOpen",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cbSay": {
+   "kind": "control",
+   "where": "js:cbLoadOverview",
+   "control": "textarea",
+   "title": "Описание сообщества",
+   "depth": 1
+  },
+  "control:cba-aud": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cba-cover": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:checkbox",
+   "title": "ИИ-обложка к каждому посту (бесплатные модели)",
+   "depth": 5
+  },
+  "control:cba-daily": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:checkbox",
+   "title": "ежедневный дайджест в",
+   "depth": 5
+  },
+  "control:cba-dh": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:number",
+   "depth": 5
+  },
+  "control:cba-emoji": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:checkbox",
+   "title": "эмодзи",
+   "depth": 5
+  },
+  "control:cba-fc": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:checkbox",
+   "title": "проверять факты по источникам",
+   "depth": 5
+  },
+  "control:cba-focus": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cba-forb": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cba-len": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cba-live": {
+   "kind": "control",
+   "where": "js:cbLiveAgentCard",
+   "control": "input:checkbox",
+   "title": "включить живого агента",
+   "depth": 6
+  },
+  "control:cba-livemode": {
+   "kind": "control",
+   "where": "js:cbLiveAgentCard",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cba-relay": {
+   "kind": "control",
+   "where": "js:cbLiveAgentCard",
+   "control": "input:checkbox",
+   "title": "если ответа нет, звать знающих участников",
+   "depth": 6
+  },
+  "control:cba-sec": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cba-share": {
+   "kind": "control",
+   "where": "js:cbLiveAgentCard",
+   "control": "input:checkbox",
+   "title": "вопрос-приглашение: можно позвать знающего со стороны",
+   "depth": 6
+  },
+  "control:cba-sig": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cba-sigon": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:checkbox",
+   "title": "подпись внизу поста",
+   "depth": 5
+  },
+  "control:cba-src-title": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cba-src-url": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "title": "https://…/rss",
+   "depth": 5
+  },
+  "control:cba-tone": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input",
+   "depth": 5
+  },
+  "control:cba-wd": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cba-weekly": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:checkbox",
+   "title": "еженедельный дайджест",
+   "depth": 5
+  },
+  "control:cba-wh": {
+   "kind": "control",
+   "where": "js:cbPaneAutomation",
+   "control": "input:number",
+   "depth": 5
+  },
+  "control:cbcore-autonomy": {
+   "kind": "control",
+   "where": "js:_cbcoreRender",
+   "control": "select",
+   "title": "Кто выдаёт статусы ' + ` Движок предлагает, решаю я ` + ` Дв",
+   "depth": 6
+  },
+  "control:cbcore-bot_id": {
+   "kind": "control",
+   "where": "js:_cbcoreRender",
+   "control": "select",
+   "depth": 6
+  },
+  "control:cbcore-ret": {
+   "kind": "control",
+   "where": "js:_cbcoreRender",
+   "control": "textarea",
+   "title": "Список бывших участников",
+   "depth": 6
+  },
+  "control:cbcore-usdt_wallet": {
+   "kind": "control",
+   "where": "js:_cbcoreRender",
+   "control": "input",
+   "title": "Ваш кошелёк USDT в сети TRC-20 — сюда придут деньги",
+   "depth": 6
+  },
+  "control:cbl-link": {
+   "kind": "control",
+   "where": "js:cbFromLinkCard",
+   "control": "input",
+   "title": "Ссылка на канал или сайт",
+   "depth": 2
+  },
+  "control:cbm-stopwords": {
+   "kind": "control",
+   "where": "js:cbPaneModeration",
+   "control": "textarea",
+   "depth": 5
+  },
+  "control:cbm-warn_action": {
+   "kind": "control",
+   "where": "js:cbPaneModeration",
+   "control": "select",
+   "depth": 5
+  },
+  "control:cbw-acc": {
+   "kind": "control",
+   "where": "js:cbWizardRender",
+   "control": "select",
+   "depth": 3
+  },
+  "control:cbw-chat": {
+   "kind": "control",
+   "where": "js:cbWizardRender",
+   "control": "input",
+   "title": "username, ссылка t.me/… или id -100…",
+   "depth": 3
+  },
+  "control:cbw-desc": {
+   "kind": "control",
+   "where": "js:cbWizardRender",
+   "control": "textarea",
+   "title": "из шаблона",
+   "depth": 3
+  },
+  "control:cbw-title": {
+   "kind": "control",
+   "where": "js:cbWizardRender",
+   "control": "input",
+   "title": "esc(t.title || '')}",
+   "depth": 3
+  },
+  "control:ccAuto": {
+   "kind": "control",
+   "where": "js:_ccAutoRow",
+   "control": "input:checkbox",
+   "title": "Обновлять каждую минуту обновлено в ' + t + '",
+   "depth": 5
+  },
+  "control:ccChatId": {
+   "kind": "control",
+   "where": "s-communitymembers",
+   "control": "input:text",
+   "title": "ID чата (-1001234567890)",
+   "depth": 2
+  },
+  "control:ccDesc": {
+   "kind": "control",
+   "where": "s-communitymembers",
+   "control": "textarea",
+   "title": "Описание (необязательно)",
+   "depth": 2
+  },
+  "control:ccTitle": {
+   "kind": "control",
+   "where": "s-communitymembers",
+   "control": "input:text",
+   "title": "Название сообщества",
+   "depth": 2
+  },
+  "control:cciGroup": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "input:text",
+   "title": "канал_или_чат или ссылка t.me/…",
+   "depth": 2
+  },
+  "control:cciMethod": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "select",
+   "depth": 2
+  },
+  "control:ccwAbOn": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "input:checkbox",
+   "title": "A/B-тест: разложить варианты по аудитории поровну",
+   "depth": 2
+  },
+  "control:ccwText": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "textarea",
+   "title": "Текст сообщения (или подпись к медиа)…",
+   "depth": 2
+  },
+  "control:ccwVarB": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "textarea",
+   "title": "Вариант B…",
+   "depth": 2
+  },
+  "control:ccwVarC": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "textarea",
+   "title": "Вариант C (необязательно)…",
+   "depth": 2
+  },
+  "control:ceOp": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:ceValue": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "depth": 0
+  },
+  "control:cfAbout": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "textarea",
+   "title": "Описание (необязательно)",
+   "depth": 1
+  },
+  "control:cfAccountId": {
+   "kind": "control",
+   "where": "s-proxies",
+   "control": "input:text",
+   "title": "6d808bb24be683c5a0e556074977a78a",
+   "depth": 0
+  },
+  "control:cfCount": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:number",
+   "title": "Сколько на каждый аккаунт",
+   "depth": 1
+  },
+  "control:cfEngage": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:number",
+   "title": "Реакции + просмотры на первый пост",
+   "depth": 1
+  },
+  "control:cfExactUname": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:checkbox",
+   "title": "Точный @ без замен: {{INDEX:02}} → 01",
+   "depth": 1
+  },
+  "control:cfFirstPost": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "textarea",
+   "title": "Первый пост (необязательно). Поддержка вариантов: {Привет|Зд",
+   "depth": 1
+  },
+  "control:cfIsGroup": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:checkbox",
+   "title": "Создавать группы (чаты), а не каналы",
+   "depth": 1
+  },
+  "control:cfNameMode": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "select",
+   "title": "Как называть",
+   "depth": 1
+  },
+  "control:cfPinFirst": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:checkbox",
+   "title": "Закрепить первый пост",
+   "depth": 1
+  },
+  "control:cfPoolCount": {
+   "kind": "control",
+   "where": "s-proxies",
+   "control": "input:number",
+   "title": "Сколько воркеров (0 или пусто — по числу аккаунтов)",
+   "depth": 0
+  },
+  "control:cfSeed": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:number",
+   "title": "Сколько своих аккаунтов подписать",
+   "depth": 1
+  },
+  "control:cfSubdomain": {
+   "kind": "control",
+   "where": "s-proxies",
+   "control": "input:text",
+   "title": "infragram",
+   "depth": 0
+  },
+  "control:cfTitle": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:text",
+   "title": "Название (общее для всех)",
+   "depth": 1
+  },
+  "control:cfToken": {
+   "kind": "control",
+   "where": "s-proxies",
+   "control": "input:password",
+   "title": "cfut_… (оставьте пустым, чтобы не менять)",
+   "depth": 0
+  },
+  "control:cfUname": {
+   "kind": "control",
+   "where": "s-chanfactory",
+   "control": "input:text",
+   "title": "Шаблон @username, напр. Dostavka_Moskva",
+   "depth": 1
+  },
+  "control:chPostSchedule": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:chPostText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Введите текст публикации…"
+  },
+  "control:chSearch": {
+   "kind": "control",
+   "where": "s-channels",
+   "control": "input:text",
+   "title": "Поиск: название или @username",
+   "depth": 0
+  },
+  "control:chmValue": {
+   "kind": "control",
+   "where": "s-channels",
+   "control": "textarea",
+   "depth": 0
+  },
+  "control:clSrc": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:claLangMode": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:claNameTpl": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "depth": 0
+  },
+  "control:claSkipSame": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:checkbox",
+   "title": "Не трогать поля, которые уже совпадают (бережёт лимиты Teleg",
+   "depth": 0
+  },
+  "control:claSwap": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:checkbox",
+   "title": "Менять @ник и ссылку t.me образца на ник самого бота",
+   "depth": 0
+  },
+  "control:claTgtSearch": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Найти бота по имени или @нику",
+   "depth": 0
+  },
+  "control:cleanerDays": {
+   "kind": "control",
+   "where": "s-cleaner",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:cleanerDry": {
+   "kind": "control",
+   "where": "s-cleaner",
+   "control": "input:checkbox",
+   "title": "Пробный прогон: только посчитать и показать, ничего не удаля",
+   "depth": 0
+  },
+  "control:cleanerKeepBots": {
+   "kind": "control",
+   "where": "s-cleaner",
+   "control": "input:checkbox",
+   "title": "Не трогать диалоги с ботами",
+   "depth": 0
+  },
+  "control:cleanerKeepOwn": {
+   "kind": "control",
+   "where": "s-cleaner",
+   "control": "input:checkbox",
+   "title": "Не трогать свои: каналы из каталога и чаты, где аккаунт созд",
+   "depth": 0
+  },
+  "control:cleanerSearch": {
+   "kind": "control",
+   "where": "s-cleaner",
+   "control": "input",
+   "title": "Имя, @ник или телефон",
+   "depth": 0
+  },
+  "control:cleanerWhite": {
+   "kind": "control",
+   "where": "s-cleaner",
+   "control": "textarea",
+   "title": "my_channel, t.me/partner_chat, -1001234567890",
+   "depth": 0
+  },
+  "control:clonerCount": {
+   "kind": "control",
+   "where": "s-contentcloner",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:clonerFind": {
+   "kind": "control",
+   "where": "s-audience-analytics",
+   "control": "input:search",
+   "title": "Найти канал",
+   "depth": 1
+  },
+  "control:clonerLang": {
+   "kind": "control",
+   "where": "js:clonerRulesMount",
+   "control": "select",
+   "title": "Перевести на",
+   "depth": 3
+  },
+  "control:clonerLink": {
+   "kind": "control",
+   "where": "js:clonerRulesMount",
+   "control": "input:url",
+   "title": "Все ссылки в постах заменить на",
+   "depth": 3
+  },
+  "control:clonerReplace": {
+   "kind": "control",
+   "where": "js:clonerRulesMount",
+   "control": "textarea",
+   "title": "Замены, по одной в строке: старое = новое",
+   "depth": 3
+  },
+  "control:clonerSkipLinks": {
+   "kind": "control",
+   "where": "js:clonerRulesMount",
+   "control": "input:checkbox",
+   "title": "Пропускать посты со ссылками",
+   "depth": 3
+  },
+  "control:clonerSrc": {
+   "kind": "control",
+   "where": "s-contentcloner",
+   "control": "input:text",
+   "title": "channel или -100xxx",
+   "depth": 1
+  },
+  "control:clonerTopic": {
+   "kind": "control",
+   "where": "js:clonerRulesMount",
+   "control": "input:number",
+   "title": "Тема форума (номер; только для одного канала-цели)",
+   "depth": 3
+  },
+  "control:cmClearMode": {
+   "kind": "control",
+   "where": "js:openChDestructive",
+   "control": "select",
+   "depth": 2
+  },
+  "control:cmClearN": {
+   "kind": "control",
+   "where": "js:openChDestructive",
+   "control": "input:number",
+   "title": "Сколько последних постов",
+   "depth": 2
+  },
+  "control:cmConfirm": {
+   "kind": "control",
+   "where": "js:openChDestructive",
+   "control": "input",
+   "title": "Слово подтверждения",
+   "depth": 2
+  },
+  "control:cmdDesc": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Помощь"
+  },
+  "control:cmdName": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "help"
+  },
+  "control:cmpBot": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:cmpCategory": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "select",
+   "title": "Категория",
+   "depth": 0
+  },
+  "control:cmpCohort": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:cmpContext": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "textarea",
+   "title": "Что проверить",
+   "depth": 0
+  },
+  "control:cmpDraft": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "textarea",
+   "depth": 0
+  },
+  "control:cmpEvidence": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "textarea",
+   "title": "Ссылки на сообщения",
+   "depth": 0
+  },
+  "control:cmpHistQ": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "input",
+   "title": "Поиск",
+   "depth": 0
+  },
+  "control:cmpHistStatus": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "select",
+   "depth": 0
+  },
+  "control:cmpImport": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "123456789&#10;@username&#10;t.me/username"
+  },
+  "control:cmpMedia": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:url",
+   "title": "https://example.com/photo.jpg"
+  },
+  "control:cmpName": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Весенняя акция"
+  },
+  "control:cmpNameFb": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Если имени нет, писать: друг"
+  },
+  "control:cmpPace": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:cmpPerAcc": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "авто по аккаунту (1–200)"
+  },
+  "control:cmpQuiet": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:checkbox",
+   "title": "Не писать ночью"
+  },
+  "control:cmpRights": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "input:email",
+   "title": "Почта правообладателя (необязательно)",
+   "depth": 0
+  },
+  "control:cmpSegment": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:cmpTarget": {
+   "kind": "control",
+   "where": "s-complaints",
+   "control": "input:text",
+   "title": "Цель",
+   "depth": 0
+  },
+  "control:cmpTargetType": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:cmpText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Текст личного сообщения… Спинтакс: {Привет|Здравствуйте}, {n"
+  },
+  "control:compLabel": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Главный конкурент"
+  },
+  "control:compSort": {
+   "kind": "control",
+   "where": "s-competitors",
+   "control": "select",
+   "title": "Сортировка",
+   "depth": 0
+  },
+  "control:compUsername": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "channel — можно несколько: по одному в строке или через проб"
+  },
+  "control:contactSearch": {
+   "kind": "control",
+   "where": "s-contacts",
+   "control": "input:text",
+   "title": "Поиск: слова, @ник, #тег, company:, phone:",
+   "depth": 0
+  },
+  "control:cpDeadline": {
+   "kind": "control",
+   "where": "s-campaign",
+   "control": "input:number",
+   "title": "7",
+   "depth": 1
+  },
+  "control:cpGoal": {
+   "kind": "control",
+   "where": "s-campaign",
+   "control": "input:number",
+   "title": "1000",
+   "depth": 1
+  },
+  "control:cpGroup": {
+   "kind": "control",
+   "where": "s-campaign",
+   "control": "input:text",
+   "title": "group или t.me/… (необязательно для расчёта)",
+   "depth": 1
+  },
+  "control:cpMethod": {
+   "kind": "control",
+   "where": "s-campaign",
+   "control": "select",
+   "depth": 1
+  },
+  "control:cpWelcome": {
+   "kind": "control",
+   "where": "s-campaign",
+   "control": "textarea",
+   "title": "Приветствие тем, кто вступит",
+   "depth": 1
+  },
+  "control:crChannel": {
+   "kind": "control",
+   "where": "s-chranks",
+   "control": "select",
+   "title": "Канал",
+   "depth": 1
+  },
+  "control:crKeyword": {
+   "kind": "control",
+   "where": "s-chranks",
+   "control": "input",
+   "title": "Ключ",
+   "depth": 1
+  },
+  "control:crQuery": {
+   "kind": "control",
+   "where": "s-chranks",
+   "control": "input:search",
+   "title": "Канал или ключ",
+   "depth": 1
+  },
+  "control:crm-currency": {
+   "kind": "control",
+   "where": "js:openContactCRM",
+   "control": "select",
+   "depth": 3
+  },
+  "control:crm-remind": {
+   "kind": "control",
+   "where": "js:openContactCRM",
+   "control": "input",
+   "depth": 3
+  },
+  "control:crm-remind-text": {
+   "kind": "control",
+   "where": "js:openContactCRM",
+   "control": "input",
+   "title": "Текст напоминания",
+   "depth": 3
+  },
+  "control:crm-value": {
+   "kind": "control",
+   "where": "js:openContactCRM",
+   "control": "input:number",
+   "depth": 3
+  },
+  "control:crmCardCurrency": {
+   "kind": "control",
+   "where": "js:build",
+   "control": "select",
+   "title": "Валюта",
+   "depth": 2
+  },
+  "control:crmCardCurrency@js:crmAct": {
+   "kind": "control",
+   "where": "js:crmAct",
+   "control": "select",
+   "title": "Валюта",
+   "depth": 1
+  },
+  "control:crmCardCurrency@js:dealHtml": {
+   "kind": "control",
+   "where": "js:dealHtml",
+   "control": "select",
+   "title": "Валюта",
+   "depth": 2
+  },
+  "control:crmCardRemindAt": {
+   "kind": "control",
+   "where": "js:build",
+   "control": "input",
+   "title": "Дата и время напоминания",
+   "depth": 2
+  },
+  "control:crmCardRemindAt@js:crmAct": {
+   "kind": "control",
+   "where": "js:crmAct",
+   "control": "input",
+   "title": "Дата и время напоминания",
+   "depth": 1
+  },
+  "control:crmCardRemindAt@js:dealHtml": {
+   "kind": "control",
+   "where": "js:dealHtml",
+   "control": "input",
+   "title": "Дата и время напоминания",
+   "depth": 2
+  },
+  "control:crmCardRemindText": {
+   "kind": "control",
+   "where": "js:build",
+   "control": "input",
+   "title": "О чём напомнить",
+   "depth": 2
+  },
+  "control:crmCardRemindText@js:crmAct": {
+   "kind": "control",
+   "where": "js:crmAct",
+   "control": "input",
+   "title": "О чём напомнить",
+   "depth": 1
+  },
+  "control:crmCardRemindText@js:dealHtml": {
+   "kind": "control",
+   "where": "js:dealHtml",
+   "control": "input",
+   "title": "О чём напомнить",
+   "depth": 2
+  },
+  "control:crmCardValue": {
+   "kind": "control",
+   "where": "js:build",
+   "control": "input:number",
+   "title": "Сумма сделки",
+   "depth": 2
+  },
+  "control:crmCardValue@js:crmAct": {
+   "kind": "control",
+   "where": "js:crmAct",
+   "control": "input:number",
+   "title": "Сумма сделки",
+   "depth": 1
+  },
+  "control:crmCardValue@js:dealHtml": {
+   "kind": "control",
+   "where": "js:dealHtml",
+   "control": "input:number",
+   "title": "Сумма сделки",
+   "depth": 2
+  },
+  "control:crmFirstName": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Имя контакта",
+   "depth": 0
+  },
+  "control:crmLastName": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Фамилия",
+   "depth": 0
+  },
+  "control:crmNextText": {
+   "kind": "control",
+   "where": "js:build",
+   "control": "textarea",
+   "depth": 2
+  },
+  "control:crmNextText@js:crmAct": {
+   "kind": "control",
+   "where": "js:crmAct",
+   "control": "textarea",
+   "depth": 1
+  },
+  "control:crmNextText@js:next": {
+   "kind": "control",
+   "where": "js:next",
+   "control": "textarea",
+   "depth": 1
+  },
+  "control:crmPhone": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "7 999 123-45-67",
+   "depth": 0
+  },
+  "control:crmSearch": {
+   "kind": "control",
+   "where": "s-crm",
+   "control": "input:text",
+   "title": "Поиск по имени, нику, телефону…",
+   "depth": 1
+  },
+  "control:crmSort": {
+   "kind": "control",
+   "where": "js:build",
+   "control": "select",
+   "title": "Порядок",
+   "depth": 2
+  },
+  "control:crmSort@js:crmAct": {
+   "kind": "control",
+   "where": "js:crmAct",
+   "control": "select",
+   "title": "Порядок",
+   "depth": 1
+  },
+  "control:crmSort@js:tools": {
+   "kind": "control",
+   "where": "js:tools",
+   "control": "select",
+   "title": "Порядок",
+   "depth": 1
+  },
+  "control:crmTags": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "клиент, горячий, vip",
+   "depth": 0
+  },
+  "control:crmTgId": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:number",
+   "title": "Оставьте пустым для ручного контакта",
+   "depth": 0
+  },
+  "control:crmUsername": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "username (без @)",
+   "depth": 0
+  },
+  "control:csDays": {
+   "kind": "control",
+   "where": "js:openChScheduled",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:csFrom": {
+   "kind": "control",
+   "where": "js:openChScheduled",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:csPerDay": {
+   "kind": "control",
+   "where": "js:openChScheduled",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:csTexts": {
+   "kind": "control",
+   "where": "js:openChScheduled",
+   "control": "textarea",
+   "title": "Первый пост&#10;---&#10;Второй пост",
+   "depth": 2
+  },
+  "control:csTo": {
+   "kind": "control",
+   "where": "js:openChScheduled",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:csTopic": {
+   "kind": "control",
+   "where": "js:openChScheduled",
+   "control": "input",
+   "title": "Например: новости фитнеса, коротко",
+   "depth": 2
+  },
+  "control:csUsername": {
+   "kind": "control",
+   "where": "js:_csRender",
+   "control": "input",
+   "title": "Публичный адрес",
+   "depth": 5
+  },
+  "control:cscanAccCount": {
+   "kind": "control",
+   "where": "s-reporter",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:cscanLimit": {
+   "kind": "control",
+   "where": "s-reporter",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:cscanResources": {
+   "kind": "control",
+   "where": "s-reporter",
+   "control": "textarea",
+   "title": "channel1&#10;t.me/channel2",
+   "depth": 2
+  },
+  "control:ctaCrm": {
+   "kind": "control",
+   "where": "s-acccontacts",
+   "control": "input:checkbox",
+   "title": "Добавить в CRM как лид",
+   "depth": 2
+  },
+  "control:cwAccQ": {
+   "kind": "control",
+   "where": "s-chatwarmup",
+   "control": "input:search",
+   "title": "Поиск по имени, @нику или телефону",
+   "depth": 0
+  },
+  "control:cwChat": {
+   "kind": "control",
+   "where": "s-chatwarmup",
+   "control": "input:text",
+   "title": "Чат: @username, t.me/… или ID — можно несколько через пробел",
+   "depth": 0
+  },
+  "control:cwEInt": {
+   "kind": "control",
+   "where": "js:cwOpenEdit",
+   "control": "select",
+   "depth": 3
+  },
+  "control:cwEMode": {
+   "kind": "control",
+   "where": "js:cwOpenEdit",
+   "control": "select",
+   "depth": 3
+  },
+  "control:cwETopics": {
+   "kind": "control",
+   "where": "js:cwOpenEdit",
+   "control": "input:text",
+   "title": "пусто — любые",
+   "depth": 3
+  },
+  "control:cwTopics": {
+   "kind": "control",
+   "where": "s-chatwarmup",
+   "control": "input:text",
+   "title": "Темы через запятую (пусто = любые)",
+   "depth": 0
+  },
+  "control:daDelay": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "input:number",
+   "title": "Задержка между сообщениями, сек. 1 — максимально быстро (выш",
+   "depth": 2
+  },
+  "control:daPerAcc": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "input:number",
+   "title": "авто",
+   "depth": 2
+  },
+  "control:daText": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "textarea",
+   "title": "Привет|Здравствуйте}}! Текст сообщения…",
+   "depth": 2
+  },
+  "control:daUsers": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "textarea",
+   "title": "user1, @user2, @user3",
+   "depth": 2
+  },
+  "control:dealContact": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "username или имя"
+  },
+  "control:dealCurrency": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:dealNotes": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Необязательно"
+  },
+  "control:dealStage": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:dealTitle": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Продажа подписки"
+  },
+  "control:dealValue": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number"
+  },
+  "control:diBaseQ": {
+   "kind": "control",
+   "where": "js:_diBaseHtml",
+   "control": "input:search",
+   "title": "Имя или источник согласия",
+   "depth": 4
+  },
+  "control:diBaseQ@js:_diModule": {
+   "kind": "control",
+   "where": "js:_diModule",
+   "control": "input:search",
+   "title": "Имя или источник согласия",
+   "depth": 3
+  },
+  "control:diChannel": {
+   "kind": "control",
+   "where": "js:_diChannelsHtml",
+   "control": "select",
+   "title": "Куда пригласить",
+   "depth": 4
+  },
+  "control:diChannel@js:_diModule": {
+   "kind": "control",
+   "where": "js:_diModule",
+   "control": "select",
+   "title": "Куда пригласить",
+   "depth": 3
+  },
+  "control:diRepeatNote": {
+   "kind": "control",
+   "where": "js:_diModule",
+   "control": "textarea",
+   "title": "Почему можно пригласить ещё раз",
+   "depth": 3
+  },
+  "control:diRepeatNote@js:_diOneRender": {
+   "kind": "control",
+   "where": "js:_diOneRender",
+   "control": "textarea",
+   "title": "Почему можно пригласить ещё раз",
+   "depth": 4
+  },
+  "control:dk-card-cur": {
+   "kind": "control",
+   "where": "js:dkOpenCard",
+   "control": "select",
+   "title": "Валюта",
+   "depth": 4
+  },
+  "control:dk-card-value": {
+   "kind": "control",
+   "where": "js:dkOpenCard",
+   "control": "input:number",
+   "title": "Сумма сделки",
+   "depth": 4
+  },
+  "control:dkHistNote": {
+   "kind": "control",
+   "where": "js:dkDealHistory",
+   "control": "textarea",
+   "title": "Заметка к сделке",
+   "depth": 5
+  },
+  "control:dkQ": {
+   "kind": "control",
+   "where": "js:_dkScreen",
+   "control": "input:search",
+   "title": "Имя, компания, @ник или сделка",
+   "depth": 2
+  },
+  "control:dlName": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Реклама ВК"
+  },
+  "control:dlParam": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "vk_ad_june"
+  },
+  "control:ec-bot": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "select",
+   "depth": 1
+  },
+  "control:ec-name": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "input:text",
+   "title": "Тест приветствия",
+   "depth": 1
+  },
+  "control:ec-type": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "select",
+   "depth": 1
+  },
+  "control:ec-va-name": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "input:text",
+   "depth": 1
+  },
+  "control:ec-va-text": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "textarea",
+   "title": "Привет! 👋",
+   "depth": 1
+  },
+  "control:ec-vb-name": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "input:text",
+   "depth": 1
+  },
+  "control:ec-vb-text": {
+   "kind": "control",
+   "where": "s-experiments",
+   "control": "textarea",
+   "title": "Добро пожаловать! 🎉",
+   "depth": 1
+  },
+  "control:eco-desc": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Краткое описание…",
+   "depth": 0
+  },
+  "control:eco-name": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Моя экосистема",
+   "depth": 0
+  },
+  "control:eco-region": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "RU, EU, GLOBAL…",
+   "depth": 0
+  },
+  "control:eco-type": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:ecoAutoManage": {
+   "kind": "control",
+   "where": "js:openEcoDetail",
+   "control": "input:checkbox",
+   "title": "Вести экосистему самостоятельно",
+   "depth": 2
+  },
+  "control:edCta": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "input:number",
+   "title": "Призывов, не больше",
+   "depth": 2
+  },
+  "control:edDup": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "select",
+   "title": "Порог совпадения текста",
+   "depth": 2
+  },
+  "control:edEmoji": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "input:number",
+   "title": "Эмодзи, не больше",
+   "depth": 2
+  },
+  "control:edMax": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "input:number",
+   "title": "Длина до",
+   "depth": 2
+  },
+  "control:edMin": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "input:number",
+   "title": "Длина от",
+   "depth": 2
+  },
+  "control:edMode": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "select",
+   "title": "Что редактор делает с браком",
+   "depth": 2
+  },
+  "control:edOpenings": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "textarea",
+   "title": "Запрещённые начала поста",
+   "depth": 2
+  },
+  "control:edPillars": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "textarea",
+   "title": "Рубрика и её вес",
+   "depth": 2
+  },
+  "control:edTry": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "textarea",
+   "title": "Текст поста",
+   "depth": 2
+  },
+  "control:edWords": {
+   "kind": "control",
+   "where": "js:_edRender",
+   "control": "textarea",
+   "title": "Запрещённые слова",
+   "depth": 2
+  },
+  "control:ef-birthday": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input:date",
+   "depth": 4
+  },
+  "control:ef-company": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-emails": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-first": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-last": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-notes": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "textarea",
+   "depth": 4
+  },
+  "control:ef-phones": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-position": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-tags": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-username": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:ef-websites": {
+   "kind": "control",
+   "where": "js:loadEditForm",
+   "control": "input",
+   "depth": 4
+  },
+  "control:entAnTarget": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "username, t.me/… или ID"
+  },
+  "control:eoOnlyBig": {
+   "kind": "control",
+   "where": "js:openEcoOverlaps",
+   "control": "input:checkbox",
+   "title": "Только заметные (от ' + _EO_BIG + '%)",
+   "depth": 3
+  },
+  "control:errRepText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Опишите ошибку подробно…"
+  },
+  "control:f_account_chats": {
+   "kind": "control",
+   "where": "js:_spAccountSection",
+   "control": "textarea",
+   "title": "имя_группы&#10;https://t.me/имя&#10;-1001234567890",
+   "depth": 3
+  },
+  "control:f_account_id": {
+   "kind": "control",
+   "where": "js:_spAccountSection",
+   "control": "select",
+   "depth": 3,
+   "retired": "Выпадающий список заменён галочками: менеджеру продаж можно отметить несколько аккаунтов. PR #1134 (26.12.2026), влит владельцем; функция расширена, не убрана."
+  },
+  "control:f_bot_id": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "select",
+   "depth": 2,
+   "retired": "Выпадающий список заменён галочками: менеджеру продаж можно отметить несколько ботов. PR #1134 (26.12.2026), влит владельцем; функция расширена, не убрана."
+  },
+  "control:f_work_end": {
+   "kind": "control",
+   "where": "js:_spField",
+   "control": "input:time",
+   "title": "Конец работы",
+   "depth": 3
+  },
+  "control:f_work_start": {
+   "kind": "control",
+   "where": "js:_spField",
+   "control": "input:time",
+   "title": "Начало работы",
+   "depth": 3
+  },
+  "control:faQuery": {
+   "kind": "control",
+   "where": "s-findall",
+   "control": "input:search",
+   "title": "Название, @имя или ссылка t.me",
+   "depth": 0
+  },
+  "control:farm-c-ava": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "input:checkbox",
+   "title": "Аватар",
+   "depth": 2
+  },
+  "control:farm-c-desc": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "textarea",
+   "title": "Описание ресурсов (255, бот: 512)",
+   "depth": 2
+  },
+  "control:farm-c-disc": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "input:checkbox",
+   "title": "Группа обсуждения к каналу",
+   "depth": 2
+  },
+  "control:farm-c-info": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "input",
+   "title": "Краткая информация о боте (120)",
+   "depth": 2
+  },
+  "control:farm-c-kind": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "select",
+   "depth": 2
+  },
+  "control:farm-c-prof": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "select",
+   "depth": 2
+  },
+  "control:farm-c-pub": {
+   "kind": "control",
+   "where": "js:_farmCreate",
+   "control": "input:checkbox",
+   "title": "Публичный адрес канала или группы",
+   "depth": 2
+  },
+  "control:farm-f-age": {
+   "kind": "control",
+   "where": "js:_farmFilters",
+   "control": "input:number",
+   "title": "Возраст от, дн.",
+   "depth": 3
+  },
+  "control:farm-f-q": {
+   "kind": "control",
+   "where": "js:_farmFilters",
+   "control": "input:search",
+   "title": "Название, @ник, кому",
+   "depth": 3
+  },
+  "control:farm-o-age": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "input:number",
+   "title": "Возраст от, дней",
+   "depth": 2
+  },
+  "control:farm-o-cap": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "input:number",
+   "title": "Лимит на получателя",
+   "depth": 2
+  },
+  "control:farm-o-fill": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "input:checkbox",
+   "title": "Дособирать по готовности",
+   "depth": 2
+  },
+  "control:farm-o-kind": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "select",
+   "depth": 2
+  },
+  "control:farm-o-pace": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "select",
+   "depth": 2
+  },
+  "control:farm-o-qty": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "input:number",
+   "title": "Сколько нужно",
+   "depth": 2
+  },
+  "control:farm-o-rcp": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "textarea",
+   "title": "ники или t.me, по одному в строке",
+   "depth": 2
+  },
+  "control:farm-o-ready": {
+   "kind": "control",
+   "where": "js:_farmOrders",
+   "control": "input:checkbox",
+   "title": "Только готовые: доступны, права есть, всё как задано",
+   "depth": 2
+  },
+  "control:farm-p-act": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "select",
+   "depth": 2
+  },
+  "control:farm-p-backup": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "input:checkbox",
+   "title": "Требовать резервного администратора",
+   "depth": 2
+  },
+  "control:farm-p-lang": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "select",
+   "title": "Язык публикаций",
+   "depth": 2
+  },
+  "control:farm-p-name": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "input",
+   "title": "Название профиля",
+   "depth": 2
+  },
+  "control:farm-p-preset": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "select",
+   "depth": 2
+  },
+  "control:farm-p-prompt": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "textarea",
+   "title": "Тон, формат, рубрики",
+   "depth": 2
+  },
+  "control:farm-p-purpose": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "select",
+   "title": "Назначение",
+   "depth": 2
+  },
+  "control:farm-p-sched": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "input:range",
+   "title": "Отложенные публикации: ' + _farmSchedLabel(p.schedule_days |",
+   "depth": 2
+  },
+  "control:farm-p-share": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "input:range",
+   "title": "Доля постов от ИИ: ' + (p.ai_share) + '% ' + '",
+   "depth": 2
+  },
+  "control:farm-p-topic": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "input",
+   "title": "Тема ресурсов",
+   "depth": 2
+  },
+  "control:farm-p-tpl": {
+   "kind": "control",
+   "where": "js:_farmContent",
+   "control": "textarea",
+   "title": "Заготовки через строку ---; варианты {а|б}.",
+   "depth": 2
+  },
+  "control:fcDigits": {
+   "kind": "control",
+   "where": "s-gsearch",
+   "control": "select",
+   "depth": 1
+  },
+  "control:fcName": {
+   "kind": "control",
+   "where": "s-gsearch",
+   "control": "input:text",
+   "title": "Например: Oracle",
+   "depth": 1
+  },
+  "control:fcPrefix": {
+   "kind": "control",
+   "where": "s-gsearch",
+   "control": "input:text",
+   "title": "Например: Smile",
+   "depth": 1
+  },
+  "control:fcTitle": {
+   "kind": "control",
+   "where": "s-foldercompose",
+   "control": "input:text",
+   "title": "напр. Крипта",
+   "depth": 1
+  },
+  "control:fg_minutes": {
+   "kind": "control",
+   "where": "js:_fgRender",
+   "control": "input:number",
+   "title": "минут",
+   "depth": 5
+  },
+  "control:fg_rbu": {
+   "kind": "control",
+   "where": "js:_fgRender",
+   "control": "input:checkbox",
+   "depth": 5
+  },
+  "control:fg_rbu_blank": {
+   "kind": "control",
+   "where": "js:_fgRender",
+   "control": "input:checkbox",
+   "depth": 5
+  },
+  "control:fg_threshold": {
+   "kind": "control",
+   "where": "js:_fgRender",
+   "control": "input:number",
+   "depth": 5
+  },
+  "control:flwF__name": {
+   "kind": "control",
+   "where": "js:_flwApi",
+   "control": "input",
+   "title": "esc(sp.label)}",
+   "depth": 1
+  },
+  "control:flwF__name@js:flwNodeSheet": {
+   "kind": "control",
+   "where": "js:flwNodeSheet",
+   "control": "input",
+   "title": "esc(sp.label)}",
+   "depth": 2
+  },
+  "control:fnKw": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Например: цена, помощь, купить"
+  },
+  "control:fnMsg": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Текст первого сообщения…"
+  },
+  "control:fnName": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Онбординг новых пользователей"
+  },
+  "control:fnTrigger": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:fsCamo": {
+   "kind": "control",
+   "where": "js:_accSafetyEnsure",
+   "control": "input:checkbox",
+   "depth": 3
+  },
+  "control:fsCareful": {
+   "kind": "control",
+   "where": "js:_accSafetyEnsure",
+   "control": "input:checkbox",
+   "depth": 3
+  },
+  "control:fsDelay": {
+   "kind": "control",
+   "where": "js:buildFunnelDetail",
+   "control": "select",
+   "depth": 3
+  },
+  "control:fsDmCap": {
+   "kind": "control",
+   "where": "js:_accSafetyEnsure",
+   "control": "input:number",
+   "title": "0 — без потолка",
+   "depth": 3
+  },
+  "control:fsRadar": {
+   "kind": "control",
+   "where": "js:_accSafetyEnsure",
+   "control": "input:checkbox",
+   "depth": 3
+  },
+  "control:fsText": {
+   "kind": "control",
+   "where": "js:buildFunnelDetail",
+   "control": "textarea",
+   "title": "Текст следующего сообщения…",
+   "depth": 3
+  },
+  "control:fsWarm": {
+   "kind": "control",
+   "where": "js:_accSafetyEnsure",
+   "control": "input:checkbox",
+   "depth": 3
+  },
+  "control:gaAccount": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:gaText": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "textarea",
+   "title": "Привет|Здравствуйте}}! Текст объявления…",
+   "depth": 2
+  },
+  "control:gc-account": {
+   "kind": "control",
+   "where": "s-ghostdetail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:gc-all": {
+   "kind": "control",
+   "where": "s-ghostdetail",
+   "control": "input:checkbox",
+   "title": "На все рабочие аккаунты без призрака С этими настройками. У ",
+   "depth": 1
+  },
+  "control:gc-cap": {
+   "kind": "control",
+   "where": "s-ghostdetail",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:gc-end": {
+   "kind": "control",
+   "where": "s-ghostdetail",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:gc-personality": {
+   "kind": "control",
+   "where": "s-ghostdetail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:gc-start": {
+   "kind": "control",
+   "where": "s-ghostdetail",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:goAsk": {
+   "kind": "control",
+   "where": "js:goCheck",
+   "control": "textarea",
+   "title": "Почему часть ресурсов не готова?"
+  },
+  "control:goCities": {
+   "kind": "control",
+   "where": "js:goCityText",
+   "control": "textarea",
+   "title": "Список городов"
+  },
+  "control:goValue": {
+   "kind": "control",
+   "where": "js:goSetting",
+   "control": "select",
+   "title": "f.title}"
+  },
+  "control:gpAsset": {
+   "kind": "control",
+   "where": "s-growthhub",
+   "control": "select",
+   "depth": 1
+  },
+  "control:gpAssetType": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "select",
+   "title": "Тип актива *",
+   "depth": 1
+  },
+  "control:gpAvatarStyle": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:gpBotSuffix": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "select",
+   "title": "Окончание @ бота Слитно: …bot С подчёркиванием: …_bot",
+   "depth": 1
+  },
+  "control:gpCustomCities": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "textarea",
+   "title": "Список городов",
+   "depth": 1
+  },
+  "control:gpDays": {
+   "kind": "control",
+   "where": "s-growthhub",
+   "control": "select",
+   "depth": 1
+  },
+  "control:gpDescription": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "textarea",
+   "title": "Новости|Вести} {{CITY_NAME}} — погода, транспорт, события",
+   "depth": 1
+  },
+  "control:gpEngageCount": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:gpExactUname": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:checkbox",
+   "title": "Точный @ без замен: {{INDEX:02}} → 01",
+   "depth": 1
+  },
+  "control:gpFilter_max_population": {
+   "kind": "control",
+   "where": "js:gpGeoRenderFilters",
+   "control": "input:number",
+   "title": "Население до",
+   "depth": 3
+  },
+  "control:gpFilter_min_population": {
+   "kind": "control",
+   "where": "js:gpGeoRenderFilters",
+   "control": "input:number",
+   "title": "Население от",
+   "depth": 3
+  },
+  "control:gpFilter_q": {
+   "kind": "control",
+   "where": "js:gpGeoRenderFilters",
+   "control": "input",
+   "title": "Поиск по названию",
+   "depth": 3
+  },
+  "control:gpFilter_sort": {
+   "kind": "control",
+   "where": "js:gpGeoRenderFilters",
+   "control": "select",
+   "title": "Порядок По населению По названию",
+   "depth": 3
+  },
+  "control:gpFirstPost": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "textarea",
+   "title": "Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитес",
+   "depth": 1
+  },
+  "control:gpGeoPreset": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "select",
+   "title": "Где будет сеть",
+   "depth": 1
+  },
+  "control:gpGeoSelectedSearch": {
+   "kind": "control",
+   "where": "js:gpGeoRenderSelected",
+   "control": "input:search",
+   "title": "Поиск в черновике",
+   "depth": 3
+  },
+  "control:gpGeoTake": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:number",
+   "title": "Сколько городов выбрать",
+   "depth": 1
+  },
+  "control:gpNamePattern": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:text",
+   "title": "Новости {{CITY_NAME}}",
+   "depth": 1
+  },
+  "control:gpPerCity": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:number",
+   "title": "Ресурсов на город",
+   "depth": 1
+  },
+  "control:gpPinFirst": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:checkbox",
+   "title": "Закрепить первый пост",
+   "depth": 1
+  },
+  "control:gpRefCity": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:text",
+   "title": "Город в образце: Москва / moscow",
+   "depth": 1
+  },
+  "control:gpRefName": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:text",
+   "title": "Название-образец: Новости Москва",
+   "depth": 1
+  },
+  "control:gpRefUsername": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:text",
+   "title": "Username-образец: novosti_moscow",
+   "depth": 1
+  },
+  "control:gpSeedCount": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:gpSeoPermute": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:checkbox",
+   "title": "SEO: перестановка ключей",
+   "depth": 1
+  },
+  "control:gpShortDesc": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:text",
+   "title": "Помощник|Бот} {{CITY_NAME}}",
+   "depth": 1
+  },
+  "control:gpTarget": {
+   "kind": "control",
+   "where": "s-growthhub",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:gpUsernamePattern": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:text",
+   "title": "novosti_{{CITY_SLUG}}",
+   "depth": 1
+  },
+  "control:gpVaContact": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input",
+   "title": "Куда вести аудиторию: @профиль или ссылка",
+   "depth": 1
+  },
+  "control:gpVaEnabled": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:checkbox",
+   "title": "Подключать к каждому созданному каналу",
+   "depth": 1
+  },
+  "control:gpVaMode": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:gpVaPosts": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input:number",
+   "title": "Публикаций в день",
+   "depth": 1
+  },
+  "control:gpVaTopic": {
+   "kind": "control",
+   "where": "s-gpdetail",
+   "control": "input",
+   "title": "Тематика, например: новости города",
+   "depth": 1
+  },
+  "control:growthAccCount": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:growthExclude": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:text",
+   "title": "например: барахолка, вакансии, обмен",
+   "depth": 0
+  },
+  "control:growthGeo": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:text",
+   "title": "например: Москва",
+   "depth": 0
+  },
+  "control:growthKeywords": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "textarea",
+   "title": "фитнес москва&#10;тренировки чат",
+   "depth": 0
+  },
+  "control:growthMaxMembers": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:growthMinMembers": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:growthNiche": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "input:text",
+   "title": "например: фитнес, ремонт квартир, крипта",
+   "depth": 0
+  },
+  "control:growthPromo": {
+   "kind": "control",
+   "where": "s-growth",
+   "control": "textarea",
+   "title": "Текст, который будет опубликован в группах…",
+   "depth": 0
+  },
+  "control:gsQuery": {
+   "kind": "control",
+   "where": "s-gsearch",
+   "control": "input",
+   "title": "Например: доставка москва",
+   "depth": 1
+  },
+  "control:gtRecipient": {
+   "kind": "control",
+   "where": "s-gifttransfer",
+   "control": "input:text",
+   "title": "username получателя",
+   "depth": 2
+  },
+  "control:guard-stopwords": {
+   "kind": "control",
+   "where": "js:_guardDetail",
+   "control": "textarea",
+   "title": "каждое слово с новой строки",
+   "depth": 3
+  },
+  "control:guard-welcome_text": {
+   "kind": "control",
+   "where": "js:_guardDetail",
+   "control": "textarea",
+   "title": "Привет! Правила чата…",
+   "depth": 3
+  },
+  "control:hmNewCompute": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "input:checkbox",
+   "title": "Разрешить вычисления на моём устройстве",
+   "depth": 3
+  },
+  "control:hmNewDesc": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "textarea",
+   "title": "Что входит: диски, трафик, доступ",
+   "depth": 3
+  },
+  "control:hmNewKind": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "select",
+   "depth": 3
+  },
+  "control:hmNewPeriod": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "select",
+   "depth": 3
+  },
+  "control:hmNewPrice": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "input:number",
+   "title": "Цена, $",
+   "depth": 3
+  },
+  "control:hmNewRegion": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "input",
+   "title": "Регион: Германия, Москва…",
+   "depth": 3
+  },
+  "control:hmNewTitle": {
+   "kind": "control",
+   "where": "js:_hmNewForm",
+   "control": "input",
+   "title": "Название: «Сервер 4 ядра, Германия»",
+   "depth": 3
+  },
+  "control:hmPriceInp": {
+   "kind": "control",
+   "where": "js:_hmAdmin",
+   "control": "input:number",
+   "depth": 3
+  },
+  "control:iaSearch": {
+   "kind": "control",
+   "where": "s-infraaudit",
+   "control": "input",
+   "title": "Поиск: аккаунт, объект, текст ошибки",
+   "depth": 2
+  },
+  "control:ibReplyText": {
+   "kind": "control",
+   "where": "js:openInboxThread",
+   "control": "textarea",
+   "title": "Ответ через бота… (Ctrl+Enter — отправить)",
+   "depth": 1
+  },
+  "control:ibSearch": {
+   "kind": "control",
+   "where": "js:openInbox",
+   "control": "input:search",
+   "title": "Имя, ник или текст",
+   "depth": 0
+  },
+  "control:ig-crm-apptoken": {
+   "kind": "control",
+   "where": "js:_igRenderCrm",
+   "control": "input",
+   "title": "c.inbound_secret_set ? 'токен сохранён — вставьте новый, что",
+   "depth": 4
+  },
+  "control:ig-crm-domain": {
+   "kind": "control",
+   "where": "js:igNewCrm",
+   "control": "input",
+   "title": "mycompany.amocrm.ru",
+   "depth": 3
+  },
+  "control:ig-crm-pipe": {
+   "kind": "control",
+   "where": "js:_igRenderCrm",
+   "control": "select",
+   "depth": 4
+  },
+  "control:ig-crm-token": {
+   "kind": "control",
+   "where": "js:igNewCrm",
+   "control": "textarea",
+   "title": "eyJ0eXAiOiJKV1Qi…",
+   "depth": 3
+  },
+  "control:ig-crm-url": {
+   "kind": "control",
+   "where": "js:igNewCrm",
+   "control": "input:url",
+   "title": "https://portal.bitrix24.ru/rest/1/abc123/",
+   "depth": 3
+  },
+  "control:ig-ds": {
+   "kind": "control",
+   "where": "js:_igRender",
+   "control": "select",
+   "depth": 2
+  },
+  "control:ig-sa": {
+   "kind": "control",
+   "where": "js:_igRender",
+   "control": "textarea",
+   "title": "quot;type&quot;: &quot;service_account&quot;, …}",
+   "depth": 2
+  },
+  "control:ig-sheet": {
+   "kind": "control",
+   "where": "js:_igRender",
+   "control": "input:url",
+   "title": "https://docs.google.com/spreadsheets/d/…",
+   "depth": 2
+  },
+  "control:ig-wh-name": {
+   "kind": "control",
+   "where": "js:igNewWebhook",
+   "control": "input",
+   "title": "Например: CRM",
+   "depth": 3
+  },
+  "control:ig-wh-sheet": {
+   "kind": "control",
+   "where": "js:igNewWebhook",
+   "control": "input:url",
+   "title": "https://docs.google.com/spreadsheets/d/…",
+   "depth": 3
+  },
+  "control:ig-wh-tab": {
+   "kind": "control",
+   "where": "js:igNewWebhook",
+   "control": "input",
+   "depth": 3
+  },
+  "control:ig-wh-url": {
+   "kind": "control",
+   "where": "js:igNewWebhook",
+   "control": "input:url",
+   "title": "https://example.com/hooks/infragram",
+   "depth": 3
+  },
+  "control:igAccountFilter": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "select",
+   "title": "Аккаунт",
+   "depth": 0
+  },
+  "control:igCampaignSchedule": {
+   "kind": "control",
+   "where": "js:igCampaignFormExtras",
+   "control": "input",
+   "title": "Когда отправить · время устройства",
+   "depth": 1
+  },
+  "control:igCampaignTemplate": {
+   "kind": "control",
+   "where": "js:igCampaignFormExtras",
+   "control": "select",
+   "title": "Текст или шаблон",
+   "depth": 1
+  },
+  "control:igCampaignText": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "textarea",
+   "title": "Текст сообщения",
+   "depth": 0
+  },
+  "control:igContactAccount": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "select",
+   "title": "Ваш аккаунт",
+   "depth": 0
+  },
+  "control:igContactFollowup": {
+   "kind": "control",
+   "where": "js:igCrmContactFields",
+   "control": "input",
+   "title": "Следующий контакт · время устройства",
+   "depth": 3
+  },
+  "control:igContactName": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "input",
+   "title": "Имя",
+   "depth": 0
+  },
+  "control:igContactNote": {
+   "kind": "control",
+   "where": "js:igOpenThread",
+   "control": "textarea",
+   "title": "Заметка",
+   "depth": 2
+  },
+  "control:igContactPeerName": {
+   "kind": "control",
+   "where": "js:igCrmContactFields",
+   "control": "input",
+   "title": "Имя контакта",
+   "depth": 3
+  },
+  "control:igContactPriority": {
+   "kind": "control",
+   "where": "js:igCrmContactFields",
+   "control": "select",
+   "title": "Приоритет",
+   "depth": 3
+  },
+  "control:igContactStage": {
+   "kind": "control",
+   "where": "js:igOpenThread",
+   "control": "select",
+   "title": "Этап",
+   "depth": 2
+  },
+  "control:igContactTags": {
+   "kind": "control",
+   "where": "js:igOpenThread",
+   "control": "input",
+   "title": "Теги через запятую",
+   "depth": 2
+  },
+  "control:igContactUsername": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "input",
+   "title": "Ник контакта",
+   "depth": 0
+  },
+  "control:igCrmAccount": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Аккаунт",
+   "depth": 1
+  },
+  "control:igCrmBulkAction": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Действие",
+   "depth": 1
+  },
+  "control:igCrmBulkValue": {
+   "kind": "control",
+   "where": "js:igCrmBulkFields",
+   "control": "select",
+   "title": "Этап",
+   "depth": 2
+  },
+  "control:igCrmCsv": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "textarea",
+   "title": "Содержимое CSV",
+   "depth": 1
+  },
+  "control:igCrmImportAccount": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Аккаунт для импорта",
+   "depth": 1
+  },
+  "control:igCrmOptout": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Исключение из сообщений",
+   "depth": 1
+  },
+  "control:igCrmOverdue": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Следующий контакт",
+   "depth": 1
+  },
+  "control:igCrmPriority": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Приоритет",
+   "depth": 1
+  },
+  "control:igCrmSearch": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "input",
+   "title": "Поиск по имени, нику и заметке",
+   "depth": 1
+  },
+  "control:igCrmSegmentName": {
+   "kind": "control",
+   "where": "js:igCrmLoadSegments",
+   "control": "input",
+   "title": "Название для применённых фильтров",
+   "depth": 2
+  },
+  "control:igCrmSegmentSelect": {
+   "kind": "control",
+   "where": "js:igCrmLoadSegments",
+   "control": "select",
+   "title": "Сохранённый набор фильтров",
+   "depth": 2
+  },
+  "control:igCrmStage": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Этап",
+   "depth": 1
+  },
+  "control:igCrmTag": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "input",
+   "title": "Тег",
+   "depth": 1
+  },
+  "control:igCrmUnread": {
+   "kind": "control",
+   "where": "js:openInstagramCrm",
+   "control": "select",
+   "title": "Сообщения",
+   "depth": 1
+  },
+  "control:igKind": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "select",
+   "title": "Тип аккаунта",
+   "depth": 0
+  },
+  "control:igMediaType": {
+   "kind": "control",
+   "where": "js:igMediaForm",
+   "control": "select",
+   "title": "Вложение",
+   "depth": 3
+  },
+  "control:igMediaUrl": {
+   "kind": "control",
+   "where": "js:igMediaForm",
+   "control": "input:url",
+   "title": "Прямая ссылка на файл",
+   "depth": 3
+  },
+  "control:igOptedOut": {
+   "kind": "control",
+   "where": "js:igOpenThread",
+   "control": "input:checkbox",
+   "title": "Не отправлять сообщения этому контакту",
+   "depth": 2
+  },
+  "control:igQuickReplyTemplate": {
+   "kind": "control",
+   "where": "js:igQuickReplyForm",
+   "control": "select",
+   "title": "Сохранённый ответ",
+   "depth": 3
+  },
+  "control:igReplyText": {
+   "kind": "control",
+   "where": "js:igOpenThread",
+   "control": "textarea",
+   "title": "Сообщение",
+   "depth": 2
+  },
+  "control:igSearch": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "input",
+   "title": "Поиск контакта",
+   "depth": 0
+  },
+  "control:igStageFilter": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "select",
+   "title": "Этап CRM",
+   "depth": 0
+  },
+  "control:igTemplateName": {
+   "kind": "control",
+   "where": "js:openInstagramTemplates",
+   "control": "input",
+   "title": "Название",
+   "depth": 1
+  },
+  "control:igTemplatePreviewSelect": {
+   "kind": "control",
+   "where": "js:openInstagramTemplates",
+   "control": "select",
+   "title": "Шаблон",
+   "depth": 1
+  },
+  "control:igTemplatePreviewThread": {
+   "kind": "control",
+   "where": "js:openInstagramTemplates",
+   "control": "input:number",
+   "title": "Номер контакта Instagram",
+   "depth": 1
+  },
+  "control:igTemplateText": {
+   "kind": "control",
+   "where": "js:openInstagramTemplates",
+   "control": "textarea",
+   "title": "Текст",
+   "depth": 1
+  },
+  "control:igToken": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "input:password",
+   "title": "Токен доступа Meta",
+   "depth": 0
+  },
+  "control:igUsername": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "input",
+   "title": "Имя пользователя Instagram",
+   "depth": 0
+  },
+  "control:igWaiting": {
+   "kind": "control",
+   "where": "js:openInstagram",
+   "control": "input:checkbox",
+   "title": "Только непрочитанные",
+   "depth": 0
+  },
+  "control:intNotify": {
+   "kind": "control",
+   "where": "s-intent",
+   "control": "input:checkbox",
+   "title": "Уведомлять в ЛС при срабатывании",
+   "depth": 1
+  },
+  "control:intPhrase": {
+   "kind": "control",
+   "where": "s-intent",
+   "control": "input:text",
+   "title": "Фраза (напр. «цена», «купить»)",
+   "depth": 1
+  },
+  "control:intStage": {
+   "kind": "control",
+   "where": "s-intent",
+   "control": "select",
+   "depth": 1
+  },
+  "control:intTag": {
+   "kind": "control",
+   "where": "s-intent",
+   "control": "input:text",
+   "title": "тег",
+   "depth": 1
+  },
+  "control:intentPlanInput": {
+   "kind": "control",
+   "where": "s-growthhub",
+   "control": "textarea",
+   "title": "Напр.: хочу каналы по европейским столицам",
+   "depth": 1
+  },
+  "control:invDaughterGroups": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Мать-Дочка (инвайт через одноразовую группу)",
+   "depth": 0
+  },
+  "control:invFltActive": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "активные",
+   "depth": 0
+  },
+  "control:invFltNotBot": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "не боты",
+   "depth": 0
+  },
+  "control:invFltPremium": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "premium",
+   "depth": 0
+  },
+  "control:invFltUsername": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "только с @username",
+   "depth": 0
+  },
+  "control:invOptoutInput": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "username, ID или +79991234567 — по одному на строку",
+   "depth": 0
+  },
+  "control:invOptoutReason": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input",
+   "title": "Причина (необязательно)",
+   "depth": 0
+  },
+  "control:invOverflow": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Переливать в каналы из резерва",
+   "depth": 0
+  },
+  "control:invPerChannelLimit": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:number",
+   "title": "например, 190",
+   "depth": 0
+  },
+  "control:invSafeMode": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Безопасный режим (умный темп по чату)",
+   "depth": 0
+  },
+  "control:invSetupAbout": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "Описание, которое получит каждый канал цепочки",
+   "depth": 0
+  },
+  "control:invSetupMain": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "оформить так же и главный канал",
+   "depth": 0
+  },
+  "control:invSetupPost": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "Первый пост, который увидят приглашённые",
+   "depth": 0
+  },
+  "control:invShowcase": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Витрина (пускать в канал волнами)",
+   "depth": 0
+  },
+  "control:ipv6Subnet": {
+   "kind": "control",
+   "where": "s-proxies",
+   "control": "input:text",
+   "title": "2a01:4f8:abcd::/64",
+   "depth": 0
+  },
+  "control:it-intent": {
+   "kind": "control",
+   "where": "js:instagramToolsMode",
+   "control": "select",
+   "title": "Задача ответа",
+   "depth": 1
+  },
+  "control:it-keywords": {
+   "kind": "control",
+   "where": "js:instagramToolsMode",
+   "control": "input",
+   "title": "Ключевые слова через запятую (необязательно)",
+   "depth": 1
+  },
+  "control:it-target": {
+   "kind": "control",
+   "where": "js:instagramToolsMode",
+   "control": "input:number",
+   "title": "Целевая длительность, секунд",
+   "depth": 1
+  },
+  "control:it-text": {
+   "kind": "control",
+   "where": "js:instagramToolsMode",
+   "control": "textarea",
+   "title": "Текст",
+   "depth": 1
+  },
+  "control:it-username": {
+   "kind": "control",
+   "where": "js:instagramToolsMode",
+   "control": "input",
+   "title": "Ник бренда без адреса сайта",
+   "depth": 1
+  },
+  "control:it-wpm": {
+   "kind": "control",
+   "where": "js:instagramToolsMode",
+   "control": "input:number",
+   "title": "Темп речи, слов в минуту",
+   "depth": 1
+  },
+  "control:kwAcc": {
+   "kind": "control",
+   "where": "js:_kwModalEnsure",
+   "control": "select",
+   "depth": 2
+  },
+  "control:kwChat": {
+   "kind": "control",
+   "where": "js:_kwModalEnsure",
+   "control": "input:text",
+   "title": "chatname, t.me/chatname или -1001234567890",
+   "depth": 2
+  },
+  "control:kwWords": {
+   "kind": "control",
+   "where": "js:_kwModalEnsure",
+   "control": "input:text",
+   "title": "ищу подрядчика, нужен бот, посоветуйте",
+   "depth": 2
+  },
+  "control:lab-after": {
+   "kind": "control",
+   "where": "js:_labBuild",
+   "control": "input",
+   "title": "Выпустить не раньше",
+   "depth": 5
+  },
+  "control:lab-after@js:_labDraftHtml": {
+   "kind": "control",
+   "where": "js:_labDraftHtml",
+   "control": "input",
+   "title": "Выпустить не раньше",
+   "depth": 6
+  },
+  "control:lab-ref": {
+   "kind": "control",
+   "where": "js:_labBuild",
+   "control": "select",
+   "title": "Куда '+d.targets.map(t=>' '+UI.esc(t.title)+' ').join('')+'",
+   "depth": 5
+  },
+  "control:lab-ref@js:_labDraftHtml": {
+   "kind": "control",
+   "where": "js:_labDraftHtml",
+   "control": "select",
+   "title": "Куда '+d.targets.map(t=>' '+UI.esc(t.title)+' ').join('')+'",
+   "depth": 6
+  },
+  "control:lab-step": {
+   "kind": "control",
+   "where": "js:_labBuild",
+   "control": "input:number",
+   "title": "Шаг плана, дней '+ ' Несколько текстов через строку --- стан",
+   "depth": 5
+  },
+  "control:lab-step@js:_labDraftHtml": {
+   "kind": "control",
+   "where": "js:_labDraftHtml",
+   "control": "input:number",
+   "title": "Шаг плана, дней '+ ' Несколько текстов через строку --- стан",
+   "depth": 6
+  },
+  "control:lab-text": {
+   "kind": "control",
+   "where": "js:_labBuild",
+   "control": "textarea",
+   "title": "Текст '+UI.esc(d.body)+'",
+   "depth": 5
+  },
+  "control:lab-text@js:_labDraftHtml": {
+   "kind": "control",
+   "where": "js:_labDraftHtml",
+   "control": "textarea",
+   "title": "Текст '+UI.esc(d.body)+'",
+   "depth": 6
+  },
+  "control:ldTplBody": {
+   "kind": "control",
+   "where": "js:_ldRender",
+   "control": "textarea",
+   "title": "Текст сообщения человеку",
+   "depth": 3
+  },
+  "control:ldTplTitle": {
+   "kind": "control",
+   "where": "js:_ldRender",
+   "control": "input",
+   "title": "Название кнопки (необязательно)",
+   "depth": 3
+  },
+  "control:lnkCode": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "link",
+   "depth": 0
+  },
+  "control:lnkExpires": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "depth": 0
+  },
+  "control:lnkQr": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input:checkbox",
+   "title": "Сгенерировать QR-код",
+   "depth": 0
+  },
+  "control:lnkSearch": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "Код, название, адрес или тег",
+   "depth": 0
+  },
+  "control:lnkSort": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "select",
+   "title": "Порядок",
+   "depth": 0
+  },
+  "control:lnkTags": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "реклама, канал, октябрь",
+   "depth": 0
+  },
+  "control:lnkTitle": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "Напр. Инвайт в канал",
+   "depth": 0
+  },
+  "control:lnkUrl": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input:url",
+   "title": "https://очень-длинная-ссылка.example.com/…",
+   "depth": 0
+  },
+  "control:lnkUtmCampaign": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "launch",
+   "depth": 0
+  },
+  "control:lnkUtmMedium": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "invite",
+   "depth": 0
+  },
+  "control:lnkUtmSource": {
+   "kind": "control",
+   "where": "s-links",
+   "control": "input",
+   "title": "telegram",
+   "depth": 0
+  },
+  "control:ltChatId": {
+   "kind": "control",
+   "where": "js:_ltIdleHtml",
+   "control": "input",
+   "title": "chat_id",
+   "depth": 5
+  },
+  "control:ltSecret": {
+   "kind": "control",
+   "where": "js:_ltIdleHtml",
+   "control": "input",
+   "title": "webhook secret",
+   "depth": 5
+  },
+  "control:mailboxEmail": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:email",
+   "title": "Адрес вашего ящика",
+   "depth": 1
+  },
+  "control:mailboxPassword": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:password",
+   "title": "Пароль приложения",
+   "depth": 1
+  },
+  "control:mailboxProvider": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "select",
+   "title": "Почтовый провайдер",
+   "depth": 1
+  },
+  "control:massInviteAutoPromote": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Выдавать инвайтерам права приглашать",
+   "depth": 0
+  },
+  "control:massInviteBatch": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:number",
+   "title": "5 (людей за один заход)",
+   "depth": 0
+  },
+  "control:massInviteGroup": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:text",
+   "title": "group_username или t.me/group",
+   "depth": 0
+  },
+  "control:massInviteImport": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "username&#10;123456789&#10;+79991234567",
+   "depth": 0
+  },
+  "control:massInviteIncludeRisky": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Взять рисковые аккаунты (снять кулдаун/карантин)",
+   "depth": 0
+  },
+  "control:massInviteLinkFallback": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Недостижимым — ссылка в ЛС (последний шанс)",
+   "depth": 0
+  },
+  "control:massInviteLinkMsg": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "Привет|Здравствуйте}! Заходите к нам: {link}",
+   "depth": 0
+  },
+  "control:massInviteMax": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:number",
+   "title": "без лимита",
+   "depth": 0
+  },
+  "control:massInviteMethod": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "select",
+   "depth": 0
+  },
+  "control:massInviteOnePass": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Один проход (макс. интенсивность)",
+   "depth": 0
+  },
+  "control:massInvitePace": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "select",
+   "depth": 0
+  },
+  "control:massInviteParseRun": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "select",
+   "depth": 0
+  },
+  "control:massInvitePerAcc": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:number",
+   "title": "без лимита",
+   "depth": 0
+  },
+  "control:massInvitePromoteTrick": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Добирать закрытых приватностью через админку",
+   "depth": 0
+  },
+  "control:massInviteReinvite": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "Приглашать повторно (не пропускать уже приглашённых)",
+   "depth": 0
+  },
+  "control:massInviteSegment": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "select",
+   "depth": 0
+  },
+  "control:massInviteSrc": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "select",
+   "depth": 0
+  },
+  "control:massInviteVolMode": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "select",
+   "depth": 0
+  },
+  "control:massInviteWelcome": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "Автосообщение тем, кто реально вступил (для «Обычный»/«Через",
+   "depth": 0
+  },
+  "control:mc-account": {
+   "kind": "control",
+   "where": "s-contentmesh",
+   "control": "select",
+   "depth": 1
+  },
+  "control:mc-append": {
+   "kind": "control",
+   "where": "s-contentmesh",
+   "control": "input:text",
+   "title": "Подпишись: @channel",
+   "depth": 1
+  },
+  "control:mc-delay": {
+   "kind": "control",
+   "where": "s-contentmesh",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:mc-name": {
+   "kind": "control",
+   "where": "s-contentmesh",
+   "control": "input:text",
+   "title": "Моя сеть репостинга",
+   "depth": 1
+  },
+  "control:mc-src": {
+   "kind": "control",
+   "where": "s-contentmesh",
+   "control": "input:text",
+   "title": "username или -100xxx",
+   "depth": 1
+  },
+  "control:mg-bot-sel": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "select",
+   "title": "Бот",
+   "depth": 1
+  },
+  "control:mg-desc": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "textarea",
+   "title": "Описание бота на выбранном языке",
+   "depth": 1
+  },
+  "control:mg-lang": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "select",
+   "depth": 1
+  },
+  "control:mg-name": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "input:text",
+   "title": "Имя на выбранном языке",
+   "depth": 1
+  },
+  "control:mg-short": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "input:text",
+   "title": "Краткое описание",
+   "depth": 1
+  },
+  "control:mgc-all": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "input:checkbox",
+   "title": "Выбрать все",
+   "depth": 1
+  },
+  "control:mgt-name": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "input:checkbox",
+   "title": "Переводить и имя бота (обычно имя — бренд, его оставляют как",
+   "depth": 1
+  },
+  "control:mgt-src": {
+   "kind": "control",
+   "where": "s-multigeo",
+   "control": "select",
+   "depth": 1
+  },
+  "control:miWelcomeAbOn": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "input:checkbox",
+   "title": "A/B приветствие: делить вступивших по вариантам",
+   "depth": 0
+  },
+  "control:miWelcomeVarB": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "Вариант B приветствия…",
+   "depth": 0
+  },
+  "control:miWelcomeVarC": {
+   "kind": "control",
+   "where": "s-massinvite",
+   "control": "textarea",
+   "title": "Вариант C (необязательно)…",
+   "depth": 0
+  },
+  "control:mimvoxConsent": {
+   "kind": "control",
+   "where": "js:createMimvoxCore",
+   "control": "input:checkbox",
+   "title": "Подтверждаю право использовать выбранный голос",
+   "depth": 4
+  },
+  "control:mimvoxConsent@js:mvEnsureScreen": {
+   "kind": "control",
+   "where": "js:mvEnsureScreen",
+   "control": "input:checkbox",
+   "title": "Подтверждаю право использовать выбранный голос",
+   "depth": 5
+  },
+  "control:mimvoxFormat": {
+   "kind": "control",
+   "where": "js:createMimvoxCore",
+   "control": "select",
+   "title": "Формат файла",
+   "depth": 4
+  },
+  "control:mimvoxFormat@js:mvEnsureScreen": {
+   "kind": "control",
+   "where": "js:mvEnsureScreen",
+   "control": "select",
+   "title": "Формат файла",
+   "depth": 5
+  },
+  "control:mimvoxLanguage": {
+   "kind": "control",
+   "where": "js:createMimvoxCore",
+   "control": "input",
+   "title": "Язык текста",
+   "depth": 4
+  },
+  "control:mimvoxLanguage@js:mvEnsureScreen": {
+   "kind": "control",
+   "where": "js:mvEnsureScreen",
+   "control": "input",
+   "title": "Язык текста",
+   "depth": 5
+  },
+  "control:mimvoxText": {
+   "kind": "control",
+   "where": "js:createMimvoxCore",
+   "control": "textarea",
+   "title": "Текст для озвучки",
+   "depth": 4
+  },
+  "control:mimvoxText@js:mvEnsureScreen": {
+   "kind": "control",
+   "where": "js:mvEnsureScreen",
+   "control": "textarea",
+   "title": "Текст для озвучки",
+   "depth": 5
+  },
+  "control:mimvoxVoice": {
+   "kind": "control",
+   "where": "js:createMimvoxCore",
+   "control": "select",
+   "title": "Доступный голос",
+   "depth": 4
+  },
+  "control:mimvoxVoice@js:mvEnsureScreen": {
+   "kind": "control",
+   "where": "js:mvEnsureScreen",
+   "control": "select",
+   "title": "Доступный голос",
+   "depth": 5
+  },
+  "control:mirrorToken": {
+   "kind": "control",
+   "where": "js:loadMirror",
+   "control": "input:text",
+   "title": "123456:AA... — токен из @BotFather",
+   "depth": 1
+  },
+  "control:mjDelay": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:mjTargets": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "textarea",
+   "title": "channel1&#10;https://t.me/channel2&#10;@group3",
+   "depth": 2
+  },
+  "control:mkCity": {
+   "kind": "control",
+   "where": "js:spMarket",
+   "control": "input",
+   "title": "Киев",
+   "depth": 2
+  },
+  "control:moreSearch": {
+   "kind": "control",
+   "where": "s-more",
+   "control": "input:text",
+   "title": "Функция, клиент, бот, аккаунт…"
+  },
+  "control:mpAdmFee": {
+   "kind": "control",
+   "where": "js:_mpAdminShop",
+   "control": "input",
+   "title": "Комиссия, %",
+   "depth": 3
+  },
+  "control:mpAdmFee@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input",
+   "title": "Комиссия, %",
+   "depth": 2
+  },
+  "control:mpAdmHold": {
+   "kind": "control",
+   "where": "js:_mpAdminShop",
+   "control": "input:number",
+   "title": "Окно спора, ч",
+   "depth": 3
+  },
+  "control:mpAdmHold@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input:number",
+   "title": "Окно спора, ч",
+   "depth": 2
+  },
+  "control:mpBuyNote": {
+   "kind": "control",
+   "where": "js:_mpItemPage",
+   "control": "textarea",
+   "title": "Комментарий поставщику (необязательно)",
+   "depth": 3
+  },
+  "control:mpBuyNote@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "textarea",
+   "title": "Комментарий поставщику (необязательно)",
+   "depth": 2
+  },
+  "control:mpCanary": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "input:number",
+   "title": "0 = сразу во все",
+   "depth": 0
+  },
+  "control:mpChanQ": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "input:search",
+   "title": "Найти канал: название или @ник",
+   "depth": 0
+  },
+  "control:mpDelay": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "select",
+   "depth": 0
+  },
+  "control:mpEdCat": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "select",
+   "depth": 3
+  },
+  "control:mpEdCat@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "select",
+   "depth": 2
+  },
+  "control:mpEdCover": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input",
+   "depth": 3
+  },
+  "control:mpEdCover@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input",
+   "depth": 2
+  },
+  "control:mpEdDesc": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "textarea",
+   "title": "Что получит покупатель",
+   "depth": 3
+  },
+  "control:mpEdDesc@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "textarea",
+   "title": "Что получит покупатель",
+   "depth": 2
+  },
+  "control:mpEdFields": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "textarea",
+   "title": "Что спросить у покупателя: по полю на строку, например «Ссыл",
+   "depth": 3
+  },
+  "control:mpEdFields@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "textarea",
+   "title": "Что спросить у покупателя: по полю на строку, например «Ссыл",
+   "depth": 2
+  },
+  "control:mpEdMax": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input:number",
+   "title": "Максимум",
+   "depth": 3
+  },
+  "control:mpEdMax@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input:number",
+   "title": "Максимум",
+   "depth": 2
+  },
+  "control:mpEdMin": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input:number",
+   "title": "Минимум",
+   "depth": 3
+  },
+  "control:mpEdMin@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input:number",
+   "title": "Минимум",
+   "depth": 2
+  },
+  "control:mpEdPrice": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input",
+   "title": "Цена, $",
+   "depth": 3
+  },
+  "control:mpEdPrice@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input",
+   "title": "Цена, $",
+   "depth": 2
+  },
+  "control:mpEdSla": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input:number",
+   "title": "Срок, часов",
+   "depth": 3
+  },
+  "control:mpEdSla@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input:number",
+   "title": "Срок, часов",
+   "depth": 2
+  },
+  "control:mpEdTitle": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input",
+   "title": "Название",
+   "depth": 3
+  },
+  "control:mpEdTitle@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input",
+   "title": "Название",
+   "depth": 2
+  },
+  "control:mpEdUnit": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "input",
+   "title": "за что: шт",
+   "depth": 3
+  },
+  "control:mpEdUnit@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input",
+   "title": "за что: шт",
+   "depth": 2
+  },
+  "control:mpImagePrompt": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "textarea",
+   "title": "Опишите картинку: «утренняя кофейня, тёплый свет, без текста",
+   "depth": 0
+  },
+  "control:mpImageRequired": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "input:checkbox",
+   "title": "Без картинки не публиковать",
+   "depth": 0
+  },
+  "control:mpMedia": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "textarea",
+   "title": "https://example.com/photo.jpg&#10;По одной ссылке на строку ",
+   "depth": 0
+  },
+  "control:mpMsg": {
+   "kind": "control",
+   "where": "js:_mpOrderPage",
+   "control": "input",
+   "title": "Написать ${o.role === 'provider' ? 'покупателю' : 'поставщик",
+   "depth": 3
+  },
+  "control:mpMsg@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "input",
+   "title": "Написать ${o.role === 'provider' ? 'покупателю' : 'поставщик",
+   "depth": 2
+  },
+  "control:mpPayAmount": {
+   "kind": "control",
+   "where": "js:mpShopLoad",
+   "control": "input",
+   "title": "Сумма в долларах",
+   "depth": 3
+  },
+  "control:mpPayMethod": {
+   "kind": "control",
+   "where": "js:mpShopLoad",
+   "control": "select",
+   "depth": 3
+  },
+  "control:mpPayWallet": {
+   "kind": "control",
+   "where": "js:mpShopLoad",
+   "control": "input",
+   "title": "Адрес кошелька",
+   "depth": 3
+  },
+  "control:mpPillar": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "select",
+   "depth": 0
+  },
+  "control:mpRegCat": {
+   "kind": "control",
+   "where": "js:_mpMine",
+   "control": "select",
+   "depth": 3
+  },
+  "control:mpRegContact": {
+   "kind": "control",
+   "where": "js:_mpMine",
+   "control": "input",
+   "title": "Связь: @ник или почта",
+   "depth": 3
+  },
+  "control:mpRegDesc": {
+   "kind": "control",
+   "where": "js:_mpMine",
+   "control": "textarea",
+   "title": "Чем занимаетесь",
+   "depth": 3
+  },
+  "control:mpRegName": {
+   "kind": "control",
+   "where": "js:_mpMine",
+   "control": "input",
+   "title": "Название",
+   "depth": 3
+  },
+  "control:mpRegSite": {
+   "kind": "control",
+   "where": "js:_mpMine",
+   "control": "input",
+   "title": "Сайт (необязательно)",
+   "depth": 3
+  },
+  "control:mpRepeat": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "select",
+   "depth": 0
+  },
+  "control:mpRepeatCount": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "select",
+   "depth": 0
+  },
+  "control:mpSchedule": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "input",
+   "depth": 0
+  },
+  "control:mpScope": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "select",
+   "depth": 0
+  },
+  "control:mpSrvCat": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "select",
+   "title": "Категория услуги",
+   "depth": 3
+  },
+  "control:mpSrvDesc": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "textarea",
+   "title": "Что входит",
+   "depth": 3
+  },
+  "control:mpSrvKind": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "select",
+   "title": "Что закрывает услуга",
+   "depth": 3
+  },
+  "control:mpSrvPrice": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "input",
+   "title": "Цена, напр. 9.90",
+   "depth": 3
+  },
+  "control:mpSrvSla": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "input:number",
+   "title": "Срок исполнения, часов",
+   "depth": 3
+  },
+  "control:mpSrvTitle": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "input",
+   "title": "Название услуги",
+   "depth": 3
+  },
+  "control:mpSrvUnit": {
+   "kind": "control",
+   "where": "js:_mpProviderDetail",
+   "control": "input",
+   "title": "за что: шт, 1000",
+   "depth": 3
+  },
+  "control:mpStockText": {
+   "kind": "control",
+   "where": "js:_mpStockPage",
+   "control": "textarea",
+   "title": "По одной позиции на строку: ключ, логин:пароль, ссылка",
+   "depth": 3
+  },
+  "control:mpStockText@js:_mpV": {
+   "kind": "control",
+   "where": "js:_mpV",
+   "control": "textarea",
+   "title": "По одной позиции на строку: ключ, логин:пароль, ссылка",
+   "depth": 2
+  },
+  "control:mpText": {
+   "kind": "control",
+   "where": "s-masspub",
+   "control": "textarea",
+   "title": "Введите текст публикации… Поддержка спинтакса: {Привет|Здрав",
+   "depth": 0
+  },
+  "control:mrMode": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:mrMsgIds": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "input:text",
+   "title": "ID сообщений: 12, 15 или 120-130 (для режима «сообщения»)",
+   "depth": 2
+  },
+  "control:mrReason": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "select",
+   "depth": 2
+  },
+  "control:mrTarget": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "input:text",
+   "title": "target или t.me/target",
+   "depth": 2
+  },
+  "control:mrText": {
+   "kind": "control",
+   "where": "s-massops",
+   "control": "input:text",
+   "title": "Пояснение (необязательно)",
+   "depth": 2
+  },
+  "control:ms-cur": {
+   "kind": "control",
+   "where": "js:_msRender",
+   "control": "select",
+   "title": "Валюта отчётов",
+   "depth": 3
+  },
+  "control:msStage": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:mt-input": {
+   "kind": "control",
+   "where": "s-meshdetail",
+   "control": "input:text",
+   "title": "channel или -100xxx",
+   "depth": 2
+  },
+  "control:nbCatalogQuery": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "input:search",
+   "title": "Ресурсы вне проекта",
+   "depth": 0
+  },
+  "control:nbCreateDesc": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "textarea",
+   "title": "Описание",
+   "depth": 0
+  },
+  "control:nbCreateName": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "input:text",
+   "title": "Название *",
+   "depth": 0
+  },
+  "control:nbCreateTemplate": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "select",
+   "title": "Шаблон",
+   "depth": 0
+  },
+  "control:nbEdgeFrom": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "select",
+   "depth": 0
+  },
+  "control:nbEdgeTo": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "select",
+   "depth": 0
+  },
+  "control:nbEdgeType": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "select",
+   "depth": 0
+  },
+  "control:nbNodeId": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "input:text",
+   "title": "ID объекта",
+   "depth": 0
+  },
+  "control:nbNodeLabel": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "input:text",
+   "title": "Необязательная метка",
+   "depth": 0
+  },
+  "control:nbNodeType": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "select",
+   "depth": 0
+  },
+  "control:nc-hours": {
+   "kind": "control",
+   "where": "s-narrative",
+   "control": "input:number",
+   "depth": 0
+  },
+  "control:nc-message": {
+   "kind": "control",
+   "where": "s-narrative",
+   "control": "textarea",
+   "title": "Чего вы хотите донести до аудитории",
+   "depth": 0
+  },
+  "control:nc-topic": {
+   "kind": "control",
+   "where": "s-narrative",
+   "control": "input:text",
+   "title": "Запуск нового продукта",
+   "depth": 0
+  },
+  "control:nc-type": {
+   "kind": "control",
+   "where": "s-narrative",
+   "control": "select",
+   "depth": 0
+  },
+  "control:nd_eta": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Срок (1-2 дня)",
+   "depth": 2
+  },
+  "control:nd_name": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Способ (Курьер)",
+   "depth": 2
+  },
+  "control:nd_price": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "title": "Цена (0=беспл.)",
+   "depth": 2
+  },
+  "control:nd_zones": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Зоны (Москва, МО)",
+   "depth": 2
+  },
+  "control:ne_a": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "textarea",
+   "title": "Идеальный ответ менеджера",
+   "depth": 2
+  },
+  "control:ne_u": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Сообщение клиента",
+   "depth": 2
+  },
+  "control:netRoleSel": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:netbcText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Сообщение получат подписчики выбранных ботов…"
+  },
+  "control:nf_a": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "textarea",
+   "title": "Точный ответ",
+   "depth": 2
+  },
+  "control:nf_kw": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Ключевые слова (через запятую)",
+   "depth": 2
+  },
+  "control:nf_prio": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "title": "Приоритет",
+   "depth": 2
+  },
+  "control:nf_q": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Вопрос (напр. Есть ли доставка?)",
+   "depth": 2
+  },
+  "control:nodeChatId": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:number",
+   "title": "1001234567890",
+   "depth": 0
+  },
+  "control:nodeName": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Главный воркспейс",
+   "depth": 0
+  },
+  "control:nodeType": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:noteText": {
+   "kind": "control",
+   "where": "s-botnote",
+   "control": "textarea",
+   "title": "Заметка к боту",
+   "depth": 4
+  },
+  "control:np_code": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Код (SALE10)",
+   "depth": 2
+  },
+  "control:np_desc": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "textarea",
+   "title": "Описание товара (его пересказывает менеджер)",
+   "depth": 2
+  },
+  "control:np_min_qty": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "title": "Мин. заказ",
+   "depth": 2
+  },
+  "control:np_mintotal": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "title": "От суммы",
+   "depth": 2
+  },
+  "control:np_name": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Товар",
+   "depth": 2
+  },
+  "control:np_percent": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:np_price": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "title": "Цена",
+   "depth": 2
+  },
+  "control:np_related": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "С этим берут (через запятую)",
+   "depth": 2
+  },
+  "control:np_sku": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Артикул",
+   "depth": 2
+  },
+  "control:np_stock": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:number",
+   "title": "Остаток",
+   "depth": 2
+  },
+  "control:np_unit": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Ед. (шт, г, кг)",
+   "depth": 2
+  },
+  "control:np_variants": {
+   "kind": "control",
+   "where": "js:_spRenderForm",
+   "control": "input:text",
+   "title": "Варианты: S:5.00, M:6.00",
+   "depth": 2
+  },
+  "control:nrAccCount": {
+   "kind": "control",
+   "where": "s-niche-assets",
+   "control": "input:number",
+   "depth": 4
+  },
+  "control:nrGeo": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "input:text",
+   "title": "Например: Москва",
+   "depth": 1
+  },
+  "control:nrKeywords": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "textarea",
+   "title": "Агент и сам соберёт запросы — здесь можно добавить свои",
+   "depth": 1
+  },
+  "control:nrLimit": {
+   "kind": "control",
+   "where": "s-niche-assets",
+   "control": "input:number",
+   "depth": 4
+  },
+  "control:nrLink": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "input:url",
+   "title": "https://t.me/…",
+   "depth": 1
+  },
+  "control:nrMinMembers": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:nrNiche": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "input:text",
+   "title": "Например: доставка еды, крипта, фитнес",
+   "depth": 1
+  },
+  "control:nrPromo": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "textarea",
+   "title": "Чем вы полезны — ИИ учтёт это в комментариях по теме",
+   "depth": 1
+  },
+  "control:nrTone": {
+   "kind": "control",
+   "where": "s-niche",
+   "control": "select",
+   "depth": 1
+  },
+  "control:nsTplDesc": {
+   "kind": "control",
+   "where": "js:_nsNewForm",
+   "control": "textarea",
+   "title": "Для чего эта схема",
+   "depth": 3
+  },
+  "control:nsTplName": {
+   "kind": "control",
+   "where": "js:_nsNewForm",
+   "control": "input",
+   "title": "Название: «Канал + чат + бот»",
+   "depth": 3
+  },
+  "control:nsTplType": {
+   "kind": "control",
+   "where": "js:_nsNewForm",
+   "control": "select",
+   "depth": 3
+  },
+  "control:ntAdv": {
+   "kind": "control",
+   "where": "s-notarynew",
+   "control": "input",
+   "title": "advertiser",
+   "depth": 1
+  },
+  "control:ntChannel": {
+   "kind": "control",
+   "where": "s-notarynew",
+   "control": "input",
+   "title": "channel или -100…",
+   "depth": 1
+  },
+  "control:ntHours": {
+   "kind": "control",
+   "where": "s-notarynew",
+   "control": "input",
+   "depth": 1
+  },
+  "control:ntMsg": {
+   "kind": "control",
+   "where": "s-notarynew",
+   "control": "input",
+   "title": "оставьте пустым — проследим появление",
+   "depth": 1
+  },
+  "control:opCleanupAction": {
+   "kind": "control",
+   "where": "js:loadCleanupFindings",
+   "control": "select",
+   "title": "Действие",
+   "depth": 2
+  },
+  "control:opCleanupAction@js:openOperationCleanup": {
+   "kind": "control",
+   "where": "js:openOperationCleanup",
+   "control": "select",
+   "title": "Действие",
+   "depth": 1
+  },
+  "control:opCleanupOutcome": {
+   "kind": "control",
+   "where": "js:openOperationCleanup",
+   "control": "select",
+   "title": "Показать",
+   "depth": 1
+  },
+  "control:opCleanupOutcome@js:renderReview": {
+   "kind": "control",
+   "where": "js:renderReview",
+   "control": "select",
+   "title": "Показать",
+   "depth": 2
+  },
+  "control:opCleanupProject": {
+   "kind": "control",
+   "where": "js:loadCleanupFindings",
+   "control": "select",
+   "title": "Проект",
+   "depth": 2
+  },
+  "control:opCleanupProject@js:openOperationCleanup": {
+   "kind": "control",
+   "where": "js:openOperationCleanup",
+   "control": "select",
+   "title": "Проект",
+   "depth": 1
+  },
+  "control:opCleanupReviewSearch": {
+   "kind": "control",
+   "where": "js:openOperationCleanup",
+   "control": "input:search",
+   "title": "Найти в списке",
+   "depth": 1
+  },
+  "control:opCleanupReviewSearch@js:renderReview": {
+   "kind": "control",
+   "where": "js:renderReview",
+   "control": "input:search",
+   "title": "Найти в списке",
+   "depth": 2
+  },
+  "control:opCleanupSearch": {
+   "kind": "control",
+   "where": "js:loadCleanupFindings",
+   "control": "input:search",
+   "title": "Найти ресурс",
+   "depth": 2
+  },
+  "control:opCleanupSearch@js:openOperationCleanup": {
+   "kind": "control",
+   "where": "js:openOperationCleanup",
+   "control": "input:search",
+   "title": "Найти ресурс",
+   "depth": 1
+  },
+  "control:opCleanupStatus": {
+   "kind": "control",
+   "where": "js:loadCleanupFindings",
+   "control": "select",
+   "title": "Результат проверки",
+   "depth": 2
+  },
+  "control:opCleanupStatus@js:openOperationCleanup": {
+   "kind": "control",
+   "where": "js:openOperationCleanup",
+   "control": "select",
+   "title": "Результат проверки",
+   "depth": 1
+  },
+  "control:oplogSearch": {
+   "kind": "control",
+   "where": "s-audience-analytics",
+   "control": "input:text",
+   "title": "Найти цель или причину",
+   "depth": 1
+  },
+  "control:opsDays": {
+   "kind": "control",
+   "where": "s-ops",
+   "control": "select",
+   "title": "Период",
+   "depth": 0
+  },
+  "control:opsFailDays": {
+   "kind": "control",
+   "where": "s-ops",
+   "control": "select",
+   "title": "Период 24 часа 7 дней 30 дней",
+   "depth": 0
+  },
+  "control:opsSearch": {
+   "kind": "control",
+   "where": "s-ops",
+   "control": "input:text",
+   "title": "Поиск: название или тип операции",
+   "depth": 0
+  },
+  "control:opsTimingDays": {
+   "kind": "control",
+   "where": "s-ops",
+   "control": "select",
+   "title": "Период запуска 24 часа 7 дней 30 дней",
+   "depth": 0
+  },
+  "control:opsType": {
+   "kind": "control",
+   "where": "s-ops",
+   "control": "select",
+   "title": "Тип операции",
+   "depth": 0
+  },
+  "control:osintInput": {
+   "kind": "control",
+   "where": "js:_osScreen",
+   "control": "input:text",
+   "title": "johndoe или john@example.com",
+   "depth": 1
+  },
+  "control:pAccount": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pAge": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:pBackstory": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "textarea",
+   "title": "Работает в банке, по вечерам торгует. Пишет коротко, без сма",
+   "depth": 1
+  },
+  "control:pBio": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "textarea",
+   "title": "Краткое описание персонажа…",
+   "depth": 1
+  },
+  "control:pCity": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "Казань",
+   "depth": 1
+  },
+  "control:pCreativity": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:range",
+   "depth": 1
+  },
+  "control:pEmoji": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pGender": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pInterests": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "трейдинг, технологии, путешествия",
+   "depth": 1
+  },
+  "control:pLiteracy": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pMemory": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:checkbox",
+   "title": "Помнить сказанное",
+   "depth": 1
+  },
+  "control:pModel": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pName": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "Например: Алексей Смирнов",
+   "depth": 1
+  },
+  "control:pNiche": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "Крипто, инвестиции, IT…",
+   "depth": 1
+  },
+  "control:pOccupation": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "Бариста, учится на дизайнера",
+   "depth": 1
+  },
+  "control:pQuality": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pSamples": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "textarea",
+   "title": "ну хз, мне зашло&#10;кто пробовал? норм вообще?",
+   "depth": 1
+  },
+  "control:pSleepFrom": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:number",
+   "title": "1",
+   "depth": 1
+  },
+  "control:pSleepTo": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:number",
+   "title": "8",
+   "depth": 1
+  },
+  "control:pSplit": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:checkbox",
+   "title": "Иногда писать мысль двумя сообщениями",
+   "depth": 1
+  },
+  "control:pStyle": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pTaboo": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "политика, религия, конкуренты",
+   "depth": 1
+  },
+  "control:pTone": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "select",
+   "depth": 1
+  },
+  "control:pTryMsg": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:text",
+   "title": "Привет! Как тебе последние новости в твоей теме?",
+   "depth": 1
+  },
+  "control:pUtcOffset": {
+   "kind": "control",
+   "where": "s-personas",
+   "control": "input:number",
+   "title": "3",
+   "depth": 1
+  },
+  "control:pairInput": {
+   "kind": "control",
+   "where": "s-audience-analytics",
+   "control": "input",
+   "title": "XXXX-XXXX",
+   "depth": 1
+  },
+  "control:parserDays": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number"
+  },
+  "control:parserLimit": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number"
+  },
+  "control:parserSearch": {
+   "kind": "control",
+   "where": "s-parser",
+   "control": "input:text",
+   "title": "Источник",
+   "depth": 0
+  },
+  "control:parserSrc": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "channel или t.me/channel — можно несколько: по одному в стро"
+  },
+  "control:parserType": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:pc_desc": {
+   "kind": "control",
+   "where": "js:spProduct",
+   "control": "textarea",
+   "depth": 4
+  },
+  "control:pc_in": {
+   "kind": "control",
+   "where": "js:spProduct",
+   "control": "input:checkbox",
+   "title": "Есть в наличии",
+   "depth": 4
+  },
+  "control:phoneCheckInput": {
+   "kind": "control",
+   "where": "s-phonechecker",
+   "control": "textarea",
+   "title": "79001234567&#10;+79001234568&#10;+79001234569"
+  },
+  "control:plFindScope": {
+   "kind": "control",
+   "where": "js:plFindContent",
+   "control": "select",
+   "title": "Период В планах и в работе История за 14 дней",
+   "depth": 2
+  },
+  "control:plName": {
+   "kind": "control",
+   "where": "js:openPresetClone",
+   "control": "input",
+   "depth": 4
+  },
+  "control:plRepeat": {
+   "kind": "control",
+   "where": "js:_plRepeatSelect",
+   "control": "select",
+   "depth": 4
+  },
+  "control:plText": {
+   "kind": "control",
+   "where": "js:_plForm",
+   "control": "textarea",
+   "depth": 3
+  },
+  "control:plWhen": {
+   "kind": "control",
+   "where": "js:_plForm",
+   "control": "input",
+   "depth": 3
+  },
+  "control:pmFacts": {
+   "kind": "control",
+   "where": "js:openPersonaMemory",
+   "control": "textarea",
+   "title": "Пока пусто: факты появятся, когда персона наговорит о себе",
+   "depth": 2
+  },
+  "control:pp-desc": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Краткое описание…",
+   "depth": 0
+  },
+  "control:pp-label": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Мой бот",
+   "depth": 0
+  },
+  "control:pp-name": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Моя связка",
+   "depth": 0
+  },
+  "control:pp-url": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "mybot или https://t.me/…",
+   "depth": 0
+  },
+  "control:ppSearch": {
+   "kind": "control",
+   "where": "s-proxy-pool",
+   "control": "input:search",
+   "title": "Поиск по названию или адресу",
+   "depth": 3
+  },
+  "control:promoBotUsername": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "my_bot"
+  },
+  "control:promoKw": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: игровой бот"
+  },
+  "control:promoOrderBot": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:promoOrderPanel": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:promoPos": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number"
+  },
+  "control:promoSubs": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "Не обязательно"
+  },
+  "control:proxyImport": {
+   "kind": "control",
+   "where": "s-proxies",
+   "control": "textarea",
+   "title": "socks5://user:pass@host:port&#10;host:port:login:pass&#10;по",
+   "depth": 0
+  },
+  "control:proxyLabel": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: RU-proxy-1"
+  },
+  "control:proxyUrl": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "socks5://user:pass@host:port"
+  },
+  "control:quickBcText": {
+   "kind": "control",
+   "where": "s-home",
+   "control": "textarea",
+   "title": "Введите текст рассылки…"
+  },
+  "control:quickBotToken": {
+   "kind": "control",
+   "where": "s-home",
+   "control": "input:text",
+   "title": "1234567890:AAFxxxxxxxx…"
+  },
+  "control:quickChLink": {
+   "kind": "control",
+   "where": "s-home",
+   "control": "input:text",
+   "title": "https://t.me/channel или @username"
+  },
+  "control:ractAccQ": {
+   "kind": "control",
+   "where": "js:openRactModal",
+   "control": "input:text",
+   "title": "Найти аккаунт",
+   "depth": 1
+  },
+  "control:ractName": {
+   "kind": "control",
+   "where": "s-ract",
+   "control": "input:text",
+   "title": "Например: оживление основного канала",
+   "depth": 0
+  },
+  "control:ractPlan": {
+   "kind": "control",
+   "where": "s-ract",
+   "control": "select",
+   "depth": 0
+  },
+  "control:ractProfile": {
+   "kind": "control",
+   "where": "s-ract",
+   "control": "select",
+   "depth": 0
+  },
+  "control:regCheckTarget": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "username или t.me/group"
+  },
+  "control:reoptToggle": {
+   "kind": "control",
+   "where": "s-seo",
+   "control": "input:checkbox",
+   "title": "авто при падении",
+   "depth": 1
+  },
+  "control:reportChannelCategory": {
+   "kind": "control",
+   "where": "s-strike",
+   "control": "select",
+   "title": "Категория обращения",
+   "depth": 0
+  },
+  "control:reporterAccCount": {
+   "kind": "control",
+   "where": "s-reporter",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:reporterReason": {
+   "kind": "control",
+   "where": "s-reporter",
+   "control": "select",
+   "depth": 2
+  },
+  "control:reporterTarget": {
+   "kind": "control",
+   "where": "s-reporter",
+   "control": "input:text",
+   "title": "username или t.me/channel",
+   "depth": 2
+  },
+  "control:resourceActionsSearch": {
+   "kind": "control",
+   "where": "s-network-builder",
+   "control": "input:search",
+   "title": "Найти действие",
+   "depth": 0
+  },
+  "control:rfSearch": {
+   "kind": "control",
+   "where": "js:rfEnsureScreen",
+   "control": "input",
+   "title": "Поиск",
+   "depth": 3
+  },
+  "control:rfSource": {
+   "kind": "control",
+   "where": "js:rfEnsureScreen",
+   "control": "select",
+   "title": "Источник",
+   "depth": 3
+  },
+  "control:rfTopic": {
+   "kind": "control",
+   "where": "js:rfEnsureScreen",
+   "control": "select",
+   "title": "Тема редакции",
+   "depth": 3
+  },
+  "control:rhsAppeal": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "input:checkbox",
+   "title": "Самой просить снятия у @SpamBot Нажимает «Это ошибка» и на в",
+   "depth": 0
+  },
+  "control:rhsMax": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "input:range",
+   "depth": 0
+  },
+  "control:rhsNotifyFreed": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "input:checkbox",
+   "title": "Сообщать, когда аккаунт вернулся",
+   "depth": 0
+  },
+  "control:rhsNotifyStuck": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "input:checkbox",
+   "title": "Сообщать, когда нужен ваш разбор",
+   "depth": 0
+  },
+  "control:rhsPace": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "select",
+   "depth": 0
+  },
+  "control:rhsPaused": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "input:checkbox",
+   "title": "Поставить всё восстановление на паузу Аккаунты остаются в сп",
+   "depth": 0
+  },
+  "control:rhsRest": {
+   "kind": "control",
+   "where": "s-rehab",
+   "control": "input:range",
+   "depth": 0
+  },
+  "control:rkAddBot": {
+   "kind": "control",
+   "where": "s-ranking",
+   "control": "select",
+   "depth": 1
+  },
+  "control:rkAddKeyword": {
+   "kind": "control",
+   "where": "s-ranking",
+   "control": "input:text",
+   "title": "напр: маркетинг ботов",
+   "depth": 1
+  },
+  "control:rkAddRegion": {
+   "kind": "control",
+   "where": "s-ranking",
+   "control": "select",
+   "depth": 1
+  },
+  "control:schDate": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input"
+  },
+  "control:schRepeat": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:schText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Текст рассылки…"
+  },
+  "control:se-bot": {
+   "kind": "control",
+   "where": "s-starsexp",
+   "control": "select",
+   "depth": 2
+  },
+  "control:se-ctype": {
+   "kind": "control",
+   "where": "s-starsexp",
+   "control": "select",
+   "depth": 2
+  },
+  "control:se-name": {
+   "kind": "control",
+   "where": "s-starsexp",
+   "control": "input:text",
+   "title": "Тест цены на контент",
+   "depth": 2
+  },
+  "control:se-pa": {
+   "kind": "control",
+   "where": "s-starsexp",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:se-pb": {
+   "kind": "control",
+   "where": "s-starsexp",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:segAiText": {
+   "kind": "control",
+   "where": "s-segments",
+   "control": "textarea",
+   "title": "Например: женщины на стадии переговоров с тегом vip",
+   "depth": 1
+  },
+  "control:semBotQ": {
+   "kind": "control",
+   "where": "s-semantic",
+   "control": "input:search",
+   "title": "Поиск по имени или @нику бота",
+   "depth": 1
+  },
+  "control:semQ": {
+   "kind": "control",
+   "where": "s-semfacts",
+   "control": "input:search",
+   "title": "Поиск: имя, @username, город, интерес…",
+   "depth": 2
+  },
+  "control:sempKey": {
+   "kind": "control",
+   "where": "js:openSemPerson",
+   "control": "select",
+   "depth": 3
+  },
+  "control:sempVal": {
+   "kind": "control",
+   "where": "js:openSemPerson",
+   "control": "textarea",
+   "title": "Например: постоянный клиент, предпочитает доставку вечером",
+   "depth": 3
+  },
+  "control:seoDesc": {
+   "kind": "control",
+   "where": "s-seoobj",
+   "control": "textarea",
+   "title": "Описание",
+   "depth": 2
+  },
+  "control:seoKw": {
+   "kind": "control",
+   "where": "s-seoobj",
+   "control": "input:text",
+   "title": "Целевые ключи через запятую (необязательно)",
+   "depth": 2
+  },
+  "control:seoTitle": {
+   "kind": "control",
+   "where": "s-seoobj",
+   "control": "input:text",
+   "title": "Заголовок",
+   "depth": 2
+  },
+  "control:seoUser": {
+   "kind": "control",
+   "where": "s-seoobj",
+   "control": "input:text",
+   "title": "username",
+   "depth": 2
+  },
+  "control:set-currency": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "select",
+   "depth": 0
+  },
+  "control:set-digest-only": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Несрочное — одной сводкой в день (в 09:00)",
+   "depth": 0
+  },
+  "control:set-notif-advice": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Советы и напоминания",
+   "depth": 0
+  },
+  "control:set-notif-deploy": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Выпуски и перезапуски сервиса",
+   "depth": 0
+  },
+  "control:set-notif-error": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Ограничения и защита аккаунтов ⚡",
+   "depth": 0
+  },
+  "control:set-notif-flood": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Паузы FloodWait у аккаунтов",
+   "depth": 0
+  },
+  "control:set-notif-leads": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Лиды и заявки ⚡",
+   "depth": 0
+  },
+  "control:set-notif-newuser": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Новые подписчики ботов",
+   "depth": 0
+  },
+  "control:set-notif-ops": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Уведомления об операциях",
+   "depth": 0
+  },
+  "control:set-notif-position": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Изменение позиций в поиске",
+   "depth": 0
+  },
+  "control:set-notif-reports": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Ежедневные отчёты",
+   "depth": 0
+  },
+  "control:set-proxy-autofailover": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Автопереезд с мёртвого прокси",
+   "depth": 0
+  },
+  "control:set-proxy-policy": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "select",
+   "depth": 0
+  },
+  "control:set-quiet": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "input:checkbox",
+   "title": "Тихие часы",
+   "depth": 0
+  },
+  "control:set-quiet-window": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "select",
+   "depth": 0
+  },
+  "control:set-tz": {
+   "kind": "control",
+   "where": "s-settings",
+   "control": "select",
+   "depth": 0
+  },
+  "control:setter2faCur": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:password",
+   "title": "Оставьте пустым, если не установлен",
+   "depth": 1
+  },
+  "control:setter2faHint": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:text",
+   "title": "Подсказка",
+   "depth": 1
+  },
+  "control:setter2faNew": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:password",
+   "title": "Новый пароль",
+   "depth": 1
+  },
+  "control:setter2faRandom": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:checkbox",
+   "title": "Свой случайный пароль каждому аккаунту — один утёкший пароль",
+   "depth": 1
+  },
+  "control:setterAbout": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:text",
+   "title": "Предприниматель|Люблю путешествия}",
+   "depth": 1
+  },
+  "control:setterAccSearch": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:text",
+   "title": "Поиск: номер, имя, @ник",
+   "depth": 1
+  },
+  "control:setterAvatarUrls": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "textarea",
+   "title": "https://example.com/1.jpg&#10;https://example.com/2.jpg",
+   "depth": 1
+  },
+  "control:setterCleanOp": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "select",
+   "depth": 1
+  },
+  "control:setterCount": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:setterFirstName": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:text",
+   "title": "Алексей|Максим|Иван}",
+   "depth": 1
+  },
+  "control:setterLastName": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:text",
+   "title": "Смирнов|Кузнецов} — пусто: не менять",
+   "depth": 1
+  },
+  "control:setterPrivAllow": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "select",
+   "depth": 1
+  },
+  "control:setterPrivKey": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "select",
+   "depth": 1
+  },
+  "control:setterResetPass": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:password",
+   "title": "Сохранённый пароль подставится сам",
+   "depth": 1
+  },
+  "control:setterUsername": {
+   "kind": "control",
+   "where": "s-profilesetter",
+   "control": "input:text",
+   "title": "alex_{rand}",
+   "depth": 1
+  },
+  "control:shMonInterval": {
+   "kind": "control",
+   "where": "js:_shMonRender",
+   "control": "select",
+   "depth": 3
+  },
+  "control:snNom": {
+   "kind": "control",
+   "where": "js:rowHtml",
+   "control": "input",
+   "title": "Название, например: Варшава",
+   "depth": 3
+  },
+  "control:snPost": {
+   "kind": "control",
+   "where": "js:renderPosts",
+   "control": "textarea"
+  },
+  "control:snPrep": {
+   "kind": "control",
+   "where": "js:rowHtml",
+   "control": "input",
+   "title": "В каком городе: Варшаве",
+   "depth": 3
+  },
+  "control:snRef": {
+   "kind": "control",
+   "where": "js:renderDeploy",
+   "control": "input",
+   "title": "Подставлю сам, если точка уже стоит в боте Гео-сети"
+  },
+  "control:snSource": {
+   "kind": "control",
+   "where": "js:renderDeploy",
+   "control": "select"
+  },
+  "control:spAddRef": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:checkbox",
+   "title": "Добавлять реферальную ссылку",
+   "depth": 0
+  },
+  "control:spAutoText": {
+   "kind": "control",
+   "where": "js:spAuto",
+   "control": "textarea",
+   "depth": 3
+  },
+  "control:spChatExA": {
+   "kind": "control",
+   "where": "js:spChatToExample",
+   "control": "textarea",
+   "depth": 6
+  },
+  "control:spChatInput": {
+   "kind": "control",
+   "where": "js:spChat",
+   "control": "input:text",
+   "title": "Написать сообщение…",
+   "depth": 3
+  },
+  "control:spCloneBot": {
+   "kind": "control",
+   "where": "js:spCopy",
+   "control": "select",
+   "depth": 3
+  },
+  "control:spCloneName": {
+   "kind": "control",
+   "where": "js:spCopy",
+   "control": "input:text",
+   "title": "Название новой точки",
+   "depth": 3
+  },
+  "control:spContent": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "textarea",
+   "title": "lt;b&gt;Заголовок&lt;/b&gt;&#10;&#10;Текст рекламы…",
+   "depth": 0
+  },
+  "control:spCtaText": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Перейти",
+   "depth": 0
+  },
+  "control:spCtaUrl": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "https://t.me/MyBot",
+   "depth": 0
+  },
+  "control:spOrdQ": {
+   "kind": "control",
+   "where": "js:spOrders",
+   "control": "input",
+   "title": "Покупатель, заметка или #номер",
+   "depth": 2
+  },
+  "control:spPriceHide": {
+   "kind": "control",
+   "where": "js:spPrice",
+   "control": "input:checkbox",
+   "title": "Скрыть товары, которых нет в списке (' + df.missing.length +",
+   "depth": 3
+  },
+  "control:spPriceText": {
+   "kind": "control",
+   "where": "js:spPrice",
+   "control": "textarea",
+   "title": "Пицца Маргарита — 450&#10;Кофе латте — 180",
+   "depth": 3
+  },
+  "control:spStyle": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "select",
+   "depth": 0
+  },
+  "control:spTitle": {
+   "kind": "control",
+   "where": "s-cloneadapt",
+   "control": "input:text",
+   "title": "Название шаблона",
+   "depth": 0
+  },
+  "control:spaAbout": {
+   "kind": "control",
+   "where": "js:_apAgentForm",
+   "control": "input",
+   "title": "Свежий кофе с доставкой",
+   "depth": 3
+  },
+  "control:spcAcc": {
+   "kind": "control",
+   "where": "js:newGroup",
+   "control": "select",
+   "depth": 3
+  },
+  "control:spcAcc@js:openSpaces": {
+   "kind": "control",
+   "where": "js:openSpaces",
+   "control": "select",
+   "depth": 2
+  },
+  "control:spcAuto": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "select",
+   "depth": 2
+  },
+  "control:spcBody": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "textarea",
+   "title": "Например: У нас появился канал с новостями — подписывайтесь",
+   "depth": 2
+  },
+  "control:spcButton": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "input:text",
+   "title": "Например: Перейти",
+   "depth": 2
+  },
+  "control:spcCooldown": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "select",
+   "depth": 2
+  },
+  "control:spcGoal": {
+   "kind": "control",
+   "where": "js:openSpaces",
+   "control": "textarea",
+   "title": "Описание",
+   "depth": 2
+  },
+  "control:spcKind": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "select",
+   "depth": 2
+  },
+  "control:spcName": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "input:text",
+   "title": "Пусто — назовём сами",
+   "depth": 2
+  },
+  "control:spcSegment": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "select",
+   "depth": 2
+  },
+  "control:spcSkip": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "input:checkbox",
+   "title": "Не слать тем, кто уже подписан на продвигаемого бота",
+   "depth": 2
+  },
+  "control:spcTarget": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "select",
+   "depth": 2
+  },
+  "control:spcText": {
+   "kind": "control",
+   "where": "js:openSpaces",
+   "control": "textarea",
+   "title": "Проект текстом",
+   "depth": 2
+  },
+  "control:spcUrl": {
+   "kind": "control",
+   "where": "s-spc-edit",
+   "control": "input:url",
+   "title": "https://",
+   "depth": 2
+  },
+  "control:spinText": {
+   "kind": "control",
+   "where": "s-spintax",
+   "control": "textarea",
+   "title": "Пришлите обычный текст сообщения — соберу из него варианты…",
+   "depth": 1
+  },
+  "control:stField": {
+   "kind": "control",
+   "where": "js:openUchSmartTags",
+   "control": "select",
+   "depth": 1
+  },
+  "control:stName": {
+   "kind": "control",
+   "where": "js:openUchSmartTags",
+   "control": "input",
+   "title": "Название, например «Клиенты с компанией»",
+   "depth": 1
+  },
+  "control:stOp": {
+   "kind": "control",
+   "where": "js:openUchSmartTags",
+   "control": "select",
+   "depth": 1
+  },
+  "control:stTag": {
+   "kind": "control",
+   "where": "js:openUchSmartTags",
+   "control": "input",
+   "title": "Метка, например «клиент»",
+   "depth": 1
+  },
+  "control:stVal": {
+   "kind": "control",
+   "where": "js:stFormSync",
+   "control": "select",
+   "depth": 2
+  },
+  "control:strikeForce": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:checkbox",
+   "title": "Форсировать повтор (игнорировать интервал)",
+   "depth": 1
+  },
+  "control:strikeMaxAcc": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:number",
+   "title": "все доступные (до 50)",
+   "depth": 1
+  },
+  "control:strikePersist": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:checkbox",
+   "title": "Настойчивая эскалация — давить, пока цель не снята",
+   "depth": 1
+  },
+  "control:strikeRestrikeH": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:strikeSearch": {
+   "kind": "control",
+   "where": "js:_strikeEnsureControls",
+   "control": "input:text",
+   "title": "Найти цель",
+   "depth": 1
+  },
+  "control:strikeTargetInput": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "input:text",
+   "title": "channel или t.me/…",
+   "depth": 1
+  },
+  "control:strikeWaves": {
+   "kind": "control",
+   "where": "s-mailboxes",
+   "control": "select",
+   "depth": 1
+  },
+  "control:tonAddress": {
+   "kind": "control",
+   "where": "js:createTonWalletCore",
+   "control": "input",
+   "title": "Публичный адрес для наблюдения",
+   "depth": 3
+  },
+  "control:tonAddress@js:ensureScreen": {
+   "kind": "control",
+   "where": "js:ensureScreen",
+   "control": "input",
+   "title": "Публичный адрес для наблюдения",
+   "depth": 4
+  },
+  "control:tonNetwork": {
+   "kind": "control",
+   "where": "js:createTonWalletCore",
+   "control": "select",
+   "title": "Сеть",
+   "depth": 3
+  },
+  "control:tonNetwork@js:ensureScreen": {
+   "kind": "control",
+   "where": "js:ensureScreen",
+   "control": "select",
+   "title": "Сеть",
+   "depth": 4
+  },
+  "control:topoSearch": {
+   "kind": "control",
+   "where": "js:openTopology",
+   "control": "input",
+   "title": "Поиск: аккаунт, канал, @ник",
+   "depth": 1
+  },
+  "control:tplName": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Приветствие нового подписчика"
+  },
+  "control:tplSearch": {
+   "kind": "control",
+   "where": "s-templates",
+   "control": "input",
+   "title": "Поиск по названию и тексту",
+   "depth": 0
+  },
+  "control:tplText": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "Поддерживается HTML: &lt;b&gt;жирный&lt;/b&gt;, &lt;i&gt;кур"
+  },
+  "control:ucBotSeg": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "select",
+   "depth": 1
+  },
+  "control:ucChScope": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "select",
+   "depth": 1
+  },
+  "control:ucChatQ": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:search",
+   "title": "Поиск по названию",
+   "depth": 1
+  },
+  "control:ucChatScope": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "select",
+   "depth": 1
+  },
+  "control:ucDelay": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:number",
+   "depth": 1
+  },
+  "control:ucDmTarget": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "select",
+   "depth": 1
+  },
+  "control:ucKBots": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:checkbox",
+   "title": "Подписчики моих ботов",
+   "depth": 1
+  },
+  "control:ucKChannels": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:checkbox",
+   "title": "Мои каналы",
+   "depth": 1
+  },
+  "control:ucKChats": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:checkbox",
+   "title": "Чаты моих аккаунтов",
+   "depth": 1
+  },
+  "control:ucKDm": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:checkbox",
+   "title": "Личные сообщения",
+   "depth": 1
+  },
+  "control:ucName": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:text",
+   "title": "Напр. Весенний промо",
+   "depth": 1
+  },
+  "control:ucSilent": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input:checkbox",
+   "title": "Без звука уведомления",
+   "depth": 1
+  },
+  "control:ucText": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "textarea",
+   "title": "Поддержка вариантов: {Привет|Здравствуйте}",
+   "depth": 1
+  },
+  "control:ucWhen": {
+   "kind": "control",
+   "where": "s-unicampaign",
+   "control": "input",
+   "depth": 1
+  },
+  "control:uchClCountry": {
+   "kind": "control",
+   "where": "js:openUchCleanup",
+   "control": "input",
+   "title": "Страна ISO (RU, US, UA…)",
+   "depth": 1
+  },
+  "control:uchClTag": {
+   "kind": "control",
+   "where": "js:openUchCleanup",
+   "control": "input",
+   "title": "Тег",
+   "depth": 1
+  },
+  "control:vaAddr": {
+   "kind": "control",
+   "where": "js:_vaBusinessHtml",
+   "control": "select",
+   "depth": 5
+  },
+  "control:vaAudience": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "input",
+   "depth": 4
+  },
+  "control:vaChannelFilter": {
+   "kind": "control",
+   "where": "js:_vaLoadList",
+   "control": "select",
+   "title": "Показать",
+   "depth": 1
+  },
+  "control:vaChannelSearch": {
+   "kind": "control",
+   "where": "js:_vaLoadList",
+   "control": "input:search",
+   "title": "Найти канал",
+   "depth": 1
+  },
+  "control:vaContact": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "input",
+   "title": "manager, сайт или номер",
+   "depth": 4
+  },
+  "control:vaContact@js:_vaInstallHtml": {
+   "kind": "control",
+   "where": "js:_vaInstallHtml",
+   "control": "input",
+   "title": "manager, ссылка на сайт или номер",
+   "depth": 5
+  },
+  "control:vaCross": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "input:checkbox",
+   "title": "Советовать другие мои каналы",
+   "depth": 4
+  },
+  "control:vaGoal": {
+   "kind": "control",
+   "where": "js:_vaBusinessHtml",
+   "control": "select",
+   "depth": 5
+  },
+  "control:vaLang": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaMode": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaNetEnabled": {
+   "kind": "control",
+   "where": "js:_vaStrategyHtml",
+   "control": "input:checkbox",
+   "title": "Единая стратегия включена",
+   "depth": 4
+  },
+  "control:vaNetShare": {
+   "kind": "control",
+   "where": "js:_vaStrategyHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaNetTarget": {
+   "kind": "control",
+   "where": "js:_vaStrategyHtml",
+   "control": "input",
+   "title": "профиль или https://ваш-сайт",
+   "depth": 4
+  },
+  "control:vaNotes": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "textarea",
+   "title": "Например: не упоминать цены, обращаться на «вы»",
+   "depth": 4
+  },
+  "control:vaPillars": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "textarea",
+   "depth": 4
+  },
+  "control:vaPpd": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaPpd@js:_vaInstallHtml": {
+   "kind": "control",
+   "where": "js:_vaInstallHtml",
+   "control": "select",
+   "depth": 5
+  },
+  "control:vaProject": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "textarea",
+   "depth": 4
+  },
+  "control:vaProject@js:_vaInstallHtml": {
+   "kind": "control",
+   "where": "js:_vaInstallHtml",
+   "control": "textarea",
+   "title": "Например: доставка мебели по Москве за 1 день, работаем с 20",
+   "depth": 5
+  },
+  "control:vaPromoUntil": {
+   "kind": "control",
+   "where": "js:_vaBusinessHtml",
+   "control": "input:date",
+   "depth": 5
+  },
+  "control:vaRefKind": {
+   "kind": "control",
+   "where": "js:_vaRefsHtml",
+   "control": "select",
+   "depth": 5
+  },
+  "control:vaRefName": {
+   "kind": "control",
+   "where": "js:_vaRefsHtml",
+   "control": "input",
+   "title": "channel, t.me/channel или t.me/+приглашение",
+   "depth": 5
+  },
+  "control:vaRole": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaShare": {
+   "kind": "control",
+   "where": "js:_vaBusinessHtml",
+   "control": "select",
+   "depth": 5
+  },
+  "control:vaTone": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "input",
+   "depth": 4
+  },
+  "control:vaTopic": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "textarea",
+   "depth": 4
+  },
+  "control:vaTune": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "input:checkbox",
+   "title": "Подстраивать рубрики по статистике",
+   "depth": 4
+  },
+  "control:vaTz": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaWe": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaWs": {
+   "kind": "control",
+   "where": "js:_vaChannelHtml",
+   "control": "select",
+   "depth": 4
+  },
+  "control:vaultNote": {
+   "kind": "control",
+   "where": "js:openVaultDialogInfo",
+   "control": "textarea",
+   "title": "Что важно помнить про этого человека",
+   "depth": 3
+  },
+  "control:vaultOwnerSelect": {
+   "kind": "control",
+   "where": "s-vault",
+   "control": "select",
+   "title": "Хранилище пользователя",
+   "depth": 0
+  },
+  "control:vaultSearch": {
+   "kind": "control",
+   "where": "s-vault",
+   "control": "input:text",
+   "title": "Поиск: имя, ник или текст сообщения",
+   "depth": 0
+  },
+  "control:vchatInput": {
+   "kind": "control",
+   "where": "s-vaultchat",
+   "control": "textarea",
+   "title": "Ответить от вашего имени… (Ctrl+Enter — отправить)",
+   "depth": 2
+  },
+  "control:vlCoolWin": {
+   "kind": "control",
+   "where": "js:_vlRulesHtml",
+   "control": "input:number",
+   "depth": 2
+  },
+  "control:vsetDel": {
+   "kind": "control",
+   "where": "s-vaultrecent",
+   "control": "input:checkbox",
+   "title": "Собеседник удалил сообщение",
+   "depth": 1
+  },
+  "control:vsetEdit": {
+   "kind": "control",
+   "where": "s-vaultrecent",
+   "control": "input:checkbox",
+   "title": "Собеседник изменил сообщение",
+   "depth": 1
+  },
+  "control:warmupAccSel": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:warmupChannels": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "textarea",
+   "title": "channel1&#10;@channel2&#10;t.me/channel3"
+  },
+  "control:warmupDaily": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "из пресета (3–20)"
+  },
+  "control:warmupDays": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:number",
+   "title": "из пресета (5–45)"
+  },
+  "control:warmupNiche": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:warmupPlan": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:warmupProfile": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "select"
+  },
+  "control:wfBotsFilter": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input",
+   "title": "Найти бота",
+   "depth": 1
+  },
+  "control:wfCreateBot": {
+   "kind": "control",
+   "where": "s-workflows",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfCreateDesc": {
+   "kind": "control",
+   "where": "s-workflows",
+   "control": "textarea",
+   "title": "Назначение сценария…",
+   "depth": 1
+  },
+  "control:wfCreateName": {
+   "kind": "control",
+   "where": "s-workflows",
+   "control": "input:text",
+   "title": "Мой сценарий",
+   "depth": 1
+  },
+  "control:wfCreateTrigger": {
+   "kind": "control",
+   "where": "s-workflows",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfCreateTriggerVal": {
+   "kind": "control",
+   "where": "s-workflows",
+   "control": "input:text",
+   "depth": 1
+  },
+  "control:wfStepAction": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfStepActionVal": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Значение",
+   "depth": 1
+  },
+  "control:wfStepAiFallback": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Если ИИ не ответил — отправить этот текст",
+   "depth": 1
+  },
+  "control:wfStepAiPrompt": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "textarea",
+   "title": "Например: ответь на вопрос клиента о доставке, коротко и дру",
+   "depth": 1
+  },
+  "control:wfStepAiSaveAs": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Не отправлять, а сохранить в поле (например intent)",
+   "depth": 1
+  },
+  "control:wfStepBranches": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "textarea",
+   "depth": 1
+  },
+  "control:wfStepButtons": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "textarea",
+   "depth": 1
+  },
+  "control:wfStepCondition": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfStepConditionVal": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Значение (если нужно)",
+   "depth": 1
+  },
+  "control:wfStepDelay": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "60",
+   "depth": 1
+  },
+  "control:wfStepElseGoto": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "Если нет — перейти к шагу № (пусто = завершить)",
+   "depth": 1
+  },
+  "control:wfStepInvAmount": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "100",
+   "depth": 1
+  },
+  "control:wfStepInvCurrency": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfStepInvTitle": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Консультация",
+   "depth": 1
+  },
+  "control:wfStepMedia": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "https://… или file_id",
+   "depth": 1
+  },
+  "control:wfStepMediaKind": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "select",
+   "title": "Тип вложения",
+   "depth": 1
+  },
+  "control:wfStepMsg": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "textarea",
+   "title": "Текст сообщения пользователю… Подстановки: {{FIRST_NAME}}, {",
+   "depth": 1
+  },
+  "control:wfStepOffset": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "60",
+   "depth": 1
+  },
+  "control:wfStepSaveAs": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "name, phone, city…",
+   "depth": 1
+  },
+  "control:wfStepType": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "select",
+   "title": "Тип шага *",
+   "depth": 1
+  },
+  "control:wfStepUntil": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "10:00",
+   "depth": 1
+  },
+  "control:wfStepUntilField": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "appointment",
+   "depth": 1
+  },
+  "control:wfStepUrl": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:url",
+   "title": "https://example.com/hook",
+   "depth": 1
+  },
+  "control:wfStepValidate": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfStepWaitEvent": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Например payment.received",
+   "depth": 1
+  },
+  "control:wfStepWaitTimeout": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "Ждать минут (по умолчанию 1440 — сутки)",
+   "depth": 1
+  },
+  "control:wfStepWaitTimeoutGoto": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "Не дождались — перейти к шагу № (пусто = завершить)",
+   "depth": 1
+  },
+  "control:wfStepWaitValue": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Уточнение: имя тега или поля (необязательно)",
+   "depth": 1
+  },
+  "control:wfStepWeekdays": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:checkbox",
+   "title": "Только в будни",
+   "depth": 1
+  },
+  "control:wfStepWhElseGoto": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "Если не удалось — перейти к шагу № (пусто = дальше)",
+   "depth": 1
+  },
+  "control:wfStepWhRetries": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:number",
+   "title": "Повторов при сбое (по умолчанию 3)",
+   "depth": 1
+  },
+  "control:wfStepWhSaveAs": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:text",
+   "title": "Сохранить ответ как (например crm) — потом {{crm_id}}",
+   "depth": 1
+  },
+  "control:wfTplActivate": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input:checkbox",
+   "title": "3. Включить сразу после создания",
+   "depth": 1
+  },
+  "control:wfTplName": {
+   "kind": "control",
+   "where": "s-workflow-detail",
+   "control": "input",
+   "depth": 1
+  },
+  "control:wfdGoal": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfdGoalVal": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "input:text",
+   "title": "Тег или событие",
+   "depth": 1
+  },
+  "control:wfdInboundUrl": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "input:text",
+   "title": "Адрес входящего вебхука",
+   "depth": 1
+  },
+  "control:wfdMaxPerDay": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "input:number",
+   "title": "в сутки",
+   "depth": 1
+  },
+  "control:wfdReentry": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "input:checkbox",
+   "title": "Можно проходить повторно",
+   "depth": 1
+  },
+  "control:wfdSendWindow": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "input:text",
+   "title": "Писать только в часы, например 09-21",
+   "depth": 1
+  },
+  "control:wfdTrigger": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "select",
+   "depth": 1
+  },
+  "control:wfdTriggerVal": {
+   "kind": "control",
+   "where": "js:openWorkflowDetail",
+   "control": "input:text",
+   "depth": 1
+  },
+  "control:wgBot": {
+   "kind": "control",
+   "where": "s-widgets",
+   "control": "select",
+   "depth": 0
+  },
+  "control:wgCaption": {
+   "kind": "control",
+   "where": "s-widgets",
+   "control": "input:text",
+   "title": "Её видно и в списке чатов",
+   "depth": 0
+  },
+  "control:wgChat": {
+   "kind": "control",
+   "where": "s-widgets",
+   "control": "input:text",
+   "title": "my_group или -1001234567890",
+   "depth": 0
+  },
+  "control:wgHtml": {
+   "kind": "control",
+   "where": "s-widgets",
+   "control": "textarea",
+   "title": "lt;style&gt;…&lt;/style&gt; &lt;div&gt;…&lt;/div&gt; &lt;scr",
+   "depth": 0
+  },
+  "control:wgWhere": {
+   "kind": "control",
+   "where": "s-widgets",
+   "control": "select",
+   "depth": 0
+  },
+  "control:wsDesc": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Описание…"
+  },
+  "control:wsName": {
+   "kind": "control",
+   "where": "s-errreport",
+   "control": "input:text",
+   "title": "Напр: Команда продаж"
+  },
+  "control:wzAcc": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "select",
+   "depth": 2
+  },
+  "control:wzBot": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "select",
+   "depth": 2
+  },
+  "control:wzCompany": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "input",
+   "title": "Кофейня «Зерно»",
+   "depth": 2
+  },
+  "control:wzCur": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "select",
+   "depth": 2
+  },
+  "control:wzLink": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "input",
+   "title": "https://site.ru или @channel",
+   "depth": 2
+  },
+  "control:wzName": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "input",
+   "title": "Ника",
+   "depth": 2
+  },
+  "control:wzNiche": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "select",
+   "depth": 2
+  },
+  "control:wzRival": {
+   "kind": "control",
+   "where": "js:spWiz",
+   "control": "input:checkbox",
+   "title": "Это конкурент: ' + 'взять устройство бизнеса, не копируя тек",
+   "depth": 2
+  },
   "home:Аккаунты": {
    "kind": "home_tile",
    "title": "Аккаунты",
