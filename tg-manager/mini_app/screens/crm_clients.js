@@ -694,9 +694,10 @@ function crmAct(op, a, b) {
       const r = await api('/api/miniapp/crm/tools/offer', {method: 'POST', body: JSON.stringify({text})});
       const box = crmEl('crmOffer');
       if (!box) return;
-      box.innerHTML = r.found ? `<ul class="crm-offer" style="list-style:none;padding:0;margin:10px 0 0;font-size:var(--fs-sm)">${r.rows.map(x =>
+      const items = (r.rows || []).map(x =>
         `<li style="padding:6px 0;border-bottom:1px solid var(--sep)">${esc(x.theirs)}: у них ${esc(exactNum(x.their_price))}` +
-        (x.ours ? `, у нас «${esc(x.ours)}» ${esc(exactNum(x.our_price))} ${x.cheaper ? '✅' : '⚠️'}` : ' · у нас не нашли') + '</li>').join('')}</ul>` +
+        (x.ours ? `, у нас «${esc(x.ours)}» ${esc(exactNum(x.our_price))} ${x.cheaper ? '✅' : '⚠️'}` : ' · у нас не нашли') + '</li>').join('');
+      box.innerHTML = r.found ? '<ul class="crm-offer" style="list-style:none;padding:0;margin:10px 0 0;font-size:var(--fs-sm)">' + items + '</ul>' +
         (r.draft ? `<button type="button" class="btn btn-s" style="width:100%;margin-top:8px" onclick="copyText('${escJs(r.draft)}')">📋 Черновик: где мы дешевле</button>` : '')
         : '<p style="color:var(--hint)">Не нашёл строк «товар — цена». Вставьте список из предложения.</p>';
     } catch (e) {
