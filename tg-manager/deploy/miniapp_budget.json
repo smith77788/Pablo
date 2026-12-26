@@ -55,6 +55,7 @@
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
   "screens/direct_invite.js": 9100,
+  "screens/door_moves.js": 2260,
   "screens/eco_overlaps.js": 3564,
   "screens/editorial.js": 5346,
   "screens/farm_job_controls.js": 2389,
@@ -64,6 +65,7 @@
   "screens/fleet_tools.js": 8000,
   "screens/flood_guard.js": 5786,
   "screens/flows.js": 10422,
+  "screens/follows.js": 3010,
   "screens/funnel_edit.js": 2029,
   "screens/geo_os.js": 10702,
   "screens/geo_os_design.js": 8942,
@@ -81,6 +83,7 @@
   "screens/integrations.js": 10408,
   "screens/invite.js": 16852,
   "screens/lead_desk.js": 3776,
+  "screens/leads.js": 4617,
   "screens/live_dictation.js": 4239,
   "screens/mailboxes.js": 3564,
   "screens/main_button.js": 1928,
@@ -133,9 +136,7 @@
   "screens/vault_dialogs.js": 9999,
   "screens/vault_promo.js": 1826,
   "screens/widgets.js": 7779,
-  "screens/workflow_map.js": 4567,
-  "screens/follows.js": 3010,
-  "screens/leads.js": 4617
+  "screens/workflow_map.js": 4567
  },
  "total": 1258000
 }
