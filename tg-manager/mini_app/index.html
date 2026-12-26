@@ -1750,6 +1750,7 @@ textarea.ff-control{resize:vertical}
     <div id="summaryWrap"></div>
     <!-- «Продолжить: …» — последний открытый раздел (screens/ux_kit.js). -->
     <div id="homeResume"></div>
+    <div id="doorMoves"></div>
     <!-- Закреплённое владельцем: его собственные разделы выше наших плиток.
          Пусто, пока ничего не закреплено (screens/ux_kit.js). -->
     <div id="homePinned"></div>
@@ -12692,6 +12693,7 @@ async function loadHome() {
   loadOnboarding();
   if (typeof loadSummary === 'function') loadSummary();
   renderFrequent();
+  if (typeof doorMovesHome === 'function') doorMovesHome();
   if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
 
@@ -12721,19 +12723,13 @@ const _ONBOARD_ACT = {
   operation:       'openMassOps',
   invite:          'openMassInvite',
   add_bot:         'openBotAddModal',
+  open_shop:       'openShopInBot',
   sales_manager:   'openSalesManager',
   inbox:           'openInbox',
   contacts:        'openContacts',
   deals:           'openDeals',
   vault_connect:   'openVaultConnect',
 };
-// Первое действие: короткий выбор вместо одного инвайта — инвайту нужна
-// собранная аудитория и своя группа, у новичка их нет.
-const _ONBOARD_FIRST = [
-  {value:'openWarmup',     label:'🔥 Прогреть аккаунт',    sub:'Безопасный старт: аккаунт ведёт себя как живой, первый день — сегодня'},
-  {value:'openParser',     label:'🎯 Собрать аудиторию',   sub:'Участники группы или канала конкурента — база для инвайта и рассылки'},
-  {value:'openMassInvite', label:'📨 Пригласить в группу', sub:'Если аудитория уже собрана'},
-];
 // Цель новичка (services/onboarding.py, GOALS): от неё зависит путь чеклиста.
 // Пока цель не выбрана, карточка сначала спрашивает её — продавцу, пришедшему
 // ради бота, первым шагом больше не предлагают аккаунт и прокси.
@@ -13613,6 +13609,7 @@ const BOT_GRADS = [
 const BOT_PAGE = 500;           // шаг «загрузить ещё»
 let BOT_OFFSET = 0;             // сколько уже загружено (следующая страница)
 let BOT_TOTAL = 0;              // сколько всего у пользователя (серверный счёт)
+let BOT_COUNTS = null;          // срезы по ВСЕМУ парку: {total, ok, off, problem, attention}
 let BOT_LOADING = false;
 let BOT_SEARCH = '';
 let BOT_FILTER = 'all';
@@ -15301,6 +15298,14 @@ const PROXY_IMPORT_CHUNK = 400;
 // называлась. Берём максимум, который отдаёт сервер, и если парк всё равно
 // больше — говорим об этом прямо в списке, а не молчим.
 const PROXY_PICK_LIMIT = 1000;
+// То же и с ботами: четырнадцать экранов брали список ботов БЕЗ лимита и
+// получали умолчание ручки — 500, — а ещё несколько просили кто 500, кто
+// 5000. Выпадашка бота за этой границей не показывала бота вовсе, и причина
+// нигде не называлась: у владельца с парком больше пятисот часть ботов
+// нельзя было выбрать ни в рассылке, ни в планировщике, ни в сети ботов.
+// Берём ровно тот максимум, который отдаёт ручка (max_val=5000), и под одним
+// именем — иначе числа снова разойдутся по экранам.
+const BOT_PICK_LIMIT = 5000;
 function _proxyTruncOption(d, shown) {
   const total = (d && d.total != null) ? d.total : shown;
   if (total <= shown) return '';
@@ -18950,7 +18955,7 @@ async function openMultigeo() {
   txt('mgProfiles','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('mgSummary','');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     MG_BOTS = d.bots||[];
     if (!MG_BOTS.length) {
       sel.innerHTML='<option value="">Нет ботов</option>';
@@ -20509,6 +20514,7 @@ function renderAudSegChart(segments) {
 <script src="screens/quick_replies.js"></script>
 <script src="screens/vault_connect.js"></script>
 <script src="screens/vault_promo.js"></script>
+<script src="screens/door_moves.js"></script>
 <script src="screens/resource_actions.js"></script>
 <script src="screens/money_funnel.js"></script>
 <script src="screens/cohorts.js"></script>

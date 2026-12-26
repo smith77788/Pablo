@@ -11,23 +11,23 @@ from datetime import datetime, timezone
 import asyncpg
 from aiogram import F, Router
 from aiogram.filters import StateFilter
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardButton, Message
 
 router = Router()
 log = logging.getLogger(__name__)
 
 
-def _kb():
+def _kb(rows=None):
     """«Открыть CRM», а без адреса мини-аппа — «Отменить» в меню: у каждого
     ответа есть выход."""
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    from aiogram.types import InlineKeyboardMarkup, WebAppInfo
     try:
         from config import MINI_APP_URL
         from bot.handlers.botmother_menu import _valid_mini_app_url
         url = _valid_mini_app_url((MINI_APP_URL or "").split("#")[0])
         if url:
             return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))]])
+                text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))]] + (rows or []))
     except Exception:
         log.debug("crm_zero: кнопка CRM недоступна", exc_info=True)
     from bot.utils.op_helpers import cancel_kb
@@ -64,4 +64,4 @@ async def crm_zero_launch_file(message: Message, pool: asyncpg.Pool) -> None:
         await message.answer("⚠️ Не получилось сохранить переписки, попробуйте ещё раз.", reply_markup=_kb())
         return
     await message.answer(Z.report_text(Z.missed(chats, datetime.now(timezone.utc))), parse_mode="HTML",
-                         reply_markup=_kb())
+                         reply_markup=_kb([[InlineKeyboardButton(text="💸 Ответить каждому", callback_data="fm:o")]]))

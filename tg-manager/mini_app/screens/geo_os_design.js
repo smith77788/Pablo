@@ -99,7 +99,7 @@ function goCityTextAdd() {
 
 let _goCat = null;
 async function goCatalog() {
-  _goCat = {seq: 0, key: '', q: '', picked: new Set(), rows: []};
+  _goCat = {seq: 0, key: '', q: '', picked: new Set(), rows: [], total: null};
   goSheet('Каталог городов', goWait());
   try {
     _goCat.presets = (await api('/api/miniapp/geo_presets')).presets;
@@ -122,6 +122,38 @@ async function goCatalogOpen(index) {
   _goCatalogLoad();
 }
 function goCatalogFind(value) { clearTimeout(_goFind); _goFind = setTimeout(() => { _goCat.q = value.trim(); _goCatalogLoad(); }, 300); }
+// Города каталога идут страницами по сотне. Раньше бралась ровно одна
+// страница и под списком стояло «Показано 100 из 2437» без единой кнопки:
+// сто первый город нельзя было отметить вовсе, оставалось угадывать его
+// поиском. Индексы галочек считаются от cat.rows, поэтому догрузка
+// дописывает в тот же массив.
+function _goCatalogRows(cat) {
+  return cat.rows.map((c, i) => `<label class="chk-row go-row"><input type="checkbox" ${cat.picked.has(c.city_id) ? 'checked' : ''} onchange="goCatalogPick(${i},this.checked)">
+      <span class="go-row-main"><b>${UI.esc(c.city_native || c.city)}</b><span class="go-dim">${UI.esc(c.region_native || c.region || '')}</span></span>
+      <span class="go-dim">${c.population ? UI.num(c.population) : ''}</span></label>`).join('');
+}
+
+function _goCatalogHtml(cat) {
+  if (!cat.rows.length) return UI.empty('Город не нашёлся.');
+  return _goCatalogRows(cat) + UI.more({shown: cat.rows.length, total: cat.total,
+    fn: 'goCatalogMore', allLabel: 'Показаны все города каталога'});
+}
+
+async function goCatalogMore() {
+  const cat = _goCat, seq = cat.seq;
+  try {
+    const d = await api('/api/miniapp/geo_presets?' + new URLSearchParams(
+      {cities: cat.key, limit: '100', q: cat.q, offset: String(cat.rows.length)}));
+    if (cat !== _goCat || seq !== cat.seq) return;
+    const known = new Set(cat.rows.map(c => String(c.city_id)));
+    const add = (d.cities || []).filter(c => !known.has(String(c.city_id)));
+    cat.rows = cat.rows.concat(add);
+    cat.total = add.length ? (d.filtered_total != null ? d.filtered_total : null) : cat.rows.length;
+    txt('goCat', _goCatalogHtml(cat));
+    _goPickedNote();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Города не догрузились')); }
+}
+
 async function _goCatalogLoad() {
   const cat = _goCat, seq = ++cat.seq;
   txt('goCat', goWait());
@@ -129,10 +161,9 @@ async function _goCatalogLoad() {
     const d = await api('/api/miniapp/geo_presets?' + new URLSearchParams({cities: cat.key, limit: '100', q: cat.q}));
     if (cat !== _goCat || seq !== cat.seq) return;
     cat.rows = d.cities;
+    cat.total = d.filtered_total;
     txt('goTop', cat.q ? '' : [5, 10, 25, 50].filter(n => n <= d.cities.length).map(n => goBtn(`${n} крупнейших`, 'chip', 'goCatalogTop', n)).join(''));
-    txt('goCat', d.cities.map((c, i) => `<label class="chk-row go-row"><input type="checkbox" ${cat.picked.has(c.city_id) ? 'checked' : ''} onchange="goCatalogPick(${i},this.checked)">
-      <span class="go-row-main"><b>${UI.esc(c.city_native || c.city)}</b><span class="go-dim">${UI.esc(c.region_native || c.region || '')}</span></span>
-      <span class="go-dim">${c.population ? UI.num(c.population) : ''}</span></label>`).join('') + UI.more({shown: d.cities.length, total: d.filtered_total}) || UI.empty('Город не нашёлся.'));
+    txt('goCat', _goCatalogHtml(cat));
     _goPickedNote();
   } catch (e) { if (cat === _goCat && seq === cat.seq) txt('goCat', errHtml(errRu(e, 'Города не загрузились'), '_goCatalogLoad()')); }
 }

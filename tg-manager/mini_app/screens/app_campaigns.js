@@ -148,7 +148,7 @@ async function _ucLoadBots() {
   if (!box || box.dataset.loaded === '1') return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
@@ -574,7 +574,7 @@ async function openStarsExpModal(prefill) {
   document.getElementById('se-err').textContent = '';
   showModal('mo-starsexp');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = d.bots || d || [];
     el.innerHTML = bots.length
       ? bots.map(b=>`<option value="${b.bot_id}">@${esc(b.username||b.first_name)}</option>`).join('')

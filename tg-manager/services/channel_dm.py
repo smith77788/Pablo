@@ -74,7 +74,16 @@ async def handle(pool, http, token: str, bot_id: int, bot_row: dict | None, upd:
     customer = int(user["id"])
     await remember(pool, bot_id, customer, route)
     from services import bot_sales_persona as bsp
-    from services import sales_desk
+    from services import draft_stream, sales_desk
+    # Ответ потоком: «Думаю…» сразу, до модели (services/draft_stream).
+    draft_id = None
+    try:
+        if draft_stream.enabled():
+            draft_id = draft_stream.draft_id_for(customer)
+            await draft_stream.thinking(http, token, customer, draft_id)
+    except Exception:
+        log.debug("channel_dm: черновик не показан bot=%s", bot_id, exc_info=True)
+        draft_id = None
     res = await bsp.handle_incoming(pool, bot_id, int(owner), customer, text,
                                     username=user.get("username") or "",
                                     name=user.get("first_name") or "")
@@ -82,7 +91,14 @@ async def handle(pool, http, token: str, bot_id: int, bot_row: dict | None, upd:
         return True       # у бота нет менеджера продаж: в личке канала молчим
     reply = res.get("reply") or ""
     if reply and not res.get("silent"):
+        first = True
         for chunk in bsp.split_reply(reply, max_chunks=2):
+            if draft_id and first:
+                # Первый кусок открывается на глазах, и сразу за ним уходит
+                # настоящее сообщение: черновик эфемерен и сам по себе ответом
+                # не считается.
+                await draft_stream.reveal(http, token, customer, draft_id, chunk)
+            first = False
             if not await send(http, token, route, bsp.to_telegram_html(chunk), parse_mode="HTML"):
                 log.warning("channel_dm: ответ в личку канала не ушёл bot=%s", bot_id)
                 break

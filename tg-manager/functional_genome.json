@@ -102,6 +102,14 @@
    "kind": "bot_command",
    "title": "/delete_my_data"
   },
+  "bot_cmd:/errand": {
+   "kind": "bot_command",
+   "title": "/errand"
+  },
+  "bot_cmd:/errands": {
+   "kind": "bot_command",
+   "title": "/errands"
+  },
   "bot_cmd:/find": {
    "kind": "bot_command",
    "title": "/find"
@@ -117,6 +125,10 @@
   "bot_cmd:/forget": {
    "kind": "bot_command",
    "title": "/forget"
+  },
+  "bot_cmd:/forgotten": {
+   "kind": "bot_command",
+   "title": "/forgotten"
   },
   "bot_cmd:/gifts": {
    "kind": "bot_command",
@@ -294,6 +306,10 @@
    "kind": "bot_command",
    "title": "/seller"
   },
+  "bot_cmd:/shop": {
+   "kind": "bot_command",
+   "title": "/shop"
+  },
   "bot_cmd:/site": {
    "kind": "bot_command",
    "title": "/site"
@@ -443,6 +459,7 @@
   "home:Аккаунты": {
    "kind": "home_tile",
    "title": "Аккаунты",
+   "where": "Главная",
    "entry": "goTab('accounts')",
    "opener": "goTab",
    "depth": 0,
@@ -454,6 +471,7 @@
   "home:Боты": {
    "kind": "home_tile",
    "title": "Боты",
+   "where": "Главная",
    "entry": "goTab('bots')",
    "opener": "goTab",
    "depth": 0,
@@ -465,6 +483,7 @@
   "home:Каналы": {
    "kind": "home_tile",
    "title": "Каналы",
+   "where": "Главная",
    "entry": "openChannels()",
    "opener": "openChannels",
    "depth": 0,
@@ -475,6 +494,7 @@
   "home:Операции": {
    "kind": "home_tile",
    "title": "Операции",
+   "where": "Главная",
    "entry": "openOps()",
    "opener": "openOps",
    "depth": 0,
@@ -490,6 +510,7 @@
    "module": "audience",
    "module_title": "👥 Аналитика аудитории",
    "title": "🧬 ДНК аудитории",
+   "where": "Аналитика аудитории → ДНК аудитории",
    "opener": "openAudienceDna",
    "depth": 1,
    "screens": [
@@ -504,6 +525,7 @@
    "module": "audience",
    "module_title": "👥 Аналитика аудитории",
    "title": "🤖 По ботам",
+   "where": "Аналитика аудитории → По ботам",
    "opener": "openAudiencePerBot",
    "depth": 1,
    "screens": [
@@ -518,6 +540,7 @@
    "module": "audience",
    "module_title": "👥 Аналитика аудитории",
    "title": "👥 Сегменты и активность",
+   "where": "Аналитика аудитории → Сегменты и активность",
    "opener": "openAudienceAnalytics",
    "depth": 1,
    "screens": [
@@ -604,6 +627,7 @@
    "module": "botnet",
    "module_title": "🕸 Сеть ботов",
    "title": "🕸 Боты",
+   "where": "Сеть ботов → Боты",
    "opener": "openNetwork",
    "depth": 1,
    "screens": [
@@ -620,6 +644,7 @@
    "module": "botnet",
    "module_title": "🕸 Сеть ботов",
    "title": "📦 Связки",
+   "where": "Сеть ботов → Связки",
    "opener": "openPresencePacks",
    "depth": 1,
    "screens": [
@@ -637,6 +662,7 @@
    "module": "botnet",
    "module_title": "🕸 Сеть ботов",
    "title": "🔗 Задачи",
+   "where": "Сеть ботов → Задачи",
    "opener": "openBotMesh",
    "depth": 1,
    "screens": [
@@ -652,6 +678,7 @@
    "module": "content",
    "module_title": "📋 Клонер контента",
    "title": "🕸 Сеть контента",
+   "where": "Клонер контента → Сеть контента",
    "opener": "openContentMesh",
    "depth": 1,
    "screens": [
@@ -667,6 +694,7 @@
    "module": "content",
    "module_title": "📋 Клонер контента",
    "title": "📋 Разово",
+   "where": "Клонер контента → Разово",
    "opener": "openContentCloner",
    "depth": 1,
    "screens": [
@@ -682,13 +710,22 @@
    "module": "crm",
    "module_title": "👤 CRM",
    "title": "☀️ Сегодня",
+   "where": "CRM → Сегодня",
    "opener": "openAutopilot",
    "depth": 1,
    "screens": [
     "s-autopilot"
    ],
    "api": [
-    "/api/miniapp/sales/autopilot"
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/sales/autopilot",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:crm.clients": {
@@ -696,6 +733,7 @@
    "module": "crm",
    "module_title": "👤 CRM",
    "title": "👤 Клиенты",
+   "where": "CRM → Клиенты",
    "opener": "openCRM",
    "depth": 1,
    "screens": [
@@ -718,6 +756,7 @@
    "module": "crm",
    "module_title": "👤 CRM",
    "title": "📈 Когорты и LTV",
+   "where": "CRM → Когорты и LTV",
    "opener": "openCohorts",
    "depth": 1,
    "screens": [
@@ -725,7 +764,15 @@
    ],
    "api": [
     "/api/miniapp/cohorts",
-    "/api/miniapp/money_settings"
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/money_settings",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:crm.deals": {
@@ -733,13 +780,22 @@
    "module": "crm",
    "module_title": "👤 CRM",
    "title": "💼 Сделки",
+   "where": "CRM → Сделки",
    "opener": "openDeals",
    "depth": 1,
    "screens": [
     "s-deals"
    ],
    "api": [
-    "/api/miniapp/crm/board"
+    "/api/miniapp/crm/board",
+    "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:crm.money": {
@@ -747,14 +803,23 @@
    "module": "crm",
    "module_title": "👤 CRM",
    "title": "💰 Воронка денег",
+   "where": "CRM → Воронка денег",
    "opener": "openMoneyFunnel",
    "depth": 1,
    "screens": [
     "s-moneyfunnel"
    ],
    "api": [
+    "/api/miniapp/crm/funnel_analytics",
     "/api/miniapp/money_funnel",
-    "/api/miniapp/money_funnel/spend"
+    "/api/miniapp/money_funnel/spend",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tab:factory.bots": {
@@ -762,6 +827,7 @@
    "module": "factory",
    "module_title": "🏭 Фабрика",
    "title": "🤖 Боты",
+   "where": "Фабрика → Боты",
    "opener": "openBotFactory",
    "depth": 1,
    "screens": [
@@ -780,6 +846,7 @@
    "module": "factory",
    "module_title": "🏭 Фабрика",
    "title": "📢 Каналы",
+   "where": "Фабрика → Каналы",
    "opener": "_cfTab",
    "depth": 1,
    "api": [
@@ -791,6 +858,7 @@
    "module": "factory",
    "module_title": "🏭 Фабрика",
    "title": "👥 Группы",
+   "where": "Фабрика → Группы",
    "opener": "_cfTab",
    "depth": 1,
    "api": [
@@ -802,6 +870,7 @@
    "module": "geo",
    "module_title": "🌍 Гео-сеть",
    "title": "🏙 По городам",
+   "where": "Гео-сеть → По городам",
    "opener": "openGlobalPresence",
    "depth": 1,
    "screens": [
@@ -817,6 +886,7 @@
    "module": "geo",
    "module_title": "🌍 Гео-сеть",
    "title": "🗣 Языки бота",
+   "where": "Гео-сеть → Языки бота",
    "opener": "openMultigeo",
    "depth": 1,
    "screens": [
@@ -832,6 +902,7 @@
    "module": "growth",
    "module_title": "📈 Мотор роста",
    "title": "🔭 Радар ниши",
+   "where": "Мотор роста → Радар ниши",
    "opener": "openNiche",
    "depth": 1,
    "screens": [
@@ -846,6 +917,7 @@
    "module": "growth",
    "module_title": "📈 Мотор роста",
    "title": "🎯 План роста",
+   "where": "Мотор роста → План роста",
    "opener": "openGrowthHub",
    "depth": 1,
    "screens": [
@@ -861,6 +933,7 @@
    "module": "growth",
    "module_title": "📈 Мотор роста",
    "title": "📣 Самопиар",
+   "where": "Мотор роста → Самопиар",
    "opener": "openSelfPromo",
    "depth": 1,
    "screens": [
@@ -877,6 +950,7 @@
    "module": "health",
    "module_title": "❤️ Здоровье",
    "title": "📱 Аккаунты",
+   "where": "Здоровье → Аккаунты",
    "opener": "openHealth",
    "depth": 1,
    "screens": [
@@ -894,6 +968,7 @@
    "module": "health",
    "module_title": "❤️ Здоровье",
    "title": "🩺 Диагностика",
+   "where": "Здоровье → Диагностика",
    "opener": "openDiag",
    "depth": 1,
    "screens": [
@@ -905,6 +980,7 @@
    "module": "health",
    "module_title": "❤️ Здоровье",
    "title": "🏥 Инфраструктура",
+   "where": "Здоровье → Инфраструктура",
    "opener": "openInfraHealth",
    "depth": 1,
    "screens": [
@@ -924,6 +1000,7 @@
    "module": "health",
    "module_title": "❤️ Здоровье",
    "title": "⚙️ Состояние системы",
+   "where": "Здоровье → Состояние системы",
    "opener": "openDiagnostics",
    "depth": 1,
    "screens": [
@@ -935,6 +1012,7 @@
    "module": "infra",
    "module_title": "⚡ Инфраструктура",
    "title": "🖥 Ноды",
+   "where": "Инфраструктура → Ноды",
    "opener": "openNodes",
    "depth": 1,
    "screens": [
@@ -950,6 +1028,7 @@
    "module": "infra",
    "module_title": "⚡ Инфраструктура",
    "title": "⚡ Пулы и аудит",
+   "where": "Инфраструктура → Пулы и аудит",
    "opener": "openInfra",
    "depth": 1,
    "screens": [
@@ -969,6 +1048,7 @@
    "module": "infra",
    "module_title": "⚡ Инфраструктура",
    "title": "🗺 Топология",
+   "where": "Инфраструктура → Топология",
    "opener": "openTopology",
    "depth": 1,
    "screens": [
@@ -985,6 +1065,7 @@
    "module": "integrations",
    "module_title": "🔌 Интеграции",
    "title": "🔌 Подключения",
+   "where": "Интеграции → Подключения",
    "opener": "openIntegrations",
    "depth": 1,
    "screens": [
@@ -999,6 +1080,7 @@
    "module": "integrations",
    "module_title": "🔌 Интеграции",
    "title": "🔑 API-ключи",
+   "where": "Интеграции → API-ключи",
    "opener": "openApiKeys",
    "depth": 1,
    "screens": [
@@ -1014,6 +1096,7 @@
    "module": "invites",
    "module_title": "📨 Приглашения",
    "title": "🎯 Прямые",
+   "where": "Приглашения → Прямые",
    "opener": "openDirectInvites",
    "depth": 1
   },
@@ -1022,6 +1105,7 @@
    "module": "invites",
    "module_title": "📨 Приглашения",
    "title": "👥 Массовый инвайт",
+   "where": "Приглашения → Массовый инвайт",
    "opener": "openMassInvite",
    "depth": 0,
    "screens": [
@@ -1044,6 +1128,7 @@
    "module": "memory",
    "module_title": "🧠 ИИ Память",
    "title": "🧬 О собеседниках",
+   "where": "ИИ Память → О собеседниках",
    "opener": "openSemanticMemory",
    "depth": 1,
    "screens": [
@@ -1058,6 +1143,7 @@
    "module": "memory",
    "module_title": "🧠 ИИ Память",
    "title": "📝 Записи",
+   "where": "ИИ Память → Записи",
    "opener": "openAiMemory",
    "depth": 1,
    "screens": [
@@ -1072,6 +1158,7 @@
    "module": "overview",
    "module_title": "📊 Дашборд",
    "title": "📅 По дням",
+   "where": "Дашборд → По дням",
    "opener": "openDashboard",
    "depth": 1,
    "screens": [
@@ -1086,6 +1173,7 @@
    "module": "overview",
    "module_title": "📊 Дашборд",
    "title": "📊 Сейчас",
+   "where": "Дашборд → Сейчас",
    "opener": "openUnifiedDashboard",
    "depth": 0,
    "screens": [
@@ -1102,6 +1190,7 @@
    "module": "profiles",
    "module_title": "🎨 Профили",
    "title": "🎭 Персоны",
+   "where": "Профили → Персоны",
    "opener": "openPersonas",
    "depth": 1,
    "screens": [
@@ -1117,6 +1206,7 @@
    "module": "profiles",
    "module_title": "🎨 Профили",
    "title": "🎨 Оформление",
+   "where": "Профили → Оформление",
    "opener": "openProfileSetter",
    "depth": 1,
    "screens": [
@@ -1131,6 +1221,7 @@
    "module": "scenarios",
    "module_title": "🔄 Сценарии",
    "title": "🔄 Сценарии",
+   "where": "Сценарии → Сценарии",
    "opener": "openWorkflows",
    "depth": 1,
    "screens": [
@@ -1145,6 +1236,7 @@
    "module": "scenarios",
    "module_title": "🔄 Сценарии",
    "title": "🔀 Авто-воронки",
+   "where": "Сценарии → Авто-воронки",
    "opener": "openAutoFunnels",
    "depth": 1,
    "screens": [
@@ -1161,6 +1253,7 @@
    "module": "search",
    "module_title": "🔎 Поиск Telegram",
    "title": "🤖 Позиции ботов",
+   "where": "Поиск Telegram → Позиции ботов",
    "opener": "openRanking",
    "depth": 1,
    "screens": [
@@ -1175,6 +1268,7 @@
    "module": "search",
    "module_title": "🔎 Поиск Telegram",
    "title": "📡 Позиции каналов",
+   "where": "Поиск Telegram → Позиции каналов",
    "opener": "openChannelRanks",
    "depth": 1,
    "screens": [
@@ -1190,6 +1284,7 @@
    "module": "search",
    "module_title": "🔎 Поиск Telegram",
    "title": "✨ SEO",
+   "where": "Поиск Telegram → SEO",
    "opener": "openSeo",
    "depth": 1,
    "screens": [
@@ -1206,6 +1301,7 @@
    "module": "search",
    "module_title": "🔎 Поиск Telegram",
    "title": "🌐 Выдача",
+   "where": "Поиск Telegram → Выдача",
    "opener": "openGlobalSearch",
    "depth": 1,
    "screens": [
@@ -1217,6 +1313,7 @@
    "module": "search",
    "module_title": "🔎 Поиск Telegram",
    "title": "🚀 Вывод в топ",
+   "where": "Поиск Telegram → Вывод в топ",
    "opener": "openPromo",
    "depth": 1,
    "screens": [
@@ -1231,6 +1328,7 @@
    "module": "shield",
    "module_title": "🛡 Защита аккаунтов",
    "title": "📱 Аккаунты",
+   "where": "Защита аккаунтов → Аккаунты",
    "opener": "openShield",
    "depth": 1,
    "screens": [
@@ -1248,6 +1346,7 @@
    "module": "shield",
    "module_title": "🛡 Защита аккаунтов",
    "title": "⚛️ Риск бана",
+   "where": "Защита аккаунтов → Риск бана",
    "opener": "openPhysics",
    "depth": 1,
    "screens": [
@@ -1263,6 +1362,7 @@
    "module": "shield",
    "module_title": "🛡 Защита аккаунтов",
    "title": "⏱ Темп и состояние",
+   "where": "Защита аккаунтов → Темп и состояние",
    "opener": "openPaceGuard",
    "depth": 1,
    "screens": [
@@ -1277,6 +1377,7 @@
    "module": "shield",
    "module_title": "🛡 Защита аккаунтов",
    "title": "🕶 Каналы, чаты, боты",
+   "where": "Защита аккаунтов → Каналы, чаты, боты",
    "opener": "openShieldCheck",
    "depth": 1,
    "screens": [
@@ -1293,6 +1394,7 @@
    "module": "templates",
    "module_title": "📝 Шаблоны",
    "title": "📐 Ресурсы",
+   "where": "Шаблоны → Ресурсы",
    "opener": "openAssetTemplates",
    "depth": 1,
    "screens": [
@@ -1307,6 +1409,7 @@
    "module": "templates",
    "module_title": "📝 Шаблоны",
    "title": "🎲 Спинтакс",
+   "where": "Шаблоны → Спинтакс",
    "opener": "openSpintax",
    "depth": 1,
    "screens": [
@@ -1318,6 +1421,7 @@
    "module": "templates",
    "module_title": "📝 Шаблоны",
    "title": "📝 Шаблоны",
+   "where": "Шаблоны → Шаблоны",
    "opener": "openTemplates",
    "depth": 0,
    "screens": [
@@ -1331,6 +1435,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "CRM",
+   "where": "Разделы → Продажи",
    "purpose": "Клиенты, сделки по этапам, воронка денег и когорты",
    "search_words": "контакты база сегменты клиенты воронка сделки сделка лид этап сумма воронка денег когорты ltv доход источник",
    "entry": "openCrmHub()",
@@ -1341,6 +1446,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Instagram",
+   "where": "Разделы → Сообщения",
    "entry": "openInstagram()",
    "opener": "openInstagram",
    "depth": 0,
@@ -1364,6 +1470,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Авторег",
+   "where": "Разделы → Аккаунты",
    "purpose": "Авторегистрация аккаунтов",
    "search_words": "зарегистрировать создать аккаунты sms номера autoreg",
    "entry": "openAutoreg()",
@@ -1380,6 +1487,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Агент роста",
+   "where": "Разделы → lab",
    "purpose": "ИИ-агент роста",
    "entry": "openGrowth()",
    "opener": "openGrowth",
@@ -1392,6 +1500,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Аккаунты",
+   "where": "Разделы → Аккаунты",
    "purpose": "Telegram-аккаунты (сессии): вход, статус, прокси/IP",
    "search_words": "сессия вход логин прокси ip номер телефон",
    "entry": "goTab('accounts')",
@@ -1406,6 +1515,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Аналитика аудитории",
+   "where": "Разделы → Итоги",
    "purpose": "Сегменты, инсайты, активность и ДНК аудитории",
    "search_words": "аналитика метрики статистика сегменты аудитория+ днк аудитории профиль инсайты активность по часам",
    "entry": "openAudienceHub()",
@@ -1416,6 +1526,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Боты",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Ваши Telegram-боты: настройка, рассылки, статистика",
    "entry": "goTab('bots')",
    "opener": "goTab",
@@ -1429,6 +1540,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Виджеты в чатах",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Опрос, отсчёт, карточка и другие живые виджеты прямо в сообщении бота",
    "search_words": "виджет htmlbubbles html пузырь опрос голосование отсчёт таймер викторина карточка оценка",
    "entry": "openWidgets()",
@@ -1447,6 +1559,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Виртуальный администратор",
+   "where": "Разделы → Каналы и боты",
    "entry": "openVaAdmin()",
    "opener": "openVaAdmin",
    "depth": 0,
@@ -1458,6 +1571,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Восстановление",
+   "where": "Разделы → Аккаунты",
    "purpose": "Возврат аккаунтов после ограничений",
    "entry": "openRehab()",
    "opener": "openRehab",
@@ -1474,6 +1588,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Входящие",
+   "where": "Разделы → Продажи",
    "purpose": "Ответы людей со всех аккаунтов и ботов в одном списке",
    "entry": "openInbox(_ibWaitingCount > 0)",
    "opener": "openInbox",
@@ -1482,7 +1597,15 @@
     "s-inbox"
    ],
    "api": [
+    "/api/miniapp/crm/funnel_analytics",
     "/api/miniapp/inbox",
+    "/api/miniapp/uch/contacts",
+    "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/crm/promises",
+    "/api/miniapp/uch/crm/settings",
+    "/api/miniapp/uch/crm/wish-notify",
+    "/api/miniapp/uch/crm/wishes",
+    "/api/miniapp/uch/export/csv",
     "/api/miniapp/vault/chat"
    ]
   },
@@ -1490,6 +1613,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Гео-сеть",
+   "where": "Разделы → lab",
    "purpose": "Новые каналы, группы и боты по многим городам с местными названиями, и профиль бота на разных языках",
    "search_words": "мультигео гео города страны языки локализация присутствие создать",
    "entry": "openGeoHub()",
@@ -1500,6 +1624,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Граф-хаб",
+   "where": "Разделы → lab",
    "purpose": "Пересечения аудиторий ваших каналов и ботов",
    "entry": "openGraph()",
    "opener": "openGraph",
@@ -1516,6 +1641,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Дашборд",
+   "where": "Разделы → Итоги",
    "purpose": "Сводка: аккаунты, аудитория, операции, здоровье",
    "search_words": "аналитика метрики статистика сводка отчёт по дням",
    "entry": "openUnifiedDashboard()",
@@ -1534,6 +1660,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Жалобы",
+   "where": "Разделы → Каналы и боты",
    "entry": "openComplaints()",
    "opener": "openComplaints",
    "depth": 0,
@@ -1550,6 +1677,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Журнал действий",
+   "where": "Разделы → Итоги",
    "entry": "openActionLog()",
    "opener": "openActionLog",
    "depth": 0,
@@ -1565,6 +1693,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Запланировано",
+   "where": "Разделы → Сообщения",
    "entry": "openPlanner()",
    "opener": "openPlanner",
    "depth": 0,
@@ -1579,6 +1708,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Защита аккаунтов",
+   "where": "Разделы → Аккаунты",
    "purpose": "Защита аккаунтов от типовых ошибок, риск бана по каждому аккаунту и проверка ограничений каналов, чатов, ботов",
    "entry": "openShieldHub()",
    "opener": "openShieldHub",
@@ -1588,6 +1718,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Звёзды",
+   "where": "Разделы → Продажи",
    "purpose": "Telegram Stars",
    "search_words": "stars монетизация оплата донат",
    "entry": "openStars()",
@@ -1605,6 +1736,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Здоровье",
+   "where": "Разделы → Аккаунты",
    "purpose": "Аккаунты и риски бана, инфраструктура, диагностика",
    "search_words": "бан риск блокировка спамблок флуд заморозка ограничение здоровье пульс дэшборд здоровья здоровье инфры инфраструктура диагностика связность оповещения",
    "entry": "openHealthHub()",
@@ -1615,6 +1747,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "ИИ Память",
+   "where": "Разделы → lab",
    "purpose": "Записи ИИ-памяти по проекту и факты, которые бот запомнил о собеседниках",
    "search_words": "семантическая память факты профиль собеседника память диалог записи",
    "entry": "openMemoryHub()",
@@ -1625,6 +1758,7 @@
    "kind": "catalogue_tile",
    "section": "settings",
    "title": "Интеграции",
+   "where": "Разделы → Настройки",
    "purpose": "amoCRM, Bitrix24, вебхуки, публичный API, API-ключи и Google Sheets",
    "search_words": "api ключи ключ api-ключ токен вебхук webhook sheets amocrm bitrix",
    "entry": "openIntegrationsHub()",
@@ -1635,6 +1769,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Инфра",
+   "where": "Разделы → lab",
    "purpose": "Пулы аккаунтов и аудит, сводка связей флота и форум-ноды, через которые бот управляет ресурсами",
    "search_words": "топология карта связей ноды узлы форум-группы пулы аудит инфраструктура",
    "entry": "openInfraHub()",
@@ -1645,6 +1780,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Каналы",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Ваши каналы и массовые действия по ним",
    "entry": "openChannels()",
    "opener": "openChannels",
@@ -1657,6 +1793,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Клон и адаптация",
+   "where": "Разделы → lab",
    "purpose": "Клон профиля/контента с адаптацией",
    "search_words": "скопировать клон профиль двойник копия",
    "entry": "openCloneAdapt()",
@@ -1674,6 +1811,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Клонер контента",
+   "where": "Разделы → Сообщения",
    "purpose": "Посты из канала-источника в ваши каналы: разово или постоянно (сеть контента)",
    "search_words": "скопировать спарсить посты копия клон сеть контента репост автоматически постоянно меш пересылка",
    "entry": "openContentHub()",
@@ -1684,6 +1822,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Комплаенс",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Проверка ресурсов на запрещёнку",
    "search_words": "проверка запрещёнка спам скам модерация compliance антиспам",
    "entry": "openCompliance()",
@@ -1700,6 +1839,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Комьюнити",
+   "where": "Разделы → Аудитория",
    "purpose": "Ноды-сообщества: каналы и топики",
    "entry": "openCommunity()",
    "opener": "openCommunity",
@@ -1716,6 +1856,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Конкуренты",
+   "where": "Разделы → Итоги",
    "purpose": "Мониторинг конкурентов",
    "entry": "openCompetitors()",
    "opener": "openCompetitors",
@@ -1731,6 +1872,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Конструктор",
+   "where": "Разделы → Итоги",
    "purpose": "Цепочки из модулей: событие → условие → действия",
    "entry": "openFlows()",
    "opener": "openFlows",
@@ -1745,6 +1887,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Конструктор сообществ",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер",
    "entry": "openCommunityBuilder()",
    "opener": "openCommunityBuilder",
@@ -1760,6 +1903,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Контакты",
+   "where": "Разделы → Аудитория",
    "purpose": "Контакты аккаунтов: синк, экспорт, напоминания",
    "entry": "openContacts()",
    "opener": "openContacts",
@@ -1776,6 +1920,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Короткие ссылки",
+   "where": "Разделы → Сообщения",
    "entry": "openLinks()",
    "opener": "openLinks",
    "depth": 0,
@@ -1790,6 +1935,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Массовые жалобы",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Массовые жалобы по целям (снос ресурсов)",
    "search_words": "strike страйк жалоба репорт снос бан заблокировать report abuse удалить конкурента",
    "entry": "openStrike()",
@@ -1808,6 +1954,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Менеджер продаж",
+   "where": "Разделы → Продажи",
    "purpose": "Бот-продавец: товары, ответы на вопросы, заказы",
    "entry": "openSalesManager()",
    "opener": "openSalesManager",
@@ -1830,6 +1977,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Модель поведения",
+   "where": "Разделы → lab",
    "purpose": "Сводит переписку в стадии готовности к покупке",
    "entry": "openVLayer()",
    "opener": "openVLayer",
@@ -1848,6 +1996,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Мотор роста",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Цели роста, самопиар и радар ниши: чужие чаты по теме, вступление и комментарии",
    "search_words": "самопиар продвижение рост ниша радар чаты каналы комментарии реакции цель",
    "entry": "openGrowthModule()",
@@ -1858,6 +2007,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Наблюдение",
+   "where": "Разделы → Итоги",
    "purpose": "Объекты под присмотром: что изменилось в названии, описании, ссылке и доступности",
    "entry": "openFollows()",
    "opener": "openFollows",
@@ -1870,6 +2020,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Накрутка",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Просмотры, реакции, сторис, подписчики",
    "entry": "openBoost()",
    "opener": "openBoost",
@@ -1886,6 +2037,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Нарратив",
+   "where": "Разделы → lab",
    "purpose": "ИИ-нарративы и легенды",
    "entry": "openNarrative()",
    "opener": "openNarrative",
@@ -1902,6 +2054,7 @@
    "kind": "catalogue_tile",
    "section": "settings",
    "title": "Настройки",
+   "where": "Разделы → Настройки",
    "purpose": "Настройки приложения",
    "search_words": "уведомления прокси политика вебхук язык настройка",
    "entry": "openSettings()",
@@ -1922,6 +2075,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Новые люди",
+   "where": "Разделы → Продажи",
    "purpose": "Кто подписался и отписался за период, с разбивкой по дням",
    "entry": "openLeads()",
    "opener": "openLeads",
@@ -1934,6 +2088,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Новые подписчики",
+   "where": "Разделы → Аудитория",
    "purpose": "Свежие подписчики ваших ботов",
    "entry": "openNewUsers()",
    "opener": "openNewUsers",
@@ -1953,6 +2108,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Нотариус",
+   "where": "Разделы → Аудитория",
    "purpose": "Независимое заверение рекламных размещений",
    "entry": "openNotary()",
    "opener": "openNotary",
@@ -1968,6 +2124,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Облако",
+   "where": "Разделы → Аккаунты",
    "purpose": "Файлы кусками в приватных каналах аккаунтов",
    "entry": "openCloud()",
    "opener": "openCloud",
@@ -1987,6 +2144,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Общие папки",
+   "where": "Разделы → Аудитория",
    "purpose": "Папки чатов Telegram со ссылкой-приглашением",
    "entry": "openFolders()",
    "opener": "openFolders",
@@ -2003,6 +2161,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Оживление",
+   "where": "Разделы → Аккаунты",
    "entry": "openResourceActivity()",
    "opener": "openResourceActivity",
    "depth": 0,
@@ -2017,6 +2176,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Операции",
+   "where": "Разделы → Итоги",
    "purpose": "Очередь и история массовых операций",
    "entry": "openOps()",
    "opener": "openOps",
@@ -2032,6 +2192,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Охрана чатов",
+   "where": "Разделы → Каналы и боты",
    "entry": "openChatGuard()",
    "opener": "openChatGuard",
    "depth": 0,
@@ -2046,6 +2207,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Очистка",
+   "where": "Разделы → Аккаунты",
    "purpose": "Чистка аккаунтов: контакты, диалоги",
    "entry": "openCleaner()",
    "opener": "openCleaner",
@@ -2061,6 +2223,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Парсер",
+   "where": "Разделы → Аудитория",
    "purpose": "Сбор аудитории из чатов и каналов",
    "search_words": "собрать спарсить аудиторию участников подписчиков выгрузить парсинг",
    "entry": "openParser()",
@@ -2077,6 +2240,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Перевод подарков",
+   "where": "Разделы → Продажи",
    "purpose": "Перенос подарков между аккаунтами",
    "entry": "openGifts()",
    "opener": "openGifts",
@@ -2093,6 +2257,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Перехват ключей",
+   "where": "Разделы → Аудитория",
    "purpose": "Лиды из чужих чатов: аккаунт ловит ваши ключевые слова",
    "search_words": "лиды лидогенерация ключевые слова перехват мониторинг чатов ищу нужен заказ keyword watcher",
    "entry": "openKeywordWatch()",
@@ -2110,6 +2275,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Поиск Telegram",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Позиции ботов и каналов, живая выдача, SEO и вывод в топ — в одном месте",
    "search_words": "позиции позиция рейтинг топ поиска выдача ключевые слова seo сео оптимизация глобальный поиск найти канал группу бота человека telegram discover вывод в топ продвижение ranking keyword",
    "entry": "openSearchHub()",
@@ -2120,6 +2286,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Поиск по нику",
+   "where": "Разделы → Аудитория",
    "purpose": "Аккаунты человека по нику или почте на 600 сайтах",
    "search_words": "osint осинт найти человека аккаунты соцсети ник username почта email профили пробить blackbird",
    "entry": "openOsint()",
@@ -2137,6 +2304,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Поиск по своему",
+   "where": "Разделы → Итоги",
    "purpose": "Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям",
    "entry": "openFindAll('')",
    "opener": "openFindAll",
@@ -2149,6 +2317,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Помощник Instagram",
+   "where": "Разделы → Сообщения",
    "entry": "openInstagramTools()",
    "opener": "openInstagramTools",
    "depth": 0,
@@ -2160,6 +2329,7 @@
    "kind": "catalogue_tile",
    "section": "audience",
    "title": "Приглашения",
+   "where": "Разделы → Аудитория",
    "purpose": "Много людей темпом флота или один человек с доказанным итогом",
    "search_words": "массовый инвайт прямые пригласить добавить участников инвайтинг invite",
    "entry": "openMassInvite()",
@@ -2184,6 +2354,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Призрак",
+   "where": "Разделы → lab",
    "purpose": "Скрытный режим присутствия",
    "entry": "openGhost()",
    "opener": "openGhost",
@@ -2199,6 +2370,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Прогрев",
+   "where": "Разделы → Аккаунты",
    "purpose": "Разогрев новых аккаунтов под живое поведение",
    "search_words": "разогреть отлежать нагулять антибан антидетект warmup",
    "entry": "openWarmup()",
@@ -2216,6 +2388,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Прокси",
+   "where": "Разделы → Аккаунты",
    "purpose": "Свои SOCKS5/HTTP-прокси и IP-изоляция",
    "search_words": "ip адрес socks5 http изоляция подсеть",
    "entry": "openProxies()",
@@ -2232,6 +2405,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Профили",
+   "where": "Разделы → Аккаунты",
    "purpose": "Массовая установка профилей аккаунтов и персоны",
    "search_words": "персоны персона личность аватар имя описание оформление аккаунтов",
    "entry": "openProfilesHub()",
@@ -2242,6 +2416,7 @@
    "kind": "catalogue_tile",
    "section": "settings",
    "title": "Рабочие пространства",
+   "where": "Разделы → Настройки",
    "purpose": "Отдельные контуры с доступом по участникам",
    "search_words": "воркспейс команда доступ участники контур",
    "entry": "openWorkspaces()",
@@ -2258,6 +2433,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Разведка рекламы",
+   "where": "Разделы → lab",
    "purpose": "Анализ рекламы и каналов",
    "entry": "openAdIntel()",
    "opener": "openAdIntel",
@@ -2274,6 +2450,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Разогрев чата",
+   "where": "Разделы → Аккаунты",
    "purpose": "Флот вступает в чат и ведёт в нём живой диалог",
    "search_words": "разогрев чат флот диалог оживить группу беседа ии комментарии",
    "entry": "openChatWarmup()",
@@ -2292,6 +2469,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Рассылки",
+   "where": "Разделы → Сообщения",
    "purpose": "Публикация в каналы, всё сразу, всем ботам, расписание и A/B тесты",
    "search_words": "спам рассылка сообщения дм dm broadcast массовая отправка публикация в каналы единая кампания всё сразу campaign сеть ботов всем подписчикам расписание отложенная a/b тест эксперимент",
    "entry": "goTab('broadcasts')",
@@ -2306,6 +2484,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Реферальная программа",
+   "where": "Разделы → Продажи",
    "purpose": "Код приглашения и приведённые пользователи",
    "search_words": "реферал приглашение код партнёрка",
    "entry": "openReferral()",
@@ -2323,6 +2502,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Рой",
+   "where": "Разделы → lab",
    "purpose": "Роевые операции аккаунтов",
    "entry": "openSwarm()",
    "opener": "openSwarm",
@@ -2339,6 +2519,7 @@
    "kind": "catalogue_tile",
    "section": "accounts",
    "title": "Серверы и прокси",
+   "where": "Разделы → Аккаунты",
    "entry": "openHostMarket()",
    "opener": "openHostMarket",
    "depth": 0,
@@ -2355,6 +2536,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Сетки",
+   "where": "Разделы → lab",
    "purpose": "Конструктор сети каналов и групп по шаблону: узлы, связи, развёртывание одной операцией",
    "entry": "openNetworkBuilder()",
    "opener": "openNetworkBuilder",
@@ -2371,6 +2553,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Сеть ботов",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Все ваши боты разом: роли, кластеры, рой, задачи между ботами, связки с каналами",
    "search_words": "задачи между ботами связки бот каналы пакет mesh рой кластер",
    "entry": "openBotNet()",
@@ -2381,6 +2564,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Схемы и экземпляры",
+   "where": "Разделы → Каналы и боты",
    "entry": "openNetSchemes()",
    "opener": "openNetSchemes",
    "depth": 0,
@@ -2397,6 +2581,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Сценарии",
+   "where": "Разделы → Сообщения",
    "purpose": "Сценарии и авто-воронки: бот сам ведёт человека по шагам",
    "entry": "openScenarios()",
    "opener": "openScenarios",
@@ -2406,6 +2591,7 @@
    "kind": "catalogue_tile",
    "section": "settings",
    "title": "Тариф",
+   "where": "Разделы → Настройки",
    "purpose": "Ваша подписка и лимиты",
    "search_words": "подписка оплата биллинг лимиты платёж",
    "entry": "openBilling()",
@@ -2423,6 +2609,7 @@
    "kind": "catalogue_tile",
    "section": "overview",
    "title": "Уведомления",
+   "where": "Разделы → Итоги",
    "purpose": "История событий: итоги операций, ограничения аккаунтов, новые подписчики",
    "entry": "openNotificationsFeed()",
    "opener": "openNotificationsFeed",
@@ -2435,6 +2622,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Услуги и поставщики",
+   "where": "Разделы → Продажи",
    "entry": "openMpMarket()",
    "opener": "openMpMarket",
    "depth": 0,
@@ -2456,6 +2644,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Фабрика",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Массовое создание ботов, каналов и групп",
    "search_words": "создать боты botfather каналы группы чаты массово фабрика ботов фабрика каналов фабрика групп",
    "entry": "openFactory()",
@@ -2466,6 +2655,7 @@
    "kind": "catalogue_tile",
    "section": "channels",
    "title": "Ферма отлёжки",
+   "where": "Разделы → Каналы и боты",
    "purpose": "Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты",
    "entry": "openResourceFarm()",
    "opener": "openResourceFarm",
@@ -2481,6 +2671,7 @@
    "kind": "catalogue_tile",
    "section": "sales",
    "title": "Хранилище",
+   "where": "Разделы → Продажи",
    "purpose": "История переписки: удалённые и изменённые сообщения",
    "search_words": "архив переписка диалоги личка удалённые изменённые",
    "entry": "openVault()",
@@ -2500,6 +2691,7 @@
    "kind": "catalogue_tile",
    "section": "messages",
    "title": "Шаблоны",
+   "where": "Разделы → Сообщения",
    "purpose": "Тексты постов, варианты текста (спинтакс) и заготовки ботов, каналов и групп",
    "search_words": "spintax спинтакс синонимы варианты уникализация текста рандом шаблоны ассетов аватар описание оформление ассет заготовка бота канала группы",
    "entry": "openTemplates()",
@@ -2516,6 +2708,7 @@
    "kind": "catalogue_tile",
    "section": "lab",
    "title": "Экосистемы",
+   "where": "Разделы → lab",
    "purpose": "Свои группы аккаунтов, каналов и ботов с оценкой здоровья каждой группы",
    "entry": "openEcosystems()",
    "opener": "openEcosystems",
@@ -2658,5 +2851,47 @@
   "openWidgets": 0,
   "openWorkflows": 1,
   "openWorkspaces": 0
- }
+ },
+ "door_moves": [
+  {
+   "id": "home:Контакты>tile:Контакты",
+   "opener": "openContacts",
+   "was": "openContacts()",
+   "title": "Контакты",
+   "from": "Главная",
+   "to": "Разделы → Аудитория",
+   "entry": "openContacts()",
+   "since": "2026-12-25"
+  },
+  {
+   "id": "home:Рассылки>tile:Рассылки",
+   "opener": "goTab",
+   "was": "goTab('broadcasts')",
+   "title": "Рассылки",
+   "from": "Главная",
+   "to": "Разделы → Сообщения",
+   "entry": "goTab('broadcasts')",
+   "since": "2026-12-25"
+  },
+  {
+   "id": "home:Хранилище>tile:Хранилище",
+   "opener": "openVault",
+   "was": "openVault()",
+   "title": "Хранилище",
+   "from": "Главная",
+   "to": "Разделы → Продажи",
+   "entry": "openVault()",
+   "since": "2026-12-25"
+  },
+  {
+   "id": "tile:Массовый инвайт>tab:invites.mass",
+   "opener": "openMassInvite",
+   "was": "openMassInvite()",
+   "title": "Массовый инвайт",
+   "from": "Разделы → Аудитория",
+   "to": "Приглашения → Массовый инвайт",
+   "entry": "openMassInvite()",
+   "since": "2026-12-25"
+  }
+ ]
 }

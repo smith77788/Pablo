@@ -741,6 +741,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Неверный запрос", 400)
         try:
+            if (d or {}).get("field"):
+                return _json_resp(_with_platform(uid, await sales_autopilot.set_field(
+                    pool, uid, str(d["field"]), d.get("value"))))
             return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
                 pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
         except ValueError as e:
@@ -854,8 +857,14 @@ def setup_routes(app: web.Application, pool) -> None:
     # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
     from services import mini_app_sales_setup
     mini_app_sales_setup.setup_routes(app, pool)
+    # Сеть магазинов по городам Гео-сети: экран сети, подписи городов, посты со ссылкой.
+    from services import mini_app_shop_network
+    mini_app_shop_network.setup_routes(app, pool)
     from services import mini_app_sales_home
     mini_app_sales_home.setup_routes(app, pool)
+    # «Сеть Infragram»: показ в поиске, открытая история, заявки-лиды.
+    from services import mini_app_sales_network
+    mini_app_sales_network.setup_routes(app, pool)
     # Открытый адрес посредника сделки для ИИ-агентов покупателей.
     from services import deal_mediator_http
     deal_mediator_http.setup_routes(app, pool)

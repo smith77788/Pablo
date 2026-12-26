@@ -6765,14 +6765,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    WHERE a.user_id=$1""",
                 uid,
             )
-            referral_count = await pool.fetchval(
-                "SELECT COUNT(*) FROM platform_referrals WHERE referrer_id=$1", uid
-            )
-            paid_count = await pool.fetchval(
-                """SELECT COUNT(*) FROM platform_referrals r
-                   WHERE r.referrer_id=$1 AND r.paid_at IS NOT NULL""",
+            # Все три числа — одним проходом по индексу referrer_id вместо
+            # двух отдельных COUNT. Чипы «🚀 Активны» и «📋 Без активности»
+            # стояли БЕЗ числа, хотя срез за ними есть: человек не знал,
+            # стоит ли туда заходить, и пустой чип вёл в пустой список.
+            # Правила среза здесь ровно те же, что в _ref_st ниже.
+            _ref_agg = await pool.fetchrow(
+                """SELECT COUNT(*) AS all_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NOT NULL) AS paid_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NULL
+                                             AND r.activated_at IS NOT NULL) AS active_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NULL
+                                             AND r.activated_at IS NULL) AS pending_n
+                   FROM platform_referrals r WHERE r.referrer_id=$1""",
                 uid,
             )
+            referral_count = _ref_agg["all_n"] if _ref_agg else 0
+            paid_count = _ref_agg["paid_n"] if _ref_agg else 0
             # Список страницами и со срезом по состоянию. Раньше — последние 20
             # без смещения: рядом стояло «Рефералов: 57», а 21-го не было видно.
             _ref_st = {"paid": " AND r.paid_at IS NOT NULL",
@@ -6823,6 +6832,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "total_earned": float(amb_row["total_commission"] or 0) if amb_row else 0,
                 "referral_count": int(referral_count or 0),
                 "paid_count": int(paid_count or 0),
+                "active_count": int((_ref_agg and _ref_agg["active_n"]) or 0),
+                "pending_count": int((_ref_agg and _ref_agg["pending_n"]) or 0),
                 "status": st_key,
                 "shown_total": int(shown_total or 0),
                 "page": {"offset": off, "limit": lim,

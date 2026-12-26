@@ -312,3 +312,79 @@ def test_shop_purchase_lifecycle_postgres(monkeypatch):
             await pool.close()
 
     asyncio.new_event_loop().run_until_complete(go())
+
+
+def test_the_order_slices_do_not_invent_their_own_words():
+    """Чипы состояний берут слова из STATUS_RU, а не из своего словаря.
+
+    На вкладке «Заказы» был один плоский список: «спор» и «ждёт оплаты»
+    искались прокруткой, хотя срез по состоянию ручка умеет давно — им
+    пользуется админский экран. Теперь срез есть и у покупателя, а числа
+    считает сервер по ВСЕМ заказам отбора, а не по странице.
+
+    Главное, что здесь стережётся: экран не заводит второго словаря
+    состояний заказа. Слова приходят из services/mp_shop.STATUS_RU — той же
+    двери, которой подписан заказ в списке, в карточке и в поиске.
+    """
+    from tests.miniapp_source import js_function
+
+    chips = js_function("_mpOrderChips")
+    assert "MPS.ostatusRu" in chips, (
+        "слова состояний берутся не с сервера — появился второй словарь")
+    assert "MPS.ocounts" in chips, "числа на чипах считаются по странице"
+    for word in S.STATUS_RU.values():
+        assert word not in chips, (
+            f"слово состояния «{word}» вписано в экран: разойдётся с "
+            "mp_shop.STATUS_RU при первом же изменении")
+    load = js_function("loadMpMarket")
+    assert "status=' + encodeURIComponent(MPS.ostatus)" in load, (
+        "срез не уходит на сервер — чип резал бы загруженную страницу")
+    assert "d.status_ru" in load and "d.counts" in load, (
+        "экран не забирает ни слов, ни чисел среза")
+
+
+@pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
+def test_the_order_slice_counts_every_order_not_the_page(monkeypatch):
+    monkeypatch.setenv(S.SALES_SWITCH, "1")
+
+    import asyncpg
+
+    from services import provider_marketplace as mp
+
+    async def go():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
+
+        async def clean():
+            pids = [r["id"] for r in await pool.fetch(
+                "SELECT id FROM mp_providers WHERE owner_id=$1", OWNER)]
+            if pids:
+                await pool.execute(
+                    "DELETE FROM mp_orders WHERE provider_id = ANY($1::bigint[])", pids)
+                await pool.execute(
+                    "DELETE FROM mp_providers WHERE id = ANY($1::bigint[])", pids)
+        try:
+            await clean()
+            prov = await mp.register_provider(pool, OWNER, "QA Срезы", category="content")
+            pid = prov["id"]
+            await mp.set_provider_status(pool, pid, "verified", by=1)
+            sid = (await mp.create_service(pool, pid, title="Услуга",
+                                           price_cents=100, min_qty=1, max_qty=5))["id"]
+            for _ in range(3):
+                await S.create_order(pool, BUYER, sid, stars_per_usd=60)
+            ids = [r["id"] for r in await pool.fetch(
+                "SELECT id FROM mp_orders WHERE buyer_id=$1 ORDER BY id", BUYER)]
+            await pool.execute("UPDATE mp_orders SET status='disputed' WHERE id=$1", ids[0])
+            counts = await S.count_orders_by_status(pool, buyer_id=BUYER)
+            assert counts.get("disputed") == 1, counts
+            assert counts.get("awaiting_payment") == 2, counts
+            # Срез НЕ считает сам себя: отбор по состоянию убран из счёта.
+            assert sum(counts.values()) == 3, counts
+        finally:
+            await clean()
+            await pool.close()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(go())
+    finally:
+        loop.close()

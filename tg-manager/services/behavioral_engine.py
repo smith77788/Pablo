@@ -803,16 +803,25 @@ async def _auto_conclude_experiments(pool: asyncpg.Pool, bot=None) -> None:
 # Статусы аккаунта по-русски. Причины риска уходят владельцу В СООБЩЕНИЕ
 # (`account_monitor.ban_risk_check` → «Причины: …»), поэтому ни одна из них
 # не может быть английской: владелец английского не знает.
-_ACC_STATUS_RU = {
+# Подписи статусов — из единственного словаря продукта
+# (services/account_status.RU_LABEL). Свой набор слов здесь говорил
+# «деактивирован», «сессия истекла», «удалён» там, где весь остальной продукт
+# говорит «аккаунт удалён», «сессия отозвана», «аккаунт удалён в Telegram»:
+# один и тот же аккаунт читался по-разному. Остаются только те состояния,
+# которых в словаре нет — живые и переходные.
+_ACC_STATUS_EXTRA_RU = {
     "active": "рабочий",
     "cooldown": "пауза после флуда",
-    "spamblock": "спам-блок",
-    "banned": "забанен",
-    "deactivated": "деактивирован",
-    "frozen": "заморожен",
-    "session_expired": "сессия истекла",
-    "deleted": "удалён",
 }
+
+
+def _acc_status_ru(code) -> str:
+    key = str(code or "").strip().lower()
+    if key in _ACC_STATUS_EXTRA_RU:
+        return _ACC_STATUS_EXTRA_RU[key]
+    from services import account_status
+
+    return account_status.ru_label(key)
 
 
 async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
@@ -879,7 +888,7 @@ def _ban_risk_summary(fail_rate: float, flood_count: int, acc) -> dict:
         if acc["acc_status"] in ("cooldown", "spamblock"):
             risk_score += 40
             reasons.append("статус аккаунта: "
-                           + _ACC_STATUS_RU.get(acc["acc_status"], acc["acc_status"]))
+                           + _acc_status_ru(acc["acc_status"]))
         trust = float(acc.get("trust_score") or 0.5)
         if trust < 0.3:
             risk_score += 25

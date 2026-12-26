@@ -81,23 +81,24 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "persona": new})
 
     async def geo_deploy(request):
-        """Копия точки во все боты Гео-сети (services/geo_shop_network.py).
+        """Копия точки в выбранные города Гео-сети (services/geo_shop_network.py).
 
-        dry_run — только показать, в какие города уйдут копии; без него — создать."""
+        keys — ключи городов с экрана сети (нет ключа — все города с ботом без
+        менеджера); currency — same или local; dry_run — только показать, что будет."""
         got = await _owned(request)
         if isinstance(got, web.Response):
             return got
         uid, p, d = got
         from services import geo_shop_network as _gsn
-        plan_id = d.get("plan_id")
-        try:
-            plan_id = int(plan_id) if plan_id not in (None, "", 0, "0") else None
-        except (TypeError, ValueError):
-            return _err("Неверный план Гео-сети", 400)
+        keys = d.get("keys")
+        if keys is not None and (not isinstance(keys, list) or len(keys) > _gsn.MAX_CITIES
+                                 or not all(isinstance(k, str) for k in keys)):
+            return _err("Неверный список городов", 400)
         try:
             res = await _gsn.deploy_persona(
-                pool, uid, p, plan_id=plan_id,
+                pool, uid, p, keys=keys,
                 reference_city=str(d.get("reference_city") or ""),
+                currency_mode=str(d.get("currency") or "same"),
                 dry_run=bool(d.get("dry_run")))
         except ValueError as e:
             return _err(str(e), 400)

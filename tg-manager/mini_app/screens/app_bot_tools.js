@@ -659,7 +659,40 @@ async function openComplaints(seed = '', category = '') {
   _loadComplaintHistory();
 }
 
-async function _loadComplaintHistory() {
+// Короткие русские слова для разбивки журнала по состояниям. Длинные
+// подписи строк приходят с сервера (status_label), здесь нужны именно
+// короткие — и ни одного машинного слова на экране.
+function _cmpStatusRu(code) {
+  // Словарь внутри функции: код вне функций в ленивом куске исполнился бы
+  // при загрузке модуля (храповик tests/test_miniapp_app_modules_load_order).
+  const words = {
+    submitted: 'отправлено',
+    sent: 'отправлено',
+    send_failed: 'не ушло',
+    no_mailbox: 'нет ящика',
+    needs_review: 'нужна проверка',
+    draft: 'черновик',
+    '?': 'без состояния',
+  };
+  return words[code] || String(code || 'без состояния');
+}
+
+// Журнал дел: страница и настоящая догрузка. Раньше бралась одна страница в
+// тридцать записей и под ней стояло «остальные не поместились» — тридцать
+// первое дело нельзя было открыть ни поиском по срезу, ни кнопкой.
+function _cmpHist() {
+  // Состояние живёт на объекте, а не в переменной модуля: код вне функций в
+  // ленивом куске исполнился бы при загрузке, а объявлять его в index.html —
+  // значит платить байтами первого открытия.
+  if (!window._cmpHistState) window._cmpHistState = {rows: [], total: 0};
+  return window._cmpHistState;
+}
+
+async function loadMoreComplaintHistory() {
+  await _loadComplaintHistory(true);
+}
+
+async function _loadComplaintHistory(more) {
   const box = document.getElementById('cmpHistory');
   const q = (document.getElementById('cmpHistQ')?.value || '').trim();
   const st = document.getElementById('cmpHistStatus')?.value || '';
@@ -667,19 +700,32 @@ async function _loadComplaintHistory() {
     const qs = new URLSearchParams();
     if (q) qs.set('q', q);
     if (st) qs.set('status', st);
+    const H = _cmpHist();
+    if (more) qs.set('offset', String(H.rows.length));
     const suffix = qs.toString() ? ('?' + qs.toString()) : '';
     const d = await api('/api/miniapp/complaint/history' + suffix) || {};
-    let rows = Array.isArray(d.email) ? d.email : [];
-    const note = (d.has_more && d.total > rows.length)
-      ? `<div class="field-note" style="padding:6px 2px">Показаны ${rows.length} из ${num(d.total)} — остальные не поместились.</div>` : '';
+    const page = Array.isArray(d.email) ? d.email : [];
+    if (more) {
+      const known = new Set(H.rows.map(r => String(r.ref_id)));
+      H.rows = H.rows.concat(page.filter(r => !known.has(String(r.ref_id))));
+    } else {
+      H.rows = page;
+    }
+    H.total = Number(d.total || H.rows.length);
+    let rows = H.rows;
+    const note = UI.more({shown: rows.length, total: H.total,
+      fn: 'loadMoreComplaintHistory', allLabel: 'Показаны все дела'});
     const bySt = {};
     rows.forEach(r => {
       const s = r.status === 'sent' ? 'submitted' : (r.status || '?');
       bySt[s] = (bySt[s] || 0) + 1;
     });
+    // Разбивка считается по тому, что ЗАГРУЖЕНО, и подписана по-русски:
+    // раньше владельцу показывали «12× submitted · 3× send_failed».
     const counts = Object.keys(bySt).length
       ? `<div class="field-note" style="padding:6px 2px">${Object.entries(bySt)
-          .map(([k, n]) => `${n}× ${k}`).join(' · ')}</div>` : '';
+          .map(([k, n]) => `${n}× ${_cmpStatusRu(k)}`).join(' · ')}
+          <span class="dim">— по показанным</span></div>` : '';
     txt('cmpHistory', rows.length
       ? note + counts + rows.map(r=>{
           const stx = r.status_label

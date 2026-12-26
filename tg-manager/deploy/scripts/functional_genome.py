@@ -27,6 +27,7 @@
 в реестре — тоже красное: реестр полон, иначе он врёт.
 
 Пересобрать после осознанной правки:  python deploy/scripts/functional_genome.py --write
+Записать переезды от старой выписки:   ... --write --moves-from <путь к выписке репозитория>
 Проверить без записи:                  python deploy/scripts/functional_genome.py --check
 
 Скрипт — чистый stdlib, без импортов продукта: его зовут руками и тест.
@@ -180,6 +181,16 @@ def _desc_map(html: str, const: str) -> dict[str, str]:
     return {k: v for k, v in re.findall(r"'([^']+)'\s*:\s*'([^']*)'", body)}
 
 
+def _plain(label: str) -> str:
+    """Подпись без значка впереди: «💰 Продажи» → «Продажи»."""
+    return re.sub(r"^[^\w«]+", "", label.strip()).strip()
+
+
+def _call(onclick: str) -> str:
+    """Вызов без пробелов и точки с запятой: так же нормализует мини-апп."""
+    return re.sub(r"\s+", "", onclick or "").rstrip(";")
+
+
 def _opener(onclick: str) -> str:
     m = re.match(r"\s*([\w$]+)", onclick)
     return m.group(1) if m else ""
@@ -203,6 +214,8 @@ def scan() -> dict[str, Any]:
 
     # 1. Каталог «Разделы»: раздел → плитки.
     cat = src.catalogue()
+    sections = {k: _plain(v) for k, v in
+                re.findall(r'<div class="sec" data-section="([a-z_]+)">([^<]*)</div>', cat)}
     for g in re.finditer(r'<div class="mgmt-grid" data-section="([a-z_]+)">', cat):
         nxt = cat.find('<div class="mgmt-grid"', g.end())
         body = cat[g.end(): nxt if nxt != -1 else len(cat)]
@@ -210,6 +223,7 @@ def scan() -> dict[str, Any]:
                              r'mgmt-tile-lbl">([^<]*)<', body):
             label = t.group(2).strip()
             add(f"tile:{label}", kind="catalogue_tile", section=g.group(1), title=label,
+                where=f"Разделы → {sections.get(g.group(1), g.group(1))}",
                 purpose=descs.get(label, ""), search_words=keywords.get(label, ""),
                 entry=t.group(1).strip(), opener=_opener(t.group(1)))
 
@@ -221,12 +235,14 @@ def scan() -> dict[str, Any]:
         for tab in re.finditer(r"\{key:'([\w-]+)',\s*label:'([^']*)'[^}]*?open:\s*\(\)\s*=>\s*([\w$]+)\(", block):
             add(f"tab:{mod.group(1)}.{tab.group(1)}", kind="module_tab", module=mod.group(1),
                 module_title=title.group(1) if title else "", title=tab.group(2),
+                where=" → ".join(x for x in (_plain(title.group(1)) if title else "",
+                                             _plain(tab.group(2))) if x),
                 opener=tab.group(3))
 
     # 3. Плитки главной, видимые без раскрытия блоков.
     for t in re.finditer(r'class="qa-tile"[^>]*onclick="([^"]*)"[\s\S]*?qa-tile-lbl">([^<]*)<',
                          src.home_visible()):
-        add(f"home:{t.group(2).strip()}", kind="home_tile", title=t.group(2).strip(),
+        add(f"home:{t.group(2).strip()}", kind="home_tile", title=t.group(2).strip(), where="Главная",
             entry=t.group(1).strip(), opener=_opener(t.group(1)))
 
     # 4. Бот: кнопки главного меню и команды.
@@ -326,23 +342,121 @@ def diff(recorded: dict[str, Any], current: dict[str, Any],
             "unrecorded": unrecorded, "bad_retired": bad_retired}
 
 
-def write(current: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Пересобрать файл, сохранив пометки retired у удалённых осознанно."""
+# ── переезд дверей ────────────────────────────────────────────────────────
+# Дверь функции убрали, а сама функция осталась рядом (другая плитка, вкладка
+# модуля). Для продукта это не потеря, для человека — потеря: он идёт старым
+# путём и не находит. Геном знает обе версии и записывает переезд; мини-апп
+# показывает его один раз тем, кто этой функцией пользовался
+# (mini_app/screens/door_moves.js).
+DOOR_KINDS = ("catalogue_tile", "module_tab", "home_tile")
+MOVE_KEEP_DAYS = 180
+DOOR_MOVES_JS = MINI_APP / "screens" / "door_moves.js"
+_JS_BLOCK = re.compile(r"(// <door-moves>\n)[\s\S]*?(// </door-moves>)")
+
+
+def moves(old: dict[str, Any], current: dict[str, Any], depths: dict[str, int],
+          today: str) -> list[dict[str, Any]]:
+    """Двери из `old`, которых нет в `current`, при живой и близкой открывашке."""
+    cur = current["features"]
+    out = []
+    for fid, f in old["features"].items():
+        fn, was = f.get("opener"), f.get("depth")
+        if (f.get("retired") or fid in cur or f.get("kind") not in DOOR_KINDS
+                or not fn or was is None):
+            continue
+        reach = depths.get(fn)
+        # Одна функция может быть дверью к разным местам (goTab('more') и
+        # goTab('accounts')), поэтому дверь узнаём по вызову целиком.
+        was_call = _call(f.get("entry") or f"{fn}()")
+        doors = sorted((k, v) for k, v in cur.items()
+                       if v.get("kind") in DOOR_KINDS and v.get("where")
+                       and _call(v.get("entry") or f"{v.get('opener')}()") == was_call)
+        if reach is None or reach > was + DEPTH_SLACK or not doors:
+            continue  # это потеря или закапывание — их ловит diff, а не указатель
+        to_id, to = min(doors, key=lambda d: (d[1].get("depth") or 0, d[0]))
+        out.append({"id": f"{fid}>{to_id}", "opener": fn, "was": was_call,
+                    "title": _plain(to.get("title") or f.get("title") or ""),
+                    "from": f.get("where") or fid, "to": to["where"],
+                    "entry": to.get("entry") or f"{fn}()", "since": today})
+    return out
+
+
+def _merge_moves(kept: list[dict[str, Any]], fresh: list[dict[str, Any]],
+                 today: str) -> list[dict[str, Any]]:
+    import datetime as _dt
+    horizon = (_dt.date.fromisoformat(today) - _dt.timedelta(days=MOVE_KEEP_DAYS)).isoformat()
+    by_id = {m["id"]: m for m in kept if m.get("since", "") >= horizon}
+    for m in fresh:
+        by_id.setdefault(m["id"], m)
+    return sorted(by_id.values(), key=lambda m: (m["since"], m["id"]))
+
+
+def door_moves_js(door_moves: list[dict[str, Any]]) -> str:
+    """Блок данных для мини-аппа — ровно то, что лежит в геноме."""
+    keys = ("id", "opener", "was", "title", "from", "to", "entry", "since")
+    rows = [json.dumps({k: m[k] for k in keys}, ensure_ascii=False) for m in door_moves]
+    return "const DOOR_MOVES = [\n" + "".join(f"  {r},\n" for r in rows) + "];\n"
+
+
+def _sync_js(door_moves: list[dict[str, Any]]) -> None:
+    text = _read(DOOR_MOVES_JS)
+    new = _JS_BLOCK.sub(lambda m: m.group(1) + door_moves_js(door_moves) + m.group(2), text)
+    if new != text:
+        DOOR_MOVES_JS.write_text(new, encoding="utf-8")
+
+
+def js_in_sync(genome: dict[str, Any]) -> bool:
+    m = _JS_BLOCK.search(_read(DOOR_MOVES_JS))
+    return bool(m) and m.group(0) == ("// <door-moves>\n" + door_moves_js(genome.get("door_moves", []))
+                                       + "// </door-moves>")
+
+
+def write(current: dict[str, Any] | None = None, *, extra_old: dict[str, Any] | None = None,
+          today: str | None = None) -> dict[str, Any]:
+    """Пересобрать файл, сохранив пометки retired и записав переезды дверей.
+
+    `extra_old` — геном другой версии кода (например, до правки, спрятавшей
+    дверь), из которого тоже надо вывести переезды.
+    """
+    import datetime as _dt
+    today = today or _dt.datetime.now(_dt.UTC).date().isoformat()
+    depths = Source().depths()
     current = current or scan()
-    if GENOME_PATH.exists():
-        old = load()["features"]
-        for fid, f in old.items():
+    kept: list[dict[str, Any]] = []
+    fresh: list[dict[str, Any]] = []
+    olds = [g for g in (load() if GENOME_PATH.exists() else None, extra_old) if g]
+    for old in olds:
+        for fid, f in old["features"].items():
             if f.get("retired") and fid not in current["features"]:
                 current["features"][fid] = f
-        current["features"] = dict(sorted(current["features"].items()))
+        fresh += moves(old, current, depths, today)
+        kept += old.get("door_moves", [])
+    current["features"] = dict(sorted(current["features"].items()))
+    current["door_moves"] = _merge_moves(kept, fresh, today)
     GENOME_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    _sync_js(current["door_moves"])
     return current
+
+
+def scan_tree(tree: pathlib.Path) -> dict[str, Any]:
+    """Геном другой выписки кода (старый коммит), тем же сканером."""
+    global ROOT, MINI_APP
+    saved = ROOT, MINI_APP
+    ROOT, MINI_APP = tree / "tg-manager", tree / "tg-manager" / "mini_app"
+    try:
+        return scan()
+    finally:
+        ROOT, MINI_APP = saved
 
 
 def main(argv: list[str]) -> int:
     if "--write" in argv:
-        g = write()
-        print(f"записано возможностей: {len(g['features'])} → {GENOME_PATH.name}")
+        extra = None
+        if "--moves-from" in argv:
+            extra = scan_tree(pathlib.Path(argv[argv.index("--moves-from") + 1]).resolve())
+        g = write(extra_old=extra)
+        print(f"записано возможностей: {len(g['features'])}, переездов дверей: "
+              f"{len(g['door_moves'])} → {GENOME_PATH.name}")
         return 0
     d = diff(load(), scan())
     bad = {k: v for k, v in d.items() if v}

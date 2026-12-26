@@ -106,11 +106,17 @@ def test_sweep_checks_and_cleans_all_types(monkeypatch):
                 await pool.execute(
                     "INSERT INTO tg_accounts(id, owner_id, phone, session_str, acc_status) "
                     "VALUES($1,$2,$3,$4,$5)", aid, owner, f"+79{aid}", "sess", status)
-            # Каналы владельца — для счёта.
+            # Каналы владельца — для счёта. Один из них Telegram заблокировал:
+            # проход обязан это сказать, а не писать «проверка скоро» рядом с
+            # каналом, который уже не участвует ни в автопостинге, ни в
+            # рассылках.
             for cid in (701, 702):
                 await pool.execute(
                     "INSERT INTO managed_channels(owner_id, acc_id, channel_id) VALUES($1,$2,$3)",
                     OWNER, 1, cid)
+            await pool.execute(
+                "UPDATE managed_channels SET tg_blocked_at=now() "
+                "WHERE owner_id=$1 AND channel_id=$2", OWNER, 702)
 
             app = web.Application()
             mini_app_api.setup_routes(app, pool)
@@ -128,6 +134,11 @@ def test_sweep_checks_and_cleans_all_types(monkeypatch):
                 assert d["bots"]["alive"] == 1 and d["bots"]["unknown"] == 1, d["bots"]
                 assert d["accounts"]["dead"] == 2, d["accounts"]   # banned + session_expired
                 assert d["channels"]["total"] == 2, d["channels"]
+                assert d["channels"]["blocked"] == 1, (
+                    f"проход молчит о заблокированных каналах: {d['channels']}")
+                # Удалять их проход не должен: отметка снимается сама, когда
+                # Telegram снимает блокировку.
+                assert d["channels"]["dead"] == 0 and not d["channels"]["dead_ids"]
                 assert d["deleted"] is False and d["deleted_total"] == 0
                 assert await pool.fetchval(
                     "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", OWNER) == 4
@@ -185,3 +196,21 @@ def test_sweep_checks_and_cleans_all_types(monkeypatch):
             await pool.close()
 
     asyncio.run(go())
+
+
+def test_the_card_says_what_is_blocked():
+    """Карточка прохода обязана назвать заблокированные каналы числом.
+
+    Строка «📡 Каналы: N · проверка доступности скоро» молчала о каналах,
+    про которые ответ уже есть: их заблокировал Telegram, и они не
+    участвуют ни в автопостинге, ни в рассылках. Ноль и «не знаю» здесь
+    разные вещи: без колонки сервер отдаёт null, и число не выдумывается.
+    """
+    from tests.miniapp_source import js_function
+
+    src = js_function("_fleetSweepHtml")
+    assert "c.blocked" in src, "карточка прохода не показывает блокировки каналов"
+    assert "c.blocked === 0" in src, (
+        "«не знаю» (null) и «заблокированных нет» (0) слиплись в одну строку")
+    assert "очистка их не трогает" in src, (
+        "не сказано главное: заблокированные каналы проход не удаляет")

@@ -24,6 +24,12 @@ def test_screen_has_chips_and_more():
     ui = miniapp_source()
     for fn in ("refRenderList", "refFilter", "refLoadMore", "_refQuery"):
         assert f"function {fn}(" in ui, fn
+    from tests.miniapp_source import js_function
+    draw = js_function("refRenderList")
+    for key in ("REF_COUNTS.active", "REF_COUNTS.pending"):
+        assert key in draw, f"чип рисуется без числа: {key}"
+    assert "d.active_count" in js_function("openReferral"), (
+        "экран не забирает числа срезов с сервера")
 
 
 def _run(body):
@@ -89,4 +95,13 @@ def test_pages_reach_everyone_and_status_filter_counts():
             d = await (await c.get(f"/api/miniapp/referral/detail?status={st}&limit=100")).json()
             assert d["shown_total"] == n == len(d["referrals"]), st
             assert {r["status"] for r in d["referrals"]} == {st}
+        # Число у КАЖДОГО чипа. Два из трёх срезов стояли без числа, хотя
+        # сами срезы есть: человек не знал, стоит ли туда заходить. Считаем
+        # тем же правилом, по которому сервер режет список, — иначе чип
+        # обещал бы одно, а срез показывал другое.
+        d = await (await c.get("/api/miniapp/referral/detail?limit=1")).json()
+        assert (d["paid_count"], d["active_count"], d["pending_count"]) == (5, 10, 15), (
+            f"числа на чипах разошлись со срезами: {d['paid_count']}/"
+            f"{d.get('active_count')}/{d.get('pending_count')} против 5/10/15")
+        assert d["active_count"] + d["pending_count"] + d["paid_count"] == d["referral_count"]
     _run(body)

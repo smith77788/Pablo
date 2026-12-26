@@ -62,6 +62,10 @@ _MANAGED_BOT_ALLOWED_UPDATES = [
     # вступление/выход участника (чаты/каналы, где бот админ). Платёж ловим из
     # поля message.successful_payment — отдельного типа ему не нужно.
     "poll_answer", "chat_member",
+    # Итог опроса «Спросить у своих» (services/ask_friends): Telegram шлёт его
+    # типом poll, и без него голоса друзей не дойдут ни до покупателя, ни до
+    # продавца.
+    "poll",
     # Оплата счёта сценария или заказа: Telegram спрашивает подтверждение
     # и ждёт ответа 10 секунд. Боты со счётом в ожидании опрос берёт каждую
     # секунду (workflow_runtime.hot_bots), поэтому успеваем.
@@ -601,6 +605,17 @@ async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
         return []
 
 
+async def _group_rows(pool, bot_id: int, text: str) -> list:
+    """Клиент назвал товар — кнопка «С друзьями дешевле», если владелец
+    включил её (services/sales_group). Сбой — без кнопки."""
+    try:
+        from services import sales_group
+        return await sales_group.offer_rows(pool, bot_id, text)
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: кнопка компании bot={bot_id}")
+        return []
+
+
 async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: int) -> None:
     """Клиент согласился на условия в рамках правил владельца — представитель
     сам присылает договорённость на подтверждение (services/deal_pacts).
@@ -616,7 +631,8 @@ async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: in
         log_exc_swallow(log, f"auto_responder: договорённость от представителя bot={bot_id}")
 
 
-async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str) -> bool:
+async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str,
+                     from_user: dict | None = None) -> bool:
     """/start profile — карточка профиля клиента; /start bp-<товар> — тайная цена;
     /start q-<токен> — сделка ИИ-помощника клиента (services/deal_mediator).
     True — ответили, дальше /start не обрабатываем."""
@@ -635,6 +651,26 @@ async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, para
             from services import deal_mediator as _dm
             return await _dm.claim(pool, http, token, bot_id, int(chat_id), param,
                                    bot_row=bot_row)
+        if param.startswith(("g-", "gn-")) and int(chat_id) > 0:
+            # «Вместе дешевле»: приглашение в компанию или новая компания.
+            from services import sales_group
+            return await sales_group.on_start(pool, http, token, bot_id, int(chat_id), param,
+                                              from_user)
+        if param.startswith("ask") and int(chat_id) < 0:
+            # «Спросить у своих»: бота позвали в чат друзей — он кладёт туда
+            # ровно один опрос и больше в этом чате не говорит.
+            from services import ask_friends as _af
+            vid = _af.parse_group_param(param)
+            vote = await _af.by_id(pool, vid) if vid else None
+            if vote and int(vote["bot_id"]) == int(bot_id):
+                return await _af.post_to_chat(pool, http, token, vote, int(chat_id))
+            return False
+        if param.startswith("net") and param[3:].isdecimal():
+            param = "p-" + param[3:]      # товар из поиска в чатах (services/net_search)
+        if param.startswith("p-") and int(chat_id) > 0:
+            # Товар-ссылка: карточка с сегодняшней ценой и «Заказать».
+            from services import sales_showcase
+            return await sales_showcase.on_start(pool, http, token, bot_id, int(chat_id), param)
         if param.startswith("gift_"):
             # Подарок без адреса: получатель открыл свою ссылку.
             from services import sales_gift as _gift
@@ -660,10 +696,18 @@ def _channel_kb(channels) -> dict | None:
     return {"inline_keyboard": rows} if rows else None
 
 
-async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
+async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None,
+                               draft_id: int | None = None) -> bool:
     """Ответ менеджера «по-человечески»: печатает… → пауза под длину → короткие
-    сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло."""
+    сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло.
+
+    draft_id — ход «ответа потоком» (services/draft_stream): вместо паузы в
+    тишине клиент видит, как ответ дописывается. Паузу это НЕ удлиняет: куски
+    черновика показываются внутри той же задержки, а настоящее сообщение
+    уходит ровно как раньше. Без рубильника и без поддержки Telegram всё
+    работает по-старому."""
     from services import bot_sales_persona as _bsp
+    from services import draft_stream
     chunks = _bsp.split_reply(text, max_chunks=2)
     if not chunks:
         return False
@@ -674,8 +718,17 @@ async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) ->
                                 chat_id=chat_id, action="typing")
         except Exception:
             pass
+        wait = _bsp.typing_delay(chunk)
+        shown = 0
+        if draft_id and i == 0:
+            # Открываем первый кусок ответа внутри той же паузы: шаг
+            # анимации равен доле задержки, поэтому ответ не приходит позже.
+            steps = draft_stream.STEPS
+            shown = await draft_stream.reveal(
+                http, token, chat_id, draft_id, chunk,
+                steps=steps, pace=max(0.0, wait / max(1, steps)))
         try:
-            await asyncio.sleep(_bsp.typing_delay(chunk))
+            await asyncio.sleep(0.0 if shown else wait)
         except Exception:
             pass
         rkb = reply_markup if i == len(chunks) - 1 else None
@@ -1294,6 +1347,16 @@ async def _process_bot(
                                             cbq.get("data") or "")
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # «Вместе дешевле» (services/sales_group): вступает тот, кто нажал.
+                # и «Заказать» на карточке товара (services/sales_showcase).
+                if (cbq.get("data") or "").startswith(("gb:", "sp:")) and _cbchat \
+                        and int(_cbchat) == int((cbq.get("from") or {}).get("id") or 0):
+                    try:
+                        from services import sales_group, sales_showcase
+                        _mod = sales_group if cbq["data"].startswith("gb:") else sales_showcase
+                        await _mod.on_button(pool, http, token, bot_id, cbq["from"], cbq["data"])
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: кнопка товара bot={bot_id}")
                 cbq_id = cbq.get("id")
                 if cbq_id:
                     try:
@@ -1319,6 +1382,17 @@ async def _process_bot(
                 _ruid, _rwho = reaction_signal(mr)
                 if _ruid:
                     await _vl_signal(_ruid, "reacted", 0.5, _rwho)
+                continue
+
+            # Итог опроса «Спросить у своих»: считаем голоса, закрытый опрос
+            # разбираем и шлём итог покупателю и продавцу (services/ask_friends).
+            _poll = upd.get("poll")
+            if _poll:
+                try:
+                    from services import ask_friends as _af
+                    await _af.on_poll(pool, http, token, _poll)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: опрос друзей bot={bot_id}")
                 continue
 
             # Голос в опросе бота — осознанная вовлечённость.
@@ -1457,6 +1531,15 @@ async def _process_bot(
                                                  chat_id, msg["successful_payment"])
             from services.bot_rich_messages import incoming_message_text
             text = incoming_message_text(msg) or ""
+            if (not text or msg.get("caption")) and chat_id and (bot_row or {}).get("added_by") \
+                    and not bot_row.get("relay_enabled"):
+                # Контакт, чек, голосовое — тоже ответ продавцу (services/sales_media).
+                try:
+                    from services import sales_media as _smedia
+                    text = await _smedia.intake(pool, http, token, bot_id,
+                                                int(bot_row["added_by"]), chat_id, msg, bot_row)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: вложение клиента bot={bot_id}")
             if not chat_id or not text:
                 continue
 
@@ -1613,7 +1696,8 @@ async def _process_bot(
                     )
                     # Ссылки из меню @бот (services/crm_inline): клиент пришёл
                     # сохранить данные или назвать свою цену. Сбой — обычный /start.
-                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param):
+                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param,
+                                        from_user):
                         continue
                     if param.startswith("ref") and param[3:].isdigit():
                         referrer_id = int(param[3:])
@@ -1791,7 +1875,19 @@ async def _process_bot(
                     log_exc_swallow(log, f"auto_responder: подарок bot={bot_id}")
                 # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
                 _bp_rows = await _blind_price_rows(pool, bot_id, text)
+                _bp_rows = _bp_rows + await _group_rows(pool, bot_id, text)
                 _res = None
+                # Ответ потоком: «Думаю…» в чате у клиента ДО модели — именно
+                # эти секунды он и ждёт (services/draft_stream).
+                _draft_id = None
+                try:
+                    from services import draft_stream as _ds
+                    if _ds.enabled():
+                        _draft_id = _ds.draft_id_for(chat_id)
+                        await _ds.thinking(http, token, chat_id, _draft_id)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: черновик ответа bot={bot_id}")
+                    _draft_id = None
                 try:
                     from services import bot_sales_persona as _bsp
                     _owner = (bot_row or {}).get("added_by")
@@ -1820,7 +1916,8 @@ async def _process_bot(
                         _rkb = {"inline_keyboard": (_rkb or {}).get("inline_keyboard", []) + _bp_rows}
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
-                        await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                        await _deliver_sales_reply(http, token, chat_id, _reply, _rkb,
+                                                   draft_id=_draft_id)
                         await _send_product_photos(pool, http, token, int(_owner), chat_id, _res.get("photos"))
                     if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
                         await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
@@ -1834,19 +1931,21 @@ async def _process_bot(
                     await _sdesk.after_persona_turn(
                         pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
                         chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
+                    if (_res.get("order_confirmed") or _res.get("order_changed")) and _res.get("order_id"):
+                        # Оплата в чате (если включена в персоне): счёт сразу
+                        # после подтверждения, пока человек в переписке. Состав
+                        # поменяли — новый счёт на новую сумму.
+                        try:
+                            await _bsp.send_order_invoice(
+                                pool, http, token, bot_id, chat_id, int(_res["order_id"]))
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
                     if _res.get("order_confirmed") and _res.get("order_id"):
                         await automation_events.emit(
                             pool, (bot_row or {}).get("added_by"), "order.created",
                             {"order_id": _res["order_id"],
                              "summary": _res.get("order_summary") or ""},
                             bot_id=bot_id, chat_id=chat_id)
-                        # Оплата в чате (если включена в персоне): счёт сразу
-                        # после подтверждения, пока человек в переписке.
-                        try:
-                            await _bsp.send_order_invoice(
-                                pool, http, token, bot_id, chat_id, int(_res["order_id"]))
-                        except Exception:
-                            log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
                         # Один раз: «Сохранить мои данные» (services/client_profile).
                         try:
                             from services import client_profile as _cprof
@@ -2456,8 +2555,11 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                     await _bsp.mark_followup_sent(pool, d["dialog_id"])
                     continue
                 try:
-                    await _deliver_sales_reply(http, token, chat_id, msg)
-                    await _bsp.mark_followup_sent(pool, d["dialog_id"])
+                    # Сначала отметка, потом отправка: сбой записи не должен
+                    # превращаться в повтор каждые пять минут.
+                    if await _bsp.mark_followup_sent(pool, d["dialog_id"]) \
+                            and await _deliver_sales_reply(http, token, chat_id, msg):
+                        await _bsp.append_assistant(pool, d["dialog_id"], msg)
                 except Exception:
                     log_exc_swallow(log, "auto_responder: followup send failed")
             # Пульт продаж: напоминание владельцу, если на передачу никто не
@@ -2467,6 +2569,31 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                 await _sdesk.run_sweep(pool, http)
             except Exception:
                 log_exc_swallow(log, "auto_responder: sales desk sweep")
+            try:
+                from services import sales_group
+                await sales_group.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: компании sweep")
+            try:
+                from services import sales_showcase
+                await sales_showcase.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: карточки товаров sweep")
+            try:
+                from services import sales_shop
+                await sales_shop.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: магазины из каналов sweep")
+            try:
+                from services import sales_evening
+                await sales_evening.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: вечерний итог sweep")
+            try:
+                from services import sales_secret
+                await sales_secret.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: тайные намерения sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.
