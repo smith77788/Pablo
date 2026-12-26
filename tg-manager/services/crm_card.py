@@ -8,7 +8,7 @@
 
 ПРАВИЛА. Каждая часть, кроме сделки и ленты, fail-soft: в лог идёт только
 фиксированная отметка о сбое без текста исключения и данных клиента,
-а карточка открывается без этого блока, как и раньше.
+а карточка помечает непроверенные блоки и сохраняет успешные чтения.
 """
 from __future__ import annotations
 
@@ -24,31 +24,46 @@ async def _history(pool, uid, cid, crm):
         return {"history": await get_stage_history(pool, uid, cid) if crm else []}
     except Exception:
         log.warning("uch_crm_get: история этапов недоступна")
-        return {"history": []}
+        return {"history": [], "unavailable_sections": ["history"]}
 
 
 async def _promises(pool, uid, cid):
-    out = {}
+    out = {"promises": [], "wishes": [], "unavailable_sections": []}
     try:
-        from services.crm_promises import list_for_contact, list_wishes
+        from services.crm_promises import list_for_contact
         out["promises"] = await list_for_contact(pool, uid, cid)
-        out["wishes"] = await list_wishes(pool, uid, cid)
     except Exception:
         log.warning("uch_crm_get: обещания недоступны")
-        out["promises"] = []
+        out["unavailable_sections"].append("promises")
+    try:
+        from services.crm_promises import list_wishes
+        out["wishes"] = await list_wishes(pool, uid, cid)
+    except Exception:
+        log.warning("uch_crm_get: желания недоступны")
+        out["unavailable_sections"].append("wishes")
     return out
 
 
 async def _pacts(pool, uid, cid):
-    out = {}
+    out = {"pacts": [], "pact_send": False, "unavailable_sections": []}
     try:
-        from services import deal_pacts, pact_reputation
+        from services import deal_pacts
         out["pacts"] = await deal_pacts.for_contact(pool, uid, cid)
-        out["pact_send"] = deal_pacts.send_enabled()
-        out["pact_word"] = (await pact_reputation.safe_for_owner(pool, uid) or {}).get("line")
     except Exception:
         log.warning("uch_crm_get: договорённости недоступны")
-        out["pacts"] = []
+        out["unavailable_sections"].append("pacts")
+    else:
+        try:
+            out["pact_send"] = deal_pacts.send_enabled()
+        except Exception:
+            log.warning("uch_crm_get: настройки подтверждения недоступны")
+            out["unavailable_sections"].append("pact_send")
+    try:
+        from services import pact_reputation
+        out["pact_word"] = (await pact_reputation.for_owner(pool, uid) or {}).get("line")
+    except Exception:
+        log.warning("uch_crm_get: сводка договорённостей недоступна")
+        out["unavailable_sections"].append("pact_word")
     return out
 
 
@@ -65,7 +80,7 @@ async def _shared_profile(pool, uid, cid):
         return {"shared_profile": await client_profile.shared_with(pool, uid, int(tg)) or None}
     except Exception:
         log.warning("uch_crm_get: профиль клиента недоступен")
-        return {"shared_profile": None}
+        return {"shared_profile": None, "unavailable_sections": ["shared_profile"]}
 
 
 async def _economics(pool, uid, cid):
@@ -75,7 +90,7 @@ async def _economics(pool, uid, cid):
         return {"economics": eco} if eco and eco.get("losing") else {}
     except Exception:
         log.warning("uch_crm_get: расчёт клиента недоступен")
-        return {}
+        return {"unavailable_sections": ["economics"]}
 
 
 async def _from_chat(pool, uid, cid, crm):
@@ -85,7 +100,7 @@ async def _from_chat(pool, uid, cid, crm):
         return {"from_chat": ev} if ev and (ev.get("facts") or ev.get("suggestion")) else {}
     except Exception:
         log.warning("uch_crm_get: разбор переписки недоступен")
-        return {}
+        return {"unavailable_sections": ["from_chat"]}
 
 
 async def _currency(pool, uid, crm):
@@ -113,6 +128,9 @@ async def card(pool, uid: int, cid: str) -> dict:
         _currency(pool, uid, crm),
     )
     out = {"crm": crm, "activity": activity}
-    for p in parts:
-        out.update(p)
+    unavailable = []
+    for part in parts:
+        unavailable.extend(part.pop("unavailable_sections", []))
+        out.update(part)
+    out["unavailable_sections"] = unavailable
     return out

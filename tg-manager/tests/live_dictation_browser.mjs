@@ -29,6 +29,8 @@ try {
       constructor(){recognitions.push(this)} start(){if(!this.processLocally)throw Error('external start');this.onstart?.()} abort(){this.aborted=true} stop(){this.stopped=true}
       emit(text, final){const r=[{transcript:text}];r.isFinal=final;this.onresult?.({resultIndex:0,results:[r]})}
     };
+    window._deviceProof='fixture-proof';const authScope={proof:window._deviceProof,token:'fixture',pending:new Map()};
+    window._editorAuth=()=>authScope;
     window.VAULT_CHAT=17;window.VAULT_READ_ONLY=false;window.VAULT_CAN_REPLY=true;
     window.esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     window.autoGrowInput=()=>{};window.loadDraft=()=>'';window.saveDraft=()=>{};window.tplByUse=x=>x;
@@ -81,6 +83,8 @@ try {
   assert.equal(await denied.evaluate(()=>(document.permissionsPolicy||document.featurePolicy).allowsFeature('microphone')),false);
   await denied.evaluate(()=>{
     window.recognitions=[];window.SpeechRecognition=class {constructor(){recognitions.push(this)} start(){throw new Error('Policy denied: recognizer must never start')}};
+    window._deviceProof='fixture-proof';const authScope={proof:window._deviceProof,token:'fixture',pending:new Map()};
+    window._editorAuth=()=>authScope;
     window.VAULT_CHAT=17;window.VAULT_READ_ONLY=false;window.VAULT_CAN_REPLY=true;
   });
   await denied.addScriptTag({content:fs.readFileSync('mini_app/screens/live_dictation.js','utf8')});

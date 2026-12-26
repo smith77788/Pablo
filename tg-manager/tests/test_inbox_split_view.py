@@ -77,15 +77,18 @@ const pane = mk('s-inbox-pane-body'); const screen = mk('s-inboxthread-body');
 pane.kids.ibReplyText = {value:'из колонки'}; screen.kids.ibReplyText = {value:'с экрана'};
 const docEls = {ibReplyText: screen.kids.ibReplyText};
 let wide = true;
+let _deviceProof='fixture-proof';const authScope={proof:_deviceProof,token:'fixture'};
+function _editorAuth(){return authScope;}
 global.document = { getElementById: id => docEls[id] || null,
   body: {classList:{contains: c => c === 'wide' && wide}} };
-eval(src + '\n;globalThis._ibEl=_ibEl;globalThis._ibSplit=_ibSplit;globalThis.setHost=h=>{_ibHost=h};');
+eval(src + '\n;globalThis._ibEl=_ibEl;globalThis._ibSplit=_ibSplit;globalThis.setHost=h=>{_ibHost=h;_ibThreadScope=authScope};');
 const out = {};
 setHost(pane); out.inPane = _ibEl('ibReplyText').value;
 setHost(screen); out.inScreen = _ibEl('ibReplyText').value;
 screen.live = false; out.hidden = _ibEl('ibReplyText');
 setHost(null); out.noHost = _ibEl('ibReplyText');
 out.splitWide = _ibSplit(); wide = false; out.splitNarrow = _ibSplit();
+setHost(pane);_deviceProof='retired';out.retired=_ibEl('ibReplyText');
 console.log(JSON.stringify(out));
 """
 
@@ -100,4 +103,4 @@ def test_fields_are_scoped_to_their_host(tmp_path):
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout.strip().splitlines()[-1])
     assert d == {"inPane": "из колонки", "inScreen": "с экрана", "hidden": None, "noHost": None,
-                 "splitWide": True, "splitNarrow": False}
+                 "splitWide": True, "splitNarrow": False, "retired": None}

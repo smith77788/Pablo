@@ -11072,6 +11072,7 @@ function _editorAuth() {
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
     globalThis._resetLoginBadge?.();
+    globalThis._resetCrmSummary?.(_editorScope);
     globalThis._resetAccSurvival?.();
     globalThis._resetAccChPreview?.();
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
@@ -11259,6 +11260,10 @@ async function _apiRaw(path, opts={}) {
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
     const error = new Error(msg);
     error.status = r.status;
+    if (r.status===503 && /^\/api\/miniapp\/inbox\/\d+\/reply$/.test(path)
+        && _j?.ok===false && _j.code==='delivery_record_unavailable'
+        && _j.delivery==='confirmed' && _j.journal==='unconfirmed')
+      error.code=_j.code;
     throw error;
   }
   if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();
@@ -20441,6 +20446,7 @@ function renderAudSegChart(segments) {
 <script src="screens/ui_kit.js"></script>
 <script src="screens/instagram.js"></script>
 <script src="screens/instagram_crm.js"></script>
+<script src="screens/crm_pipeline_receipt.js"></script>
 <script src="screens/crm_clients.js"></script>
 <script src="screens/instagram_campaigns.js"></script>
 <script src="screens/instagram_tools.js"></script>

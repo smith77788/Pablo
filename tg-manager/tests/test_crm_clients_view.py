@@ -455,6 +455,8 @@ def test_cold_slice_and_counter_share_one_condition():
 
 def test_summary_shows_forecast_from_history():
     kit = _kit()
-    fn = kit[kit.index("async function forecast()"):kit.index("function summary(")]
+    fn = kit[kit.index("async function forecast(scope, live)"):kit.index("function summary(")]
+    assert "editorScope:scope, editorActive:live" in fn
+    assert fn.index("if (!live()) return;") < fn.index("st.forecast =")
     assert "/api/miniapp/crm/funnel_analytics" in fn and "forecast_by_currency" in fn
     assert "query.set('cold', '1')" in kit

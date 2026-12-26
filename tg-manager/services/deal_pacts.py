@@ -355,7 +355,7 @@ async def for_contact(pool, owner_id: int, contact_id: str) -> list[dict]:
     try:
         await sync_contact(pool, owner_id, contact_id)
     except Exception:
-        log.warning("deal_pacts: разбор переписки не удался owner=%s", owner_id, exc_info=True)
+        log.warning("deal_pacts: разбор переписки не удался")
     rows = await pool.fetch(
         f"SELECT {_FIELDS} FROM deal_pacts WHERE owner_id = $1 AND contact_id = $2::uuid "
         "AND status <> 'dismissed' AND (status IN ('proposed','confirmed','sent') "

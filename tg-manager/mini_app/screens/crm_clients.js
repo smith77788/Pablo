@@ -250,10 +250,19 @@ function crmAct(op, a, b) {
   const accepted = scope => !!scope?.proof && scope.proof===_deviceProof &&
     !!scope.token && scope===_editorAuth();
 
+  const sectionNames = {history:'история этапов',promises:'обещания',wishes:'желания',
+    pacts:'договорённости',pact_send:'настройки подтверждения',pact_word:'сводка договорённостей',
+    shared_profile:'профиль клиента',economics:'расчёт',from_chat:'разбор переписки',unknown:'полнота данных'};
+  function sectionReceipt(raw) {
+    if (!Array.isArray(raw)) return ['unknown'];
+    return [...new Set(raw.map(k=>typeof k==='string'&&Object.hasOwn(sectionNames,k)?k:'unknown'))];
+  }
+
   async function deal(state, isCurrent) {
     if (!state || state!==crmClient) return;
     const origin=state.dealScope ||= _editorAuth();
-    const live=()=>visible(state) && accepted(origin) && (!isCurrent || isCurrent());
+    const request=state.dealRequest={};
+    const live=()=>state.dealRequest===request && visible(state) && accepted(origin) && (!isCurrent || isCurrent());
     if (!live()) return;
     state.dealError = null;
     try {
@@ -262,7 +271,7 @@ function crmAct(op, a, b) {
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
         pacts: d.pacts || [], pactSend: !!d.pact_send, pactWord: d.pact_word || '', profile: d.shared_profile || null,
-        fromChat: d.from_chat || null};
+        fromChat: d.from_chat || null, unavailable:sectionReceipt(d.unavailable_sections)};
     } catch (e) {
       if (!live()) return;
       state.dealError = errRu(e);
@@ -270,7 +279,7 @@ function crmAct(op, a, b) {
     const el = crmEl('crmClientDeal');
     if (el) el.innerHTML = dealBlock(state);   // нет блока — открыта форма правки
     const path = crmEl('crmCardSteps');
-    if (path) path.innerHTML = steps(state.deal?.crm);
+    if (path) path.innerHTML = state.dealError ? hint('Этап не подтверждён') : steps(state.deal?.crm);
   }
 
   // Применить подсказку «Из переписки»: этап и сумма одной записью, причина
@@ -350,7 +359,10 @@ function crmAct(op, a, b) {
         + oneOf(h.to_label, h.to_stage, 'этап не назван'),
         created_at: h.changed_at}))]
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
-    return `${chatHtml(deal.fromChat)}
+    const missing=deal.unavailable||['unknown'];
+    const partial=missing.length?`<div role="status" class="hint-box">Часть карточки недоступна: ${esc(missing.map(k=>sectionNames[k]||sectionNames.unknown).join(', '))}.
+      <button type="button" class="btn btn-s" onclick="crmAct('deal',crmClient)">Обновить данные</button></div>`:'';
+    return `${partial}${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
       ${profileHtml(deal.profile)}
       ${pactsHtml(deal.pacts || [], deal.pactSend, deal.pactWord)}
@@ -370,7 +382,7 @@ function crmAct(op, a, b) {
       </div> <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
       ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(dt(x.created_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
-        : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
+        : '<p style="color:var(--hint);margin:8px 0 0">'+(missing.includes('history')||missing.includes('unknown')?'История не подтверждена.':'Касаний пока нет.')+'</p>'}`;
   }
 
   // Договорённости (services/deal_pacts): фраза из чата → условия с цитатой.
@@ -792,7 +804,19 @@ function crmAct(op, a, b) {
     counts();
   }
 
+  function resetSum(scope) {
+    if (st.scope === scope) return;
+    st.scope = scope;
+    st.req = st.sum = st.counts = st.forecast = st.risk = null;
+    txt('crmSummary',''); txt('crmStageBar','');
+  }
+  globalThis._resetCrmSummary = resetSum;
+  const retireSum = () => !accepted(st.scope) && resetSum(null);
+  for (const ev of ['focus','pageshow','storage']) window.addEventListener?.(ev,retireSum);
+  document.addEventListener?.('visibilitychange',retireSum);
+
   function bar() {
+    resetSum(_editorAuth());
     const el = crmEl('crmStageBar');
     if (!el) return;
     const c = st.counts;
@@ -813,19 +837,24 @@ function crmAct(op, a, b) {
   }
 
   async function counts() {
+    const scope = _editorAuth();
+    resetSum(scope);
+    if (!accepted(scope)) return resetSum(null);
+    const req = st.req = {};
+    const live = () => st.req === req && st.scope === scope && accepted(scope);
     try {
-      const d = await api('/api/miniapp/uch/crm/pipeline');
-      const by = {};
-      (d.stages || []).forEach(s => { by[s.stage] = Number(s.count || 0); });
-      by.due = Number(d.overdue_now || 0);
-      by.cold = Number(d.cold_now || 0);
-      by.promises = Number(d.promises_broken || 0);
-      by.wishes = Number(d.wishes_waiting || 0);
-      by.bot = Number(d.won_by_bot_30d?.bot || 0);
+      const d = await api('/api/miniapp/uch/crm/pipeline', {editorScope:scope, editorActive:live});
+      if (!live()) return;
+      const by = parseCrmPipelineReceipt(d, STAGES.map(([k])=>k));
       st.counts = by;
-      summary(d.stages || [], by);
-      forecast();
-    } catch (e) { return; }   // числа — подсказка у чипов, а не сам фильтр
+      st.forecast = st.risk = null;
+      summary(d.stages, by);
+      forecast(scope, live);
+    } catch (_) {
+      if (!live()) return;
+      st.sum = st.counts = st.forecast = st.risk = null;
+      const el = crmEl('crmSummary'); if (el) el.innerHTML = hint('Сводка недоступна. Обновите.');
+    }
     bar();
   }
 
@@ -941,9 +970,10 @@ function crmAct(op, a, b) {
   // Прогноз: сумма сделок в работе, взвешенная вероятностью выигрыша на их
   // этапе по истории этого же владельца (crm_funnel_analytics). Не «сколько в
   // воронке», а «сколько из этого, скорее всего, придёт».
-  async function forecast() {
+  async function forecast(scope, live) {
     try {
-      const d = await api('/api/miniapp/crm/funnel_analytics');
+      const d = await api('/api/miniapp/crm/funnel_analytics', {editorScope:scope, editorActive:live});
+      if (!live()) return;
       st.forecast = d.forecast_by_currency || null;
       st.risk = d.cold_at_risk_by_currency || null;
       const el = crmEl('crmForecast');
@@ -969,7 +999,7 @@ function crmAct(op, a, b) {
       if (s.stage === 'won') wonN += Number(s.count || 0); else openN += Number(s.count || 0);
       for (const [c, v] of Object.entries(s.by_currency || {})) target[c] = (target[c] || 0) + Number(v || 0);
     }
-    if (!openN && !wonN && !due && !cold && !prom) { el.innerHTML = ''; return; }
+    if (!openN && !wonN && !lostN && !due && !cold && !prom && !wish) { el.innerHTML = ''; return; }
     const on = key => `aria-pressed="${st.stage === key}" onclick="crmAct('slice','${st.stage === key ? '' : key}')"`;
     const openMoney = money(open);
     const rate = wonN + lostN ? Math.round(wonN * 100 / (wonN + lostN)) + '%' : '—';
@@ -981,7 +1011,7 @@ function crmAct(op, a, b) {
       <span class="crm-hero-row">
         <span class="crm-hero-cell"><b>${esc(num(wonN))}</b><span>выиграно · ${esc(money(won))}</span></span>
         <span class="crm-hero-cell"><b>${esc(rate)}</b><span>доля выигрышей</span></span>
-        <span class="crm-hero-cell"><b>${esc(num(c.bot || 0))}</b><span>${c.bot ? 'бот закрыл ' + esc(num(c.bot)) + ' за 30 дн.' : 'закрыл бот за 30 дн.'}</span></span>
+        <span class="crm-hero-cell"><b>${c.bot === null ? '—' : esc(num(c.bot))}</b><span>${c.bot === null ? 'бот: не подтверждено' : c.bot ? 'бот закрыл ' + esc(num(c.bot)) + ' за 30 дн.' : 'закрыл бот за 30 дн.'}</span></span>
       </span></button>`;
     const tile = (cls, ico, n, sub, key, subId) => `<button type="button" class="crm-tile ${cls}" ${on(key)}>
       <span class="crm-tile-ico" aria-hidden="true">${ico}</span><span class="crm-tile-txt"><b>${esc(num(n))}</b>

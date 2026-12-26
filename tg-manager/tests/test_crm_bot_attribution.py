@@ -38,4 +38,7 @@ def test_pipeline_and_tile_show_it_without_a_new_button():
     # Счётчики сводки читаются разом (asyncio.gather), итог кладётся под ключ.
     assert "_won_by_bot(pool, owner_id)," in eng and "'won_by_bot_30d': by_bot," in eng
     js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
-    assert "бот закрыл " in js and "won_by_bot_30d" in js
+    receipt = (ROOT / "mini_app/screens/crm_pipeline_receipt.js").read_text(encoding="utf-8")
+    assert "бот закрыл " in js and "parseCrmPipelineReceipt(d," in js
+    assert "won_by_bot_30d" in receipt and "nat(by.bot)" in receipt
+    assert "бот: не подтверждено" in js
