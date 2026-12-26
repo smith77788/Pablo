@@ -34,7 +34,7 @@ def test_screen_defines_entrypoints_and_uses_sales_api():
         assert fn in js, fn
     # ведёт на реальные роуты sales/*
     for route in ("/api/miniapp/sales/personas", "/api/miniapp/sales/persona",
-                  "/api/miniapp/sales/persona/' + pid + '/assign",
+                  "/api/miniapp/sales/persona/' + pid + '/targets",
                   "/api/miniapp/sales/persona/' + pid + '/product"):
         assert route in js, route
 

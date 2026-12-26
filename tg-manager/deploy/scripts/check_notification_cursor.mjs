@@ -65,7 +65,7 @@ try {
   await list.getByText('Первое',{exact:false}).waitFor();
   // Two adjacent bigint IDs land on separate rows and the exact one is marked.
   await page.locator('#nf-summary-'+high).click();
-  await page.waitForFunction(()=>document.querySelector('#nfList details[open] summary .li-sub')?.textContent.includes('Новое')===false);
+  await page.waitForFunction(()=>{const row=document.querySelector('#nfList details[open] summary');return !!row&&!row.querySelector('.nf-dot');});
   assert.deepEqual(writes,[{ids:[String(high)]}]);
   await page.getByRole('button',{name:'Загрузить ещё'}).click();
   await list.getByText('Третье',{exact:false}).waitFor();

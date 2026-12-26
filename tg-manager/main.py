@@ -657,6 +657,30 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Каталог по фото полки: /shelf, фото витрины и цены голосом.
     from bot.handlers import shelf_catalog as shelf_catalog_handler
     dp.include_router(shelf_catalog_handler.router)
+    # Ответ на чужое предложение: /rival — разбор скриншота конкурента.
+    from bot.handlers import rival_offer as rival_offer_handler
+    dp.include_router(rival_offer_handler.router)
+    # Самые дорогие минуты: очередь ожидающих диалогов по сгорающим деньгам
+    # (services/money_queue).
+    from bot.handlers import money_queue as money_queue_handler
+    dp.include_router(money_queue_handler.router)
+    # Подготовленное второе касание: карточки владельцу, отправляет человек
+    # (services/second_touch).
+    from bot.handlers import second_touch as second_touch_handler
+    dp.include_router(second_touch_handler.router)
+    # Голос клиента в работу: кнопки карточки с расшифровкой
+    # (services/voice_to_work).
+    from bot.handlers import voice_to_work as voice_to_work_handler
+    dp.include_router(voice_to_work_handler.router)
+    # Нагрузка смены: /shift — сколько у кого диалогов (services/shift_load).
+    from bot.handlers import shift_load as shift_load_handler
+    dp.include_router(shift_load_handler.router)
+    # Три ответа под пальцем: кнопки готовых ответов (services/quick_replies).
+    from bot.handlers import quick_replies as quick_replies_handler
+    dp.include_router(quick_replies_handler.router)
+    # Лучшие ответы: /best — ответы, после которых купили (services/best_answers).
+    from bot.handlers import best_answers as best_answers_handler
+    dp.include_router(best_answers_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1655,6 +1679,14 @@ async def main() -> None:
         # (services/evening_sale).
         from services import evening_sale as _evening_sale
         _spawn(_resilient("evening_sale", _evening_sale.run, pool, bot))
+        # Самые дорогие минуты: напоминание владельцу о ждущем клиенте
+        # (services/money_queue).
+        from services import money_queue as _money_queue
+        _spawn(_resilient("money_queue", _money_queue.run, pool, bot))
+        # Подготовленное второе касание: раскладывает карточки владельцу
+        # (services/second_touch).
+        from services import second_touch as _second_touch
+        _spawn(_resilient("second_touch", _second_touch.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))

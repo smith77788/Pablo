@@ -66,6 +66,10 @@
    "kind": "bot_command",
    "title": "/ban"
   },
+  "bot_cmd:/best": {
+   "kind": "bot_command",
+   "title": "/best"
+  },
   "bot_cmd:/budget": {
    "kind": "bot_command",
    "title": "/budget"
@@ -254,6 +258,10 @@
    "kind": "bot_command",
    "title": "/qr"
   },
+  "bot_cmd:/queue": {
+   "kind": "bot_command",
+   "title": "/queue"
+  },
   "bot_cmd:/ranking": {
    "kind": "bot_command",
    "title": "/ranking"
@@ -294,6 +302,10 @@
    "kind": "bot_command",
    "title": "/review"
   },
+  "bot_cmd:/rival": {
+   "kind": "bot_command",
+   "title": "/rival"
+  },
   "bot_cmd:/scan_resources": {
    "kind": "bot_command",
    "title": "/scan_resources"
@@ -317,6 +329,10 @@
   "bot_cmd:/shelf": {
    "kind": "bot_command",
    "title": "/shelf"
+  },
+  "bot_cmd:/shift": {
+   "kind": "bot_command",
+   "title": "/shift"
   },
   "bot_cmd:/shop": {
    "kind": "bot_command",
@@ -365,6 +381,10 @@
   "bot_cmd:/topology": {
    "kind": "bot_command",
    "title": "/topology"
+  },
+  "bot_cmd:/touch": {
+   "kind": "bot_command",
+   "title": "/touch"
   },
   "bot_cmd:/trial_stats": {
    "kind": "bot_command",

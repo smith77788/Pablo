@@ -98,8 +98,8 @@ function _coRender() {
     const w = cmax ? Math.max(3, Math.round(v / cmax * 100)) : 3;
     return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:var(--fs-sm)">' +
       '<span style="width:64px;color:var(--hint)">' + (k === 0 ? 'приход' : '+' + k + (_coGrain === 'week' ? ' нед' : ' мес')) + '</span>' +
-      '<div style="flex:1;height:8px;background:var(--bg2);border-radius:4px">' +
-        '<div style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
+      '<div class="mf-bar" style="flex:1;height:8px;background:var(--bg2);border-radius:4px">' +
+        '<div class="mf-fill" style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
       '<span style="width:76px;text-align:right"><b>' + _coMoney(v, sym) + '</b></span></div>';
   }).join('');
   out += '</div>';
@@ -112,7 +112,7 @@ function _coRender() {
   rows.forEach(function (c) {
     (c[_coMetric] || []).forEach(function (v) { if (v != null && v > max) max = v; });
   });
-  out += '<div style="margin:0 16px;overflow-x:auto;-webkit-overflow-scrolling:touch">' +
+  out += '<div class="co-table" style="margin:0 16px;overflow-x:auto;-webkit-overflow-scrolling:touch">' +
     '<table style="border-collapse:collapse;font-size:var(--fs-sm);min-width:100%">' +
     '<thead><tr><th style="text-align:left;padding:4px 6px">Пришли</th><th style="padding:4px">Людей</th>';
   for (let k = 0; k < (d.periods || 0); k++) {

@@ -1858,8 +1858,8 @@ POST /api/miniapp/sales/persona/{pid}/price/apply
 POST /api/miniapp/sales/persona/{pid}/price/preview
 POST /api/miniapp/sales/persona/{pid}/product
 POST /api/miniapp/sales/persona/{pid}/promo
+POST /api/miniapp/sales/persona/{pid}/targets
 POST /api/miniapp/sales/persona/{pid}/test
-POST /api/miniapp/sales/persona/{pid}/unassign
 POST /api/miniapp/sales/platform-switch
 POST /api/miniapp/sales/product/{prid}/photo
 POST /api/miniapp/sales/team/invite

@@ -132,25 +132,25 @@ async function nfReadAll() {
   finally { if (_nfOwns(scope)) NF_READING.delete('*'); }
 }
 
+// Одна строка экрана может быть несколькими записями ленты (операция от
+// «принята» до итога, повторяющийся совет): читаются все сразу.
 async function nfRead(id) {
   const scope = NF_SCOPE;
   if (!_nfOwns(scope)) return;
-  const row = NF_ROWS.find(x => x.id === id);
-  if (!row?.unread || NF_READING.has(id)) return;
-  NF_READING.add(id);
+  const ids = [...new Set([].concat(id).map(String))]
+    .filter(x => NF_ROWS.find(row => row.id === x)?.unread && !NF_READING.has(x));
+  if (!ids.length) return;
+  ids.forEach(x => NF_READING.add(x));
   try {
     if (NF_APPEND) await NF_APPEND.catch(() => {});
     if (!_nfOwns(scope)) return;
     const r = await _apiRaw('/api/miniapp/notifications/read',
-      { method: 'POST', body: JSON.stringify({ ids: [id] }), editorScope:scope });
+      { method: 'POST', body: JSON.stringify({ ids }), editorScope:scope });
     if (!_nfOwns(scope)) return;
     // The list may have been rebuilt while the server confirmed the read.
     // Reconcile by ID with the current list, not the captured row object.
-    if (NF_UNREAD_ONLY) NF_ROWS = NF_ROWS.filter(item => item.id !== id);
-    else {
-      const current = NF_ROWS.find(item => item.id === id);
-      if (current) current.unread = false;
-    }
+    if (NF_UNREAD_ONLY) NF_ROWS = NF_ROWS.filter(item => !ids.includes(item.id));
+    else for (const item of NF_ROWS) if (ids.includes(item.id)) item.unread = false;
     setNotifBadge(r.unread || 0);
     if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
     if (NF_LOADING || (NF_UNREAD_ONLY && !NF_ROWS.length && NF_HAS_MORE)) {
@@ -159,7 +159,7 @@ async function nfRead(id) {
       loadNotificationsFeed();
     } else _nfRender(r.unread || 0);
   } catch (e) { if (_nfOwns(scope)) toast('⚠️ ' + errRu(e, 'Не получилось')); }
-  finally { if (_nfOwns(scope)) NF_READING.delete(id); }
+  finally { if (_nfOwns(scope)) ids.forEach(x => NF_READING.delete(x)); }
 }
 
 async function _nfRender(unread, expansion = _nfExpanded()) {
