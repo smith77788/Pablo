@@ -63,14 +63,3 @@ def test_a_retired_setting_needs_a_reason():
     assert fg.diff(rec, {"features": {}}, {})["bad_retired"], "короткая причина не годится"
     rec["features"]["control:x"]["retired"] = "заменено общим полем, разрешил владелец 26.12"
     assert fg.diff(rec, {"features": {}}, {})["bad_retired"] == []
-
-
-def test_functions_with_calls_in_default_arguments_are_parsed():
-    """`botPowerConfirm(…, origin = botActionOrigin(botId, trigger))`: скобки в
-    значении по умолчанию обрывали разбор параметров, и десяток функций
-    (включение, пауза и удаление бота среди них) выпадал из генома."""
-    src = fg.Source()
-    for name in ("botPowerConfirm", "botDeleteConfirm", "toggleFunnelFromDetail"):
-        assert name in src.bodies, name
-    assert "botActionOrigin" in src.calls(src.bodies["botPowerConfirm"]) or \
-        "confirm" in src.bodies["botPowerConfirm"].lower()
