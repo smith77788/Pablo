@@ -17,6 +17,17 @@ const conflictVersion = '2026-12-04T00:00:20+00:00';
 const contact = { updated_at: initialVersion, id: clientId, first_name: 'Проверочный клиент', last_name: 'Тестов',
   username: 'crm_fixture', phones: ['+380001234567'], tags: ['первичный'], notes: 'Черновик' };
 const writes = [];
+let dealActivity = [
+  {activity_label:'Новое касание',created_at:'2026-12-04T12:00:00Z'},
+  {activity_label:'Касание без даты',created_at:null},
+  {activity_label:'Касание с неверной датой',created_at:'2026-02-30T12:00:00Z'},
+  {activity_label:'Касание с нулём',created_at:0},
+  {activity_label:'Касание с boolean',created_at:true},
+  {activity_label:'Только день',created_at:'2026-12-01'},
+  {activity_label:'Без часового пояса',created_at:'2026-12-02T00:00:00'},
+  {activity_label:'Неверный час',created_at:'2026-12-02T24:00:00Z'},
+];
+let dealHistory = [{to_stage:'lead',changed_at:'2026-12-02T00:00:00Z'}];
 let failSave = true, cardView = null;
 const listRequests = [];
 let ticketPause, ticketRequests = 0;
@@ -89,7 +100,7 @@ const server = http.createServer(async (req, res) => {
         body = {ok:true, updated_at:contact.updated_at};
       }
     } else if (url.pathname === crmPath+'/crm') {
-      body = { crm: {stage:'lead'}, activity: [] };
+      body = { crm: {stage:'lead'}, activity: dealActivity, history: dealHistory };
     }
     res.writeHead(status, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(body));
@@ -211,6 +222,39 @@ try {
   await deal.getByLabel('Сумма сделки', {exact:true}).waitFor({state:'visible'});
   await deal.getByLabel('Дата и время напоминания').waitFor({state:'visible'});
   assert.equal(await deal.getByRole('button', {name:'Лид', exact:true}).getAttribute('aria-pressed'), 'true');
+  // Mixed, malformed and missing dates are not epoch timestamps; retain supplied rows.
+  assert.match(await deal.locator('.crm-path').textContent(), /Недостаточно дат/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  assert.equal(await deal.getByText('Дата неизвестна',{exact:true}).count(),7);
+  assert.equal(await deal.getByText('Касание без даты',{exact:true}).count(),1);
+  const refreshDeal = async (activity, history=[]) => {
+    dealActivity=activity; dealHistory=history;
+    await page.evaluate(()=>crmAct('deal',crmClient));
+  };
+  const dated=(label,created_at)=>({activity_label:label,created_at});
+  const beforeRewindWrites=writes.length;
+  await refreshDeal([dated('Новое','2026-12-04T12:00:00Z'),dated('Старое','2026-12-02T00:00:00Z')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/По показанным событиям/);
+  assert.doesNotMatch(await deal.locator('.crm-path').textContent(),/Самый длинный/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  await refreshDeal([dated('Новое','2026-12-05 00:00:00+00:00'),dated('Старое','2026-12-02T00:00:00+00:00')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/Самый длинный интервал: 3 дн/);
+  assert.equal(await deal.locator('.crm-pause-top').count(),1);
+  await refreshDeal([dated('Совпадение 1','2026-12-05T00:00:00Z'),dated('Совпадение 2','2026-12-05T00:00:00Z')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/0 дн/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  const ten=Array.from({length:10},(_,i)=>dated('Событие '+i,new Date(Date.UTC(2026,11,20-i)).toISOString()));
+  await refreshDeal([...ten,dated('Скрытое старое событие','2010-01-01T00:00:00Z')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/9 дн/);
+  assert.equal(await deal.getByText('Скрытое старое событие',{exact:true}).count(),0);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  await refreshDeal([dated('Без даты',null),dated('Плохая дата','invalid')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/Недостаточно дат/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  await refreshDeal([]);
+  assert.equal(await deal.getByText('Касаний пока нет.',{exact:true}).count(),1);
+  assert.equal(writes.length,beforeRewindWrites);
+
   assert.equal(await page.locator('#cdActions').isVisible(), false);
   await page.evaluate(() => back());
   await list.getByRole('button', {name:/Обновлённый клиент/}).waitFor({state:'visible'});

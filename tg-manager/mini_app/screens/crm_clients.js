@@ -341,22 +341,31 @@ function crmAct(op, a, b) {
     const rem = crm && crm.next_reminder_at ? new Date(crm.next_reminder_at) : null;
     const remOk = rem && !isNaN(rem);
     const late = remOk && rem < new Date();
-    // Лента: касания и смены этапа вместе, новые сверху — что было с клиентом.
-    const when = x => new Date(x.created_at || x.changed_at || 0);
+    // Лента ограничена сервером и десятью видимыми строками. Отсутствие
+    // даты не означает Unix epoch; неизвестные события не образуют паузу.
+    const when = x => {
+      const raw = x.created_at ?? x.changed_at;
+      if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw)) return null;
+      const day = raw.slice(0,10), ms = Date.parse(raw.replace(' ','T'));
+      if (!Number.isFinite(ms) || !Number.isFinite(Date.parse(day)) ||
+          new Date(day+'T00:00:00Z').toISOString().slice(0,10)!==day) return null;
+      return ms;
+    };
     const acts = [...(deal.activity || []),
-      // Подпись нового этапа может не приехать (запись старого формата):
-      // «Этап: undefined» в ленте читается как название этапа.
       ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '')
         + oneOf(h.to_label, h.to_stage, 'этап не назван'),
         created_at: h.changed_at}))]
-      .sort((x, y) => when(y) - when(x));
-    // Перемотка сделки: сколько шла и где дольше всего стояла (без ИИ, по датам).
-    const DAY = 864e5, gap = i => (when(acts[i]) - when(acts[i + 1])) / DAY;
-    let top = -1;
-    for (let i = 0; i < acts.length - 1; i++) if (gap(i) >= 2 && (top < 0 || gap(i) > gap(top))) top = i;
-    const path = acts.length > 1 ? `<p class="crm-path" style="color:var(--hint);margin:8px 0 0">Путь: ${Math.round((when(acts[0]) - when(acts[acts.length - 1])) / DAY)} дн., шагов: ${acts.length}` +
-      (top >= 0 ? `. Дольше всего стояла ${Math.round(gap(top))} дн. после «${esc(acts[top + 1].activity_label || acts[top + 1].activity_type || '')}»` : '') + '</p>' : '';
-    const pause = i => i < acts.length - 1 && gap(i) >= 3 ? `<li class="crm-pause${i === top ? ' crm-pause-top' : ''}" style="padding:4px 0;color:var(--hint);font-size:var(--fs-xs)">⏸ пауза ${Math.round(gap(i))} дн.</li>` : '';
+      .map(x=>({...x,ts:when(x)}))
+      .sort((x,y)=>x.ts===null?(y.ts===null?0:1):y.ts===null?-1:y.ts-x.ts);
+    const shown=acts.slice(0, 10), unknown=acts.some(x=>x.ts===null);
+    const DAY=864e5, gap=i=>(shown[i].ts-shown[i+1].ts)/DAY;
+    let top=-1;
+    if (!unknown) for(let i=0;i<shown.length-1;i++) if(gap(i)>=3&&(top<0||gap(i)>gap(top))) top=i;
+    const detail=unknown?'Недостаточно дат для расчёта интервалов.':shown.length>1
+      ? `По показанным событиям: ${Math.round((shown[0].ts-shown[shown.length-1].ts)/DAY)} дн., шагов: ${shown.length}`+
+        (top>=0?`. Самый длинный интервал: ${Math.round(gap(top))} дн. после «${esc(shown[top+1].activity_label||shown[top+1].activity_type||'')}»`:''):'';
+    const path=detail?`<p class="crm-path" style="color:var(--hint);margin:8px 0 0">${detail}</p>`:'';
+    const pause=i=>!unknown&&i<shown.length-1&&gap(i)>=3?`<li class="crm-pause${i===top?' crm-pause-top':''}" style="padding:4px 0;color:var(--hint);font-size:var(--fs-xs)">⏸ интервал ${Math.round(gap(i))} дн.</li>`:'';
     return `${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
       ${profileHtml(deal.profile)}
@@ -377,8 +386,8 @@ function crmAct(op, a, b) {
       <div class="preset-row" style="margin:6px 0"> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',1)">Завтра 10:00</span> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',3)">Через 3 дня</span> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',7)">Через неделю</span> </div> <input id="crmCardRemindAt" type="datetime-local" class="inp" aria-label="Дата и время напоминания" style="margin-bottom:6px"> <input id="crmCardRemindText" class="inp" placeholder="О чём напомнить" maxlength="300" value="${esc((crm && crm.next_reminder_text)||'')}" style="margin-bottom:6px"> <div class="crm-client-actions" style="margin-top:4px"> <button type="button" class="btn btn-s" onclick="crmAct('remind',this)">Поставить напоминание</button>
         ${remOk ? '<button type="button" class="btn btn-s" onclick="crmAct(\'unremind\',this)">Снять напоминание</button>' : ''}
       </div> <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
-      ${acts.length ? path + '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.slice(0, 10).map((x, i) => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
-        <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(dt(x.created_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>` + pause(i)).join('')+'</ul>'
+      ${acts.length ? path + '<ul style="list-style:none;padding:0;margin:8px 0 0">'+shown.map((x, i) => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
+        <div style="color:var(--hint);font-size:var(--fs-xs)">${x.ts===null?'Дата неизвестна':esc(dt(new Date(x.ts).toISOString(), {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}</div></li>` + pause(i)).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
   }
 
