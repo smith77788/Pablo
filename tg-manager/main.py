@@ -681,6 +681,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Лучшие ответы: /best — ответы, после которых купили (services/best_answers).
     from bot.handlers import best_answers as best_answers_handler
     dp.include_router(best_answers_handler.router)
+    # Настройка словами: /rules — правило маршрутизации (services/word_rules).
+    from bot.handlers import word_rules as word_rules_handler
+    dp.include_router(word_rules_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

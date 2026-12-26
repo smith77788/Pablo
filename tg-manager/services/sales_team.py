@@ -63,7 +63,10 @@ def pick_recipients(owner_id: int, members: list[dict], kind: str, *,
 
     members — [{user_id, role, on_shift}] команды этого владельца."""
     by_id = {int(m["user_id"]): m for m in members}
-    if kind == "message" and assigned_user_id:
+    # Заказ уходит названному человеку, когда его назвало правило владельца
+    # (services/word_rules, «Настройка словами»): без этого правило словами
+    # ничего бы не решало.
+    if kind in ("message", "order", "changed") and assigned_user_id:
         a = int(assigned_user_id)
         if a == int(owner_id) or a in by_id:
             return [a]

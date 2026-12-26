@@ -306,6 +306,10 @@
    "kind": "bot_command",
    "title": "/rival"
   },
+  "bot_cmd:/rules": {
+   "kind": "bot_command",
+   "title": "/rules"
+  },
   "bot_cmd:/scan_resources": {
    "kind": "bot_command",
    "title": "/scan_resources"
