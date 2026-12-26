@@ -66,6 +66,10 @@
    "kind": "bot_command",
    "title": "/ban"
   },
+  "bot_cmd:/best": {
+   "kind": "bot_command",
+   "title": "/best"
+  },
   "bot_cmd:/budget": {
    "kind": "bot_command",
    "title": "/budget"
