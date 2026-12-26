@@ -51,7 +51,7 @@ class NoFreeAmountError(RuntimeError):
     def __init__(self) -> None:
         super().__init__(
             "Сейчас открыто слишком много счетов в USDT на эту сумму. "
-            "Попробуйте через час или оплатите в TON."
+            "Попробуйте через час."
         )
 
 

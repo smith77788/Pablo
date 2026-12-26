@@ -23,6 +23,13 @@ from bot.callbacks import SubCb
 UTC = datetime.UTC
 
 
+# Способы, выключенные для подписки 26.12.2026 (TON, Stars, карта), проверяются
+# включёнными: их код остаётся и возвращается переменной SUB_PAY_METHODS.
+@pytest.fixture(autouse=True)
+def _all_sub_pay_methods_on(monkeypatch):
+    monkeypatch.setenv("SUB_PAY_METHODS", "USDT_TRC20,TON,XTR,CARD")
+
+
 @pytest.fixture(autouse=True)
 def _clean_rate(monkeypatch):
     from services import ton_rate

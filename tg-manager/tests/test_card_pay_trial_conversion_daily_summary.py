@@ -30,6 +30,13 @@ _CARD = {"CARD_PROVIDER_TOKEN": "381764678:TEST:12345", "CARD_CURRENCY": "rub",
          "CARD_PER_USD": "95"}
 
 
+# Способы, выключенные для подписки 26.12.2026 (TON, Stars, карта), проверяются
+# включёнными: их код остаётся и возвращается переменной SUB_PAY_METHODS.
+@pytest.fixture(autouse=True)
+def _all_sub_pay_methods_on(monkeypatch):
+    monkeypatch.setenv("SUB_PAY_METHODS", "USDT_TRC20,TON,XTR,CARD")
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     from bot.handlers import subscription as sh
