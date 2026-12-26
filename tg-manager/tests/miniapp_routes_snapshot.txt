@@ -1513,6 +1513,7 @@ POST /api/miniapp/dm/preview
 POST /api/miniapp/dm_campaign/{campaign_id}/launch
 POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
+POST /api/miniapp/door_moves/outcome
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/alerts_snooze
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover

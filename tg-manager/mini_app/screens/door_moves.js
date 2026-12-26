@@ -49,11 +49,21 @@ function doorMovesPending(usage, seen, now) {
   }).slice(0, DOOR_MOVES_MAX);
 }
 
+// Исход уходит на сервер тихо: сбой учёта не должен мешать человеку. Сервер
+// сам не даёт записать один исход дважды, поэтому повторный показ безвреден.
+function doorMoveReport(m, outcome) {
+  try {
+    const r = api('/api/miniapp/door_moves/outcome', {method: 'POST', body: JSON.stringify({move_id: m.id, outcome})});
+    if (r && typeof r.catch === 'function') r.catch(() => {});
+  } catch (_) {}
+}
+
 function doorMovesHome() {
   const box = document.getElementById('doorMoves');
   if (!box) return;
   _DOOR_MOVES_SHOWN = doorMovesPending(_freqLoad(), doorMovesSeen(), Date.now());
   if (!_DOOR_MOVES_SHOWN.length) { box.innerHTML = ''; return; }
+  _DOOR_MOVES_SHOWN.forEach(m => doorMoveReport(m, 'shown'));
   box.innerHTML = _DOOR_MOVES_SHOWN.map((m, i) => `<div class="ui-promo">
       <div class="ui-promo-ico" aria-hidden="true">🧭</div>
       <div class="ui-promo-body">
@@ -77,6 +87,7 @@ function doorMoveDismiss(i) {
   const m = _DOOR_MOVES_SHOWN[i];
   if (!m) return;
   doorMoveMark(m);
+  doorMoveReport(m, 'dismissed');
   doorMovesHome();
 }
 
@@ -84,6 +95,7 @@ function doorMoveOpen(i) {
   const m = _DOOR_MOVES_SHOWN[i];
   if (!m) return;
   doorMoveMark(m);
+  doorMoveReport(m, 'opened');
   doorMovesHome();
   replayAction(m.entry);
 }
