@@ -32,3 +32,27 @@ def test_wired_into_presend_and_next_step():
     root = Path(dg.__file__).parents[1]
     assert "crm_discount_guard" in (root / "services/crm_presend.py").read_text()
     assert "crm_discount_guard" in (root / "services/crm_next_step.py").read_text()
+
+
+def test_busy_needs_history_and_a_real_rise():
+    assert dg.busy(12, 7) and not dg.busy(8, 7)          # 1.5× обычного
+    assert not dg.busy(4, 2)                              # меньше 5 — не загрузка
+    assert not dg.busy(9, 1)                              # без истории правило молчит
+
+
+def test_load_warning_only_for_discounts_when_busy():
+    w = dg.load_warning("Дадим 5% скидки", 12, 7, [])
+    assert w and "12 за неделю" in w[0] and "около 7" in w[0]
+    assert dg.load_warning("Дадим 5% скидки", 6, 7, []) == []
+    assert dg.load_warning("Жирность 45%", 12, 7, []) == []
+    assert dg.load_warning("По промокоду будет 15%", 12, 7, [15]) == []
+
+
+def test_load_prompt_line():
+    assert "не предлагать" in dg.load_prompt_line(12, 7) and dg.load_prompt_line(6, 7) is None
+
+
+def test_load_is_wired_into_presend_and_next_step():
+    root = Path(__file__).resolve().parents[1] / "services"
+    assert "dg.load_warning(" in (root / "crm_presend.py").read_text(encoding="utf-8")
+    assert "load_prompt_line(" in (root / "crm_next_step.py").read_text(encoding="utf-8")

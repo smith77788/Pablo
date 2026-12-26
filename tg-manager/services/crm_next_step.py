@@ -700,7 +700,8 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
-        ctx["discount_rule"] = crm_discount_guard.prompt_line(ctx["discount_limits"][0])
+        ctx["discount_rule"] = (crm_discount_guard.load_prompt_line(*await crm_discount_guard.load(pool, owner_id))
+                                or crm_discount_guard.prompt_line(ctx["discount_limits"][0]))
     except Exception:
         log.debug("crm_next_step: потолок скидки недоступен", exc_info=True)
     try:
