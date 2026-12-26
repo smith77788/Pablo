@@ -11069,6 +11069,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    vaultAnalyticsRetire();
     if(_accChannelsView) _clearAccountChannelView(true);
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
@@ -12425,6 +12426,7 @@ function back() {
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
+  if (prev === 's-vault') vaultAnalyticsRetire();
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-accchannels') _checkAccountChannelView();
@@ -16031,12 +16033,19 @@ async function openVault(refreshOnly, folder) {
   document.getElementById('vaultConnect').style.display = 'none';
   const s = document.getElementById('vaultSearch'); if (s) s.value = '';
   txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
-  const owner = VAULT_OWNER_ID, token = vaultSession();
+  const analytics = document.getElementById('vaultAnalytics');
+  const view = {owner:VAULT_OWNER_ID, scope:_editorAuth(), ready:false};
+  analytics._vaultView = view;
+  analytics.innerHTML = '';
+  const current = () => vaultAnalyticsCurrent(analytics, view);
   try {
-    const st = await api(vaultPath('/api/miniapp/vault/status'));
-    if (owner !== VAULT_OWNER_ID || token !== vaultSession()) return;
+    const st = await api(vaultPath('/api/miniapp/vault/status'), {editorScope:view.scope,editorActive:current});
+    if (!current()) return;
     VAULT_VIEWER_ID = Number(st.viewer_id || 0) || null;
     VAULT_OWNER_ID = Number(st.owner_id || st.viewer_id || 0) || null;
+    view.ready = Number.isSafeInteger(VAULT_OWNER_ID) && VAULT_OWNER_ID > 0 &&
+      VAULT_OWNER_ID === (view.owner || VAULT_VIEWER_ID);
+    view.owner = VAULT_OWNER_ID;
     VAULT_READ_ONLY = !!st.read_only;
     VAULT_CAN_REPLY = !!st.can_reply;
     const settingsBtn = document.getElementById('vaultSettingsBtn');
@@ -16056,16 +16065,46 @@ async function openVault(refreshOnly, folder) {
       renderVaultStale(st.bot_username, diag);
     }
     await reloadVaultDialogs();
-  } catch(e) { if (owner === VAULT_OWNER_ID && token === vaultSession()) txt('vaultList', errHtml(errRu(e),'openVault()')); }
-  loadVaultAnalytics();
+  } catch(e) { if (current()) txt('vaultList', errHtml(errRu(e),'openVault()')); }
+  if (current() && view.ready) loadVaultAnalytics();
 }
+
+function vaultAnalyticsBound(view) {
+  return !!TK && view?.owner === VAULT_OWNER_ID && view.scope === _editorScope &&
+    view.scope.token === TK && view.scope.proof &&
+    view.scope.proof === _deviceProof && view.scope.proof === _editorProof();
+}
+function vaultAnalyticsRetire() {
+  const el = document.getElementById('vaultAnalytics');
+  if (el && !vaultAnalyticsBound(el._vaultView)) {
+    el._vaultView = null;
+    el.innerHTML = '';
+  }
+}
+function vaultAnalyticsCurrent(el, view) {
+  return vaultAnalyticsBound(view) && el?._vaultView === view &&
+    el === document.getElementById('vaultAnalytics') &&
+    !!document.getElementById('s-vault')?.classList.contains('show');
+}
+function vaultAnalyticsOpenChat(cid) {
+  const el = document.getElementById('vaultAnalytics');
+  if (vaultAnalyticsCurrent(el, el?._vaultView)) openVaultChat(cid);
+  else vaultAnalyticsRetire();
+}
+document.addEventListener('visibilitychange', vaultAnalyticsRetire);
+for (const event of ['storage','focus','pageshow']) window.addEventListener(event,vaultAnalyticsRetire);
+try { tg.onEvent('activated', vaultAnalyticsRetire); } catch (_) {}
 
 // Аналитика диалогов Хранилища — вспомогательная, fail-open (не мешает списку).
 async function loadVaultAnalytics() {
-  const el = document.getElementById('vaultAnalytics');
-  if (!el) return;
+  const el = document.getElementById('vaultAnalytics'), view = el?._vaultView;
+  if (!view?.ready || !vaultAnalyticsCurrent(el, view)) return;
+  const read = view.read = {};
+  const current = () => vaultAnalyticsCurrent(el, view) && view.read === read;
+  el.innerHTML = '';
   try {
-    const a = await api(vaultPath('/api/miniapp/vault/analytics'));
+    const a = await api(vaultPath('/api/miniapp/vault/analytics'), {editorScope:view.scope,editorActive:current});
+    if (!current()) return;
     if (!a || !a.total) { el.innerHTML = ''; return; }
     const rr = a.reply_rate_pct != null ? a.reply_rate_pct + '%' : '—';
     const mr = a.median_response_min != null
@@ -16083,7 +16122,7 @@ async function loadVaultAnalytics() {
     const peers = (a.top_peers || []).slice(0, 3);
     const peersRow = peers.length
       ? `<div style="margin-top:6px;font-size:var(--fs-xs);color:var(--hint)">Активные собеседники:</div>`
-        + peers.map(p => `<div class="row tap" style="padding:6px 8px" onclick="openVaultChat(${p.chat_id})">
+        + peers.map(p => `<div class="row tap" style="padding:6px 8px" onclick="vaultAnalyticsOpenChat(${p.chat_id})">
              <div style="flex:1;font-size:var(--fs-md)">${esc(p.name || ('#'+p.chat_id))}</div>
              <div style="font-size:var(--fs-sm);color:var(--hint)">${p.count} сообщ.</div></div>`).join('')
       : '';
@@ -16094,9 +16133,8 @@ async function loadVaultAnalytics() {
         ${cell(bh, 'час пик')}
       </div>${unRow}${peersRow}`;
   } catch (e) {
-    // Пустое место неотличимо от «переписок нет»: сводка пропадала молча.
-    el.innerHTML = errHtml(errRu(e, 'Сводка переписок не загрузилась'),
-                           retryCall('loadVaultAnalytics'));
+    if (current()) el.innerHTML = errHtml(errRu(e, 'Сводка переписок не загрузилась'),
+                                          retryCall('loadVaultAnalytics'));
   }
 }
 
