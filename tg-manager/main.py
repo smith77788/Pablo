@@ -1645,6 +1645,10 @@ async def main() -> None:
         # (services/demand_map).
         from services import demand_map as _demand_map
         _spawn(_resilient("demand_map", _demand_map.run, pool, bot))
+        # Вечерняя распродажа остатков: предложение тем, кто сам искал
+        # (services/evening_sale).
+        from services import evening_sale as _evening_sale
+        _spawn(_resilient("evening_sale", _evening_sale.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
