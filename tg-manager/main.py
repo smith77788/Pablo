@@ -657,6 +657,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Каталог по фото полки: /shelf, фото витрины и цены голосом.
     from bot.handlers import shelf_catalog as shelf_catalog_handler
     dp.include_router(shelf_catalog_handler.router)
+    # Ответ на чужое предложение: /rival — разбор скриншота конкурента.
+    from bot.handlers import rival_offer as rival_offer_handler
+    dp.include_router(rival_offer_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
