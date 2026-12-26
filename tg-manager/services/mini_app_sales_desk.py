@@ -132,7 +132,12 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if not await sd.take_dialog(pool, uid, bot_id, chat_id):
                 return _err("Этот диалог не найден среди ваших ботов", 404)
-            return _json_resp({"ok": True})
+            # Журнал доступа к клиенту (изобретение №31): запись ставит сама
+            # ручка, отдавшая клиента, поэтому её не обойти мимо кода.
+            from services import client_access_log as _cal
+            await _cal.record_by_ids(pool, uid, bot_id, chat_id, _cal.TAKE)
+            notice = await _cal.notice_once(pool, uid)
+            return _json_resp({"ok": True, "notice": notice})
         except Exception as exc:
             log.exception("sales_desk take uid=%s bot=%s", uid, bot_id)
             return _owner_reason.response(exc)
@@ -182,6 +187,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 why = await sd.deliver_staff_text(pool, http, None, int(owner), bot_id, chat_id, text)
             if why:
                 return _err(why, 409)
+            from services import client_access_log as _cal
+            await _cal.record(pool, owner_id=int(owner), actor_id=int(uid),
+                              client=chat_id, what=_cal.REPLY)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("sales_desk reply uid=%s bot=%s", uid, bot_id)
