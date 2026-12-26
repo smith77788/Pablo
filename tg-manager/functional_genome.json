@@ -210,6 +210,10 @@
    "kind": "bot_command",
    "title": "/menu"
   },
+  "bot_cmd:/move": {
+   "kind": "bot_command",
+   "title": "/move"
+  },
   "bot_cmd:/mute": {
    "kind": "bot_command",
    "title": "/mute"

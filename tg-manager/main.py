@@ -687,6 +687,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Песочница изменений: /sandbox — правка сначала на прошлом (services/sandbox).
     from bot.handlers import sandbox as sandbox_handler
     dp.include_router(sandbox_handler.router)
+    # Переезд с другой CRM: /move — выгрузка сделок (services/crm_import).
+    from bot.handlers import crm_import as crm_import_handler
+    dp.include_router(crm_import_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
