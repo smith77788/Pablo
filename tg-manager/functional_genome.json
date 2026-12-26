@@ -314,6 +314,10 @@
    "kind": "bot_command",
    "title": "/seller"
   },
+  "bot_cmd:/shelf": {
+   "kind": "bot_command",
+   "title": "/shelf"
+  },
   "bot_cmd:/shop": {
    "kind": "bot_command",
    "title": "/shop"
