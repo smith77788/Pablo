@@ -462,6 +462,10 @@
    "kind": "bot_command",
    "title": "/ventures"
   },
+  "bot_cmd:/verdict": {
+   "kind": "bot_command",
+   "title": "/verdict"
+  },
   "bot_cmd:/version": {
    "kind": "bot_command",
    "title": "/version"
