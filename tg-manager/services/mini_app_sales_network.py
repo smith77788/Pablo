@@ -74,5 +74,5 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("sales network set uid=%s", uid)
             return _owner_reason.response(exc)
 
-    app.router.add_get("/api/miniapp/sales/network", get_network)
-    app.router.add_post("/api/miniapp/sales/network", post_network)
+    app.router.add_get("/api/miniapp/sales/infragram", get_network)
+    app.router.add_post("/api/miniapp/sales/infragram", post_network)

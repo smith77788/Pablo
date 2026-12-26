@@ -71,7 +71,7 @@ function render(box, d, reload) {
     b.onclick = async () => {
       b.disabled = true;
       try {
-        const r = await api('/api/miniapp/sales/network',
+        const r = await api('/api/miniapp/sales/infragram',
           {method: 'POST', body: JSON.stringify({key: b.dataset.k, on: b.dataset.on === '1'})});
         render(box, Object.assign({main_bot: d.main_bot}, r), reload);
         toast(b.dataset.on === '1' ? '✅ Включено' : 'Выключено');
@@ -90,7 +90,7 @@ export async function openSalesNetwork() {
   s.body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   const load = async () => {
     try {
-      render(s.body, await api('/api/miniapp/sales/network'), load);
+      render(s.body, await api('/api/miniapp/sales/infragram'), load);
     } catch (e) {
       s.body.innerHTML = '<div class="ui-empty">' + esc(errRu(e, 'Не загрузилось')) + '</div>';
     }

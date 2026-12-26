@@ -467,10 +467,10 @@ function _spRenderForm(persona, products) {
     h += '<div class="sec">🚀 Запуск точки</div><div id="spReady">' +
       '<div class="spin-wrap"><div class="spin"></div></div></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px">' +
-      '<button class="btn btn-s" style="flex:1" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spPrice(0)">📋 Прайс списком</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spCopy(0)">📑 Копия точки</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spGeoDeploy(0)">🌍 Во все города</button></div>';
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spPrice(0)">📋 Прайс списком</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spCopy(0)">📑 Копия точки</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spNetwork(_spCurrent)">🌐 Сеть магазинов</button></div>';
   }
   // Пресеты — быстрый старт: заполняют поля под типовой бизнес.
   h += '<div class="sec">🎨 Быстрый старт (пресет)</div>';
@@ -2047,12 +2047,10 @@ async function spCopy(step) {
   }
 }
 
-// ── Точка во все города Гео-сети ─────────────────────────────────────────────────
-// ES-модуль mini_app/geo_shop_deploy.js грузится по нажатию «🌍 Во все города».
-async function spGeoDeploy(step) {
-  const p = _spCurrent;
-  if (!p || !p.id) return;
-  try { (await import('/miniapp/geo_shop_deploy.js')).geoDeploy(step, p); }
+// ── Сеть магазинов по городам ────────────────────────────────────────────────────
+// ES-модуль mini_app/shop_network.js грузится по нажатию «🌐 Сеть магазинов».
+async function spNetwork(p) {
+  try { (await import('/miniapp/shop_network.js')).openNetwork(p && p.id ? p : null); }
   catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть экран')); }
 }
 
@@ -2070,7 +2068,8 @@ async function spHome(arg) {
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
     if (to === 'market') return spMarket();
-    if (to === 'network') return import('/miniapp/sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
+    if (to === 'network') return spNetwork();
+    if (to === 'infragram') return import('/miniapp/sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
     if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
@@ -2169,7 +2168,8 @@ async function spHome(arg) {
       tool('👥', 'Команда', 'team') +
       tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
       tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
-      tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть Infragram', 'network') + '</div>';
+      tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть магазинов', 'network') +
+      tool('🔎', 'Сеть Infragram', 'infragram') + '</div>';
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');

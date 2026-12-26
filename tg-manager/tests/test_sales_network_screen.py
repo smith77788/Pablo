@@ -43,5 +43,5 @@ def test_экран_открывается_с_главной_продаж_и_э�
     js = (APP / "sales_network.js").read_text(encoding="utf-8")
     home = (APP / "screens" / "sales_manager.js").read_text(encoding="utf-8")
     assert "import('/miniapp/sales_network.js').then(m => m.openSalesNetwork()" in home
-    assert "tool('🌐', 'Сеть Infragram', 'network')" in home
+    assert "tool('🔎', 'Сеть Infragram', 'infragram')" in home
     assert "esc(s.name)" in js and "esc(s.bot)" in js
