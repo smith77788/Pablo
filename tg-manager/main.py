@@ -660,6 +660,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Ответ на чужое предложение: /rival — разбор скриншота конкурента.
     from bot.handlers import rival_offer as rival_offer_handler
     dp.include_router(rival_offer_handler.router)
+    # Самые дорогие минуты: очередь ожидающих диалогов по сгорающим деньгам
+    # (services/money_queue).
+    from bot.handlers import money_queue as money_queue_handler
+    dp.include_router(money_queue_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1658,6 +1662,10 @@ async def main() -> None:
         # (services/evening_sale).
         from services import evening_sale as _evening_sale
         _spawn(_resilient("evening_sale", _evening_sale.run, pool, bot))
+        # Самые дорогие минуты: напоминание владельцу о ждущем клиенте
+        # (services/money_queue).
+        from services import money_queue as _money_queue
+        _spawn(_resilient("money_queue", _money_queue.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
