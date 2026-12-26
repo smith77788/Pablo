@@ -693,6 +693,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Сторож подключений: /links — связи, от которых зависит ответ (services/link_watch).
     from bot.handlers import link_watch as link_watch_handler
     dp.include_router(link_watch_handler.router)
+    # Журнал доступа к клиенту: /access — кто открывал карточки
+    # (services/client_access_log).
+    from bot.handlers import client_access_log as client_access_handler
+    dp.include_router(client_access_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

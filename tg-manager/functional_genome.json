@@ -6,6 +6,10 @@
    "kind": "bot_command",
    "title": "/about"
   },
+  "bot_cmd:/access": {
+   "kind": "bot_command",
+   "title": "/access"
+  },
   "bot_cmd:/accounts": {
    "kind": "bot_command",
    "title": "/accounts"

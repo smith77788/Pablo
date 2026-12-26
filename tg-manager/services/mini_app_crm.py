@@ -73,7 +73,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not pid:
             return _err("Неверный собеседник", 400)
         try:
-            return _json_resp(await _ui.get_thread(pool, uid, pid, limit=200))
+            data = await _ui.get_thread(pool, uid, pid, limit=200)
+            # Журнал доступа к клиенту (изобретение №31): открытие переписки
+            # записывает та же ручка, что её отдала.
+            from services import client_access_log as _cal
+            await _cal.record(pool, owner_id=int(uid), actor_id=int(uid),
+                              client=pid, what=_cal.VIEW)
+            return _json_resp(data)
         except Exception as exc:
             log.exception("inbox_thread uid=%s", uid)
             return _owner_reason.response(
