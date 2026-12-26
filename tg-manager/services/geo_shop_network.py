@@ -40,8 +40,10 @@ CITY_TEXT_FIELDS = (
 _CITY_BOTS_SQL = """
 SELECT DISTINCT ON (b.bot_id)
        b.bot_id, b.username, t.city, t.city_slug, t.plan_id,
-       (SELECT p2.id FROM bot_sales_personas p2
-         WHERE p2.bot_id = b.bot_id AND p2.is_active LIMIT 1) AS persona_id
+       COALESCE((SELECT p2.id FROM bot_sales_personas p2
+         WHERE p2.bot_id = b.bot_id AND p2.is_active LIMIT 1),
+        (SELECT e.persona_id FROM sales_persona_extra e
+          WHERE e.kind = 'bot' AND e.target_id = b.bot_id)) AS persona_id
   FROM global_presence_targets t
   JOIN global_presence_plans p ON p.id = t.plan_id AND p.owner_id = $1
   JOIN managed_bots b ON b.bot_id = t.result_asset_id

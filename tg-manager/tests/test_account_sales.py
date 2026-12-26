@@ -326,7 +326,7 @@ def test_дожим_и_напоминания_не_пишут_первыми_с_
 
 def test_экран_назначает_менеджера_аккаунту():
     js = _read("mini_app/screens/sales_manager.js")
-    assert "f_account_id" in js and "account_chats" in js
-    assert "target: 'account'" in js
+    assert "spAcc" in js and "account_chats" in js
+    assert "'/targets'" in js     # боты и аккаунты одним списком (persona_targets)
     py = _read("services/mini_app_sales.py")
     assert "assign_to_account" in py and "unassign_from_account" in py

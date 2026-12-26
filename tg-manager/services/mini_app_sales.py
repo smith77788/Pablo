@@ -94,7 +94,9 @@ def setup_routes(app: web.Application, pool) -> None:
         p = await _sp_owned(uid, pid)
         if not p:
             return _err("Не найдено", 404)
+        from services import persona_targets
         return _json_resp({"persona": p,
+                           "targets": await persona_targets.targets(pool, pid),
                            "products": await _bsp.list_products(pool, pid),
                            "faqs": await _bsp.list_faq(pool, pid),
                            "examples": await _bsp.list_examples(pool, pid),
@@ -859,6 +861,8 @@ def setup_routes(app: web.Application, pool) -> None:
     mini_app_sales_setup.setup_routes(app, pool)
     from services import mini_app_sales_home
     mini_app_sales_home.setup_routes(app, pool)
+    from services import mini_app_sales_targets
+    mini_app_sales_targets.setup_routes(app, pool)
     # Открытый адрес посредника сделки для ИИ-агентов покупателей.
     from services import deal_mediator_http
     deal_mediator_http.setup_routes(app, pool)

@@ -2530,7 +2530,9 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
            # И без аккаунта с менеджером продаж: массовая операция брала его
            # в аренду, и слушатель терял сессию, а клиенты — ответы.
            " AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p "
-           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)")
+           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)"
+           " AND NOT EXISTS (SELECT 1 FROM sales_persona_extra e "
+           "WHERE e.kind = 'account' AND e.target_id = tg_accounts.id AND e.owner_id=$1)")
         + " ORDER BY id",
         *([uid, wanted] if wanted else [uid]),
     )

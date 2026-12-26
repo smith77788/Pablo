@@ -343,6 +343,7 @@ async function openPersonaEditor(id) {
     if (id) {
       const d = await api('/api/miniapp/sales/persona/' + id);
       persona = d.persona || {}; products = d.products || [];
+      persona._targets = d.targets;
       faqs = d.faqs || []; examples = d.examples || [];
       _spCurrent = persona;
       _spCurrent._delivery = d.delivery || [];
@@ -360,8 +361,7 @@ async function openPersonaEditor(id) {
     if (persona.id) spLoadReadiness(persona.id);
     // предвыбор бота при создании из карточки бота
     if (!persona.id && _spPreselectBot) {
-      const bs = document.getElementById('f_bot_id');
-      if (bs) bs.value = _spPreselectBot;
+      _spCheck('spBot', [_spPreselectBot]);
       _spPreselectBot = null;
     }
   } catch (e) {
@@ -572,12 +572,11 @@ function _spRenderForm(persona, products) {
   T.orders = h + T.orders; h = '';
   // Привязка к боту
   h += '<div class="sec">🤖 Бот</div>';
-  const botOpts = ['<option value="">— не назначен —</option>'].concat(
-    _spBots.map(b => '<option value="' + b.bot_id + '">@' +
-      esc(b.username || b.bot_id) + '</option>')).join('');
-  h += '<div class="field"><label>Назначить менеджера боту</label>' +
-    '<select id="f_bot_id">' + botOpts + '</select>' +
-    '<div class="field-note">Один активный менеджер на бота. Он будет отвечать в личке этого бота.</div></div>';
+  h += '<div class="field"><label>Боты менеджера</label>' +
+    (_spBots.length ? _spBots.map(b => _spChk('spBot', b.bot_id, '@' + esc(b.username || b.bot_id))).join('')
+      : '<div class="field-note">Ботов пока нет.</div>') +
+    '<div class="field-note">Отметьте один или несколько: менеджер отвечает в личке каждого. ' +
+    'Бот, который был у другого менеджера, перейдёт к этому.</div></div>';
   h += _spAccountSection();
   // Активность
   h += _spField({ k: 'is_active', label: 'Менеджер включён', type: 'bool' });
@@ -899,8 +898,7 @@ function _spFillForm(p) {
   });
   const tz = document.getElementById('f_tz_offset');
   if (tz && tz.value === '' ) tz.value = '2';
-  const bot = document.getElementById('f_bot_id');
-  if (bot && p.bot_id) bot.value = String(p.bot_id);
+  _spCheck('spBot', (p._targets || {}).bot_ids || (p.bot_id ? [p.bot_id] : []));
   _spFillAccount(p);
 }
 
@@ -915,13 +913,11 @@ function _spAccountSection() {
       'с рабочей сессией. Подключите аккаунт в разделе «Аккаунты» — и менеджер сможет ' +
       'отвечать с него.</div>';
   }
-  const opts = ['<option value="">— не назначен —</option>'].concat(
-    accs.map(a => '<option value="' + esc(String(a.id)) + '">' + esc(a.label) + '</option>')).join('');
-  h += '<div class="field"><label>Назначить менеджера аккаунту</label>' +
-    '<select id="f_account_id" onchange="spAccountToggle()">' + opts + '</select>' +
-    '<div class="field-note">Один активный менеджер на аккаунт. Он отвечает тем, кто написал ' +
-    'первым, сам первым не пишет. Если вы ответите клиенту с этого аккаунта сами, ' +
-    'менеджер замолчит в этом чате.</div>' +
+  h += '<div class="field"><label>Аккаунты менеджера</label>' +
+    accs.map(a => _spChk('spAcc', a.id, esc(a.label))).join('') +
+    '<div class="field-note">Можно отметить несколько. Менеджер отвечает тем, кто написал ' +
+    'первым, сам первым не пишет. Ответите клиенту сами — менеджер замолчит в этом чате. ' +
+    'Настройки ниже общие для всех отмеченных аккаунтов.</div>' +
     '<div id="spAccState" class="field-note"></div></div>';
   h += '<div id="spAccScope">' +
     _spField({ k: 'account_all_dms', label: 'Отвечать во всех личных сообщениях', type: 'bool' }) +
@@ -934,10 +930,22 @@ function _spAccountSection() {
   return h;
 }
 
+// Строка-галочка бота или аккаунта; отмеченные собирает _spChecked.
+function _spChk(cls, id, label) {
+  return '<label class="chk-row"><input type="checkbox" class="' + cls + '" value="' +
+    esc(String(id)) + '" onchange="spAccountToggle()"><span>' + label + '</span></label>';
+}
+function _spChecked(cls) {
+  return [...document.querySelectorAll('.' + cls + ':checked')].map(c => parseInt(c.value, 10));
+}
+function _spCheck(cls, ids) {
+  const on = new Set((ids || []).map(String));
+  document.querySelectorAll('.' + cls).forEach(c => { c.checked = on.has(c.value); });
+}
+
 function _spFillAccount(p) {
-  const sel = document.getElementById('f_account_id');
-  if (!sel) return;
-  if (p.account_id) sel.value = String(p.account_id);
+  const t = p._targets || {};
+  _spCheck('spAcc', t.account_ids || (p.account_id ? [p.account_id] : []));
   const dms = document.getElementById('f_account_all_dms');
   if (dms) dms.checked = (p.account_all_dms === undefined || p.account_all_dms === null) ? true : !!p.account_all_dms;
   const sk = document.getElementById('f_account_skip_contacts');
@@ -950,25 +958,27 @@ function _spFillAccount(p) {
 }
 
 function spAccountToggle() {
-  const sel = document.getElementById('f_account_id');
+  const ids = _spChecked('spAcc');
   const box = document.getElementById('spAccScope');
-  if (sel && box) box.style.display = sel.value ? '' : 'none';
+  if (box) box.style.display = ids.length ? '' : 'none';
   // Как до менеджера доходят сообщения аккаунта — строки пишет сервер
   // (account_sales.status_lines): бизнес-бот и подключение аккаунта.
   const st = document.getElementById('spAccState');
-  if (!st || !sel) return;
-  const acc = (_spAccounts || []).find(a => String(a.id) === String(sel.value));
-  st.innerHTML = acc ? (acc.status_lines || []).map(esc).join('<br>') : '';
+  if (!st) return;
+  st.innerHTML = (_spAccounts || []).filter(a => ids.includes(a.id)).map(a =>
+    (ids.length > 1 ? '<b>' + esc(a.label) + '</b><br>' : '') +
+    (a.status_lines || []).map(esc).join('<br>')).join('<br>');
 }
 
+// Списка нет (аккаунты не загрузились) — аккаунты не трогаем, а не снимаем.
 function _spAccountPayload() {
-  const sel = document.getElementById('f_account_id');
-  if (!sel || !sel.value) return null;
+  if (!document.querySelector('.spAcc')) return {};
+  const ids = _spChecked('spAcc');
   const dms = document.getElementById('f_account_all_dms');
   const sk = document.getElementById('f_account_skip_contacts');
   const ta = document.getElementById('f_account_chats');
   const chats = ((ta && ta.value) || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
-  return { account_id: parseInt(sel.value, 10), account_all_dms: dms ? dms.checked : true,
+  return { account_ids: ids, account_all_dms: dms ? dms.checked : true,
            account_skip_contacts: sk ? sk.checked : true, account_chats: chats };
 }
 
@@ -1013,10 +1023,8 @@ function _spCollect() {
 async function spSave() {
   const data = _spCollect();
   if (!data.name) { toast('Укажите имя менеджера'); return; }
-  const botSel = document.getElementById('f_bot_id');
-  const botId = botSel ? botSel.value : '';
   const accPayload = _spAccountPayload();
-  if (accPayload && !accPayload.account_all_dms && !accPayload.account_chats.length) {
+  if ((accPayload.account_ids || []).length && !accPayload.account_all_dms && !accPayload.account_chats.length) {
     toast('Включите «все личные сообщения» или впишите хотя бы один чат'); return;
   }
   try {
@@ -1027,22 +1035,11 @@ async function spSave() {
       const r = await api('/api/miniapp/sales/persona', { method: 'POST', body: JSON.stringify(data) });
       pid = r.persona && r.persona.id;
     }
-    // привязка/отвязка бота
+    // боты и аккаунты менеджера — ровно отмеченные (services/persona_targets)
     if (pid) {
-      if (botId) {
-        await api('/api/miniapp/sales/persona/' + pid + '/assign',
-          { method: 'POST', body: JSON.stringify({ bot_id: parseInt(botId, 10) }) });
-      } else if (_spCurrent && _spCurrent.bot_id) {
-        await api('/api/miniapp/sales/persona/' + pid + '/unassign', { method: 'POST', body: '{}' });
-      }
-      // привязка/отвязка аккаунта
-      if (accPayload) {
-        await api('/api/miniapp/sales/persona/' + pid + '/assign',
-          { method: 'POST', body: JSON.stringify(accPayload) });
-      } else if (_spCurrent && _spCurrent.account_id) {
-        await api('/api/miniapp/sales/persona/' + pid + '/unassign',
-          { method: 'POST', body: JSON.stringify({ target: 'account' }) });
-      }
+      await api('/api/miniapp/sales/persona/' + pid + '/targets', { method: 'POST',
+        body: JSON.stringify(Object.assign(document.querySelector('.spBot')
+          ? { bot_ids: _spChecked('spBot') } : {}, accPayload)) });
     }
     toast('Сохранено ✅');
     openPersonaEditor(pid);
