@@ -254,6 +254,10 @@
    "kind": "bot_command",
    "title": "/qr"
   },
+  "bot_cmd:/queue": {
+   "kind": "bot_command",
+   "title": "/queue"
+  },
   "bot_cmd:/ranking": {
    "kind": "bot_command",
    "title": "/ranking"
