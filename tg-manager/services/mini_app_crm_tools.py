@@ -233,6 +233,25 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("crm_tools site uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def offer(request: web.Request) -> web.Response:
+        """Разбор чужого КП (services/crm_offer_compare): только сравнение, без сохранения."""
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        text = (body or {}).get("text")
+        if not isinstance(text, str) or not text.strip():
+            return _err("Вставьте текст чужого предложения", 400)
+        try:
+            from services import crm_offer_compare
+            return _json_resp(await crm_offer_compare.run(pool, uid, text))
+        except Exception as exc:
+            log.exception("crm_tools offer uid=%s", uid)
+            return _owner_reason.response(exc)
+
     async def book_csv(request: web.Request) -> web.Response:
         uid, bad = _uid(request)
         if bad:
@@ -328,6 +347,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)
     app.router.add_post("/api/miniapp/crm/tools/site", site)
+    app.router.add_post("/api/miniapp/crm/tools/offer", offer)
     app.router.add_get("/api/miniapp/crm/tools/book.csv", book_csv)
     app.router.add_get("/api/miniapp/crm/tools/passport.csv", passport_csv)
     app.router.add_get("/api/miniapp/crm/tools/export.zip", export_zip)

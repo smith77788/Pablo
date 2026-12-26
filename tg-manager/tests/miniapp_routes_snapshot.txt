@@ -1502,6 +1502,7 @@ POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
 POST /api/miniapp/crm/deal/{deal_id}/note
 POST /api/miniapp/crm/inbound_notifications
+POST /api/miniapp/crm/tools/offer
 POST /api/miniapp/crm/tools/site
 POST /api/miniapp/crm/tools/toggle
 POST /api/miniapp/crm/tools/zero
