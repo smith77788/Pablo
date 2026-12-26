@@ -1,0 +1,140 @@
+[
+ {
+  "key": "hq",
+  "emoji": "📌",
+  "icon": "pin",
+  "filled": true
+ },
+ {
+  "key": "general",
+  "emoji": "💬",
+  "icon": "messages",
+  "filled": false
+ },
+ {
+  "key": "intro",
+  "emoji": "🤝",
+  "icon": "heart-handshake",
+  "filled": false
+ },
+ {
+  "key": "market",
+  "emoji": "📊",
+  "icon": "chart-bar",
+  "filled": false
+ },
+ {
+  "key": "bots",
+  "emoji": "🤖",
+  "icon": "robot",
+  "filled": false
+ },
+ {
+  "key": "tools",
+  "emoji": "⚙",
+  "icon": "settings",
+  "filled": true
+ },
+ {
+  "key": "shop",
+  "emoji": "🛒",
+  "icon": "shopping-cart",
+  "filled": true
+ },
+ {
+  "key": "money",
+  "emoji": "💰",
+  "icon": "coin",
+  "filled": true
+ },
+ {
+  "key": "kb",
+  "emoji": "🧠",
+  "icon": "brain",
+  "filled": false
+ },
+ {
+  "key": "lab",
+  "emoji": "🔬",
+  "icon": "flask",
+  "filled": true
+ },
+ {
+  "key": "security",
+  "emoji": "🛡",
+  "icon": "shield-check",
+  "filled": true
+ },
+ {
+  "key": "news",
+  "emoji": "📢",
+  "icon": "speakerphone",
+  "filled": false
+ },
+ {
+  "key": "deals",
+  "emoji": "💼",
+  "icon": "briefcase",
+  "filled": true
+ },
+ {
+  "key": "cases",
+  "emoji": "📈",
+  "icon": "trending-up",
+  "filled": false
+ },
+ {
+  "key": "ideas",
+  "emoji": "💡",
+  "icon": "bulb",
+  "filled": true
+ },
+ {
+  "key": "top",
+  "emoji": "🏆",
+  "icon": "trophy",
+  "filled": true
+ },
+ {
+  "key": "search",
+  "emoji": "🔍",
+  "icon": "search",
+  "filled": false
+ },
+ {
+  "key": "events",
+  "emoji": "📅",
+  "icon": "calendar-event",
+  "filled": false
+ },
+ {
+  "key": "books",
+  "emoji": "📚",
+  "icon": "books",
+  "filled": false
+ },
+ {
+  "key": "launch",
+  "emoji": "🚀",
+  "icon": "rocket",
+  "filled": false
+ },
+ {
+  "key": "hot",
+  "emoji": "🔥",
+  "icon": "flame",
+  "filled": false
+ },
+ {
+  "key": "done",
+  "emoji": "✅",
+  "icon": "circle-check",
+  "filled": true
+ },
+ {
+  "key": "go",
+  "emoji": "↗",
+  "icon": "arrow-up-right",
+  "filled": false
+ }
+]

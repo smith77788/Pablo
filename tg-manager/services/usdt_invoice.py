@@ -36,6 +36,21 @@ OPEN_PAYMENT_SQL = (
     f"(status = 'expired' AND expires_at > now() - INTERVAL '{GRACE_HOURS} hours'))"
 )
 
+# Счета магазина и платного входа в сообщества (таблица usdt_checkouts,
+# services/usdt_checkout.py), которые автопроверка ещё может подтвердить.
+OPEN_CHECKOUT_SQL = (
+    f"confirmed_at IS NULL AND expires_at > now() - INTERVAL '{GRACE_HOURS} hours'"
+)
+
+# Занятые суммы на кошельке: подписки и прочее в payments плюс usdt_checkouts.
+# Кошелёк платформы общий у подписки и магазина, поэтому суммы делятся на всех.
+TAKEN_SQL = (
+    "SELECT amount_crypto FROM payments WHERE wallet_address = $1 AND "
+    + OPEN_PAYMENT_SQL
+    + " UNION ALL SELECT amount AS amount_crypto FROM usdt_checkouts WHERE wallet = $1 AND "
+    + OPEN_CHECKOUT_SQL
+)
+
 # Ключ advisory-блокировки: два счёта, создаваемые одновременно, не должны
 # получить одну сумму. 0x55534454 = 'USDT'.
 _LOCK_KEY = 0x55534454
@@ -53,6 +68,17 @@ class NoFreeAmountError(RuntimeError):
             "Сейчас открыто слишком много счетов в USDT на эту сумму. "
             "Попробуйте через час."
         )
+
+
+async def allocate(conn, wallet: str, base_usdt: float) -> float:
+    """Свободная сумма на кошельке. Вызывать под `lock(conn)` в транзакции."""
+    rows = await conn.fetch(TAKEN_SQL, wallet)
+    return pick_amount(base_usdt, {to_cents(r["amount_crypto"]) for r in rows})
+
+
+async def lock(conn) -> None:
+    """Общая блокировка выделения сумм: два счёта не получат одну сумму."""
+    await conn.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
 
 
 def to_cents(amount) -> int:
@@ -87,14 +113,8 @@ async def create_payment(
     """
     async with pool.acquire() as conn:
         async with conn.transaction():
-            await conn.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
-            rows = await conn.fetch(
-                "SELECT amount_crypto FROM payments WHERE wallet_address = $1 AND "
-                + OPEN_PAYMENT_SQL,
-                wallet,
-            )
-            taken = {to_cents(r["amount_crypto"]) for r in rows}
-            amount = pick_amount(base_usdt, taken)
+            await lock(conn)
+            amount = await allocate(conn, wallet, base_usdt)
             await conn.execute(
                 """INSERT INTO payments (user_id, plan, period_months, currency,
                                          amount_crypto, amount_usd, wallet_address,

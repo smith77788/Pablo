@@ -193,7 +193,19 @@ async def test_next_queued_health_read_stays_out_until_teardown_is_confirmed(mon
     monkeypatch.setattr(account_health, "load_from_db", nothing)
     monkeypatch.setattr(am, "_make_client", make)
     monkeypatch.setattr(am, "_HEALTH_CLOSE_WAIT_S", 0.02)
+    # Изоляция от соседей по части CI: воркер — общий модуль, и операция,
+    # которую другой файл оставил «активной» в этом процессе или «ожидающей» в
+    # базе той же части, занимала единственный слот (slot_cap=1) — тогда наша
+    # операция не запускалась и проверка падала не по своей причине. Какие
+    # файлы окажутся соседями, решает раскладка tests/sharding.py: она меняется
+    # с каждым новым файлом тестов.
+    monkeypatch.setattr(worker, "_active_op_ids", set())
+    monkeypatch.setattr(worker, "_active_op_tasks", set())
+    monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        parked = [r["id"] for r in await pool.fetch(
+            "UPDATE operation_queue SET status='paused' WHERE status='pending' AND owner_id<>$1 "
+            "RETURNING id", owner)]
         await pool.execute("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT")
         await pool.execute("INSERT INTO platform_users(user_id,settings_json) VALUES($1,'{}')", owner)
         aid = await pool.fetchval(
@@ -250,6 +262,7 @@ async def test_next_queued_health_read_stays_out_until_teardown_is_confirmed(mon
             assert opens == [stored, stored] and recovered.close_calls == 1
         finally:
             first.unblock.set()
+            await pool.execute("UPDATE operation_queue SET status='pending' WHERE id=ANY($1::bigint[])", parked)
             await pool.execute("DELETE FROM operation_queue WHERE id=ANY($1::bigint[])", ids)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             await pool.execute("DELETE FROM platform_users WHERE user_id=$1", owner)

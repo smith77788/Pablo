@@ -17,7 +17,7 @@ from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import (
-    CallbackQuery, ChatJoinRequest, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    CallbackQuery, ChatJoinRequest, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Message,
 )
 
 from bot.handlers.community_society import HELP, _name, _need
@@ -91,7 +91,7 @@ async def on_gate_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool,
         except Exception:  # noqa: BLE001 — человек уже внутри, сообщение вторично
             log.info("community_core: приветствие не доставлено", exc_info=True)
         return
-    if s["open_entry"] and not s["join_stars"] and not st["until"]:
+    if s["open_entry"] and not core.paid(s, "join") and not st["until"]:
         await event.approve()
         rows = []
         text = core.welcome_text(com["title"])
@@ -112,19 +112,29 @@ async def on_gate_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool,
     if not inv:
         raise SkipHandler
     title = html.escape(com["title"])
+    usdt = bool(inv.get("usdt"))
     if inv["kind"] == "founder":
         async with pool.acquire() as c:
             free = max(1, s["founder_limit"] - await core.taken(c, com["id"], u.id))
+        hold = core.USDT_HOLD_MINUTES if usdt else core.HOLD_MINUTES
         text = (f"👋 Вы подали заявку в «{title}».\n\nСейчас собирается первый состав, свободно мест: {free}. "
-                f"Один платёж, доступ бессрочный, без продлений.\n\nМесто держим за вами {core.HOLD_MINUTES} минут. "
+                f"Один платёж, доступ бессрочный, без продлений.\n\nМесто держим за вами {hold} минут. "
                 "После оплаты заявка примется сама.")
     elif inv["kind"] == "renew":
         text = f"👋 С возвращением в «{title}». Продлите доступ на {inv['period_days']} дн., и заявка примется сама."
     else:
-        later = f", затем {s['renew_stars']} ⭐ за {s['period_days']} дн." if s["renew_stars"] else ""
-        text = (f"👋 Вы подали заявку в «{title}».\n\nВступление {inv['stars']} ⭐ на {inv['period_days']} дн.{later} "
+        renew = core.price(s, "renew")
+        later = (f", затем {renew['usdt']} USDT за {s['period_days']} дн." if renew and renew["usdt"] else
+                 f", затем {renew['stars']} ⭐ за {s['period_days']} дн." if renew else "")
+        text = (f"👋 Вы подали заявку в «{title}».\n\nВступление {core.price_text(inv)} на {inv['period_days']} дн.{later} "
                 "После оплаты заявка примется сама.")
-    rows = [[InlineKeyboardButton(text=f"Оплатить {inv['stars']} ⭐", url=inv["link"])]]
+    if usdt:
+        # USDT: сумма до цента и адрес с кнопками «скопировать»; засчитает автопроверка.
+        text += "\n\n" + core.usdt_pay_text(inv)
+        rows = [[InlineKeyboardButton(text=b["text"], copy_text=CopyTextButton(text=b["copy_text"]["text"]))
+                 for b in line] for line in core.usdt_pay_buttons(inv)]
+    else:
+        rows = [[InlineKeyboardButton(text=f"Оплатить {inv['stars']} ⭐", url=inv["link"])]]
     if inv["kind"] == "founder" and s["invite_seat"]:
         rows.append([InlineKeyboardButton(text=f"Бесплатно: привести друзей ({s['invite_seat']})",
                                           callback_data=CbGrowthCb(cid=com["id"]).pack())])
