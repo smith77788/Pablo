@@ -374,6 +374,10 @@
    "kind": "bot_command",
    "title": "/topology"
   },
+  "bot_cmd:/touch": {
+   "kind": "bot_command",
+   "title": "/touch"
+  },
   "bot_cmd:/trial_stats": {
    "kind": "bot_command",
    "title": "/trial_stats"

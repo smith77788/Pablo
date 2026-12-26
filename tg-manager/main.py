@@ -664,6 +664,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/money_queue).
     from bot.handlers import money_queue as money_queue_handler
     dp.include_router(money_queue_handler.router)
+    # Подготовленное второе касание: карточки владельцу, отправляет человек
+    # (services/second_touch).
+    from bot.handlers import second_touch as second_touch_handler
+    dp.include_router(second_touch_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1666,6 +1670,10 @@ async def main() -> None:
         # (services/money_queue).
         from services import money_queue as _money_queue
         _spawn(_resilient("money_queue", _money_queue.run, pool, bot))
+        # Подготовленное второе касание: раскладывает карточки владельцу
+        # (services/second_touch).
+        from services import second_touch as _second_touch
+        _spawn(_resilient("second_touch", _second_touch.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
