@@ -237,3 +237,29 @@ class OwnerDataDeleteError(RuntimeError):
     def __init__(self, tables: list[str]):
         super().__init__("не удалось удалить данные из: " + ", ".join(tables))
         self.tables = tables
+
+
+async def admin_delete(pool, owner_id: int, admin_id: int) -> str:
+    """«Удалить все данные пользователя» из админки — то же удаление, что /delete_my_data.
+
+    Раньше админка стирала только ботов, подписки и платежи, а писала «Данные
+    пользователя удалены»: аккаунты, сессии, аудитории, рассылки и архив
+    Хранилища (бизнес-переписка) оставались. Условия Telegram для разработчиков
+    (п. 4.2) требуют удалять данные по запросу. Теперь один путь для обоих
+    входов; платежи, подписки и журнал админ-действий остаются (_RETAINED), как и
+    у самого владельца. Возвращает ответ админу по-русски.
+    """
+    uid = int(owner_id)
+    try:
+        res = await delete_owner_data(pool, uid)
+    except OwnerDataDeleteError as exc:
+        log.warning("admin_delete: транзакция отменена owner_id=%s таблиц=%d", uid, len(exc.tables))
+        return (f"❌ Удалить данные пользователя <code>{uid}</code> не получилось, "
+                "ничего не изменено. Повторите позже.")
+    rows = sum(res["deleted"].values())
+    from database import db
+    await db.log_admin_action(pool, int(admin_id), "delete_user_data", uid,
+                              {"rows": rows, "tables": len(res["deleted"])}, source="bot")
+    return (f"🗑 Данные пользователя <code>{uid}</code> удалены: записей {rows}.\n"
+            "Остались только платежи, подписки и журнал админ-действий — "
+            "их хранения требует учёт.")
