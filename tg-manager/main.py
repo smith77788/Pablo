@@ -678,6 +678,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Три ответа под пальцем: кнопки готовых ответов (services/quick_replies).
     from bot.handlers import quick_replies as quick_replies_handler
     dp.include_router(quick_replies_handler.router)
+    # Лучшие ответы: /best — ответы, после которых купили (services/best_answers).
+    from bot.handlers import best_answers as best_answers_handler
+    dp.include_router(best_answers_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
