@@ -88,8 +88,10 @@ function filterMore(q) {
   // не читал — модуль был недостижим по смысловому запросу.
   more.querySelectorAll('.mgmt-tile').forEach(tile => {
     const lbl = (tile.querySelector('.mgmt-tile-lbl')?.textContent || '').trim();
+    // + слова, которыми люди уже находили эту плитку (screens/discovery_words.js).
+    const learned = typeof discoveryWordsFor === 'function' ? discoveryWordsFor(tile) : '';
     const hay = (lbl + ' ' + (MODULE_DESCS[lbl] || '') + ' '
-                 + (MODULE_KEYWORDS[lbl] || '')).toLowerCase();
+                 + (MODULE_KEYWORDS[lbl] || '') + ' ' + learned).toLowerCase();
     const match = !query || hay.includes(query);
     tile.style.display = match ? '' : 'none';
     if (match) anyVisible = true;
@@ -107,6 +109,10 @@ function filterMore(q) {
   });
   const nr = document.getElementById('moreNoResult');
   if (nr) nr.style.display = (query && !anyVisible) ? 'block' : 'none';
+  if (query && typeof discoveryEnsureWords === 'function') {
+    discoveryEnsureWords();
+    discoveryNoteSearch(query, anyVisible);
+  }
 }
 
 // ── Боковая навигация (drawer) ──────────────────────────────────
