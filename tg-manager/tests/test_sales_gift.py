@@ -58,3 +58,8 @@ def test_подарок_ждёт_минимальной_суммы_и_снима
         assert await left() == 2
         assert any(chat == 7 for chat, _ in sent), "даритель узнал"
     _shop(monkeypatch, body, min_order_total=20000, order_fields=["телефон", "адрес"])
+
+
+def test_подсказка_о_подарке_при_вопросе_адреса():
+    assert "подарок" in sg.HINT and "получатель" in sg.HINT
+    assert sg.is_gift("подарок")
