@@ -101,7 +101,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _CHANNEL_IS_GROUP_SQL, _CHANNELS_ONE_ROW_SQL, _cached_user, _channel_filter_sql, _csv_resp, _err, _get_uid, _json_resp,
-        _list_limit, _list_offset, _page_meta,
+        _list_limit, _list_offset, _page_meta, _mark_degraded, DEGRADED_HEADER,
         _safe_count, _safe_fetch, _safe_fetchrow, channel_edit_worker_op, log,
         _CHANNEL_IRREVERSIBLE_OPS, CHANNEL_CONFIRM_WORD, channel_clear_limit,
         channel_manage_confirmed, channel_manage_worker_op, managed_channel_role,
@@ -146,7 +146,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # Страница, итог, счётчики чипов и сводка блокировок независимы —
         # одним кругом (база в другом регионе, ~145 мс на запрос; 17.12.2026).
         from services import tg_block_watch
-        rows_coro = _safe_fetch(pool,
+        rows_coro = pool.fetch(
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                SELECT channel_id AS id, channel_id, username, title, member_count,
                       type, added_at, is_admin, is_creator,
@@ -174,14 +174,14 @@ def setup_routes(app: web.Application, pool) -> None:
         # Сколько каналов отвечает ТЕКУЩЕМУ срезу: по нему считается «загрузить
         # ещё», и он обязан совпадать с тем, что реально отдаётся страницами.
         cond_total, extra_total = _channel_filter_sql(kind, role, search, next_param=2)
-        total_coro = _safe_count(pool,
+        total_coro = pool.fetchval(
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                 SELECT COUNT(*) FROM visible WHERE TRUE{cond_total}""",
             uid, *extra_total)
         # Счётчики чипов — по ВСЕМ видимым каналам (и с учётом поиска, если он
         # есть), одним запросом вместо подсчёта загруженного на клиенте.
         cond_counts, extra_counts = _channel_filter_sql(None, None, search, next_param=2)
-        counts_coro = _safe_fetchrow(pool,
+        counts_coro = pool.fetchrow(
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                 SELECT COUNT(*) AS all_n,
                        COUNT(*) FILTER (WHERE {_CHANNEL_IS_GROUP_SQL}) AS group_n,
@@ -191,24 +191,40 @@ def setup_routes(app: web.Application, pool) -> None:
                   FROM visible
                  WHERE TRUE{cond_counts}""", uid, *extra_counts)
         rows, total, crow, blocks = await asyncio.gather(
-            rows_coro, total_coro, counts_coro, tg_block_watch.block_summary(pool, uid))
-        counts = {"all": 0, "channel": 0, "group": 0, "mine": 0, "foreign": 0}
-        if crow:
-            counts = {"all": int(crow["all_n"] or 0),
-                      "channel": int(crow["channel_n"] or 0),
-                      "group": int(crow["group_n"] or 0),
-                      "mine": int(crow["mine_n"] or 0),
-                      "foreign": int(crow["foreign_n"] or 0)}
+            rows_coro, total_coro, counts_coro,
+            tg_block_watch.block_summary(pool, uid, strict=True), return_exceptions=True)
+        # An unreadable catalogue is not an empty catalogue. Wait for all
+        # independent reads to settle; never cache a manufactured zero.
+        for result in (rows, total, crow, blocks):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+        try:
+            if not isinstance(rows, list) or type(total) is not int or total < 0 or crow is None:
+                raise ValueError("invalid catalogue receipt")
+            counts = {name: crow[name + "_n"] for name in ("all", "channel", "group", "mine", "foreign")}
+            if any(type(n) is not int or n < 0 for n in counts.values()):
+                raise ValueError("invalid counter receipt")
+            rows = [{**dict(row), "channel_id_text": str(row["channel_id"]),
+                     "tg_block": _tg_block.describe_block(dict(row)),
+                     "tg_limits": _tg_block.describe_limits(dict(row))}
+                    for row in rows]
+        except Exception:
+            _mark_degraded()
+            log.warning("channels: catalogue unavailable")
+            return _err("Каталог каналов временно недоступен", 503)
+        if not isinstance(blocks, dict):
+            blocks = None
         # Блокировка Telegram — отдельное состояние канала (не пауза и не сбой
         # сети): метка, причина и с какого времени. И сводка для шапки: сколько
         # заблокировано и не было ли недавно волны «упало N разом».
-        rows = [{**dict(row), "channel_id_text": str(row["channel_id"]),
-                 "tg_block": _tg_block.describe_block(dict(row)),
-                 "tg_limits": _tg_block.describe_limits(dict(row))}
-                for row in (rows or [])]
-        return _json_resp({"channels": rows, "total": int(total or 0),
-                           "resource_menu": True, "blocks": blocks,
-                           "counts": counts, "offset": offset, "limit": limit})
+        response = _json_resp({"channels": rows, "total": total,
+                               "resource_menu": True, "blocks": blocks,
+                               "counts": counts, "offset": offset, "limit": limit})
+        if blocks is None:
+            # Preserve the partial-read indicator on cached responses too.
+            _mark_degraded()
+            response.headers[DEGRADED_HEADER] = "1"
+        return response
 
     async def channels_export(request: web.Request) -> web.Response:
         """Выгрузка СВОИХ каналов и ссылок на них: CSV-файл или список ссылок.
@@ -232,15 +248,20 @@ def setup_routes(app: web.Application, pool) -> None:
         if not owner_only:
             cond += " AND (is_creator IS TRUE OR is_admin IS TRUE)"
         cap = _EXPORT_CAP
-        rows = await _safe_fetch(pool,
-            f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
+        try:
+            rows = await pool.fetch(
+                f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                SELECT channel_id, username, title, member_count, type,
                       is_creator, is_admin, tg_blocked_at
                  FROM visible
                 WHERE TRUE{cond}
                 ORDER BY lower(COALESCE(title, '')), channel_id
                 LIMIT $2""", uid, cap + 1, *extra)
-        rows = [dict(r) for r in (rows or [])]
+            rows = [dict(r) for r in rows]
+        except Exception:
+            _mark_degraded()
+            log.warning("channels_export: unavailable")
+            return _err("Выгрузка каналов временно недоступна", 503)
         truncated = len(rows) > cap
         rows = rows[:cap]
         items = [{**_export_link(r),

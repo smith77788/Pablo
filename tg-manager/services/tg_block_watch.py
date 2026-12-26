@@ -179,16 +179,19 @@ async def check_wave(pool: asyncpg.Pool, bot, owner_id: int) -> dict | None:
             "lost_channels": lost, "dead_bots": dead, "names": names}
 
 
-async def block_summary(pool: asyncpg.Pool, owner_id: int) -> dict:
+async def block_summary(pool: asyncpg.Pool, owner_id: int, *, strict: bool = False) -> dict | None:
     """Для экрана «Каналы и боты»: сколько заблокировано сейчас и последняя волна.
 
     Волну показываем, пока она свежая (сутки): старая сводка — шум.
     """
     out: dict = {"blocked": 0, "wave": None}
     try:
-        out["blocked"] = int(await pool.fetchval(
+        blocked = await pool.fetchval(
             "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
-            "WHERE owner_id=$1 AND tg_blocked_at IS NOT NULL", int(owner_id)) or 0)
+            "WHERE owner_id=$1 AND tg_blocked_at IS NOT NULL", int(owner_id))
+        if strict and (type(blocked) is not int or blocked < 0):
+            raise ValueError("invalid block count")
+        out["blocked"] = int(blocked or 0)
         w = await pool.fetchrow(
             "SELECT detected_at, blocked_channels, lost_channels, dead_bots, total "
             "FROM tg_block_waves WHERE owner_id=$1 "
@@ -204,6 +207,9 @@ async def block_summary(pool: asyncpg.Pool, owner_id: int) -> dict:
                 "total": int(w["total"] or 0),
             }
     except Exception as e:
+        if strict:
+            log.warning("channel block summary unavailable")
+            return None
         log.debug("tg_block_watch: сводка блокировок владельца %s не прочитана: %s",
                   owner_id, e)
     return out
