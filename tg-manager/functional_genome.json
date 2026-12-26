@@ -326,6 +326,10 @@
    "kind": "bot_command",
    "title": "/shelf"
   },
+  "bot_cmd:/shift": {
+   "kind": "bot_command",
+   "title": "/shift"
+  },
   "bot_cmd:/shop": {
    "kind": "bot_command",
    "title": "/shop"
