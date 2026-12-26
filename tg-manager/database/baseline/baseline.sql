@@ -6,6 +6,29 @@
 -- Dumped by pg_dump version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
 
 --
+-- Name: _account_dropout_capture(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public._account_dropout_capture() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF OLD.is_active IS TRUE AND NEW.is_active IS NOT TRUE THEN
+        BEGIN
+            INSERT INTO account_dropouts (account_id, owner_id, acc_status, status_reason)
+            VALUES (NEW.id, NEW.owner_id, NEW.acc_status, NEW.status_reason)
+            ON CONFLICT DO NOTHING;
+        EXCEPTION WHEN OTHERS THEN
+            -- Заявка на уведомление не может стоить деактивации: аккаунт
+            -- выключают, потому что Telegram его уже не пускает.
+            RAISE WARNING 'account dropout (account %) skipped: %', NEW.id, SQLERRM;
+        END;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+--
 -- Name: _advance_account_health_state_revision(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -439,6 +462,23 @@ END;
 $$;
 
 --
+-- Name: direct_invite_append_only(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.direct_invite_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    -- Удаление самого контракта забирает и его записи: родителя к этому моменту уже нет.
+    IF TG_OP = 'DELETE' AND NOT EXISTS (
+        SELECT 1 FROM direct_invite_contracts WHERE id = OLD.contract_id) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'direct_invite_events: записи журнала не меняются и не удаляются';
+END;
+$$;
+
+--
 -- Name: instagram_protect_crm_activity(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -558,7 +598,11 @@ CREATE TABLE public.account_business_bot (
     connection_id text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     attempts integer DEFAULT 0 NOT NULL,
-    retry_at timestamp with time zone
+    retry_at timestamp with time zone,
+    scope text DEFAULT 'all'::text NOT NULL,
+    rights jsonb,
+    checked_at timestamp with time zone,
+    alert text
 );
 
 --
@@ -596,6 +640,37 @@ CREATE TABLE public.account_daily_stats (
     invites_ok integer DEFAULT 0,
     joins_ok integer DEFAULT 0
 );
+
+--
+-- Name: account_dropouts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.account_dropouts (
+    id bigint NOT NULL,
+    account_id bigint NOT NULL,
+    owner_id bigint,
+    acc_status text,
+    status_reason text,
+    detected_at timestamp with time zone DEFAULT now() NOT NULL,
+    notified_at timestamp with time zone
+);
+
+--
+-- Name: account_dropouts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.account_dropouts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: account_dropouts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.account_dropouts_id_seq OWNED BY public.account_dropouts.id;
 
 --
 -- Name: account_flood_log; Type: TABLE; Schema: public; Owner: -
@@ -2640,7 +2715,11 @@ CREATE TABLE public.bot_sales_kb_candidates (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     decided_at timestamp with time zone,
     decided_by bigint,
+    replay text,
+    replay_before text DEFAULT ''::text NOT NULL,
+    replay_after text DEFAULT ''::text NOT NULL,
     CONSTRAINT bot_sales_kb_candidates_kind_check CHECK ((kind = ANY (ARRAY['faq'::text, 'gap'::text]))),
+    CONSTRAINT bot_sales_kb_candidates_replay_check CHECK ((replay = ANY (ARRAY['win'::text, 'fail'::text]))),
     CONSTRAINT bot_sales_kb_candidates_source_check CHECK ((source = ANY (ARRAY['staff'::text, 'gap'::text, 'import'::text, 'quality'::text, 'site'::text, 'rival'::text]))),
     CONSTRAINT bot_sales_kb_candidates_status_check CHECK ((status = ANY (ARRAY['proposed'::text, 'approved'::text, 'rejected'::text])))
 );
@@ -2692,7 +2771,9 @@ CREATE TABLE public.bot_sales_orders (
     paid_currency text,
     payment_charge_id text,
     stuck_reminded_at timestamp with time zone,
-    repeat_sent_at timestamp with time zone
+    repeat_sent_at timestamp with time zone,
+    stock_taken jsonb DEFAULT '{}'::jsonb NOT NULL,
+    wallet_cents bigint DEFAULT 0 NOT NULL
 );
 
 --
@@ -2804,7 +2885,14 @@ CREATE TABLE public.bot_sales_personas (
     account_chats jsonb DEFAULT '[]'::jsonb NOT NULL,
     account_listener_set boolean DEFAULT false NOT NULL,
     agent_deals_enabled boolean DEFAULT false NOT NULL,
-    handoff_topics text DEFAULT ''::text NOT NULL
+    handoff_topics text DEFAULT ''::text NOT NULL,
+    wallet_enabled boolean DEFAULT false NOT NULL,
+    wallet_percent integer DEFAULT 5 NOT NULL,
+    wallet_max_percent integer DEFAULT 30 NOT NULL,
+    group_buy_enabled boolean DEFAULT false NOT NULL,
+    group_buy_percent integer DEFAULT 0 NOT NULL,
+    group_buy_size integer DEFAULT 5 NOT NULL,
+    group_buy_hours integer DEFAULT 24 NOT NULL
 );
 
 --
@@ -2823,6 +2911,18 @@ CREATE SEQUENCE public.bot_sales_personas_id_seq
 --
 
 ALTER SEQUENCE public.bot_sales_personas_id_seq OWNED BY public.bot_sales_personas.id;
+
+--
+-- Name: bot_sales_product_photos; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bot_sales_product_photos (
+    product_id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    mime text NOT NULL,
+    data bytea NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
 
 --
 -- Name: bot_sales_products; Type: TABLE; Schema: public; Owner: -
@@ -3757,6 +3857,299 @@ CREATE SEQUENCE public.cb_companies_id_seq
 ALTER SEQUENCE public.cb_companies_id_seq OWNED BY public.cb_companies.id;
 
 --
+-- Name: cb_connects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_connects (
+    id bigint NOT NULL,
+    community_id bigint NOT NULL,
+    broker_tg bigint NOT NULL,
+    a_tg bigint NOT NULL,
+    b_tg bigint NOT NULL,
+    reason text NOT NULL,
+    a_ok boolean,
+    b_ok boolean,
+    status text DEFAULT 'pending'::text NOT NULL,
+    a_result text DEFAULT ''::text NOT NULL,
+    b_result text DEFAULT ''::text NOT NULL,
+    asked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_at timestamp with time zone,
+    CONSTRAINT cb_connects_a_result_check CHECK ((a_result = ANY (ARRAY[''::text, 'deal'::text, 'useful'::text, 'none'::text]))),
+    CONSTRAINT cb_connects_b_result_check CHECK ((b_result = ANY (ARRAY[''::text, 'deal'::text, 'useful'::text, 'none'::text]))),
+    CONSTRAINT cb_connects_check CHECK (((a_tg < b_tg) AND (broker_tg <> a_tg) AND (broker_tg <> b_tg))),
+    CONSTRAINT cb_connects_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'declined'::text, 'expired'::text, 'undeliverable'::text])))
+);
+
+--
+-- Name: cb_connects_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_connects_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_connects_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_connects_id_seq OWNED BY public.cb_connects.id;
+
+--
+-- Name: cb_core_access; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_access (
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    until timestamp with time zone NOT NULL,
+    auto_renew boolean DEFAULT false NOT NULL,
+    remind_stage smallint DEFAULT 0 NOT NULL,
+    removed_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: cb_core_activity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_activity (
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    day date DEFAULT CURRENT_DATE NOT NULL
+);
+
+--
+-- Name: cb_core_charges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_charges (
+    charge_id text NOT NULL,
+    community_id bigint NOT NULL,
+    invoice_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    stars integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: cb_core_invites; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_invites (
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    link text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: cb_core_invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_invoices (
+    id bigint NOT NULL,
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    bot_id bigint NOT NULL,
+    kind text NOT NULL,
+    stars integer NOT NULL,
+    period_days integer DEFAULT 30 NOT NULL,
+    subscription boolean DEFAULT false NOT NULL,
+    link text DEFAULT ''::text NOT NULL,
+    hold_until timestamp with time zone NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    paid_at timestamp with time zone,
+    CONSTRAINT cb_core_invoices_kind_check CHECK ((kind = ANY (ARRAY['founder'::text, 'join'::text, 'renew'::text]))),
+    CONSTRAINT cb_core_invoices_stars_check CHECK ((stars > 0)),
+    CONSTRAINT cb_core_invoices_status_check CHECK ((status = ANY (ARRAY['open'::text, 'paid'::text, 'expired'::text])))
+);
+
+--
+-- Name: cb_core_invoices_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_core_invoices_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_core_invoices_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_core_invoices_id_seq OWNED BY public.cb_core_invoices.id;
+
+--
+-- Name: cb_core_newcomers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_newcomers (
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL
+);
+
+--
+-- Name: cb_core_referrals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_referrals (
+    community_id bigint NOT NULL,
+    invited_tg bigint NOT NULL,
+    inviter_tg bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    counted_at timestamp with time zone,
+    CONSTRAINT cb_core_referrals_check CHECK ((invited_tg <> inviter_tg))
+);
+
+--
+-- Name: cb_core_returnees; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_returnees (
+    id bigint NOT NULL,
+    community_id bigint NOT NULL,
+    who text NOT NULL,
+    used_by bigint,
+    used_at timestamp with time zone,
+    invited_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: cb_core_returnees_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_core_returnees_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_core_returnees_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_core_returnees_id_seq OWNED BY public.cb_core_returnees.id;
+
+--
+-- Name: cb_core_seats; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_seats (
+    id bigint NOT NULL,
+    community_id bigint NOT NULL,
+    seat_no integer NOT NULL,
+    tg_user_id bigint NOT NULL,
+    source text NOT NULL,
+    granted_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT cb_core_seats_source_check CHECK ((source = ANY (ARRAY['payment'::text, 'return'::text, 'launch'::text, 'owner'::text, 'invite'::text])))
+);
+
+--
+-- Name: cb_core_seats_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_core_seats_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_core_seats_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_core_seats_id_seq OWNED BY public.cb_core_seats.id;
+
+--
+-- Name: cb_core_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_settings (
+    community_id bigint NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    enabled_at timestamp with time zone,
+    founder_limit integer DEFAULT 500 NOT NULL,
+    label_founder text DEFAULT 'Основатель'::text NOT NULL,
+    label_core text DEFAULT 'Ядро'::text NOT NULL,
+    label_node text DEFAULT 'Связной'::text NOT NULL,
+    label_mod text DEFAULT 'Модератор'::text NOT NULL,
+    join_stars integer DEFAULT 0 NOT NULL,
+    renew_stars integer DEFAULT 0 NOT NULL,
+    period_days integer DEFAULT 30 NOT NULL,
+    grace_days integer DEFAULT 5 NOT NULL,
+    bot_id bigint,
+    autonomy text DEFAULT 'auto'::text NOT NULL,
+    status_covers_fee boolean DEFAULT true NOT NULL,
+    open_entry boolean DEFAULT true NOT NULL,
+    return_former boolean DEFAULT true NOT NULL,
+    auto_remove boolean DEFAULT true NOT NULL,
+    core_min integer DEFAULT 30 NOT NULL,
+    node_min integer DEFAULT 30 NOT NULL,
+    gate_link text DEFAULT ''::text NOT NULL,
+    invite_seat integer DEFAULT 3 NOT NULL,
+    invite_days integer DEFAULT 7 NOT NULL,
+    milestones boolean DEFAULT true NOT NULL,
+    milestone_done integer DEFAULT 0 NOT NULL,
+    promote_engine boolean DEFAULT true NOT NULL,
+    scored_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cb_core_settings_autonomy_check CHECK ((autonomy = ANY (ARRAY['review'::text, 'auto'::text]))),
+    CONSTRAINT cb_core_settings_core_min_check CHECK (((core_min >= 5) AND (core_min <= 1000))),
+    CONSTRAINT cb_core_settings_founder_limit_check CHECK (((founder_limit >= 0) AND (founder_limit <= 200000))),
+    CONSTRAINT cb_core_settings_grace_days_check CHECK (((grace_days >= 1) AND (grace_days <= 60))),
+    CONSTRAINT cb_core_settings_invite_days_check CHECK (((invite_days >= 0) AND (invite_days <= 365))),
+    CONSTRAINT cb_core_settings_invite_seat_check CHECK (((invite_seat >= 0) AND (invite_seat <= 100))),
+    CONSTRAINT cb_core_settings_join_stars_check CHECK (((join_stars >= 0) AND (join_stars <= 10000))),
+    CONSTRAINT cb_core_settings_node_min_check CHECK (((node_min >= 5) AND (node_min <= 1000))),
+    CONSTRAINT cb_core_settings_period_days_check CHECK (((period_days >= 1) AND (period_days <= 366))),
+    CONSTRAINT cb_core_settings_renew_stars_check CHECK (((renew_stars >= 0) AND (renew_stars <= 10000)))
+);
+
+--
+-- Name: cb_core_statuses; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_statuses (
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    status text NOT NULL,
+    state text NOT NULL,
+    score integer DEFAULT 0 NOT NULL,
+    evidence jsonb DEFAULT '[]'::jsonb NOT NULL,
+    below_since timestamp with time zone,
+    notified_at timestamp with time zone,
+    decided_by text DEFAULT ''::text NOT NULL,
+    decided_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cb_core_statuses_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'active'::text, 'rejected'::text, 'lapsed'::text]))),
+    CONSTRAINT cb_core_statuses_status_check CHECK ((status = ANY (ARRAY['core'::text, 'node'::text])))
+);
+
+--
+-- Name: cb_core_tags; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_core_tags (
+    community_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    tag text DEFAULT ''::text NOT NULL,
+    error text DEFAULT ''::text NOT NULL,
+    synced_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: cb_create_receipts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4173,6 +4566,45 @@ CREATE SEQUENCE public.cb_mod_log_id_seq
 ALTER SEQUENCE public.cb_mod_log_id_seq OWNED BY public.cb_mod_log.id;
 
 --
+-- Name: cb_open_questions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_open_questions (
+    id bigint NOT NULL,
+    community_id bigint NOT NULL,
+    tg_thread_id bigint,
+    tg_message_id bigint NOT NULL,
+    bot_message_id bigint,
+    asker_tg bigint NOT NULL,
+    asker_name text DEFAULT ''::text NOT NULL,
+    question text NOT NULL,
+    share_token text NOT NULL,
+    invite_link text DEFAULT ''::text NOT NULL,
+    called_tg bigint[] DEFAULT '{}'::bigint[] NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    closed_at timestamp with time zone,
+    CONSTRAINT cb_open_questions_status_check CHECK ((status = ANY (ARRAY['open'::text, 'answered'::text, 'dismissed'::text])))
+);
+
+--
+-- Name: cb_open_questions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_open_questions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_open_questions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_open_questions_id_seq OWNED BY public.cb_open_questions.id;
+
+--
 -- Name: cb_order_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4242,6 +4674,49 @@ CREATE SEQUENCE public.cb_orders_id_seq
 --
 
 ALTER SEQUENCE public.cb_orders_id_seq OWNED BY public.cb_orders.id;
+
+--
+-- Name: cb_question_answers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_question_answers (
+    id bigint NOT NULL,
+    question_id bigint NOT NULL,
+    tg_message_id bigint NOT NULL,
+    author_tg bigint NOT NULL,
+    author_name text DEFAULT ''::text NOT NULL,
+    text text NOT NULL,
+    accepted boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: cb_question_answers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_question_answers_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_question_answers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_question_answers_id_seq OWNED BY public.cb_question_answers.id;
+
+--
+-- Name: cb_question_visits; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_question_visits (
+    question_id bigint NOT NULL,
+    tg_user_id bigint NOT NULL,
+    was_member boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
 
 --
 -- Name: cb_reputation_events; Type: TABLE; Schema: public; Owner: -
@@ -4586,6 +5061,45 @@ CREATE SEQUENCE public.cf_worker_pool_id_seq
 ALTER SEQUENCE public.cf_worker_pool_id_seq OWNED BY public.cf_worker_pool.id;
 
 --
+-- Name: channel_checkups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.channel_checkups (
+    id bigint NOT NULL,
+    token text NOT NULL,
+    user_id bigint NOT NULL,
+    username text NOT NULL,
+    report jsonb NOT NULL,
+    snapshot jsonb NOT NULL,
+    posts jsonb DEFAULT '[]'::jsonb NOT NULL,
+    posts_status text DEFAULT 'pending'::text NOT NULL,
+    attempts smallint DEFAULT 0 NOT NULL,
+    next_try_at timestamp with time zone,
+    wants_admin_at timestamp with time zone,
+    import_asked_at timestamp with time zone,
+    installed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT channel_checkups_posts_status_check CHECK ((posts_status = ANY (ARRAY['pending'::text, 'ready'::text, 'none'::text, 'failed'::text])))
+);
+
+--
+-- Name: channel_checkups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.channel_checkups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: channel_checkups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.channel_checkups_id_seq OWNED BY public.channel_checkups.id;
+
+--
 -- Name: channel_description_intents; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4623,6 +5137,18 @@ CREATE TABLE public.channel_description_probe_budget (
     owner_id bigint NOT NULL,
     bot_id bigint NOT NULL,
     blocked_until timestamp with time zone NOT NULL
+);
+
+--
+-- Name: channel_dm_routes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.channel_dm_routes (
+    bot_id bigint NOT NULL,
+    customer_id bigint NOT NULL,
+    dm_chat_id bigint NOT NULL,
+    topic_id bigint NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -6567,6 +7093,50 @@ CREATE SEQUENCE public.device_pairings_id_seq
 ALTER SEQUENCE public.device_pairings_id_seq OWNED BY public.device_pairings.id;
 
 --
+-- Name: direct_invite_contracts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.direct_invite_contracts (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    intent_key text NOT NULL,
+    digest text NOT NULL,
+    body text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: direct_invite_contracts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.direct_invite_contracts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: direct_invite_contracts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.direct_invite_contracts_id_seq OWNED BY public.direct_invite_contracts.id;
+
+--
+-- Name: direct_invite_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.direct_invite_events (
+    contract_id bigint NOT NULL,
+    seq integer NOT NULL,
+    kind text NOT NULL,
+    at bigint NOT NULL,
+    body text NOT NULL,
+    prev_hash text NOT NULL,
+    hash text NOT NULL
+);
+
+--
 -- Name: discovered_bots; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7355,6 +7925,7 @@ CREATE TABLE public.farm_orders (
     stop_reason text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    only_ready boolean DEFAULT false NOT NULL,
     CONSTRAINT farm_orders_kind_check CHECK ((kind = ANY (ARRAY['channel'::text, 'group'::text, 'bot'::text]))),
     CONSTRAINT farm_orders_min_age_days_check CHECK ((min_age_days >= 21)),
     CONSTRAINT farm_orders_pace_check CHECK ((pace = ANY (ARRAY['careful'::text, 'normal'::text, 'fast'::text]))),
@@ -7432,6 +8003,9 @@ CREATE TABLE public.farm_profiles (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     schedule_days smallint DEFAULT 0 NOT NULL,
+    purpose text,
+    language text DEFAULT 'ru'::text NOT NULL,
+    backup_admin boolean,
     CONSTRAINT farm_profiles_activity_check CHECK ((activity = ANY (ARRAY['off'::text, 'low'::text, 'normal'::text, 'high'::text]))),
     CONSTRAINT farm_profiles_ai_share_check CHECK (((ai_share >= 0) AND (ai_share <= 100))),
     CONSTRAINT farm_profiles_preset_check CHECK ((preset = ANY (ARRAY['slow'::text, 'medium'::text, 'fast'::text]))),
@@ -7811,6 +8385,142 @@ CREATE TABLE public.geo_channel_series (
     reason text,
     CONSTRAINT geo_channel_series_status_check CHECK ((status = ANY (ARRAY['active'::text, 'held'::text, 'stopped'::text, 'done'::text])))
 );
+
+--
+-- Name: geo_project_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.geo_project_bindings (
+    project_id bigint NOT NULL,
+    address text NOT NULL,
+    kind text NOT NULL,
+    source text NOT NULL,
+    target_id integer,
+    object_id bigint,
+    last_state text,
+    last_stage text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT geo_project_bindings_check CHECK ((num_nonnulls(target_id, object_id) = 1)),
+    CONSTRAINT geo_project_bindings_kind_check CHECK ((kind = ANY (ARRAY['channel'::text, 'group'::text, 'bot'::text]))),
+    CONSTRAINT geo_project_bindings_source_check CHECK ((source = ANY (ARRAY['launch'::text, 'adopt'::text, 'import'::text])))
+);
+
+--
+-- Name: geo_project_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.geo_project_events (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    at timestamp with time zone DEFAULT now() NOT NULL,
+    stage text NOT NULL,
+    address text,
+    source text NOT NULL,
+    text text NOT NULL,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    CONSTRAINT geo_project_events_stage_check CHECK ((stage = ANY (ARRAY['intent'::text, 'approval'::text, 'queued'::text, 'partial'::text, 'error'::text, 'unknown'::text, 'actual'::text, 'void'::text])))
+);
+
+--
+-- Name: geo_project_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.geo_project_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: geo_project_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.geo_project_events_id_seq OWNED BY public.geo_project_events.id;
+
+--
+-- Name: geo_project_plans; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.geo_project_plans (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    version_no integer NOT NULL,
+    digest text NOT NULL,
+    facts jsonb NOT NULL,
+    addresses jsonb NOT NULL,
+    status text DEFAULT 'approved'::text NOT NULL,
+    void_reason text,
+    gp_plan_ids integer[] DEFAULT '{}'::integer[] NOT NULL,
+    approved_at timestamp with time zone DEFAULT now() NOT NULL,
+    launched_at timestamp with time zone,
+    edits jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT geo_project_plans_status_check CHECK ((status = ANY (ARRAY['approved'::text, 'launched'::text, 'void'::text])))
+);
+
+--
+-- Name: geo_project_plans_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.geo_project_plans_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: geo_project_plans_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.geo_project_plans_id_seq OWNED BY public.geo_project_plans.id;
+
+--
+-- Name: geo_project_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.geo_project_versions (
+    project_id bigint NOT NULL,
+    version_no integer NOT NULL,
+    design jsonb NOT NULL,
+    digest text NOT NULL,
+    source text DEFAULT 'edit'::text NOT NULL,
+    note text DEFAULT ''::text NOT NULL,
+    restored_from integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: geo_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.geo_projects (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    name text NOT NULL,
+    head_no integer DEFAULT 1 NOT NULL,
+    request_key text NOT NULL,
+    archived_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: geo_projects_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.geo_projects_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: geo_projects_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.geo_projects_id_seq OWNED BY public.geo_projects.id;
 
 --
 -- Name: ghost_action_log; Type: TABLE; Schema: public; Owner: -
@@ -9591,7 +10301,8 @@ CREATE TABLE public.managed_channels (
     tg_block_reason text,
     tg_replaced_by bigint,
     tg_partial_reason text,
-    tg_search_hidden_at timestamp with time zone
+    tg_search_hidden_at timestamp with time zone,
+    tg_seen_at timestamp with time zone
 );
 
 --
@@ -10647,7 +11358,8 @@ CREATE TABLE public.notification_outbox (
     next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     due_at timestamp with time zone,
     project_key text,
-    project_title text
+    project_title text,
+    topic text
 );
 
 --
@@ -10709,6 +11421,7 @@ CREATE TABLE public.notification_topic_settings (
     last_error text,
     last_error_at timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    categories text[],
     CONSTRAINT notification_topic_settings_mode_check CHECK ((mode = ANY (ARRAY['off'::text, 'dm'::text, 'group'::text])))
 );
 
@@ -12042,6 +12755,17 @@ CREATE TABLE public.reg_check_cache (
 );
 
 --
+-- Name: reg_check_views; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.reg_check_views (
+    owner_id bigint NOT NULL,
+    entity_id bigint NOT NULL,
+    entity_type text NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: rehab_settings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -12276,6 +13000,162 @@ CREATE SEQUENCE public.restriction_events_id_seq
 ALTER SEQUENCE public.restriction_events_id_seq OWNED BY public.restriction_events.id;
 
 --
+-- Name: rl_draft_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rl_draft_versions (
+    draft_id bigint NOT NULL,
+    version integer NOT NULL,
+    body text NOT NULL,
+    proofs jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: rl_drafts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rl_drafts (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    ref bigint NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    approval_hash text,
+    context_hash text,
+    publish_after timestamp with time zone,
+    msg_id bigint,
+    note text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT rl_drafts_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'approved'::text, 'sending'::text, 'published'::text, 'scheduled'::text, 'unknown'::text, 'refused'::text, 'withdrawn'::text])))
+);
+
+--
+-- Name: rl_drafts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rl_drafts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: rl_drafts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rl_drafts_id_seq OWNED BY public.rl_drafts.id;
+
+--
+-- Name: rl_fact_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rl_fact_events (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    origin text NOT NULL,
+    ref bigint NOT NULL,
+    field text NOT NULL,
+    value jsonb,
+    outcome text NOT NULL,
+    source text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    at timestamp with time zone NOT NULL
+);
+
+--
+-- Name: rl_fact_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rl_fact_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: rl_fact_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rl_fact_events_id_seq OWNED BY public.rl_fact_events.id;
+
+--
+-- Name: rl_facts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rl_facts (
+    owner_id bigint NOT NULL,
+    origin text NOT NULL,
+    ref bigint NOT NULL,
+    field text NOT NULL,
+    value jsonb,
+    outcome text NOT NULL,
+    source text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    at timestamp with time zone NOT NULL,
+    CONSTRAINT rl_facts_origin_check CHECK ((origin = ANY (ARRAY['farm'::text, 'channel'::text, 'bot'::text]))),
+    CONSTRAINT rl_facts_outcome_check CHECK ((outcome = ANY (ARRAY['attempting'::text, 'confirmed'::text, 'recorded'::text, 'refused'::text, 'unknown'::text])))
+);
+
+--
+-- Name: rl_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rl_requests (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    origin text NOT NULL,
+    ref bigint NOT NULL,
+    kind text NOT NULL,
+    want jsonb DEFAULT '{}'::jsonb NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    note text DEFAULT ''::text NOT NULL,
+    not_before timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    finished_at timestamp with time zone,
+    CONSTRAINT rl_requests_kind_check CHECK ((kind = ANY (ARRAY['verify'::text, 'repair'::text]))),
+    CONSTRAINT rl_requests_origin_check CHECK ((origin = ANY (ARRAY['farm'::text, 'channel'::text, 'bot'::text]))),
+    CONSTRAINT rl_requests_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'running'::text, 'done'::text, 'partial'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text])))
+);
+
+--
+-- Name: rl_requests_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rl_requests_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: rl_requests_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rl_requests_id_seq OWNED BY public.rl_requests.id;
+
+--
+-- Name: rl_revisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rl_revisions (
+    owner_id bigint NOT NULL,
+    origin text NOT NULL,
+    ref bigint NOT NULL,
+    rev integer NOT NULL,
+    layer jsonb NOT NULL,
+    note text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT rl_revisions_origin_check CHECK ((origin = ANY (ARRAY['farm'::text, 'channel'::text, 'bot'::text, 'farm_profile'::text]))),
+    CONSTRAINT rl_revisions_rev_check CHECK ((rev > 0))
+);
+
+--
 -- Name: routing_log; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -12343,6 +13223,190 @@ CREATE SEQUENCE public.routing_rules_id_seq
 ALTER SEQUENCE public.routing_rules_id_seq OWNED BY public.routing_rules.id;
 
 --
+-- Name: sales_evening; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_evening (
+    owner_id bigint NOT NULL,
+    sent_on date,
+    muted boolean DEFAULT false NOT NULL
+);
+
+--
+-- Name: sales_forgotten; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_forgotten (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    peer_id bigint NOT NULL,
+    account_id bigint,
+    access_hash bigint,
+    username text DEFAULT ''::text NOT NULL,
+    name text DEFAULT ''::text NOT NULL,
+    ask_enc text NOT NULL,
+    asked_at timestamp with time zone NOT NULL,
+    status text DEFAULT 'new'::text NOT NULL,
+    acted_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sales_forgotten_status_check CHECK ((status = ANY (ARRAY['new'::text, 'sending'::text, 'sent'::text, 'skipped'::text])))
+);
+
+--
+-- Name: sales_forgotten_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sales_forgotten_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sales_forgotten_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sales_forgotten_id_seq OWNED BY public.sales_forgotten.id;
+
+--
+-- Name: sales_gift_claims; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_gift_claims (
+    token text NOT NULL,
+    order_id bigint NOT NULL,
+    bot_id bigint NOT NULL,
+    recipient_id bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    claimed_at timestamp with time zone,
+    done_at timestamp with time zone
+);
+
+--
+-- Name: sales_group_cards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_group_cards (
+    inline_message_id text NOT NULL,
+    group_id bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sales_group_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_group_members (
+    id bigint NOT NULL,
+    group_id bigint NOT NULL,
+    chat_id bigint NOT NULL,
+    username text DEFAULT ''::text NOT NULL,
+    name text DEFAULT ''::text NOT NULL,
+    invited_by bigint,
+    order_id bigint,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sales_group_members_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sales_group_members_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sales_group_members_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sales_group_members_id_seq OWNED BY public.sales_group_members.id;
+
+--
+-- Name: sales_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_groups (
+    id bigint NOT NULL,
+    token text NOT NULL,
+    owner_id bigint NOT NULL,
+    bot_id bigint NOT NULL,
+    persona_id bigint NOT NULL,
+    product_id bigint NOT NULL,
+    product_name text NOT NULL,
+    creator_chat_id bigint NOT NULL,
+    price_cents bigint NOT NULL,
+    max_percent integer NOT NULL,
+    size integer NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    closes_at timestamp with time zone NOT NULL,
+    closed_at timestamp with time zone,
+    reminded_at timestamp with time zone,
+    settled_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sales_groups_status_check CHECK ((status = ANY (ARRAY['open'::text, 'won'::text, 'expired'::text])))
+);
+
+--
+-- Name: sales_groups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sales_groups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sales_groups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sales_groups_id_seq OWNED BY public.sales_groups.id;
+
+--
+-- Name: sales_product_cards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_product_cards (
+    inline_message_id text NOT NULL,
+    product_id bigint NOT NULL,
+    sharer_chat_id bigint DEFAULT 0 NOT NULL,
+    shown text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sales_shop_notes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_shop_notes (
+    person_id bigint NOT NULL,
+    message_id bigint NOT NULL,
+    bot_id bigint NOT NULL,
+    customer_chat_id bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sales_shops; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_shops (
+    persona_id bigint NOT NULL,
+    token text NOT NULL,
+    title text NOT NULL,
+    channel text DEFAULT ''::text NOT NULL,
+    channel_ok boolean DEFAULT false NOT NULL,
+    opens integer DEFAULT 0 NOT NULL,
+    next_sync_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: sales_team; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -12373,6 +13437,41 @@ CREATE TABLE public.sales_team_invites (
     used_at timestamp with time zone,
     CONSTRAINT sales_team_invites_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'manager'::text, 'operator'::text])))
 );
+
+--
+-- Name: sales_wallet_moves; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sales_wallet_moves (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    bot_id bigint NOT NULL,
+    chat_id bigint NOT NULL,
+    order_id bigint NOT NULL,
+    kind text NOT NULL,
+    cents bigint NOT NULL,
+    currency text NOT NULL,
+    notified_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sales_wallet_moves_kind_check CHECK ((kind = ANY (ARRAY['earn'::text, 'spend'::text])))
+);
+
+--
+-- Name: sales_wallet_moves_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sales_wallet_moves_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sales_wallet_moves_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sales_wallet_moves_id_seq OWNED BY public.sales_wallet_moves.id;
 
 --
 -- Name: saved_segments; Type: TABLE; Schema: public; Owner: -
@@ -12642,6 +13741,93 @@ CREATE TABLE public.search_snapshots (
 );
 
 --
+-- Name: secret_answers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.secret_answers (
+    id bigint NOT NULL,
+    round_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    name text DEFAULT ''::text NOT NULL,
+    body_enc text DEFAULT ''::text NOT NULL,
+    done boolean DEFAULT false NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: secret_answers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.secret_answers_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: secret_answers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.secret_answers_id_seq OWNED BY public.secret_answers.id;
+
+--
+-- Name: secret_cards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.secret_cards (
+    inline_message_id text NOT NULL,
+    round_id bigint NOT NULL
+);
+
+--
+-- Name: secret_matches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.secret_matches (
+    round_id bigint NOT NULL,
+    pair_key text NOT NULL
+);
+
+--
+-- Name: secret_rounds; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.secret_rounds (
+    id bigint NOT NULL,
+    token text NOT NULL,
+    kind text NOT NULL,
+    title text NOT NULL,
+    options jsonb DEFAULT '[]'::jsonb NOT NULL,
+    creator_id bigint NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    result jsonb,
+    used_at timestamp with time zone,
+    closes_at timestamp with time zone,
+    closed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT secret_rounds_kind_check CHECK ((kind = ANY (ARRAY['choice'::text, 'if'::text, 'match'::text]))),
+    CONSTRAINT secret_rounds_status_check CHECK ((status = ANY (ARRAY['open'::text, 'closed'::text])))
+);
+
+--
+-- Name: secret_rounds_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.secret_rounds_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: secret_rounds_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.secret_rounds_id_seq OWNED BY public.secret_rounds.id;
+
+--
 -- Name: security_violations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -12847,6 +14033,18 @@ CREATE SEQUENCE public.self_promo_templates_id_seq
 --
 
 ALTER SEQUENCE public.self_promo_templates_id_seq OWNED BY public.self_promo_templates.id;
+
+--
+-- Name: seller_public; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.seller_public (
+    owner_id bigint NOT NULL,
+    published boolean DEFAULT false NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    in_search boolean DEFAULT false NOT NULL,
+    join_lead boolean DEFAULT false NOT NULL
+);
 
 --
 -- Name: seo_ai_suggestions; Type: TABLE; Schema: public; Owner: -
@@ -13084,6 +14282,147 @@ CREATE SEQUENCE public.smm_panels_id_seq
 --
 
 ALTER SEQUENCE public.smm_panels_id_seq OWNED BY public.smm_panels.id;
+
+--
+-- Name: sp_branches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sp_branches (
+    project_id bigint NOT NULL,
+    name text NOT NULL,
+    head_id bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sp_fact_log; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sp_fact_log (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    key text NOT NULL,
+    action text NOT NULL,
+    value text DEFAULT ''::text NOT NULL,
+    source text DEFAULT ''::text NOT NULL,
+    ref text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sp_fact_log_action_check CHECK ((action = ANY (ARRAY['set'::text, 'confirm'::text, 'delete'::text])))
+);
+
+--
+-- Name: sp_fact_log_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sp_fact_log_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sp_fact_log_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sp_fact_log_id_seq OWNED BY public.sp_fact_log.id;
+
+--
+-- Name: sp_facts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sp_facts (
+    project_id bigint NOT NULL,
+    key text NOT NULL,
+    value text NOT NULL,
+    source text NOT NULL,
+    ref text DEFAULT ''::text NOT NULL,
+    valid_days integer DEFAULT 0 NOT NULL,
+    checked_on date DEFAULT CURRENT_DATE NOT NULL,
+    revision integer DEFAULT 1 NOT NULL,
+    CONSTRAINT sp_facts_source_check CHECK ((source = ANY (ARRAY['owner'::text, 'document'::text, 'url'::text, 'guess'::text, 'ai'::text])))
+);
+
+--
+-- Name: sp_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sp_projects (
+    id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    kind text NOT NULL,
+    title text DEFAULT ''::text NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    community_id bigint,
+    synced_version bigint,
+    synced_config jsonb,
+    synced_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sp_projects_kind_check CHECK ((kind = ANY (ARRAY['community'::text, 'workbench'::text]))),
+    CONSTRAINT sp_projects_status_check CHECK ((status = ANY (ARRAY['active'::text, 'archived'::text])))
+);
+
+--
+-- Name: sp_projects_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sp_projects_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sp_projects_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sp_projects_id_seq OWNED BY public.sp_projects.id;
+
+--
+-- Name: sp_rejections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sp_rejections (
+    project_id bigint NOT NULL,
+    ident text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sp_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sp_versions (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    parent_id bigint,
+    merged_id bigint,
+    model jsonb NOT NULL,
+    digest text NOT NULL,
+    source text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    changes jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: sp_versions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sp_versions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: sp_versions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sp_versions_id_seq OWNED BY public.sp_versions.id;
 
 --
 -- Name: stars_events; Type: TABLE; Schema: public; Owner: -
@@ -15111,6 +16450,12 @@ ALTER SEQUENCE public.workspaces_id_seq OWNED BY public.workspaces.id;
 ALTER TABLE ONLY public.abuse_reports ALTER COLUMN id SET DEFAULT nextval('public.abuse_reports_id_seq'::regclass);
 
 --
+-- Name: account_dropouts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_dropouts ALTER COLUMN id SET DEFAULT nextval('public.account_dropouts_id_seq'::regclass);
+
+--
 -- Name: account_flood_log id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -15555,6 +16900,30 @@ ALTER TABLE ONLY public.cb_communities ALTER COLUMN id SET DEFAULT nextval('publ
 ALTER TABLE ONLY public.cb_companies ALTER COLUMN id SET DEFAULT nextval('public.cb_companies_id_seq'::regclass);
 
 --
+-- Name: cb_connects id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_connects ALTER COLUMN id SET DEFAULT nextval('public.cb_connects_id_seq'::regclass);
+
+--
+-- Name: cb_core_invoices id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_invoices ALTER COLUMN id SET DEFAULT nextval('public.cb_core_invoices_id_seq'::regclass);
+
+--
+-- Name: cb_core_returnees id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_returnees ALTER COLUMN id SET DEFAULT nextval('public.cb_core_returnees_id_seq'::regclass);
+
+--
+-- Name: cb_core_seats id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_seats ALTER COLUMN id SET DEFAULT nextval('public.cb_core_seats_id_seq'::regclass);
+
+--
 -- Name: cb_deploy_items id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -15615,6 +16984,12 @@ ALTER TABLE ONLY public.cb_members ALTER COLUMN id SET DEFAULT nextval('public.c
 ALTER TABLE ONLY public.cb_mod_log ALTER COLUMN id SET DEFAULT nextval('public.cb_mod_log_id_seq'::regclass);
 
 --
+-- Name: cb_open_questions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_open_questions ALTER COLUMN id SET DEFAULT nextval('public.cb_open_questions_id_seq'::regclass);
+
+--
 -- Name: cb_order_events id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -15625,6 +17000,12 @@ ALTER TABLE ONLY public.cb_order_events ALTER COLUMN id SET DEFAULT nextval('pub
 --
 
 ALTER TABLE ONLY public.cb_orders ALTER COLUMN id SET DEFAULT nextval('public.cb_orders_id_seq'::regclass);
+
+--
+-- Name: cb_question_answers id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_question_answers ALTER COLUMN id SET DEFAULT nextval('public.cb_question_answers_id_seq'::regclass);
 
 --
 -- Name: cb_reputation_events id; Type: DEFAULT; Schema: public; Owner: -
@@ -15685,6 +17066,12 @@ ALTER TABLE ONLY public.cb_verifications ALTER COLUMN id SET DEFAULT nextval('pu
 --
 
 ALTER TABLE ONLY public.cf_worker_pool ALTER COLUMN id SET DEFAULT nextval('public.cf_worker_pool_id_seq'::regclass);
+
+--
+-- Name: channel_checkups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_checkups ALTER COLUMN id SET DEFAULT nextval('public.channel_checkups_id_seq'::regclass);
 
 --
 -- Name: channel_identity_history id; Type: DEFAULT; Schema: public; Owner: -
@@ -15963,6 +17350,12 @@ ALTER TABLE ONLY public.deploy_log ALTER COLUMN id SET DEFAULT nextval('public.d
 ALTER TABLE ONLY public.device_pairings ALTER COLUMN id SET DEFAULT nextval('public.device_pairings_id_seq'::regclass);
 
 --
+-- Name: direct_invite_contracts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.direct_invite_contracts ALTER COLUMN id SET DEFAULT nextval('public.direct_invite_contracts_id_seq'::regclass);
+
+--
 -- Name: discovered_bots id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -16135,6 +17528,24 @@ ALTER TABLE ONLY public.funnel_subscriptions ALTER COLUMN id SET DEFAULT nextval
 --
 
 ALTER TABLE ONLY public.funnels ALTER COLUMN id SET DEFAULT nextval('public.funnels_id_seq'::regclass);
+
+--
+-- Name: geo_project_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_events ALTER COLUMN id SET DEFAULT nextval('public.geo_project_events_id_seq'::regclass);
+
+--
+-- Name: geo_project_plans id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_plans ALTER COLUMN id SET DEFAULT nextval('public.geo_project_plans_id_seq'::regclass);
+
+--
+-- Name: geo_projects id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_projects ALTER COLUMN id SET DEFAULT nextval('public.geo_projects_id_seq'::regclass);
 
 --
 -- Name: ghost_action_log id; Type: DEFAULT; Schema: public; Owner: -
@@ -16767,6 +18178,24 @@ ALTER TABLE ONLY public.resource_activity_sessions ALTER COLUMN id SET DEFAULT n
 ALTER TABLE ONLY public.restriction_events ALTER COLUMN id SET DEFAULT nextval('public.restriction_events_id_seq'::regclass);
 
 --
+-- Name: rl_drafts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_drafts ALTER COLUMN id SET DEFAULT nextval('public.rl_drafts_id_seq'::regclass);
+
+--
+-- Name: rl_fact_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_fact_events ALTER COLUMN id SET DEFAULT nextval('public.rl_fact_events_id_seq'::regclass);
+
+--
+-- Name: rl_requests id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_requests ALTER COLUMN id SET DEFAULT nextval('public.rl_requests_id_seq'::regclass);
+
+--
 -- Name: routing_log id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -16777,6 +18206,30 @@ ALTER TABLE ONLY public.routing_log ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.routing_rules ALTER COLUMN id SET DEFAULT nextval('public.routing_rules_id_seq'::regclass);
+
+--
+-- Name: sales_forgotten id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_forgotten ALTER COLUMN id SET DEFAULT nextval('public.sales_forgotten_id_seq'::regclass);
+
+--
+-- Name: sales_group_members id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_group_members ALTER COLUMN id SET DEFAULT nextval('public.sales_group_members_id_seq'::regclass);
+
+--
+-- Name: sales_groups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_groups ALTER COLUMN id SET DEFAULT nextval('public.sales_groups_id_seq'::regclass);
+
+--
+-- Name: sales_wallet_moves id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_wallet_moves ALTER COLUMN id SET DEFAULT nextval('public.sales_wallet_moves_id_seq'::regclass);
 
 --
 -- Name: saved_segments id; Type: DEFAULT; Schema: public; Owner: -
@@ -16819,6 +18272,18 @@ ALTER TABLE ONLY public.search_observations ALTER COLUMN id SET DEFAULT nextval(
 --
 
 ALTER TABLE ONLY public.search_rankings ALTER COLUMN id SET DEFAULT nextval('public.search_rankings_id_seq'::regclass);
+
+--
+-- Name: secret_answers id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_answers ALTER COLUMN id SET DEFAULT nextval('public.secret_answers_id_seq'::regclass);
+
+--
+-- Name: secret_rounds id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_rounds ALTER COLUMN id SET DEFAULT nextval('public.secret_rounds_id_seq'::regclass);
 
 --
 -- Name: security_violations id; Type: DEFAULT; Schema: public; Owner: -
@@ -16879,6 +18344,24 @@ ALTER TABLE ONLY public.smart_tag_rules ALTER COLUMN id SET DEFAULT nextval('pub
 --
 
 ALTER TABLE ONLY public.smm_panels ALTER COLUMN id SET DEFAULT nextval('public.smm_panels_id_seq'::regclass);
+
+--
+-- Name: sp_fact_log id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_fact_log ALTER COLUMN id SET DEFAULT nextval('public.sp_fact_log_id_seq'::regclass);
+
+--
+-- Name: sp_projects id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_projects ALTER COLUMN id SET DEFAULT nextval('public.sp_projects_id_seq'::regclass);
+
+--
+-- Name: sp_versions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_versions ALTER COLUMN id SET DEFAULT nextval('public.sp_versions_id_seq'::regclass);
 
 --
 -- Name: stars_events id; Type: DEFAULT; Schema: public; Owner: -
@@ -17177,6 +18660,13 @@ ALTER TABLE ONLY public.account_capabilities
 
 ALTER TABLE ONLY public.account_daily_stats
     ADD CONSTRAINT account_daily_stats_pkey PRIMARY KEY (account_id, stat_date);
+
+--
+-- Name: account_dropouts account_dropouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_dropouts
+    ADD CONSTRAINT account_dropouts_pkey PRIMARY KEY (id);
 
 --
 -- Name: account_flood_log account_flood_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -17816,6 +19306,13 @@ ALTER TABLE ONLY public.bot_sales_personas
     ADD CONSTRAINT bot_sales_personas_pkey PRIMARY KEY (id);
 
 --
+-- Name: bot_sales_product_photos bot_sales_product_photos_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bot_sales_product_photos
+    ADD CONSTRAINT bot_sales_product_photos_pkey PRIMARY KEY (product_id);
+
+--
 -- Name: bot_sales_products bot_sales_products_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18131,6 +19628,111 @@ ALTER TABLE ONLY public.cb_companies
     ADD CONSTRAINT cb_companies_pkey PRIMARY KEY (id);
 
 --
+-- Name: cb_connects cb_connects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_connects
+    ADD CONSTRAINT cb_connects_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_core_access cb_core_access_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_access
+    ADD CONSTRAINT cb_core_access_pkey PRIMARY KEY (community_id, tg_user_id);
+
+--
+-- Name: cb_core_activity cb_core_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_activity
+    ADD CONSTRAINT cb_core_activity_pkey PRIMARY KEY (community_id, tg_user_id, day);
+
+--
+-- Name: cb_core_charges cb_core_charges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_charges
+    ADD CONSTRAINT cb_core_charges_pkey PRIMARY KEY (charge_id);
+
+--
+-- Name: cb_core_invites cb_core_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_invites
+    ADD CONSTRAINT cb_core_invites_pkey PRIMARY KEY (community_id, tg_user_id);
+
+--
+-- Name: cb_core_invoices cb_core_invoices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_invoices
+    ADD CONSTRAINT cb_core_invoices_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_core_newcomers cb_core_newcomers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_newcomers
+    ADD CONSTRAINT cb_core_newcomers_pkey PRIMARY KEY (community_id, tg_user_id);
+
+--
+-- Name: cb_core_referrals cb_core_referrals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_referrals
+    ADD CONSTRAINT cb_core_referrals_pkey PRIMARY KEY (community_id, invited_tg);
+
+--
+-- Name: cb_core_returnees cb_core_returnees_community_id_who_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_returnees
+    ADD CONSTRAINT cb_core_returnees_community_id_who_key UNIQUE (community_id, who);
+
+--
+-- Name: cb_core_returnees cb_core_returnees_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_returnees
+    ADD CONSTRAINT cb_core_returnees_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_core_seats cb_core_seats_community_id_seat_no_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_seats
+    ADD CONSTRAINT cb_core_seats_community_id_seat_no_key UNIQUE (community_id, seat_no);
+
+--
+-- Name: cb_core_seats cb_core_seats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_seats
+    ADD CONSTRAINT cb_core_seats_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_core_settings cb_core_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_settings
+    ADD CONSTRAINT cb_core_settings_pkey PRIMARY KEY (community_id);
+
+--
+-- Name: cb_core_statuses cb_core_statuses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_statuses
+    ADD CONSTRAINT cb_core_statuses_pkey PRIMARY KEY (community_id, tg_user_id, status);
+
+--
+-- Name: cb_core_tags cb_core_tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_tags
+    ADD CONSTRAINT cb_core_tags_pkey PRIMARY KEY (community_id, tg_user_id);
+
+--
 -- Name: cb_create_receipts cb_create_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18243,6 +19845,27 @@ ALTER TABLE ONLY public.cb_mod_log
     ADD CONSTRAINT cb_mod_log_pkey PRIMARY KEY (id);
 
 --
+-- Name: cb_open_questions cb_open_questions_community_id_tg_message_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_open_questions
+    ADD CONSTRAINT cb_open_questions_community_id_tg_message_id_key UNIQUE (community_id, tg_message_id);
+
+--
+-- Name: cb_open_questions cb_open_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_open_questions
+    ADD CONSTRAINT cb_open_questions_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_open_questions cb_open_questions_share_token_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_open_questions
+    ADD CONSTRAINT cb_open_questions_share_token_key UNIQUE (share_token);
+
+--
 -- Name: cb_order_events cb_order_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18255,6 +19878,27 @@ ALTER TABLE ONLY public.cb_order_events
 
 ALTER TABLE ONLY public.cb_orders
     ADD CONSTRAINT cb_orders_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_question_answers cb_question_answers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_question_answers
+    ADD CONSTRAINT cb_question_answers_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_question_answers cb_question_answers_question_id_tg_message_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_question_answers
+    ADD CONSTRAINT cb_question_answers_question_id_tg_message_id_key UNIQUE (question_id, tg_message_id);
+
+--
+-- Name: cb_question_visits cb_question_visits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_question_visits
+    ADD CONSTRAINT cb_question_visits_pkey PRIMARY KEY (question_id, tg_user_id);
 
 --
 -- Name: cb_reputation_events cb_reputation_events_community_id_from_user_id_to_user_id_d_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -18355,6 +19999,20 @@ ALTER TABLE ONLY public.cf_worker_pool
     ADD CONSTRAINT cf_worker_pool_pkey PRIMARY KEY (id);
 
 --
+-- Name: channel_checkups channel_checkups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_checkups
+    ADD CONSTRAINT channel_checkups_pkey PRIMARY KEY (id);
+
+--
+-- Name: channel_checkups channel_checkups_token_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_checkups
+    ADD CONSTRAINT channel_checkups_token_key UNIQUE (token);
+
+--
 -- Name: channel_description_intents channel_description_intents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18374,6 +20032,13 @@ ALTER TABLE ONLY public.channel_description_plans
 
 ALTER TABLE ONLY public.channel_description_probe_budget
     ADD CONSTRAINT channel_description_probe_budget_pkey PRIMARY KEY (owner_id, bot_id);
+
+--
+-- Name: channel_dm_routes channel_dm_routes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_dm_routes
+    ADD CONSTRAINT channel_dm_routes_pkey PRIMARY KEY (bot_id, customer_id);
 
 --
 -- Name: channel_identity_history channel_identity_history_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -19020,6 +20685,20 @@ ALTER TABLE ONLY public.device_pairings
     ADD CONSTRAINT device_pairings_pkey PRIMARY KEY (id);
 
 --
+-- Name: direct_invite_contracts direct_invite_contracts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.direct_invite_contracts
+    ADD CONSTRAINT direct_invite_contracts_pkey PRIMARY KEY (id);
+
+--
+-- Name: direct_invite_events direct_invite_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.direct_invite_events
+    ADD CONSTRAINT direct_invite_events_pkey PRIMARY KEY (contract_id, seq);
+
+--
 -- Name: discovered_bots discovered_bots_owner_id_username_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -19382,6 +21061,48 @@ ALTER TABLE ONLY public.fx_rates
 
 ALTER TABLE ONLY public.geo_channel_series
     ADD CONSTRAINT geo_channel_series_pkey PRIMARY KEY (owner_id, family);
+
+--
+-- Name: geo_project_bindings geo_project_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_bindings
+    ADD CONSTRAINT geo_project_bindings_pkey PRIMARY KEY (project_id, address);
+
+--
+-- Name: geo_project_events geo_project_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_events
+    ADD CONSTRAINT geo_project_events_pkey PRIMARY KEY (id);
+
+--
+-- Name: geo_project_plans geo_project_plans_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_plans
+    ADD CONSTRAINT geo_project_plans_pkey PRIMARY KEY (id);
+
+--
+-- Name: geo_project_versions geo_project_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_versions
+    ADD CONSTRAINT geo_project_versions_pkey PRIMARY KEY (project_id, version_no);
+
+--
+-- Name: geo_projects geo_projects_owner_id_request_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_projects
+    ADD CONSTRAINT geo_projects_owner_id_request_key_key UNIQUE (owner_id, request_key);
+
+--
+-- Name: geo_projects geo_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_projects
+    ADD CONSTRAINT geo_projects_pkey PRIMARY KEY (id);
 
 --
 -- Name: ghost_action_log ghost_action_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -20700,6 +22421,13 @@ ALTER TABLE ONLY public.reg_check_cache
     ADD CONSTRAINT reg_check_cache_pkey PRIMARY KEY (entity_id, entity_type);
 
 --
+-- Name: reg_check_views reg_check_views_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.reg_check_views
+    ADD CONSTRAINT reg_check_views_pkey PRIMARY KEY (owner_id, entity_id, entity_type);
+
+--
 -- Name: rehab_settings rehab_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20777,6 +22505,48 @@ ALTER TABLE ONLY public.restriction_events
     ADD CONSTRAINT restriction_events_pkey PRIMARY KEY (id);
 
 --
+-- Name: rl_draft_versions rl_draft_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_draft_versions
+    ADD CONSTRAINT rl_draft_versions_pkey PRIMARY KEY (draft_id, version);
+
+--
+-- Name: rl_drafts rl_drafts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_drafts
+    ADD CONSTRAINT rl_drafts_pkey PRIMARY KEY (id);
+
+--
+-- Name: rl_fact_events rl_fact_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_fact_events
+    ADD CONSTRAINT rl_fact_events_pkey PRIMARY KEY (id);
+
+--
+-- Name: rl_facts rl_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_facts
+    ADD CONSTRAINT rl_facts_pkey PRIMARY KEY (owner_id, origin, ref, field);
+
+--
+-- Name: rl_requests rl_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_requests
+    ADD CONSTRAINT rl_requests_pkey PRIMARY KEY (id);
+
+--
+-- Name: rl_revisions rl_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_revisions
+    ADD CONSTRAINT rl_revisions_pkey PRIMARY KEY (owner_id, origin, ref, rev);
+
+--
 -- Name: routing_log routing_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20791,6 +22561,97 @@ ALTER TABLE ONLY public.routing_rules
     ADD CONSTRAINT routing_rules_pkey PRIMARY KEY (id);
 
 --
+-- Name: sales_evening sales_evening_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_evening
+    ADD CONSTRAINT sales_evening_pkey PRIMARY KEY (owner_id);
+
+--
+-- Name: sales_forgotten sales_forgotten_owner_id_peer_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_forgotten
+    ADD CONSTRAINT sales_forgotten_owner_id_peer_id_key UNIQUE (owner_id, peer_id);
+
+--
+-- Name: sales_forgotten sales_forgotten_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_forgotten
+    ADD CONSTRAINT sales_forgotten_pkey PRIMARY KEY (id);
+
+--
+-- Name: sales_gift_claims sales_gift_claims_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_gift_claims
+    ADD CONSTRAINT sales_gift_claims_pkey PRIMARY KEY (token);
+
+--
+-- Name: sales_group_cards sales_group_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_group_cards
+    ADD CONSTRAINT sales_group_cards_pkey PRIMARY KEY (inline_message_id);
+
+--
+-- Name: sales_group_members sales_group_members_group_id_chat_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_group_members
+    ADD CONSTRAINT sales_group_members_group_id_chat_id_key UNIQUE (group_id, chat_id);
+
+--
+-- Name: sales_group_members sales_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_group_members
+    ADD CONSTRAINT sales_group_members_pkey PRIMARY KEY (id);
+
+--
+-- Name: sales_groups sales_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_groups
+    ADD CONSTRAINT sales_groups_pkey PRIMARY KEY (id);
+
+--
+-- Name: sales_groups sales_groups_token_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_groups
+    ADD CONSTRAINT sales_groups_token_key UNIQUE (token);
+
+--
+-- Name: sales_product_cards sales_product_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_product_cards
+    ADD CONSTRAINT sales_product_cards_pkey PRIMARY KEY (inline_message_id);
+
+--
+-- Name: sales_shop_notes sales_shop_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_shop_notes
+    ADD CONSTRAINT sales_shop_notes_pkey PRIMARY KEY (person_id, message_id);
+
+--
+-- Name: sales_shops sales_shops_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_shops
+    ADD CONSTRAINT sales_shops_pkey PRIMARY KEY (persona_id);
+
+--
+-- Name: sales_shops sales_shops_token_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_shops
+    ADD CONSTRAINT sales_shops_token_key UNIQUE (token);
+
+--
 -- Name: sales_team_invites sales_team_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20803,6 +22664,20 @@ ALTER TABLE ONLY public.sales_team_invites
 
 ALTER TABLE ONLY public.sales_team
     ADD CONSTRAINT sales_team_pkey PRIMARY KEY (owner_id, user_id);
+
+--
+-- Name: sales_wallet_moves sales_wallet_moves_order_id_kind_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_wallet_moves
+    ADD CONSTRAINT sales_wallet_moves_order_id_kind_key UNIQUE (order_id, kind);
+
+--
+-- Name: sales_wallet_moves sales_wallet_moves_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_wallet_moves
+    ADD CONSTRAINT sales_wallet_moves_pkey PRIMARY KEY (id);
 
 --
 -- Name: saved_segments saved_segments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -20889,6 +22764,48 @@ ALTER TABLE ONLY public.search_snapshots
     ADD CONSTRAINT search_snapshots_pkey PRIMARY KEY (snapshot_id);
 
 --
+-- Name: secret_answers secret_answers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_answers
+    ADD CONSTRAINT secret_answers_pkey PRIMARY KEY (id);
+
+--
+-- Name: secret_answers secret_answers_round_id_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_answers
+    ADD CONSTRAINT secret_answers_round_id_user_id_key UNIQUE (round_id, user_id);
+
+--
+-- Name: secret_cards secret_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_cards
+    ADD CONSTRAINT secret_cards_pkey PRIMARY KEY (inline_message_id);
+
+--
+-- Name: secret_matches secret_matches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_matches
+    ADD CONSTRAINT secret_matches_pkey PRIMARY KEY (round_id, pair_key);
+
+--
+-- Name: secret_rounds secret_rounds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_rounds
+    ADD CONSTRAINT secret_rounds_pkey PRIMARY KEY (id);
+
+--
+-- Name: secret_rounds secret_rounds_token_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_rounds
+    ADD CONSTRAINT secret_rounds_token_key UNIQUE (token);
+
+--
 -- Name: security_violations security_violations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20936,6 +22853,13 @@ ALTER TABLE ONLY public.self_promo_sends
 
 ALTER TABLE ONLY public.self_promo_templates
     ADD CONSTRAINT self_promo_templates_pkey PRIMARY KEY (id);
+
+--
+-- Name: seller_public seller_public_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.seller_public
+    ADD CONSTRAINT seller_public_pkey PRIMARY KEY (owner_id);
 
 --
 -- Name: seo_ai_suggestions seo_ai_suggestions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -20999,6 +22923,48 @@ ALTER TABLE ONLY public.smart_tag_rules
 
 ALTER TABLE ONLY public.smm_panels
     ADD CONSTRAINT smm_panels_pkey PRIMARY KEY (id);
+
+--
+-- Name: sp_branches sp_branches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_branches
+    ADD CONSTRAINT sp_branches_pkey PRIMARY KEY (project_id, name);
+
+--
+-- Name: sp_fact_log sp_fact_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_fact_log
+    ADD CONSTRAINT sp_fact_log_pkey PRIMARY KEY (id);
+
+--
+-- Name: sp_facts sp_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_facts
+    ADD CONSTRAINT sp_facts_pkey PRIMARY KEY (project_id, key);
+
+--
+-- Name: sp_projects sp_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_projects
+    ADD CONSTRAINT sp_projects_pkey PRIMARY KEY (id);
+
+--
+-- Name: sp_rejections sp_rejections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_rejections
+    ADD CONSTRAINT sp_rejections_pkey PRIMARY KEY (project_id, ident);
+
+--
+-- Name: sp_versions sp_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_versions
+    ADD CONSTRAINT sp_versions_pkey PRIMARY KEY (id);
 
 --
 -- Name: stars_events stars_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -21725,6 +23691,18 @@ CREATE INDEX bsd_owner_idx ON public.bot_sales_dialogs USING btree (owner_id);
 CREATE INDEX bso_bot_idx ON public.bot_sales_orders USING btree (bot_id);
 
 --
+-- Name: bso_owner_bot_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX bso_owner_bot_created_idx ON public.bot_sales_orders USING btree (owner_id, bot_id, created_at DESC, id DESC);
+
+--
+-- Name: bso_owner_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX bso_owner_created_idx ON public.bot_sales_orders USING btree (owner_id, created_at DESC, id DESC);
+
+--
 -- Name: bso_owner_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -21857,6 +23835,24 @@ CREATE INDEX deal_pacts_contact ON public.deal_pacts USING btree (owner_id, cont
 CREATE INDEX deal_pacts_owner_agreed ON public.deal_pacts USING btree (owner_id) WHERE (status = 'agreed'::text);
 
 --
+-- Name: geo_project_events_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX geo_project_events_project ON public.geo_project_events USING btree (project_id, id DESC);
+
+--
+-- Name: geo_project_plans_one_approval; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX geo_project_plans_one_approval ON public.geo_project_plans USING btree (project_id) WHERE (status = 'approved'::text);
+
+--
+-- Name: geo_project_plans_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX geo_project_plans_project ON public.geo_project_plans USING btree (project_id, id DESC);
+
+--
 -- Name: ghost_action_log_executed_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -21941,6 +23937,12 @@ CREATE INDEX idx_abuse_reports_dup ON public.abuse_reports USING btree (owner_id
 CREATE INDEX idx_abuse_reports_owner ON public.abuse_reports USING btree (owner_id, created_at DESC);
 
 --
+-- Name: idx_account_business_bot_alert; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_account_business_bot_alert ON public.account_business_bot USING btree (account_id) WHERE (alert IS NOT NULL);
+
+--
 -- Name: idx_account_business_bot_conn; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -21951,6 +23953,18 @@ CREATE INDEX idx_account_business_bot_conn ON public.account_business_bot USING 
 --
 
 CREATE INDEX idx_account_business_bot_retry ON public.account_business_bot USING btree (retry_at) WHERE (retry_at IS NOT NULL);
+
+--
+-- Name: idx_account_dropouts_one_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_account_dropouts_one_open ON public.account_dropouts USING btree (account_id) WHERE (notified_at IS NULL);
+
+--
+-- Name: idx_account_dropouts_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_account_dropouts_pending ON public.account_dropouts USING btree (owner_id, detected_at DESC) WHERE (notified_at IS NULL);
 
 --
 -- Name: idx_account_pace_events_acc_at; Type: INDEX; Schema: public; Owner: -
@@ -22367,6 +24381,12 @@ CREATE INDEX idx_bot_users_bot_first_seen ON public.bot_users USING btree (bot_i
 CREATE INDEX idx_bot_users_bot_id ON public.bot_users USING btree (bot_id);
 
 --
+-- Name: idx_bot_users_bot_last_seen; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_bot_users_bot_last_seen ON public.bot_users USING btree (bot_id, last_seen DESC NULLS LAST, user_id);
+
+--
 -- Name: idx_bot_users_phone; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -22559,6 +24579,36 @@ CREATE INDEX idx_cb_brain_pending ON public.cb_brain_messages USING btree (commu
 CREATE INDEX idx_cb_communities_chat ON public.cb_communities USING btree (tg_chat_id);
 
 --
+-- Name: idx_cb_connects_broker; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_connects_broker ON public.cb_connects USING btree (community_id, broker_tg, created_at DESC);
+
+--
+-- Name: idx_cb_core_access_until; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_core_access_until ON public.cb_core_access USING btree (until) WHERE (removed_at IS NULL);
+
+--
+-- Name: idx_cb_core_charges_comm; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_core_charges_comm ON public.cb_core_charges USING btree (community_id, created_at DESC);
+
+--
+-- Name: idx_cb_core_invites_link; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_core_invites_link ON public.cb_core_invites USING btree (link);
+
+--
+-- Name: idx_cb_core_referrals_inviter; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_core_referrals_inviter ON public.cb_core_referrals USING btree (community_id, inviter_tg);
+
+--
 -- Name: idx_cb_create_receipts_owner; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -22611,6 +24661,12 @@ CREATE INDEX idx_cb_members_spec ON public.cb_members USING btree (community_id,
 --
 
 CREATE INDEX idx_cb_mod_log_comm ON public.cb_mod_log USING btree (community_id, created_at DESC);
+
+--
+-- Name: idx_cb_open_questions_list; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_open_questions_list ON public.cb_open_questions USING btree (community_id, status, created_at DESC);
 
 --
 -- Name: idx_cb_order_events; Type: INDEX; Schema: public; Owner: -
@@ -22689,6 +24745,30 @@ CREATE INDEX idx_change_events_keyword ON public.search_change_events USING btre
 --
 
 CREATE INDEX idx_change_events_pending ON public.search_change_events USING btree (confirmed, occurred_at) WHERE (confirmed = false);
+
+--
+-- Name: idx_channel_checkups_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_channel_checkups_created ON public.channel_checkups USING btree (created_at);
+
+--
+-- Name: idx_channel_checkups_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_channel_checkups_pending ON public.channel_checkups USING btree (next_try_at) WHERE (posts_status = 'pending'::text);
+
+--
+-- Name: idx_channel_checkups_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_channel_checkups_user ON public.channel_checkups USING btree (user_id, created_at DESC);
+
+--
+-- Name: idx_channel_checkups_waiting; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_channel_checkups_waiting ON public.channel_checkups USING btree (wants_admin_at) WHERE ((wants_admin_at IS NOT NULL) AND (installed_at IS NULL));
 
 --
 -- Name: idx_channel_identity_history_owner; Type: INDEX; Schema: public; Owner: -
@@ -23097,6 +25177,18 @@ CREATE INDEX idx_device_pairings_fp ON public.device_pairings USING btree (token
 --
 
 CREATE INDEX idx_device_pairings_owner ON public.device_pairings USING btree (owner_id);
+
+--
+-- Name: idx_direct_invite_contracts_intent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_direct_invite_contracts_intent ON public.direct_invite_contracts USING btree (owner_id, intent_key, id DESC);
+
+--
+-- Name: idx_direct_invite_contracts_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_direct_invite_contracts_owner ON public.direct_invite_contracts USING btree (owner_id, id DESC);
 
 --
 -- Name: idx_discovered_bots_owner; Type: INDEX; Schema: public; Owner: -
@@ -24695,6 +26787,12 @@ CREATE INDEX idx_referrals_bot_referrer ON public.referrals USING btree (bot_id,
 CREATE INDEX idx_reg_check_cache_checked_at ON public.reg_check_cache USING btree (checked_at DESC);
 
 --
+-- Name: idx_reg_check_views_owner_time; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_reg_check_views_owner_time ON public.reg_check_views USING btree (owner_id, checked_at DESC);
+
+--
 -- Name: idx_rehab_events_acc; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -24761,10 +26859,40 @@ CREATE INDEX idx_restriction_events_owner ON public.restriction_events USING btr
 CREATE INDEX idx_restriction_events_owner_recent ON public.restriction_events USING btree (owner_id, created_at DESC) WHERE (severity = ANY (ARRAY['critical'::text, 'warning'::text]));
 
 --
+-- Name: idx_rl_drafts_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_rl_drafts_owner ON public.rl_drafts USING btree (owner_id, updated_at DESC);
+
+--
+-- Name: idx_rl_drafts_ready; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_rl_drafts_ready ON public.rl_drafts USING btree (ref, publish_after) WHERE (status = 'approved'::text);
+
+--
+-- Name: idx_rl_fact_events_resource; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_rl_fact_events_resource ON public.rl_fact_events USING btree (owner_id, origin, ref, id DESC);
+
+--
+-- Name: idx_rl_requests_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_rl_requests_due ON public.rl_requests USING btree (owner_id, not_before) WHERE (status = ANY (ARRAY['pending'::text, 'running'::text]));
+
+--
 -- Name: idx_routing_log_from_bot; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_routing_log_from_bot ON public.routing_log USING btree (from_bot_id, created_at);
+
+--
+-- Name: idx_sales_gift_waiting; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sales_gift_waiting ON public.sales_gift_claims USING btree (bot_id, recipient_id) WHERE ((claimed_at IS NOT NULL) AND (done_at IS NULL));
 
 --
 -- Name: idx_sales_team_invites_owner; Type: INDEX; Schema: public; Owner: -
@@ -24975,6 +27103,36 @@ CREATE INDEX idx_snapshots_keyword_time ON public.search_snapshots USING btree (
 --
 
 CREATE INDEX idx_snapshots_run ON public.search_snapshots USING btree (run_id);
+
+--
+-- Name: idx_sp_branches_head; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sp_branches_head ON public.sp_branches USING btree (head_id);
+
+--
+-- Name: idx_sp_fact_log; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sp_fact_log ON public.sp_fact_log USING btree (project_id, key, id DESC);
+
+--
+-- Name: idx_sp_projects_community; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sp_projects_community ON public.sp_projects USING btree (community_id) WHERE (community_id IS NOT NULL);
+
+--
+-- Name: idx_sp_projects_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sp_projects_owner ON public.sp_projects USING btree (owner_id, status, updated_at DESC);
+
+--
+-- Name: idx_sp_versions_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sp_versions_project ON public.sp_versions USING btree (project_id, id DESC);
 
 --
 -- Name: idx_stars_events_exp; Type: INDEX; Schema: public; Owner: -
@@ -25287,6 +27445,12 @@ CREATE INDEX idx_uc_favorite ON public.unified_contacts USING btree (owner_id, i
 --
 
 CREATE INDEX idx_uc_owner ON public.unified_contacts USING btree (owner_id);
+
+--
+-- Name: idx_uc_owner_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_uc_owner_name ON public.unified_contacts USING btree (owner_id, first_name, id);
 
 --
 -- Name: idx_uc_phone; Type: INDEX; Schema: public; Owner: -
@@ -25991,6 +28155,12 @@ CREATE INDEX op_telemetry_created_idx ON public.op_telemetry USING btree (create
 CREATE INDEX op_telemetry_type_idx ON public.op_telemetry USING btree (op_type, created_at DESC);
 
 --
+-- Name: operation_queue_geo_sync; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX operation_queue_geo_sync ON public.operation_queue USING btree (owner_id, id DESC) WHERE (op_type = 'geo_sync'::text);
+
+--
 -- Name: payout_requests_user_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -26025,6 +28195,60 @@ CREATE INDEX promo_orders_owner_idx ON public.promo_orders USING btree (owner_id
 --
 
 CREATE INDEX promo_orders_status_idx ON public.promo_orders USING btree (status);
+
+--
+-- Name: sales_group_cards_group; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sales_group_cards_group ON public.sales_group_cards USING btree (group_id);
+
+--
+-- Name: sales_groups_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sales_groups_open ON public.sales_groups USING btree (closes_at) WHERE (settled_at IS NULL);
+
+--
+-- Name: sales_groups_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sales_groups_owner ON public.sales_groups USING btree (owner_id, created_at);
+
+--
+-- Name: sales_product_cards_product; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sales_product_cards_product ON public.sales_product_cards USING btree (product_id);
+
+--
+-- Name: sales_shops_sync; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sales_shops_sync ON public.sales_shops USING btree (next_sync_at) WHERE (channel <> ''::text);
+
+--
+-- Name: sales_wallet_moves_who; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sales_wallet_moves_who ON public.sales_wallet_moves USING btree (bot_id, chat_id);
+
+--
+-- Name: secret_cards_round; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX secret_cards_round ON public.secret_cards USING btree (round_id);
+
+--
+-- Name: secret_rounds_creator; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX secret_rounds_creator ON public.secret_rounds USING btree (creator_id, created_at);
+
+--
+-- Name: secret_rounds_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX secret_rounds_open ON public.secret_rounds USING btree (closes_at) WHERE (status = 'open'::text);
 
 --
 -- Name: self_promo_runs_user_idx; Type: INDEX; Schema: public; Owner: -
@@ -26073,6 +28297,24 @@ CREATE UNIQUE INDEX uq_cb_agent_actions_dedup ON public.cb_agent_actions USING b
 --
 
 CREATE UNIQUE INDEX uq_cb_ai_drafts_dedup ON public.cb_ai_drafts USING btree (community_id, dedup_key) WHERE (dedup_key IS NOT NULL);
+
+--
+-- Name: uq_cb_connects_pair; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_cb_connects_pair ON public.cb_connects USING btree (community_id, a_tg, b_tg) WHERE (status = ANY (ARRAY['pending'::text, 'accepted'::text]));
+
+--
+-- Name: uq_cb_core_invoices_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_cb_core_invoices_open ON public.cb_core_invoices USING btree (community_id, tg_user_id) WHERE (status = 'open'::text);
+
+--
+-- Name: uq_cb_core_seats_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_cb_core_seats_live ON public.cb_core_seats USING btree (community_id, tg_user_id) WHERE (revoked_at IS NULL);
 
 --
 -- Name: uq_cb_entities; Type: INDEX; Schema: public; Owner: -
@@ -26165,6 +28407,12 @@ CREATE UNIQUE INDEX uq_payments_card_charge ON public.payments USING btree (tx_h
 CREATE UNIQUE INDEX uq_payments_xtr_charge ON public.payments USING btree (tx_hash) WHERE ((currency = 'XTR'::text) AND (tx_hash IS NOT NULL));
 
 --
+-- Name: uq_rl_requests_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_rl_requests_live ON public.rl_requests USING btree (owner_id, origin, ref, kind) WHERE (status = ANY (ARRAY['pending'::text, 'running'::text]));
+
+--
 -- Name: uq_va_reference_channels; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -26207,6 +28455,12 @@ CREATE TRIGGER instagram_crm_activity_capture AFTER INSERT OR UPDATE ON public.i
 CREATE TRIGGER instagram_crm_activity_immutable BEFORE DELETE OR UPDATE ON public.instagram_crm_activity FOR EACH ROW EXECUTE FUNCTION public.instagram_protect_crm_activity();
 
 --
+-- Name: tg_accounts trg_account_dropout_capture; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_account_dropout_capture AFTER UPDATE OF is_active ON public.tg_accounts FOR EACH ROW EXECUTE FUNCTION public._account_dropout_capture();
+
+--
 -- Name: tg_accounts trg_advance_account_health_state_revision; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -26223,6 +28477,12 @@ CREATE TRIGGER trg_crm_stage_history_contact AFTER INSERT OR UPDATE OF stage, co
 --
 
 CREATE TRIGGER trg_crm_stage_history_deal AFTER INSERT OR UPDATE OF stage ON public.crm_deals FOR EACH ROW EXECUTE FUNCTION public._crm_stage_history_deal();
+
+--
+-- Name: direct_invite_events trg_direct_invite_append_only; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_direct_invite_append_only BEFORE DELETE OR UPDATE ON public.direct_invite_events FOR EACH ROW EXECUTE FUNCTION public.direct_invite_append_only();
 
 --
 -- Name: operation_queue trg_guard_operation_dead_letter_receipt; Type: TRIGGER; Schema: public; Owner: -
@@ -26487,6 +28747,13 @@ ALTER TABLE ONLY public.bot_sales_orders
     ADD CONSTRAINT bot_sales_orders_persona_id_fkey FOREIGN KEY (persona_id) REFERENCES public.bot_sales_personas(id) ON DELETE SET NULL;
 
 --
+-- Name: bot_sales_product_photos bot_sales_product_photos_product_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bot_sales_product_photos
+    ADD CONSTRAINT bot_sales_product_photos_product_id_fkey FOREIGN KEY (product_id) REFERENCES public.bot_sales_products(id) ON DELETE CASCADE;
+
+--
 -- Name: bot_sales_products bot_sales_products_persona_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -26627,6 +28894,104 @@ ALTER TABLE ONLY public.cb_companies
     ADD CONSTRAINT cb_companies_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
 
 --
+-- Name: cb_connects cb_connects_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_connects
+    ADD CONSTRAINT cb_connects_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_access cb_core_access_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_access
+    ADD CONSTRAINT cb_core_access_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_activity cb_core_activity_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_activity
+    ADD CONSTRAINT cb_core_activity_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_charges cb_core_charges_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_charges
+    ADD CONSTRAINT cb_core_charges_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_charges cb_core_charges_invoice_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_charges
+    ADD CONSTRAINT cb_core_charges_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.cb_core_invoices(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_invites cb_core_invites_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_invites
+    ADD CONSTRAINT cb_core_invites_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_invoices cb_core_invoices_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_invoices
+    ADD CONSTRAINT cb_core_invoices_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_newcomers cb_core_newcomers_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_newcomers
+    ADD CONSTRAINT cb_core_newcomers_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_referrals cb_core_referrals_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_referrals
+    ADD CONSTRAINT cb_core_referrals_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_returnees cb_core_returnees_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_returnees
+    ADD CONSTRAINT cb_core_returnees_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_seats cb_core_seats_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_seats
+    ADD CONSTRAINT cb_core_seats_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_settings cb_core_settings_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_settings
+    ADD CONSTRAINT cb_core_settings_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_statuses cb_core_statuses_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_statuses
+    ADD CONSTRAINT cb_core_statuses_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_core_tags cb_core_tags_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_core_tags
+    ADD CONSTRAINT cb_core_tags_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
 -- Name: cb_deploy_items cb_deploy_items_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -26746,6 +29111,13 @@ ALTER TABLE ONLY public.cb_mod_log
     ADD CONSTRAINT cb_mod_log_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
 
 --
+-- Name: cb_open_questions cb_open_questions_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_open_questions
+    ADD CONSTRAINT cb_open_questions_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
 -- Name: cb_order_events cb_order_events_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -26765,6 +29137,20 @@ ALTER TABLE ONLY public.cb_orders
 
 ALTER TABLE ONLY public.cb_orders
     ADD CONSTRAINT cb_orders_listing_id_fkey FOREIGN KEY (listing_id) REFERENCES public.cb_listings(id) ON DELETE SET NULL;
+
+--
+-- Name: cb_question_answers cb_question_answers_question_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_question_answers
+    ADD CONSTRAINT cb_question_answers_question_id_fkey FOREIGN KEY (question_id) REFERENCES public.cb_open_questions(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_question_visits cb_question_visits_question_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_question_visits
+    ADD CONSTRAINT cb_question_visits_question_id_fkey FOREIGN KEY (question_id) REFERENCES public.cb_open_questions(id) ON DELETE CASCADE;
 
 --
 -- Name: cb_reputation_events cb_reputation_events_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -27040,6 +29426,13 @@ ALTER TABLE ONLY public.deep_link_visits
     ADD CONSTRAINT deep_link_visits_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.bot_deep_links(id) ON DELETE CASCADE;
 
 --
+-- Name: direct_invite_events direct_invite_events_contract_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.direct_invite_events
+    ADD CONSTRAINT direct_invite_events_contract_id_fkey FOREIGN KEY (contract_id) REFERENCES public.direct_invite_contracts(id) ON DELETE CASCADE;
+
+--
 -- Name: dm_campaign_log dm_campaign_log_campaign_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -27206,6 +29599,34 @@ ALTER TABLE ONLY public.funnels
 
 ALTER TABLE ONLY public.geo_channel_series
     ADD CONSTRAINT geo_channel_series_anchor_id_fkey FOREIGN KEY (anchor_id) REFERENCES public.global_presence_plans(id) ON DELETE CASCADE;
+
+--
+-- Name: geo_project_bindings geo_project_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_bindings
+    ADD CONSTRAINT geo_project_bindings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.geo_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: geo_project_events geo_project_events_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_events
+    ADD CONSTRAINT geo_project_events_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.geo_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: geo_project_plans geo_project_plans_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_plans
+    ADD CONSTRAINT geo_project_plans_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.geo_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: geo_project_versions geo_project_versions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.geo_project_versions
+    ADD CONSTRAINT geo_project_versions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.geo_projects(id) ON DELETE CASCADE;
 
 --
 -- Name: ghost_action_log ghost_action_log_ghost_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -27705,6 +30126,20 @@ ALTER TABLE ONLY public.restriction_events
     ADD CONSTRAINT restriction_events_bot_id_fkey FOREIGN KEY (bot_id) REFERENCES public.managed_bots(bot_id) ON DELETE SET NULL;
 
 --
+-- Name: rl_draft_versions rl_draft_versions_draft_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_draft_versions
+    ADD CONSTRAINT rl_draft_versions_draft_id_fkey FOREIGN KEY (draft_id) REFERENCES public.rl_drafts(id) ON DELETE CASCADE;
+
+--
+-- Name: rl_drafts rl_drafts_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rl_drafts
+    ADD CONSTRAINT rl_drafts_ref_fkey FOREIGN KEY (ref) REFERENCES public.farm_resources(id) ON DELETE CASCADE;
+
+--
 -- Name: routing_rules routing_rules_source_bot_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -27717,6 +30152,55 @@ ALTER TABLE ONLY public.routing_rules
 
 ALTER TABLE ONLY public.routing_rules
     ADD CONSTRAINT routing_rules_target_bot_id_fkey FOREIGN KEY (target_bot_id) REFERENCES public.managed_bots(bot_id) ON DELETE CASCADE;
+
+--
+-- Name: sales_gift_claims sales_gift_claims_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_gift_claims
+    ADD CONSTRAINT sales_gift_claims_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.bot_sales_orders(id) ON DELETE CASCADE;
+
+--
+-- Name: sales_group_cards sales_group_cards_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_group_cards
+    ADD CONSTRAINT sales_group_cards_group_id_fkey FOREIGN KEY (group_id) REFERENCES public.sales_groups(id) ON DELETE CASCADE;
+
+--
+-- Name: sales_group_members sales_group_members_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_group_members
+    ADD CONSTRAINT sales_group_members_group_id_fkey FOREIGN KEY (group_id) REFERENCES public.sales_groups(id) ON DELETE CASCADE;
+
+--
+-- Name: sales_groups sales_groups_persona_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_groups
+    ADD CONSTRAINT sales_groups_persona_id_fkey FOREIGN KEY (persona_id) REFERENCES public.bot_sales_personas(id) ON DELETE CASCADE;
+
+--
+-- Name: sales_product_cards sales_product_cards_product_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_product_cards
+    ADD CONSTRAINT sales_product_cards_product_id_fkey FOREIGN KEY (product_id) REFERENCES public.bot_sales_products(id) ON DELETE CASCADE;
+
+--
+-- Name: sales_shops sales_shops_persona_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_shops
+    ADD CONSTRAINT sales_shops_persona_id_fkey FOREIGN KEY (persona_id) REFERENCES public.bot_sales_personas(id) ON DELETE CASCADE;
+
+--
+-- Name: sales_wallet_moves sales_wallet_moves_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sales_wallet_moves
+    ADD CONSTRAINT sales_wallet_moves_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.bot_sales_orders(id) ON DELETE CASCADE;
 
 --
 -- Name: scheduled_broadcasts scheduled_broadcasts_bot_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -27768,6 +30252,27 @@ ALTER TABLE ONLY public.search_snapshots
     ADD CONSTRAINT search_snapshots_keyword_id_fkey FOREIGN KEY (keyword_id) REFERENCES public.tracked_keywords(id) ON DELETE CASCADE;
 
 --
+-- Name: secret_answers secret_answers_round_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_answers
+    ADD CONSTRAINT secret_answers_round_id_fkey FOREIGN KEY (round_id) REFERENCES public.secret_rounds(id) ON DELETE CASCADE;
+
+--
+-- Name: secret_cards secret_cards_round_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_cards
+    ADD CONSTRAINT secret_cards_round_id_fkey FOREIGN KEY (round_id) REFERENCES public.secret_rounds(id) ON DELETE CASCADE;
+
+--
+-- Name: secret_matches secret_matches_round_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.secret_matches
+    ADD CONSTRAINT secret_matches_round_id_fkey FOREIGN KEY (round_id) REFERENCES public.secret_rounds(id) ON DELETE CASCADE;
+
+--
 -- Name: self_promo_launches self_promo_launches_campaign_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -27787,6 +30292,55 @@ ALTER TABLE ONLY public.self_promo_runs
 
 ALTER TABLE ONLY public.self_promo_sends
     ADD CONSTRAINT self_promo_sends_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES public.self_promo_campaigns(id) ON DELETE CASCADE;
+
+--
+-- Name: sp_branches sp_branches_head_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_branches
+    ADD CONSTRAINT sp_branches_head_id_fkey FOREIGN KEY (head_id) REFERENCES public.sp_versions(id) ON DELETE CASCADE;
+
+--
+-- Name: sp_branches sp_branches_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_branches
+    ADD CONSTRAINT sp_branches_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.sp_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: sp_fact_log sp_fact_log_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_fact_log
+    ADD CONSTRAINT sp_fact_log_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.sp_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: sp_facts sp_facts_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_facts
+    ADD CONSTRAINT sp_facts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.sp_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: sp_projects sp_projects_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_projects
+    ADD CONSTRAINT sp_projects_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE SET NULL;
+
+--
+-- Name: sp_rejections sp_rejections_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_rejections
+    ADD CONSTRAINT sp_rejections_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.sp_projects(id) ON DELETE CASCADE;
+
+--
+-- Name: sp_versions sp_versions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sp_versions
+    ADD CONSTRAINT sp_versions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.sp_projects(id) ON DELETE CASCADE;
 
 --
 -- Name: stars_events stars_events_experiment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

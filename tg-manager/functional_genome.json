@@ -14,6 +14,10 @@
    "kind": "bot_command",
    "title": "/ad_intel"
   },
+  "bot_cmd:/add": {
+   "kind": "bot_command",
+   "title": "/add"
+  },
   "bot_cmd:/admin": {
    "kind": "bot_command",
    "title": "/admin"
@@ -182,6 +186,10 @@
    "kind": "bot_command",
    "title": "/level"
   },
+  "bot_cmd:/list": {
+   "kind": "bot_command",
+   "title": "/list"
+  },
   "bot_cmd:/match": {
    "kind": "bot_command",
    "title": "/match"
@@ -305,6 +313,10 @@
   "bot_cmd:/seller": {
    "kind": "bot_command",
    "title": "/seller"
+  },
+  "bot_cmd:/shelf": {
+   "kind": "bot_command",
+   "title": "/shelf"
   },
   "bot_cmd:/shop": {
    "kind": "bot_command",
@@ -2068,6 +2080,7 @@
     "/api/miniapp/bot",
     "/api/miniapp/mirror",
     "/api/miniapp/money_settings",
+    "/api/miniapp/sales/persona",
     "/api/miniapp/settings"
    ]
   },

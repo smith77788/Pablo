@@ -289,6 +289,7 @@ GET /api/miniapp/direct_invites
 GET /api/miniapp/direct_invites/channels
 GET /api/miniapp/direct_invites/waiting
 GET /api/miniapp/direct_invites/{invite_id}
+GET /api/miniapp/discovery/words
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/report
 GET /api/miniapp/dm_campaigns
@@ -870,6 +871,7 @@ HEAD /api/miniapp/direct_invites
 HEAD /api/miniapp/direct_invites/channels
 HEAD /api/miniapp/direct_invites/waiting
 HEAD /api/miniapp/direct_invites/{invite_id}
+HEAD /api/miniapp/discovery/words
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
 HEAD /api/miniapp/dm_campaigns
@@ -1510,11 +1512,13 @@ POST /api/miniapp/direct_invites/compile
 POST /api/miniapp/direct_invites/run
 POST /api/miniapp/direct_invites/{invite_id}/repeat
 POST /api/miniapp/direct_invites/{invite_id}/withdraw
+POST /api/miniapp/discovery/word
 POST /api/miniapp/dm/adhoc_send
 POST /api/miniapp/dm/preview
 POST /api/miniapp/dm_campaign/{campaign_id}/launch
 POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
+POST /api/miniapp/door_moves/outcome
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/alerts_snooze
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover

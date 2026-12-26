@@ -651,6 +651,12 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # ожидания текста — раньше общих обработчиков текста.
     from bot.handlers import buyer_errand as buyer_errand_handler
     dp.include_router(buyer_errand_handler.router)
+    # Общий список покупок семьи: /list, /add и «+ молоко» в группе.
+    from bot.handlers import family_list as family_list_handler
+    dp.include_router(family_list_handler.router)
+    # Каталог по фото полки: /shelf, фото витрины и цены голосом.
+    from bot.handlers import shelf_catalog as shelf_catalog_handler
+    dp.include_router(shelf_catalog_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -726,6 +732,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # чтобы системные сообщения/команды модерации обрабатывались первыми; когда
     # чат не под охраной, хендлер поднимает SkipHandler и апдейт идёт дальше.
     dp.include_router(chat_guard_handler.router)
+    # Кнопки поста «Модератор активирован» (GuardCb wset/wpanel/wrights).
+    from bot.handlers import chat_guard_activation as chat_guard_activation_handler
+    dp.include_router(chat_guard_activation_handler.router)
     # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     # Ядро сообщества — раньше общих команд и заявок: чего не обслуживает, отдаёт дальше.
@@ -1634,6 +1643,18 @@ async def main() -> None:
         # (services/buyer_errand).
         from services import buyer_errand as _buyer_errand
         _spawn(_resilient("buyer_errand", _buyer_errand.run, pool, bot))
+        # Общий список покупок: к пунктам сами подбираются продавцы сети
+        # (services/family_list).
+        from services import family_list as _family_list
+        _spawn(_resilient("family_list", _family_list.run, pool, bot))
+        # Карта спроса сети: новым продавцам — что искали и не нашли
+        # (services/demand_map).
+        from services import demand_map as _demand_map
+        _spawn(_resilient("demand_map", _demand_map.run, pool, bot))
+        # Вечерняя распродажа остатков: предложение тем, кто сам искал
+        # (services/evening_sale).
+        from services import evening_sale as _evening_sale
+        _spawn(_resilient("evening_sale", _evening_sale.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
