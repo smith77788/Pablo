@@ -108,6 +108,13 @@ def test_milestone_once_and_only_highest(pool, core, community):  # noqa: F811
     assert len(api.of("sendMessage")) == 1 and "2 из 4" in api.of("sendMessage")[0]["text"]
 
 
+@pytest.fixture(autouse=True)
+def _stars_on(monkeypatch):
+    """Наборы ниже идут через поток оплаты звёздами: он за рубильником
+    services/stars_payments (по умолчанию выключен)."""
+    monkeypatch.setenv("STARS_PAYMENTS_ENABLED", "1")
+
+
 @pytest.fixture
 def gate(pool, core, community, monkeypatch):  # noqa: F811
     """Заявка через настоящий обработчик бота."""

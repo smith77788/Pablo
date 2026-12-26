@@ -1012,6 +1012,8 @@ async def cb_admin(
     elif action == "delete_ask":
         await callback.message.edit_text(
             "🗑 <b>Удалить все данные пользователя</b>\n\n"
+            "Будут стёрты его аккаунты, боты, аудитории, рассылки и архив Хранилища — "
+            "как по /delete_my_data. Останутся платежи, подписки и журнал админ-действий.\n\n"
             "⚠️ Это действие необратимо! Отправьте Telegram ID:",
             parse_mode="HTML",
             reply_markup=_back_kb(),
@@ -2535,38 +2537,14 @@ async def handle_admin_message(
         except ValueError:
             await message.answer("❌ Нужен числовой ID пользователя, например 123456789. Отправьте ещё раз.", reply_markup=_admin_main_kb())
         else:
+            # Полное удаление, как /delete_my_data: services/owner_data.admin_delete.
+            from services import owner_data
             try:
-                bot_ids = await pool.fetch(
-                    "SELECT bot_id FROM managed_bots WHERE added_by=$1", uid
-                )
-                for b in bot_ids:
-                    try:
-                        await pool.execute(
-                            "DELETE FROM managed_bots WHERE bot_id=$1", b["bot_id"]
-                        )
-                    except Exception:
-                        log_exc_swallow(log, "delete managed_bot failed", user_id=uid)
-                try:
-                    await pool.execute("DELETE FROM subscriptions WHERE user_id=$1", uid)
-                except Exception:
-                    log_exc_swallow(log, "delete subscriptions failed", user_id=uid)
-                try:
-                    await pool.execute("DELETE FROM payments WHERE user_id=$1", uid)
-                except Exception:
-                    log_exc_swallow(log, "delete payments failed", user_id=uid)
-                await message.answer(
-                    f"🗑 Данные пользователя <code>{uid}</code> удалены "
-                    f"({len(bot_ids)} ботов).",
-                    parse_mode="HTML",
-                    reply_markup=_admin_main_kb(),
-                )
+                reply = await owner_data.admin_delete(pool, uid, message.from_user.id)
             except Exception as e:
-                log.warning("delete_user fetch failed: %s", e)
-                await message.answer(
-                    f"❌ Ошибка БД: <code>{owner_error(e)}</code>",
-                    parse_mode="HTML",
-                    reply_markup=_admin_main_kb(),
-                )
+                log.warning("delete_user failed: %s", type(e).__name__)
+                reply = f"❌ Не удалось подтвердить удаление: <code>{owner_error(e)}</code>"
+            await message.answer(reply, parse_mode="HTML", reply_markup=_admin_main_kb())
 
     elif state == "grant":
         try:

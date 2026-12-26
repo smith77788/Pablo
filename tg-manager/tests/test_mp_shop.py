@@ -27,6 +27,10 @@ def _switches(monkeypatch):
     monkeypatch.setitem(platform_switches._STATE, "pool", None)
     monkeypatch.delenv(S.SALES_SWITCH, raising=False)
     monkeypatch.delenv(S.PAYOUTS_SWITCH, raising=False)
+    # Наборы ниже проверяют поток оплаты звёздами: он сохранён за рубильником
+    # (services/stars_payments.py), по умолчанию выключенным. USDT — отдельно,
+    # tests/test_usdt_checkout*.py.
+    monkeypatch.setenv("STARS_PAYMENTS_ENABLED", "1")
     yield
     platform_switches._OVERRIDE.clear()
 

@@ -689,12 +689,15 @@ function _mpV() {
     if (b.own) buy = '<div style="font-size:var(--fs-sm);color:var(--hint)">Это ваша услуга — так её видят покупатели.</div>';
     else if (hi < 1) buy = '<div style="font-size:var(--fs-md);color:var(--orange)">Сейчас нет в наличии. Добавьте в избранное — так будет проще вернуться.</div>';
     else {
-      const ready = b.sales_on && ((b.stars_on && stars > 0) || Number(b.credit_cents) >= total);
+      // Основная оплата — перевод USDT (TRC-20); звёзды — только если площадка их включила.
+      const how = b.usdt_on ? 'usdt' : (b.stars_on && stars > 0 ? 'stars' : (Number(b.credit_cents) >= total ? 'credit' : ''));
+      const ready = b.sales_on && !!how;
       buy = `<div style="display:flex;gap:8px">
           <button class="btn btn-s" style="flex:1" onclick="_mpV().mpAddToCart()">🛒 В корзину</button>
-          <button class="btn btn-p" style="flex:1" ${ready ? '' : 'disabled'} onclick="_mpV().mpBuyNow()">${ready ? 'Купить сейчас' : 'Скоро в продаже'}</button>
+          <button class="btn btn-p" style="flex:1" ${ready ? '' : 'disabled'} onclick="_mpV().mpBuyNow('${how}')">${ready ? 'Купить сейчас' : 'Скоро в продаже'}</button>
         </div>`
-        + (ready && stars ? `<div style="font-size:var(--fs-sm);color:var(--hint);text-align:right">${esc(mpStars(stars))} звёздами Telegram</div>` : '')
+        + (ready && how === 'usdt' ? `<div style="font-size:var(--fs-sm);color:var(--hint);text-align:right">${esc(mpPrice(total, 'USD', ''))} в USDT, сеть TRC-20</div>` : '')
+        + (ready && how === 'stars' ? `<div style="font-size:var(--fs-sm);color:var(--hint);text-align:right">${esc(mpStars(stars))} звёздами Telegram</div>` : '')
         + (b.test_allowed ? `<button class="btn btn-s" style="width:100%" onclick="_mpV().mpBuyNow('test')">🧪 Тестовая покупка (без денег)</button>` : '');
     }
     const form = fields.map((f, i) => `<input id="mpF${i}" class="inp" maxlength="500" placeholder="${esc(f.name + (f.required ? ' *' : ' (необязательно)'))}">`).join('')
@@ -794,13 +797,13 @@ function _mpV() {
     let h = `<div class="card" style="margin:12px 16px;padding:14px;display:flex;flex-direction:column;gap:6px">
       <div style="font-weight:700">${esc(mpOrderIco(o.status))} Заказ №${num(o.id)} — ${esc(o.status_ru || '')}</div>
       <div>${esc(String(o.title || ''))} × ${num(o.qty)} · ${esc(mpPrice(o.role === 'provider' ? o.provider_cents : o.total_cents, 'USD', ''))}</div>
-      <div style="font-size:var(--fs-sm);color:var(--hint)">${esc([o.provider_name, o.pay_method === 'test' ? '🧪 тестовая покупка' : (o.pay_amount ? mpStars(o.pay_amount) : ''),
+      <div style="font-size:var(--fs-sm);color:var(--hint)">${esc([o.provider_name, o.pay_method === 'test' ? '🧪 тестовая покупка' : (o.pay_method === 'usdt' ? 'USDT' : (o.pay_amount ? mpStars(o.pay_amount) : '')),
         o.created_at ? ago(o.created_at) : ''].filter(Boolean).join(' · '))}</div>
       ${o.status === 'delivered' && o.release_at ? `<div style="font-size:var(--fs-sm);color:var(--hint)">Если что-то не так, откройте спор до ${esc(dt(o.release_at))}. Потом заказ закроется сам.</div>` : ''}
       ${o.dispute_reason ? `<div style="font-size:var(--fs-sm);color:var(--orange)">Спор: ${esc(String(o.dispute_reason))}</div>` : ''}
       ${o.overdue ? `<div style="font-size:var(--fs-sm);color:var(--orange)">⏰ Срок выдачи (${num(o.sla_hours)} ч) прошёл.${o.role === 'buyer' ? ' Можно написать поставщику или открыть спор.' : ' Покупатель может открыть спор.'}</div>` : ''}
       ${Object.keys(o.params || {}).map(k => `<div style="font-size:var(--fs-md)"><span style="color:var(--hint)">${esc(k)}:</span> ${esc(String(o.params[k]))}</div>`).join('')}
-    </div>`;
+    </div>` + _mpUsdtBlock(o);
     if (items.length || o.delivery) {
       h += '<div class="sec">Выдано</div><div class="lst">'
         + items.map((x, i) => `<div class="li"><div class="li-body"><code style="word-break:break-all">${esc(String(x))}</code></div>
@@ -1005,7 +1008,9 @@ function _mpV() {
     if (!c.sales_on && !c.test_allowed) pay = '<div style="font-size:var(--fs-md);color:var(--hint)">Покупки скоро откроются — корзина сохранится.</div>';
     else if (!ok) pay = '<div style="font-size:var(--fs-md);color:var(--orange)">Уберите недоступные услуги, чтобы оплатить.</div>';
     else {
-      if (c.sales_on && c.stars_on && stars > 0) pay += `<button class="btn btn-p" style="width:100%" onclick="_mpV().mpCartPay('stars')">Оплатить ${esc(mpStars(stars))}</button>`;
+      if (c.sales_on && c.usdt_on) pay += `<button class="btn btn-p" style="width:100%" onclick="_mpV().mpCartPay('usdt')">Оплатить ${esc(mpPrice(total, 'USD', ''))} в USDT</button>`;
+      if (c.sales_on && c.stars_on && stars > 0) pay += `<button class="btn ${c.usdt_on ? 'btn-s' : 'btn-p'}" style="width:100%;margin-top:8px" onclick="_mpV().mpCartPay('stars')">Оплатить ${esc(mpStars(stars))}</button>`;
+      if (c.sales_on && !c.usdt_on && !(c.stars_on && stars > 0) && credit < total) pay += '<div style="font-size:var(--fs-md);color:var(--hint)">Оплата сейчас недоступна: площадка ещё не подключила кошелёк USDT. Корзина сохранится.</div>';
       if (c.sales_on && credit >= total) pay += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="_mpV().mpCartPay('credit')">💰 Оплатить с баланса магазина</button>`;
       if (c.test_allowed) pay += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="_mpV().mpCartPay('test')">🧪 Тестовая покупка (без денег)</button>`;
     }
@@ -1096,7 +1101,7 @@ function _mpV() {
 
   async function mpBuyNow(method) {
     const line = _mpItemLine();
-    if (line) await mpCheckout([line], method || 'stars', false);
+    if (line) await mpCheckout([line], method || 'usdt', false);
   }
 
   async function mpCheckout(items, method, fromCart) {
@@ -1111,6 +1116,13 @@ function _mpV() {
       if (ids.length === 1) mpWaitPaid(ids[0], 0);
       else { MPS.item = null; mpTab('orders'); }
     };
+    if (r.usdt) {
+      // Перевод USDT: сумма и кошелёк — на странице заказа, оплата засчитается сама.
+      if (fromCart) mpCartSet([]);
+      toast('💸 Переведите ' + r.usdt.amount + ' USDT — данные в заказе');
+      if (ids.length) mpWaitPaid(ids[0], 0, true);
+      return;
+    }
     if (!r.invoice_url) { toast('✅ Заказ оформлен'); done(); return; }
     const wa = window.Telegram && Telegram.WebApp;
     if (!wa || typeof wa.openInvoice !== 'function') {
@@ -1122,14 +1134,55 @@ function _mpV() {
     });
   }
 
-  async function mpWaitPaid(oid, n) {
+  async function mpWaitPaid(oid, n, usdt) {
     try {
       const d = await api('/api/miniapp/mp/order/' + Number(oid));
-      if ((d.order || {}).status !== 'awaiting_payment' || n >= 10) {
-        MPS.order = d.order; MPS.item = null; MP_TAB = 'orders'; _mpRender(); return;
+      if (usdt || (d.order || {}).status !== 'awaiting_payment' || n >= 10) {
+        MPS.order = d.order; MPS.item = null; MP_TAB = 'orders'; _mpRender();
+        if (usdt) _mpWatchUsdt(Number(oid));
+        return;
       }
     } catch (_) { /* повторим ниже */ }
-    setTimeout(() => mpWaitPaid(oid, n + 1), 1500);
+    setTimeout(() => mpWaitPaid(oid, n + 1, usdt), 1500);
+  }
+
+  // Пока заказ ждёт перевода USDT и открыт на экране, раз в 10 секунд смотрим,
+  // не засчитала ли его автопроверка: человек видит «оплачен» без лишних нажатий.
+  let _mpUsdtTimer = 0;
+  function _mpWatchUsdt(oid) {
+    clearTimeout(_mpUsdtTimer);
+    _mpUsdtTimer = setTimeout(async () => {
+      const o = MPS.order || {};
+      if (Number(o.id) !== oid || o.status !== 'awaiting_payment') return;
+      try {
+        const d = await api('/api/miniapp/mp/order/' + oid);
+        if (Number((MPS.order || {}).id) !== oid) return;
+        if ((d.order || {}).status !== 'awaiting_payment') { MPS.order = d.order; _mpRender(); toast('✅ Оплата получена'); return; }
+      } catch (_) { /* следующая попытка */ }
+      _mpWatchUsdt(oid);
+    }, 10000);
+  }
+
+  function mpCopyPay(what) {
+    const u = (MPS.order || {}).usdt || {};
+    copyText(String(what === 'amount' ? u.amount || '' : u.wallet || ''));
+    toast(what === 'amount' ? '📋 Сумма скопирована' : '📋 Адрес скопирован');
+  }
+
+  function _mpUsdtBlock(o) {
+    const u = o.usdt;
+    if (!u || o.role === 'provider' || !['awaiting_payment', 'expired'].includes(o.status)) return '';
+    const late = o.status === 'expired'
+      ? '<div style="font-size:var(--fs-sm);color:var(--orange)">Срок счёта прошёл. Если вы уже перевели, оплата всё равно засчитается сама.</div>' : '';
+    return `<div class="card" style="margin:12px 16px;padding:14px;display:flex;flex-direction:column;gap:8px">
+      <div style="font-weight:700">💸 Оплата в USDT</div>
+      <div style="display:flex;align-items:center;gap:8px"><div style="flex:1">Сумма: <b>${esc(String(u.amount))} USDT</b></div>
+        <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="_mpV().mpCopyPay('amount')">Копировать</button></div>
+      <div style="display:flex;align-items:center;gap:8px"><code style="flex:1;word-break:break-all">${esc(String(u.wallet))}</code>
+        <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="_mpV().mpCopyPay('wallet')">Копировать</button></div>
+      <div style="font-size:var(--fs-sm);color:var(--hint)">Сеть ${esc(String(u.network || 'TRC-20'))}. Переведите ровно эту сумму, до цента: по ней мы узнаём ваш перевод. Подтверждать ничего не нужно — заказ оплатится сам за пару минут после перевода.</div>
+      ${late}
+    </div>`;
   }
 
   function mpCopyItem(i) {
@@ -1148,7 +1201,7 @@ function _mpV() {
       text = await askPrompt('Что не так с заказом?', { multiline: true });
       if (!text || !String(text).trim()) return;
     } else if (action === 'refund') {
-      if (!await askConfirm('Вернуть покупателю ' + (o.pay_method === 'test' ? 'тестовый заказ' : mpStars(o.pay_amount)) + '? Отменить возврат будет нельзя.')) return;
+      if (!await askConfirm('Вернуть покупателю ' + (o.pay_method === 'test' ? 'тестовый заказ' : (o.pay_method === 'stars' ? mpStars(o.pay_amount) : mpPrice(o.total_cents, 'USD', '') + ' на баланс магазина')) + '? Отменить возврат будет нельзя.')) return;
     } else if (action === 'release') {
       if (!await askConfirm('Закрыть спор и отдать деньги поставщику?')) return;
     } else if (action === 'cancel') {
@@ -1314,5 +1367,5 @@ function _mpV() {
       await mpOpenStock(sid);
     } catch (e) { toast('⚠️ ' + errRu(e, 'Не сохранилось')); }
   }
-  return { _mpCard, _mpItemPage, _mpReviews, _mpOrderRow, _mpOrders, mpOrderFilter, _mpOrderChips, _mpOrderPage, _mpStockPage, _mpAdminShop, _mpRow, _mpHome, _mpShopPage, _mpFav, _mpCart, mpDeliveryRu, mpCatIco, mpOrderIco, mpActRu, mpStars, _mpMaxQty, _mpItemLine, mpQty, mpCartGet, mpCartSet, mpAddToCart, mpBuyNow, mpCheckout, mpWaitPaid, mpCopyItem, mpAct, mpSendMsg, mpReview, mpStockAdd, mpStockClear, mpPayout, mpAdmSwitch, mpAdmSave, mpAdmPayout, mpMeLoad, mpOpenCat, mpFav, mpShare, mpCartDel, mpCartQty, mpCartPay, mpSaveService };
+  return { _mpCard, _mpItemPage, _mpReviews, _mpOrderRow, _mpOrders, mpOrderFilter, _mpOrderChips, _mpOrderPage, _mpStockPage, _mpAdminShop, _mpRow, _mpHome, _mpShopPage, _mpFav, _mpCart, mpDeliveryRu, mpCatIco, mpOrderIco, mpActRu, mpStars, _mpMaxQty, _mpItemLine, mpQty, mpCartGet, mpCartSet, mpAddToCart, mpBuyNow, mpCheckout, mpWaitPaid, mpCopyItem, mpCopyPay, mpAct, mpSendMsg, mpReview, mpStockAdd, mpStockClear, mpPayout, mpAdmSwitch, mpAdmSave, mpAdmPayout, mpMeLoad, mpOpenCat, mpFav, mpShare, mpCartDel, mpCartQty, mpCartPay, mpSaveService };
 }

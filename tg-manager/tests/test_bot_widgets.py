@@ -260,7 +260,7 @@ def test_message_widget_edit_goes_by_chat_and_message(monkeypatch):
 
 
 @pytest.mark.parametrize("desc,code,word", [
-    ("Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED", 400, "только в личку"),
+    ("Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED", 400, "даже в личку"),
     ("Bad Request: INPUT_MEDIA_WIDGET_TOO_LARGE", 400, "4 КБ"),
     ("Bad Request: CHAT_SEND_PHOTOS_FORBIDDEN", 400, "медиа"),
     ("Bad Request: chat not found", 400, "Чат не найден"),
@@ -282,3 +282,19 @@ def test_the_widget_list_shows_templates_without_their_code():
     for t in items:
         assert "html" not in t and t["packed"] > 0 and t["fields"]
     json.dumps(items, ensure_ascii=False)
+
+
+def test_widget_refusal_and_screen_tell_the_owner_that_telegram_closed_widgets():
+    """С 13.11.2026 Telegram отклоняет виджеты обычных ботов и в личке.
+
+    Раньше отказ объяснялся как «только в личку», а экран обещал доставку в
+    личку — владелец искал ошибку у себя, хотя отправка закрыта Telegram."""
+    from pathlib import Path
+
+    text = bw.error_ru({"ok": False, "error_code": 400,
+                        "description": "Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED"})
+    assert "даже в личку" in text and "13" in text
+    assert "только в личку" not in text
+    screen = (Path(__file__).resolve().parents[1] / "mini_app/screens/widgets.js").read_text(
+        encoding="utf-8")
+    assert "не принимает виджеты от обычных ботов, даже в личку" in screen
