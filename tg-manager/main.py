@@ -732,6 +732,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/ad_words).
     from bot.handlers import ad_words as ad_words_handler
     dp.include_router(ad_words_handler.router)
+    # Утренний голос владельца: /morning — спросил голосом, получил цифры
+    # (services/owner_voice).
+    from bot.handlers import owner_voice as owner_voice_handler
+    dp.include_router(owner_voice_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
