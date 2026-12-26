@@ -82,6 +82,10 @@
    "kind": "bot_command",
    "title": "/budget"
   },
+  "bot_cmd:/buyer": {
+   "kind": "bot_command",
+   "title": "/buyer"
+  },
   "bot_cmd:/cancel": {
    "kind": "bot_command",
    "title": "/cancel"

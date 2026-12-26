@@ -716,6 +716,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Цена ошибки ИИ: /aicost — что стоила бы пойманная ошибка (services/ai_cost).
     from bot.handlers import ai_cost as ai_cost_handler
     dp.include_router(ai_cost_handler.router)
+    # Цена живого покупателя: /buyer — цепочка по ссылкам кампаний
+    # (services/live_buyer).
+    from bot.handlers import live_buyer as live_buyer_handler
+    dp.include_router(live_buyer_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
