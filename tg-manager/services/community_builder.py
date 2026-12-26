@@ -1312,6 +1312,9 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                             options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False,
                             publication_send=True)
         elif formatted:
+            if table in ("cb_ai_drafts", "cb_kb_articles"):
+                from services import community_emoji
+                formatted = community_emoji.with_custom_emoji(formatted, await community_emoji.emoji_map(tg))
             msg, used = await _send_formatted(tg, hooks, base, formatted)
         else:
             msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
@@ -1353,8 +1356,9 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                 "summary": "Telegram вернул номер сообщения, но в материале нет записи о публикации"}
     await hooks.progress(1)
     note = ""
-    if formatted and used != formatted[0][1]:
-        note = (" обычной разметкой: Telegram не принял журнальное оформление" if used == "html"
+    # «+emoji» — тот же вид, только со своими эмодзи Infragram.
+    if formatted and used.split("+")[0] != formatted[0][1].split("+")[0]:
+        note = (" обычной разметкой: Telegram не принял журнальное оформление" if used.startswith("html")
                 else " простым текстом: Telegram не принял оформление")
     return {"status": "done", "summary": f"📣 Опубликовано {what}{note}", "ok": 1, "message_id": mid}
 
