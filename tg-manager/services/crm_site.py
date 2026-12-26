@@ -16,11 +16,19 @@
   бота-продавца. Никаких данных клиентов, отзывов или переписки.
 * Весь текст экранируется; страница статическая, без скриптов.
 * Без ИИ.
+
+ВИТРИНА ПОД КАЖДОГО (план CRM, Д2, первая версия). В карточке клиента есть
+личная ссылка на ту же страницу: в ней сначала то, что этот клиент уже брал,
+с пометкой «Вы уже брали». Имени и других данных клиента на странице нет;
+ссылку подписывает сервер, подобрать чужую нельзя. Отправляет ссылку человек.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import logging
+import os
 import re
 import secrets
 from typing import Optional
@@ -62,10 +70,53 @@ ON CONFLICT (owner_id) DO UPDATE
        updated_at = NOW()
 RETURNING slug, published
 """
+# Что клиент уже брал: названия товаров из его заказов за год.
+_TOOK_SQL = """
+SELECT DISTINCT lower(it->>'name') AS name
+  FROM bot_sales_orders o
+  JOIN unified_contacts uc ON uc.owner_id = o.owner_id AND uc.telegram_user_id = o.customer_chat_id
+  CROSS JOIN LATERAL jsonb_array_elements(
+       CASE WHEN jsonb_typeof(o.items) = 'array' THEN o.items ELSE '[]'::jsonb END) it
+ WHERE o.owner_id = $1 AND uc.id = $2::uuid AND o.created_at > NOW() - INTERVAL '365 days'
+ LIMIT 100
+"""
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
 _LINK_SQL = """
 INSERT INTO bot_deep_links (bot_id, name, start_param) VALUES ($1, $2, $3)
 ON CONFLICT (bot_id, start_param) DO NOTHING
 """
+
+
+def _showcase_key() -> Optional[bytes]:
+    token = os.getenv("BOT_TOKEN") or os.getenv("MANAGER_BOT_TOKEN") or ""
+    return hashlib.sha256(b"crm-showcase:" + token.encode()).digest() if len(token) >= 20 else None
+
+
+def _sig(key: bytes, slug: str, cid: str) -> str:
+    return hmac.new(key, f"{slug}:{cid}".encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def showcase_param(slug: str, cid: str) -> Optional[str]:
+    """Значение ?for= для личной витрины клиента. None — ключа на сервере нет."""
+    key = _showcase_key()
+    cid = str(cid).lower()
+    return f"{cid}.{_sig(key, slug, cid)}" if key and _UUID.match(cid) else None
+
+
+def parse_showcase(slug: str, value: Optional[str]) -> Optional[str]:
+    """Клиент из ?for=, только с верной подписью. Иначе None — обычная страница."""
+    key = _showcase_key()
+    cid, _, sig = (value or "").lower().partition(".")
+    if not key or not _UUID.match(cid) or not hmac.compare_digest(sig, _sig(key, slug, cid)):
+        return None
+    return cid
+
+
+def personal(products: list[dict], took: set[str]) -> list[dict]:
+    """Сначала то, что клиент уже брал (с пометкой), дальше остальное. ЧИСТАЯ."""
+    marked = [dict(p, took=(p.get("name") or "").strip().lower() in took) for p in products]
+    return [p for p in marked if p["took"]] + [p for p in marked if not p["took"]]
 
 
 def new_slug() -> str:
@@ -115,7 +166,9 @@ def render(d: dict) -> str:
              f"<meta property=\"og:description\" content=\"{e(summary)}\">" if summary else ""))
     parts = [f"<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
              f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-             f"<title>{e(title)}</title>{og}<style>{_CSS}</style></head><body><main>",
+             f"<title>{e(title)}</title>{og}"
+             + ("<meta name=\"robots\" content=\"noindex\">" if d.get("personal") else "")
+             + f"<style>{_CSS}</style></head><body><main>",
              f"<h1>{e(title)}</h1>"]
     if d.get("city"):
         parts.append(f"<p class=\"city\">{e(d['city'])}</p>")
@@ -123,6 +176,8 @@ def render(d: dict) -> str:
         parts.append(f"<p class=\"about\">{e(d['company_about'])}</p>")
     if d.get("contact_url"):
         parts.append(f"<a class=\"cta\" href=\"{e(d['contact_url'])}\" rel=\"nofollow\">Написать в Telegram</a>")
+    if d.get("personal"):
+        parts.append("<p class=\"about\">Подборка для вас: сначала то, что вы уже брали.</p>")
     cards = []
     for p in d.get("products") or []:
         price = _price(p.get("price_cents"), p.get("currency"))
@@ -133,6 +188,7 @@ def render(d: dict) -> str:
                      + (f"<p>{e(desc)}</p>" if desc else "")
                      + (f"<div class=\"price\">{e(price)}</div>" if price else "")
                      + ("" if p.get("in_stock", True) else "<div class=\"out\">Нет в наличии</div>")
+                     + ("<div class=\"out\">Вы уже брали</div>" if p.get("took") else "")
                      + "</div>")
     if cards:
         parts.append("<div class=\"grid\">" + "".join(cards) + "</div>")
@@ -144,13 +200,18 @@ def render(d: dict) -> str:
     return "".join(parts)
 
 
-async def gather(pool, owner_id: int) -> Optional[dict]:
-    """Всё для страницы. None — у владельца нет бота-продавца."""
+async def gather(pool, owner_id: int, for_contact: Optional[str] = None) -> Optional[dict]:
+    """Всё для страницы. None — у владельца нет бота-продавца.
+    for_contact — личная витрина: сначала то, что клиент уже брал."""
     p = await pool.fetchrow(_PERSONA_SQL, int(owner_id))
     if not p:
         return None
     products = [dict(r) for r in await pool.fetch(_PRODUCTS_SQL, int(owner_id), int(p["id"]))]
-    return {"company_name": (p["company_name"] or "").strip(), "company_about": (p["company_about"] or "").strip(),
+    took: set[str] = set()
+    if for_contact:
+        took = {r["name"] for r in await pool.fetch(_TOOK_SQL, int(owner_id), for_contact) if r["name"]}
+        products = personal(products, took)
+    return {"personal": bool(took and any(x.get("took") for x in products)),"company_name": (p["company_name"] or "").strip(), "company_about": (p["company_about"] or "").strip(),
             "city": (p["city"] or "").strip(), "contact_url": contact_url(p["username"]),
             "bot_id": p["bot_id"], "products": products}
 
@@ -211,14 +272,14 @@ def setup_routes(app, pool) -> None:
             return web.Response(status=404, text="Страница не найдена")
         try:
             owner = await pool.fetchval(_BY_SLUG_SQL, slug)
-            d = await gather(pool, int(owner)) if owner else None
+            d = await gather(pool, int(owner), parse_showcase(slug, request.query.get("for"))) if owner else None
         except Exception:
             log.exception("crm_site: страница %s", slug)
             return web.Response(status=503, text="Страница временно недоступна")
         if not d:
             return web.Response(status=404, text="Страница не найдена")
         return web.Response(text=render(d), content_type="text/html", charset="utf-8",
-                            headers={"Cache-Control": "public, max-age=300",
+                            headers={"Cache-Control": "private, no-store" if d.get("personal") else "public, max-age=300",
                                      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
 
     app.router.add_get("/p/{slug}", site_page)
