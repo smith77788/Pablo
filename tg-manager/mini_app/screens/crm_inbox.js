@@ -323,7 +323,7 @@ async function inboxAiDraft() {
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
   const initialReply = _ibEl('ibReplyText')?.value;
-  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ Готовлю черновик…</div>';
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ Готовлю…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST'});
     if (!current()) return;
@@ -354,12 +354,12 @@ async function inboxAiSummary() {
   const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
-  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ Готовлю сводку…</div>';
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ Готовлю…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
     if (!current()) return;
     box.innerHTML = _ibAiIntent(d.intent) + (d.summary
-      ? '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>' + _ibAiBasis({note: d.reason})
+      ? '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>' + _ibAiBasis(d)
       : '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
   } catch (e) {
     if (!current()) return;

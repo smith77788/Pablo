@@ -201,7 +201,7 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None, tz=
     if not r.text:
         from services import dialog_rules
         return {"summary": dialog_rules.summary(messages[-60:], tz or timezone.utc),
-                "reason": _reason(r), "by": "rules"}
+                "reason": _reason(r), "note": _reason(r), "by": "rules"}
     return {"summary": r.text.strip(), "reason": ""}
 
 
