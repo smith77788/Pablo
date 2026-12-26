@@ -242,6 +242,10 @@
    "kind": "bot_command",
    "title": "/menu"
   },
+  "bot_cmd:/morning": {
+   "kind": "bot_command",
+   "title": "/morning"
+  },
   "bot_cmd:/move": {
    "kind": "bot_command",
    "title": "/move"
