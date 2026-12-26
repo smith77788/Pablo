@@ -668,6 +668,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/second_touch).
     from bot.handlers import second_touch as second_touch_handler
     dp.include_router(second_touch_handler.router)
+    # Голос клиента в работу: кнопки карточки с расшифровкой
+    # (services/voice_to_work).
+    from bot.handlers import voice_to_work as voice_to_work_handler
+    dp.include_router(voice_to_work_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
