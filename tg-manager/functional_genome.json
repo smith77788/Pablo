@@ -294,6 +294,10 @@
    "kind": "bot_command",
    "title": "/review"
   },
+  "bot_cmd:/rival": {
+   "kind": "bot_command",
+   "title": "/rival"
+  },
   "bot_cmd:/scan_resources": {
    "kind": "bot_command",
    "title": "/scan_resources"
