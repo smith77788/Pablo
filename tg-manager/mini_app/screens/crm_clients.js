@@ -1066,6 +1066,11 @@ function crmAct(op, a, b) {
     },
     unremind: btn => send('/crm/reminder', {remind_at: null, text: ''}, btn, 'Напоминание снято'),
     tools, slice, sort, params, export: exportSlice, more: moreMenu, look, ava, steps, card,
+    // Пустые «Клиенты»: здесь только люди, пришедшие к бизнесу, а не весь
+    // справочник, — пустой список значит «вам ещё не писали», а не «нет базы».
+    none: () => empty('👤', 'Клиентов пока нет',
+      'Здесь появятся люди, которые написали вам в бизнес-чат или вашему боту, и те, кого вы добавите вручную. Весь справочник — в «Контактах».',
+      {label: '➕ Добавить клиента', fn: 'openCrmContactModal()'}),
     active: () => !!st.stage,
   };
 }
