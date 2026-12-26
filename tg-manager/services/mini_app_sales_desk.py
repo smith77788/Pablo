@@ -190,7 +190,13 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import client_access_log as _cal
             await _cal.record(pool, owner_id=int(owner), actor_id=int(uid),
                               client=chat_id, what=_cal.REPLY)
-            return _json_resp({"ok": True})
+            # Сторож увода (изобретение №32): сообщение уже ушло, здесь только
+            # предупреждение человеку — один раз и только когда повод был.
+            from services import leak_guard as _lg
+            notice = None
+            if _lg.findings(text, await _lg.known_contacts(pool, int(owner))):
+                notice = await _lg.notice_once(pool, int(uid))
+            return _json_resp({"ok": True, "notice": notice})
         except Exception as exc:
             log.exception("sales_desk reply uid=%s bot=%s", uid, bot_id)
             return _owner_reason.response(exc)

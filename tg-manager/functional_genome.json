@@ -158,6 +158,10 @@
    "kind": "bot_command",
    "title": "/help"
   },
+  "bot_cmd:/hours": {
+   "kind": "bot_command",
+   "title": "/hours"
+  },
   "bot_cmd:/intent": {
    "kind": "bot_command",
    "title": "/intent"
@@ -189,6 +193,10 @@
   "bot_cmd:/leads": {
    "kind": "bot_command",
    "title": "/leads"
+  },
+  "bot_cmd:/leaks": {
+   "kind": "bot_command",
+   "title": "/leaks"
   },
   "bot_cmd:/level": {
    "kind": "bot_command",
