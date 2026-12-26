@@ -95,6 +95,8 @@ class Source:
             end = _balanced(text, m.end(), "[{(", "]})")
             self.bodies.setdefault(m.group(1), text[m.start():end])
         self.names = frozenset(self.bodies)
+        self.js_functions = frozenset(
+            m.group(1) for m in re.finditer(r"(?:async\s+)?function\s+([\w$]+)\s*\(", self.js))
         self.screens = self._screen_markup()
         self.pushes: dict[str, set[str]] = collections.defaultdict(set)
         for name, body in self.bodies.items():
@@ -197,6 +199,66 @@ def _opener(onclick: str) -> str:
 
 
 # ── сборка генома из кода ─────────────────────────────────────────────────
+_CONTROL = re.compile(r'<(input|select|textarea)\b([^>]*?)\bid="([A-Za-z][\w-]*)"([^>]*)>')
+_SKIP_TYPES = ("hidden", "file", "submit", "button")
+
+
+def _control_title(attrs: str, markup: str, cid: str, at: int) -> str:
+    """Человеческое имя поля: <label for>, обёртка <label>, placeholder, aria-label."""
+    lab = re.search(r'<label[^>]*for="' + re.escape(cid) + r'"[^>]*>([\s\S]*?)</label>', markup)
+    if not lab:
+        st, end = markup.rfind("<label", 0, at), markup.find("</label>", at)
+        if st != -1 and end != -1 and "</label>" not in markup[st:at] and end - st < 600:
+            lab = re.match(r"<label[^>]*>([\s\S]*)", markup[st:end])
+    if lab:
+        text = _plain(" ".join(re.sub(r"<[^>]+>", " ", lab.group(1)).split()))
+        if text and "${" not in text:
+            return text[:60]
+    m = re.search(r'(?:placeholder|aria-label|title)="([^"]+)"', attrs)
+    return _plain(m.group(1))[:60] if m else ""
+
+
+def _controls(src: Source, depth: dict[str, int]) -> dict[str, dict[str, Any]]:
+    """Элементы управления: в разметке экранов и в шаблонах функций экранов.
+
+    Глубина поля — глубина ближайшей открывашки его экрана (или функции, что
+    его рисует). Поле без пути из видимых разделов записывается без глубины:
+    тогда сторож следит только за тем, чтобы оно не исчезло.
+    """
+    screen_depth: dict[str, int] = {}
+    for fn, sids in src.pushes.items():
+        if fn in depth:
+            for sid in sids:
+                screen_depth[sid] = min(screen_depth.get(sid, 99), depth[fn])
+    out: dict[str, dict[str, Any]] = {}
+
+    def put(where: str, d: int | None, m: re.Match[str], markup: str) -> None:
+        attrs = m.group(2) + m.group(4)
+        typ = re.search(r'type="([a-z]+)"', attrs)
+        if typ and typ.group(1) in _SKIP_TYPES:
+            return
+        cid = m.group(3)
+        f = {"kind": "control", "where": where, "control": m.group(1)
+             + (f":{typ.group(1)}" if typ else ""), "title": _control_title(attrs, markup, cid, m.start()),
+             "depth": d}
+        # Ключ — id поля: поле, перенесённое на другой экран или в другую
+        # функцию отрисовки, остаётся тем же полем (за глубиной следит diff).
+        # Один id на разных экранах — разные поля, ключ уточняется местом.
+        key = f"control:{cid}"
+        if key in out and out[key]["where"] != where:
+            key = f"control:{cid}@{where}"
+        out.setdefault(key, {k: v for k, v in f.items() if v not in (None, "")})
+
+    for sid, markup in src.screens.items():
+        for m in _CONTROL.finditer(markup):
+            put(sid, screen_depth.get(sid), m, markup)
+    js = {n: b for n, b in src.bodies.items() if n in src.js_functions}
+    for fn, body in sorted(js.items()):
+        for m in _CONTROL.finditer(body):
+            put(f"js:{fn}", depth.get(fn), m, body)
+    return out
+
+
 def scan() -> dict[str, Any]:
     src = Source()
     depth = src.depths()
@@ -260,6 +322,13 @@ def scan() -> dict[str, Any]:
         cmds |= set(re.findall(r"""["'](\w+)["']""", group))
     for c in sorted(cmds):
         features[f"bot_cmd:/{c}"] = {"kind": "bot_command", "title": f"/{c}"}
+
+    # 5. Настройки и элементы управления: поля, переключатели, списки выбора.
+    # Требование владельца (25.12.2026): без его разрешения нельзя убирать
+    # настройки и элементы управления. Ключ — экран и id поля: переименовать
+    # подпись можно, а исчезновение поля с экрана — потеря.
+    for fid, f in _controls(src, depth).items():
+        features[fid] = f
 
     openers = sorted({f["opener"] for f in features.values() if f.get("opener")})
     return {"schema": SCHEMA,
