@@ -654,6 +654,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Общий список покупок семьи: /list, /add и «+ молоко» в группе.
     from bot.handlers import family_list as family_list_handler
     dp.include_router(family_list_handler.router)
+    # Каталог по фото полки: /shelf, фото витрины и цены голосом.
+    from bot.handlers import shelf_catalog as shelf_catalog_handler
+    dp.include_router(shelf_catalog_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
