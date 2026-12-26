@@ -27,6 +27,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.callbacks import GuardCb
 from bot.handlers.chat_guard import _is_chat_admin
 from bot.handlers.chat_guard_activation import _private_chat
+from bot.utils.op_helpers import terminal_kb
+from bot.utils.owner_error import owner_error
 from services import chat_guard as cg
 from services import guard_remote as gr
 from services import guard_welcome as gw
@@ -194,8 +196,9 @@ async def _input_target(message: Message, state: FSMContext, bot: Bot,
             or not await _is_chat_admin(bot, chat_id, message.from_user.id):
         await state.clear()
         await message.answer("Не получилось сохранить: чат не найден среди ваших или вы больше "
-                             "не его админ. Откройте пульт заново: /work → «🛡 Модерация».",
-                             parse_mode=None)
+                             "не его админ. Откройте пульт заново.",
+                             parse_mode=None, reply_markup=terminal_kb(
+                                 back=GuardCb(action="menu"), back_text="📋 Мои чаты"))
         return None
     return c
 
@@ -208,7 +211,8 @@ async def msg_welcome(message: Message, state: FSMContext, bot: Bot, pool: async
     try:
         text = gr.clean_welcome(message.text or "")
     except ValueError as exc:
-        await message.answer(f"{exc}\nЧтобы выйти, нажмите «Отмена».", parse_mode=None,
+        await message.answer(owner_error(exc, html_escape=False) + "\nЧтобы выйти, нажмите «Отмена».",
+                             parse_mode=None,
                              reply_markup=cancel)
         return
     c = await _input_target(message, state, bot, pool)
@@ -269,7 +273,8 @@ async def msg_stopwords(message: Message, state: FSMContext, bot: Bot, pool: asy
     try:
         words = gr.parse_stopwords(message.text or "")
     except ValueError as exc:
-        await message.answer(f"{exc}\nЧтобы выйти, нажмите «Отмена».", parse_mode=None,
+        await message.answer(owner_error(exc, html_escape=False) + "\nЧтобы выйти, нажмите «Отмена».",
+                             parse_mode=None,
                              reply_markup=InlineKeyboardMarkup(
                                  inline_keyboard=[[_btn("✖️ Отмена", "pstop", chat_id)]]))
         return
