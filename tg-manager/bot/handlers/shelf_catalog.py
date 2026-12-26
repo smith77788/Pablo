@@ -14,6 +14,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 
+from bot.utils.op_helpers import cancel_kb, terminal_kb
 from services import shelf_catalog as sc
 
 log = logging.getLogger(__name__)
@@ -42,10 +43,10 @@ async def _persona(pool, uid: int):
 @router.message(Command("shelf"), F.chat.type == "private")
 async def cmd_shelf(message: Message, state: FSMContext, pool=None) -> None:
     if pool is None or not await _persona(pool, message.from_user.id):
-        await message.answer(NO_SHOP)
+        await message.answer(NO_SHOP, reply_markup=terminal_kb())
         return
     await state.set_state(ShelfFSM.photo)
-    await message.answer(ASK, parse_mode="HTML")
+    await message.answer(ASK, parse_mode="HTML", reply_markup=cancel_kb())
 
 
 @router.message(CommandStart(deep_link=True, magic=F.args == "shelf"), F.chat.type == "private")
@@ -58,7 +59,7 @@ async def got_photo(message: Message, bot: Bot, state: FSMContext, pool=None) ->
     persona = await _persona(pool, message.from_user.id) if pool is not None else None
     if not persona:
         await state.clear()
-        await message.answer(NO_SHOP)
+        await message.answer(NO_SHOP, reply_markup=terminal_kb())
         return
     wait = await message.answer("Смотрю, что на полке…")
     buf = io.BytesIO()
@@ -68,15 +69,18 @@ async def got_photo(message: Message, bot: Bot, state: FSMContext, pool=None) ->
     except Exception:
         log.exception("shelf_catalog: фото не разобрано uid=%s", message.from_user.id)
         await wait.edit_text("⚠️ Не получилось прочитать фото. Снимите полку ближе, "
-                             "одним кадром.")
+                             "одним кадром.", reply_markup=cancel_kb())
         return
     added = await sc.add_drafts(pool, int(persona["id"]), int(message.from_user.id), names)
     waiting = await sc.waiting(pool, int(persona["id"]))
-    await wait.edit_text(sc.report(added, waiting), parse_mode="HTML")
     if waiting:
         await state.set_state(ShelfFSM.price)
+        await wait.edit_text(sc.report(added, waiting), parse_mode="HTML",
+                             reply_markup=cancel_kb())
     else:
         await state.clear()
+        await wait.edit_text(sc.report(added, waiting), parse_mode="HTML",
+                             reply_markup=terminal_kb())
 
 
 @router.message(ShelfFSM.price, F.voice | F.audio | F.text)
@@ -84,7 +88,7 @@ async def got_prices(message: Message, bot: Bot, state: FSMContext, pool=None) -
     persona = await _persona(pool, message.from_user.id) if pool is not None else None
     if not persona:
         await state.clear()
-        await message.answer(NO_SHOP)
+        await message.answer(NO_SHOP, reply_markup=terminal_kb())
         return
     said = (message.text or "").strip()
     if message.voice or message.audio:
@@ -99,7 +103,8 @@ async def got_prices(message: Message, bot: Bot, state: FSMContext, pool=None) -
             said = ""
         if not said:
             await message.answer("Голос не разобрал. Напишите цены текстом: "
-                                 "«медовик 1500, эклеры 100».")
+                                 "«медовик 1500, эклеры 100».",
+                                 reply_markup=cancel_kb())
             return
     waiting = await sc.waiting(pool, int(persona["id"]))
     prices = sc.voice_prices(said, [w["name"] for w in waiting])
@@ -107,11 +112,14 @@ async def got_prices(message: Message, bot: Bot, state: FSMContext, pool=None) -
     left = await sc.waiting(pool, int(persona["id"]))
     if not done:
         await message.answer(
-            "Не понял, какому товару какая цена. Назовите по одному: "
-            f"«{waiting[0]['name']} — 1500»." if waiting else "Все позиции уже с ценой.")
+            ("Не понял, какому товару какая цена. Назовите по одному: "
+             f"«{waiting[0]['name']} — 1500»." if waiting else "Все позиции уже с ценой."),
+            reply_markup=cancel_kb() if waiting else terminal_kb())
         return
     tail = (f"\n\nЖдут цену: {len(left)} — {', '.join(w['name'] for w in left[:5])}"
             if left else "\n\nВсе позиции с ценой и включены.")
-    await message.answer(f"✅ Поставил цену: {done}." + tail)
-    if not left:
+    if left:
+        await message.answer(f"✅ Поставил цену: {done}." + tail, reply_markup=cancel_kb())
+    else:
         await state.clear()
+        await message.answer(f"✅ Поставил цену: {done}." + tail, reply_markup=terminal_kb())
