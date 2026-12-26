@@ -195,6 +195,20 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("admin_stats: onboarding report failed", exc_info=True)
                 stats["onboarding"] = None
+            # Указатель «функция переехала»: помогает ли он людям на деле.
+            try:
+                from services import door_move_outcomes as _dmo
+                stats["door_moves"] = await _dmo.report(pool)
+            except Exception:
+                log.warning("admin_stats: door moves report failed", exc_info=True)
+                stats["door_moves"] = None
+            # Слова, которыми люди ищут функции и которых поиск не знал.
+            try:
+                from services import discovery_words as _dw
+                stats["discovery_words"] = await _dw.report(pool, limit=20)
+            except Exception:
+                log.warning("admin_stats: discovery words report failed", exc_info=True)
+                stats["discovery_words"] = None
             _ADMIN_STATS_CACHE["stats"] = (_time.monotonic(), stats)
             return _json_resp(stats)
         except Exception as exc:
@@ -326,6 +340,62 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         except Exception as exc:
             log.exception("admin_user_assets uid=%d target=%d", uid, target_id)
+            return _owner_reason.response(exc)
+
+    async def door_move_outcome(request: web.Request) -> web.Response:
+        """Исход указателя «функция переехала» у этого владельца: один раз на исход."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос")
+        from services import door_move_outcomes as _dmo
+        bad = _dmo.validate(body.get("move_id"), body.get("outcome"))
+        if bad:
+            return _err(bad, 400)
+        try:
+            first = await _dmo.record(pool, uid, body["move_id"], body["outcome"])
+            return _json_resp({"ok": True, "first": first})
+        except Exception as exc:
+            log.exception("door_move_outcome uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    async def discovery_word(request: web.Request) -> web.Response:
+        """Поиск ничего не нашёл, человек открыл плитку сам: запомнить слово."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос")
+        from services import discovery_words as _dw
+        got = _dw.validate(body.get("q"), body.get("entry"))
+        if isinstance(got, str):
+            return _err(got, 400)
+        try:
+            first = await _dw.record(pool, uid, *got)
+            return _json_resp({"ok": True, "first": first})
+        except Exception as exc:
+            log.exception("discovery_word uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    async def discovery_words(request: web.Request) -> web.Response:
+        """Выученные слова поиска: свои и общие, по вызову плитки."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import discovery_words as _dw
+        try:
+            return _json_resp({"learned": await _dw.words_for(pool, uid)})
+        except Exception as exc:
+            log.exception("discovery_words uid=%d", uid)
             return _owner_reason.response(exc)
 
     async def admin_broadcast(request: web.Request) -> web.Response:
@@ -822,6 +892,9 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_get("/api/miniapp/admin/stats", admin_stats)
+    app.router.add_post("/api/miniapp/door_moves/outcome", door_move_outcome)
+    app.router.add_post("/api/miniapp/discovery/word", discovery_word)
+    app.router.add_get("/api/miniapp/discovery/words", discovery_words)
     app.router.add_get("/api/miniapp/admin/llm_quota", admin_llm_quota)
     app.router.add_get("/api/miniapp/admin/user/{user_id}", admin_user_detail)
     app.router.add_get("/api/miniapp/admin/user/{user_id}/assets", admin_user_assets)

@@ -13290,6 +13290,7 @@ function trackUsage(onclick, label, icon) {
   e.count++; e.last = Date.now(); e.label = label; if (icon) e.icon = icon;
   m[onclick] = e;
   _freqSave(m);
+  if (typeof discoveryResolve === 'function') discoveryResolve(onclick);
 }
 // «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
@@ -15137,7 +15138,7 @@ async function loadCRM(append = false, refreshTags = false) {
     if (!contacts.length && !append) {
       txt('crmList', (CRM_QUERY || CRM_TAG || crmAct('active'))
         ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"crmAct('slice','');setCRMTag('')"})
-        : empty('👤','Нет контактов','Создайте первый контакт.', {label:'➕ Добавить контакт', fn:'openCrmContactModal()'}));
+        : empty('👤','Клиентов пока нет','Здесь появятся те, кто написал вам или вашему боту, и кого вы добавите сами. Весь справочник — в «Контактах».', {label:'➕ Добавить клиента', fn:'openCrmContactModal()'}));
       return;
     }
     const html = contacts.map(c=>crmAct('card',c)).join('');
@@ -20515,6 +20516,8 @@ function renderAudSegChart(segments) {
 <script src="screens/vault_connect.js"></script>
 <script src="screens/vault_promo.js"></script>
 <script src="screens/door_moves.js"></script>
+<script src="screens/discovery_words.js"></script>
+<script src="screens/admin_insights.js"></script>
 <script src="screens/resource_actions.js"></script>
 <script src="screens/money_funnel.js"></script>
 <script src="screens/cohorts.js"></script>

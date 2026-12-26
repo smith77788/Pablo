@@ -94,11 +94,25 @@ class Block:
 
 
 @dataclass
+class Action:
+    """Кнопка действия под постом: callback (data) или ссылка (url).
+
+    В оформленном сообщении — <tg-button> внутри поста (style="success" —
+    зелёная), в обычном — кнопка клавиатуры под сообщением."""
+    text: str
+    data: str = ""
+    url: str = ""
+    style: str = ""
+
+
+@dataclass
 class Post:
     title: str
     blocks: list[Block]
     buttons: list[tuple[str, str]]
     signature: str = ""
+    # Ряды кнопок действий (служебные посты бота: быстрые настройки чата).
+    actions: list[list[Action]] = field(default_factory=list)
 
 
 def parse(title: str, body: str, *, signature: str = "") -> Post:
@@ -418,15 +432,48 @@ def to_rich_html(post: Post) -> str:
         style = ' style="success"' if i == 0 else ""
         parts.append(f'<tg-button-row><tg-button type="url"{style} url="{html.escape(url, quote=True)}">'
                      f"{_esc(text)}</tg-button></tg-button-row>")
+    for row in post.actions:
+        cells = "".join(_rich_action(a) for a in row if _action_ok(a))
+        if cells:
+            parts.append(f"<tg-button-row>{cells}</tg-button-row>")
     if post.signature:
         parts.append(f"<footer>{inline_html(post.signature)}</footer>")
     return "".join(parts) or "<p>…</p>"
 
 
+_ACTION_STYLES = {"success", "danger", "primary"}
+
+
+def _action_ok(a: Action) -> bool:
+    """Callback ≤ 64 байт (предел Telegram) или ссылка http(s)/tg."""
+    if not (a.text or "").strip():
+        return False
+    if a.data:
+        return len(a.data.encode("utf-8")) <= 64
+    return is_url(a.url)
+
+
+def _rich_action(a: Action) -> str:
+    style = f' style="{a.style}"' if a.style in _ACTION_STYLES else ""
+    label = _esc(a.text.strip()[:MAX_BUTTON_TEXT])
+    if a.data:
+        return (f'<tg-button type="callback_data"{style} data="{html.escape(a.data, quote=True)}">'
+                f"{label}</tg-button>")
+    return f'<tg-button type="url"{style} url="{html.escape(a.url.strip(), quote=True)}">{label}</tg-button>'
+
+
 def _keyboard(post: Post) -> Optional[dict[str, Any]]:
-    if not post.buttons:
-        return None
-    return {"inline_keyboard": [[{"text": t, "url": u}] for t, u in post.buttons]}
+    rows: list[list[dict[str, str]]] = [[{"text": t, "url": u}] for t, u in post.buttons]
+    for row in post.actions:
+        cells = []
+        for a in row:
+            if not _action_ok(a):
+                continue
+            key, value = ("callback_data", a.data) if a.data else ("url", a.url.strip())
+            cells.append({"text": a.text.strip()[:MAX_BUTTON_TEXT], key: value})
+        if cells:
+            rows.append(cells)
+    return {"inline_keyboard": rows} if rows else None
 
 
 def _first_image(post: Post) -> str:
@@ -527,8 +574,11 @@ def attempts_for(post: Post, style: str = DEFAULT_STYLE) -> list[tuple[str, str,
         if kb:
             p["reply_markup"] = kb
         attempts.append(("sendMessage", "html", p))
-    attempts.append(("sendMessage", "plain", {"text": _classic(post, False),
-                                              "link_preview_options": {"is_disabled": True}}))
+    plain: dict[str, Any] = {"text": _classic(post, False), "link_preview_options": {"is_disabled": True}}
+    if kb and post.actions:
+        # Кнопки действий — суть служебного поста: без них простой текст бесполезен.
+        plain["reply_markup"] = kb
+    attempts.append(("sendMessage", "plain", plain))
     return attempts
 
 

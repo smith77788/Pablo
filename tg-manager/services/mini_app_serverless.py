@@ -36,7 +36,8 @@ UNION ALL SELECT 'workflows', COUNT(*) FROM workflow_definitions
  WHERE owner_id=$2 AND is_active AND
  (bot_id=$1 OR $1=ANY(bot_ids) OR (bot_id IS NULL AND COALESCE(cardinality(bot_ids),0)=0))
 UNION ALL SELECT 'automation', COUNT(*) FROM automation_rules WHERE bot_id=$1 AND is_active
-UNION ALL SELECT 'ai', COUNT(*) FROM bot_sales_personas WHERE bot_id=$1 AND is_active
+UNION ALL SELECT 'ai', COUNT(*) FROM bot_sales_personas p WHERE p.is_active AND (p.bot_id=$1
+ OR p.id IN (SELECT persona_id FROM sales_persona_extra WHERE kind='bot' AND target_id=$1))
 UNION ALL SELECT 'experiments', COUNT(*) FROM experiments WHERE bot_id=$1 AND status='active'
 UNION ALL SELECT 'auto_funnels', COUNT(*) FROM auto_funnels WHERE bot_id=$1 AND enabled
 UNION ALL SELECT 'flood', COUNT(*) FROM bot_flood_config WHERE bot_id=$1 AND mode<>'off'

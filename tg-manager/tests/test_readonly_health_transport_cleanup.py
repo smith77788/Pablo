@@ -210,8 +210,27 @@ async def test_next_queued_health_read_stays_out_until_teardown_is_confirmed(mon
                 owner, json.dumps({"account_ids": [aid], "check_spambot": False}),
             )
             ids.append(oid)
-            await worker._process_pending(pool, None, slot_cap=1)
-            task, = [t for t in worker._active_op_tasks if t.get_name() == f"op:{oid}"]
+            # Потолок — «одна операция СВЕРХ уже занятых слотов». Голый slot_cap=1
+            # отдавал проход впустую, если в _active_op_ids остался хвост
+            # соседнего теста по этой же части CI: слотов «ноль», операция не
+            # стартует, и падал распаковщик ниже, а не то, что здесь проверяют.
+            # Проход берёт из очереди и чужие pending-строки, оставленные
+            # соседями по этой же части CI, а голый slot_cap=1 отдавал
+            # единственный слот первой попавшейся. Поэтому зовём проход, пока
+            # не стартует именно наша, каждый раз давая слот сверх занятых.
+            started: list = []
+            for _ in range(20):
+                cap = 1 + len(worker._active_op_ids)
+                await worker._process_pending(pool, None, slot_cap=cap)
+                started = [t for t in worker._active_op_tasks
+                           if t.get_name() == f"op:{oid}"]
+                if started:
+                    break
+                await asyncio.sleep(0.05)
+            assert len(started) == 1, (
+                f"операция {oid} не стартовала: активны "
+                f"{sorted(worker._active_op_ids)}")
+            task = started[0]
             await asyncio.wait_for(asyncio.shield(task), 5)
             row = await pool.fetchrow("SELECT status, result FROM operation_queue WHERE id=$1", oid)
             return row["status"], json.loads(row["result"])

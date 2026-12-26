@@ -1488,6 +1488,13 @@ async def _process_bot(
                     await _cdm.handle(pool, http, token, bot_id, bot_row, upd)
                 except Exception:
                     log_exc_swallow(log, f"auto_responder: личка канала bot={bot_id}")
+                # Комментарии продают (services/comment_sales): покупательский
+                # вопрос под постом канала получает ответ в своей же ветке.
+                try:
+                    from services import comment_sales as _cs
+                    await _cs.handle(pool, http, token, bot_id, bot_row, upd)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: комментарии bot={bot_id}")
                 continue
             chat_id = msg.get("chat", {}).get("id")
             # Bot API 10.5: приглашение владельцем разрешает диалог без /start.
@@ -1873,6 +1880,18 @@ async def _process_bot(
                         continue
                 except Exception:
                     log_exc_swallow(log, f"auto_responder: подарок bot={bot_id}")
+                # Щит от грубого клиента (services/rude_shield): на брань и
+                # угрозы отвечает бот одной спокойной фразой, а человеку уходит
+                # суть и одна рекомендация — без тирады в его адрес.
+                try:
+                    from services import rude_shield as _rude
+                    if await _rude.handle(pool, http, token, bot_id=bot_id,
+                                          owner_id=(bot_row or {}).get("added_by"),
+                                          chat_id=int(chat_id), text=text,
+                                          from_user=from_user):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: щит от грубости bot={bot_id}")
                 # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
                 _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _bp_rows = _bp_rows + await _group_rows(pool, bot_id, text)

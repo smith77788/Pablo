@@ -181,25 +181,6 @@ async def on_my_status(event: ChatMemberUpdated, bot: Bot, pool: asyncpg.Pool) -
             title=chat.title or "", username=chat.username or "")
         can_delete = bool(getattr(new, "can_delete_messages", False))
         can_restrict = bool(getattr(new, "can_restrict_members", False))
-        lines = [
-            "🛡 <b>Модератор активирован</b>",
-            "",
-            "Я слежу за порядком в этом чате. Уже работаю:",
-            "• 🧹 удаляю системные уведомления (вход/выход/закреп/фото/название);",
-            "• 👋 приветствую новичков (если задано приветствие);",
-            "• 🔨 команды: /ban /mute /kick /warn /del (в ответ на сообщение).",
-            "",
-            "Дополнительно можно включить: 🤖 капчу новичков, 🌊 антифлуд, "
-            "🤬 стоп-слова, 🌙 ночной режим, 🖼 ограничение медиа новичкам.",
-            "",
-            "⚙️ Настройки: команда <code>/guard</code> (для админов чата).",
-        ]
-        if not can_delete:
-            lines.append("\n⚠️ <b>Нет права «Удаление сообщений»</b> — я не смогу "
-                         "чистить уведомления. Выдайте его в настройках админа.")
-        if not can_restrict:
-            lines.append("⚠️ <b>Нет права «Блокировка пользователей»</b> — бан/мьют "
-                         "работать не будут. Выдайте его в настройках админа.")
         if chat.type == "channel":
             # В канал служебный текст модератора не пишем — его увидят все
             # подписчики. Канал с ботом-админом годится приёмником уведомлений
@@ -216,10 +197,10 @@ async def on_my_status(event: ChatMemberUpdated, bot: Bot, pool: asyncpg.Pool) -
                 except Exception:
                     log_exc_swallow(log, "guard: channel connected DM")
             return
-        try:
-            await bot.send_message(chat.id, "\n".join(lines), parse_mode="HTML")
-        except Exception:
-            log_exc_swallow(log, "guard: activation message")
+        # Пост активации с кнопками — один раз, при выдаче админки; правка прав
+        # уже-админа даёт только короткую заметку (chat_guard_activation).
+        from bot.handlers import chat_guard_activation as act
+        await act.on_promoted(bot, chat, getattr(event, "old_chat_member", None), new, rec["settings"])
         log.info("chat_guard: активирован chat=%s owner=%s del=%s restrict=%s",
                  chat.id, rec.get("owner_id"), can_delete, can_restrict)
     elif status in {"left", "kicked", "member", "restricted"}:

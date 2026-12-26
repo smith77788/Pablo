@@ -224,7 +224,12 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import sales_team as st
             if not await st.set_shift(pool, uid, on):
                 return _err("Вы не состоите ни в одной команде продаж", 404)
-            return _json_resp({"ok": True, "shift": shift_view(await st.teams_of(pool, uid))})
+            # Передача смены за 30 секунд (services/shift_handover): что осталось
+            # за уходящим и что числится за приходящим.
+            from services import shift_handover as _ho
+            return _json_resp({"ok": True,
+                               "shift": shift_view(await st.teams_of(pool, uid)),
+                               "handover": await _ho.notify_api(pool, uid, leaving=not on)})
         except Exception as exc:
             log.exception("sales_desk shift uid=%s", uid)
             return _owner_reason.response(exc)
