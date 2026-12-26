@@ -736,6 +736,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/owner_voice).
     from bot.handlers import owner_voice as owner_voice_handler
     dp.include_router(owner_voice_handler.router)
+    # Личный закупщик покупателя: /buy — обход опубликованных витрин
+    # (services/buyer_agent).
+    from bot.handlers import buyer_agent as buyer_agent_handler
+    dp.include_router(buyer_agent_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
