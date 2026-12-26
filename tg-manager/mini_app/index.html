@@ -15137,7 +15137,7 @@ async function loadCRM(append = false, refreshTags = false) {
     if (!contacts.length && !append) {
       txt('crmList', (CRM_QUERY || CRM_TAG || crmAct('active'))
         ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"crmAct('slice','');setCRMTag('')"})
-        : crmAct('none'));
+        : empty('👤','Клиентов пока нет','Здесь появятся те, кто написал вам или вашему боту, и кого вы добавите сами. Весь справочник — в «Контактах».', {label:'➕ Добавить клиента', fn:'openCrmContactModal()'}));
       return;
     }
     const html = contacts.map(c=>crmAct('card',c)).join('');
