@@ -28,7 +28,6 @@ import hashlib
 import hmac
 import html
 import logging
-import os
 import re
 import secrets
 from typing import Optional
@@ -89,7 +88,8 @@ ON CONFLICT (bot_id, start_param) DO NOTHING
 
 
 def _showcase_key() -> Optional[bytes]:
-    token = os.getenv("BOT_TOKEN") or os.getenv("MANAGER_BOT_TOKEN") or ""
+    from config import env_text
+    token = env_text("BOT_TOKEN") or env_text("MANAGER_BOT_TOKEN")
     return hashlib.sha256(b"crm-showcase:" + token.encode()).digest() if len(token) >= 20 else None
 
 
