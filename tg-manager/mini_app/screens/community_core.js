@@ -41,14 +41,15 @@ function _cbcoreRender() {
          'Новые люди входят сами, а за приведённых друзей получают место',
          'Активным движок сам выдаёт статусы и показывает, кто привёл больше всех'].map((t, i) =>
           `<div style="margin:6px 0">${i + 1}. ${t}</div>`).join('') +
-        _cbHint('Число мест подберём по размеру группы, ' + (s.join_stars ? `вход ${Number(s.join_stars)} ⭐` : 'вход бесплатный') + '. Условия меняются ниже в любой момент.')) +
+        _cbHint('Число мест подберём по размеру группы, ' + (Number(s.join_usdt) ? `вход ${Number(s.join_usdt)} USDT` : s.join_stars ? `вход ${Number(s.join_stars)} ⭐` : 'вход бесплатный') + '. Условия меняются ниже в любой момент.')) +
     (s.enabled ? _cbBtn('Позвать людей', 'cbCoreShare()') + _cbBtn('Выключить', 'cbCoreToggle(false)', 'sec')
       : s.enabled_at ? _cbBtn('Включить снова', 'cbCoreToggle(true)') : _cbBtn('Запустить', 'cbCoreQuick()')));
 
   if (s.enabled) {
     h += _cbCard('<div style="font-weight:600">Сейчас</div>' +
       `<div style="margin:4px 0">Оплаченный доступ: ${st.paid}</div>` +
-      `<div style="margin:4px 0">Получено: ${st.stars_total} ⭐, за 30 дней ${st.stars_month} ⭐</div>` +
+      `<div style="margin:4px 0">Получено: ${(Number(st.usdt_cents_total) / 100).toFixed(2)} USDT, за 30 дней ${(Number(st.usdt_cents_month) / 100).toFixed(2)} USDT</div>` +
+      (Number(st.stars_total) ? `<div style="margin:4px 0">Звёздами раньше: ${st.stars_total} ⭐, за 30 дней ${st.stars_month} ⭐</div>` : '') +
       `<div style="margin:4px 0">Пришло по приглашениям: ${st.invited}, засчитано ${st.counted}</div>` +
       `<div style="margin:4px 0">Знакомств через связных: ${st.connects}, с пользой ${st.connects_useful}</div>` +
       `<div style="margin:4px 0">Вернулось бывших: ${st.returned} из ${st.returnees}</div>` +
@@ -85,13 +86,17 @@ function _cbcoreRender() {
   h += (s.enabled ? '<details class="cb-advanced">' : `<details class="cb-advanced"${s.enabled_at ? ' open' : ''}>`) +
     '<summary style="padding:12px 16px;min-height:44px;cursor:pointer">Условия и платный вход</summary>' + _cbCard('<div style="font-weight:600">Вход и продление</div>' +
     _cbcoreNum('founder_limit', 'Мест в первом составе', s.founder_limit) +
-    _cbcoreNum('join_stars', 'Вступление, ⭐ (0 — вход бесплатный)', s.join_stars) +
-    _cbcoreNum('renew_stars', 'Продление, ⭐ (0 — не продлевается)', s.renew_stars) +
+    _cbcoreNum('join_usdt', 'Вступление, USDT (0 — вход бесплатный)', s.join_usdt) +
+    _cbcoreNum('renew_usdt', 'Продление, USDT (0 — не продлевается)', s.renew_usdt) +
+    `<label style="display:block;margin:6px 0">Ваш кошелёк USDT в сети TRC-20 — сюда придут деньги<input id="cbcore-usdt_wallet" class="inp" maxlength="64" autocomplete="off" spellcheck="false" placeholder="T…" value="${esc(s.usdt_wallet || '')}"></label>` +
+    _cbHint('Человек переводит сумму до цента на ваш кошелёк, и через пару минут заявка принимается сама: подтверждать ничего не нужно. Infragram деньги не держит.') +
+    (d.stars_on ? _cbcoreNum('join_stars', 'Вступление, ⭐ (0 — вход бесплатный)', s.join_stars) +
+      _cbcoreNum('renew_stars', 'Продление, ⭐ (0 — не продлевается)', s.renew_stars)
+      : (Number(s.join_stars) || Number(s.renew_stars) ? _cbHint(`Цена в звёздах (${Number(s.join_stars)} ⭐ вход, ${Number(s.renew_stars)} ⭐ продление) больше не выставляется: оплата звёздами отключена. Укажите цену в USDT, иначе заявки будете решать вы сами.`) : '')) +
     _cbcoreNum('period_days', 'Срок доступа, дней', s.period_days) +
     _cbcoreNum('grace_days', 'Отсрочка после срока, дней', s.grace_days) +
-    `<label style="display:block;margin:6px 0">Бот, на который придут звёзды<select id="cbcore-bot_id" class="inp">${bots}</select></label>` +
-    _cbHint('Первый состав платит один раз. Когда места закончатся, вступление даёт доступ на срок, дальше — продление. ' +
-            'При сроке 30 дней Telegram продлевает сам.') +
+    `<label style="display:block;margin:6px 0">Бот, через который пишет сообщество<select id="cbcore-bot_id" class="inp">${bots}</select></label>` +
+    _cbHint('Первый состав платит один раз. Когда места закончатся, вступление даёт доступ на срок, дальше — продление: за несколько дней до конца бот сам пришлёт сумму и адрес.') +
     _cbcoreChk('open_entry', 'При бесплатном входе принимать заявки сразу, без меня', s.open_entry) +
     _cbcoreChk('status_covers_fee', 'Кто держит статус за вклад, не платит за продление', s.status_covers_fee) +
     _cbcoreChk('return_former', 'Бывшие участники возвращаются бесплатно', s.return_former) +
@@ -120,8 +125,11 @@ function _cbcoreRender() {
 
 function _cbcoreForm() {
   const out = {};
-  ['founder_limit', 'join_stars', 'renew_stars', 'period_days', 'grace_days', 'core_min', 'node_min', 'invite_seat', 'invite_days',
-   'bot_id', 'autonomy', 'label_founder', 'label_core', 'label_node', 'label_mod'].forEach(k => { out[k] = _cbVal('cbcore-' + k); });
+  ['founder_limit', 'join_usdt', 'renew_usdt', 'usdt_wallet', 'join_stars', 'renew_stars', 'period_days', 'grace_days', 'core_min', 'node_min', 'invite_seat', 'invite_days',
+   'bot_id', 'autonomy', 'label_founder', 'label_core', 'label_node', 'label_mod'].forEach(k => {
+    // Поля звёзд нет на экране, когда оплата звёздами отключена: не трогаем сохранённые значения.
+    if (document.getElementById('cbcore-' + k)) out[k] = _cbVal('cbcore-' + k);
+  });
   ['open_entry', 'status_covers_fee', 'return_former', 'auto_remove', 'milestones', 'promote_engine'].forEach(k => { out[k] = _cbChk('cbcore-' + k); });
   return out;
 }

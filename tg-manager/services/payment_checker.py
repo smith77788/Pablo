@@ -111,7 +111,14 @@ async def _check_pending(
                   AND confirmed_at IS NULL)
            ORDER BY created_at"""
     )
-    if not rows:
+    checkouts: list = []
+    try:
+        from services import usdt_checkout
+
+        checkouts = await usdt_checkout.open_rows(pool)
+    except Exception:
+        log_exc_swallow(log, "payment_checker: счета магазина и сообществ не прочитаны")
+    if not rows and not checkouts:
         return
 
     ton_rows = [r for r in rows if r["currency"] == "TON" and _payable(r)]
@@ -119,8 +126,8 @@ async def _check_pending(
 
     if ton_rows:
         await _check_ton(pool, http, bot, ton_rows)
-    if trc_rows:
-        await _check_trc20(pool, http, bot, trc_rows)
+    if trc_rows or checkouts:
+        await _check_trc20(pool, http, bot, trc_rows, checkouts)
 
 
 def _payable(payment) -> bool:
@@ -431,10 +438,20 @@ def unmatched_trc20(payments, transfers, wallet: str, used_txids: set[str]):
     return out
 
 
-async def _check_trc20(pool, http, bot, payments) -> None:
-    wallet = _TRON_WALLET()
-    if not wallet:
-        return
+# Сколько чужих кошельков (владельцев сообществ) проверять за один проход:
+# tronscan ограничивает частоту, а кошелёк платформы проверяется всегда.
+_OWNER_WALLETS_PER_TICK = 8
+_owner_wallet_turn = {"i": 0}
+
+
+def _checkout_as_payment(row: dict) -> dict:
+    """Счёт usdt_checkouts в форме, которую понимает match_trc20."""
+    return {"id": f"c{row['id']}", "amount_crypto": row["amount"],
+            "wallet_address": row["wallet"], "created_at": row["created_at"],
+            "reference": f"usdt-{row['kind']}-{row['ref']}", "_checkout": row}
+
+
+async def _trc20_transfers(pool, bot, http, wallet: str):
     try:
         data = await _fetch_json(
             http, "TRON",
@@ -448,21 +465,46 @@ async def _check_trc20(pool, http, bot, payments) -> None:
         )
     except _ApiError as e:
         await _api_failed(pool, bot, "TRON", str(e))
-        return
+        return None
     _api_ok("TRON")
+    return data.get("token_transfers", []) or []
 
+
+async def _check_trc20(pool, http, bot, payments, checkouts=()) -> None:
+    platform = _TRON_WALLET()
     used_txids: set[str] = set()
     # Pre-collect already-used tx hashes from DB to avoid re-confirming
     try:
         existing = await pool.fetch(
             "SELECT tx_hash FROM payments WHERE status='confirmed' AND tx_hash IS NOT NULL"
+            " UNION SELECT tx_hash FROM usdt_checkouts WHERE tx_hash IS NOT NULL"
         )
         used_txids = {r["tx_hash"] for r in existing if r["tx_hash"]}
     except Exception:
         log_exc_swallow(log, "Сбой получения used_txids из payments")
 
-    matches, ambiguous = match_trc20(
-        payments, data.get("token_transfers", []) or [], wallet, used_txids)
+    by_wallet: dict[str, list] = {}
+    if platform and payments:
+        by_wallet[platform] = list(payments)
+    for c in checkouts:
+        by_wallet.setdefault(c["wallet"], []).append(_checkout_as_payment(c))
+    owners = [w for w in by_wallet if w != platform]
+    if len(owners) > _OWNER_WALLETS_PER_TICK:
+        i = _owner_wallet_turn["i"] % len(owners)
+        owners = (owners[i:] + owners[:i])[:_OWNER_WALLETS_PER_TICK]
+        _owner_wallet_turn["i"] += _OWNER_WALLETS_PER_TICK
+    wallets = ([platform] if platform in by_wallet else []) + owners
+    for wallet in wallets:
+        transfers = await _trc20_transfers(pool, bot, http, wallet)
+        if transfers is None:
+            return
+        await _settle_wallet(pool, http, bot, wallet, by_wallet[wallet], transfers,
+                             used_txids, alert_unmatched=wallet == platform)
+
+
+async def _settle_wallet(pool, http, bot, wallet, payments, transfers, used_txids,
+                         *, alert_unmatched: bool) -> None:
+    matches, ambiguous = match_trc20(payments, transfers, wallet, used_txids)
     for txid, refs in ambiguous:
         log.error("TRON: перевод %s подходит нескольким счетам %s — не подтверждаем",
                   txid, refs)
@@ -472,15 +514,20 @@ async def _check_trc20(pool, http, bot, payments) -> None:
             f"Транзакция <code>{txid}</code>, счета: "
             f"{', '.join(f'<code>{r}</code>' for r in refs)}.\n"
             "Автоматически не подтверждён никто — выясните у покупателей и "
-            "выдайте подписку вручную.",
+            "выдайте оплаченное вручную.",
         )
     for payment, txid in matches:
+        used_txids.add(txid)
         try:
-            await _confirm(pool, bot, payment, txid)
+            if payment.get("_checkout") is not None:
+                await _confirm_checkout(pool, http, bot, payment["_checkout"], txid)
+            else:
+                await _confirm(pool, bot, payment, txid)
         except Exception:
             log_exc_swallow(log, "TRON: подтверждение платежа не прошло")
-    for txid, value in unmatched_trc20(
-            payments, data.get("token_transfers", []) or [], wallet, used_txids):
+    if not alert_unmatched:
+        return  # на кошелёк владельца сообщества приходят и чужие переводы
+    for txid, value in unmatched_trc20(payments, transfers, wallet, used_txids):
         log.warning("TRON: перевод %s на %.6f USDT не подошёл ни одному счёту",
                     txid, value)
         await _alert_admins(
@@ -488,9 +535,33 @@ async def _check_trc20(pool, http, bot, payments) -> None:
             "⚠️ <b>Перевод USDT не подошёл ни одному счёту</b>\n\n"
             f"Пришло <b>{value:.6f} USDT</b>, транзакция <code>{txid}</code>.\n"
             "Скорее всего, покупатель перевёл не ту сумму (без центов или за "
-            "вычетом комиссии биржи). Автоматически подписка не выдана — найдите "
+            "вычетом комиссии биржи). Автоматически ничего не выдано — найдите "
             "покупателя по сумме и времени и выдайте вручную.",
         )
+
+
+async def _confirm_checkout(pool, http, bot, row: dict, tx_hash: str) -> None:
+    """Счёт магазина или сообщества оплачен: выдать и сообщить."""
+    if row["kind"] == "mp":
+        from services import mp_shop
+
+        paid = await mp_shop.confirm_usdt_payment(pool, row, tx_hash)
+        if paid:
+            from bot.handlers.mp_shop_pay import after_paid
+
+            for order in paid:
+                try:
+                    await after_paid(pool, order, bot)
+                except Exception:
+                    log_exc_swallow(log, "TRON: уведомление о заказе не ушло")
+        return
+    if row["kind"] == "cb":
+        from services import community_core
+
+        res = await community_core.confirm_usdt_payment(pool, row, tx_hash)
+        if res:
+            token = await community_core._bot_token(pool, res["bot_id"]) if res.get("bot_id") else ""
+            await community_core.after_payment(pool, http, token, res)
 
 
 async def _confirm(pool, bot: Bot, payment, tx_hash: str) -> None:
@@ -525,7 +596,8 @@ async def _confirm(pool, bot: Bot, payment, tx_hash: str) -> None:
                     "SELECT pg_advisory_xact_lock(hashtext($1))", tx_hash)
                 other = await conn.fetchval(
                     "SELECT reference FROM payments WHERE tx_hash=$1 AND id<>$2 "
-                    "LIMIT 1",
+                    "UNION ALL SELECT 'usdt_checkouts:' || id FROM usdt_checkouts "
+                    "WHERE tx_hash=$1 LIMIT 1",
                     tx_hash,
                     payment["id"],
                 )

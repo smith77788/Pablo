@@ -18,6 +18,14 @@ from tests.test_community_builder_deploy_postgres import (  # noqa: F401 — ф�
 BOT = 5550001
 
 
+@pytest.fixture(autouse=True)
+def _stars_on(monkeypatch):
+    """Эти наборы проверяют поток оплаты звёздами: он сохранён за рубильником
+    services/stars_payments (по умолчанию выключен). USDT — в
+    tests/test_usdt_checkout_postgres.py."""
+    monkeypatch.setenv("STARS_PAYMENTS_ENABLED", "1")
+
+
 class FakeTg:
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []

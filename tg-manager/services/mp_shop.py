@@ -56,7 +56,10 @@ _SETTING_BPS = "mp_shop_commission_bps"
 _SETTING_HOLD = "mp_shop_hold_hours"
 _FP_NS = "mp_stock"
 
-PAY_METHODS = ("stars", "credit", "test")
+PAY_METHODS = ("usdt", "stars", "credit", "test")
+# Перевод USDT занимает минуты (кошелёк, биржа, сеть), а не секунды, как звёзды:
+# счёт и резерв склада держатся дольше.
+USDT_TTL_MIN = 60
 CART_MAX = 20
 FIELDS_MAX = 8
 PARAM_MAX = 500
@@ -396,6 +399,7 @@ async def _create_one(conn, buyer_id: int, item: dict, *, method: str, bps: int,
     if mode == "manual" and int(svc["stock"]) >= 0 and int(svc["stock"]) < qty:
         raise ValueError(f"«{title}»: в наличии только {svc['stock']}")
     split = order_split(int(svc["price_cents"]), qty, bps)
+    ttl = USDT_TTL_MIN if method == "usdt" else INVOICE_TTL_MIN
     stars = stars_for(split["final_cents"], stars_per_usd) if method == "stars" else 0
     if method == "stars" and stars <= 0:
         raise ValueError(f"«{title}»: нулевую цену нельзя оплатить звёздами")
@@ -411,7 +415,7 @@ async def _create_one(conn, buyer_id: int, item: dict, *, method: str, bps: int,
         buyer_id, service_id, svc["provider_id"], title, qty, mode,
         int(svc["price_cents"]), split["provider_cents"], split["platform_cents"],
         split["final_cents"], (svc["currency"] or "USD").upper(), method, stars, gen_ref(),
-        checkout_ref, json.dumps(params, ensure_ascii=False), note, INVOICE_TTL_MIN)
+        checkout_ref, json.dumps(params, ensure_ascii=False), note, ttl)
     if mode == "auto":
         got = await conn.fetch(
             """UPDATE mp_stock_items SET status='reserved', order_id=$2,
@@ -419,7 +423,7 @@ async def _create_one(conn, buyer_id: int, item: dict, *, method: str, bps: int,
                 WHERE id IN (SELECT id FROM mp_stock_items
                               WHERE service_id=$1 AND status='free'
                               ORDER BY id LIMIT $3 FOR UPDATE SKIP LOCKED)
-            RETURNING id""", service_id, order["id"], qty, INVOICE_TTL_MIN)
+            RETURNING id""", service_id, order["id"], qty, ttl)
         if len(got) < qty:
             raise ValueError(f"«{title}»: на складе только {len(got)} шт.")
         await _sync_stock(conn, service_id)
@@ -444,7 +448,9 @@ async def checkout(pool, buyer_id: int, items: list[dict], *, method: str = "sta
                    is_admin: bool = False, stars_per_usd: int = 0) -> dict:
     """Оформить корзину одной оплатой.
 
-    «stars» — заказы ждут оплаты одним счётом; «credit» — списать с баланса
+    «usdt» — заказы ждут перевода USDT на кошелёк площадки (одна сумма на всю
+    корзину, засчитывает автопроверка); «stars» — счёт в звёздах, только если
+    включён services/stars_payments; «credit» — списать с баланса
     магазина (должно хватить на всю корзину); «test» — только админ, без денег,
     сразу оплачено и выдано, в баланс поставщика не входит.
     """
@@ -453,10 +459,20 @@ async def checkout(pool, buyer_id: int, items: list[dict], *, method: str = "sta
         raise ValueError("Неизвестный способ оплаты")
     if method == "test" and not is_admin:
         raise PermissionError("Тестовая покупка доступна только администратору площадки")
-    if method in ("stars", "credit") and not sales_enabled():
+    if method in ("usdt", "stars", "credit") and not sales_enabled():
         raise PermissionError("Продажи в магазине пока выключены")
+    if method == "stars":
+        from services import stars_payments
+        if not stars_payments.enabled():
+            raise PermissionError(stars_payments.OFF_TEXT)
     if method == "stars" and stars_per_usd <= 0:
         raise PermissionError("Оплата звёздами не настроена на площадке")
+    wallet = ""
+    if method == "usdt":
+        from services import usdt_checkout
+        wallet = usdt_checkout.platform_wallet()
+        if not wallet:
+            raise PermissionError("Оплата в USDT ещё не настроена на площадке")
     items = [i for i in (items or []) if isinstance(i, dict)]
     if not items:
         raise ValueError("Корзина пуста")
@@ -478,12 +494,21 @@ async def checkout(pool, buyer_id: int, items: list[dict], *, method: str = "sta
         if method in ("credit", "test"):
             for o in orders:
                 await _paid_in_tx(conn, o["id"], method)
+        usdt = None
+        if method == "usdt":
+            from services import usdt_checkout
+            usdt = usdt_checkout.public(await usdt_checkout.open_in_tx(
+                conn, kind="mp", ref=ref, buyer_id=buyer_id, wallet=wallet,
+                base_usd=total / 100, ttl_minutes=USDT_TTL_MIN))
         orders = [dict(r) for r in await conn.fetch(
             "SELECT * FROM mp_orders WHERE checkout_ref=$1 ORDER BY id", ref)]
     await audit(pool, "order", orders[0]["id"], "checkout", buyer_id,
                 {"orders": [o["id"] for o in orders], "method": method, "total_cents": total})
-    return {"checkout_ref": ref, "orders": orders, "total_cents": total,
-            "pay_amount": sum(int(o["pay_amount"]) for o in orders)}
+    out = {"checkout_ref": ref, "orders": orders, "total_cents": total,
+           "pay_amount": sum(int(o["pay_amount"]) for o in orders)}
+    if usdt:
+        out["usdt"] = usdt
+    return out
 
 
 async def create_order(pool, buyer_id: int, service_id: int, *, qty: int = 1,
@@ -579,6 +604,45 @@ async def confirm_stars_payment(pool, payload: str, user_id: int, charge_id: str
     return paid
 
 
+async def confirm_usdt_payment(pool, checkout: dict, tx_hash: str) -> list[dict]:
+    """Перевод USDT за корзину пришёл (services/payment_checker): отметить заказы
+    оплаченными и выдать со склада. [] — уже учтён. Деньги уже на кошельке,
+    поэтому истёкший за время перевода заказ тоже засчитывается."""
+    from services import usdt_checkout
+    charge = "usdt:" + tx_hash
+    paid: list[dict] = []
+    lost: list = []
+    lost_cents = 0
+    async with pool.acquire() as conn, conn.transaction():
+        if not await usdt_checkout.claim_in_tx(conn, int(checkout["id"]), tx_hash):
+            return []
+        rows = await conn.fetch(
+            "SELECT * FROM mp_orders WHERE checkout_ref=$1 AND buyer_id=$2 AND pay_method='usdt' "
+            "ORDER BY id FOR UPDATE", checkout["ref"], int(checkout["buyer_id"]))
+        for r in rows:
+            o = await _paid_in_tx(conn, r["id"], charge)
+            if o:
+                paid.append(o)
+        # Деньги пришли, а заказ уже отменён: сумма не пропадает, а ложится на
+        # баланс магазина покупателя — как возврат.
+        lost = [r for r in rows if r["status"] == "cancelled" and not any(o["id"] == r["id"] for o in paid)]
+        lost_cents = sum(int(r["total_cents"]) for r in lost)
+        if lost_cents:
+            await conn.execute(
+                """INSERT INTO mp_credits(user_id, cents) VALUES($1, $2)
+                   ON CONFLICT (user_id) DO UPDATE SET cents = mp_credits.cents + $2, updated_at=now()""",
+                int(checkout["buyer_id"]), lost_cents)
+    if paid:
+        await audit(pool, "order", paid[0]["id"], "paid", int(checkout["buyer_id"]),
+                    {"usdt": str(checkout["amount"]), "tx": tx_hash, "orders": [o["id"] for o in paid]})
+    if lost_cents:
+        log.warning("mp_shop: перевод USDT за отменённые заказы %s — на баланс магазина",
+                    [r["id"] for r in lost])
+        await audit(pool, "order", lost[0]["id"], "paid_after_cancel", int(checkout["buyer_id"]),
+                    {"usdt": str(checkout["amount"]), "tx": tx_hash, "credit_cents": lost_cents})
+    return paid
+
+
 def _delivery_items(conn_rows) -> list[str]:
     return [_dec(r["payload_enc"]) for r in conn_rows]
 
@@ -616,6 +680,10 @@ async def get_order(pool, order_id: int, uid: int, *, is_admin: bool = False) ->
     else:
         d["items"], d["delivery"] = [], ""
     d["params"] = as_json(d.get("params")) or {}
+    if d.get("pay_method") == "usdt" and role in ("buyer", "admin") and d["status"] in (
+            "awaiting_payment", "expired"):
+        from services import usdt_checkout
+        d["usdt"] = usdt_checkout.public(await usdt_checkout.get(pool, "mp", d.get("checkout_ref")))
     if role in ("buyer", "provider"):
         await pool.execute(
             "UPDATE mp_orders SET buyer_seen_at = CASE WHEN $2 THEN now() ELSE buyer_seen_at END, "

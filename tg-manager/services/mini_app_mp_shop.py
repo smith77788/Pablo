@@ -24,8 +24,18 @@ def _bot():
 
 
 def _stars_per_usd() -> int:
+    """Курс звёзд для НОВЫХ счетов; 0 — звёздами не платят (services/stars_payments)."""
+    from services import stars_payments
+    if not stars_payments.enabled():
+        return 0
     from bot.handlers.subscription import _stars_per_usd as rate
     return rate()
+
+
+def _usdt_on() -> bool:
+    """Можно ли платить в USDT: кошелёк платформы задан и это адрес TRON."""
+    from services import usdt_checkout
+    return bool(usdt_checkout.platform_wallet())
 
 
 async def _invoice_link(res: dict) -> str:
@@ -118,6 +128,7 @@ def setup_routes(app: web.Application, pool) -> None:
             page["buy"] = {
                 "sales_on": S.sales_enabled(),
                 "stars_on": per_usd > 0,
+                "usdt_on": _usdt_on(),
                 "unit_total_cents": split["final_cents"],
                 "unit_stars": S.stars_for(split["final_cents"], per_usd),
                 "test_allowed": _is_admin(uid),
@@ -132,7 +143,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def checkout(request):
-        """Оформить корзину: один счёт в звёздах, баланс магазина или тест (админ)."""
+        """Оформить корзину: перевод USDT (по умолчанию), баланс магазина, тест (админ)
+        или счёт в звёздах, если они включены (services/stars_payments)."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -144,7 +156,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       "note": str(i.get("note") or ""),
                       "params": i.get("params") if isinstance(i.get("params"), dict) else {}}
                      for i in raw if isinstance(i, dict)]
-            res = await S.checkout(pool, uid, items, method=str(d.get("method") or "stars"),
+            res = await S.checkout(pool, uid, items, method=str(d.get("method") or "usdt"),
                                    is_admin=_is_admin(uid), stars_per_usd=_stars_per_usd())
         except Exception as e:
             known = _known(e)
@@ -153,6 +165,9 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("mp_shop checkout uid=%s", uid)
             return _owner_reason.response(e)
         out = {"ok": True, **res}
+        if res["orders"][0]["pay_method"] == "usdt":
+            # Ждёт перевода: выдаёт автопроверка, кнопки и сумма — в ответе (res["usdt"]).
+            return _json_resp(out)
         if res["orders"][0]["pay_method"] == "stars":
             try:
                 out["invoice_url"] = await _invoice_link(res)
@@ -198,6 +213,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 out.append(svc)
             return _json_resp({"items": out, "sales_on": S.sales_enabled(),
                                "stars_on": per_usd > 0, "stars_per_usd": per_usd,
+                               "usdt_on": _usdt_on(),
                                "credit_cents": await S.credit(pool, uid),
                                "test_allowed": _is_admin(uid)})
         except Exception as exc:
