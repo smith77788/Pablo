@@ -199,26 +199,76 @@ def is_night(settings: dict[str, Any], dt_utc) -> bool:
 
 # ── Хранилище чатов под охраной ──────────────────────────────────────────────
 
+# Служебный @GroupAnonymousBot: от его имени Telegram присылает действия
+# анонимного администратора группы. Это не человек — владельцем чата он не бывает.
+ANON_ADMIN_ID = 1087968824
+
+
+def owner_of(user: Any) -> int:
+    """id человека, который добавил бота, — или 0, если человек неизвестен.
+
+    Анонимный админ приходит как @GroupAnonymousBot, канал — как сам канал;
+    приписать чат им нельзя, иначе владелец его никогда не увидит."""
+    uid = int(getattr(user, "id", 0) or 0)
+    if uid <= 0 or uid == ANON_ADMIN_ID or getattr(user, "is_bot", False):
+        return 0
+    return uid
+
+
 async def register_chat(pool: asyncpg.Pool, owner_id: int, chat_id: int,
                         title: str = "", username: str = "") -> dict[str, Any]:
     """Поставить чат под охрану (или переактивировать/обновить мету).
 
     Идемпотентно: повторная выдача админки не сбрасывает уже настроенные
     settings — только реактивирует и освежает title/username.
+
+    Владелец не перезаписывается: чат, подхваченный без владельца (самолечение
+    по факту прав, анонимный админ), получает его при первой выдаче админки
+    известным человеком. Чужой человек, повторно выдавший права, чат не забирает.
     """
     row = await pool.fetchrow(
         """INSERT INTO guard_chats(owner_id, chat_id, title, username, is_active, settings)
            VALUES($1,$2,$3,$4,TRUE,$5::jsonb)
            ON CONFLICT (chat_id) DO UPDATE SET
              is_active=TRUE,
+             owner_id=CASE WHEN guard_chats.owner_id IN (0, $6) AND EXCLUDED.owner_id > 0
+                           THEN EXCLUDED.owner_id ELSE guard_chats.owner_id END,
              title=COALESCE(NULLIF(EXCLUDED.title,''), guard_chats.title),
              username=COALESCE(NULLIF(EXCLUDED.username,''), guard_chats.username),
              updated_at=now()
            RETURNING id, owner_id, chat_id, title, username, is_active, settings""",
-        owner_id, chat_id, title or "", username or "", json.dumps(DEFAULT_SETTINGS))
+        owner_id, chat_id, title or "", username or "", json.dumps(DEFAULT_SETTINGS),
+        ANON_ADMIN_ID)
     d = dict(row)
     d["settings"] = merge_settings(d.get("settings"))
     return d
+
+
+async def migrate_chat(pool: asyncpg.Pool, old_id: int, new_id: int) -> bool:
+    """Группа стала супергруппой: у неё новый id, а охрана, настройки и владелец
+    остались на старом. Переносим их на новый id (строку, которую самолечение
+    уже могло завести без владельца, дополняем). True — было что переносить."""
+    async with pool.acquire() as conn, conn.transaction():
+        old = await conn.fetchrow(
+            "SELECT owner_id, title, username, settings FROM guard_chats "
+            "WHERE chat_id=$1 FOR UPDATE", old_id)
+        if not old:
+            return False
+        await conn.execute(
+            """INSERT INTO guard_chats(owner_id, chat_id, title, username, is_active, settings)
+               VALUES($1,$2,$3,$4,TRUE,$5::jsonb)
+               ON CONFLICT (chat_id) DO UPDATE SET
+                 owner_id=CASE WHEN guard_chats.owner_id IN (0, $6)
+                               THEN EXCLUDED.owner_id ELSE guard_chats.owner_id END,
+                 title=COALESCE(NULLIF(guard_chats.title,''), EXCLUDED.title),
+                 username=COALESCE(NULLIF(guard_chats.username,''), EXCLUDED.username),
+                 settings=EXCLUDED.settings, is_active=TRUE, updated_at=now()""",
+            int(old["owner_id"] or 0), new_id, old["title"] or "", old["username"] or "",
+            json.dumps(merge_settings(old["settings"])), ANON_ADMIN_ID)
+        # Старого чата больше нет (Telegram его закрыл) — в списке владельца он
+        # висел бы мёртвой строкой рядом с живой.
+        await conn.execute("DELETE FROM guard_chats WHERE chat_id=$1", old_id)
+    return True
 
 
 async def deactivate_chat(pool: asyncpg.Pool, chat_id: int) -> None:
@@ -300,6 +350,21 @@ async def set_setting(pool: asyncpg.Pool, chat_id: int, key: str,
     cur = await get_chat(pool, chat_id)
     settings = dict(cur["settings"]) if cur else dict(DEFAULT_SETTINGS)
     settings[key] = value
+    await pool.execute(
+        "UPDATE guard_chats SET settings=$2::jsonb, updated_at=now() WHERE chat_id=$1",
+        chat_id, json.dumps(settings))
+    return settings
+
+
+async def set_settings(pool: asyncpg.Pool, chat_id: int,
+                       values: dict[str, Any]) -> dict[str, Any]:
+    """Изменить несколько ключей одной записью (пресет защиты). Свежий набор."""
+    unknown = [k for k in values if k not in DEFAULT_SETTINGS]
+    if unknown:
+        raise ValueError(f"неизвестная настройка: {unknown[0]}")
+    cur = await get_chat(pool, chat_id)
+    settings = dict(cur["settings"]) if cur else dict(DEFAULT_SETTINGS)
+    settings.update(values)
     await pool.execute(
         "UPDATE guard_chats SET settings=$2::jsonb, updated_at=now() WHERE chat_id=$1",
         chat_id, json.dumps(settings))

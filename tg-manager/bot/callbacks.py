@@ -500,8 +500,8 @@ class VaCb(CallbackData, prefix="va"):
 class CheckupCb(CallbackData, prefix="ckp"):
     """Разбор канала по @имени (services/channel_checkup.py)."""
     action: str  # ask — спросить имя канала; admin — «веди канал сам» по разбору;
-    # lead — вести канал, куда добавили бота
-    id: int = 0  # channel_checkups.id; у lead — id канала
+    # lead — вести канал, куда добавили бота; scan — разбор этого канала
+    id: int = 0  # channel_checkups.id; у lead и scan — id канала
 
 
 class QuickPostCb(CallbackData, prefix="qp"):
@@ -821,7 +821,8 @@ class ContactsHubCb(CallbackData, prefix="chub"):
 class GuardCb(CallbackData, prefix="guard"):
     """Модератор чатов — авто-чистка системных сообщений + модерация."""
 
-    action: str          # menu|how|list|view|toggle|welcome_clear|wset|wpanel|wrights (пост активации)
+    action: str          # menu|how|list|view|toggle|welcome_clear|wset|wpanel|wrights|wpre (пост
+    #                      активации) | nrights (заметка о правах) | pset|ppre (пульт в личке)
     chat_id: int = 0     # id охраняемого чата (для view/toggle)
     key: str = ""        # ключ настройки (для toggle)
 
