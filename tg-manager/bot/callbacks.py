@@ -822,7 +822,9 @@ class GuardCb(CallbackData, prefix="guard"):
     """Модератор чатов — авто-чистка системных сообщений + модерация."""
 
     action: str          # menu|how|list|view|toggle|welcome_clear|wset|wpanel|wrights|wpre (пост
-    #                      активации) | nrights (заметка о правах) | pset|ppre (пульт в личке)
+    #                      активации) | nrights (заметка о правах) | pset|ppre (пульт в личке) |
+    #                      pfine|pcyc|pwel|pwedit|pwdef|pwoff|pstop|pstadd|pstclr|pstclry|plink|
+    #                      pwarn|pwrst (экраны пульта, chat_guard_remote)
     chat_id: int = 0     # id охраняемого чата (для view/toggle)
     key: str = ""        # ключ настройки (для toggle)
 

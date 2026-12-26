@@ -350,7 +350,8 @@ def test_private_remote_shows_every_toggle_and_preset():
         assert H.GuardCb(action="pset", chat_id=CHAT, key=key).pack() in datas, key
     for key in gw.PRESETS:
         assert H.GuardCb(action="ppre", chat_id=CHAT, key=key).pack() in datas, key
-    assert H.GuardCb(action="cleanup_preview", chat_id=CHAT).pack() in datas
+    for action in ("pfine", "pwel", "pstop", "pwarn", "plink"):
+        assert H.GuardCb(action=action, chat_id=CHAT).pack() in datas, action
     assert H.GuardCb(action="menu").pack() in datas
     assert all(len(d.encode()) <= 64 for d in datas)
 

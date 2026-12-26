@@ -347,9 +347,14 @@ def _private_kb(chat_id: int, settings: dict, *, active: bool, missing: list[str
         if rights_url:
             fix.insert(0, InlineKeyboardButton(text="🔑 Выдать права", url=rights_url))
         rows.append(fix)
+    rows += [
+        [InlineKeyboardButton(text="⚙️ Тонкие настройки", callback_data=cb("pfine")),
+         InlineKeyboardButton(text="✏️ Приветствие", callback_data=cb("pwel"))],
+        [InlineKeyboardButton(text="🤬 Стоп-слова", callback_data=cb("pstop")),
+         InlineKeyboardButton(text="📋 Предупреждения", callback_data=cb("pwarn"))],
+    ]
     if active:
-        rows.append([InlineKeyboardButton(text="🔎 Кого стоит проверить",
-                                          callback_data=cb("cleanup_preview"))])
+        rows.append([InlineKeyboardButton(text="🔗 Ссылка-приглашение", callback_data=cb("plink"))])
     rows.append([InlineKeyboardButton(text="◀️ Все мои чаты",
                                       callback_data=GuardCb(action="menu").pack())])
     return InlineKeyboardMarkup(inline_keyboard=rows)
