@@ -262,6 +262,10 @@
    "kind": "bot_command",
    "title": "/pair"
   },
+  "bot_cmd:/plan": {
+   "kind": "bot_command",
+   "title": "/plan"
+  },
   "bot_cmd:/post": {
    "kind": "bot_command",
    "title": "/post"

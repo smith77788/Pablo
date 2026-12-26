@@ -705,6 +705,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/hour_map).
     from bot.handlers import hour_map as hour_map_handler
     dp.include_router(hour_map_handler.router)
+    # Смена по прогнозу: /plan — расписание смен из прогноза диалогов
+    # (services/shift_plan).
+    from bot.handlers import shift_plan as shift_plan_handler
+    dp.include_router(shift_plan_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
