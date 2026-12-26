@@ -13298,6 +13298,7 @@ function trackUsage(onclick, label, icon) {
   m[onclick] = e;
   _freqSave(m);
   if (typeof discoveryResolve === 'function') discoveryResolve(onclick);
+  if (typeof featureOpened === 'function') featureOpened(onclick);
 }
 // «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
