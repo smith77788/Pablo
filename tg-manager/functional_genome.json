@@ -310,6 +310,10 @@
    "kind": "bot_command",
    "title": "/rules"
   },
+  "bot_cmd:/sandbox": {
+   "kind": "bot_command",
+   "title": "/sandbox"
+  },
   "bot_cmd:/scan_resources": {
    "kind": "bot_command",
    "title": "/scan_resources"

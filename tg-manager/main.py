@@ -684,6 +684,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Настройка словами: /rules — правило маршрутизации (services/word_rules).
     from bot.handlers import word_rules as word_rules_handler
     dp.include_router(word_rules_handler.router)
+    # Песочница изменений: /sandbox — правка сначала на прошлом (services/sandbox).
+    from bot.handlers import sandbox as sandbox_handler
+    dp.include_router(sandbox_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
