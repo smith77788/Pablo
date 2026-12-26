@@ -728,6 +728,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/ad_conversions).
     from bot.handlers import ad_conversions as ad_conversions_handler
     dp.include_router(ad_conversions_handler.router)
+    # Реклама из слов покупателей: /adwords — объявления из настоящих фраз
+    # (services/ad_words).
+    from bot.handlers import ad_words as ad_words_handler
+    dp.include_router(ad_words_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

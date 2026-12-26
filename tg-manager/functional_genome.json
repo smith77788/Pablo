@@ -38,6 +38,10 @@
    "kind": "bot_command",
    "title": "/adpost"
   },
+  "bot_cmd:/adwords": {
+   "kind": "bot_command",
+   "title": "/adwords"
+  },
   "bot_cmd:/agent": {
    "kind": "bot_command",
    "title": "/agent"
