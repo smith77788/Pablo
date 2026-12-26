@@ -701,6 +701,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/leak_guard).
     from bot.handlers import leak_guard as leak_guard_handler
     dp.include_router(leak_guard_handler.router)
+    # Карта потерь по часам: /hours — где неделя теряет заказы
+    # (services/hour_map).
+    from bot.handlers import hour_map as hour_map_handler
+    dp.include_router(hour_map_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

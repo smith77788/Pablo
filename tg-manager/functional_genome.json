@@ -158,6 +158,10 @@
    "kind": "bot_command",
    "title": "/help"
   },
+  "bot_cmd:/hours": {
+   "kind": "bot_command",
+   "title": "/hours"
+  },
   "bot_cmd:/intent": {
    "kind": "bot_command",
    "title": "/intent"
