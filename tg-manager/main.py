@@ -672,6 +672,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/voice_to_work).
     from bot.handlers import voice_to_work as voice_to_work_handler
     dp.include_router(voice_to_work_handler.router)
+    # Нагрузка смены: /shift — сколько у кого диалогов (services/shift_load).
+    from bot.handlers import shift_load as shift_load_handler
+    dp.include_router(shift_load_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
