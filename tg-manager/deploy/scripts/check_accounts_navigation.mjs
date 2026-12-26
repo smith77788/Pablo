@@ -41,7 +41,7 @@ const server = http.createServer((req, res) => {
       if (!Number(url.searchParams.get('offset'))) { pending.push(res); return; }
       res.writeHead(200, {'Content-Type':'application/json'});
       return res.end(JSON.stringify({accounts:[{...rows[0],id:3,first_name:'Третий аккаунт'}],
-        stats:{total:3},page:{has_more:false,filtered_total:3}}));
+        stats:{total:3},page:{offset:Number(url.searchParams.get('offset')),limit:100,has_more:false,filtered_total:3}}));
     }
     if (url.pathname === '/api/miniapp/fleet/safety') {
       res.writeHead(200, {'Content-Type':'application/json'});
@@ -134,7 +134,7 @@ try {
     response.writeHead(scenario==='error'?503:200,{'Content-Type':'application/json'});
     response.end(JSON.stringify(scenario==='error'?{error:'Проверочная ошибка'}:
       {accounts:scenario==='empty'?[]:rows,stats:{total:scenario==='empty'?0:3},
-       page:{has_more:scenario!=='empty',filtered_total:scenario==='empty'?0:3}}));
+       page:{offset:0,limit:100,has_more:scenario!=='empty',filtered_total:scenario==='empty'?0:3}}));
     if(scenario==='error') await page.waitForFunction(()=>document.getElementById('accList').textContent.trim().length>0);
     else await page.waitForTimeout(500);
     const after = await page.evaluate(() => ({ shown: [...document.querySelectorAll('.screen.show')].map(x => x.id),

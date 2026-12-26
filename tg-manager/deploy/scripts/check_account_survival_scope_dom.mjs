@@ -43,7 +43,7 @@ for(const width of [320,390]) test(width+'px: delayed survival reads stay in the
     if(u.hostname!=='survival.test')return r.abort();
     if(name.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(name==='/api/miniapp/auth'){auth++;return r.fulfill({json:{token:'stub',user_id:1}});}
-    if(name==='/api/miniapp/accounts')return r.fulfill({json:{accounts:[{id:32,first_name:'Synthetic',is_active:true,acc_status:'active'}],page:{filtered_total:1,has_more:false}}});
+    if(name==='/api/miniapp/accounts')return r.fulfill({json:{accounts:[{id:32,first_name:'Synthetic',is_active:true,acc_status:'active'}],page:{offset:0,limit:100,filtered_total:1,has_more:false}}});
     if(name==='/api/miniapp/accounts/survival'){
       assert.equal(req.method(),'GET');
       if(initial){initial=false;return r.fulfill({json:data(35)});}
