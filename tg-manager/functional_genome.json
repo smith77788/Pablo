@@ -190,6 +190,10 @@
    "kind": "bot_command",
    "title": "/leads"
   },
+  "bot_cmd:/leaks": {
+   "kind": "bot_command",
+   "title": "/leaks"
+  },
   "bot_cmd:/level": {
    "kind": "bot_command",
    "title": "/level"

@@ -556,7 +556,8 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
     await sales_curator.from_staff_reply(pool, bot_id, chat_id, text)
     try:
         row = await pool.fetchrow(
-            "SELECT id, history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+            "SELECT id, history, owner_id FROM bot_sales_dialogs"
+            " WHERE bot_id=$1 AND customer_chat_id=$2",
             int(bot_id), int(chat_id))
         if not row:
             return
@@ -575,6 +576,17 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
             row["id"], json.dumps(hist), int(replier_id) if replier_id else None)
     except Exception:
         log.warning("sales_desk: ответ человека не записан в диалог bot=%s", bot_id)
+        return
+    # Сторож от увода клиентов (изобретение №32): ответ уже ушёл, сторож ничего
+    # не блокирует — он только показывает владельцу чужой контакт в сводке.
+    try:
+        from services import leak_guard
+        await leak_guard.scan(pool, owner_id=int(dict(row).get("owner_id") or 0),
+                              actor_id=int(replier_id or 0), client=int(chat_id),
+                              text=text)
+    except Exception:
+        log.debug("sales_desk: сторож увода не отработал bot=%s", bot_id,
+                  exc_info=True)
 
 
 async def due_reminders(pool, *, minutes: int = REMIND_MINUTES, limit: int = 100) -> list[dict]:
