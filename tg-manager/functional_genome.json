@@ -90,6 +90,10 @@
    "kind": "bot_command",
    "title": "/budget"
   },
+  "bot_cmd:/buy": {
+   "kind": "bot_command",
+   "title": "/buy"
+  },
   "bot_cmd:/buyer": {
    "kind": "bot_command",
    "title": "/buyer"
