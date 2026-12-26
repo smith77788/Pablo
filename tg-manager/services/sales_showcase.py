@@ -73,6 +73,10 @@ def bot_markup(p: dict, chat_id: int, main_bot: str, group_row: list | None = No
     """Кнопки карточки у бота продавца. ЧИСТАЯ."""
     rows = [[{"text": "🛒 Заказать", "callback_data": f"{CALLBACK_PREFIX}buy:{p['id']}"}]] if p["on_sale"] else []
     rows += group_row or []
+    if p["on_sale"]:
+        # «Спросить у своих» (services/ask_friends): решение часто принимают вместе.
+        rows.append([{"text": "👥 Спросить у своих",
+                      "callback_data": f"{CALLBACK_PREFIX}ask:{p['id']}"}])
     rows.append([{"text": "📣 Поделиться", "url": share_url(p, chat_id)}])
     if main_bot and p["on_sale"]:
         rows.append([{"text": "💬 Живая карточка в чат",
@@ -126,12 +130,55 @@ async def on_start(pool, http, token: str, bot_id: int, chat_id: int, param: str
     return True
 
 
+async def _on_ask(pool, http, token: str, bot_id: int, chat_id: int,
+                  product_id: int) -> None:
+    """«Спросить у своих»: собрать подборку и дать ссылку в чат друзей.
+
+    Сам опрос бот отправит в чате друзей, куда его позовут ссылкой: в чужой чат
+    без приглашения он не пишет (services/ask_friends).
+    """
+    from services import ask_friends, bot_api
+    vote = await ask_friends.add_product(pool, chat_id, bot_id, int(product_id))
+    picked = await products_of_vote(pool, bot_id, vote)
+    names = "\n".join("• " + html.escape(str(p["name"])[:60]) for p in picked) or "— пусто"
+    if len(picked) < ask_friends.MIN_OPTIONS:
+        await bot_api.send_message(
+            http, token, chat_id,
+            f"👥 <b>Спросить у своих</b>\n\nВ подборке:\n{names}\n\n"
+            "Отметьте ещё хотя бы один вариант — и я соберу опрос для чата друзей. "
+            "Повторное нажатие снимает вариант.")
+        return
+    me = await pool.fetchval(
+        "SELECT username FROM managed_bots WHERE bot_id=$1 AND is_active", int(bot_id)) or ""
+    link = ask_friends.group_link(me, int(vote["id"])) if me else ""
+    kb = {"inline_keyboard": [[{"text": "👥 Спросить в чате друзей", "url": link}]]} if link else None
+    await bot_api.send_message(
+        http, token, chat_id,
+        f"👥 <b>Спросить у своих</b>\n\nВ подборке:\n{names}\n\n"
+        "Нажмите кнопку и выберите чат друзей: там появится анонимный опрос. "
+        "Итог придёт вам и продавцу — отвечать будут уже по выбранному.",
+        reply_markup=kb)
+
+
+async def products_of_vote(pool, bot_id: int, vote: dict) -> list[dict]:
+    """Товары подборки, в порядке вариантов опроса."""
+    out = []
+    for pid in [int(i) for i in (vote.get("product_ids") or [])]:
+        p = await product(pool, pid, int(bot_id))
+        if p:
+            out.append(p)
+    return out
+
+
 async def on_button(pool, http, token: str, bot_id: int, from_user: dict, data: str) -> None:
     """«Заказать»: товар — в заказ, дальше ведёт продавец."""
     from services import bot_api, sales_cart, sales_orders
     from services import bot_sales_persona as bsp
     action, _, arg = (data or "")[len(CALLBACK_PREFIX):].partition(":")
     ref, chat_id = parse_ref(arg), int(from_user["id"])
+    if action == "ask" and ref:
+        await _on_ask(pool, http, token, int(bot_id), chat_id, ref[0])
+        return
     if action != "buy" or not ref:
         return
     p = await product(pool, ref[0], int(bot_id))

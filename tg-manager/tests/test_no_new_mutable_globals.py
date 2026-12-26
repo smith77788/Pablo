@@ -710,6 +710,9 @@ KNOWN_DIVERGENCE: dict[str, str] = {
     "services/draft_stream.py:_UNSUPPORTED": (
         "токены, для которых Telegram не знает sendMessageDraft; разойдётся — "
         "каждый процесс узнает это сам, одним лишним запросом за ответ"),
+    "services/ask_friends.py:_NO_MEDIA": (
+        "боты, чей Bot API не принял медиа в вариантах опроса; разойдётся — "
+        "каждый процесс узнает это сам, одним лишним запросом на опрос"),
     "services/proxy_scraper.py:_pool_updated_at": "остаток удалённого free-pool",
     "services/proxy_scraper.py:_valid_pool": "остаток удалённого free-pool",
 }
