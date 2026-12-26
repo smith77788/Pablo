@@ -13850,12 +13850,13 @@ function _chInvalidate() {
   CH_LOADING = false;
   CH_OFFSET = 0;
   CH_TOTAL = 0;
+  CH_COUNTS = null;
   CUR_CHANNELS = [];
   CH_SEL.clear();
   CH_SELECTION_REV++;
   delete FX_LAST.channels;
   updateChSelBar();
-  txt('ch-cnt', '');
+  txt('ch-cnt', ''); txt('chBlocks', '');
   txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
   txt('chLoadMore', '');
   renderChFilterChips();
