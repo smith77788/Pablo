@@ -38,7 +38,8 @@ def test_settings_are_in_the_genome():
     assert len(controls) >= 1000, f"записано лишь {len(controls)} элементов управления"
     sw = rec["control:vsetDel"]
     assert sw["title"] == "Собеседник удалил сообщение"
-    assert sw["control"] == "input:checkbox" and sw["where"] == "s-vaultrecent"
+    assert sw["control"] == "input:checkbox" and sw["where"] == "mo-vault-settings"
+    assert sw.get("depth") is not None, "окно настроек Хранилища достижимо из видимых разделов"
 
 
 def test_removing_a_real_setting_is_caught(tmp_path):
