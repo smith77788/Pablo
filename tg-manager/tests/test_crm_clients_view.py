@@ -458,3 +458,12 @@ def test_summary_shows_forecast_from_history():
     fn = kit[kit.index("async function forecast()"):kit.index("function summary(")]
     assert "/api/miniapp/crm/funnel_analytics" in fn and "forecast_by_currency" in fn
     assert "query.set('cold', '1')" in kit
+
+
+def test_history_rewinds_the_deal():
+    """Перемотка сделки: путь в днях, самая долгая пауза и паузы в ленте — по датам, без ИИ."""
+    kit = open(os.path.join(ROOT, "mini_app", "screens", "crm_clients.js"), encoding="utf-8").read()
+    assert "Дольше всего стояла" in kit and "crm-pause" in kit
+    assert "acts.slice(0, 10)" in kit  # в ленте по-прежнему десять последних
+    css = open(os.path.join(ROOT, "mini_app", "crm_look.css"), encoding="utf-8").read()
+    assert ".crm-pause-top" in css

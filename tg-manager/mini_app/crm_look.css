@@ -188,3 +188,6 @@
   .crm-tile,.crm-x .crm-client-row,.crm-hero{transition:transform .12s ease}
   .crm-tile:active,.crm-x .crm-client-row:active,.crm-hero:active{transform:scale(.985)}
 }
+
+/* ── Перемотка сделки: паузы в истории, самая долгая заметнее ── */
+.crm-x .crm-pause-top{color:var(--orange,#c80)!important;font-weight:700}

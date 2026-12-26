@@ -349,7 +349,14 @@ function crmAct(op, a, b) {
       ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '')
         + oneOf(h.to_label, h.to_stage, 'этап не назван'),
         created_at: h.changed_at}))]
-      .sort((x, y) => when(y) - when(x)).slice(0, 10);
+      .sort((x, y) => when(y) - when(x));
+    // Перемотка сделки: сколько шла и где дольше всего стояла (без ИИ, по датам).
+    const DAY = 864e5, gap = i => (when(acts[i]) - when(acts[i + 1])) / DAY;
+    let top = -1;
+    for (let i = 0; i < acts.length - 1; i++) if (gap(i) >= 2 && (top < 0 || gap(i) > gap(top))) top = i;
+    const path = acts.length > 1 ? `<p class="crm-path" style="color:var(--hint);margin:8px 0 0">Путь: ${Math.round((when(acts[0]) - when(acts[acts.length - 1])) / DAY)} дн., шагов: ${acts.length}` +
+      (top >= 0 ? `. Дольше всего стояла ${Math.round(gap(top))} дн. после «${esc(acts[top + 1].activity_label || acts[top + 1].activity_type || '')}»` : '') + '</p>' : '';
+    const pause = i => i < acts.length - 1 && gap(i) >= 3 ? `<li class="crm-pause${i === top ? ' crm-pause-top' : ''}" style="padding:4px 0;color:var(--hint);font-size:var(--fs-xs)">⏸ пауза ${Math.round(gap(i))} дн.</li>` : '';
     return `${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
       ${profileHtml(deal.profile)}
@@ -368,8 +375,8 @@ function crmAct(op, a, b) {
       <div class="preset-row" style="margin:6px 0"> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',1)">Завтра 10:00</span> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',3)">Через 3 дня</span> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',7)">Через неделю</span> </div> <input id="crmCardRemindAt" type="datetime-local" class="inp" aria-label="Дата и время напоминания" style="margin-bottom:6px"> <input id="crmCardRemindText" class="inp" placeholder="О чём напомнить" maxlength="300" value="${esc((crm && crm.next_reminder_text)||'')}" style="margin-bottom:6px"> <div class="crm-client-actions" style="margin-top:4px"> <button type="button" class="btn btn-s" onclick="crmAct('remind',this)">Поставить напоминание</button>
         ${remOk ? '<button type="button" class="btn btn-s" onclick="crmAct(\'unremind\',this)">Снять напоминание</button>' : ''}
       </div> <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
-      ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
-        <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(dt(x.created_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
+      ${acts.length ? path + '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.slice(0, 10).map((x, i) => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
+        <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(dt(x.created_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>` + pause(i)).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
   }
 
