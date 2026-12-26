@@ -59,6 +59,30 @@ async def _menu_kb(pool, user_id: int):
         else:
             kb.button(text="🤝 Писать подавшим заявку в мой канал",
                       callback_data=SellerCb(action="join"))
+    if has_shop:
+        # Вечерняя распродажа остатков (services/evening_sale): скидку видят
+        # только те, кто сам искал этот товар и оставил поручение.
+        from services import evening_sale as _es
+        persona_id = await pool.fetchval(
+            "SELECT id FROM bot_sales_personas WHERE owner_id=$1 AND bot_id IS NOT NULL "
+            " AND is_active ORDER BY id LIMIT 1", int(user_id))
+        rule = await _es.rule_of(pool, int(persona_id)) if persona_id else None
+        if rule and rule.get("enabled"):
+            kb.button(text="🌙 Выключить вечернюю распродажу",
+                      callback_data=SellerCb(action="unevening"))
+        else:
+            kb.button(text="🌙 Вечерняя распродажа остатков",
+                      callback_data=SellerCb(action="evening"))
+    if has_shop:
+        # Голос клиента в работу (services/voice_to_work): расшифровка, суть и
+        # черновик ответа человеку, который ведёт диалог.
+        from services import voice_to_work as _vtw
+        if await _vtw.enabled(pool, user_id):
+            kb.button(text="🎧 Не расшифровывать голосовые",
+                      callback_data=SellerCb(action="unvoice"))
+        else:
+            kb.button(text="🎧 Расшифровывать голосовые клиентов",
+                      callback_data=SellerCb(action="voice"))
     kb.button(text="✖️ Отменить", callback_data=BmCb(action="main"))
     kb.adjust(1)
     return kb.as_markup()
@@ -153,6 +177,52 @@ async def cb_join(call: CallbackQuery, callback_data: SellerCb, pool: asyncpg.Po
            "менеджера продаж — админ, менеджер напишет ему и спросит, что он ищет. "
            "Заявки одобряете вы, как раньше." if on else
            "🙈 Менеджер больше не пишет подавшим заявку.")
+    await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))
+    await call.answer()
+
+
+@router.callback_query(SellerCb.filter(F.action.in_({"voice", "unvoice"})))
+async def cb_voice(call: CallbackQuery, callback_data: SellerCb,
+                   pool: asyncpg.Pool) -> None:
+    from services import voice_to_work as _vtw
+    on = callback_data.action == "voice"
+    await _vtw.set_enabled(pool, call.from_user.id, on)
+    if on:
+        txt = ("🎧 Включено. Когда клиент пришлёт голосовое в диалог, который ведёте "
+               "вы, придёт расшифровка, одна строка сути и черновик ответа. "
+               "Клиенту черновик уйдёт только после вашего нажатия, а само "
+               "голосовое придёт следом — если расшифровка соврёт.")
+    else:
+        txt = "🎧 Голосовые больше не расшифровываются: придёт сам файл, как раньше."
+    await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))
+    await call.answer()
+
+
+@router.callback_query(SellerCb.filter(F.action.in_({"evening", "unevening"})))
+async def cb_evening(call: CallbackQuery, callback_data: SellerCb,
+                     pool: asyncpg.Pool) -> None:
+    from services import evening_sale as _es
+    on = callback_data.action == "evening"
+    persona = await pool.fetchrow(
+        "SELECT id, discount_max_percent FROM bot_sales_personas "
+        " WHERE owner_id=$1 AND bot_id IS NOT NULL AND is_active ORDER BY id LIMIT 1",
+        call.from_user.id)
+    if not persona:
+        await call.answer("Сначала подключите менеджера продаж", show_alert=True)
+        return
+    await _es.set_rule(pool, int(persona["id"]), call.from_user.id, enabled=on)
+    cap = int(persona["discount_max_percent"] or 0)
+    if on and cap <= 0:
+        txt = ("🌙 Распродажа включена, но скидку назначаете вы: в настройках менеджера "
+               "продаж пока стоит потолок скидки 0%. Пока он нулевой, никому ничего "
+               "не уйдёт — цену за вас мы не придумываем.")
+    elif on:
+        txt = (f"🌙 Включено. С 19:00 остатки в наличии будут предлагаться со скидкой, "
+               f"которая растёт к ночи, но никогда не выше вашего потолка — {cap}%.\n\n"
+               "Пишем только тем, кто сам искал такое и оставил поручение: один человек — "
+               "одно предложение по товару в сутки. Это не рассылка.")
+    else:
+        txt = "🌙 Вечерняя распродажа выключена."
     await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))
     await call.answer()
 

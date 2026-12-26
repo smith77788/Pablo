@@ -134,7 +134,8 @@ def order_buttons(order_id: int) -> list[dict]:
                           ("cancelled", "✖️ Отменить"))]
 
 
-def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) -> dict:
+def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None,
+           quick: list[dict] | None = None) -> dict:
     """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту».
     У заказа — ещё ряд статусов."""
     from bot.callbacks import DealMsgCb, SalesDeskCb, SalesOrderCb
@@ -149,6 +150,10 @@ def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) ->
                     "callback_data": SalesDeskCb(action="take", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
     rows = [row]
+    # Три ответа под пальцем (services/quick_replies): готовые ответы к последней
+    # реплике клиента; текст собирается в момент нажатия, а не сейчас.
+    if quick:
+        rows.append(list(quick))
     if kind in ("order", "stuck", "changed", "media") and order_id:
         rows.append(order_buttons(order_id))
         # Счёт файлом (services/crm_invoice): готовит CRM, отправляет человек.
@@ -186,6 +191,12 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
     u = from_user or {}
     body = build_text(kind, client=who(u, chat_id), bot=bot_label(bot_row, bot_id),
                       chat_id=chat_id, text=text, summary=summary, passport=passport)
+    quick = []
+    if kind in ("handoff", "message", "remind"):
+        from services import quick_replies
+        quick = await quick_replies.rows_for(pool, bot_id=int(bot_id),
+                                             chat_id=int(chat_id),
+                                             owner_id=int(owner_id))
     people = await sales_team.recipients(pool, int(owner_id), kind,
                                          assigned_user_id=assigned_user_id)
     sid = None
@@ -202,7 +213,7 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
             data = await bot_api._call(http, token, "sendMessage", **where,
                                        text=body, parse_mode="HTML",
                                        reply_markup=markup(bot_id, chat_id, kind,
-                                                           order_id))
+                                                           order_id, quick))
         except Exception:
             log.warning("sales_desk: уведомление не отправлено person=%s", person)
             continue

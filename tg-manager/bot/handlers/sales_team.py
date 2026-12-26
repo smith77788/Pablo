@@ -138,6 +138,13 @@ async def cb_shift(call: CallbackQuery, callback_data: TeamCb, pool: asyncpg.Poo
         return
     await safe_answer(call, "Вы на смене: заявки будут приходить сюда" if callback_data.v
                       else "Вы не на смене: заявки сюда приходить не будут")
+    # Передача смены за 30 секунд (services/shift_handover): уходящему — что
+    # осталось за ним, приходящему — что за ним числится.
+    try:
+        from services import shift_handover as _ho
+        await _ho.notify(pool, call.bot, call.from_user.id, leaving=not callback_data.v)
+    except Exception:
+        log.debug("sales_team: сводка смены не отправлена", exc_info=True)
     text, markup = await _screen(pool, call.from_user.id)
     try:
         await call.message.edit_text(text, parse_mode="HTML", reply_markup=markup)

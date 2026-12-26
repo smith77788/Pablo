@@ -23,6 +23,7 @@ from bot.utils import subscription as sub_utils
 from bot.utils import tariffs
 from config import PLAN_PRICES_USD, PERIOD_DISCOUNTS
 from services.logger import log_exc_swallow
+from services import sub_pay_methods as spm
 from bot.utils.op_helpers import safe_answer, terminal_kb
 
 log = logging.getLogger(__name__)
@@ -340,10 +341,7 @@ async def _build_menu_text_and_kb(pool: asyncpg.Pool, user_id: int, promo_disc: 
     lim = sub_utils.BOT_LIMITS[plan]
     lim_label = tariffs.format_limit(lim)
     emoji = sub_utils.PLAN_EMOJIS.get(plan, "🆓")
-    ton_ok = "✅" if _ton_wallet() else "❌"
-    tron_ok = "✅" if _tron_wallet() else "❌"
-    pay_status = (f"TON {ton_ok}  USDT {tron_ok}  Stars {'✅' if _stars_per_usd() > 0 else '❌'}"
-                  f"  Карта {'✅' if card_config() else '❌'}")
+    pay_status = spm.status_line()
 
     # Активность платформы (только операции — не показываем кол-во подписок)
     try:
@@ -457,8 +455,8 @@ async def _build_menu_text_and_kb(pool: asyncpg.Pool, user_id: int, promo_disc: 
         text="❓ Что входит в подписку",
         callback_data=SubCb(action="plan_features", plan="paid"),
     )
-    kb.button(text="🔁 Автопродление Stars",
-              callback_data=SubCb(action="stars_cancel"))
+    if spm.on("XTR") or await active_stars_subscription(pool, user_id):
+        kb.button(text="🔁 Автопродление Stars", callback_data=SubCb(action="stars_cancel"))
     if sub_utils.is_platform_admin(user_id):
         kb.button(
             text="⚙️ Настройка оплаты", callback_data=SubCb(action="payment_settings")
@@ -730,8 +728,8 @@ async def cb_choose_period(
         return
     em = tiers.emoji(tier)
     what = f"«{tiers.name(tier)}»"
-    ton = _ton_wallet()
-    tron = _tron_wallet()
+    ton = _ton_wallet() if spm.on("TON") else ""
+    tron = _tron_wallet() if spm.on("USDT_TRC20") else ""
     promo, _ = await _get_promo(pool)
     await safe_answer(callback)
     # Без курса TON не предлагаем: цена в TON по устаревшей цифре — это
@@ -740,8 +738,8 @@ async def cb_choose_period(
     if ton and not rate:
         log.warning("subscription: кошелёк TON задан, но курса нет — TON скрыт")
         ton = ""
-    stars_on = _stars_per_usd() > 0
-    card = card_config()
+    stars_on = spm.on(STARS_CURRENCY) and _stars_per_usd() > 0
+    card = card_config() if spm.on(CARD) else None
 
     if not ton and not tron and not stars_on and not card:
         # No wallets configured
@@ -840,6 +838,9 @@ async def cb_pay(
         await _reject_bad_period(callback)
         return
     currency = callback_data.currency or ""
+    if spm.switched_off(currency):
+        await callback.answer(spm.refused_text(), show_alert=True)
+        return
     if currency == CARD:
         from services import tiers as _t
         await _pay_card(callback, pool, plan, months,
@@ -1842,9 +1843,9 @@ def _payment_settings_text() -> str:
         rate_line,
         f"🛟 Резервный курс: {('$%.2f' % manual) if manual else 'не задан'}",
     ]
-    pay_ok = ton_ok or tron_ok
+    pay_ok = (ton_ok and spm.on("TON")) or (tron_ok and spm.on("USDT_TRC20"))
     return (
-        "⚙️ <b>Настройка оплаты</b>\n\n"
+        "⚙️ <b>Настройка оплаты</b>\n\n" + spm.settings_block() + "\n\n"
         + "\n".join(status_lines)
         + "\n\n"
         + (
@@ -1852,11 +1853,8 @@ def _payment_settings_text() -> str:
             if pay_ok
             else "❌ Кошельки не настроены — пользователи не могут оплатить автоматически.\n\n"
         )
-        + "<b>Инструкция:</b>\n"
-        "1. Задайте TON или USDT кошелёк\n"
-        "2. TON API ключ (необязательно): получить на tonconsole.com\n"
-        "3. Курс TON/USD: обновляйте раз в неделю\n\n"
-        "Нажмите на поле чтобы изменить."
+        + "<b>Инструкция:</b>\n" + spm.settings_instruction()
+        + "Нажмите на поле чтобы изменить."
     )
 
 

@@ -821,7 +821,7 @@ class ContactsHubCb(CallbackData, prefix="chub"):
 class GuardCb(CallbackData, prefix="guard"):
     """Модератор чатов — авто-чистка системных сообщений + модерация."""
 
-    action: str          # menu|how|list|view|toggle|welcome_clear
+    action: str          # menu|how|list|view|toggle|welcome_clear|wset|wpanel|wrights (пост активации)
     chat_id: int = 0     # id охраняемого чата (для view/toggle)
     key: str = ""        # ключ настройки (для toggle)
 
@@ -977,6 +977,7 @@ class SellerCb(CallbackData, prefix="slc"):
     """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
 
     action: str      # again | pub | unpub | search | unsearch | join | unjoin
+    #                  evening | unevening | voice | unvoice
 
 
 class ErrandCb(CallbackData, prefix="err"):

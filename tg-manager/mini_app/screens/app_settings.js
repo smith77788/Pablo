@@ -833,6 +833,8 @@ async function openAdminStats() {
     html += tile('🔄', 'Выполняется', s.ops_running||0, 'openAdminOps()');
     html += '</div>';
     html += _admOnboardingHtml(s.onboarding);
+    html += _admDoorMovesHtml(s.door_moves);
+    html += _admDiscoveryHtml(s.discovery_words);
     html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
     // Своим запросом: он читает общую память лимитов (llm_cooldowns) и

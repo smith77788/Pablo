@@ -165,6 +165,17 @@ async def intake(pool, http, token: str, bot_id: int, owner_id: int, chat_id: in
                                     else None)
                 await bsp.append_turn(pool, dialog["id"], f"[клиент прислал фото] {caption}".strip(), reply)
                 return ""
+    if dialog.get("handed_off"):
+        # Голос клиента в работу: человеку — расшифровка, суть и черновик
+        # ответа (services/voice_to_work), и только по включению владельца.
+        try:
+            from services import voice_to_work as _vtw
+            await _vtw.handle(pool, http, token, bot_id=bot_id, owner_id=int(owner_id),
+                              chat_id=int(chat_id), msg=msg, dialog=dialog,
+                              persona=persona, media=media)
+        except Exception:
+            log.warning("sales_media: голос в работу не разобран bot=%s", bot_id,
+                        exc_info=True)
     await _pass_file(pool, http, token, bot_id, owner_id, chat_id, msg, bot_row, persona, media,
                      seen=seen, quiet=bool(caption))
     return caption
