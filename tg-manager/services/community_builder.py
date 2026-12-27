@@ -40,6 +40,7 @@ import asyncpg
 
 from services import community_i18n as ci
 from services import community_post_format as _pf
+from services import community_emoji
 from services import community_templates as ct
 
 log = logging.getLogger(__name__)
@@ -1249,7 +1250,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                     "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
-        formatted = _post_attempts(com, row["title"] or "", row["body"] or "")
+        formatted = _post_attempts(com, *community_emoji.ensure_emoji(
+            row["title"] or "", row["body"] or "", community_emoji.section_emoji(cfg, row["section_key"])))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_ai_drafts", f"«{row['title'][:60]}»"
     elif target == "listing":
@@ -1314,7 +1316,6 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                             publication_send=True)
         elif formatted:
             if table in ("cb_ai_drafts", "cb_kb_articles"):
-                from services import community_emoji
                 formatted = community_emoji.with_custom_emoji(formatted, await community_emoji.emoji_map(tg))
             msg, used = await _send_formatted(tg, hooks, base, formatted)
         else:

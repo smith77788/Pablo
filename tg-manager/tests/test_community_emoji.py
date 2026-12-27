@@ -93,3 +93,20 @@ def test_no_set_means_posts_go_out_as_before(monkeypatch):
 def test_ai_is_told_to_use_the_set():
     for e in ("📊", "🚀", "🔥"):
         assert e in pf.MARKUP_GUIDE
+
+
+def test_titles_get_set_emoji_even_when_ai_forgot():
+    """27.12: ИИ-пост в Society вышел совсем без эмодзи — модель их не поставила.
+    Бот ставит значок из набора сам: по смыслу, иначе значок раздела."""
+    title, body = ce.ensure_emoji("ЗАЧЕМ НУЖНО ЗАПОЛНИТЬ ПРОФИЛЬ /ME",
+                                  "Вступление.\n\n## Как вас ищут партнёры\nТекст\n\n## 🚀 Уже есть\nx\n\n## Пишите в комментариях",
+                                  "💬")
+    assert title == "🤝 ЗАЧЕМ НУЖНО ЗАПОЛНИТЬ ПРОФИЛЬ /ME"
+    assert "## 💼 Как вас ищут партнёры" in body and "## 🚀 Уже есть" in body
+    assert "## 💬 Пишите в комментариях" in body
+    assert ce.ensure_emoji("Просто текст", "", "💬")[0] == "💬 Просто текст"
+    assert ce.ensure_emoji("Просто текст", "", "🧭")[0] == "🔥 Просто текст"
+    # Идемпотентно: второй проход ничего не добавляет.
+    assert ce.ensure_emoji(title, body, "💬") == (title, body)
+    out = ce.with_custom_emoji(pf.build_attempts(title, body), {"🤝": "5"})
+    assert out[0][2]["rich_message"]["html"].startswith('<h1><tg-emoji emoji-id="5">🤝</tg-emoji> ЗАЧЕМ')
