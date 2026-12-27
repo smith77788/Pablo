@@ -3150,6 +3150,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Реферальная программа</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <div class="mgmt-tile" onclick="openSalesGrowth()">
+        <div class="mgmt-tile-ico">📈</div>
+        <div class="mgmt-tile-lbl">Рост продаж</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <div class="mgmt-tile" onclick="openMpMarket()">
         <div class="mgmt-tile-ico">🛒</div>
         <div class="mgmt-tile-lbl">Услуги и поставщики</div>
@@ -7363,6 +7368,21 @@ textarea.ff-control{resize:vertical}
     <div id="referralChips" style="display:flex;gap:6px;flex-wrap:wrap;padding:4px 16px 8px"></div>
     <div class="lst" id="referralList"></div>
     <div id="referralMore" style="padding:0 16px"></div>
+  </div>
+</div>
+
+<!-- Рост продаж: инструменты владельца, которые жили только в боте
+     (services/source_verdict, live_buyer, ad_words, ad_conversions,
+     author_payouts, hour_map, shift_plan, ai_cost, trade_quarter,
+     buyer_agent, owner_voice). Экран mini_app/screens/sales_growth.js -->
+<div class="screen" id="s-salesgrowth">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">📈 Рост продаж</div>
+  </div>
+  <div class="sub-sb">
+    <div class="hint" style="padding:8px 16px 4px" id="growthNote"></div>
+    <div class="lst" id="growthList"></div>
   </div>
 </div>
 
@@ -12233,6 +12253,7 @@ const MODULE_DESCS = {
   
   'Хранилище':'История переписки: удалённые и изменённые сообщения',
   'Менеджер продаж':'Бот-продавец: товары, ответы на вопросы, заказы',
+  'Рост продаж':'Вердикт по источнику, цена покупателя, реклама из слов покупателей, оплата авторам и другие счётчики денег',
   'Мотор роста':'Цели роста, самопиар и радар ниши: чужие чаты по теме, вступление и комментарии',
   'Накрутка':'Просмотры, реакции, сторис, подписчики',
   'Восстановление':'Возврат аккаунтов после ограничений',
@@ -20443,6 +20464,7 @@ function renderAudSegChart(segments) {
 <script src="screens/app_contacts.js"></script>
 <script src="screens/app_contact_groups.js"></script>
 <script src="screens/app_bot_people.js"></script>
+<script src="screens/sales_growth.js"></script>
 <script src="screens/app_campaigns.js"></script>
 <script src="screens/app_mesh_intel.js"></script>
 <script src="screens/app_complaints_audience.js"></script>
