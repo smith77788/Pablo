@@ -2,6 +2,414 @@
  "schema": 1,
  "about": "Функциональный геном Infragram. Собран deploy/scripts/functional_genome.py, сторож tests/test_every_feature_keeps_its_door.py. Не править руками, кроме поля retired.",
  "features": {
+  "ai:bot/handlers/seo.py:_ai_generate_seo": {
+   "kind": "ai_call",
+   "title": "_ai_generate_seo",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:bot/handlers/templates.py:_call_ai": {
+   "kind": "ai_call",
+   "title": "_call_ai",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/agent_address.py:_ai_answer": {
+   "kind": "ai_call",
+   "title": "_ai_answer",
+   "call": "chat",
+   "task": "ai_gateway.TASK_CUSTOMER",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/ai_inbox_assist.py:classify": {
+   "kind": "ai_call",
+   "title": "classify",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/ai_inbox_assist.py:draft_reply": {
+   "kind": "ai_call",
+   "title": "draft_reply",
+   "call": "chat",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/ai_inbox_assist.py:summarize": {
+   "kind": "ai_call",
+   "title": "summarize",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/ai_segment.py:from_text": {
+   "kind": "ai_call",
+   "title": "from_text",
+   "call": "chat",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/auto_responder.py:_send_ai_reply": {
+   "kind": "ai_call",
+   "title": "_send_ai_reply",
+   "call": "chat",
+   "task": "ai_gateway.TASK_CUSTOMER",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/autodev.py:ask_model": {
+   "kind": "ai_call",
+   "title": "ask_model",
+   "call": "chat",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/bot_localization.py:_one": {
+   "kind": "ai_call",
+   "title": "_one",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/bot_sales_persona.py:_run_completion": {
+   "kind": "ai_call",
+   "title": "_run_completion",
+   "call": "chat",
+   "task": "ai_gateway.TASK_CUSTOMER",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/bot_sales_persona.py:extract_prefs_summary": {
+   "kind": "ai_call",
+   "title": "extract_prefs_summary",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/chat_warmup.py:see_photo": {
+   "kind": "ai_call",
+   "title": "see_photo",
+   "call": "describe_image",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/clone_rules.py:_default_complete": {
+   "kind": "ai_call",
+   "title": "_default_complete",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_ai.py:content_plan": {
+   "kind": "ai_call",
+   "title": "content_plan",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_ai.py:fact_check": {
+   "kind": "ai_call",
+   "title": "fact_check",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_ai.py:generate_draft": {
+   "kind": "ai_call",
+   "title": "generate_draft",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_brain.py:answer": {
+   "kind": "ai_call",
+   "title": "answer",
+   "call": "complete",
+   "task": "task or ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_brain.py:check_conflicts": {
+   "kind": "ai_call",
+   "title": "check_conflicts",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_brain.py:extract": {
+   "kind": "ai_call",
+   "title": "extract",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_brain_import.py:extract_imported": {
+   "kind": "ai_call",
+   "title": "extract_imported",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_cover.py:scene_prompt": {
+   "kind": "ai_call",
+   "title": "scene_prompt",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_curator.py:_ask": {
+   "kind": "ai_call",
+   "title": "_ask",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_designer.py:design": {
+   "kind": "ai_call",
+   "title": "design",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/community_translate.py:_default_complete": {
+   "kind": "ai_call",
+   "title": "_default_complete",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/crm_mentor.py:advice": {
+   "kind": "ai_call",
+   "title": "advice",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/crm_next_step.py:_suggest": {
+   "kind": "ai_call",
+   "title": "_suggest",
+   "call": "chat",
+   "task": "ai_task(ctx)",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/crm_promises.py:scan_contact": {
+   "kind": "ai_call",
+   "title": "scan_contact",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/mini_app_api.py:persona_preview": {
+   "kind": "ai_call",
+   "title": "persona_preview",
+   "call": "chat",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/mini_app_resource_feed.py:resource_feed_translate": {
+   "kind": "ai_call",
+   "title": "resource_feed_translate",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/narrative_engine.py:_call_ai": {
+   "kind": "ai_call",
+   "title": "_call_ai",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/niche_radar.py:ai_keywords": {
+   "kind": "ai_call",
+   "title": "ai_keywords",
+   "call": "complete",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/niche_searcher.py:_keywords_via_ai": {
+   "kind": "ai_call",
+   "title": "_keywords_via_ai",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/persona_engine.py:generate_persona_response": {
+   "kind": "ai_call",
+   "title": "generate_persona_response",
+   "call": "chat",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/persona_voice.py:consolidate": {
+   "kind": "ai_call",
+   "title": "consolidate",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/persona_voice.py:consolidate_peer": {
+   "kind": "ai_call",
+   "title": "consolidate_peer",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/persona_voice.py:pick_best": {
+   "kind": "ai_call",
+   "title": "pick_best",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/resource_farm.py:gen_titles": {
+   "kind": "ai_call",
+   "title": "gen_titles",
+   "call": "complete",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/resource_farm_ops.py:_chat_line": {
+   "kind": "ai_call",
+   "title": "_chat_line",
+   "call": "complete",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/resource_farm_ops.py:_make_text": {
+   "kind": "ai_call",
+   "title": "_make_text",
+   "call": "complete",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/rival_offer.py:read_screenshot": {
+   "kind": "ai_call",
+   "title": "read_screenshot",
+   "call": "describe_image",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/sales_catalog.py:ask_model": {
+   "kind": "ai_call",
+   "title": "ask_model",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/sales_qc.py:review": {
+   "kind": "ai_call",
+   "title": "review",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/sales_replay.py:customer": {
+   "kind": "ai_call",
+   "title": "customer",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/sales_setup.py:autofill": {
+   "kind": "ai_call",
+   "title": "autofill",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/scheduled_fill.py:_ai_text": {
+   "kind": "ai_call",
+   "title": "_ai_text",
+   "call": "complete",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/semantic_memory.py:extract_facts": {
+   "kind": "ai_call",
+   "title": "extract_facts",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/semantic_memory.py:extract_facts_via_gateway": {
+   "kind": "ai_call",
+   "title": "extract_facts_via_gateway",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": true,
+   "why": "local_only"
+  },
+  "ai:services/shelf_catalog.py:read_shelf": {
+   "kind": "ai_call",
+   "title": "read_shelf",
+   "call": "describe_image",
+   "task": "",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/strike_engine.py:_ai_classify_with_providers": {
+   "kind": "ai_call",
+   "title": "_ai_classify_with_providers",
+   "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/workflow_runtime.py:ai_answer": {
+   "kind": "ai_call",
+   "title": "ai_answer",
+   "call": "chat",
+   "task": "ai_gateway.TASK_CUSTOMER",
+   "dead": false,
+   "why": ""
+  },
   "bot_cmd:/about": {
    "kind": "bot_command",
    "title": "/about"

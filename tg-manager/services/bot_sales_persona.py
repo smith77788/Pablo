@@ -892,7 +892,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
     """
     from services import ai_gateway
     reply = await ai_gateway.chat(
-        messages, task=ai_gateway.TASK_CUSTOMER, local_only=True,
+        messages, task=ai_gateway.TASK_CUSTOMER, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
         owner_id=persona.get("owner_id"),
         max_tokens=_clamp(persona.get("max_tokens", 400), 64, 1200),
         temperature=float(persona.get("temperature") or 0.7),
@@ -975,7 +975,7 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
     from services import ai_gateway
     if isinstance(dialog, dict):
         dialog["_ai_actions"] = {}
-    if not ai_gateway.local_model_available():
+    if not ai_gateway.dialog_ai_allowed():
         # История, примеры и свободный текст клиента не должны попасть даже
         # в подготовку внешнего промпта. Шаблоны/FAQ остаются на локальном пути.
         if isinstance(dialog, dict):
@@ -1058,7 +1058,7 @@ async def diagnose_generation(persona: dict, products: list[dict] | None = None)
     """Диагностика: прогоняет ТОТ ЖЕ failover, что и боевой ответ, и честно
     сообщает — какой провайдер сработал (ok) или почему НЕ сработал ни один."""
     from services import ai_gateway
-    if not ai_gateway.local_model_available():
+    if not ai_gateway.dialog_ai_allowed():
         return {"ok": False, "providers": [], "provider": None, "model": None,
                 "reply": None, "privacy_blocked": True,
                 "error": "Локальная модель недоступна; передача внешним моделям запрещена."}
@@ -1072,7 +1072,8 @@ async def diagnose_generation(persona: dict, products: list[dict] | None = None)
             out["privacy_blocked"] = True
             out["error"] = "Локальная модель недоступна; передача внешним моделям запрещена."
         elif not info["providers"]:
-            out["error"] = "Проверенная локальная модель недоступна."
+            out["error"] = ("Не настроен ни один AI-провайдер. Задайте ключ в "
+                            "«Настройки» → «🧠 ИИ платформы».")
         elif info["errors"]:
             out["error"] = ("Ни один провайдер/модель не ответили:\n"
                             + "\n".join(info["errors"][:6]))
@@ -1085,7 +1086,7 @@ async def extract_prefs_summary(persona: dict, dialog: dict) -> dict | None:
     """AI-выжимка диалога: краткое резюме + структурированные предпочтения клиента.
     Чтобы менеджер «помнил» клиента как живой оператор. Fail-open → None."""
     from services import ai_gateway
-    if not ai_gateway.local_model_available():
+    if not ai_gateway.dialog_ai_allowed():
         return None
     hist = _history_messages(dialog)
     if len(hist) < 2:
@@ -1100,7 +1101,7 @@ async def extract_prefs_summary(persona: dict, dialog: dict) -> dict | None:
     reply = await ai_gateway.chat(
         [{"role": "system", "content": sys},
          {"role": "user", "content": convo[:4000]}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"), local_only=True,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"), local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
         max_tokens=250, temperature=0.2, timeout=20.0)
     if not reply.text:
         return None
@@ -2133,7 +2134,7 @@ async def sandbox_reply(pool, persona: dict, text: str,
     Прогоняет ТОТ ЖЕ путь промпта/модели, что и боевой ответ, чтобы владелец видел
     настоящее поведение. История держится на стороне клиента и передаётся сюда."""
     from services import ai_gateway
-    local = ai_gateway.local_model_available()
+    local = ai_gateway.dialog_ai_allowed()
     pid = persona["id"]
     products = await list_products(pool, pid, active_only=True)
     faqs = list(extra_faqs or []) + await list_faq(pool, pid, active_only=True)
@@ -2485,7 +2486,7 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
         matched = match_faq(text, faqs)
         if matched:
             dialog["faq_hint"] = (matched.get("answer") or "").strip()
-        if ai_gateway.local_model_available():
+        if ai_gateway.dialog_ai_allowed():
             examples = await list_examples(pool, pid)
     except Exception:
         log.debug("bsp handle_incoming: faq/examples load skipped")
@@ -2503,7 +2504,7 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
         dialog["_ai_meta"] = {"provider": cheap[1], "model": None, "guard": None,
                               "guard_detail": None, "latency_ms": 0}
         dialog["_ai_actions"] = {}
-    use_private_model = not cheap and ai_gateway.local_model_available()
+    use_private_model = not cheap and ai_gateway.dialog_ai_allowed()
     dialog["kb_posts"] = "" if not use_private_model else await load_posts_knowledge(
         pool, persona.get("owner_id"), text)
     # Память о собеседнике (модуль «ИИ Память»): факты, накопленные этим ботом

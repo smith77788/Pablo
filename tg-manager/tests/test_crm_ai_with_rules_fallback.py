@@ -42,6 +42,8 @@ def test_inbox_asks_model_then_uses_rules(monkeypatch):
 
 def test_next_step_stays_private_and_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
+    # Локальный контур (решение владельца можно вернуть одной точкой).
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)
     from services import crm_step_templates
     async def no_template(*a, **k):
         return None
@@ -51,6 +53,23 @@ def test_next_step_stays_private_and_uses_rules(monkeypatch):
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
     assert not calls and result['by'] == 'rules' and 'по правилам' in result['note']
     assert result['privacy_blocked'] is True
+
+
+def test_next_step_asks_the_model_when_the_owner_allows(monkeypatch):
+    """Решение владельца 27.12 «Пускать ИИ снова»: модель спрашивают, а не
+    отказывают ей молча. Не ответила — подсказка по правилам с причиной."""
+    calls = no_providers(monkeypatch)
+    from services import crm_step_templates
+    async def no_template(*a, **k):
+        return None
+    monkeypatch.setattr(crm_step_templates, 'find', no_template)
+    monkeypatch.setattr(ns, '_cache', {})
+    assert ai_gateway.DIALOG_AI_EXTERNAL is True
+    ctx = {'name': 'Тим', 'crm': {'stage': 'contact'}, 'transcript': 'Кл: Сколько стоит?'}
+    result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
+    assert calls, 'модель не спросили'
+    assert result['by'] == 'rules' and not result.get('privacy_blocked')
+    assert 'Локальная модель' not in result['note'] and 'по правилам' in result['note']
 
 
 def test_promises_ask_model_then_use_rules(monkeypatch):

@@ -69,7 +69,7 @@ SELECT dl.id AS link_id, dl.name,
   FROM first_touch ft
   JOIN bot_deep_links dl ON dl.id = ft.link_id
   LEFT JOIN bot_sales_dialogs d ON d.bot_id = dl.bot_id
-       AND d.customer_chat_id = ft.user_id AND d.msg_count > 0
+       AND d.owner_id = $1 AND d.customer_chat_id = ft.user_id AND d.msg_count > 0
   LEFT JOIN bot_sales_orders o ON o.owner_id = $1
        AND o.customer_chat_id = ft.user_id AND o.status <> 'cancelled'
        AND o.created_at >= ft.at
