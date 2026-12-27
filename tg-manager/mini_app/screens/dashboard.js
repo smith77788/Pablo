@@ -162,6 +162,9 @@ const _UD_SCREENS = {
   // Ждущие ответа: открываем сразу отбор ждущих, а не весь ящик — иначе
   // владелец ищет тех же людей руками.
   deals: () => (typeof openDeals === 'function') && openDeals(),
+  // Забытые сделки: открываем доску сразу с отбором «⏳ Без движения», а не
+  // всю доску — иначе владелец ищет те же сделки руками.
+  deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
   contacts: () => (typeof openContacts === 'function') && openContacts(),
   growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
   inbox_waiting: () => (typeof openInboxWaiting === 'function')

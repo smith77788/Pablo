@@ -26,9 +26,19 @@ def test_карточка_застывших_сделок_есть_и_ведёт
     assert "INTERVAL '{_STALE} days'" in src
     # Суммы ПО ВАЛЮТАМ: группировка по валюте, а не один итог.
     assert "GROUP BY 2" in src and "NULLIF(currency,'')" in src
-    assert '"screen": "deals"' in src
+    # Кнопка ведёт к самим забытым, а не на полную доску: иначе владелец
+    # ищет те же сделки руками (улучшение 24).
+    assert '"screen": "deals_stale"' in src
     body = SCREEN.read_text(encoding="utf-8")
-    assert "deals: () =>" in body and "openDeals" in body
+    assert "deals_stale: () =>" in body and "openDeals(true)" in body
+    board = (ROOT / "mini_app" / "screens" / "deals_board.js").read_text(encoding="utf-8")
+    assert "async function openDeals(stale)" in board
+    # Отбор живёт одно открытие: обычный вызов доски его снимает, и позже
+    # владелец видит все сделки, а не вчерашний отбор, про который забыл.
+    assert "_DK_STALE = !!stale;" in board
+    # Лишней переменной модуля ради этого нет: она платится байтами первого
+    # открытия у каждого владельца (tests/test_miniapp_lazy.py).
+    assert "_DK_STALE_WANT" not in board
 
 
 def test_запрос_застывших_сделок_работает_на_живой_базе(real_pool_or_skip=None):

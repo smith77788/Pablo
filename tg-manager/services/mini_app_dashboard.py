@@ -609,7 +609,7 @@ async def attention_items(pool, uid: int) -> dict:
                     + (f", всего {money}" if money else "")
                     + ". Они всё ещё числятся в работе и греют прогноз.",
                     n,
-                    {"label": "🗂 Открыть сделки", "screen": "deals"})
+                    {"label": "🗂 Открыть забытые", "screen": "deals_stale"})
         except Exception:
             log.warning("attention: deals_stale", exc_info=True)
 
