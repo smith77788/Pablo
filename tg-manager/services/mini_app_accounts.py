@@ -1583,14 +1583,22 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import session_watch as _sw
             res = await asyncio.wait_for(
                 pse.list_sessions(acc["session_str"], {**dict(acc), "_low_risk": True}), timeout=30)
-            if not res.get("ok"):
+            if not isinstance(res, dict):
+                return _err("Список сеансов не подтверждён", 503)
+            if res.get("ok") is not True:
                 return _err(res.get("error") or "Не удалось получить список сеансов", 400)
+            rows, own_created = res.get("sessions"), res.get("own_created")
+            if not isinstance(rows, list) or type(own_created) is not int or own_created <= 0:
+                return _err("Список сеансов не подтверждён", 503)
             trusted = {int(h) for h in (acc.get("trusted_session_hashes") or ()) if h is not None}
-            own_created = int(res.get("own_created") or 0)
             old_enough = _sw.session_old_enough(own_created)
-            out = []
-            for s in res.get("sessions") or []:
-                h = int(s.get("hash") or 0)
+            out, seen = [], set()
+            for s in rows:
+                h = s.get("hash") if isinstance(s, dict) else None
+                if (type(h) is not int or not -(1 << 63) <= h < (1 << 63) or not h
+                        or h in seen or type(s.get("official")) is not bool):
+                    return _err("Список сеансов не подтверждён", 503)
+                seen.add(h)
                 # Отпечаток сеанса — int64, а JSON-число в браузере — double:
                 # всё, что больше 2^53, приходит в экран округлённым. Экран
                 # отправлял назад ДРУГОЙ отпечаток, «это я» ложилось на сеанс,
@@ -1604,7 +1612,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except asyncio.TimeoutError:
             return _err("Аккаунт не ответил за 30с — проверьте прокси/сессию", 400)
         except Exception:
-            log.exception("account_sessions uid=%d acc=%d", uid, acc_id)
+            log.warning("account_sessions: unavailable")
             return _err("Ошибка получения сеансов", 400)
 
     async def account_session_close(request: web.Request) -> web.Response:

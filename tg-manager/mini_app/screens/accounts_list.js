@@ -959,7 +959,8 @@ async function openAccSessions(accId) {
     const d = await api('/api/miniapp/account/'+id+'/sessions', {editorScope:scope, editorActive:active});
     if (!active()) { fallback(); return; }
     if (d?.ok!==true || !Array.isArray(d.sessions) ||
-        d.sessions.some(s=>!_accSessionHashValid(s?.hash)))
+        d.sessions.some(s=>!_accSessionHashValid(s?.hash) ||
+          typeof s.trusted!=='boolean' || typeof s.official!=='boolean'))
       throw new Error('Список сеансов не подтверждён');
     const hashes = new Map(d.sessions.map(s=>[s.hash, !!s.trusted]));
     if (hashes.size!==d.sessions.length) throw new Error('Список сеансов не подтверждён');

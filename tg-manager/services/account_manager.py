@@ -4919,13 +4919,14 @@ def effective_account_status(
     return normalized
 
 
-async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
+async def authorizations_snapshot(client, *, strict: bool = False) -> tuple[list[dict], int] | None:
     """Чужие авторизации и время создания НАШЕЙ — одним запросом.
 
     Время нашей нужно автозащите: Telegram не даёт закрывать чужие сеансы из
     сеанса моложе суток (FRESH_RESET_AUTHORISATION_FORBIDDEN), и считать эти
     сутки от записи в базе нельзя — сеанс мог быть импортирован уже старым.
-    None — узнать не удалось.
+    None — узнать не удалось. strict=True требует полный снимок для карточки
+    устройств; прежний контракт остальных потребителей не меняется.
     """
     """Чужие авторизации аккаунта — все, кроме нашей. None — узнать не удалось.
 
@@ -4953,16 +4954,35 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
 
     out: list[dict] = []
     own_created = 0
+    current_count = 0
+    seen: set[int] = set()
     for a in auths:
-        if getattr(a, "current", False):
-            own_created = _ts(getattr(a, "date_created", 0))
+        current = getattr(a, "current", None)
+        if strict and current is not True and current is not False and current is not None:
+            return None
+        if current:
+            created = getattr(a, "date_created", 0)
+            own_created = _ts(created)
+            current_count += 1
+            if strict and (current_count != 1 or own_created <= 0 or
+                           not (type(created) is int or isinstance(created, datetime))):
+                return None
             continue
-        try:
-            h = int(getattr(a, "hash", 0) or 0)
-        except (TypeError, ValueError):
-            continue
-        if not h:
-            continue
+        if strict:
+            h = getattr(a, "hash", None)
+            if type(h) is not int or not -(1 << 63) <= h < (1 << 63) or not h or h in seen:
+                return None
+            official = getattr(a, "official_app", None)
+            if official is not True and official is not False and official is not None:
+                return None
+            seen.add(h)
+        else:
+            try:
+                h = int(getattr(a, "hash", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not h:
+                continue
         app = " ".join(str(x) for x in (getattr(a, "app_name", ""), getattr(a, "app_version", ""))
                        if x).strip()
         out.append({
@@ -4976,6 +4996,8 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
             "created": _ts(getattr(a, "date_created", 0)),
             "active": _ts(getattr(a, "date_active", 0)),
         })
+    if strict and current_count != 1:
+        return None
     return out, own_created
 
 
