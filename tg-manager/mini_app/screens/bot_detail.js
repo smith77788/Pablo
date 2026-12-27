@@ -1042,8 +1042,7 @@ async function loadBotCommands() {
     `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
     _botCommandControls(true);
   } catch(e) {
-    const html = _cmdFailure(read, e);
-    if (html) txt('cmdList', html);
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   }
 }
 
@@ -1051,12 +1050,12 @@ async function clearBotCommands() {
   await confirmBotCommandRemoval(null);
 }
 
-function _cmdFailure(read, e) {
+function _cmdFailure(read) {
   if (!_cmdCurrent(read)) return;
   read.commands = null; CMD_LIST = [];
   window.closeCmdModal?.();
   _botCommandControls(false);
-  return errHtml(errRu(e), retryCall('loadBotCommands'));
+  return true;
 }
 async function _cmdWrite(read, commands, active) {
   if (_cmdPending(read.botId)) throw Error('Список временно недоступен');
@@ -1086,8 +1085,7 @@ async function confirmBotCommandRemoval(index) {
     toast(clear ? '🗑 Все команды удалены' : '🗑 Команда /'+cmd.command+' удалена');
     await loadBotCommands();
   } catch(e) {
-    const html = _cmdFailure(read, e);
-    if (html) txt('cmdList', html);
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   } finally {
     read.mutating = false;
     if (_cmdCurrent(read)) _botCommandControls(!!read.commands);

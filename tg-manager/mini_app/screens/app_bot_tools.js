@@ -420,8 +420,7 @@ async function saveCmd() {
     toast('✅ Команда добавлена');
     loadBotCommands();
   } catch(e) {
-    const html = _cmdFailure(read, e);
-    if (html) txt('cmdList', html);
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   }
   finally { read.mutating=false; }
 }
