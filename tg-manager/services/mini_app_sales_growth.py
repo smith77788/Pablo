@@ -17,7 +17,7 @@
 """
 from aiohttp import web
 
-from services import owner_voice, source_verdict
+from services import hour_map, owner_voice, source_verdict
 
 
 UP = "вверх"
@@ -116,5 +116,36 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         return _json_resp({"sources": out, "min_people": source_verdict.MIN_PEOPLE})
 
+    async def growth_hours(request):
+        """Карта потерь по часам — в приложении, а не только в боте.
+
+        Тот же расчёт, services/hour_map.report: час без данных не
+        оценивается, мерило — верхняя треть часов, а не один удачный час.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        data = await hour_map.report(pool, int(uid))
+        top = []
+        for row in (data.get("top") or [])[: hour_map.SHOW]:
+            top.append({
+                "dow": int(row.get("dow") or 0),
+                "day": hour_map.DOW[int(row.get("dow") or 0)],
+                "hour": int(row.get("hour") or 0),
+                "dialogs": int(row.get("dialogs") or 0),
+                "orders": int(row.get("orders") or 0),
+                "cents": int(row.get("cents") or 0),
+                "currency": str(row.get("currency") or ""),
+            })
+        return _json_resp({
+            "top": top,
+            # Мерила нет — значит часов с данными меньше трёх, и потери
+            # считать не из чего. Это не ноль потерь.
+            "measured": data.get("best") is not None,
+            "min_dialogs": hour_map.MIN_DIALOGS,
+            "hint": hour_map.shift_hint(data.get("top") or []),
+        })
+
     app.router.add_get("/api/miniapp/sales_growth/summary", growth_summary)
+    app.router.add_get("/api/miniapp/sales_growth/hours", growth_hours)
     app.router.add_get("/api/miniapp/sales_growth/sources", growth_sources)
