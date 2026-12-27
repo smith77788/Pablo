@@ -303,8 +303,25 @@ async def _safe(pool, q, *a):
         return []
 
 
+OVERDAY_HOURS = 24      # столько ждут те, кого обычно теряют
+
+
+def overday_only(threads: list[dict], now=None) -> list[dict]:
+    """Только те, кто ждёт дольше суток. ЧИСТАЯ.
+
+    Отбор точный, по всем разговорам владельца, а не по загруженной
+    странице: иначе «семеро горят» означало бы «семеро среди первой сотни».
+    """
+    import datetime as dt
+
+    now = now or dt.datetime.now(dt.timezone.utc)
+    edge = now - dt.timedelta(hours=OVERDAY_HOURS)
+    return [t for t in threads if _ts(t["last_at"]) <= edge]
+
+
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100, offset: int = 0,
+                       only_overday: bool = False,
                        source: str | None = None) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
@@ -389,6 +406,10 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # по всем разговорам владельца, поэтому смещение здесь — просто срез.
     picked = (by_longest_wait([t for t in all_threads if t["waiting"]]) if only_waiting
               else all_threads)
+    # «Дольше суток» — срез внутри ждущих: у отвеченного разговора срок
+    # ожидания не считается вовсе, поэтому вне вкладки ждущих отбора нет.
+    if only_overday and only_waiting:
+        picked = overday_only(picked)
     # Срез по источнику: «покажи тех, кто пишет ботам-продавцам». Источники
     # уже лежат в разговоре (`channels`), а экран показывал их только
     # подписью — отобрать по ним было нечем. Слияние всё равно идёт по всем
@@ -423,6 +444,9 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         "offset": off,
         "has_more": off + len(threads) < len(picked),
         "waiting": sum(1 for t in all_threads if t["waiting"]),
+        # Точное число горящих: считаем по ВСЕМ разговорам, а не по странице.
+        "overday": len(overday_only([t for t in all_threads if t["waiting"]])),
+        "overday_hours": OVERDAY_HOURS,
         "unread": sum(t["unread"] for t in all_threads),
     }
 

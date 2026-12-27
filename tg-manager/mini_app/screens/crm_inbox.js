@@ -100,6 +100,12 @@ function _ibWaitingBadge(waiting, oldest, total) {
 // Вход из подсказки копайлота «N горячих ждут ответа» — сразу фильтр ждущих.
 function openInboxWaiting() { return openInbox(true); }
 
+// Срез «дольше суток» внутри ждущих. Отбор делает сервер по ВСЕМ разговорам,
+// а не по загруженной сотне: иначе «семеро горят» означало бы «семеро среди
+// первой сотни».
+var _ibOverday = false;
+function inboxOverday(on) { _ibOverday = !!on; return openInbox(true); }
+
 async function openInbox(waiting) {
   _ibTpl = null;   // шаблоны могли поменять на своём экране
   const epoch = ++_ibListEpoch;
@@ -115,7 +121,9 @@ async function openInbox(waiting) {
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
+    if (!waitingOnly) _ibOverday = false;   // вне ждущих срок ожидания не считается
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
+      + (waitingOnly && _ibOverday ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
     if (!_ibListIsCurrent(epoch)) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
@@ -140,6 +148,14 @@ async function openInbox(waiting) {
     if (_ibWaiting && _ibRows.length > 1) {
       out += '<div class="hint" style="margin:0 16px 8px">Сверху тот, кто ждёт дольше всех.</div>';
     }
+    // Чип появляется, только когда горящие есть: кнопка, отбирающая ноль,
+    // выглядит сломанной.
+    if (_ibWaiting && (Number(d.overday) > 0 || _ibOverday)) {
+      out += '<div class="filter-chips" style="margin:0 16px 8px">'
+        + '<div class="chip' + (_ibOverday ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'onclick="inboxOverday(' + (_ibOverday ? 'false' : 'true') + ')">🔥 Дольше суток · '
+        + num(d.overday || 0) + '</div></div>';
+    }
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
@@ -158,6 +174,14 @@ async function openInbox(waiting) {
       out += empty('🔍', 'В этом источнике пусто',
         'Снимите срез, чтобы увидеть остальные разговоры.',
         {label: 'Показать все', fn: "inboxSource('')"});
+      body.innerHTML = out;
+      return;
+    }
+    if (!_ibRows.length && _ibOverday) {
+      // Под срезом «пусто» — не «все ответили»: ждущие есть, просто моложе суток.
+      out += empty('🔥', 'Дольше суток никто не ждёт',
+        'Ждущие есть, но все написали меньше суток назад.',
+        {label: 'Показать всех ждущих', fn: 'inboxOverday(false)'});
       body.innerHTML = out;
       return;
     }
