@@ -48,3 +48,14 @@ def test_карточка_доски_говорит_сколько_дней_бе
     body = SCREEN.read_text(encoding="utf-8")
     assert "Number(d.stale) > 0" in body, "рисуем только когда сервер посчитал"
     assert "дн. без движения" in body
+
+
+def test_на_доске_есть_отбор_только_забытых():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "dkToggleStale()" in body and "_DK_STALE" in body
+    # Чипа нет, пока забытых не видно: кнопка, отбирающая ноль, сломана на вид.
+    assert "_dkStaleSeen() || _DK_STALE" in body
+    # Под отбором карточка контакта не выдаётся за свежую — её просто нет.
+    assert "if (_DK_STALE && !(Number(c.stale) > 0)) return false;" in body
+    # Отбор идёт по загруженным карточкам, и доска честно это говорит.
+    assert "забытые сделки могут лежать и глубже" in body
