@@ -31,8 +31,9 @@ def test_legacy_single_field_is_split_into_fields():
     assert w["steps"] == ["Прочитайте правила в 📌 Headquarters.", "Представьтесь в 🤝 Networking.",
                           "Заполните профиль командой /me."]
     assert w["footer"].startswith("Команды: /find") and w["ttl"] == 20
-    # Кнопки по умолчанию для старого приветствия: правила и знакомства.
-    assert [b["target"] for b in w["buttons"]] == ["section:hq", "section:networking"]
+    # Кнопки по умолчанию для старого приветствия — полный набор для новичка
+    # (владелец 27.12.2026: «кнопок для нового пользователя мало»).
+    assert [b["target"] for b in w["buttons"]] == [b["target"] for b in cw.DEFAULT_BUTTONS]
     # Повторная нормализация ничего не меняет (отпечаток плана стабилен).
     assert cw.normalize(w) == w
 
@@ -250,7 +251,10 @@ def test_builder_group_greets_with_current_settings_not_the_old_copy():
         assert asyncio.run(cw.greet(Bot(), -100123, _user(username="bino"), "Society", old, pool=object())) == "msg"
         assert sent["text"].startswith("<b>👋 @bino, добро пожаловать в Infragram Society!</b>")
         assert "<blockquote>1️⃣ Прочитайте правила." in sent["text"]
-        assert [b.text for row in sent["reply_markup"].inline_keyboard for b in row] == ["📌 Правила", "🤝 Представиться"]
+        # Разделы, которых в группе нет (маркетплейс, вакансии, база), не выходят;
+        # кнопки-подсказки — выходят (27.12.2026: «кнопок для новичка мало»).
+        assert [b.text for row in sent["reply_markup"].inline_keyboard for b in row] == [
+            "📌 Правила", "🤝 Представиться", "👤 Мой профиль", "🔎 Найти специалиста", "❓ Все команды"]
         # Чат не из конструктора — как раньше, по настройкам «Охраны чатов».
         asyncio.run(cw.greet(Bot(), -5, _user(), "Чат", old, pool=object()))
         assert sent["text"] == "старый простой текст Анна &lt;Б&gt;"
