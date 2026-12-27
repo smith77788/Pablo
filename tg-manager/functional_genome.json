@@ -10427,6 +10427,7 @@
     "s-salesgrowth"
    ],
    "api": [
+    "/api/miniapp/sales_growth/hours",
     "/api/miniapp/sales_growth/sources",
     "/api/miniapp/sales_growth/summary"
    ]
