@@ -122,3 +122,25 @@ def test_экран_переписки_рисует_срок_ожидания():
     assert "if (!w) return '';" in body
     src = (ROOT / "services" / "unified_inbox.py").read_text(encoding="utf-8")
     assert '"waiting": waiting_for(msgs)' in src, "ручка переписки отдаёт срок ожидания"
+
+
+def test_время_реплики_строкой_не_роняет_переписку():
+    """История бота-продавца хранится в JSON, и время там — строка.
+
+    Считать «сколько ждёт» прямо по ней нельзя: datetime минус строка роняет
+    ручку переписки целиком, а с ней и подсказку «следующий шаг» (27.12.2026).
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    iso = (now - dt.timedelta(hours=5)).isoformat()
+    w = unified_inbox.waiting_for([{"at": iso, "direction": "in"}], now=now)
+    assert w and w["hours"] == 5
+    # С «Z» на конце — тоже время, а не мусор.
+    zulu = (now - dt.timedelta(hours=2)).replace(microsecond=0, tzinfo=None).isoformat() + "Z"
+    assert unified_inbox.waiting_for([{"at": zulu, "direction": "in"}], now=now)["hours"] == 2
+    # Непонятная строка ожиданием не считается и ленту не роняет.
+    assert unified_inbox.waiting_for([{"at": "позавчера", "direction": "in"}], now=now) is None
+    # Строка и datetime в одной ленте сравниваются, а не падают.
+    mixed = unified_inbox.waiting_for(
+        [{"at": now - dt.timedelta(hours=9), "direction": "in"}, {"at": iso, "direction": "in"}],
+        now=now)
+    assert mixed["hours"] == 5

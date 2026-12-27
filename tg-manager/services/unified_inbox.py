@@ -317,6 +317,19 @@ def overday_only(threads: list[dict], now=None) -> list[dict]:
     return [t for t in threads if _ts(t["last_at"]) <= edge]
 
 
+def _as_dt(v):
+    """Время реплики как datetime, чем бы оно ни пришло. None — непонятное."""
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    if isinstance(v, str) and v.strip():
+        try:
+            at = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    return None
+
+
 def waiting_for(messages: list[dict], now=None) -> dict | None:
     """Сколько человек ждёт ответа прямо сейчас. ЧИСТАЯ.
 
@@ -328,15 +341,20 @@ def waiting_for(messages: list[dict], now=None) -> dict | None:
     равно на последнее, и «ждёт 3 часа» про свежую реплику честнее, чем про
     начало серии.
     """
+    last_at = None
     last = None
     for m in messages or []:
-        if m.get("at") is None:
+        # Время реплики бота-продавца приходит строкой из JSON истории, а
+        # аккаунта — настоящим datetime: считать разницу можно только после
+        # приведения, иначе ручка переписки падает целиком (27.12.2026).
+        at = _as_dt(m.get("at"))
+        if at is None:
             continue
-        if last is None or _ts(m["at"]) >= _ts(last["at"]):
-            last = m
+        if last_at is None or at >= last_at:
+            last_at, last = at, m
     if last is None or (last.get("direction") or "in") != "in":
         return None
-    at = _ts(last["at"])
+    at = last_at
     gap = (now or datetime.now(timezone.utc)) - at
     secs = max(0, int(gap.total_seconds()))
     return {
