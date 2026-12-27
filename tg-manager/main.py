@@ -1064,16 +1064,13 @@ async def main() -> None:
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
     try:
+        from services.ai_keys import PROVIDERS as _AI_KEY_PROVIDERS
         from services.ai_providers import set_ai_keys, configured_providers
         from services.token_vault import decrypt_token
         _ai_map = {}
-        for _env_name, _skey in (
-            ("OPENAI_API_KEY", "ai_openai_key"),
-            ("ANTHROPIC_API_KEY", "ai_anthropic_key"),
-            ("OPENROUTER_API_KEY", "ai_openrouter_key"),
-            ("GROQ_API_KEY", "ai_groq_key"),
-            ("GEMINI_API_KEY", "ai_gemini_key"),
-        ):
+        # Тот же список, что в мини-аппе: ключ нового провайдера, заданный там,
+        # подхватывается и после рестарта.
+        for _pid, _label, _skey, _env_name in _AI_KEY_PROVIDERS:
             _val = await _db.get_platform_setting(pool, _skey, "")
             if _val:
                 _ai_map[_env_name] = decrypt_token(_val)  # хранится зашифрованным

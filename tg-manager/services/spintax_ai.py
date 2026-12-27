@@ -12,7 +12,7 @@ import logging
 import os
 
 from services import llm_gate
-from services.ai_providers import configured_providers, normalize_models
+from services.ai_providers import configured_providers, extra_params, normalize_models
 from services.logger import log_exc_swallow
 from services.spintax_service import SpintaxServiceError
 
@@ -142,11 +142,13 @@ async def complete(system: str, user: str) -> str:
                 paused.append(until)
                 continue
             try:
+                extra = extra_params(provider.name, model)
                 response = await client.chat.completions.create(
                     model=model,
                     messages=messages,
                     max_tokens=4000,
                     temperature=_SPIN_TEMPERATURE,
+                    **({"extra_body": extra} if extra else {}),
                 )
                 choice = response.choices[0]
                 text = choice.message.content or ""

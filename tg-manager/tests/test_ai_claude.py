@@ -85,7 +85,7 @@ async def test_complete_sends_exact_spec(monkeypatch):
     assert text == "Привет мир"  # thinking-блок пропущен, текст склеен
     kw = sink["stream_kwargs"]
     assert kw["model"] == "claude-opus-4-8"
-    assert kw["max_tokens"] == 64000
+    assert kw["max_tokens"] == 8000
     assert kw["thinking"] == {"type": "adaptive"}
     assert kw["output_config"] == {"effort": "xhigh"}
     assert kw["system"] == "СИСТЕМА"
@@ -103,7 +103,24 @@ def test_max_tokens_env_override(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "32000")
     assert ai_claude._max_tokens() == 32000
     monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "не-число")
-    assert ai_claude._max_tokens() == 64000  # битое значение → дефолт
+    assert ai_claude._max_tokens() == 8000  # битое значение → дефолт
+
+
+def test_the_default_model_is_the_cheap_one(monkeypatch):
+    """23.12.2026 счёт Anthropic опустел: всё шло через самую дорогую модель с
+    рассуждениями effort=high и потолком 64000. Владелец 27.12: кредитов
+    должно хватать на всё — по умолчанию дешёвая модель и умеренный effort."""
+    import importlib
+    for name in ("ANTHROPIC_MODEL", "ANTHROPIC_CHAT_MODEL", "ANTHROPIC_EFFORT",
+                 "ANTHROPIC_MAX_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+    mod = importlib.reload(ai_claude)
+    try:
+        assert "haiku" in mod.MODEL and "haiku" in mod.CHAT_MODEL
+        assert mod.EFFORT == "medium" and mod.CHAT_EFFORT == "low"
+        assert mod._max_tokens() == 8000
+    finally:
+        importlib.reload(ai_claude)
 
 
 # ── spintax_ai предпочитает Claude, но делает failover ───────────────────────
