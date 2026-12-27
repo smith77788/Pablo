@@ -87,16 +87,16 @@
    "title": "_run_completion",
    "call": "chat",
    "task": "ai_gateway.TASK_CUSTOMER",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/bot_sales_persona.py:extract_prefs_summary": {
    "kind": "ai_call",
    "title": "extract_prefs_summary",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/chat_warmup.py:see_photo": {
    "kind": "ai_call",
@@ -215,8 +215,8 @@
    "title": "_suggest",
    "call": "chat",
    "task": "ai_task(ctx)",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/crm_promises.py:scan_contact": {
    "kind": "ai_call",
