@@ -1,8 +1,8 @@
-"""Переписка идёт модели (решение владельца 26.12.2026), а при её сбое — правилам.
+"""Регрессии CRM без реальных внешних вызовов.
 
-Запрет от 24.12.2026 на передачу переписки внешнему ИИ владелец снял карточкой:
-«Публичное и переписка, постоянно». Здесь проверяется, что каждая функция
-действительно обращается к модели и не остаётся без ответа, когда та молчит."""
+Разбор обещаний соблюдает локальную границу. Остальные тесты проверяют
+отдельные пути при отказе модели; это не подтверждение их приватности
+и не разрешение на передачу переписки."""
 from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
@@ -53,7 +53,7 @@ def test_next_step_asks_model_then_uses_rules(monkeypatch):
     assert calls and result['by'] == 'rules' and 'по правилам' in result['note']
 
 
-def test_promises_ask_model_then_use_rules(monkeypatch):
+def test_promises_keep_private_data_from_providers_and_use_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     from zoneinfo import ZoneInfo
     writes = []
@@ -78,7 +78,7 @@ def test_promises_ask_model_then_use_rules(monkeypatch):
         return 1
     monkeypatch.setattr(cp, 'add', add)
     result = asyncio.run(cp.scan_contact(Pool(), 12, '00000000-0000-0000-0000-000000000012', now=NOW, only_new=True))
-    assert calls, 'модель не спросили'
+    assert not calls, 'передали личную переписку провайдеру'
     assert result['by'] == 'rules' and result['found'] == 1 and result['added'] == 1
     assert any('crm_promise_scans' in w[0] for w in writes), 'разобранное не отмечено'
 

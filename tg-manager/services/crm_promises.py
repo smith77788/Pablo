@@ -6,7 +6,7 @@
 с тем, кто обещал (мы или клиент), что, к какому сроку и в каком статусе.
 
 ОТКУДА ОБЕЩАНИЯ.
-* ИИ читает переписку, где человек сам писал бизнесу: бот-продавец, релей
+* Локальный разбор читает переписку, где человек сам писал бизнесу: бот-продавец, релей
   бота, Хранилище. Ответы аккаунтам флота не берутся (см. unified_inbox).
   Фоновый разбор идёт по диалогам бота-продавца за последние 7 дней и только
   по новым сообщениям (crm_promise_scans); кнопка «Найти в переписке» в
@@ -466,13 +466,25 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         return {"found": 0, "added": 0, "by": "none",
                 "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
-    system, user = build_prompt(msgs[-40:], tz, now)
-    raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,
-                                    owner_id=owner_id, max_tokens=700, temperature=0.1)
+    # Переписка, обещания и желания клиента — чувствительные данные.
+    # Наличие внешнего API-ключа не означает локальное исполнение.
+    raw = None
+    try:
+        local_ready = ai_gateway.local_model_available() is True
+    except Exception:
+        local_ready = False
+    if local_ready:
+        try:
+            system, user = build_prompt(msgs[-40:], tz, now)
+            raw = await ai_gateway.complete(
+                user, system=system, task=ai_gateway.TASK_BACKGROUND,
+                owner_id=owner_id, max_tokens=700, temperature=0.1, local_only=True)
+        except Exception:
+            log.warning("crm_promises: local model unavailable")
     by = "model"
     if raw is None:
-        # Модель не ответила (лимит, ключ, сбой): разбираем правилами на своём
-        # сервере. Кнопка «Найти обещания в переписке» работает всегда.
+        # Локальная модель недоступна: разбираем правилами на своём сервере.
+        # Это завершённый разбор по правилам, а не отложенный вызов модели.
         from services import dialog_rules
         by = "rules"
         raw = json.dumps({"promises": dialog_rules.promises(msgs[-40:], tz),
@@ -493,7 +505,7 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 owner_id, str(contact_id), w["item"], w["kind"], w["want_price"], w["notify"],
                 w["quote"], w["fingerprint"])
         except Exception:
-            log.warning("crm_promises: не записать желание owner=%s", owner_id, exc_info=True)
+            log.warning("crm_promises: wish persistence failed")
     known = await _known_promises(pool, owner_id, contact_id) if found else []
     for p in found:
         if _same_promise(p, known):
@@ -504,15 +516,17 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                          fp=p["fingerprint"]):
                 added += 1
         except Exception:
-            log.warning("crm_promises: не записать обещание owner=%s", owner_id, exc_info=True)
+            log.warning("crm_promises: promise persistence failed")
     await pool.execute(
         "INSERT INTO crm_promise_scans (owner_id, contact_id, scanned_until) "
         "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
         "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
         "scanned_at = NOW()", owner_id, str(contact_id), newest)
-    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by,
-            "note": "" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
-            else "В переписке за 7 дней обещаний со сроком не нашлось."}
+    note = ("" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
+            else "В переписке за 7 дней обещаний со сроком не нашлось.")
+    if by == "rules":
+        note = ("Разбор по локальным правилам. " + note).strip()
+    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by, "note": note}
 
 
 # Клиенты бота-продавца с новыми сообщениями за 7 дней и ещё не разобранные.
@@ -540,7 +554,7 @@ async def scan_recent(pool) -> int:
         try:
             res = await scan_contact(pool, owner, str(r["contact_id"]), only_new=True)
         except Exception:
-            log.warning("crm_promises: разбор не удался owner=%s", owner, exc_info=True)
+            log.warning("crm_promises: scan unavailable")
             continue
         if res and (res.get("privacy_blocked") or res.get("note", "").startswith("ИИ")):
             skip_owner.add(owner)   # отказ — не долбим до следующего обхода

@@ -1874,7 +1874,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def uch_crm_promise_scan(request: web.Request) -> web.Response:
-        """POST: найти обещания в переписке клиента сейчас (тратит ИИ)."""
+        """POST: локально найти обещания в переписке клиента сейчас."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
@@ -1884,7 +1884,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Контакт не найден", 404)
             return _json_resp(out)
         except Exception as exc:
-            log.exception("uch_crm_promise_scan uid=%s", uid)
+            log.warning("uch_crm_promise_scan: unavailable")
             return _owner_reason.response(exc)
 
     async def uch_crm_wish_status(request: web.Request) -> web.Response:
