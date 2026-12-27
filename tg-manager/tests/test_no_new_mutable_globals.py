@@ -479,6 +479,9 @@ CACHE: dict[str, str] = {
     "services/notify_topics.py:_settings_cache": (
         "настройки тем уведомлений на 60 с; истина — notification_topic_settings, "
         "другой процесс увидит смену режима не позже минуты"),
+    "services/notify_topic_icons.py:_CACHE": (
+        "список значков тем Telegram на 6 ч; другой процесс спросит его сам, "
+        "расхождение — тема на время останется с цветным кружком"),
     "services/notify_topics.py:_create_failed_until": (
         "пауза 10 мин на повтор создания темы после отказа Telegram; в другом процессе "
         "одна лишняя попытка, уведомление при отказе всё равно уходит в личку"),
