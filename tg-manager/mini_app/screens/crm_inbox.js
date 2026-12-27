@@ -275,7 +275,8 @@ async function openInboxThread(i) {
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
-    let out = '<div style="padding:8px 16px">';
+    let out = _ibWaitLine(d.waiting);
+    out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
       const mine = m.direction === 'out';
@@ -482,6 +483,24 @@ function _ibOverday(at) {
   const t = Date.parse(at || '');
   if (!t) return false;
   return (Date.now() - t) >= 24 * 3600 * 1000;
+}
+
+function _ibWaitAge(w) {
+  const h = Number((w || {}).hours || 0), m = Number((w || {}).minutes || 0);
+  if (h >= 24) return Math.floor(h / 24) + ' сут ' + (h % 24) + ' ч';
+  if (h > 0) return h + ' ч ' + m + ' мин';
+  return m + ' мин';
+}
+
+// Сколько человек ждёт ответа — над перепиской. Строки нет вовсе, когда
+// последними писали мы: тогда ждёт он нас не больше, чем мы его.
+function _ibWaitLine(w) {
+  if (!w) return '';
+  const hot = !!w.overday;
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;font-size:var(--fs-sm);'
+    + 'background:var(--bg2);color:' + (hot ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (hot ? '🔥 ' : '⏳ ') + 'Ждёт ответа ' + _ibWaitAge(w)
+    + (hot ? ' — дольше суток' : '') + '</div>';
 }
 
 function _ibRowsHtml(rows, base) {
