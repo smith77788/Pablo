@@ -115,9 +115,9 @@ def test_sales_review_and_memory_ask_model(monkeypatch):
     assert calls
 
 
-def test_voice_judge_asks_model_then_ranks_locally(monkeypatch):
+def test_voice_judge_keeps_private_context_from_providers(monkeypatch):
     from services import persona_voice
     calls = no_providers(monkeypatch)
     result, info = asyncio.run(persona_voice.pick_best(['Первый вариант.', 'Второй вариант.'], None, context=SENTINEL, owner_id=12, use_judge=True))
     assert result in {'Первый вариант.', 'Второй вариант.'}
-    assert info['by'] == 'rules' and calls
+    assert info['by'] == 'rules' and not calls
