@@ -24,10 +24,9 @@
 посчитаны программой (`dialog_facts`) и поданы модели отдельной строкой, а
 строку «цен не было» при цифрах в переписке `guard_brief` выбрасывает.
 
-ДОРОГАЯ МОДЕЛЬ — ТОЛЬКО ДЛЯ ЦЕННЫХ (план CRM, п. 9). Надёжная платная модель
-идёт первой для клиента, чья сделка не меньше средней у владельца, или кто
-с первого сообщения просил крупный заказ (crm_big_leads). Остальным —
-сперва бесплатные модели (`ai_task`), платная остаётся в запасе.
+Личные данные остаются в локальном контуре. Правила и шаблоны доступны
+без модели; построение промпта и вызов возможны только при подтверждённой
+готовности локальной модели, без внешнего резервного маршрута.
 """
 from __future__ import annotations
 
@@ -496,12 +495,20 @@ def parse_step(raw: Optional[str]) -> Optional[dict]:
 _RULES = " — подсказка по правилам."
 
 
-def ai_note(reply) -> str:
+def ai_note(reply, *, local_only: bool = False) -> str:
     """Почему подсказка по правилам, а не от ИИ, — словами владельца. ЧИСТАЯ.
 
     Раньше на любой сбой стояло «ИИ сейчас не ответил»: исчерпанный лимит,
     отвергнутый ключ, кончившаяся квота и ответ не по формату выглядели
     одинаково, и понять, что чинить, было нельзя (21.12.2026)."""
+    if local_only:
+        if getattr(reply, "privacy_blocked", False):
+            return "Локальная модель недоступна; внешняя передача запрещена" + _RULES
+        if getattr(reply, "limited", False):
+            return "Дневной лимит ИИ по тарифу исчерпан" + _RULES
+        if getattr(reply, "text", None):
+            return "Локальная модель ответила не по формату" + _RULES
+        return "Локальная модель сейчас не ответила" + _RULES
     if reply is None:
         return "ИИ сейчас не ответил" + _RULES
     if getattr(reply, "limited", False):
@@ -666,17 +673,17 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     try:
         ctx["history"] = await crm_engine.get_stage_history(pool, owner_id, str(contact_id), limit=5)
     except Exception:
-        log.debug("crm_next_step: история этапов недоступна", exc_info=True)
+        log.debug("crm_next_step: история этапов недоступна")
     try:
         from services.crm_promises import list_for_contact
         ctx["promises"] = await list_for_contact(pool, owner_id, str(contact_id))
     except Exception:
-        log.debug("crm_next_step: обещания недоступны", exc_info=True)
+        log.debug("crm_next_step: обещания недоступны")
     try:
         from services import crm_repeat
         ctx["repeat"] = await crm_repeat.for_contact(pool, owner_id, str(contact_id))
     except Exception:
-        log.debug("crm_next_step: повторные покупки недоступны", exc_info=True)
+        log.debug("crm_next_step: повторные покупки недоступны")
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox
@@ -700,12 +707,12 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             ctx["last_in"] = (last_in or {}).get("text") or ""
             ctx["_msgs"] = msgs
         except Exception:
-            log.debug("crm_next_step: переписка недоступна", exc_info=True)
+            log.debug("crm_next_step: переписка недоступна")
     try:
         from services import crm_reliability
         ctx["reliability"] = await crm_reliability.for_contact(pool, owner_id, str(contact_id))
     except Exception:
-        log.debug("crm_next_step: надёжность недоступна", exc_info=True)
+        log.debug("crm_next_step: надёжность недоступна")
     try:
         row = await pool.fetchrow(
             "SELECT o.status, o.paid_at IS NOT NULL AS paid FROM bot_sales_orders o "
@@ -714,33 +721,33 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             "ORDER BY o.created_at DESC LIMIT 1", int(owner_id), str(contact_id))
         ctx["last_order"] = dict(row) if row else None
     except Exception:
-        log.debug("crm_next_step: последний заказ недоступен", exc_info=True)
+        log.debug("crm_next_step: последний заказ недоступен")
     try:
         v = await pool.fetchrow(_VALUE_SQL, int(owner_id), c.get("telegram_user_id"))
         ctx["avg_value"], ctx["big_lead"] = (v["avg_value"], bool(v["big"])) if v else (None, False)
     except Exception:
-        log.debug("crm_next_step: ценность клиента недоступна", exc_info=True)
+        log.debug("crm_next_step: ценность клиента недоступна")
     try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
         ctx["discount_rule"] = (crm_discount_guard.load_prompt_line(*await crm_discount_guard.load(pool, owner_id))
                                 or crm_discount_guard.prompt_line(ctx["discount_limits"][0]))
     except Exception:
-        log.debug("crm_next_step: потолок скидки недоступен", exc_info=True)
+        log.debug("crm_next_step: потолок скидки недоступен")
     try:
         from services import crm_life_events
         from services.crm_promises import owner_tz
         ctx["occasion"] = await crm_life_events.for_contact(
             pool, owner_id, str(contact_id), datetime.now(await owner_tz(pool, owner_id)).date())
     except Exception:
-        log.debug("crm_next_step: поводы недоступны", exc_info=True)
+        log.debug("crm_next_step: поводы недоступны")
     try:
         from services import crm_aftercare
         ctx["after"] = await crm_aftercare.for_contact(
             pool, owner_id, str(contact_id), c.get("telegram_user_id"), ctx.pop("_msgs", []))
     except Exception:
         ctx.pop("_msgs", None)
-        log.debug("crm_next_step: после покупки недоступно", exc_info=True)
+        log.debug("crm_next_step: после покупки недоступно")
     return ctx
 
 
@@ -800,12 +807,21 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             t = await tpl.find(pool, owner_id, sit)
         except Exception:
             t = None
-            log.debug("crm_next_step: шаблоны недоступны", exc_info=True)
+            log.debug("crm_next_step: шаблоны недоступны")
         if t:
             return {"action": t["action"], "why": rule["why"],
                     "message": tpl.fill(t["message"], ctx.get("name") or ""),
                     "remind_days": rule.get("remind_days"), "brief": rule_brief(ctx, now),
                     "by": "template", "situation": sit}
+    # Контекст уже нужен локальным правилам и шаблону. Не строим из него
+    # модельный промпт и не возвращаем кэш модели без подтверждения локальности.
+    try:
+        local_ready = ai_gateway.local_model_available() is True
+    except Exception:
+        local_ready = False
+        log.warning("crm_next_step: локальная готовность не подтверждена")
+    if not local_ready:
+        return _private_rules(rule, ctx, now)
     system, user = build_prompt(ctx, now)
     key = (int(owner_id), str(contact_id))
     fp = hashlib.sha256((system + user).encode("utf-8")).hexdigest()
@@ -820,17 +836,19 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         reply = await ai_gateway.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             task=ai_task(ctx), owner_id=owner_id, max_tokens=800,
-            temperature=0.4, timeout=30.0)
+            temperature=0.4, timeout=30.0, local_only=True)
     except Exception:
-        log.warning("crm_next_step: шлюз ИИ упал owner=%s", owner_id, exc_info=True)
+        log.warning("crm_next_step: локальный шлюз ИИ недоступен")
+    # Готовность могла измениться между проверкой и вызовом шлюза.
+    if getattr(reply, "privacy_blocked", False):
+        return _private_rules(rule, ctx, now)
     step = parse_step(getattr(reply, "text", None))
     if not step:
-        log.warning("crm_next_step: подсказка по правилам owner=%s: %s", owner_id,
-                    "; ".join(getattr(reply, "errors", None) or ["ответ не разобран"])[:500])
+        log.warning("crm_next_step: локальный ответ не получен или не разобран")
     if step and ctx.get("discount_limits"):
         from services.crm_discount_guard import over
         if over(step.get("message") or "", *ctx["discount_limits"]):
-            log.info("crm_next_step: черновик со скидкой выше потолка заменён owner=%s", owner_id)
+            log.info("crm_next_step: черновик со скидкой выше потолка заменён")
             return {**rule, "brief": rule_brief(ctx, now), "by": "rules",
                     "note": "Черновик ИИ предлагал скидку выше вашего потолка — подсказка по правилам."}
     if step:
@@ -844,4 +862,9 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
         return out
-    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply)}
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply, local_only=True)}
+
+
+def _private_rules(rule: dict, ctx: dict, now: datetime) -> dict:
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "privacy_blocked": True,
+            "note": "Локальная модель недоступна; внешняя передача запрещена" + _RULES}

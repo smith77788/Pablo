@@ -141,6 +141,8 @@ async def check(pool, owner_id: int, persona_id: int, history, cand_id: int,
                 question: str, answer: str) -> str | None:
     """Переиграть диалог с правкой-кандидатом и записать итог. → win|fail|None."""
     from services import ai_gateway
+    if not ai_gateway.local_model_available():
+        return None  # проверка не проводилась; предложение остаётся в прежнем состоянии
     from services import bot_sales_persona as bsp
     persona = await bsp.get_persona(pool, int(persona_id))
     if not persona:
@@ -151,7 +153,7 @@ async def check(pool, owner_id: int, persona_id: int, history, cand_id: int,
         return await bsp.sandbox_reply(pool, persona, text, hist, extra_faqs=fix)
 
     async def customer(msgs):
-        r = await ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
+        r = await ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=True,
                                   max_tokens=200, temperature=0.4)
         return r.text or ""
 
