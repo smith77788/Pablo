@@ -1769,15 +1769,29 @@ async function filterOpLog(status) {
 // номеров и имён) считает services/error_digest — тот же код, которым это
 // печатает админка, но в срезе владельца. Открывается по раскрытию блока,
 // а не на каждом входе в журнал: лишний запрос на каждом открытии экрана.
+let _opsFailuresRun = 0;
 async function loadOpsFailures() {
-  const host = document.getElementById('opsFailBody');
-  if (!host) return;
-  const days = Number((document.getElementById('opsFailDays') || {}).value || 7);
+  const host = document.getElementById('opsFailBody'), period = document.getElementById('opsFailDays');
+  if (!host || !period) return;
+  const days = Number(period.value), scope = _editorAuth(), rev = STACK_REV, run = ++_opsFailuresRun;
+  const current = () => run === _opsFailuresRun && rev === STACK_REV && STACK.at(-1) === 's-ops' &&
+    host.isConnected && host.closest('details')?.open && Number(period.value) === days &&
+    !!scope.token && scope.proof === _deviceProof && scope === _editorAuth();
+  if (!current()) return;
   host.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/operations/failures?days=' + days);
-    const groups = (d && d.groups) || [];
-    const failed = Number(d && d.failed || 0), fin = Number(d && d.finished || 0);
+    const d = await api('/api/miniapp/operations/failures?days=' + days,{editorScope:scope,editorActive:current});
+    if (!current()) return;
+    const groups = d?.groups, failed = d?.failed, fin = d?.finished, gt = d?.groups_total;
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    // Counts and rows are read separately; an inconsistent receipt isn't a healthy empty digest.
+    const sampled = Math.min(failed,20000); // error_digest: row cap, then 10000 groups, then page of 15
+    if (d?.days !== days || ![failed,fin,gt].every(count) || failed > fin || !Array.isArray(groups) ||
+        groups.length !== Math.min(gt,15) || gt > Math.min(sampled,10000) || d.has_more !== (gt > groups.length) ||
+        (failed === 0) !== (groups.length === 0) ||
+        !groups.every(g=>count(g?.count) && g.count > 0 && typeof g.op_type === 'string' && typeof g.error === 'string' && typeof g.last_at === 'string' && dtOf(g.last_at))) throw Error('Сводка сбоев не подтверждена');
+    const shown = groups.reduce((n,g)=>n+g.count,0), omitted = gt-groups.length;
+    if (omitted ? shown+omitted > sampled : shown !== sampled) throw Error('Сводка сбоев не подтверждена');
     if (!groups.length) {
       // Собираем в переменную и присваиваем одной строкой — так же, как
       // остальные экраны: подстановки в строке с innerHTML считает сторож
@@ -1793,11 +1807,11 @@ async function loadOpsFailures() {
     const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
     // Причин бывает больше, чем приехало: без этой подписи обрезанный список
     // читается как «вот все мои беды», и чинят не ту причину.
-    const gt = Number(d && d.groups_total || groups.length);
     const cut = gt > groups.length
       ? `<p style="color:var(--hint);font-size:var(--fs-sm)">Показаны ${num(groups.length)} частых причин из ${num(gt)}</p>`
       : '';
-    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + cut;
+    const capped = failed > 20000 || gt === 10000 ? '<p>Причины по ограниченной выборке сбоев.</p>' : '';
+    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + capped + cut;
     host.innerHTML = head + groups.map(g => `
       <div class="row">
         <div class="row-body">
@@ -1807,7 +1821,7 @@ async function loadOpsFailures() {
           <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="opsFailOpen('${escJs(String(g.op_type||''))}')">Показать такие операции</button></div>
         </div>
       </div>`).join('');
-  } catch(e) { host.innerHTML = errHtml(errRu(e), 'loadOpsFailures()'); }
+  } catch(e) { if (current()) host.innerHTML = errHtml(errRu(e,'Сводка сбоев недоступна'), 'loadOpsFailures()'); }
 }
 
 // Из группы — в журнал по этому типу и статусу «ошибки»: раньше причину
