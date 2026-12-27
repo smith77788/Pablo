@@ -202,8 +202,8 @@ def test_no_silent_return_is_left_in_a_turn():
     "Чат не даёт этому аккаунту писать",
     "Не удалось войти в чат",
     "Новых сообщений в чате нет",
-    "Не задан ни один ключ ИИ",
-    "Модель не вернула текст",
+    "Локальная модель для автоматической переписки не подтверждена",
+    "внешняя передача запрещена",
     "отклонён проверкой контента",
     "Telegram попросил паузу",
 ])
@@ -327,23 +327,19 @@ def test_defer_never_breaks_the_turn():
     asyncio.run(cw._defer(_Pool(raises=True), 7))
 
 
-def test_a_missing_ai_key_is_named_as_such(monkeypatch):
-    """«Писать нечем» и «модель не ответила» — разные беды и разные действия."""
-    import services.ai_providers as _ap
-    from services import ai_claude
+def test_private_generation_reason_never_suggests_external_keys(monkeypatch):
+    from services import ai_claude, ai_providers
+    calls = []
 
-    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
-    monkeypatch.setattr(_ap, "configured_providers", lambda: [])
-    assert "ключ ИИ" in cw._no_text_reason()
+    def configured(*a, **kw):
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(ai_claude, "enabled", configured)
+    monkeypatch.setattr(ai_providers, "configured_providers", configured)
     reason = cw._no_text_reason()
-    assert "AI-ключи" in reason, "не сказано, где задать ключ"
-    assert "администратор платформы" in reason, (
-        "владелец не узнаёт, что это настройка администратора, и ищет её у себя")
-
-    monkeypatch.setattr(_ap, "configured_providers", lambda: [object()])
-    assert "ключ" not in cw._no_text_reason().lower(), (
-        "ключ есть, а владельцу всё равно советуют его задать"
-    )
+    assert "Локальная модель" in reason and "внешняя передача запрещена" in reason
+    assert "ключ" not in reason.lower() and calls == []
 
 
 def test_an_empty_journal_still_answers_the_question():
@@ -351,16 +347,8 @@ def test_an_empty_journal_still_answers_the_question():
     src = _read("services", "mini_app_warmup.py")
     body = src[src.index("async def chatwarmup_detail"):src.index("async def chatwarmup_accounts")]
     assert '"hint"' in body, "экран не отвечает ничего, пока не было ни одного хода"
-    assert "configured_providers" in body and "ai_claude" in body
-    # Текст подсказки — общий и по роли (ai_providers.ai_missing_hint):
-    # администратору — где задать ключ, владельцу — чья это настройка.
-    assert "ai_missing_hint(" in body and "admin=_is_admin(uid)" in body, (
-        "подсказка не говорит, где задать ключ")
-    from services.ai_providers import ai_missing_hint
-    assert "AI-ключи" in ai_missing_hint("флот молчит", admin=True)
-    # Подсказка только когда писать действительно нечего: при живых ходах она
-    # была бы ложной тревогой.
-    assert 'r["status"] == "ok"' in body
+    assert "private_generation_block_reason()" in body
+    assert "configured_providers" not in body and "ai_missing_hint" not in body
 
     html = miniapp_source()
     detail = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
@@ -408,6 +396,6 @@ def test_the_diagnosis_checks_the_same_gates_as_a_turn():
     for gate in ("is_active", "has_session", "is_dead", "cooldown_until",
                  "quarantined", "leased"):
         assert gate in door, f"общая дверь не смотрит на {gate}"
-    assert "configured_providers" in body, (
-        "экран не говорит про ключи ИИ — а без них флот вступает и молчит"
-    )
+    preflight = src[src.index("async def preflight("):src.index("async def _process_session(")]
+    assert "private_generation_block_reason()" in body and "private_generation_block_reason()" in preflight
+    assert "configured_providers" not in body
