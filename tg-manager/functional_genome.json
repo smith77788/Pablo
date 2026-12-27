@@ -74,6 +74,10 @@
    "kind": "bot_command",
    "title": "/ask"
   },
+  "bot_cmd:/authors": {
+   "kind": "bot_command",
+   "title": "/authors"
+  },
   "bot_cmd:/backup": {
    "kind": "bot_command",
    "title": "/backup"
