@@ -1769,12 +1769,12 @@ async function filterOpLog(status) {
 // номеров и имён) считает services/error_digest — тот же код, которым это
 // печатает админка, но в срезе владельца. Открывается по раскрытию блока,
 // а не на каждом входе в журнал: лишний запрос на каждом открытии экрана.
-let _opsFailuresRun = 0;
 async function loadOpsFailures() {
   const host = document.getElementById('opsFailBody'), period = document.getElementById('opsFailDays');
   if (!host || !period) return;
-  const days = Number(period.value), scope = _editorAuth(), rev = STACK_REV, run = ++_opsFailuresRun;
-  const current = () => run === _opsFailuresRun && rev === STACK_REV && STACK.at(-1) === 's-ops' &&
+  const days = Number(period.value), scope = _editorAuth(), rev = STACK_REV;
+  const run = loadOpsFailures.request = (loadOpsFailures.request || 0) + 1;
+  const current = () => run === loadOpsFailures.request && rev === STACK_REV && STACK.at(-1) === 's-ops' &&
     host.isConnected && host.closest('details')?.open && Number(period.value) === days &&
     !!scope.token && scope.proof === _deviceProof && scope === _editorAuth();
   if (!current()) return;
