@@ -154,10 +154,11 @@ def test_emoji_only_name_does_not_break_the_rebuild(pool, community):
     """Имя участника из одних эмодзи раньше обрывало sync_community «Пустое
     название» (прод, 25–27.12.2026); теперь участник становится узлом."""
     from services import community_graph as cg
-    _profile(pool, community, 77, "🔥🔥", "Специализация: дизайн")
-    n = _run(cg.sync_community(pool, community))
+    cid = community["id"]
+    _profile(pool, cid, 77, "🔥🔥", "Специализация: дизайн")
+    n = _run(cg.sync_community(pool, cid))
     assert n["members"] >= 1
     title = _run(pool.fetchval(
         "SELECT title FROM cb_entities WHERE community_id=$1 AND kind='member' AND owner_tg_user_id=77",
-        community))
+        cid))
     assert title == "@u77"
