@@ -11,11 +11,53 @@
 * числа — те же, что у инструментов в боте: кто ждёт ответа, что было вчера,
   сколько источников уже можно судить;
 * **суммы по валютам**, без складывания в одну кучу;
-* нечего показать — так и сказано словом, а не нулём, выданным за факт.
+* нечего показать — так и сказано словом, а не нулём, выданным за факт;
+* **сравнение с позавчера** — только когда тот день вообще был в данных:
+  пустой день не выдаётся за падение, а первый день работы — за рост.
 """
 from aiohttp import web
 
 from services import owner_voice, source_verdict
+
+
+UP = "вверх"
+DOWN = "вниз"
+SAME = "ровно"
+
+
+def direction(now_value: int, before_value: int, before_known: bool) -> str | None:
+    """Куда двинулось число. ЧИСТАЯ.
+
+    Вернуть None — значит «сравнивать не с чем»: позавчерашнего дня в данных
+    нет. Ноль позавчера — это ноль, а не отсутствие дня, поэтому решает
+    отдельный признак before_known, а не само значение.
+    """
+    if not before_known:
+        return None
+    if int(now_value) > int(before_value):
+        return UP
+    if int(now_value) < int(before_value):
+        return DOWN
+    return SAME
+
+
+def compare(day: dict, before: dict, before_known: bool) -> dict:
+    """Сравнение вчера с позавчера. ЧИСТАЯ. Деньги — ПО ВАЛЮТАМ."""
+    now_money = dict(day.get("money") or {})
+    old_money = dict(before.get("money") or {})
+    money = {}
+    for cur in sorted(set(now_money) | set(old_money)):
+        money[cur] = {
+            "was": int(old_money.get(cur) or 0),
+            "now": int(now_money.get(cur) or 0),
+            "where": direction(now_money.get(cur) or 0, old_money.get(cur) or 0, before_known),
+        }
+    return {
+        "known": bool(before_known),
+        "orders": direction(day.get("orders") or 0, before.get("orders") or 0, before_known),
+        "orders_was": int(before.get("orders") or 0),
+        "money": money,
+    }
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -25,7 +67,16 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Требуется вход в Infragram", 401)
-        day = await owner_voice.numbers(pool, int(uid), owner_voice.YESTERDAY)
+        import datetime as dt
+
+        now = dt.datetime.now(dt.timezone.utc)
+        day = await owner_voice.numbers(pool, int(uid), owner_voice.YESTERDAY, now=now)
+        before = await owner_voice.numbers(pool, int(uid), owner_voice.YESTERDAY,
+                                           now=now - dt.timedelta(days=1))
+        # День считается бывшим, если в нём была хоть какая-то жизнь: люди,
+        # заказы или деньги. Иначе сравнивать не с чем, и так и сказано.
+        before_known = bool(int(before.get("people") or 0) or int(before.get("orders") or 0)
+                            or any((before.get("money") or {}).values()))
         rows = await source_verdict.report(pool, int(uid))
         judged = [r for r in rows if r.get("verdict") not in (source_verdict.EARLY,
                                                               source_verdict.THIN)]
@@ -35,6 +86,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           "orders": int(day.get("orders") or 0),
                           "money": dict(day.get("money") or {})},
             "sources": {"seen": len(rows), "judged": len(judged)},
+            "change": compare(day, before, before_known),
         })
 
     app.router.add_get("/api/miniapp/sales_growth/summary", growth_summary)

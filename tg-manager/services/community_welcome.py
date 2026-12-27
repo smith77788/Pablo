@@ -11,7 +11,9 @@
     ┃ 2️⃣ Представьтесь …
 
     Команды: /find, /offer …                ← подвал, курсивом
-    [📌 Правила] [🤝 Представиться]         ← кнопки: раздел-тема или ссылка
+    [📌 Правила] [🤝 Представиться]         ← кнопки: раздел-тема, ссылка
+    [👤 Мой профиль] [🔎 Найти специалиста]   или действие (do:…) — всплывашка
+                                              только нажавшему, без шума в чате
 
 Отправляет приветствие «Охрана чатов» (bot/handlers/chat_guard.py): сюда
 готовится HTML-шаблон с плейсхолдерами и список кнопок-ссылок; подставляет
@@ -36,7 +38,33 @@ from services import community_post_format as pf
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 10
-MAX_BUTTONS = 4
+MAX_BUTTONS = 8
+
+# Кнопки-действия (target «do:<ключ>»): нажатие показывает всплывающую подсказку
+# только нажавшему — что сделать и какой командой, с его собственным профилем.
+# Чат при этом не засоряется. Обрабатывает bot/handlers/community_welcome_actions.py.
+ACTIONS: dict[str, str] = {
+    "profile": "👤 Мой профиль",
+    "find": "🔎 Найти специалиста",
+    "offer": "📣 Разместить предложение",
+    "kb": "🧠 Поиск по базе знаний",
+    "help": "❓ Все команды",
+}
+ACTION_PREFIX = "cbw:"
+
+# Старый набор по умолчанию — две кнопки. Владелец (27.12.2026): «кнопок для
+# нового пользователя мало». Приветствие с этим нетронутым набором получает
+# новый: недостающие разделы и выключенные команды отсекаются при отправке.
+LEGACY_BUTTONS = [{"text": "📌 Правила", "target": "section:hq"},
+                  {"text": "🤝 Представиться", "target": "section:networking"}]
+DEFAULT_BUTTONS = LEGACY_BUTTONS + [
+    {"text": "👤 Мой профиль", "target": "do:profile"},
+    {"text": "🔎 Найти специалиста", "target": "do:find"},
+    {"text": "🛒 Маркетплейс", "target": "section:marketplace"},
+    {"text": "💼 Вакансии", "target": "section:jobs"},
+    {"text": "🧠 База знаний", "target": "section:kb"},
+    {"text": "❓ Все команды", "target": "do:help"},
+]
 DEFAULT_STEPS_TITLE = "Обязательно для новых участников"
 _KEYCAPS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟")
 _NUM = re.compile(r"^\s*(?:\d{1,2}[.)]|[-•])\s+(.+)$")
@@ -94,22 +122,34 @@ def normalize(raw: Any) -> dict[str, Any]:
         text, title, steps, footer = split_legacy(text)
         title, footer = title[:120], footer[:600]
     raw_buttons = w.get("buttons")
-    if raw_buttons is None and "steps" not in w:
-        # Старое приветствие без кнопок: правила и знакомства — самые нужные
-        # новичку разделы; кнопки на отсутствующие разделы просто не выйдут.
-        raw_buttons = [{"text": "📌 Правила", "target": "section:hq"},
-                       {"text": "🤝 Представиться", "target": "section:networking"}]
+    if (raw_buttons is None and "steps" not in w) or _is_legacy(raw_buttons):
+        # Старое приветствие без кнопок или с нетронутым старым набором — новый
+        # набор; кнопки на отсутствующие разделы просто не выйдут.
+        raw_buttons = DEFAULT_BUTTONS
     buttons = []
-    for b in (raw_buttons or [])[:MAX_BUTTONS]:
+    for b in (raw_buttons or []):
+        if len(buttons) >= MAX_BUTTONS:
+            break
         if not isinstance(b, dict):
             continue
         label = _s(b.get("text"), 40)
         target = _s(b.get("target"), 300)
-        if label and (target.startswith("section:") or pf.is_url(target)):
+        if label and (target.startswith("section:") or pf.is_url(target) or _is_action(target)):
             buttons.append({"text": label, "target": target})
     return {"enabled": bool(w.get("enabled", True)), "text": text,
             "steps_title": title or (DEFAULT_STEPS_TITLE if steps else ""),
             "steps": steps, "footer": footer, "buttons": buttons, "ttl": ttl}
+
+
+def _is_action(target: str) -> bool:
+    return target.startswith("do:") and target[3:] in ACTIONS
+
+
+def _is_legacy(raw: Any) -> bool:
+    if not isinstance(raw, list) or len(raw) != len(LEGACY_BUTTONS):
+        return False
+    return all(isinstance(b, dict) and _s(b.get("text"), 40) == d["text"]
+               and _s(b.get("target"), 300) == d["target"] for b, d in zip(raw, LEGACY_BUTTONS))
 
 
 def render_html(w: dict[str, Any]) -> str:
@@ -134,12 +174,18 @@ def render_html(w: dict[str, Any]) -> str:
 
 
 def resolve_buttons(w: dict[str, Any], *, chat_id: int, threads: dict[str, Optional[int]],
-                    username: str = "") -> list[dict[str, str]]:
-    """Кнопки → [{text, url}]. Раздел, которого нет в группе, пропускается."""
+                    username: str = "", commands: bool = True) -> list[dict[str, str]]:
+    """Кнопки → [{text, url}] или [{text, action}]. Раздел, которого нет в
+    группе, пропускается; кнопки-действия — тоже, если команды бота в
+    сообществе выключены (подсказывать про них было бы неправдой)."""
     from services.community_builder import topic_link
     out = []
     for b in normalize(w)["buttons"]:
         t = b["target"]
+        if _is_action(t):
+            if commands:
+                out.append({"text": b["text"], "action": t[3:]})
+            continue
         if t.startswith("section:"):
             key = t.split(":", 1)[1]
             if key not in threads:
@@ -153,8 +199,15 @@ def resolve_buttons(w: dict[str, Any], *, chat_id: int, threads: dict[str, Optio
 
 def keyboard(buttons: Any) -> Optional[dict[str, Any]]:
     """Кнопки из настроек «Охраны чатов» → reply_markup (по две в ряд)."""
-    good = [{"text": str(b["text"])[:40], "url": str(b["url"])} for b in (buttons or [])
-            if isinstance(b, dict) and b.get("text") and pf.is_url(str(b.get("url") or ""))][:MAX_BUTTONS]
+    good: list[dict[str, str]] = []
+    for b in (buttons or []):
+        if not isinstance(b, dict) or not b.get("text"):
+            continue
+        if pf.is_url(str(b.get("url") or "")):
+            good.append({"text": str(b["text"])[:40], "url": str(b["url"])})
+        elif str(b.get("action") or "") in ACTIONS:
+            good.append({"text": str(b["text"])[:40], "callback_data": ACTION_PREFIX + str(b["action"])})
+    good = good[:MAX_BUTTONS]
     if not good:
         return None
     return {"inline_keyboard": [good[i:i + 2] for i in range(0, len(good), 2)]}
@@ -165,9 +218,39 @@ async def send_welcome(bot, chat_id: int, text: str, settings: dict[str, Any]):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     kb = keyboard(settings.get("welcome_buttons"))
     markup = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=b["text"], url=b["url"]) for b in row]
+        [InlineKeyboardButton(**b) for b in row]
         for row in kb["inline_keyboard"]]) if kb else None
     return await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+
+
+def action_text(key: str, *, profile: Optional[dict[str, Any]] = None, specialists: int = 0) -> str:
+    """Текст всплывающей подсказки кнопки-действия (до 200 знаков — предел Telegram).
+
+    Видит только нажавший; команды пишутся в этот же чат."""
+    if key == "profile":
+        p = profile or {}
+        what = ", ".join(str(x) for x in (p.get("specialization"), p.get("company")) if x)
+        if what or p.get("about"):
+            text = (f"👤 Ваш профиль: {what or 'заполнен'}.\n"
+                    "Обновить: напишите в чат /me Специализация; Компания; О себе; Ищу")
+        else:
+            text = ("👤 Профиль пока пуст. Напишите в чат:\n"
+                    "/me Специализация; Компания; О себе; Ищу\n"
+                    "Тогда вас найдут через /find.")
+    elif key == "find":
+        base = f"В каталоге {specialists} чел. " if specialists else ""
+        text = (f"🔎 {base}Напишите в чат /find и что ищете, например: /find трафик "
+                "или /find разработчик ботов")
+    elif key == "offer":
+        text = ("📣 Напишите в чат /offer и текст: первая строка — заголовок. "
+                "После проверки модератором опубликую в разделе. "
+                "Ещё: /request, /job, /cv, /partner")
+    elif key == "kb":
+        text = "🧠 Напишите в чат /kb и вопрос, например: /kb прогрев аккаунтов"
+    else:
+        text = ("❓ /me — профиль, /find — специалисты, /offer — предложение, /request — запрос, "
+                "/job и /cv — работа, /kb — база знаний, /top — рейтинг, /rep — спасибо")
+    return text[:200]
 
 
 def member_tag(user: Any) -> str:
@@ -213,7 +296,9 @@ async def live(pool: Any, chat_id: int, settings: dict[str, Any]) -> tuple[str, 
         threads = await cb.section_threads(pool, com["id"])
         username = (com.get("chat_info") or {}).get("username") or ""
         ttl = min(guard_ttl, w["ttl"]) if guard_ttl and w["ttl"] else 0
-        return (render_html(w), resolve_buttons(w, chat_id=int(chat_id), threads=threads, username=username), ttl)
+        commands = bool((com.get("config") or {}).get("commands", True))
+        return (render_html(w), resolve_buttons(w, chat_id=int(chat_id), threads=threads,
+                                                username=username, commands=commands), ttl)
     except Exception:  # noqa: BLE001 — без свежих настроек приветствуем по копии
         log.warning("community_welcome: настройки сообщества не прочитаны, chat=%s", chat_id, exc_info=True)
         return fallback

@@ -77,3 +77,46 @@ def test_сводка_считается_по_владельцу():
     assert "_get_uid(request)" in api and "Требуется вход" in api
     assert "int(uid)" in api, "запрос обязан быть по владельцу входа"
     assert "money" in api, "суммы отдаём по валютам, а не одной цифрой"
+
+
+def test_ждущие_клиенты_ведут_во_входящие():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "openInboxWaiting()" in body, "с числом ждущих должно быть что делать"
+    assert "кликабельными не притворяются" in body
+    inbox = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text(encoding="utf-8")
+    assert "function openInboxWaiting()" in inbox, "дверь во «Входящие» должна быть настоящей"
+
+
+def test_сравнение_с_позавчера_не_врёт():
+    from services import mini_app_sales_growth as g
+
+    # Позавчера в данных нет — стрелки нет вовсе.
+    assert g.direction(5, 0, False) is None
+    assert g.direction(0, 0, False) is None
+    # Позавчера был и был нулевым — это ноль, а не отсутствие дня.
+    assert g.direction(5, 0, True) == g.UP
+    assert g.direction(0, 3, True) == g.DOWN
+    assert g.direction(3, 3, True) == g.SAME
+
+    day = {"orders": 2, "money": {"UAH": 300000, "USD": 1000}}
+    before = {"orders": 3, "money": {"UAH": 100000}}
+    out = g.compare(day, before, True)
+    assert out["orders"] == g.DOWN and out["orders_was"] == 3
+    # Деньги сравниваются ПО ВАЛЮТАМ и в одну кучу не складываются.
+    assert out["money"]["UAH"]["where"] == g.UP
+    assert out["money"]["USD"]["where"] == g.UP
+    assert out["money"]["USD"]["was"] == 0
+    assert "UAH" in out["money"] and "USD" in out["money"]
+
+    blind = g.compare(day, {}, False)
+    assert blind["known"] is False
+    assert blind["orders"] is None
+    assert all(v["where"] is None for v in blind["money"].values())
+
+
+def test_экран_говорит_когда_сравнивать_не_с_чем():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "сравнивать не с чем" in body, "нет позавчера — так и сказать, а не рисовать стрелку"
+    assert "ch.known" in body
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    assert "before_known" in src and "timedelta(days=1)" in src
