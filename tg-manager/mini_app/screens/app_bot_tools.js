@@ -419,7 +419,10 @@ async function saveCmd() {
     closeCmdModal();
     toast('✅ Команда добавлена');
     loadBotCommands();
-  } catch(e) { _cmdFailed(read, e); }
+  } catch(e) {
+    const html = _cmdFailure(read, e);
+    if (html) txt('cmdList', html);
+  }
   finally { read.mutating=false; }
 }
 

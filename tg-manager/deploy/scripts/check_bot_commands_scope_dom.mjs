@@ -138,6 +138,33 @@ for(const width of [320,390]){
     assert.equal(writes.length,1);
     assert.equal(auths(),prior);
   });
+  test(width+' commands: failed read clears spinner, retry restores confirmed controls',async t=>{
+    const {p,open,next,reads,controls,writes}=await fixture(t,width);
+    const pending=await open(11);
+    await p.locator('#cmdList .spin-wrap').waitFor();
+    assert.equal(await controls().isDisabled(),true);
+    await pending.reply({error:'Synthetic unavailable'},503);
+    // Existing API performs two bounded GET retries for a platform 503.
+    // Supply both failures rather than changing production retry policy.
+    for(let attempt=0;attempt<2;attempt++){
+      for(let i=0;i<400&&!reads.length;i++)await new Promise(r=>setTimeout(r,10));
+      const automatic=await next();
+      assert.equal(automatic.route,'/api/miniapp/bot/11/commands');
+      await automatic.reply({error:'Synthetic unavailable'},503);
+    }
+    const retry=p.locator('#cmdList button');
+    await retry.waitFor();
+    assert.equal(await p.locator('#cmdList .spin-wrap').count(),0);
+    assert.equal(await controls().isDisabled(),true);
+    await retry.tap();
+    const fresh=await next();
+    assert.equal(fresh.route,'/api/miniapp/bot/11/commands');
+    await fresh.reply({commands:[current]});
+    await p.getByText(current.description,{exact:true}).waitFor();
+    assert.equal(await controls().isDisabled(),false);
+    assert.equal(await p.locator('#cmdList .spin-wrap').count(),0);
+    assert.deepEqual(writes,[]);
+  });
   test(width+' commands: malformed receipt cannot enable changes',async t=>{
     const {p,open,controls,writes}=await fixture(t,width);
     const pending=await open(11);

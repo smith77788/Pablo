@@ -119,3 +119,23 @@ def test_живая_карточка_следит_за_ценой_и_остат�
         await show.on_button(pool, None, "t", BOT, {"id": 8}, f"sp:buy:{prod['id']}")
         assert not await pool.fetchval("SELECT 1 FROM bot_sales_orders WHERE owner_id=$1", OWN)
     _shop(monkeypatch, body)
+
+
+@pg
+def test_карточка_в_личке_бота_тоже_живая(monkeypatch):
+    """План CRM 4.1: карточку, присланную ботом в личку, бот правит сам при смене цены."""
+    async def body(pool, p, prod, press, sent, edits):
+        assert await show.on_start(pool, None, "t", BOT, 8, f"p-{prod['id']}")
+        row = await pool.fetchrow("SELECT * FROM sales_bot_cards WHERE bot_id=$1 AND chat_id=8", BOT)
+        assert row and row["message_id"] == 1 and "1000.00 RUB" in row["shown"]
+        assert await show.run_sweep(pool, None) == 0, "ничего не изменилось — не трогаем"
+        await bsp.update_product(pool, prod["id"], OWN, price_cents=90000)
+        assert await show.run_sweep(pool, None) == 1
+        e = edits[-1]
+        assert e["token"] == "t-group" and e["chat_id"] == 8 and e["message_id"] == 1
+        assert "900.00 RUB" in e["text"] and "sp:buy" in str(e["reply_markup"])
+        assert await show.run_sweep(pool, None) == 0
+        # Вторая карточка того же товара в том же чате: править будем только её.
+        await show.on_start(pool, None, "t", BOT, 8, f"p-{prod['id']}")
+        assert await pool.fetchval("SELECT COUNT(*) FROM sales_bot_cards WHERE bot_id=$1 AND chat_id=8", BOT) == 1
+    _shop(monkeypatch, body)
