@@ -23,28 +23,28 @@ def test_товар_выбирает_прайс_а_не_модель():
 
 @pg
 def test_голосовое_заказ_фото_товар_с_кнопкой(monkeypatch):
-    from services import ai_gateway, sales_desk
+    from services import sales_desk
     staff, said = [], {"voice": "закажу кофе", "seen": "Чашка, в ней кофе"}
 
-    async def _download(http, token, file_id, size=0):
-        return b"\xff\xd8\xff", "f.jpg"
+    # Downstream controls: inject a synthetic already-recognized receipt at
+    # the recognition boundary, never recreate an external provider in tests.
+    async def _hear(http, token, owner_id, media, duration):
+        assert owner_id == OWN
+        return said["voice"] if duration <= ss.VOICE_MAX_SEC else None
 
-    async def _hear(data, filename, owner_id, **kw):
-        assert filename == "voice.ogg" and owner_id == OWN
-        return said["voice"]
-
-    async def _see(data, *, owner_id=None, hint="", **kw):
-        assert "Кофе" in hint
-        return ai_gateway.AiReply(text=said["seen"])
+    async def _see(pool, http, token, owner_id, persona, media, caption):
+        assert owner_id == OWN
+        products = await bsp.list_products(pool, persona["id"], active_only=True)
+        assert any(p["name"] == "Кофе" for p in products)
+        return ss.match(said["seen"], products), said["seen"]
 
     async def _staff(pool, http, **kw):
         staff.append(kw["summary"])
         return 1
 
     async def body(pool, p, prod, press, sent, edits):
-        monkeypatch.setattr(sales_media, "download", _download)
-        monkeypatch.setattr(ss, "transcribe", _hear)
-        monkeypatch.setattr(ai_gateway, "describe_image", _see)
+        monkeypatch.setattr(ss, "hear", _hear)
+        monkeypatch.setattr(ss, "look", _see)
         monkeypatch.setattr(sales_desk, "notify_staff", _staff)
 
         async def _copied(*a):
@@ -67,4 +67,43 @@ def test_голосовое_заказ_фото_товар_с_кнопкой(mon
         assert await got(photo=photo, caption="такой есть?") == "такой есть?"
         assert "На фото: Велосипед" in staff[-1]
         assert await got(animation={"file_id": "x"}, caption="привет") == "привет", "подпись не теряется"
+    _shop(monkeypatch, body)
+
+
+@pg
+def test_private_media_stays_in_existing_human_path_without_recognition(monkeypatch):
+    from services import ai_gateway, ai_providers, sales_desk
+    calls, staff = [], []
+
+    async def forbidden(*args, **kwargs):
+        calls.append("recognition")
+        raise AssertionError("private media recognition must not run")
+
+    def no_discovery(*args, **kwargs):
+        calls.append("provider")
+        raise AssertionError("must not discover providers")
+
+    async def _staff(pool, http, **kwargs):
+        staff.append(kwargs["summary"])
+        return 1
+
+    async def _copied(*args):
+        return True
+
+    async def body(pool, p, prod, press, sent, edits):
+        monkeypatch.setattr(ai_providers, "configured_providers", no_discovery)
+        monkeypatch.setattr(ai_gateway, "describe_image", forbidden)
+        monkeypatch.setattr(sales_media, "download", forbidden)
+        monkeypatch.setattr(sales_desk, "notify_staff", _staff)
+        monkeypatch.setattr(sales_media, "_copy_to", _copied)
+        before = await pool.fetchval("SELECT count(*) FROM bot_sales_orders WHERE owner_id=$1", OWN)
+        async def got(**m):
+            return await sales_media.intake(pool, None, "t", BOT, OWN, 7, {"from": {"id": 7}, **m}, {})
+        assert await got(voice={"file_id": "synthetic-voice", "duration": 4}) == ""
+        assert await got(photo=[{"file_id": "synthetic-photo", "file_size": 1}],
+                         caption="такой есть?") == "такой есть?"
+        assert len(staff) == 2 and all("На фото:" not in item for item in staff)
+        assert all("sp:buy:" not in str(item.get("reply_markup", "")) for item in sent)
+        assert await pool.fetchval("SELECT count(*) FROM bot_sales_orders WHERE owner_id=$1", OWN) == before
+        assert calls == []
     _shop(monkeypatch, body)

@@ -169,21 +169,8 @@ async def numbers(pool, owner_id: int, topic: str, now=None) -> dict:
 
 
 async def hear_owner(owner_id: int, file_id: str, size: int, duration: int) -> Optional[str]:
-    """Голосовое владельца → его слова или None. Нечем распознать — None."""
-    import aiohttp
-    from services import sales_desk, sales_senses
-
-    token = sales_desk._main_token()
-    if not token or duration > VOICE_MAX_SEC:
-        return None
-    try:
-        async with aiohttp.ClientSession() as http:
-            return await sales_senses.hear(http, token, int(owner_id),
-                                           ("voice", str(file_id), int(size or 0)),
-                                           int(duration or 0))
-    except Exception:
-        log.warning("owner_voice: запись не распозналась", exc_info=True)
-        return None
+    """Локальный STT не подтверждён; не читать токен и не скачивать запись."""
+    return None
 
 
 async def voice_bytes(owner_id: int, text: str) -> Optional[tuple[bytes, str]]:
@@ -205,14 +192,10 @@ async def voice_bytes(owner_id: int, text: str) -> Optional[tuple[bytes, str]]:
 
 def screen_text(on: bool) -> str:
     """Экран владельца. ЧИСТАЯ."""
+    from services.sales_senses import SPEECH_UNAVAILABLE
+
     head = "<b>Утренний голос</b>\n\n"
-    if not on:
-        return (head + "Выключено: ваши голосовые не распознаются.\n\n"
-                "Включите — и спрашивайте голосом «что вчера», «что сегодня», "
-                "«сколько денег», «кто ждёт ответа». Отвечу цифрами и одной "
-                "просьбой. Вопроса не разберу — скажу об этом, а не отвечу наугад.\n\n"
-                "Включить: /morning on")
-    return (head + "Включено. Пришлите голосовое с вопросом: «что вчера», "
-            "«что сегодня», «сколько денег», «кто ждёт ответа».\n\n"
-            "Отвечу голосом, если озвучка подключена; если нет — тем же текстом "
-            "и скажу почему.\n\nВыключить: /morning off")
+    status = "Настройка включена." if on else "Выключено: ваши голосовые не распознаются."
+    action = "Выключить: /morning off" if on else "Включить настройку: /morning on"
+    return (head + status + " " + SPEECH_UNAVAILABLE
+            + " Не буду отвечать наугад.\n\n" + action)
