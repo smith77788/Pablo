@@ -39,7 +39,8 @@ def test_the_answer_has_room_and_is_used(monkeypatch):
 
     async def chat(messages, **kw):
         seen.update(kw)
-        assert kw.get("local_only") is True
+        # Решение владельца 27.12: переписку читает модель шлюза.
+        assert kw.get("local_only") is False
         return ai_gateway.AiReply(text=TRUNCATED, providers=["local"])
 
     async def gather(pool, owner, cid):
