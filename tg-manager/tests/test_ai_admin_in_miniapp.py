@@ -152,7 +152,8 @@ def test_state_shows_pauses_and_never_the_key(pool, monkeypatch):
     st = _run(ai_keys.state(pool))
     assert FAKE_KEY not in repr(st)
     rows = {r["id"]: r for r in st["providers"]}
-    assert set(rows) == {"openai", "anthropic", "openrouter", "groq", "gemini"}
+    assert set(rows) == {"openai", "anthropic", "openrouter", "groq", "gemini",
+                         "sambanova", "cloudflare"}
     assert rows["openrouter"]["stored"] is True
     assert [p["key"] for p in rows["anthropic"]["paused"]] == ["anthropic"]
     assert {p["provider"] for p in st["pauses"]} == {"anthropic", "groq"}

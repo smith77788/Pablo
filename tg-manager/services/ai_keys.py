@@ -26,6 +26,10 @@ PROVIDERS: list[tuple[str, str, str, str]] = [
     ("openrouter", "OpenRouter", "ai_openrouter_key", "OPENROUTER_API_KEY"),
     ("groq", "Groq", "ai_groq_key", "GROQ_API_KEY"),
     ("gemini", "Google Gemini", "ai_gemini_key", "GEMINI_API_KEY"),
+    # Ещё два бесплатных провайдера (27.12.2026): у каждого своя дневная квота.
+    ("sambanova", "SambaNova (бесплатно)", "ai_sambanova_key", "SAMBANOVA_API_KEY"),
+    # Ключ Cloudflare вставляется одной строкой «номер_аккаунта:токен».
+    ("cloudflare", "Cloudflare Workers AI (бесплатно)", "ai_cloudflare_key", "CLOUDFLARE_AI_KEY"),
 ]
 AMBIENT_SETTING = "ai_anthropic_ambient"
 log = logging.getLogger(__name__)

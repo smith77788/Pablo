@@ -18,28 +18,49 @@ from tests.worker_source import worker_source
 
 @pytest.mark.asyncio
 async def test_decide_yes_returns_prompt(monkeypatch):
-    async def fake_complete(system, user, *, timeout=120.0):
+    async def fake_complete(prompt, **kw):
         return '{"need": true, "prompt": "a cozy coffee shop, warm light"}'
-    monkeypatch.setattr("services.ai_claude.complete", fake_complete)
+    monkeypatch.setattr("services.ai_gateway.complete", fake_complete)
     need, prompt = await va_image.decide_illustration("Большой анонс нового меню кофейни", "анонс")
     assert need is True and "coffee" in prompt
 
 
 @pytest.mark.asyncio
 async def test_decide_no_returns_empty(monkeypatch):
-    async def fake_complete(system, user, *, timeout=120.0):
+    async def fake_complete(prompt, **kw):
         return '{"need": false, "prompt": ""}'
-    monkeypatch.setattr("services.ai_claude.complete", fake_complete)
+    monkeypatch.setattr("services.ai_gateway.complete", fake_complete)
     need, prompt = await va_image.decide_illustration("Короткая цитата дня про упорство в делах", "цитата")
     assert need is False and prompt == ""
 
 
 @pytest.mark.asyncio
 async def test_decide_failopen_on_error(monkeypatch):
-    async def boom(system, user, *, timeout=120.0):
+    async def boom(prompt, **kw):
         raise RuntimeError("no model")
-    monkeypatch.setattr("services.ai_claude.complete", boom)
+    monkeypatch.setattr("services.ai_gateway.complete", boom)
     assert await va_image.decide_illustration("Любой достаточно длинный текст поста тут", "") == (False, "")
+
+
+@pytest.mark.asyncio
+async def test_decide_is_a_cheap_background_call(monkeypatch):
+    """27.12.2026: решение о картинке к каждому посту шло в самую дорогую
+    модель Claude с рассуждениями. Теперь — фоновая задача шлюза (сперва
+    бесплатные модели) с коротким ответом."""
+    seen = {}
+
+    async def fake_complete(prompt, **kw):
+        seen.update(kw)
+        return '{"need": false, "prompt": ""}'
+    monkeypatch.setattr("services.ai_gateway.complete", fake_complete)
+
+    async def paid(*a, **k):
+        raise AssertionError("решение о картинке не должно идти мимо шлюза в Claude")
+    monkeypatch.setattr("services.ai_claude.complete", paid)
+    await va_image.decide_illustration("Большой анонс нового меню кофейни", "анонс")
+    from services import ai_gateway
+    assert seen["task"] == ai_gateway.TASK_BACKGROUND
+    assert seen["max_tokens"] <= 300
 
 
 @pytest.mark.asyncio

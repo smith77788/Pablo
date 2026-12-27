@@ -12,7 +12,7 @@ import logging
 import os
 
 from services import llm_gate
-from services.ai_providers import configured_providers, normalize_models
+from services.ai_providers import configured_providers, extra_params, normalize_models
 from services.logger import log_exc_swallow
 from services.spintax_service import SpintaxServiceError
 
@@ -67,16 +67,30 @@ def unavailable_reason() -> str:
     return "ИИ не подключён: нет ключа ни одной модели, писать комментарии нечем"
 
 
-async def complete(system: str, user: str) -> str:
-    """Единичный запрос к LLM. Предпочитает Claude Opus 4.8 (если задан
-    ANTHROPIC_API_KEY), иначе/при сбое — перебор OpenAI-совместимых провайдеров."""
-    # 1) Claude Opus 4.8 (adaptive thinking, effort=xhigh) — предпочтительный путь.
+async def complete(system: str, user: str, *, paid_fallback: bool = True) -> str:
+    """Единичный запрос к LLM. Сперва бесплатные OpenAI-совместимые провайдеры
+    (OpenRouter/Groq/Gemini/SambaNova/Cloudflare/свой сервер), платный Claude —
+    только в запас.
+
+    До 27.12.2026 Claude шёл первым и с самой дорогой моделью: посты каналов и
+    комментарии, которые пишутся сами, без человека, опустошили счёт.
+    Владелец: «Я же говорил использовать бесплатные модели». paid_fallback=False
+    — для автоматики (посты вирт. администратора, комментарии): она в Claude не
+    ходит вовсе, при исчерпанных бесплатных лимитах ждёт их сброса (AiPaused)."""
     from services import ai_claude
+
+    providers = configured_providers()
+    free_error: SpintaxServiceError | None = None
+    if providers:
+        try:
+            return await _free_complete(system, user, providers)
+        except SpintaxServiceError as exc:
+            free_error = exc
 
     # Модели на паузе по лимиту (services/llm_gate) пропускаются без запроса:
     # повторный удар в исчерпанный лимит только сжигает остаток квоты.
     paused: list = []
-    if ai_claude.enabled():
+    if paid_fallback and ai_claude.enabled():
         until = await llm_gate.blocked_until("anthropic", ai_claude.MODEL)
         if until:
             paused.append(until)
@@ -87,25 +101,32 @@ async def complete(system: str, user: str) -> str:
                     await llm_gate.note_ok("anthropic", ai_claude.MODEL)
                     return text
                 await llm_gate.note_call("anthropic", ok=False)
-            except Exception as exc:  # noqa: BLE001 - failover на OpenAI-совместимые провайдеры
+            except Exception as exc:  # noqa: BLE001 - запасного пути дальше нет
                 lim = await llm_gate.note_limit("anthropic", ai_claude.MODEL, exc)
                 if lim:
                     paused.append(lim)
                 else:
                     await llm_gate.note_call("anthropic", ok=False)
-                log_exc_swallow(log, "spin: Claude недоступен, failover на OpenAI-провайдеры")
+                log_exc_swallow(log, "spin: Claude в запасе тоже не ответил")
+    if free_error is not None:
+        raise free_error
+    if paused:
+        raise AiPaused(min(paused))
+    if ai_claude.enabled():
+        if not paid_fallback:
+            raise SpintaxServiceError(
+                "Нет бесплатных моделей ИИ, а платный Claude для автоматики не используется: "
+                "добавьте ключ OpenRouter, Groq, Gemini, SambaNova или Cloudflare")
+        raise SpintaxServiceError("Claude не ответил, других AI-провайдеров нет")
+    raise SpintaxServiceError(
+        "AI не настроен: добавьте ANTHROPIC_API_KEY, OPENROUTER_API_KEY, "
+        "GROQ_API_KEY или GEMINI_API_KEY"
+    )
 
-    # 2) OpenAI-совместимый failover (OpenRouter/Groq/Gemini/Ollama).
-    providers = configured_providers()
-    if not providers:
-        if paused:
-            raise AiPaused(min(paused))
-        if ai_claude.enabled():
-            raise SpintaxServiceError("Claude не ответил, других AI-провайдеров нет")
-        raise SpintaxServiceError(
-            "AI не настроен: добавьте ANTHROPIC_API_KEY, OPENROUTER_API_KEY, "
-            "GROQ_API_KEY или GEMINI_API_KEY"
-        )
+
+async def _free_complete(system: str, user: str, providers: list) -> str:
+    """Перебор OpenAI-совместимых провайдеров; кидает SpintaxServiceError/AiPaused."""
+    paused: list = []
     try:
         from openai import AsyncOpenAI
     except ImportError as exc:  # pragma: no cover - зависит от окружения
@@ -142,11 +163,13 @@ async def complete(system: str, user: str) -> str:
                 paused.append(until)
                 continue
             try:
+                extra = extra_params(provider.name, model)
                 response = await client.chat.completions.create(
                     model=model,
                     messages=messages,
                     max_tokens=4000,
                     temperature=_SPIN_TEMPERATURE,
+                    **({"extra_body": extra} if extra else {}),
                 )
                 choice = response.choices[0]
                 text = choice.message.content or ""
