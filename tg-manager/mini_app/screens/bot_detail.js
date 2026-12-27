@@ -958,10 +958,43 @@ async function saveBotNote() {
   }
 }
 
+let _cmdScope, _cmdLife;
+const _cmdWrites = new Set();
+const _cmdPending = id => [..._cmdWrites].some(r=>r.botId === id);
+function _cmdRetire(scope) {
+  if (!_cmdScope || _cmdScope === scope && scope.proof === _deviceProof) return;
+  _cmdLife?.abort();
+  _cmdScope = CMD_BOT_ID = null;
+  CMD_LIST = [];
+  _botScreenReads.delete('s-botcommands');
+  window.closeCmdModal?.();
+  _botCommandControls(false);
+  txt('cmdList', errHtml('Сеанс изменился. Откройте заново.', null));
+}
+function _cmdCurrent(read) {
+  const scope = _editorAuth();
+  _cmdRetire(scope);
+  return !!read && _botScreenReads.get('s-botcommands') === read && read.scope === scope &&
+    scope === _cmdScope && scope.token && scope.proof === _deviceProof &&
+    read.rev === STACK_REV && read.botId === CMD_BOT_ID &&
+    document.getElementById('s-botcommands')?.classList.contains('show');
+}
+function _cmdReady() {
+  const read = _botScreenReads.get('s-botcommands');
+  return _cmdCurrent(read) && read.commands && !read.mutating ? read : null;
+}
 async function openBotCommands(botId) {
-  CMD_BOT_ID = botId;
-  if (typeof closeCmdModal === 'function') closeCmdModal();
+  const scope = _editorAuth();
+  if (!scope.proof || !scope.token || scope.proof !== _deviceProof) return;
+  _cmdLife?.abort();
+  _cmdScope = scope;
+  CMD_BOT_ID = String(botId);
+  window.closeCmdModal?.();
   push('s-botcommands');
+  const opts = {signal:(_cmdLife = new AbortController()).signal};
+  const sync = () => _cmdRetire(_editorAuth());
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync, opts);
+  document.addEventListener('visibilitychange', sync, opts);
   loadBotCommands();
 }
 
@@ -976,15 +1009,27 @@ function _botCommandControls(ready) {
 
 async function loadBotCommands() {
   const screen = 's-botcommands';
-  if (!document.getElementById(screen)?.classList.contains('show')) return;
+  const scope = _editorAuth();
+  if (scope !== _cmdScope || !scope.token || scope.proof !== _deviceProof ||
+      !document.getElementById(screen)?.classList.contains('show')) return;
+  if (_cmdPending(CMD_BOT_ID)) {
+    CMD_LIST = [];
+    _botCommandControls(false);
+    txt('cmdList', errHtml('Список временно недоступен. Повторите позже.', retryCall('loadBotCommands')));
+    return;
+  }
   const read = _botStartRead(screen, CMD_BOT_ID);
+  read.scope = scope; read.rev = STACK_REV;
+  window.closeCmdModal?.();
   CMD_LIST = [];
   _botCommandControls(false);
   txt('cmdList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/bot/'+read.botId+'/commands');
-    if (!_botShowsRead(screen, read)) return;
-    if (!Array.isArray(d.commands)) throw Error('Сервер не вернул список команд');
+    const d = await api('/api/miniapp/bot/'+read.botId+'/commands',
+      {editorScope:scope, editorActive:()=>_cmdCurrent(read)});
+    if (!_cmdCurrent(read)) return;
+    if (!Array.isArray(d.commands) || !d.commands.every(c=>typeof c?.command === 'string' && typeof c.description === 'string'))
+      throw Error('Сервер не вернул список команд');
     read.commands = CMD_LIST = d.commands;
     txt('cmdList', d.commands.length ? d.commands.map((c,i)=>`
       <div class="row">
@@ -997,7 +1042,7 @@ async function loadBotCommands() {
     `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
     _botCommandControls(true);
   } catch(e) {
-    if (_botShowsRead(screen, read)) txt('cmdList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadBotCommands')}));
+    _cmdFailed(read, e);
   }
 }
 
@@ -1005,10 +1050,26 @@ async function clearBotCommands() {
   await confirmBotCommandRemoval(null);
 }
 
+function _cmdFailed(read, e) {
+  if (!_cmdCurrent(read)) return;
+  read.commands = null; CMD_LIST = [];
+  window.closeCmdModal?.();
+  _botCommandControls(false);
+  txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
+}
+async function _cmdWrite(read, commands, active) {
+  if (_cmdPending(read.botId)) throw Error('Список временно недоступен');
+  _cmdWrites.add(read);
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/commands', {method:'PUT', body:JSON.stringify({commands}),
+      editorScope:read.scope, editorActive:active, noAuthReplay:true});
+    if (r?.ok !== true) throw Error('Результат не подтверждён');
+  } finally { _cmdWrites.delete(read); }
+}
 async function confirmBotCommandRemoval(index) {
-  const screen = 's-botcommands', read = _botScreenReads.get(screen);
-  if (!_botShowsRead(screen, read) || !read.commands || read.mutating) return;
-  const {commands,botId} = read, n = commands.length;
+  const read = _cmdReady();
+  if (!read) return;
+  const {commands} = read, n = commands.length;
   const clear = index === null, cmd = clear ? null : commands[index];
   if (!n || (!clear && !cmd)) return;
   const message = clear
@@ -1017,22 +1078,23 @@ async function confirmBotCommandRemoval(index) {
   read.mutating = true;
   _botCommandControls(false);
   try {
-    if (!await askConfirm(message) || !_botShowsRead(screen, read)) return;
+    if (!await askConfirm(message) || !_cmdCurrent(read)) return;
     const remaining = clear ? [] : commands.filter((_,i) => i !== index);
-    await api('/api/miniapp/bot/'+botId+'/commands', {method:'PUT', body:JSON.stringify({commands:remaining})});
-    if (!_botShowsRead(screen, read)) return;
+    await _cmdWrite(read, remaining, ()=>_cmdCurrent(read));
+    if (!_cmdCurrent(read)) return;
     toast(clear ? '🗑 Все команды удалены' : '🗑 Команда /'+cmd.command+' удалена');
     await loadBotCommands();
   } catch(e) {
-    if (_botShowsRead(screen, read)) toast('⚠️ '+errRu(e,'Не удалось удалить команды'));
+    _cmdFailed(read, e);
   } finally {
     read.mutating = false;
-    if (_botOwnsRead(screen, read)) _botCommandControls(true);
+    if (_cmdCurrent(read)) _botCommandControls(!!read.commands);
   }
 }
 
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  _cmdRetire(scope);
   retireBotDetailProof(scope);
   globalThis.checkBotSubscriberProof?.(scope);
   globalThis.botCatalogScopeChanged?.(scope);
