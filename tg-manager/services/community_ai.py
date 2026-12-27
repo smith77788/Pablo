@@ -857,6 +857,15 @@ async def graph_tick(pool: asyncpg.Pool) -> dict[str, int]:
     n = {"communities": 0, "expired": await community_opportunities.expire_intros(pool),
          "orders_expired": await community_exchange.expire_requests(pool)}
     for r in await pool.fetch("SELECT id FROM cb_communities WHERE status<>'archived' ORDER BY id"):
-        await community_graph.sync_community(pool, r["id"])
+        # Сбой одного сообщества не должен оставлять без графа все следующие:
+        # 25–27.12.2026 одна запись роняла весь такт каждые 10 минут.
+        try:
+            await community_graph.sync_community(pool, r["id"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - пишем и идём к следующему сообществу
+            log.exception("community_ai.graph_tick: сообщество %s не пересобрано", r["id"])
+            n["failed"] = n.get("failed", 0) + 1
+            continue
         n["communities"] += 1
     return n
