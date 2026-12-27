@@ -43,9 +43,35 @@ function growthRows() {
   }).join('');
 }
 
+async function growthNumbers() {
+  // Числа тех же инструментов, но прямо здесь. Не ответил сервер — строка
+  // честно говорит об этом, а не показывает ноль.
+  try {
+    const d = await api('/api/miniapp/sales_growth/summary');
+    const y = d.yesterday || {};
+    const money = Object.keys(y.money || {}).sort()
+      .map(function (c) { return Math.floor((y.money[c] || 0) / 100) + ' ' + c; }).join(', ');
+    const src = d.sources || {};
+    txt('growthKpi',
+      '<div class="kpi-card"><div class="kpi-val">' + num(d.waiting || 0) + '</div>'
+      + '<div class="kpi-lbl">ждут ответа</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val">' + num(y.orders || 0) + '</div>'
+      + '<div class="kpi-lbl">заказов вчера</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val" style="font-size:15px">'
+      + (money ? esc(money) : 'ноль') + '</div><div class="kpi-lbl">денег вчера</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val">' + num(src.judged || 0) + ' из '
+      + num(src.seen || 0) + '</div><div class="kpi-lbl">источников можно судить</div></div>');
+  } catch (e) {
+    txt('growthKpi', '<div class="hint" style="grid-column:1/-1">Цифры сейчас не '
+      + 'пришли: ' + esc(errRu(e)) + '. Сами инструменты ниже работают.</div>');
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
+  txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('growthList', growthRows());
+  growthNumbers();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');
