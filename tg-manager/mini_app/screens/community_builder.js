@@ -909,7 +909,7 @@ async function cbDesign() {
   const out = document.getElementById('cb-design-out');
   const text = (ta && ta.value || '').trim();
   if (text.length < 20) { toast('Опишите сообщество подробнее — хотя бы пару предложений'); return; }
-  out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' + _cbHint('ИИ проектирует структуру — это занимает до двух минут.');
+  out.innerHTML = _spinnerHtml + _cbHint('ИИ проектирует структуру — это занимает до двух минут.');
   try {
     const r = await api('/api/miniapp/cb/design', {method: 'POST', body: JSON.stringify({text, lang: _cbVal('cb-design-lang') || 'ru'})});
     CB.designed = r.config;
@@ -1780,7 +1780,7 @@ async function cbGraphRebuild() {
 async function cbGraphOpen(id) {
   const el = document.getElementById('cb-graph-card');
   if (!el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   let e;
   try { e = (await api(_cbPath('/graph/entity/' + Number(id)))).entity; } catch (err) { el.innerHTML = errHtml(errRu(err, 'Не удалось загрузить узел'), 'cbGraphOpen(' + Number(id) + ')'); return; }
   CB.graphOpen = e;
@@ -1827,7 +1827,7 @@ async function cbGraphArchive() {
 async function cbGraphTeam() {
   const e = CB.graphOpen, el = document.getElementById('cb-graph-team');
   if (!e || !el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const t = await api(_cbPath('/graph/entity/' + Number(e.id) + '/team'));
     if (!t.roles) { el.innerHTML = _cbHint('У проекта не указаны роли. Добавьте проект заново с перечнем ролей.'); return; }
@@ -2183,7 +2183,7 @@ async function cbBrainAsk() {
   const el = document.getElementById('cb-brain-out');
   if (!el) return;
   if (q.length < 5) { toast('Напишите вопрос подробнее'); return; }
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const r = await api(_cbPath('/brain/ask'), {method: 'POST', body: JSON.stringify({q})});
     if (!r.found) { el.innerHTML = _cbHint('В базе знаний и сохранённых обсуждениях ответа нет.'); return; }
