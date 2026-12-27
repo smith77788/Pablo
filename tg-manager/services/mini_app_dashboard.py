@@ -660,6 +660,47 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: author_rate_unset", exc_info=True)
 
+    async def _blk13(add):
+        # ── Обещания, срок которых прошёл ───────────────────────────────────
+        # Сделки теряются не на этапах воронки, а на мелких обещаниях из чата:
+        # «пришлём счёт до пятницы», «оплачу в понедельник». Реестр обещаний
+        # есть, но живёт ВНУТРИ карточки клиента: пока владелец не откроет
+        # нужного человека, он не узнает, что срок прошёл. Наше нарушенное
+        # обещание и обещание клиента — разные беды, поэтому и карточки две:
+        # за своё отвечаем мы, за клиентское — только напоминаем.
+        try:
+            from services.crm_promises import BROKEN_SQL
+
+            rows = await _safe_fetch(pool,
+                "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people, "
+                "       MAX(EXTRACT(EPOCH FROM (now() - p.due_at))/86400) AS days "
+                "  FROM crm_promises p "
+                f" WHERE p.owner_id=$1 AND {BROKEN_SQL} "
+                " GROUP BY 1", uid)
+            by_who = {str(r["who"]): r for r in rows or []}
+            ours = by_who.get("us")
+            if ours:
+                n, people = int(ours["n"] or 0), int(ours["people"] or 0)
+                add("promises_ours_overdue", "high",
+                    f"Наши обещания просрочены: {n}",
+                    f"Людей ждёт {people}, старшему обещанию {int(float(ours['days'] or 0))} дн. "
+                    "Клиенту отсюда ничего не уходит: срок прошёл, и сказать "
+                    "ему можете только вы.",
+                    n,
+                    {"label": "📇 Открыть клиентов", "screen": "contacts"})
+            theirs = by_who.get("client")
+            if theirs:
+                n, people = int(theirs["n"] or 0), int(theirs["people"] or 0)
+                add("promises_theirs_overdue", "medium",
+                    f"Клиенты обещали и не сделали: {n}",
+                    f"Людей {people}, старшему обещанию {int(float(theirs['days'] or 0))} дн. "
+                    "Обещание закрывает человек, а не система: напомните или "
+                    "снимите его в карточке клиента.",
+                    n,
+                    {"label": "📇 Открыть клиентов", "screen": "contacts"})
+        except Exception:
+            log.warning("attention: promises_overdue", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -672,7 +713,7 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9, _blk10, _blk11, _blk12)
+               _blk9, _blk10, _blk11, _blk12, _blk13)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
