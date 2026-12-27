@@ -1132,7 +1132,7 @@ function _vaStrategyHtml(s) {
     'Переходы ведут в выбранный ресурс. Стратегия применяется к следующим планам и новым текстам; готовые черновики проверяйте отдельно.</span></div>' +
     '<div class="lst" style="padding:14px"><label style="display:flex;align-items:center;gap:10px">' +
     '<input type="checkbox" id="vaNetEnabled"' + (s.enabled ? ' checked' : '') + '> Единая стратегия включена</label>' +
-    '<div class="field-note">Для всех установленных администраторов, кроме каналов с ролью «Работать отдельно». Сохранение само по себе не запускает публикации.</div></div>' +
+    '<div class="field-note">Для всех установленных администраторов, кроме каналов с ролью «Работать отдельно». Канал, который вы передали кнопкой «Веди канал сам», ведётся по своей теме отдельно; включить его в сеть можно ролью в настройках канала. Сохранение само по себе не запускает публикации.</div></div>' +
     '<details class="acc-actions" open><summary style="padding:14px;cursor:pointer;font-weight:600">1. Куда ведём аудиторию</summary><div class="lst" style="padding:14px">' +
     _vaArea('vaNetName', 'Название стратегии', s.name, 100, 'Например: сеть каналов школы') +
     '<div class="field"><label>Единый целевой ресурс</label><input id="vaNetTarget" maxlength="500" value="' + esc(s.destination || '') + '" placeholder="@профиль или https://ваш-сайт"></div>' +
