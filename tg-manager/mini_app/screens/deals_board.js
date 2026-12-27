@@ -35,6 +35,7 @@ const DK_UUID = /^[0-9a-f-]{36}$/i;
 let _DK = null;          // ответ доски: {columns, total, reminders_7d, per_stage}
 let _DK_Q = '';         // строка быстрого поиска по доске
 let _DK_DUE = false;     // только карточки, где напоминание уже пора
+let _DK_STALE = false;   // только сделки, которые стоят без движения
 let _DK_BUSY = {};       // contact_id / 'd'+deal_id → идёт смена стадии (двойной тап не шлёт два запроса)
 
 function _dkStyles() {
@@ -193,12 +194,16 @@ function _dkDealCard(d) {
   '</div>';
 }
 
-function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE); }
+function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE || _DK_STALE); }
 
 // Подходит ли карточка под отбор. isDeal — простая сделка: у неё нет
 // напоминания, поэтому в «⏰ Пора» она не попадает.
 function _dkMatch(c, isDeal) {
   if (_DK_DUE && (isDeal || !c.next_reminder_at || new Date(c.next_reminder_at) > new Date())) return false;
+  // «Забытые» — про простые сделки: срок без движения считает сервер, и
+  // только у них. Карточке контакта такой метки не выдают, поэтому под этим
+  // отбором её не показывают, а не выдают за свежую.
+  if (_DK_STALE && !(Number(c.stale) > 0)) return false;
   const q = _DK_Q.trim().toLowerCase().replace(/^@/, '');
   if (!q) return true;
   const hay = (isDeal ? [c.title, c.contact] : [c.name, c.company, c.username])
@@ -212,6 +217,21 @@ function dkToggleDue() {
   _DK_DUE = !_DK_DUE;
   const chip = document.getElementById('dkDueChip');
   if (chip) chip.classList.toggle('on', _DK_DUE);
+  _dkRender();
+}
+
+// Есть ли среди ЗАГРУЖЕННЫХ карточек забытые сделки: чип, отбирающий ноль,
+// выглядит сломанным, поэтому без них его и нет.
+function _dkStaleSeen() {
+  return (((_DK || {}).columns) || []).some(function (c) {
+    return (c.deals || []).some(function (d) { return Number(d.stale) > 0; });
+  });
+}
+
+function dkToggleStale() {
+  _DK_STALE = !_DK_STALE;
+  const chip = document.getElementById('dkStaleChip');
+  if (chip) chip.classList.toggle('on', _DK_STALE);
   _dkRender();
 }
 
@@ -246,7 +266,11 @@ function _dkRender() {
       '<div class="kpi-card"><div class="kpi-val">' + num(open) + '</div><div class="kpi-lbl">В работе</div></div>' +
       '<div class="kpi-card"><div class="kpi-val" style="' + (_DK.reminders_7d ? 'color:var(--orange)' : '') + '">' +
         num(_DK.reminders_7d || 0) + '</div><div class="kpi-lbl">Напоминаний 7 дн</div></div>' +
-    '</div>';
+    '</div>' +
+    (_dkStaleSeen() || _DK_STALE
+      ? '<div style="padding:0 16px 8px"><span class="chip' + (_DK_STALE ? ' on' : '') + '" id="dkStaleChip" ' +
+        'role="button" tabindex="0" onclick="dkToggleStale()">⏳ Без движения</span></div>'
+      : '');
   // Поиск по доске (_dkMatch) фильтрует только ЗАГРУЖЕННЫЕ карточки: при
   // многих сделках нужный клиент может лежать за пределами первой страницы
   // колонки, и доска молча покажет «Не подходит под отбор», будто его нет.
@@ -255,7 +279,9 @@ function _dkRender() {
   const anyMore = cols.some(function (c) { return c.has_more || c.deals_has_more; });
   const searchNote = (_dkFiltering() && anyMore)
     ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">' +
-      'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.</div>'
+      (_DK_STALE
+        ? 'Отбор идёт по загруженным карточкам: забытые сделки могут лежать и глубже. Нажмите «Показать ещё» в колонке, чтобы доска подтянула остальные.'
+        : 'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.') + '</div>'
     : '';
   body.innerHTML = searchNote + '<div class="dk-board">' + cols.map(function (col) {
     col.deals = col.deals || [];
