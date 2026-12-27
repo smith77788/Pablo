@@ -57,7 +57,7 @@ async function growthNumbers() {
       + '<div class="kpi-lbl">ждут ответа</div></div>'
       + '<div class="kpi-card"><div class="kpi-val">' + num(y.orders || 0) + '</div>'
       + '<div class="kpi-lbl">заказов вчера</div></div>'
-      + '<div class="kpi-card"><div class="kpi-val" style="font-size:15px">'
+      + '<div class="kpi-card"><div class="kpi-val" style="font-size:var(--fs-lg)">'
       + (money ? esc(money) : 'ноль') + '</div><div class="kpi-lbl">денег вчера</div></div>'
       + '<div class="kpi-card"><div class="kpi-val">' + num(src.judged || 0) + ' из '
       + num(src.seen || 0) + '</div><div class="kpi-lbl">источников можно судить</div></div>');
