@@ -634,6 +634,30 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: repeat_due", exc_info=True)
 
+    async def _blk12(add):
+        # ── Авторы приносят продажи, а ставка не задана ──────────────────────
+        # Пока ставки нет, выплаты не считаются вовсе — ни здесь, ни в боте.
+        # Владелец при этом видит отчёт по авторам без единой суммы к выплате
+        # и не понимает, почему. Карточка говорит прямо, чего не хватает;
+        # саму ставку здесь не выдумываем — это решение владельца о деньгах.
+        try:
+            from services import author_payouts
+
+            rate = await author_payouts.rate_of(pool, uid)
+            if rate is None:
+                authors = await author_payouts.by_author(pool, uid)
+                selling = [a for a in authors if int(a.get("orders") or 0) > 0]
+                if selling:
+                    add("author_rate_unset", "medium",
+                        f"Ставка авторам не задана, а продажи идут: {len(selling)}",
+                        "Пока ставки нет, выплаты не считаются вовсе — ни в "
+                        "приложении, ни в боте. Задайте её командой /authors: "
+                        "процент с продажи или фиксированную сумму за продажу.",
+                        len(selling),
+                        {"label": "📈 Что принесли авторы", "screen": "growth"})
+        except Exception:
+            log.warning("attention: author_rate_unset", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -646,7 +670,7 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9, _blk10, _blk11)
+               _blk9, _blk10, _blk11, _blk12)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:

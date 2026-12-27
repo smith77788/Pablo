@@ -163,6 +163,7 @@ const _UD_SCREENS = {
   // владелец ищет тех же людей руками.
   deals: () => (typeof openDeals === 'function') && openDeals(),
   contacts: () => (typeof openContacts === 'function') && openContacts(),
+  growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
   inbox_waiting: () => (typeof openInboxWaiting === 'function')
     ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
 };
@@ -215,7 +216,7 @@ function _udRenderAttention(d) {
   // Деньги и техника — разные беды, и смотрят на них по-разному. Пока карточки
   // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
   // аккаунта. Внутри групп порядок прежний — по важности.
-  const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due']);
+  const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset']);
   const parts = [[], []];
   _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
   // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы
