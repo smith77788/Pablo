@@ -62,8 +62,6 @@ def test_подпись_плитки_говорит_про_старшего():
 
 
 def test_срез_дольше_суток_точный_а_не_по_странице():
-    import datetime as dt
-
     now = dt.datetime.now(dt.timezone.utc)
     rows = [_t(1, 0.5), _t(2, 25), _t(3, 48)]
     hot = unified_inbox.overday_only(rows, now=now)
