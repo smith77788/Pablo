@@ -29,3 +29,15 @@ def test_ушедшие_клиенты_в_карточку_не_попадают
     block = src.split("_blk11", 1)[1].split("def _collector", 1)[0]
     assert 'found.get("due")' in block
     assert "comeback" not in block, "повод вернуть ушедшего — отдельная история"
+
+
+def test_карточки_внимания_разделены_на_деньги_и_технику():
+    body = SCREEN.read_text(encoding="utf-8")
+    # Пока карточки шли одной кучей, «ждут ответа» терялось между мёртвым
+    # прокси и карантином аккаунта.
+    assert "Деньги и клиенты" in body and "Техника" in body
+    assert "'inbox_waiting', 'deals_stale', 'repeat_due'" in body
+    # Одна группа — заголовков нет: они делали бы вид, что есть вторая.
+    assert "!parts[0].length || !parts[1].length" in body
+    # Пустое состояние больше не перечисляет только технику.
+    assert "Никто не ждёт ответа дольше суток" in body
