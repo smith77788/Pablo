@@ -44,7 +44,7 @@ def test_settings_are_in_the_genome():
 
 def test_removing_a_real_setting_is_caught(tmp_path):
     tree = tmp_path / "tree"
-    for part in ("mini_app", "bot"):
+    for part in ("mini_app", "bot", "services"):
         shutil.copytree(ROOT / part, tree / "tg-manager" / part)
     html = tree / "tg-manager" / "mini_app" / "index.html"
     text = html.read_text(encoding="utf-8")
