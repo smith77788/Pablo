@@ -31,6 +31,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             audio, mime = await client.speech(uid, data)
         except mimvox.MimvoxError as exc:
+            if exc.privacy_blocked:
+                return _json_resp({"ok": False, "privacy_blocked": True,
+                                   "error": "Подтверждённая локальная озвучка недоступна; внешняя передача текста запрещена"}, 422)
             return _err(str(exc), exc.status)
         return web.Response(body=audio, content_type=mime, headers={
             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",

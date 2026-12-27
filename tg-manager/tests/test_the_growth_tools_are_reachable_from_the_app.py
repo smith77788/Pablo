@@ -144,3 +144,21 @@ def test_подписи_вердиктов_берутся_из_общего_сл
     assert "source_verdict._LABEL.get" in src
     assert "source_verdict.MIN_PEOPLE" in src
     assert "_get_uid(request)" in src and "Требуется вход" in src
+
+
+def test_карта_потерь_по_часам_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/hours" in body
+    # Мерила нет — так и сказано, а не «ноль потерь».
+    assert "сравнивать не с чем" in body
+    assert "недобор около" in body, "это оценка недобора, а не факт убытка"
+    assert "errHtml(errRu(e), 'growthHours()')" in body, "из ошибки нужен выход"
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthHours"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/hours" in snapshot
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    # Расчёт и пороги — из общего модуля, своих чисел здесь нет.
+    assert "hour_map.report" in src and "hour_map.MIN_DIALOGS" in src
+    assert "hour_map.DOW" in src and "hour_map.shift_hint" in src
+    assert 'data.get("best") is not None' in src

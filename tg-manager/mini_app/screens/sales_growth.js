@@ -128,12 +128,48 @@ async function growthSources() {
   }
 }
 
+// Карта потерь по часам — в приложении. Расчёт тот же (services/hour_map):
+// час без данных не оценивается, мерило — верхняя треть часов, а не один
+// удачный час. Сумма — оценка недобора, и это сказано словом.
+async function growthHours() {
+  const box = document.getElementById('growthHours');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/hours');
+    if (!d.measured) {
+      box.innerHTML = '<div class="hint">Часов с данными пока меньше трёх: '
+        + 'сравнивать не с чем. Час оценивается от ' + num(d.min_dialogs || 0)
+        + ' диалогов.</div>';
+      return;
+    }
+    const top = d.top || [];
+    if (!top.length) {
+      box.innerHTML = '<div class="hint">Часов хуже лучших не нашлось.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + top.map(function (r) {
+      return '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(r.day || '') + ', ' + num(r.hour || 0) + ':00</div>'
+        + '<div class="row-val" style="white-space:normal">диалогов ' + num(r.dialogs || 0)
+        + ', заказов ' + num(r.orders || 0) + ' · недобор около '
+        + num(Math.floor((r.cents || 0) / 100)) + ' ' + esc(r.currency || '')
+        + '</div></div></div>';
+    }).join('') + '</div>'
+      + (d.hint ? '<div class="hint">' + esc(d.hint) + '</div>' : '');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthHours()')
+      + '<div class="hint">Та же карта есть в боте по команде /hours.</div>';
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('growthList', growthRows());
   growthNumbers();
   growthSources();
+  growthHours();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');
