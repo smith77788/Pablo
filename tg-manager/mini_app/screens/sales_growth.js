@@ -121,8 +121,10 @@ async function growthSources() {
         + (why ? '<br>' + esc(why) : '') + '</div></div></div>';
     }).join('') + '</div>';
   } catch (e) {
-    box.innerHTML = '<div class="hint">Вердикты сейчас не пришли: ' + esc(errRu(e))
-      + '. Тот же отчёт есть в боте по команде /verdict.</div>';
+    // Из ошибки нужен выход, а не один текст: кнопка «повторить» на том же
+    // вызове, и подсказка, что тот же отчёт есть в боте.
+    box.innerHTML = errHtml(errRu(e), 'growthSources()')
+      + '<div class="hint">Тот же отчёт есть в боте по команде /verdict.</div>';
   }
 }
 
