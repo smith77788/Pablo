@@ -578,6 +578,39 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: inbox_waiting", exc_info=True)
 
+    async def _blk10(add):
+        # ── Сделки, которые стоят без движения ──────────────────────────────
+        # У продавца деньги теряются не только в чате: сделка, которой никто
+        # не касался две недели, обычно уже мертва, а в воронке она всё ещё
+        # «в работе» и греет прогноз. Две недели — не выдуманный порог, а
+        # две полные недели работы: за это время не случилось НИ ОДНОГО
+        # изменения стадии, суммы или заметки.
+        try:
+            rows = await _safe_fetch(pool,
+                "SELECT COUNT(*) AS n, COALESCE(NULLIF(currency,''),'без валюты') AS cur, "
+                "       SUM(COALESCE(value,0)) AS total, "
+                "       MAX(EXTRACT(EPOCH FROM (now() - updated_at))/86400) AS days "
+                "  FROM crm_deals "
+                " WHERE owner_id=$1 AND stage NOT IN ('won','lost') "
+                "   AND updated_at < now() - INTERVAL '14 days' "
+                " GROUP BY 2 ORDER BY 3 DESC NULLS LAST", uid)
+            if rows:
+                n = sum(int(r["n"] or 0) for r in rows)
+                oldest = max(float(r["days"] or 0) for r in rows)
+                # Суммы — ПО ВАЛЮТАМ, в одну кучу не складываются.
+                money = "; ".join(
+                    f"{int(float(r['total'] or 0))} {r['cur']}"
+                    for r in rows if float(r["total"] or 0) > 0)
+                add("deals_stale", "medium",
+                    f"Сделки без движения: {n}",
+                    f"Старшей {int(oldest)} дн. без единого изменения"
+                    + (f", всего {money}" if money else "")
+                    + ". Они всё ещё числятся в работе и греют прогноз.",
+                    n,
+                    {"label": "🗂 Открыть сделки", "screen": "deals"})
+        except Exception:
+            log.warning("attention: deals_stale", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -590,7 +623,7 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9)
+               _blk9, _blk10)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
