@@ -162,3 +162,21 @@ def test_карта_потерь_по_часам_в_приложении():
     assert "hour_map.report" in src and "hour_map.MIN_DIALOGS" in src
     assert "hour_map.DOW" in src and "hour_map.shift_hint" in src
     assert 'data.get("best") is not None' in src
+
+
+def test_цена_живого_покупателя_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/buyers" in body
+    # Нет расхода или нет покупателей — так и сказано, а не ноль за покупателя.
+    assert "расход не внесён" in body and "покупателей ещё нет" in body
+    # Доля оставшихся — только по тем, кому уже есть неделя.
+    assert "неделя ещё не прошла" in body
+    assert "errHtml(errRu(e), 'growthBuyers()')" in body
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthBuyers"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/buyers" in snapshot
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    assert "live_buyer.report" in src and "live_buyer.SETTLE_DAYS" in src
+    # per_buyer пробрасывается как есть: None здесь — не ноль.
+    assert 'row.get("per_buyer")' in src and 'row.get("share")' in src
