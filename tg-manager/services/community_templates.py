@@ -694,7 +694,13 @@ def _society() -> dict[str, Any]:
                     "steps_title": "Обязательно для новых участников", "steps": _SOCIETY_STEPS,
                     "footer": _SOCIETY_FOOTER,
                     "buttons": [{"text": "📌 Правила", "target": "section:hq"},
-                                {"text": "🤝 Представиться", "target": "section:networking"}],
+                                {"text": "🤝 Представиться", "target": "section:networking"},
+                                {"text": "👤 Мой профиль", "target": "do:profile"},
+                                {"text": "🔎 Найти специалиста", "target": "do:find"},
+                                {"text": "🛒 Маркетплейс", "target": "section:marketplace"},
+                                {"text": "💼 Вакансии", "target": "section:jobs"},
+                                {"text": "🧠 База знаний", "target": "section:kb"},
+                                {"text": "❓ Все команды", "target": "do:help"}],
                     "ttl": 0},
         "moderation": {
             "antispam_links": False, "antispam_forward": True, "captcha": True,
@@ -736,7 +742,11 @@ def _basic_welcome(name: str, first_step: str) -> dict[str, Any]:
             "steps_title": "Обязательно для новых участников",
             "steps": ["Прочитайте правила — они закреплены в первом разделе.", first_step],
             "footer": "Команды: /me — профиль, /find — найти участника, /kb — база знаний, /help — все команды.",
-            "buttons": [{"text": "📌 Правила", "target": "section:hq"}], "ttl": 0}
+            "buttons": [{"text": "📌 Правила", "target": "section:hq"},
+                        {"text": "👤 Мой профиль", "target": "do:profile"},
+                        {"text": "🔎 Найти участника", "target": "do:find"},
+                        {"text": "🧠 База знаний", "target": "do:kb"},
+                        {"text": "❓ Все команды", "target": "do:help"}], "ttl": 0}
 
 
 def _simple(key: str, title: str, kind: str, description: str, group_desc: str,
