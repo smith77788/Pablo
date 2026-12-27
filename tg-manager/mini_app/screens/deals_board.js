@@ -220,13 +220,10 @@ function dkToggleDue() {
   _dkRender();
 }
 
-// Есть ли среди ЗАГРУЖЕННЫХ карточек забытые сделки: чип, отбирающий ноль,
-// выглядит сломанным, поэтому без них его и нет.
-function _dkStaleSeen() {
-  return (((_DK || {}).columns) || []).some(function (c) {
-    return (c.deals || []).some(function (d) { return Number(d.stale) > 0; });
-  });
-}
+// Сколько сделок стоят без движения — ТОЧНО, по всей базе: счёт даёт
+// сервер. Раньше считалось по загруженным карточкам, и «забытых трое»
+// означало «трое среди первой страницы колонок».
+function _dkStaleTotal() { return Number((_DK || {}).stale_total || 0); }
 
 function dkToggleStale() {
   _DK_STALE = !_DK_STALE;
@@ -267,9 +264,9 @@ function _dkRender() {
       '<div class="kpi-card"><div class="kpi-val" style="' + (_DK.reminders_7d ? 'color:var(--orange)' : '') + '">' +
         num(_DK.reminders_7d || 0) + '</div><div class="kpi-lbl">Напоминаний 7 дн</div></div>' +
     '</div>' +
-    (_dkStaleSeen() || _DK_STALE
+    (_dkStaleTotal() || _DK_STALE
       ? '<div style="padding:0 16px 8px"><span class="chip' + (_DK_STALE ? ' on' : '') + '" id="dkStaleChip" ' +
-        'role="button" tabindex="0" onclick="dkToggleStale()">⏳ Без движения</span></div>'
+        'role="button" tabindex="0" onclick="dkToggleStale()">⏳ Без движения · ' + num(_dkStaleTotal()) + '</span></div>'
       : '');
   // Поиск по доске (_dkMatch) фильтрует только ЗАГРУЖЕННЫЕ карточки: при
   // многих сделках нужный клиент может лежать за пределами первой страницы
@@ -292,6 +289,9 @@ function _dkRender() {
     return '<div class="dk-col crm-s-' + esc(col.stage) + '" data-stage="' + esc(col.stage) + '">' +
       '<div class="dk-colhdr" style="background:' + (DK_TONE[col.stage] || 'transparent') + ';border-radius:var(--radius-lg) var(--radius-lg) 0 0">' +
         '<div class="dk-colname">' + esc(col.label) + ' <span class="dk-cnt">' + num(total) + '</span>' +
+          (Number(col.stale_count) > 0
+            ? ' <span class="dk-cnt" style="color:var(--danger)" title="Сделок без движения">⏳ ' +
+              num(col.stale_count) + '</span>' : '') +
           '<button class="dk-add icon-tap" aria-label="Добавить сделку в «' + esc(col.label) + '»" ' +
             'onclick="dkAddToStage(\'' + esc(col.stage) + '\')">＋</button></div>' +
         '<div class="dk-sum">' + _dkMoney(col.by_currency) + '</div>' +

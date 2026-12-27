@@ -201,3 +201,36 @@ def test_create_writes_the_chosen_currency_or_the_owner_main_one():
     assert sb == 400, "незнакомая валюта легла в базу"
     assert sn == 400, "отрицательная сумма сделки легла в базу"
     assert rows == [("В евро", "EUR"), ("Без валюты", "KZT")], rows
+
+
+def test_stale_deals_are_counted_by_the_database_over_all_pages():
+    """Забытых считает база и по ВСЕМ сделкам этапа.
+
+    Доска показывает первую страницу колонки. Счёт по ней означал бы «забытых
+    трое среди загруженных», и число менялось бы от нажатия «Показать ещё».
+    Выигранные и проигранные в счёт не идут: их не трогают заслуженно.
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        old = "now() - INTERVAL '40 days'"
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, updated_at) "
+            f"VALUES($1,'Забытая 1','lead',10,'RUB',{old}),"
+            f"      ($1,'Забытая 2','lead',20,'RUB',{old}),"
+            f"      ($1,'Выигранная давно','won',30,'RUB',{old}),"
+            f"      ($1,'Проигранная давно','lost',40,'RUB',{old}),"
+            f"      ($2,'Чужая забытая','lead',50,'RUB',{old})", ME, OTHER)
+        # per_stage=1: в колонке загружена ОДНА карточка, а забытых две.
+        board = await B.load_board(pool, ME, per_stage=1, main_currency="RUB")
+        lead = next(c for c in board["columns"] if c["stage"] == "lead")
+        return board, lead
+
+    board, lead = _run(_with_db(body))
+    assert lead["stale_count"] == 2, "счёт по всей базе, а не по загруженной странице"
+    assert len(lead["deals"]) == 1, "страница колонки осталась одной карточкой"
+    assert board["stale_total"] == 2, "чужие сделки и выигранные в счёт не идут"
+    won = next((c for c in board["columns"] if c["stage"] == "won"), None)
+    if won is not None:
+        assert won["stale_count"] == 0
