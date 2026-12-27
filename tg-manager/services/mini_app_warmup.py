@@ -31,7 +31,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты прогрева на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         _obus, _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _warmup_bulk_core, alive_accounts, bad_body_response, log,
     )
@@ -791,7 +791,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return None
 
         # Прошлые успешные ходы не доказывают доступность приватной генерации сейчас.
-        hint = (chat_warmup.private_generation_block_reason()
+        from services.ai_providers import ai_missing_hint
+        hint = (ai_missing_hint(chat_warmup.private_generation_block_reason(),
+                                admin=_is_admin(uid), local_only=True)
                 if sess.get("status") == "active" else "")
 
         # Живая проверка тех же гейтов, что отказывают ходу: ответ нужен в ту

@@ -105,6 +105,14 @@ async def test_signed_owner_sees_current_privacy_stop_with_old_success(monkeypat
     owner, stranger = 953005301, 953005302
     secret = "synthetic-private-chat-key-0530"
     monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    admins = set()
+    roles = []
+
+    def is_admin(uid):
+        roles.append(uid)
+        return uid in admins
+
+    monkeypatch.setattr(mini_app_api, "_is_admin", is_admin)
     calls = []
 
     def configured(*a, **k):
@@ -133,9 +141,20 @@ async def test_signed_owner_sees_current_privacy_stop_with_old_success(monkeypat
             assert response.status == 200
             data = await response.json()
             assert "внешняя передача запрещена" in data["hint"]
+            assert "администратор платформы" in data["hint"]
+            assert "/admin" not in data["hint"] and "AI-ключи" not in data["hint"]
             assert any("внешняя передача запрещена" in r for r in data["diagnose"]["global"])
+            admins.add(owner)
+            admin_response = await client.get(url, headers=headers(owner))
+            assert admin_response.status == 200
+            admin_data = await admin_response.json()
+            assert "Проверьте" in admin_data["hint"]
+            assert "внешняя передача запрещена" in admin_data["hint"]
+            assert "/admin" not in admin_data["hint"] and "AI-ключи" not in admin_data["hint"]
+            assert admin_data["hint"] != data["hint"]
             assert (await client.get(url, headers=headers(stranger))).status == 404
             assert (await client.get(url)).status == 401
+            assert roles == [owner, owner]
         assert (await cw.play_turn(pool, s))["status"] == "skip"
         assert await cw.enqueue_turn(pool, s) is None
         after = await pool.fetchrow("SELECT messages_sent,last_seen_msg,status FROM chat_warmup_sessions WHERE id=$1", s["id"])

@@ -348,7 +348,10 @@ def test_an_empty_journal_still_answers_the_question():
     body = src[src.index("async def chatwarmup_detail"):src.index("async def chatwarmup_accounts")]
     assert '"hint"' in body, "экран не отвечает ничего, пока не было ни одного хода"
     assert "private_generation_block_reason()" in body
-    assert "configured_providers" not in body and "ai_missing_hint" not in body
+    assert "configured_providers" not in body
+    # Общая ролевая подсказка допустима только в явно приватном режиме.
+    assert "ai_missing_hint(chat_warmup.private_generation_block_reason()," in body
+    assert "admin=_is_admin(uid), local_only=True)" in body
 
     html = miniapp_source()
     detail = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
