@@ -208,7 +208,35 @@ def setup_routes(app: web.Application, pool) -> None:
             "days": author_payouts.DAYS,
         })
 
+    async def morning_state(request):
+        """Включён ли утренний голос — тем же ключом, что у бота."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        return _json_resp({"on": await owner_voice.enabled(pool, int(uid))})
+
+    async def morning_switch(request):
+        """Включить или выключить утренний голос из приложения.
+
+        Раньше этот переключатель жил только в боте командой, и владелец,
+        открывший приложение, выключить утреннюю сводку не мог никак.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        want = bool(body.get("on"))
+        # Переключатель общий с ботом: один ключ, одна функция, разойтись
+        # состояниям неоткуда.
+        await owner_voice.switch(pool, int(uid), want)
+        return _json_resp({"on": await owner_voice.enabled(pool, int(uid))})
+
     app.router.add_get("/api/miniapp/sales_growth/summary", growth_summary)
+    app.router.add_get("/api/miniapp/sales_growth/morning", morning_state)
+    app.router.add_post("/api/miniapp/sales_growth/morning", morning_switch)
     app.router.add_get("/api/miniapp/sales_growth/authors", growth_authors)
     app.router.add_get("/api/miniapp/sales_growth/buyers", growth_buyers)
     app.router.add_get("/api/miniapp/sales_growth/hours", growth_hours)

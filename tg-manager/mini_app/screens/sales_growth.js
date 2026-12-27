@@ -15,6 +15,25 @@ function growthOpen(param) {
   try { tg.openTelegramLink(url); } catch (e) { toast('⚠️ Не удалось открыть бота'); }
 }
 
+// Какой раздел этого экрана отвечает на тот же вопрос, что команда бота.
+// Ключи в кавычках нарочно: имя функции в ключе объекта разрезатель ленивых
+// кусков принял бы за ссылку и оставил функцию в первом открытии.
+function growthFoldOf(tool) {
+  return ({
+    'verdict': 'growthSources',
+    'hours': 'growthHours',
+    'buyer': 'growthBuyers',
+    'authors': 'growthAuthors',
+  })[tool] || '';
+}
+
+// Открыть свой раздел и показать его, а не просто развернуть где-то внизу.
+function growthJump(id) {
+  growthOpenFold(id);
+  const box = document.getElementById(id);
+  if (box && box.scrollIntoView) box.scrollIntoView({block: 'center', behavior: 'smooth'});
+}
+
 function growthRows() {
   const GROWTH_TOOLS = [
   ['verdict', '⚖️', 'Вердикт по источнику', 'Доливать бюджет или остановить. Моложе суток — «рано», мало людей — вердикта нет вовсе.'],
@@ -31,10 +50,18 @@ function growthRows() {
 ];
   const known = (typeof window !== 'undefined' && window._botUsername) ? true : false;
   return GROWTH_TOOLS.map(function (t) {
-    const right = known
-      ? '<div class="row-right">›</div>'
-      : '<div class="row-right" style="white-space:normal">/' + esc(t[0]) + '</div>';
-    const tap = known ? ' tap" onclick="growthOpen(\'' + t[0] + '\')" role="button" tabindex="0"' : '"';
+    // Четыре инструмента уже считаются на этом же экране. Отправлять за ними
+    // в бота значило бы врать строкой: такая строка открывает свой раздел
+    // здесь и говорит «ниже», а не «›».
+    const here = growthFoldOf(t[0]);
+    const right = here
+      ? '<div class="row-right" style="white-space:normal">ниже</div>'
+      : (known
+        ? '<div class="row-right">›</div>'
+        : '<div class="row-right" style="white-space:normal">/' + esc(t[0]) + '</div>');
+    const tap = here
+      ? ' tap" onclick="growthJump(\'' + here + '\')" role="button" tabindex="0"'
+      : (known ? ' tap" onclick="growthOpen(\'' + t[0] + '\')" role="button" tabindex="0"' : '"');
     return '<div class="row' + tap + '>'
       + '<div class="row-ico">' + t[1] + '</div>'
       + '<div class="row-body"><div class="row-name">' + esc(t[2]) + '</div>'
@@ -276,6 +303,47 @@ async function growthAuthors() {
   }
 }
 
+// Переключатель утреннего голоса. Он жил только в боте командой: владелец,
+// открывший приложение, выключить утреннюю сводку не мог никак. Ключ и
+// функция те же, что у бота, поэтому состояния не разойдутся.
+async function growthMorning() {
+  const box = document.getElementById('growthMorning');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/sales_growth/morning');
+    growthMorningRow(!!d.on);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthMorning()');
+  }
+}
+
+function growthMorningRow(on) {
+  const box = document.getElementById('growthMorning');
+  if (!box) return;
+  box.innerHTML = '<div class="row"><div class="row-body">'
+    + '<div class="row-name">🎙 Утренний голос</div>'
+    + '<div class="row-val" style="white-space:normal">Утром приходят вчерашние '
+    + 'цифры и одна просьба. Голосом, если озвучка подключена, иначе текстом.</div>'
+    + '</div><button class="btn btn-s" onclick="growthMorningSet(' + (on ? 'false' : 'true')
+    + ')">' + (on ? 'Выключить' : 'Включить') + '</button></div>';
+}
+
+async function growthMorningSet(on) {
+  const box = document.getElementById('growthMorning');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/morning',
+      {method: 'POST', body: JSON.stringify({on: !!on})});
+    // Рисуем то, что ответил сервер, а не то, что нажали: иначе экран
+    // показывал бы несделанное.
+    growthMorningRow(!!d.on);
+    toast(d.on ? '✅ Утренний голос включён' : 'Утренний голос выключен');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthMorning()');
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -289,6 +357,7 @@ function openSalesGrowth() {
   growthFold('growthHours');
   growthFold('growthBuyers');
   growthFold('growthAuthors');
+  growthMorning();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');

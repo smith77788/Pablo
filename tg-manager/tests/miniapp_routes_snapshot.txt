@@ -560,6 +560,7 @@ GET /api/miniapp/sales/team
 GET /api/miniapp/sales_growth/authors
 GET /api/miniapp/sales_growth/buyers
 GET /api/miniapp/sales_growth/hours
+GET /api/miniapp/sales_growth/morning
 GET /api/miniapp/sales_growth/sources
 GET /api/miniapp/sales_growth/summary
 GET /api/miniapp/screen_panels
@@ -1148,6 +1149,7 @@ HEAD /api/miniapp/sales/team
 HEAD /api/miniapp/sales_growth/authors
 HEAD /api/miniapp/sales_growth/buyers
 HEAD /api/miniapp/sales_growth/hours
+HEAD /api/miniapp/sales_growth/morning
 HEAD /api/miniapp/sales_growth/sources
 HEAD /api/miniapp/sales_growth/summary
 HEAD /api/miniapp/screen_panels
@@ -1881,6 +1883,7 @@ POST /api/miniapp/sales/persona/{pid}/test
 POST /api/miniapp/sales/platform-switch
 POST /api/miniapp/sales/product/{prid}/photo
 POST /api/miniapp/sales/team/invite
+POST /api/miniapp/sales_growth/morning
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template
 POST /api/miniapp/self_promo/{tpl_id}/launch

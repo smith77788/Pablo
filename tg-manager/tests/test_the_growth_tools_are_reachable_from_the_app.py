@@ -235,3 +235,31 @@ def test_что_принесли_авторы_видно_в_приложении
     src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
     assert "author_payouts.payout_of" in src and "author_payouts.rate_text" in src
     assert "author_payouts.SHOW" in src
+
+
+def test_список_не_зовёт_в_бота_за_тем_что_уже_здесь():
+    body = SCREEN.read_text(encoding="utf-8")
+    # Четыре инструмента считаются на этом же экране.
+    for tool in ("'verdict'", "'hours'", "'buyer'", "'authors'"):
+        assert tool + ": 'growth" in body, f"{tool} должен вести в свой раздел экрана"
+    assert "growthJump(" in body and "scrollIntoView" in body
+    assert "'ниже'" in body or "ниже</div>" in body
+    # Остальные по-прежнему открываются в боте, и это честно.
+    assert "growthOpen('" in body or "growthOpen(\\'" in body
+
+
+def test_утренний_голос_включается_из_приложения():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/morning" in body
+    assert "growthMorningSet(" in body
+    # Рисуем ответ сервера, а не нажатие: иначе экран показывал бы несделанное.
+    assert "growthMorningRow(!!d.on)" in body
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    # Ключ и функция общие с ботом: состояния не разойдутся.
+    assert "owner_voice.switch" in src and "owner_voice.enabled" in src
+    assert "_get_uid(request)" in src
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthMorning"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "POST /api/miniapp/sales_growth/morning" in snapshot
+    assert "GET /api/miniapp/sales_growth/morning" in snapshot
