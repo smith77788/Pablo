@@ -20,6 +20,8 @@ def ai_lines(meta: dict, persona: dict) -> list[str]:
     """Что сказать про ход модели по её отметкам (generate_reply). ЧИСТАЯ."""
     meta = meta or {}
     out = []
+    if meta.get("privacy_blocked") or meta.get("ai_down") == "privacy":
+        return ["⚠️ Локальная модель недоступна. Для этого ответа внешняя модель не вызывалась; использована резервная фраза."]
     if meta.get("ai_down"):
         out.append("⚠️ ИИ не ответил (" + ("лимит тарифа" if meta["ai_down"] == "limit" else "ошибка")
                    + "): живому клиенту бот передал бы диалог вам.")
@@ -82,12 +84,17 @@ async def explain(pool, persona: dict, text: str, history: list[dict] | None) ->
     matched = bsp.match_faq(text, faqs)
     if matched:
         dialog["faq_hint"] = (matched.get("answer") or "").strip()
-    dialog["kb_posts"] = await bsp.load_posts_knowledge(pool, persona.get("owner_id"), text)
+    from services import ai_gateway
+    local = ai_gateway.local_model_available()
+    dialog["kb_posts"] = await bsp.load_posts_knowledge(pool, persona.get("owner_id"), text) if local else ""
     reply = await bsp.generate_reply(
-        persona, products, dialog, text, faqs, await bsp.list_examples(pool, pid),
+        persona, products, dialog, text, faqs, await bsp.list_examples(pool, pid) if local else None,
         await bsp.list_delivery(pool, pid, active_only=True),
         await bsp.list_promos(pool, pid, active_only=True))
-    why += ai_lines(dialog.get("_ai_meta") or {}, persona)
+    meta = dialog.get("_ai_meta") or {}
+    why += ai_lines(meta, persona)
+    if meta.get("privacy_blocked") or meta.get("ai_down") == "privacy":
+        return {"reply": reply, "why": why}
     if sales_contact.promises_handoff(reply):
         # Живому клиенту такое обещание становится настоящей передачей
         # (handle_incoming): иначе клиент ждал бы человека, которого не звали.

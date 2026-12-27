@@ -142,6 +142,8 @@ def _scripted(monkeypatch, replies):
         txt = replies[len(seen) - 1] if len(seen) <= len(replies) else None
         return txt, {"providers": ["openai"], "provider": "openai", "model": "m",
                      "errors": [], "latency_ms": 5}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _fake)
     return seen
 

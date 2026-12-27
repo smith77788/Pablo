@@ -263,7 +263,9 @@ def test_draft_speaks_with_persona_and_knows_the_state(monkeypatch):
 
     async def _chat(messages, **kw):
         seen["system"] = messages[0]["content"]
+        assert kw["local_only"] is True
         return ai_gateway.AiReply(text="ок, щас гляну")
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", _chat)
     out = _run(aia.draft_reply([{"direction": "in", "text": "сколько стоит?"}],
                                persona="Ты Олег, пишешь небрежно.",
