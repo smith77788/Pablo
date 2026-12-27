@@ -122,8 +122,9 @@ def test_persona_meets_a_person_and_recognises_them_next_time(monkeypatch):
     from services import ai_gateway
 
     async def _chat(messages, **kw):
-        assert "ДАННЫЕ" in messages[0]["content"]
+        assert "ДАННЫЕ" in messages[0]["content"] and kw["local_only"] is True
         return ai_gateway.AiReply(text="Ира, трейдер; обещал ей скинуть канал")
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", _chat)
     monkeypatch.setattr(pv, "PEER_CONSOLIDATE_EVERY", 2)
 
