@@ -1,8 +1,8 @@
-"""Переписка идёт модели (решение владельца 26.12.2026), а при её сбое — правилам.
+"""Проверки запасного пути CRM, без реальных внешних вызовов.
 
-Запрет от 24.12.2026 на передачу переписки внешнему ИИ владелец снял карточкой:
-«Публичное и переписка, постоянно». Здесь проверяется, что каждая функция
-действительно обращается к модели и не остаётся без ответа, когда та молчит."""
+Inbox использует правила без проверенной локальной модели: тесты не являются
+разрешением на передачу личной переписки. Остальные CRM пути проверяются
+здесь отдельно на прежнем контракте отказа модели; это не подтверждение приватности."""
 from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
@@ -29,13 +29,14 @@ def no_providers(monkeypatch):
     return calls
 
 
-def test_inbox_asks_model_then_uses_rules(monkeypatch):
+def test_inbox_keeps_private_messages_and_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     messages = [{'direction': 'in', 'text': 'Сколько стоит? ' + SENTINEL}]
     intent = asyncio.run(ia.classify(messages, owner_id=12))
     draft = asyncio.run(ia.draft_reply(messages, owner_id=12, business=SENTINEL))
     summary = asyncio.run(ia.summarize(messages, owner_id=12))
-    assert calls, 'модель не спросили'
+    assert calls == [], 'переписка попала во внешний шлюз'
+    assert draft['privacy_blocked'] and summary['privacy_blocked']
     assert intent['by'] == 'rules' and intent['intent'] == 'price'
     assert draft['by'] == 'rules' and draft['draft'] and SENTINEL not in draft['draft']
     assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
