@@ -109,3 +109,25 @@ def test_profile_comes_only_from_the_channel_and_allows_non_business():
     system, _ = ca.build_profile_prompt({"title": "Канал", "recent": [{"text": "Пост"}]})
     assert "ТОЛЬКО из названия, описания и постов этого канала" in system
     assert "Если канал не бизнес" in system
+
+
+def test_install_from_the_mini_app_keeps_the_channel_out_of_the_network_by_default():
+    assert ca.with_own_topic({"posts_per_day": 2}) == {
+        "posts_per_day": 2, "business": {"network_role": "independent"}}
+    chosen = {"business": {"network_role": "discovery"}}
+    assert ca.with_own_topic(chosen) is chosen
+    # Повторная установка помнит роль и прочие знания канала.
+    prev = {"business": {"network_role": "expert", "facts": "Свои факты"}}
+    assert ca.with_own_topic({}, prev) == {}
+    assert ca.with_own_topic({"business": {"faq": "Ответ"}}, {"business": {"facts": "Ф"}}) == {
+        "business": {"facts": "Ф", "faq": "Ответ", "network_role": "independent"}}
+
+
+def test_install_screen_asks_whether_to_join_the_network():
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parents[1] / "mini_app/screens/va_admin.js").read_text(encoding="utf-8")
+    install = js[js.index("function _vaInstallHtml"):js.index("function _vaReportHtml")]
+    assert "_vaOpt('independent', 'independent', 'Вести по теме этого канала')" in install
+    sender = js[js.index("async function vaInstall"):js.index("async function vaSave")]
+    assert "business: {network_role: _vaVal('vaRole') || 'independent'}" in sender

@@ -1811,6 +1811,23 @@ async def drop_prewritten(pool, owner_id: int, channel_id: Optional[int] = None)
         int(owner_id), int(channel_id) if channel_id is not None else None)
 
 
+def with_own_topic(clean: dict, prev: Optional[dict] = None) -> dict:
+    """Настройки установки с ролью в сети. ЧИСТАЯ.
+
+    Канал попадает в общую стратегию сети только по выбору владельца: без роли
+    он наследовал чужой бизнес, ссылку и посты соседей и писал не о своём
+    (жалоба владельца 27.12.2026). Роль из запроса или прежней настройки канала
+    сохраняется; иначе канал ведётся по своей теме.
+    """
+    biz = dict(clean.get("business") or {})
+    if biz.get("network_role"):
+        return clean
+    old = _business_obj(prev or {})
+    if old.get("network_role"):
+        return clean
+    return {**clean, "business": {**old, **biz, "network_role": "independent"}}
+
+
 async def install(pool, owner_id: int, channel_id: int, payload: Optional[dict] = None) -> dict:
     """Поставить администратора на канал одним действием.
 
