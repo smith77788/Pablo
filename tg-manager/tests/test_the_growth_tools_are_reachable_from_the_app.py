@@ -77,3 +77,11 @@ def test_сводка_считается_по_владельцу():
     assert "_get_uid(request)" in api and "Требуется вход" in api
     assert "int(uid)" in api, "запрос обязан быть по владельцу входа"
     assert "money" in api, "суммы отдаём по валютам, а не одной цифрой"
+
+
+def test_ждущие_клиенты_ведут_во_входящие():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "openInboxWaiting()" in body, "с числом ждущих должно быть что делать"
+    assert "кликабельными не притворяются" in body
+    inbox = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text(encoding="utf-8")
+    assert "function openInboxWaiting()" in inbox, "дверь во «Входящие» должна быть настоящей"

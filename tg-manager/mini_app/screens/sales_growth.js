@@ -52,9 +52,14 @@ async function growthNumbers() {
     const money = Object.keys(y.money || {}).sort()
       .map(function (c) { return Math.floor((y.money[c] || 0) / 100) + ' ' + c; }).join(', ');
     const src = d.sources || {};
+    // «Ждут ответа» — единственное число, с которым можно что-то сделать прямо
+    // сейчас: карточка ведёт во «Входящие», отобранные по ждущим. Остальные
+    // карточки никуда не ведут и кликабельными не притворяются.
+    const waiting = Number(d.waiting || 0);
     txt('growthKpi',
-      '<div class="kpi-card"><div class="kpi-val">' + num(d.waiting || 0) + '</div>'
-      + '<div class="kpi-lbl">ждут ответа</div></div>'
+      '<div class="kpi-card' + (waiting ? ' tap" onclick="openInboxWaiting()" role="button" tabindex="0"' : '"')
+      + '><div class="kpi-val">' + num(waiting) + '</div>'
+      + '<div class="kpi-lbl">ждут ответа' + (waiting ? ' ›' : '') + '</div></div>'
       + '<div class="kpi-card"><div class="kpi-val">' + num(y.orders || 0) + '</div>'
       + '<div class="kpi-lbl">заказов вчера</div></div>'
       + '<div class="kpi-card"><div class="kpi-val" style="font-size:var(--fs-lg)">'
