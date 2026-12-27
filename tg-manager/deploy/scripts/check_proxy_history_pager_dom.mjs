@@ -21,7 +21,7 @@ try {
 
 
     const reads = [];
-    let secondAttempt = 0, release;
+    let secondAttempt = 0, release, releaseList, holdList=false;
     const at = i => new Date(Date.UTC(2026,11,9,0,i)).toISOString();
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url());
@@ -30,6 +30,11 @@ try {
       if (p.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
       if (p.startsWith('/api/')) {
         if (p === '/api/miniapp/auth') return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if (p === '/api/miniapp/proxies' && holdList) {
+          await new Promise(resolve=>{releaseList=resolve;});
+          holdList=false;
+          return route.fulfill({status:400,json:{error:'Fixture list read rejected'}});
+        }
         if (p === '/api/miniapp/proxies') return route.fulfill({json:{proxies:[
           {id:41,label:'Fixture A',host:'first.test',port:1080,is_alive:true},
           {id:42,label:'Fixture B',host:'second.test',port:1080,is_alive:true}],total:2}});
@@ -72,7 +77,17 @@ try {
     await page.goto('http://inventory.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
 
+    holdList=true;
     await page.evaluate(()=>{openProxies();});
+    await page.locator('#proxyList .spin-wrap > .spin').waitFor();
+    assert.equal(await page.locator('#proxyList').innerHTML(),'<div class="spin-wrap"><div class="spin"></div></div>');
+    for(let i=0;i<80&&!releaseList;i++)await page.waitForTimeout(20);
+    assert.equal(typeof releaseList,'function');
+    releaseList();
+    const retry=page.locator('#proxyList .err-retry');
+    await retry.waitFor();
+    assert.equal(await page.locator('#proxyList .spin-wrap').count(),0);
+    await retry.click();
     const source=page.locator('#proxyList').getByLabel('История проверок прокси');
     await source.first().click();
     const dialog=page.getByRole('dialog',{name:'История проверок прокси'});
