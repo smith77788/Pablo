@@ -586,13 +586,15 @@ async def attention_items(pool, uid: int) -> dict:
         # две полные недели работы: за это время не случилось НИ ОДНОГО
         # изменения стадии, суммы или заметки.
         try:
+            # Порог один на весь продукт: доска сделок красит карточку тем же.
+            from services.mini_app_deals_board import STALE_DAYS as _STALE
             rows = await _safe_fetch(pool,
                 "SELECT COUNT(*) AS n, COALESCE(NULLIF(currency,''),'без валюты') AS cur, "
                 "       SUM(COALESCE(value,0)) AS total, "
                 "       MAX(EXTRACT(EPOCH FROM (now() - updated_at))/86400) AS days "
                 "  FROM crm_deals "
                 " WHERE owner_id=$1 AND stage NOT IN ('won','lost') "
-                "   AND updated_at < now() - INTERVAL '14 days' "
+                f"   AND updated_at < now() - INTERVAL '{_STALE} days' "
                 " GROUP BY 2 ORDER BY 3 DESC NULLS LAST", uid)
             if rows:
                 n = sum(int(r["n"] or 0) for r in rows)
