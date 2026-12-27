@@ -306,6 +306,10 @@
    "kind": "bot_command",
    "title": "/qr"
   },
+  "bot_cmd:/quarter": {
+   "kind": "bot_command",
+   "title": "/quarter"
+  },
   "bot_cmd:/queue": {
    "kind": "bot_command",
    "title": "/queue"
@@ -8584,6 +8588,7 @@
    ],
    "api": [
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/sales/autopilot",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
@@ -8608,6 +8613,7 @@
    "api": [
     "/api/miniapp/crm/contacts",
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
     "/api/miniapp/uch/crm/promises",
@@ -8631,6 +8637,7 @@
    "api": [
     "/api/miniapp/cohorts",
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/money_settings",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
@@ -8655,6 +8662,7 @@
    "api": [
     "/api/miniapp/crm/board",
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
     "/api/miniapp/uch/crm/promises",
@@ -8677,6 +8685,7 @@
    ],
    "api": [
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/money_funnel",
     "/api/miniapp/money_funnel/spend",
     "/api/miniapp/uch/contacts",
@@ -9464,6 +9473,7 @@
    ],
    "api": [
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/inbox",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
