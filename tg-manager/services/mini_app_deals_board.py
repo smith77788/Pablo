@@ -154,8 +154,15 @@ async def owner_main_currency(pool, owner_id: int) -> str:
 async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str) -> dict:
     """Простые сделки по этапам: счёт, суммы по валютам и первая страница."""
     sums = await pool.fetch(
-        """SELECT d.stage, UPPER(COALESCE(d.currency, $2)) AS cur, COUNT(*) AS cnt,
-                  COALESCE(SUM(d.value), 0) AS total
+        f"""SELECT d.stage, UPPER(COALESCE(d.currency, $2)) AS cur, COUNT(*) AS cnt,
+                  COALESCE(SUM(d.value), 0) AS total,
+                  -- Забытые считает БАЗА и по ВСЕМ сделкам этапа: доска
+                  -- показывает первую страницу колонки, и счёт по ней
+                  -- означал бы «забытых трое среди загруженных», а не трое.
+                  COUNT(*) FILTER (
+                      WHERE d.stage NOT IN ('won', 'lost')
+                        AND d.updated_at < now() - INTERVAL '{STALE_DAYS} days'
+                  ) AS stale_cnt
            FROM crm_deals d WHERE d.owner_id = $1
            GROUP BY d.stage, UPPER(COALESCE(d.currency, $2))""",
         owner_id, main_currency,
@@ -171,13 +178,16 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str) ->
     )
     out: dict[str, dict] = {}
     for r in sums:
-        item = out.setdefault(r["stage"] or "lead", {"count": 0, "by_currency": {}, "cards": []})
+        item = out.setdefault(r["stage"] or "lead",
+                              {"count": 0, "stale_count": 0, "by_currency": {}, "cards": []})
         item["count"] += int(r["cnt"] or 0)
+        item["stale_count"] = item.get("stale_count", 0) + int(r["stale_cnt"] or 0)
         val = float(r["total"] or 0)
         if val:
             item["by_currency"][r["cur"]] = item["by_currency"].get(r["cur"], 0.0) + val
     for r in sorted(rows, key=lambda x: int(x["rn"])):
-        item = out.setdefault(r["stage"] or "lead", {"count": 0, "by_currency": {}, "cards": []})
+        item = out.setdefault(r["stage"] or "lead",
+                              {"count": 0, "stale_count": 0, "by_currency": {}, "cards": []})
         item["cards"].append(deal_payload(r, main_currency))
     return out
 
@@ -221,7 +231,7 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     columns = []
     for s in stages:
         cards = by_stage.get(s["stage"], [])
-        d = deals.get(s["stage"]) or {"count": 0, "by_currency": {}, "cards": []}
+        d = deals.get(s["stage"]) or {"count": 0, "stale_count": 0, "by_currency": {}, "cards": []}
         money = dict(s.get("by_currency") or {})
         for cur, val in d["by_currency"].items():
             money[cur] = money.get(cur, 0.0) + val
@@ -235,11 +245,14 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
             "deals": d["cards"],
             "deal_count": int(d["count"]),
             "deals_has_more": int(d["count"]) > len(d["cards"]),
+            # Сколько сделок этапа стоят без движения — точно, по всей базе.
+            "stale_count": int(d.get("stale_count") or 0),
         })
     return {
         "columns": columns,
         "total": int(summary.get("total") or 0),
         "deals_total": sum(int(d["count"]) for d in deals.values()),
+        "stale_total": sum(int(d.get("stale_count") or 0) for d in deals.values()),
         "reminders_7d": int(summary.get("reminders_7d") or 0),
         "per_stage": per_stage,
         "currency": main_currency,

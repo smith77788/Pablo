@@ -53,9 +53,24 @@ def test_карточка_доски_говорит_сколько_дней_бе
 def test_на_доске_есть_отбор_только_забытых():
     body = SCREEN.read_text(encoding="utf-8")
     assert "dkToggleStale()" in body and "_DK_STALE" in body
-    # Чипа нет, пока забытых не видно: кнопка, отбирающая ноль, сломана на вид.
-    assert "_dkStaleSeen() || _DK_STALE" in body
+    # Чипа нет, пока забытых нет: кнопка, отбирающая ноль, сломана на вид.
+    assert "_dkStaleTotal() || _DK_STALE" in body
     # Под отбором карточка контакта не выдаётся за свежую — её просто нет.
     assert "if (_DK_STALE && !(Number(c.stale) > 0)) return false;" in body
     # Отбор идёт по загруженным карточкам, и доска честно это говорит.
     assert "забытые сделки могут лежать и глубже" in body
+
+
+def test_забытые_считает_база_а_не_загруженная_страница():
+    """Счёт забытых — по ВСЕЙ базе, иначе «трое» значит «трое среди первой
+    страницы колонки», и число меняется от нажатия «Показать ещё»."""
+    src = (ROOT / "services" / "mini_app_deals_board.py").read_text(encoding="utf-8")
+    assert "COUNT(*) FILTER (" in src, "счёт делает база"
+    assert "d.stage NOT IN ('won', 'lost')" in src
+    assert "INTERVAL '{STALE_DAYS} days'" in src, "порог общий, а не прибит числом"
+    assert '"stale_count": int(d.get("stale_count") or 0),' in src
+    assert '"stale_total"' in src
+    body = SCREEN.read_text(encoding="utf-8")
+    # Экран берёт готовый серверный счёт, а не пересчитывает по карточкам.
+    assert "Number((_DK || {}).stale_total || 0)" in body
+    assert "Number(col.stale_count) > 0" in body
