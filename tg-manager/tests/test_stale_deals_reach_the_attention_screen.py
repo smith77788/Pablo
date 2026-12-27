@@ -17,7 +17,13 @@ def test_карточка_застывших_сделок_есть_и_ведёт
     assert "deals_stale" in src
     # Выигранные и проигранные — не «без движения», это конец пути.
     assert "stage NOT IN ('won','lost')" in src
-    assert "INTERVAL '14 days'" in src
+    # Порог один на весь продукт: доска сделок красит карточку тем же числом,
+    # и прибивать его здесь вторым числом больше нельзя (улучшение 21).
+    from services.mini_app_deals_board import STALE_DAYS
+
+    assert STALE_DAYS == 14
+    assert "from services.mini_app_deals_board import STALE_DAYS as _STALE" in src
+    assert "INTERVAL '{_STALE} days'" in src
     # Суммы ПО ВАЛЮТАМ: группировка по валюте, а не один итог.
     assert "GROUP BY 2" in src and "NULLIF(currency,'')" in src
     assert '"screen": "deals"' in src
