@@ -687,7 +687,7 @@ async def attention_items(pool, uid: int) -> dict:
                     "Клиенту отсюда ничего не уходит: срок прошёл, и сказать "
                     "ему можете только вы.",
                     n,
-                    {"label": "📇 Открыть клиентов", "screen": "contacts"})
+                    {"label": "🤝 Открыть обещания", "screen": "promises"})
             theirs = by_who.get("client")
             if theirs:
                 n, people = int(theirs["n"] or 0), int(theirs["people"] or 0)
@@ -697,7 +697,7 @@ async def attention_items(pool, uid: int) -> dict:
                     "Обещание закрывает человек, а не система: напомните или "
                     "снимите его в карточке клиента.",
                     n,
-                    {"label": "📇 Открыть клиентов", "screen": "contacts"})
+                    {"label": "🤝 Открыть обещания", "screen": "promises"})
         except Exception:
             log.warning("attention: promises_overdue", exc_info=True)
 

@@ -1,0 +1,118 @@
+"""Обещания по ВСЕМ клиентам одним экраном, а не по одному в карточке.
+
+Реестр обещаний («пришлём счёт до пятницы», «оплачу в понедельник») живёт в
+`services/crm_promises.py`, и до сих пор его можно было увидеть только внутри
+карточки одного клиента. Владелец с сотней клиентов так не узнаёт, где горит:
+в «Итогах» появилось «Наши обещания просрочены: 3», а куда идти — непонятно.
+
+Что здесь честно:
+
+* всё считается **по владельцу** (uid входа), чужие обещания сюда не попадают;
+* «нарушено» берётся из того же `BROKEN_SQL`, что и карточка клиента, —
+  второе определение разошлось бы с первым;
+* нарушенные — сверху, и **старшее нарушение первым**: теряют как раз тех,
+  кто внизу;
+* клиенту отсюда **ничего не уходит**: это список для владельца, а закрывает
+  обещание человек;
+* имя клиента показывается тем же способом, что и в напоминаниях бота, а
+  текст обещания — это слова человека, то есть данные, и экран их экранирует.
+"""
+from aiohttp import web
+
+from services import crm_promises
+
+SHOW = 50          # столько строк отдаём экрану за раз
+RECENT_DAYS = 30   # закрытые за столько дней — чтобы видеть, что уже сделано
+
+
+def who_is_ours(who: str) -> bool:
+    """Наше это обещание или клиента. ЧИСТАЯ. Неизвестное — не наше.
+
+    За своё обещание отвечаем мы, и путать эти две беды нельзя: «клиент не
+    заплатил» и «мы не прислали счёт» требуют разных действий.
+    """
+    return str(who or "") == "us"
+
+
+def name_of(row: dict) -> str:
+    """Имя клиента для строки списка. ЧИСТАЯ.
+
+    Тем же способом, что и в напоминаниях бота (`crm_promises.overdue_text`):
+    имя, иначе ник, иначе честное «клиент без имени» — выдумывать имя нельзя.
+    """
+    name = " ".join(
+        str(x) for x in (row.get("first_name"), row.get("last_name")) if x
+    ).strip()
+    if name:
+        return name
+    display = str(row.get("display_name") or "").strip()
+    if display:
+        return display
+    username = str(row.get("username") or "").strip().lstrip("@")
+    return ("@" + username) if username else "клиент без имени"
+
+
+def overdue_days(due_at, now) -> int | None:
+    """Сколько полных дней назад прошёл срок. ЧИСТАЯ. None — срок не прошёл."""
+    if due_at is None:
+        return None
+    days = int((now - due_at).total_seconds() // 86400)
+    return days if days >= 0 else None
+
+
+def setup_routes(app: web.Application, pool) -> None:
+    from services.mini_app_api import _err, _get_uid, _json_resp
+
+    async def promises_list(request):
+        """Обещания владельца по всем клиентам: нарушенные сверху."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        import datetime as _dt
+
+        now = _dt.datetime.now(_dt.timezone.utc)
+        only = request.query.get("who")
+        where = ""
+        args: list = [int(uid)]
+        if only in ("us", "client"):
+            args.append(only)
+            where = " AND p.who = $2"
+        try:
+            rows = await pool.fetch(
+                "SELECT p.id, p.who, p.text, p.due_at, p.status, p.source, "
+                "       p.contact_id, c.display_name, c.first_name, c.last_name, c.username "
+                "  FROM crm_promises p "
+                "  LEFT JOIN unified_contacts c "
+                "    ON c.id = p.contact_id AND c.owner_id = p.owner_id "
+                f" WHERE p.owner_id = $1{where} "
+                "   AND (p.status IN ('open','check') "
+                f"        OR p.updated_at > NOW() - INTERVAL '{RECENT_DAYS} days') "
+                "  ORDER BY (p.status = 'open' AND p.due_at IS NOT NULL AND p.due_at < NOW()) DESC, "
+                "           p.due_at NULLS LAST, p.id "
+                f" LIMIT {SHOW + 1}",
+                *args)
+        except Exception:
+            return _err("Не удалось прочитать обещания.", 500)
+        more = len(rows) > SHOW
+        items = []
+        for r in rows[:SHOW]:
+            view = crm_promises.promise_view(dict(r), now)
+            items.append({
+                **view,
+                "ours": who_is_ours(r["who"]),
+                "contact_id": str(r["contact_id"]) if r["contact_id"] else None,
+                "name": name_of(dict(r)),
+                "overdue_days": overdue_days(r["due_at"], now) if view["broken"] else None,
+            })
+        broken = [i for i in items if i["broken"]]
+        return _json_resp({
+            "items": items,
+            "broken": len(broken),
+            "broken_ours": sum(1 for i in broken if i["ours"]),
+            "open": sum(1 for i in items if i["status"] in ("open", "check")),
+            "more": more,
+            "show": SHOW,
+            "recent_days": RECENT_DAYS,
+        })
+
+    app.router.add_get("/api/miniapp/promises", promises_list)
