@@ -19,10 +19,10 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 S = 400                          # рисуем крупно, потом уменьшаем до 100
-TILE = (0.07, 0.07, 0.93, 0.89)  # плитка, доли холста
-RADIUS = 0.24
-LIME = np.array([198, 242, 78]) / 255
-LIME_DEEP = np.array([118, 168, 18]) / 255
+TILE = (0.015, 0.015, 0.985, 0.985)  # плитка во весь холст: так значок не мельче соседних наборов
+RADIUS = 0.26
+LIME = np.array([226, 255, 120]) / 255
+LIME_DEEP = np.array([168, 222, 40]) / 255
 INK = np.array([34, 44, 22]) / 255
 LIGHT = np.array([-0.45, -0.65, 0.62])
 LIGHT = LIGHT / np.linalg.norm(LIGHT)
@@ -67,27 +67,26 @@ def _shade(n: np.ndarray, base: np.ndarray, spec_pow: float, spec_k: float) -> n
 def render(icon_dir: Path, name: str, filled: bool) -> Image.Image:
     tile = _rounded_rect()
     # Фаска плитки: размытая маска даёт скруглённые края, середина плоская.
-    tile_h = _blur(tile, 18)
-    box = int(S * 0.56)
+    tile_h = _blur(tile, 12)
+    box = int(S * 0.70)
     sub = "filled" if filled else "outline"
-    g = _mask_from_svg(icon_dir / sub / f"{name}.svg", box, 2.4)
+    g = _mask_from_svg(icon_dir / sub / f"{name}.svg", box, 2.2)
     glyph = np.zeros((S, S))
-    ox, oy = (S - box) // 2, int(S * 0.465) - box // 2
+    ox, oy = (S - box) // 2, (S - box) // 2
     glyph[oy:oy + box, ox:ox + box] = g
     glyph_h = _blur(glyph, 4.5) * glyph.clip(0, 1) ** 0.15
     # Цвет: плитка — лайм с переходом к глубокому сверху вниз, значок — графит.
     yy = np.linspace(0, 1, S)[:, None, None]
-    tile_col = LIME * (1 - 0.55 * yy) + LIME_DEEP * (0.55 * yy)
+    tile_col = LIME * (1 - 0.7 * yy) + LIME_DEEP * (0.7 * yy)
     col = tile_col * (1 - glyph[..., None]) + INK * glyph[..., None]
     h = tile_h * 1.0 + glyph_h * 1.8
-    rgb = _shade(_normals(h, 60), col, 40, 0.55)
+    rgb = _shade(_normals(h, 45), col, 40, 0.45)
     # Глянцевый блик в верхней части плитки.
     yy2, xx2 = np.mgrid[0:S, 0:S] / S
     gloss = np.exp(-(((xx2 - 0.42) / 0.36) ** 2 + ((yy2 - 0.2) / 0.1) ** 2)) * 0.34 * tile
     rgb = np.clip(rgb + gloss[..., None] * (1 - glyph[..., None]), 0, 1)
-    # Тень под плиткой — объект стоит над поверхностью.
-    shadow = np.roll(_blur(tile, 14), int(S * 0.035), axis=0) * 0.45
-    alpha = np.maximum(tile, shadow)
+    # Без тени снаружи: она съедала место, и значок выглядел мельче соседних.
+    alpha = tile
     out = rgb * tile[..., None]
     a = np.clip(alpha, 0, 1)
     rgba = np.dstack([np.where(tile[..., None] > 0, out / np.maximum(tile[..., None], 1e-6), 0), a])
