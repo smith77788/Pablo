@@ -163,6 +163,7 @@ const _UD_SCREENS = {
   // владелец ищет тех же людей руками.
   deals: () => (typeof openDeals === 'function') && openDeals(),
   contacts: () => (typeof openContacts === 'function') && openContacts(),
+  growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
   inbox_waiting: () => (typeof openInboxWaiting === 'function')
     ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
 };
@@ -205,13 +206,35 @@ function _udRenderAttention(d) {
       '<div style="font-size:40px">✅</div>' +
       '<div style="font-weight:700;margin-top:10px">Всё в порядке</div>' +
       '<div style="color:var(--hint);font-size:var(--fs-md);margin-top:6px">' +
-      'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
+      'Никто не ждёт ответа дольше суток, сделки не стоят, упавших операций, ' +
+      'мёртвых прокси и молчащих ботов нет.</div></div>';
   }
   const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
     (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
-  return head + _UD_ITEMS.map((it, i) => {
+  // Деньги и техника — разные беды, и смотрят на них по-разному. Пока карточки
+  // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
+  // аккаунта. Внутри групп порядок прежний — по важности.
+  const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset']);
+  const parts = [[], []];
+  _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
+  // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы
+  // _udCard в первом открытии приложения у всех.
+  const group = (title, idx) => idx.length
+    ? '<div class="sec" style="margin:4px 0 8px">' + title + '</div>' + idx.map(function (i) { return _udCard(i); }).join('')
+    : '';
+  // Одна группа — заголовки не нужны: они бы делали вид, что есть вторая.
+  if (!parts[0].length || !parts[1].length) return head + _UD_ITEMS.map((_, i) => _udCard(i)).join('');
+  return head + group('💰 Деньги и клиенты', parts[0]) + group('🔧 Техника', parts[1]);
+}
+
+// Одна карточка по её номеру в _UD_ITEMS: номер нужен кнопке, потому что
+// _udAct ищет действие по тому же номеру.
+function _udCard(i) {
+  const it = _UD_ITEMS[i];
+  if (!it) return '';
+  {
     const sev = _UD_SEV[it.severity] || _UD_SEV.info;
     const a = it.action;
     const btn = a
@@ -226,7 +249,7 @@ function _udRenderAttention(d) {
       `<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:var(--fs-base)">${esc(it.title)}</div>` +
       `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
-  }).join('');
+  }
 }
 
 // ── Вкладка «Аналитика» ─────────────────────────────────────────────────────
