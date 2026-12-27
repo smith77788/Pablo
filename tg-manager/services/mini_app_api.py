@@ -12053,6 +12053,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
     mini_app_mimvox.setup_routes(app, pool)
+    # Цифры экрана «Рост продаж» прямо в приложении (services/mini_app_sales_growth).
+    from services import mini_app_sales_growth
+    mini_app_sales_growth.setup_routes(app, pool)
     mini_app_cf.setup_routes(app, pool)
     mini_app_content.setup_routes(app, pool)
     mini_app_clone_adapt.setup_routes(app, pool)
