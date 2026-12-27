@@ -104,7 +104,15 @@ def test_background_reaches_claude_only_within_its_daily_share(claude, pool, mon
     assert any(llm_share.REFUSED_PAID in e for e in third.errors)
 
 
-def test_the_channel_farm_never_pays_for_claude(claude, pool):
+def test_by_default_background_does_not_pay_at_all(claude, pool):
+    """Владелец 27.12.2026: «Я же говорил использовать бесплатные модели»."""
+    r = _ask(ai_gateway.TASK_BACKGROUND)
+    assert claude == [] and not r.ok
+    assert any(llm_share.REFUSED_PAID in e for e in r.errors)
+
+
+def test_the_channel_farm_never_pays_for_claude(claude, pool, monkeypatch):
+    monkeypatch.setenv("LLM_BG_DAILY_ANTHROPIC", "100")
     r = _ask(ai_gateway.TASK_BACKGROUND, share=llm_share.FARM)
     assert claude == [] and not r.ok
     assert any(llm_share.REFUSED_PAID in e for e in r.errors)
@@ -228,3 +236,26 @@ def test_pictures_are_described_by_free_models_first(monkeypatch, pool):
     r = _run(ai_gateway.describe_image(png))
     assert r.text == "кот на диване" and r.provider == "gemini"
     assert paid_calls == [], "бесплатная модель ответила — Claude не нужен"
+
+
+def test_the_autonomous_developer_uses_free_models_unless_told(monkeypatch):
+    from services import autodev
+    used = []
+
+    async def paid(*a, **k):
+        used.append("claude")
+        return "код", {"input_tokens": 1, "output_tokens": 1}
+    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
+    monkeypatch.setattr(ai_claude, "complete_with_usage", paid)
+    seen = {}
+
+    async def gateway(messages, **kw):
+        seen.update(kw)
+        return ai_gateway.AiReply(text="план", provider="groq")
+    monkeypatch.setattr(ai_gateway, "chat", gateway)
+    text, _spent, who = _run(autodev.ask_model("s", "u", 4000))
+    assert used == [] and text == "план" and who == "groq"
+    assert seen["task"] == ai_gateway.TASK_BACKGROUND
+    # Явный выбор владельца по-прежнему работает.
+    text, _spent, who = _run(autodev.ask_model("s", "u", 4000, provider="anthropic"))
+    assert used == ["claude"] and who == "anthropic"

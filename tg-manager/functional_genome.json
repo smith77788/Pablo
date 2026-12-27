@@ -70,7 +70,7 @@
    "kind": "ai_call",
    "title": "ask_model",
    "call": "chat",
-   "task": "ai_gateway.TASK_ASSISTANT",
+   "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": ""
   },

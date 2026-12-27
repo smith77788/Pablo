@@ -1937,8 +1937,12 @@ async def snapshot(pool, owner_id: int, channel_id: int, *, msg_ids: Optional[li
 
 
 def _default_complete() -> Complete:
+    # Посты пишутся сами, без человека: только бесплатные модели (владелец
+    # 27.12.2026). Исчерпан лимит — AiPaused, написание сдвигается до сброса.
+    import functools
+
     from services import spintax_ai
-    return spintax_ai.complete
+    return functools.partial(spintax_ai.complete, paid_fallback=False)
 
 
 # ── Настройка: профиль + рубрики + план ──────────────────────────────────────

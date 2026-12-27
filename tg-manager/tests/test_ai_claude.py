@@ -123,20 +123,47 @@ def test_the_default_model_is_the_cheap_one(monkeypatch):
         importlib.reload(ai_claude)
 
 
-# ── spintax_ai предпочитает Claude, но делает failover ───────────────────────
-async def test_spintax_prefers_claude(monkeypatch):
+# ── spintax_ai: сперва бесплатные модели, Claude — в запас ──────────────────
+async def test_spintax_prefers_free_models(monkeypatch):
+    """27.12.2026 владелец: «Я же говорил использовать бесплатные модели».
+    Раньше Claude шёл первым и опустошил счёт."""
     import services.spintax_ai as spin
+
+    async def fake_claude(system, user):
+        raise AssertionError("бесплатная модель ответила — Claude не нужен")
+
+    async def free(system, user, providers):
+        return "БЕСПЛАТНО"
+
+    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
+    monkeypatch.setattr(ai_claude, "complete", fake_claude)
+    monkeypatch.setattr(spin, "configured_providers", lambda: ["groq"])
+    monkeypatch.setattr(spin, "_free_complete", free)
+    assert await spin.complete("s", "u") == "БЕСПЛАТНО"
+
+
+async def test_spintax_falls_back_to_claude_only_when_allowed(monkeypatch):
+    import services.spintax_ai as spin
+    from services.spintax_service import SpintaxServiceError
 
     async def fake_claude(system, user):
         return "ОТ CLAUDE"
 
+    async def free_fails(system, user, providers):
+        raise SpintaxServiceError("бесплатные молчат")
+
+    async def none(*a, **k):
+        return None
+    monkeypatch.setattr(spin.llm_gate, "blocked_until", none)
+    monkeypatch.setattr(spin.llm_gate, "note_ok", none)
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
     monkeypatch.setattr(ai_claude, "complete", fake_claude)
-    # если Claude ответил — openai-провайдеры не трогаем
-    monkeypatch.setattr(spin, "configured_providers", lambda: (_ for _ in ()).throw(
-        AssertionError("не должно вызываться, Claude ответил")))
-
+    monkeypatch.setattr(spin, "configured_providers", lambda: ["groq"])
+    monkeypatch.setattr(spin, "_free_complete", free_fails)
     assert await spin.complete("s", "u") == "ОТ CLAUDE"
+    # Автоматика (посты вирт. администратора, комментарии) в Claude не ходит.
+    with pytest.raises(SpintaxServiceError, match="бесплатные молчат"):
+        await spin.complete("s", "u", paid_fallback=False)
 
 
 async def test_spintax_failover_when_claude_empty(monkeypatch):
@@ -146,12 +173,24 @@ async def test_spintax_failover_when_claude_empty(monkeypatch):
     async def empty_claude(system, user):
         return "   "  # пусто → failover
 
+    async def none(*a, **k):
+        return None
+    monkeypatch.setattr(spin.llm_gate, "blocked_until", none)
+    monkeypatch.setattr(spin.llm_gate, "note_call", none)
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
     monkeypatch.setattr(ai_claude, "complete", empty_claude)
     monkeypatch.setattr(spin, "configured_providers", lambda: [])  # нет openai-провайдеров
 
     with pytest.raises(SpintaxServiceError):
         await spin.complete("s", "u")
+
+
+def test_automatic_writers_never_pay():
+    import inspect
+
+    from services import ai_comment_engine, channel_admin
+    assert "paid_fallback=False" in inspect.getsource(channel_admin._default_complete)
+    assert "paid_fallback=False" in inspect.getsource(ai_comment_engine.generate_comment)
 
 
 async def test_spintax_no_ai_configured(monkeypatch):

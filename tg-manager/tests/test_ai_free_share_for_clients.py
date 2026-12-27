@@ -51,8 +51,8 @@ def pool(monkeypatch):
 def test_free_providers_have_a_share_paid_do_not(pool):
     assert llm_share.cap("groq") == 150 and llm_share.cap("openrouter") == 15
     assert llm_share.cap("openai") is None
-    # Claude — исключение (27.12.2026): у фона небольшая доля, у фермы — ноль.
-    assert llm_share.cap("anthropic") == 200 and llm_share.cap("anthropic", "farm") == 0
+    # Claude (27.12.2026): доля фона задаётся в деплое, по умолчанию ноль.
+    assert llm_share.cap("anthropic") == 0 and llm_share.cap("anthropic", "farm") == 0
 
 
 def test_the_share_is_set_in_the_deploy(pool, monkeypatch):
