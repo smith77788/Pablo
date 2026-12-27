@@ -34,6 +34,7 @@
 """
 from __future__ import annotations
 
+import ast
 import collections
 import json
 import pathlib
@@ -313,6 +314,64 @@ def _controls(src: Source, depth: dict[str, int]) -> dict[str, dict[str, Any]]:
     return out
 
 
+# ── ИИ в работе ──────────────────────────────────────────────────────────
+# Функцию можно потерять, не тронув ни одной двери: вызов модели остаётся на
+# месте, но получает local_only=True или прячется под local_model_available(),
+# а локальной модели нет. 27.12.2026 так за день выключился ИИ в сводке CRM,
+# боте-продавце, контроле качества продаж и памяти о людях, и геном этого не
+# видел. Здесь записан каждый вызов ai_gateway (chat, complete,
+# describe_image): где он, для какой задачи и жив ли он. Живой вызов, который
+# стал мёртвым или исчез, — потеря.
+_AI_CALLS = ("chat", "complete", "describe_image")
+_AI_NAMES = ("ai_gateway", "_gw", "gw", "_ai_gateway", "aig")
+
+
+def _ai_calls(root: pathlib.Path) -> dict[str, dict[str, Any]]:
+    """Вызовы ИИ в services/ и bot/: ключ ai:<файл>:<функция>[#n]."""
+    out: dict[str, dict[str, Any]] = {}
+    files = sorted([*(root / "services").rglob("*.py"), *(root / "bot").rglob("*.py")])
+    for path in files:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError, OSError):
+            continue
+        _ai_walk(tree, path.relative_to(root).as_posix(), "<module>", False, frozenset(), out)
+    return out
+
+
+def _ai_walk(node: ast.AST, rel: str, fn: str, gated: bool, gates: frozenset[str],
+             out: dict[str, dict[str, Any]]) -> None:
+    for ch in ast.iter_child_nodes(node):
+        if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names = frozenset(t.id for a in ast.walk(ch) if isinstance(a, ast.Assign)
+                              and "local_model_available" in ast.unparse(a.value)
+                              for t in a.targets if isinstance(t, ast.Name))
+            _ai_walk(ch, rel, ch.name, False, names, out)
+            continue
+        if isinstance(ch, ast.If):
+            test = ast.unparse(ch.test)
+            yes = not test.startswith("not ") and (
+                "local_model_available" in test or bool(set(re.findall(r"\w+", test)) & gates))
+            for b in ch.body:
+                _ai_walk(ast.Module(body=[b], type_ignores=[]), rel, fn, gated or yes, gates, out)
+            for b in ch.orelse:
+                _ai_walk(ast.Module(body=[b], type_ignores=[]), rel, fn, gated, gates, out)
+            continue
+        f = getattr(ch, "func", None)
+        if isinstance(ch, ast.Call) and isinstance(f, ast.Attribute) and f.attr in _AI_CALLS \
+                and isinstance(f.value, ast.Name) and f.value.id in _AI_NAMES:
+            local = any(k.arg == "local_only" and isinstance(k.value, ast.Constant)
+                        and k.value.value is True for k in ch.keywords)
+            task = next((ast.unparse(k.value) for k in ch.keywords if k.arg == "task"), "")
+            base, i = f"ai:{rel}:{fn}", 0
+            while (base + (f"#{i}" if i else "")) in out:
+                i += 1
+            why = "local_only" if local else ("local_model_available" if gated else "")
+            out[base + (f"#{i}" if i else "")] = {"call": f.attr, "task": task,
+                                                   "dead": local or gated, "why": why}
+        _ai_walk(ch, rel, fn, gated, gates, out)
+
+
 def scan() -> dict[str, Any]:
     src = Source()
     depth = src.depths()
@@ -384,6 +443,10 @@ def scan() -> dict[str, Any]:
     for fid, f in _controls(src, depth).items():
         features[fid] = f
 
+    # 6. Вызовы ИИ: жив ли каждый.
+    for fid, f in _ai_calls(ROOT).items():
+        features[fid] = {"kind": "ai_call", "title": fid.split(":", 2)[2], **f}
+
     openers = sorted({f["opener"] for f in features.values() if f.get("opener")})
     return {"schema": SCHEMA,
             "about": "Функциональный геном Infragram. Собран deploy/scripts/functional_genome.py, "
@@ -448,6 +511,10 @@ def diff(recorded: dict[str, Any], current: dict[str, Any],
                               f"{reach} шага вместо {was} — функцию спрятали")
             else:
                 lost.append(f"{fid} ({f.get('title', '')}): исчезла из кода")
+            continue
+        if f.get("kind") == "ai_call" and not f.get("dead") and now.get("dead"):
+            lost.append(f"{fid}: ИИ здесь больше не отвечает ({now.get('why')}: "
+                        "вызов только для локальной модели, а её нет)")
             continue
         if f.get("depth") is not None:
             if now.get("depth") is None:
