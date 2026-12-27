@@ -1,7 +1,19 @@
-"""Private customer examples, history and diagnostics must not reach providers."""
+"""Private customer examples, history and diagnostics must not reach providers.
+
+Это локальный контур бота-продавца. Владелец 27.12.2026 выбрал «Пускать ИИ
+снова» (ai_gateway.DIALOG_AI_EXTERNAL); здесь проверено, что контур держится,
+если решение вернут, поэтому каждый тест включает его явно.
+"""
 import asyncio
 
+import pytest
+
 from services import ai_gateway, bot_sales_persona as bsp, semantic_memory as sm
+
+@pytest.fixture(autouse=True)
+def _private_contour(monkeypatch):
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+
 
 SECRET = "Синтетика: имя Тестовое, ул. Примерная 17, закрытый заказ 42"
 PERSONA = {"name": "Fixture", "owner_id": 42, "fallback": "Уточню у менеджера"}

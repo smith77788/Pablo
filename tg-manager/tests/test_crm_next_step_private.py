@@ -24,6 +24,8 @@ async def test_signed_next_step_privacy(monkeypatch, migrated_local_dsn, mode, c
     monkeypatch.setattr(mini_app_api, "_bot_token", lambda: SECRET)
     monkeypatch.setenv("BOT_TOKEN", SECRET)
     monkeypatch.setattr(ns, "_cache", {})
+    # Локальный контур: владелец может вернуть его одной точкой (ai_gateway).
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
     caplog.set_level(logging.DEBUG)
     prompts, calls = [], []
     original = ns.build_prompt
