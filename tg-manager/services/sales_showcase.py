@@ -151,7 +151,8 @@ async def remember_bot_card(pool, bot_id: int, chat_id: int, message_id: int, p:
                     "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
                     bot_id, chat_id, message_id, int(p["id"]), text)
     except Exception:
-        log.warning("sales_showcase: карточка в личке не запомнена", exc_info=True)
+        # Ошибка БД может содержать данные карточки; не пишем её текст или traceback.
+        log.warning("sales_showcase: карточка в личке не запомнена")
 
 
 async def _on_ask(pool, http, token: str, bot_id: int, chat_id: int,
@@ -277,7 +278,7 @@ async def run_sweep(pool, http) -> int:
                 parse_mode="HTML",
                 reply_markup={"inline_keyboard": sales_group.telegram_rows(live_buttons(p, r["sharer_chat_id"]))}) or {}
         except Exception:
-            log.warning("sales_showcase: карточка не обновлена", exc_info=True)
+            log.warning("sales_showcase: карточка не обновлена")
             continue
         why = str(d.get("description") or "").lower()
         if d.get("ok") or "not modified" in why:
@@ -323,7 +324,7 @@ async def _sweep_bot_cards(pool, http, seen: dict, budget: int) -> int:
                 text=card_text(p), parse_mode="HTML",
                 reply_markup=bot_markup(p, int(r["chat_id"]), sales_group.main_bot_username(), rows_of[key])) or {}
         except Exception:
-            log.warning("sales_showcase: карточка в личке не обновлена", exc_info=True)
+            log.warning("sales_showcase: карточка в личке не обновлена")
             continue
         why = str(d.get("description") or "").lower()
         where = (r["bot_id"], r["chat_id"], r["message_id"])
