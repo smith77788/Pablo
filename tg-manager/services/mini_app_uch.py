@@ -46,7 +46,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
-        _err, _get_uid, _json_resp, _list_limit, _safe_count,
+        _err, _get_uid, _json_resp, _list_limit, _safe_count, _owner_ru,
         _safe_fetch, _safe_fetchrow, _safe_fetchval, alive_accounts, log,
         read_upload, read_upload_text, UploadTooLarge,
         bad_body_response, int_field,
@@ -1883,7 +1883,13 @@ def setup_routes(app: web.Application, pool) -> None:
             if out is None:
                 return _err("Контакт не найден", 404)
             if out.get('partial'):
-                return _json_resp({**out, 'ok': False, 'error': out['note']}, status=503)
+                # Не выводим произвольный текст сервиса/ошибки даже на русском.
+                failed = out.get('failed')
+                failed = failed if type(failed) is int and failed >= 0 else None
+                note = crm_promises.partial_scan_note(failed)
+                return _json_resp({**out, 'failed': failed, 'ok': False,
+                                   'note': _owner_ru(note, quiet=True),
+                                   'error': _owner_ru(note, quiet=True)}, status=503)
             return _json_resp(out)
         except Exception as exc:
             log.warning("uch_crm_promise_scan: unavailable")

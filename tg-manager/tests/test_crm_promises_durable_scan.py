@@ -296,3 +296,38 @@ async def test_unconfirmed_secondary_watermark_does_not_count_processed(
         assert await promise_ids(pool, contacts) == original
         assert await cp.scan_recent(pool) == 0
         assert not calls and PRIVATE not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed,unsafe_note,expected", [
+    (1, "Личные данные: " + PRIVATE, "Разбор не завершён: не подтверждено записей — 1."),
+    (0, "Connection was closed; account " + PRIVATE, "Не подтверждена отметка разбора."),
+    (PRIVATE, {"private": PRIVATE}, "Разбор не завершён."),
+])
+async def test_partial_receipt_text_is_fixed_and_never_echoes_private_note(
+        monkeypatch, migrated_local_dsn, failed, unsafe_note, expected, caplog):
+    calls = prohibit_model(monkeypatch)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=2) as pool:
+        contacts, prior, _, _ = await marker_fixture(pool, now)
+        async def unchecked_note(_pool, actor, contact):
+            assert actor == OWNER and contact == contacts[OWNER]
+            return {"found": 2, "added": 1, "wishes": 1, "by": "rules",
+                    "partial": True, "failed": failed, "watermark_confirmed": False,
+                    "note": unsafe_note}
+        monkeypatch.setattr(cp, "scan_contact", unchecked_note)
+        app = web.Application()
+        mini_app_uch.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            headers = {"Authorization": "Bearer " + make_token(OWNER, SECRET)}
+            async with client.post(f"/api/miniapp/uch/contacts/{contacts[OWNER]}/crm/promises/scan",
+                                   headers=headers, json={}) as resp:
+                assert resp.status == 503
+                data = await resp.json()
+            expected += " Уже сохранённые записи останутся. Повторите разбор."
+            assert data["note"] == data["error"] == expected
+            assert data["failed"] == (failed if type(failed) is int else None)
+            assert (data["found"], data["added"], data["wishes"]) == (2, 1, 1)
+            assert data["ok"] is False and data["partial"] is True and data["watermark_confirmed"] is False
+            assert data["by"] == "rules" and PRIVATE not in str(data) and PRIVATE not in caplog.text
+            assert not calls and await marker(pool, contacts) == prior

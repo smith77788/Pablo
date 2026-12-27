@@ -435,10 +435,21 @@ async def _advance_scan(pool, owner_id: int, contact_id: str, intended: datetime
     return confirmed
 
 
+def partial_scan_note(failed: int | None) -> str:
+    """Публичный текст только из фиксированных фраз и подтверждённого типа счётчика."""
+    if type(failed) is int and failed > 0:
+        lead = f"Разбор не завершён: не подтверждено записей — {failed}."
+    elif type(failed) is int and failed == 0:
+        lead = "Не подтверждена отметка разбора."
+    else:
+        lead = "Разбор не завершён."
+    return lead + " Уже сохранённые записи останутся. Повторите разбор."
+
+
 def _pending_marker(found: int, added: int, wishes: int, by: str) -> dict:
     return {"found": found, "added": added, "wishes": wishes, "by": by,
             "partial": True, "failed": 0, "watermark_confirmed": False,
-            "note": "Не подтверждена отметка разбора. Уже сохранённые записи останутся. Повторите разбор."}
+            "note": partial_scan_note(0)}
 
 
 async def scan_contact(pool, owner_id: int, contact_id: str, *,
@@ -553,8 +564,7 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         # Нельзя сдвигать отметку даже при одной неподтверждённой записи.
         return {"found": len(found), "added": added, "wishes": stored_wishes, "by": by,
                 "partial": True, "failed": failed, "watermark_confirmed": False,
-                "note": f"Разбор не завершён: не подтверждено записей — {failed}. "
-                        "Уже сохранённые записи останутся. Повторите разбор."}
+                "note": partial_scan_note(failed)}
     if not await _advance_scan(pool, owner_id, contact_id, newest):
         return _pending_marker(len(found), added, stored_wishes, by)
     note = ("" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
