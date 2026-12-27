@@ -235,3 +235,14 @@ def test_что_принесли_авторы_видно_в_приложении
     src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
     assert "author_payouts.payout_of" in src and "author_payouts.rate_text" in src
     assert "author_payouts.SHOW" in src
+
+
+def test_список_не_зовёт_в_бота_за_тем_что_уже_здесь():
+    body = SCREEN.read_text(encoding="utf-8")
+    # Четыре инструмента считаются на этом же экране.
+    for tool in ("'verdict'", "'hours'", "'buyer'", "'authors'"):
+        assert tool + ": 'growth" in body, f"{tool} должен вести в свой раздел экрана"
+    assert "growthJump(" in body and "scrollIntoView" in body
+    assert "'ниже'" in body or "ниже</div>" in body
+    # Остальные по-прежнему открываются в боте, и это честно.
+    assert "growthOpen('" in body or "growthOpen(\\'" in body

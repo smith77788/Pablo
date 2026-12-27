@@ -15,6 +15,25 @@ function growthOpen(param) {
   try { tg.openTelegramLink(url); } catch (e) { toast('⚠️ Не удалось открыть бота'); }
 }
 
+// Какой раздел этого экрана отвечает на тот же вопрос, что команда бота.
+// Ключи в кавычках нарочно: имя функции в ключе объекта разрезатель ленивых
+// кусков принял бы за ссылку и оставил функцию в первом открытии.
+function growthFoldOf(tool) {
+  return ({
+    'verdict': 'growthSources',
+    'hours': 'growthHours',
+    'buyer': 'growthBuyers',
+    'authors': 'growthAuthors',
+  })[tool] || '';
+}
+
+// Открыть свой раздел и показать его, а не просто развернуть где-то внизу.
+function growthJump(id) {
+  growthOpenFold(id);
+  const box = document.getElementById(id);
+  if (box && box.scrollIntoView) box.scrollIntoView({block: 'center', behavior: 'smooth'});
+}
+
 function growthRows() {
   const GROWTH_TOOLS = [
   ['verdict', '⚖️', 'Вердикт по источнику', 'Доливать бюджет или остановить. Моложе суток — «рано», мало людей — вердикта нет вовсе.'],
@@ -31,10 +50,18 @@ function growthRows() {
 ];
   const known = (typeof window !== 'undefined' && window._botUsername) ? true : false;
   return GROWTH_TOOLS.map(function (t) {
-    const right = known
-      ? '<div class="row-right">›</div>'
-      : '<div class="row-right" style="white-space:normal">/' + esc(t[0]) + '</div>';
-    const tap = known ? ' tap" onclick="growthOpen(\'' + t[0] + '\')" role="button" tabindex="0"' : '"';
+    // Четыре инструмента уже считаются на этом же экране. Отправлять за ними
+    // в бота значило бы врать строкой: такая строка открывает свой раздел
+    // здесь и говорит «ниже», а не «›».
+    const here = growthFoldOf(t[0]);
+    const right = here
+      ? '<div class="row-right" style="white-space:normal">ниже</div>'
+      : (known
+        ? '<div class="row-right">›</div>'
+        : '<div class="row-right" style="white-space:normal">/' + esc(t[0]) + '</div>');
+    const tap = here
+      ? ' tap" onclick="growthJump(\'' + here + '\')" role="button" tabindex="0"'
+      : (known ? ' tap" onclick="growthOpen(\'' + t[0] + '\')" role="button" tabindex="0"' : '"');
     return '<div class="row' + tap + '>'
       + '<div class="row-ico">' + t[1] + '</div>'
       + '<div class="row-body"><div class="row-name">' + esc(t[2]) + '</div>'
