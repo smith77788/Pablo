@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 from aiohttp import web
 
@@ -95,6 +96,27 @@ def card_payload(row) -> dict:
 _DEAL_COLUMNS = "d.id, d.title, d.contact, d.stage, d.value, d.currency, d.notes, d.updated_at"
 
 
+STALE_DAYS = 14   # столько сделка стоит без движения, чтобы считаться мёртвой
+
+
+def stale_days(updated_at, now=None) -> int | None:
+    """Сколько полных дней сделка стоит без движения, если их уже слишком много.
+
+    ЧИСТАЯ. None — движение было недавно или времени правки нет вовсе: доска
+    не имеет права называть «забытой» сделку, про которую ничего не знает.
+    Порог один на весь продукт (`STALE_DAYS`): карточка на доске и карточка
+    «Сделки без движения» в «Итогах» обязаны считать одно и то же, иначе
+    владелец идёт по подсказке и не находит на доске ни одной сделки.
+    """
+    if updated_at is None:
+        return None
+    at = updated_at
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    days = int(((now or datetime.now(timezone.utc)) - at).total_seconds() // 86400)
+    return days if days >= STALE_DAYS else None
+
+
 def deal_payload(row, main_currency: str) -> dict:
     """Карточка простой сделки. Валюта NULL — основная валюта владельца."""
     r = dict(row)
@@ -109,6 +131,12 @@ def deal_payload(row, main_currency: str) -> dict:
         # Доска режет текст; правка по обрезанному стёрла бы хвост.
         "cut": len(r.get("contact") or "") > 120 or len(r.get("notes") or "") > 200,
         "updated_at": _iso(r.get("updated_at")),
+        # Сколько дней сделка стоит без движения — на самой карточке: в
+        # «Итогах» про них уже сказано, а на доске они выглядели как живые.
+        # Выигранную и проигранную не трогают заслуженно: «забыта» про них —
+        # ложная тревога, и в «Итогах» их тоже нет.
+        "stale": None if (r.get("stage") or "lead") in ("won", "lost")
+                 else stale_days(r.get("updated_at")),
     }
 
 

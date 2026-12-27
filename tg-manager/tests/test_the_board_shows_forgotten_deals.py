@@ -1,0 +1,50 @@
+"""Сделка без движения видна на самой доске, а не только в «Итогах».
+
+«Итоги» давно говорят «Сделки без движения: 5», а на доске эти пять выглядели
+как живые: владелец шёл по подсказке и не понимал, какие именно забыты. Порог
+при этом обязан быть ОДИН: своё число на доске и своё в «Итогах» — это
+подсказка, которая никуда не ведёт.
+"""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from services.mini_app_deals_board import STALE_DAYS, deal_payload, stale_days
+
+ROOT = Path(__file__).resolve().parents[1]
+SCREEN = ROOT / "mini_app" / "screens" / "deals_board.js"
+
+
+def _row(days_ago, stage="lead"):
+    at = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    return {"id": 1, "stage": stage, "title": "Сделка", "contact": "", "value": 0,
+            "currency": "RUB", "notes": "", "updated_at": at}
+
+
+def test_без_движения_считается_в_полных_днях_и_только_за_порогом():
+    now = datetime.now(timezone.utc)
+    assert stale_days(now - timedelta(days=20), now) == 20
+    # День до порога — ещё не «забыта»: две недели назначены не для красоты.
+    assert stale_days(now - timedelta(days=STALE_DAYS - 1), now) is None
+    assert stale_days(now - timedelta(days=STALE_DAYS, hours=1), now) == STALE_DAYS
+    # Времени правки нет вовсе — доска не вправе называть сделку забытой.
+    assert stale_days(None, now) is None
+    # Наивное время считаем UTC, как и везде в продукте.
+    assert stale_days((now - timedelta(days=30)).replace(tzinfo=None), now) == 30
+
+
+def test_выигранную_и_проигранную_забытой_не_зовут():
+    assert deal_payload(_row(40), "RUB")["stale"] == 40
+    for stage in ("won", "lost"):
+        assert deal_payload(_row(40, stage), "RUB")["stale"] is None, stage
+
+
+def test_порог_один_у_доски_и_у_итогов():
+    dash = (ROOT / "services" / "mini_app_dashboard.py").read_text(encoding="utf-8")
+    assert "from services.mini_app_deals_board import STALE_DAYS as _STALE" in dash
+    assert "INTERVAL '{_STALE} days'" in dash, "в «Итогах» порог не прибит числом"
+
+
+def test_карточка_доски_говорит_сколько_дней_без_движения():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "Number(d.stale) > 0" in body, "рисуем только когда сервер посчитал"
+    assert "дн. без движения" in body

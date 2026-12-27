@@ -188,6 +188,8 @@ function _dkDealCard(d) {
     (d.contact ? '<div class="dk-sub">' + esc(d.contact) + '</div>' : '') +
     (d.value ? '<div class="dk-val">' + _dkAmount(d.value) + ' ' + esc(d.currency) + '</div>' : '') +
     (d.updated_at ? '<div class="dk-rem">' + esc(ago(d.updated_at)) + '</div>' : '') +
+    (Number(d.stale) > 0 ? '<div class="dk-rem" style="color:var(--danger)">⏳ ' +
+      num(d.stale) + ' дн. без движения</div>' : '') +
   '</div>';
 }
 
