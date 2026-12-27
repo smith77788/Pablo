@@ -89,4 +89,32 @@ def setup_routes(app: web.Application, pool) -> None:
             "change": compare(day, before, before_known),
         })
 
+    async def growth_sources(request):
+        """Сами вердикты по источникам, а не только их число.
+
+        Экран показывал «3 из 7 источников можно судить» и отправлял за
+        списком в бота. Здесь тот же отчёт, что и в боте: один расчёт,
+        source_verdict.report, с теми же порогами и теми же оговорками.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        rows = await source_verdict.report(pool, int(uid))
+        out = []
+        for row in rows:
+            out.append({
+                "name": row.get("name") or "",
+                "verdict": row.get("verdict"),
+                # Подпись вердикта берётся из того же словаря, что в боте:
+                # разойтись словам неоткуда.
+                "label": source_verdict._LABEL.get(row.get("verdict"), ""),
+                "people": int(row.get("people") or 0),
+                "replied": int(row.get("replied") or 0),
+                "buyers": int(row.get("buyers") or 0),
+                "hours": round(float(row.get("hours") or 0.0)),
+                "average": dict(row.get("average") or {}),
+            })
+        return _json_resp({"sources": out, "min_people": source_verdict.MIN_PEOPLE})
+
     app.router.add_get("/api/miniapp/sales_growth/summary", growth_summary)
+    app.router.add_get("/api/miniapp/sales_growth/sources", growth_sources)

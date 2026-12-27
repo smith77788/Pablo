@@ -87,8 +87,15 @@ class Source:
         self.js = "\n".join(_read(p) for p in _js_files())
         text = self.html + "\n" + self.js
         self.bodies: dict[str, str] = {}
-        for m in re.finditer(r"(?:async\s+)?function\s+([\w$]+)\s*\([^)]*\)\s*\{", text):
-            self.bodies.setdefault(m.group(1), text[m.end():_balanced(text, m.end())])
+        # Параметры ищутся по скобкам, а не до первой «)»: у
+        # botPowerConfirm(…, origin = botActionOrigin(botId, trigger)) значение
+        # по умолчанию само содержит скобки, и такие функции выпадали из генома.
+        for m in re.finditer(r"(?:async\s+)?function\s+([\w$]+)\s*\(", text):
+            close = _balanced(text, m.end(), "(", ")")
+            brace = re.match(r"\s*\{", text[close:])
+            if brace:
+                start = close + brace.end()
+                self.bodies.setdefault(m.group(1), text[start:_balanced(text, start)])
         # Константы-карты (SCREEN_MODULES, таблицы быстрых действий): через них
         # открывашки зовутся по ссылке, а не вызовом в теле функции.
         for m in re.finditer(r"(?m)^(?:const|let|var)\s+([\w$]+)\s*=\s*[\[{(]", text):

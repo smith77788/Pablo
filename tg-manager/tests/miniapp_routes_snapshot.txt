@@ -557,6 +557,7 @@ GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
 GET /api/miniapp/sales/personas
 GET /api/miniapp/sales/team
+GET /api/miniapp/sales_growth/sources
 GET /api/miniapp/sales_growth/summary
 GET /api/miniapp/screen_panels
 GET /api/miniapp/search/everything
@@ -1141,6 +1142,7 @@ HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
 HEAD /api/miniapp/sales/personas
 HEAD /api/miniapp/sales/team
+HEAD /api/miniapp/sales_growth/sources
 HEAD /api/miniapp/sales_growth/summary
 HEAD /api/miniapp/screen_panels
 HEAD /api/miniapp/search/everything
@@ -1521,6 +1523,7 @@ POST /api/miniapp/direct_invites/compile
 POST /api/miniapp/direct_invites/run
 POST /api/miniapp/direct_invites/{invite_id}/repeat
 POST /api/miniapp/direct_invites/{invite_id}/withdraw
+POST /api/miniapp/discovery/opened
 POST /api/miniapp/discovery/word
 POST /api/miniapp/dm/adhoc_send
 POST /api/miniapp/dm/preview
