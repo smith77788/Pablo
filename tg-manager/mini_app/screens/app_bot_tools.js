@@ -380,32 +380,49 @@ function startCampaignFromCohort(key) {
 
 // ── Bot Commands ────────────────────────────────────────────────
 function openCmdModal() {
-  document.getElementById('cmdName').value='';
-  document.getElementById('cmdDesc').value='';
-  document.getElementById('cmdErr').textContent='';
-  document.getElementById('cmdMbg').classList.add('show');
+  const read = _cmdReady();
+  if (!read) return;
+  closeCmdModal();
+  const modal = document.getElementById('cmdMbg');
+  modal.commandRead = read;
+  modal.classList.add('show');
 }
 
-function closeCmdModal() { document.getElementById('cmdMbg').classList.remove('show'); }
+function closeCmdModal() {
+  const modal = document.getElementById('cmdMbg');
+  modal.commandRead = null;
+  modal.classList.remove('show');
+  for (const id of ['cmdName','cmdDesc']) document.getElementById(id).value='';
+  document.getElementById('cmdErr').textContent='';
+  const btn = document.getElementById('cmdSaveBtn');
+  btn.disabled=false; btn.textContent='➕ Добавить';
+}
 
 async function saveCmd() {
+  const modal = document.getElementById('cmdMbg'), read = modal.commandRead;
+  const active = () => _cmdCurrent(read) && modal.commandRead === read && modal.classList.contains('show');
+  if (!active() || !read.commands || read.mutating) return;
   const cmd = document.getElementById('cmdName').value.trim();
   const desc = document.getElementById('cmdDesc').value.trim();
   const errEl = document.getElementById('cmdErr');
   errEl.textContent='';
   if (!cmd) { errEl.textContent='Введите команду'; return; }
   if (!desc) { errEl.textContent='Введите описание'; return; }
-  const merged = CMD_LIST.filter(c=>c.command!==cmd);
+  const merged = read.commands.filter(c=>c.command!==cmd);
   merged.push({command:cmd, description:desc});
   const btn = document.getElementById('cmdSaveBtn');
+  read.mutating=true; _botCommandControls(false);
   btn.disabled=true; btn.textContent='Сохраняю…';
   try {
-    await api('/api/miniapp/bot/'+CMD_BOT_ID+'/commands', {method:'PUT', body:JSON.stringify({commands:merged})});
+    await _cmdWrite(read, merged, active);
+    if (!active()) throw Error('Результат не подтверждён');
     closeCmdModal();
     toast('✅ Команда добавлена');
     loadBotCommands();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='➕ Добавить'; }
+  } catch(e) {
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
+  }
+  finally { read.mutating=false; }
 }
 
 // ── Bot Stats (detailed) ────────────────────────────────────────
