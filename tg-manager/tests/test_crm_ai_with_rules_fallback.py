@@ -40,7 +40,7 @@ def test_inbox_asks_model_then_uses_rules(monkeypatch):
     assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
 
 
-def test_next_step_asks_model_then_uses_rules(monkeypatch):
+def test_next_step_stays_private_and_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     from services import crm_step_templates
     async def no_template(*a, **k):
@@ -49,7 +49,8 @@ def test_next_step_asks_model_then_uses_rules(monkeypatch):
     monkeypatch.setattr(ns, '_cache', {})
     ctx = {'name': SENTINEL, 'crm': {'stage': 'contact'}, 'transcript': SENTINEL}
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
-    assert calls and result['by'] == 'rules' and 'по правилам' in result['note']
+    assert not calls and result['by'] == 'rules' and 'по правилам' in result['note']
+    assert result['privacy_blocked'] is True
 
 
 def test_promises_ask_model_then_use_rules(monkeypatch):

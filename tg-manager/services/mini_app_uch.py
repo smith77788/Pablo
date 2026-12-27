@@ -1777,7 +1777,7 @@ def setup_routes(app: web.Application, pool) -> None:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
                 return _bad
-            log.exception("uch_crm_next_step uid=%s", uid)
+            log.warning("uch_crm_next_step: unavailable")
             return _owner_reason.response(exc)
 
     async def uch_crm_next_step_used(request: web.Request) -> web.Response:

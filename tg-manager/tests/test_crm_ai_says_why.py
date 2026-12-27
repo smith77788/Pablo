@@ -39,12 +39,14 @@ def test_the_answer_has_room_and_is_used(monkeypatch):
 
     async def chat(messages, **kw):
         seen.update(kw)
-        return ai_gateway.AiReply(text=TRUNCATED, providers=["anthropic"])
+        assert kw.get("local_only") is True
+        return ai_gateway.AiReply(text=TRUNCATED, providers=["local"])
 
     async def gather(pool, owner, cid):
         return {"name": "Тим", "crm": {"stage": "proposal"}, "facts": {"ended": True}}
 
     monkeypatch.setattr(ns, "gather", gather)
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
     monkeypatch.setattr(ns, "_cache", {})
     out = asyncio.run(ns.suggest(None, 7, "c", now=NOW, fresh=True))
