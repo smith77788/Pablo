@@ -463,7 +463,8 @@ def test_summary_shows_forecast_from_history():
 def test_history_rewinds_the_deal():
     """Перемотка сделки: путь в днях, самая долгая пауза и паузы в ленте — по датам, без ИИ."""
     kit = open(os.path.join(ROOT, "mini_app", "screens", "crm_clients.js"), encoding="utf-8").read()
-    assert "Дольше всего стояла" in kit and "crm-pause" in kit
+    assert "Самый длинный интервал" in kit and "crm-pause" in kit
+    assert "По показанным событиям" in kit and "Недостаточно дат" in kit
     assert "acts.slice(0, 10)" in kit  # в ленте по-прежнему десять последних
     css = open(os.path.join(ROOT, "mini_app", "crm_look.css"), encoding="utf-8").read()
     assert ".crm-pause-top" in css
