@@ -218,3 +218,20 @@ def test_разделы_экрана_не_падают_в_первое_откр�
     lazy, why = miniapp_lazy._safe_refs([script], [])
     stuck = {f.name: why.get(f.name, "?") for f in script.funcs if f.name not in lazy}
     assert not stuck, f"эти функции остаются в первом открытии: {stuck}"
+
+
+def test_что_принесли_авторы_видно_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/authors" in body
+    # Без ставки выплаты не считаются, и это сказано словом.
+    assert "выплаты не считаю: ставка не задана" in body
+    # Ставка в другой валюте по курсу не пересчитывается.
+    assert "ставка в другой валюте" in body
+    assert "errHtml(errRu(e), 'growthAuthors()')" in body
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthAuthors"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/authors" in snapshot
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    assert "author_payouts.payout_of" in src and "author_payouts.rate_text" in src
+    assert "author_payouts.SHOW" in src
