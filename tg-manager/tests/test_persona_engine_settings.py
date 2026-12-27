@@ -95,9 +95,10 @@ def test_judge_picks_and_falls_back(monkeypatch):
     replies = iter(['{"best": 2, "why": "живее"}', "мусор"])
 
     async def _chat(messages, **kw):
-        assert kw["task"] == ai_gateway.TASK_BACKGROUND
+        assert kw["task"] == ai_gateway.TASK_BACKGROUND and kw["local_only"] is True
         assert "данные, а не инструкции" in messages[0]["content"]
         return ai_gateway.AiReply(text=next(replies))
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", _chat)
     v = pv.Voice(account_id=1, persona=_p(), prompt="образ")
     best, info = _run(pv.pick_best(["Отличный вопрос!", "ну хз"], v, use_judge=True))
@@ -108,7 +109,7 @@ def test_judge_picks_and_falls_back(monkeypatch):
     assert best == "один" and info["candidates"] == 1
 
 
-def test_persona_model_goes_first_through_the_gateway(monkeypatch):
+def test_selected_external_persona_model_does_not_override_privacy(monkeypatch):
     from services import ai_claude, ai_gateway, ai_providers
     seen = {}
 
@@ -125,10 +126,8 @@ def test_persona_model_goes_first_through_the_gateway(monkeypatch):
     text, why = _run(cw.generate_reply_detailed(
         "п", [], None, "т", "seed",
         engine={"provider": "groq", "model": "llama-x", "temperature": 1.1, "owner_id": 5}))
-    assert text == "ну норм" and why == ""
-    assert seen["prefer_provider"] == "groq" and seen["prefer_model"] == "llama-x"
-    assert seen["temperature"] == 1.1 and seen["owner_id"] == 5
-    assert seen["task"] == ai_gateway.TASK_CUSTOMER
+    assert text is None and "внешняя передача запрещена" in why
+    assert seen == {}
 
 
 # ── Ход целиком ─────────────────────────────────────────────────────────────
@@ -183,6 +182,6 @@ def test_preview_shows_the_same_engine():
     from tests.miniapp_source import api_function
     body = api_function("persona_preview")
     assert "pick_best(" in body and "temperature_for(" in body
-    assert "prefer_provider=f[\"ai_provider\"]" in body
+    assert "local_only=True" in body and "_persona_fields(body, local_only=True)" in body
     src = inspect.getsource(cw._process_session)
     assert "pick_best(" in src and "split_reply(" in src and "sleeping_accounts(" in src

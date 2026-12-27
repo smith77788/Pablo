@@ -5,11 +5,14 @@
 у большинства маленьких продавцов прайса нет вовсе — есть полка, витрина или
 вешалка.
 
-Что делает. Продавец снимает полку. Зрячая модель перечисляет, ЧТО она видит —
+Исторический сценарий (сейчас распознавание фото и речи недоступно).
+Продавец снимает полку. Зрячая модель перечисляет, ЧТО она видит —
 только названия, без выдуманных цен. Позиции заводятся в прайс выключенными:
 товар без цены не продаётся ни при каком стечении обстоятельств. Дальше
 продавец наговаривает цены голосом — «медовик полторы тысячи, эклеры по сто» —
 и названные позиции включаются.
+Сейчас подтверждённый локальный движок отсутствует: фото не читаются,
+сохраняется только явно введённый текст и ранее созданные позиции.
 
 Границы, намеренно узкие:
   * модель НЕ придумывает цены: её просят назвать только предметы, а цену ставит
@@ -24,13 +27,11 @@
 """
 from __future__ import annotations
 
-import logging
 import re
-
-log = logging.getLogger(__name__)
 
 MAX_ITEMS = 40
 NAME_MAX = 60
+# Retained recognition contract for a future verified local vision engine.
 VISION_HINT = (
     "это фото полки или витрины магазина. Перечисли ТОЛЬКО товары, которые видно, "
     "каждый с новой строки, одним коротким названием. Не пиши цены, не придумывай "
@@ -134,16 +135,17 @@ def voice_prices(text: str, names: list[str]) -> dict[str, int]:
 
 # ── запись в прайс ──────────────────────────────────────────────────────────
 
+PHOTO_UNAVAILABLE = ("Локальное распознавание фото полки недоступно; "
+                     "внешняя передача фото запрещена.")
+
+
+class ShelfPhotoUnavailable(RuntimeError):
+    """Фото не распознано: подтверждённого локального зрения нет."""
+
+
 async def read_shelf(data: bytes, owner_id: int) -> list[str]:
-    """Фото полки → названия товаров. Сбой или пусто — пустой список."""
-    from services import ai_gateway
-    try:
-        r = await ai_gateway.describe_image(data, owner_id=int(owner_id), timeout=60.0,
-                                            hint=VISION_HINT)
-    except Exception:
-        log.warning("shelf_catalog: фото полки не разобрано", exc_info=True)
-        return []
-    return names_from_description(r.text or "")
+    """Не читать приватное фото, пока нет подтверждённого локального зрения."""
+    raise ShelfPhotoUnavailable(PHOTO_UNAVAILABLE)
 
 
 async def add_drafts(pool, persona_id: int, owner_id: int, names: list[str]) -> list[dict]:
@@ -218,7 +220,7 @@ def report(added: list[dict], waiting_now: list[dict]) -> str:
         out.append(f"📸 <b>С полки: {len(added)} позиций</b>")
         out += ["• " + html.escape(a["name"]) for a in added]
     if waiting_now:
-        out += ["", f"Ждут цену: {len(waiting_now)}. Наговорите голосом, например: "
-                    "«медовик полторы тысячи, эклеры по сто».",
+        out += ["", f"Ждут цену: {len(waiting_now)}. Напишите цены текстом, например: "
+                    "«медовик 1500, эклеры 100».",
                 "Пока цены нет, товар выключен и не продаётся."]
     return "\n".join(out)

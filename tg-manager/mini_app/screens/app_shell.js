@@ -1,4 +1,5 @@
 'use strict';
+const _spinnerHtml = '<div class="spin-wrap"><div class="spin"></div></div>';
 /* Оболочка приложения: помощники ошибок и API, поиск по функциям, боковое меню, модули из нескольких экранов, главная, обслуживание флота, подсказки «что дальше», черновики форм, список ботов и автоответы.
 
    Вынесено из главного <script> index.html (разбор монолита). Классический
@@ -588,7 +589,7 @@ function pulseActionLabel(a) {
 async function openDigest() {
   push('s-digest');
   const el = document.getElementById('digestBody');
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   loadDigestWeek();
   try {
     const d = await api('/api/miniapp/organism/digest');
@@ -850,7 +851,7 @@ function cwOpenDetail(id){ CW_DETAIL_ID=id; push('s-cwdetail'); cwDetailLoad(); 
 
 async function cwDetailLoad(more){
   const el=document.getElementById('cwDetailBody'); if(!el||!CW_DETAIL_ID) return;
-  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>'; }
+  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML=_spinnerHtml; }
   try{
     const _off = more ? CW_LOG.length : 0;
     const r=await api(`/api/miniapp/chatwarmup/session/${CW_DETAIL_ID}?limit=60&offset=${_off}`);
@@ -883,7 +884,7 @@ async function cwDetailLoad(more){
       html+='<div class="sec">Почему молчит сейчас</div>';
       html+='<div style="font-size:var(--fs-sm);line-height:1.6;padding:10px 12px;margin-bottom:10px;border-radius:var(--radius);background:rgba(var(--fg-rgb),.06)">';
       (dg.global||[]).forEach(g=>{ html+=`⚠️ ${esc(g)}<br>`; });
-      html+=`Готовы к ходу: <b>${dg.ready||0}</b> из ${(dg.accounts||[]).length}`;
+      if(dg.accounts?.length&&Number.isInteger(dg.ready)) html+=`Аккаунты без явных помех: <b>${dg.ready}</b> из ${dg.accounts.length}`;
       if(notReady.length) html+='<br>'+notReady.slice(0,12).map(a=>`• ${esc(a.label)} — ${esc(a.reason)}`).join('<br>');
       html+='</div>';
     }
@@ -936,7 +937,7 @@ async function fleetDoctorLoad(){
   const request = el.fleetDoctorRequest = {};
   const current = () => el.fleetDoctorRequest === request &&
     document.getElementById('s-fleetdoctor')?.classList.contains('show');
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML=_spinnerHtml;
   try{
     const d=await api('/api/miniapp/fleet/diagnose');
     if(!current()) return;
@@ -1028,7 +1029,7 @@ async function fdBlocked(step){
   const current=()=>el.isConnected && el.fdbRequest===request &&
     STACK_REV===visit && STACK.at(-1)==='s-fdblocked' && scope===_editorAuth();
   txt('fdb-title', FD_STEP_TITLE[step]||'');
-  txt('fdbBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fdbBody',_spinnerHtml);
   try{
     const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step),
       {editorScope:scope,editorActive:current});
@@ -1283,7 +1284,7 @@ async function submitQuickChannel() {
 async function openArScreen() {
   if (!CUR_BOT) return;
   txt('ar-name', 'Авто-ответы · '+esc(CUR_BOT.name));
-  txt('arList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('arList', _spinnerHtml);
   push('s-autoreplies');
   loadAiStatus();
   await loadArList();
