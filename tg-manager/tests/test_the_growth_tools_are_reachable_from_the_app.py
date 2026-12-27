@@ -180,3 +180,41 @@ def test_цена_живого_покупателя_в_приложении():
     assert "live_buyer.report" in src and "live_buyer.SETTLE_DAYS" in src
     # per_buyer пробрасывается как есть: None здесь — не ноль.
     assert 'row.get("per_buyer")' in src and 'row.get("share")' in src
+
+
+def test_тяжёлые_отчёты_грузятся_по_нажатию():
+    body = SCREEN.read_text(encoding="utf-8")
+    # Открытие экрана не тянет три недельных отчёта разом.
+    assert "growthFold('growthSources')" in body
+    assert "growthFold('growthHours')" in body
+    assert "growthFold('growthBuyers')" in body
+    opener = body.split("function openSalesGrowth()", 1)[1]
+    for fn in ("growthSources();", "growthHours();", "growthBuyers();"):
+        assert fn not in opener, "отчёт не должен грузиться при открытии экрана"
+    # Кнопка говорит, что под ней, а не «подробнее».
+    assert "Показать вердикты по источникам" in body
+    assert "Показать, где теряются часы" in body
+    assert "Показать цену покупателя" in body
+    # Повторное нажатие не шлёт второй запрос.
+    assert "box.dataset.loaded" in body
+
+
+def test_разделы_экрана_не_падают_в_первое_открытие():
+    """Имя функции в ключе объекта оставляет её в странице целиком.
+
+    Разрезатель ленивых кусков считает такой ключ ссылкой-значением и
+    отказывается уносить функцию в кусок. Так три отчёта этого экрана
+    однажды уже попали в первое открытие приложения у всех владельцев.
+    """
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from services import miniapp_lazy
+
+    src = SCREEN.read_text(encoding="utf-8")
+    script = miniapp_lazy.Script(label="screens/sales_growth.js", src=src, strict=False)
+    script.toks = miniapp_lazy.tokenize(src)
+    script.funcs = miniapp_lazy.top_level_functions(script.toks)
+    lazy, why = miniapp_lazy._safe_refs([script], [])
+    stuck = {f.name: why.get(f.name, "?") for f in script.funcs if f.name not in lazy}
+    assert not stuck, f"эти функции остаются в первом открытии: {stuck}"
