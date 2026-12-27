@@ -31,8 +31,9 @@ def test_legacy_single_field_is_split_into_fields():
     assert w["steps"] == ["Прочитайте правила в 📌 Headquarters.", "Представьтесь в 🤝 Networking.",
                           "Заполните профиль командой /me."]
     assert w["footer"].startswith("Команды: /find") and w["ttl"] == 20
-    # Кнопки по умолчанию для старого приветствия: правила и знакомства.
-    assert [b["target"] for b in w["buttons"]] == ["section:hq", "section:networking"]
+    # Кнопки по умолчанию для старого приветствия — полный набор для новичка
+    # (владелец 27.12.2026: «кнопок для нового пользователя мало»).
+    assert [b["target"] for b in w["buttons"]] == [b["target"] for b in cw.DEFAULT_BUTTONS]
     # Повторная нормализация ничего не меняет (отпечаток плана стабилен).
     assert cw.normalize(w) == w
 

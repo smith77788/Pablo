@@ -1024,7 +1024,8 @@ async def _apply_moderation_connection(conn, owner_id: int, community_id: int, c
     if html_text:
         threads = await section_threads(conn, community_id)
         username = (_jsonb(com["chat_info"]) or {}).get("username") or ""
-        changes["welcome_buttons"] = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username)
+        changes["welcome_buttons"] = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username,
+                                                        commands=bool(cfg.get("commands", True)))
         changes["welcome_ttl"] = int(w.get("ttl") or 0)
     changes.update({k: v for k, v in (cfg.get("moderation") or {}).items()
                     if k in ct.MODERATION_KEYS and k in chat_guard.DEFAULT_SETTINGS})
