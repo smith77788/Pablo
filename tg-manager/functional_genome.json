@@ -10414,6 +10414,19 @@
     "/api/miniapp/swarm"
    ]
   },
+  "tile:Рост продаж": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Рост продаж",
+   "where": "Разделы → Продажи",
+   "purpose": "Вердикт по источнику, цена покупателя, реклама из слов покупателей, оплата авторам и другие счётчики денег",
+   "entry": "openSalesGrowth()",
+   "opener": "openSalesGrowth",
+   "depth": 0,
+   "screens": [
+    "s-salesgrowth"
+   ]
+  },
   "tile:Серверы и прокси": {
    "kind": "catalogue_tile",
    "section": "accounts",
@@ -10727,6 +10740,7 @@
   "openRehab": 0,
   "openResourceActivity": 0,
   "openResourceFarm": 0,
+  "openSalesGrowth": 0,
   "openSalesManager": 0,
   "openScenarios": 0,
   "openSearchHub": 0,
