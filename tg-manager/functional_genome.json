@@ -10425,6 +10425,9 @@
    "depth": 0,
    "screens": [
     "s-salesgrowth"
+   ],
+   "api": [
+    "/api/miniapp/sales_growth/summary"
    ]
   },
   "tile:Серверы и прокси": {
