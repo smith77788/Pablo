@@ -229,11 +229,22 @@ def merge_threads(fleet=None, vault=None, bots=None, contacts=None,
                r.get("last_direction") == "in")
 
     out = list(by.values())
-    if only_waiting:
-        out = [t for t in out if t["waiting"]]
     # Ждущие ответа — первыми, внутри — самые свежие сверху.
     out.sort(key=lambda t: (not t["waiting"], -_ts(t["last_at"]).timestamp()))
+    if only_waiting:
+        out = by_longest_wait([t for t in out if t["waiting"]])
     return out[: max(1, int(limit))]
+
+
+def by_longest_wait(threads: list[dict]) -> list[dict]:
+    """Ждущие — тот, кто ждёт ДОЛЬШЕ всех, сверху. ЧИСТАЯ.
+
+    Общий список сортируется «самые свежие сверху», и под вкладкой «Ждут
+    ответа» это переворачивало смысл: написавший минуту назад оказывался
+    первым, а забытый со вчера — в самом низу, куда никто не доскроллит.
+    Теряют как раз тех, кто внизу.
+    """
+    return sorted(threads, key=lambda t: _ts(t["last_at"]).timestamp())
 
 
 def merge_messages(fleet=None, vault=None, bots=None, limit: int = 200,
@@ -376,7 +387,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # показывал сто разговоров: до сто первого нельзя было добраться никаким
     # действием, а поиск по экрану шёл по тем же ста. Слияние всё равно идёт
     # по всем разговорам владельца, поэтому смещение здесь — просто срез.
-    picked = ([t for t in all_threads if t["waiting"]] if only_waiting
+    picked = (by_longest_wait([t for t in all_threads if t["waiting"]]) if only_waiting
               else all_threads)
     # Срез по источнику: «покажи тех, кто пишет ботам-продавцам». Источники
     # уже лежат в разговоре (`channels`), а экран показывал их только

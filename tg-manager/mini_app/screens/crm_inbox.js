@@ -122,6 +122,12 @@ async function openInbox(waiting) {
       '<div class="seg-opt' + (_ibWaiting ? ' on' : '') + '" role="button" tabindex="0" onclick="openInbox(true)">⏳ Ждут ответа · ' + num(d.waiting || 0) + '</div>' +
       '</div>';
     out += _ibSourceChips();
+    // Под вкладкой «Ждут ответа» порядок обратный общему: сверху тот, кто
+    // ждёт дольше всех. Это надо сказать словом, иначе список читается как
+    // «самые свежие сверху», и забытый со вчера кажется неважным.
+    if (_ibWaiting && _ibRows.length > 1) {
+      out += '<div class="hint" style="margin:0 16px 8px">Сверху тот, кто ждёт дольше всех.</div>';
+    }
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
@@ -434,6 +440,14 @@ function _ibKeepDraft() {
 // Разметка строк списка. Вынесена, чтобы догрузка дописывала ТЕ ЖЕ строки:
 // индекс в data-i обязан совпадать с местом разговора в _ibRows, иначе тап по
 // догруженной строке открыл бы чужую переписку.
+// Ждёт дольше суток — таких теряют. Метка отличает забытого со вчера от
+// написавшего минуту назад: оба «ждут», но это разные истории.
+function _ibOverday(at) {
+  const t = Date.parse(at || '');
+  if (!t) return false;
+  return (Date.now() - t) >= 24 * 3600 * 1000;
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
@@ -444,7 +458,7 @@ function _ibRowsHtml(rows, base) {
     }).join(' · ');
     return '<div class="row ib-row' + (t.unread ? ' ib-unread' : '') + (t.waiting ? ' ib-wait' : '') + '" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
       '<div class="row-body">' +
-        '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
+        '<div class="row-name">' + (t.waiting ? (_ibOverday(t.last_at) ? '🔥 ' : '⏳ ') : '') + esc(nm) +
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
