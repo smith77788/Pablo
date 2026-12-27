@@ -361,7 +361,7 @@ async function openPersonaEditor(id) {
     if (persona.id) spLoadReadiness(persona.id);
     // предвыбор бота при создании из карточки бота
     if (!persona.id && _spPreselectBot) {
-      _spCheck('spBot', [_spPreselectBot]);
+      _spCheck('spBot', [_spPreselectBot]); spAccountToggle();
       _spPreselectBot = null;
     }
   } catch (e) {
@@ -578,7 +578,7 @@ function _spRenderForm(persona, products) {
   // Привязка к боту
   h += '<div class="sec">🤖 Бот</div>';
   h += '<div class="field"><label>Боты менеджера</label>' +
-    (_spBots.length ? _spBots.map(b => _spChk('spBot', b.bot_id, '@' + esc(b.username || b.bot_id))).join('')
+    (_spBots.length ? _spPick('spBot', _spBots.map(b => _spChk('spBot', b.bot_id, '@' + esc(b.username || b.bot_id))))
       : '<div class="field-note">Ботов пока нет.</div>') +
     '<div class="field-note">Отметьте один или несколько: менеджер отвечает в личке каждого. ' +
     'Бот, который был у другого менеджера, перейдёт к этому.</div></div>';
@@ -982,7 +982,7 @@ function _spAccountSection() {
       'отвечать с него.</div>';
   }
   h += '<div class="field"><label>Аккаунты менеджера</label>' +
-    accs.map(a => _spChk('spAcc', a.id, esc(a.label))).join('') +
+    _spPick('spAcc', accs.map(a => _spChk('spAcc', a.id, esc(a.label)))) +
     '<div class="field-note">Можно отметить несколько. Менеджер отвечает тем, кто написал ' +
     'первым, сам первым не пишет. Ответите клиенту сами — менеджер замолчит в этом чате. ' +
     'Настройки ниже общие для всех отмеченных аккаунтов.</div>' +
@@ -1002,6 +1002,25 @@ function _spAccountSection() {
 function _spChk(cls, id, label) {
   return '<label class="chk-row"><input type="checkbox" class="' + cls + '" value="' +
     esc(String(id)) + '" onchange="spAccountToggle()"><span>' + label + '</span></label>';
+}
+// Свёрнутый список галочек: в строке — кто отмечен, по нажатию — список с поиском.
+function _spPick(cls, rows) {
+  return '<details class="inp" style="height:auto;padding:0 10px"><summary id="' + cls + 'Sum" ' +
+    'style="padding:9px 0;cursor:pointer">не выбраны</summary>' + (rows.length > 6
+    ? '<input class="inp" placeholder="Найти" style="margin:4px 0" oninput="spPickFind(this)">' : '') +
+    '<div style="max-height:260px;overflow:auto">' + rows.join('') + '</div></details>';
+}
+function spPickFind(inp) {
+  const q = inp.value.trim().toLowerCase();
+  inp.parentNode.querySelectorAll('label.chk-row').forEach(l => {
+    l.style.display = l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+}
+function _spPickSum(cls) {
+  const el = document.getElementById(cls + 'Sum');
+  if (!el) return;
+  const names = [...document.querySelectorAll('.' + cls + ':checked')].map(c => c.nextSibling.textContent);
+  el.textContent = !names.length ? 'не выбраны' : names.slice(0, 2).join(', ') +
+    (names.length > 2 ? ' и ещё ' + (names.length - 2) : '');
 }
 function _spChecked(cls) {
   return [...document.querySelectorAll('.' + cls + ':checked')].map(c => parseInt(c.value, 10));
@@ -1026,6 +1045,7 @@ function _spFillAccount(p) {
 }
 
 function spAccountToggle() {
+  _spPickSum('spBot'); _spPickSum('spAcc');
   const ids = _spChecked('spAcc');
   const box = document.getElementById('spAccScope');
   if (box) box.style.display = ids.length ? '' : 'none';

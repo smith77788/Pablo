@@ -88,6 +88,8 @@ DELETE /api/miniapp/workflows/{wf_id}/steps/{idx}
 DELETE /api/miniapp/workspace/{ws_id}
 DELETE /api/miniapp/workspace/{ws_id}/member/{member_id}
 GET /.well-known/assetlinks.json
+GET /ai/{slug}/catalog.json
+GET /ai/{slug}/manifest.json
 GET /api/miniapp/ab/results
 GET /api/miniapp/account/{acc_id}
 GET /api/miniapp/account/{acc_id}/avatar
@@ -673,6 +675,8 @@ GET /tonconnect-manifest.json
 GET /webhooks/instagram
 GET /{code}
 HEAD /.well-known/assetlinks.json
+HEAD /ai/{slug}/catalog.json
+HEAD /ai/{slug}/manifest.json
 HEAD /api/miniapp/ab/results
 HEAD /api/miniapp/account/{acc_id}
 HEAD /api/miniapp/account/{acc_id}/avatar
@@ -1502,6 +1506,7 @@ POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
 POST /api/miniapp/crm/deal/{deal_id}/note
 POST /api/miniapp/crm/inbound_notifications
+POST /api/miniapp/crm/tools/offer
 POST /api/miniapp/crm/tools/site
 POST /api/miniapp/crm/tools/toggle
 POST /api/miniapp/crm/tools/zero

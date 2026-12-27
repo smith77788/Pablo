@@ -11,6 +11,10 @@
 записан за тем, кто поделился (referrals), — на этом стоят «Сарафан» и кошелёк
 скидок (services/sales_wallet). Показывается только то, что владелец сам внёс в
 прайс; если он не называет цены, их нет и на карточке.
+
+Карточка, которую бот-продавец прислал клиенту в личку по ссылке на товар,
+тоже живая (план CRM, 4.1): при смене цены, остатка или снятии с продажи бот
+правит своё же сообщение. Новых сообщений клиенту это не шлёт.
 """
 from __future__ import annotations
 
@@ -125,9 +129,29 @@ async def on_start(pool, http, token: str, bot_id: int, chat_id: int, param: str
                 and await sales_group._first_time(pool, bot_id, chat_id):
             await db.record_referral(pool, int(bot_id), ref[1], int(chat_id), None)
     row = sales_group.product_row(await get_persona_for_bot(pool, int(bot_id)), p)
-    await bot_api.send_message(http, token, int(chat_id), card_text(p),
-                               reply_markup=bot_markup(p, chat_id, sales_group.main_bot_username(), row))
+    text = card_text(p)
+    d = await bot_api._call(http, token, "sendMessage", chat_id=int(chat_id), text=text, parse_mode="HTML",
+                            reply_markup=bot_markup(p, chat_id, sales_group.main_bot_username(), row)) or {}
+    mid = (d.get("result") or {}).get("message_id") if d.get("ok") else None
+    if mid:
+        await remember_bot_card(pool, int(bot_id), int(chat_id), int(mid), p, text)
     return True
+
+
+async def remember_bot_card(pool, bot_id: int, chat_id: int, message_id: int, p: dict, text: str) -> None:
+    """Запомнить карточку в личке, чтобы цена на ней обновлялась (план CRM, 4.1).
+    Хранится последняя карточка товара в чате: старую больше не правим."""
+    try:
+        async with pool.acquire() as con:
+            async with con.transaction():
+                await con.execute("DELETE FROM sales_bot_cards WHERE bot_id=$1 AND chat_id=$2 AND product_id=$3",
+                                  bot_id, chat_id, int(p["id"]))
+                await con.execute(
+                    "INSERT INTO sales_bot_cards(bot_id, chat_id, message_id, product_id, shown) "
+                    "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+                    bot_id, chat_id, message_id, int(p["id"]), text)
+    except Exception:
+        log.warning("sales_showcase: карточка в личке не запомнена", exc_info=True)
 
 
 async def _on_ask(pool, http, token: str, bot_id: int, chat_id: int,
@@ -261,4 +285,51 @@ async def run_sweep(pool, http) -> int:
                                r["inline_message_id"], card_text(p))
         elif "not found" in why or "invalid" in why:
             await pool.execute("DELETE FROM sales_product_cards WHERE inline_message_id=$1", r["inline_message_id"])
+    return n + await _sweep_bot_cards(pool, http, seen, REFRESH_BATCH - n)
+
+
+async def _sweep_bot_cards(pool, http, seen: dict, budget: int) -> int:
+    """Карточки в личке бота-продавца: правит сам бот, своим токеном."""
+    from services import bot_api, sales_group
+    from services.agent_address import _bot_token
+    from services.bot_sales_persona import get_persona_for_bot
+    if budget <= 0:
+        return 0
+    rows = await pool.fetch(
+        "SELECT * FROM sales_bot_cards WHERE created_at > now() - INTERVAL '60 days' ORDER BY bot_id, product_id")
+    tokens: dict[int, Optional[str]] = {}
+    rows_of: dict[tuple[int, int], list] = {}
+    n = 0
+    for r in rows:
+        if r["product_id"] not in seen:
+            seen[r["product_id"]] = await product(pool, r["product_id"])
+        p = seen[r["product_id"]]
+        if not p or int(p["bot_id"]) != int(r["bot_id"]) or card_text(p) == r["shown"]:
+            continue
+        if n >= budget:
+            break
+        if r["bot_id"] not in tokens:
+            tokens[r["bot_id"]] = await _bot_token(pool, r["bot_id"])
+        token = tokens[r["bot_id"]]
+        if not token:
+            continue
+        key = (int(r["bot_id"]), int(p["id"]))
+        if key not in rows_of:
+            rows_of[key] = sales_group.product_row(await get_persona_for_bot(pool, int(r["bot_id"])), p)
+        n += 1
+        try:
+            d = await bot_api._call(
+                http, token, "editMessageText", chat_id=int(r["chat_id"]), message_id=int(r["message_id"]),
+                text=card_text(p), parse_mode="HTML",
+                reply_markup=bot_markup(p, int(r["chat_id"]), sales_group.main_bot_username(), rows_of[key])) or {}
+        except Exception:
+            log.warning("sales_showcase: карточка в личке не обновлена", exc_info=True)
+            continue
+        why = str(d.get("description") or "").lower()
+        where = (r["bot_id"], r["chat_id"], r["message_id"])
+        if d.get("ok") or "not modified" in why:
+            await pool.execute("UPDATE sales_bot_cards SET shown=$4 WHERE bot_id=$1 AND chat_id=$2 AND message_id=$3",
+                               *where, card_text(p))
+        elif "not found" in why or "can't be edited" in why or "blocked" in why or "chat not found" in why:
+            await pool.execute("DELETE FROM sales_bot_cards WHERE bot_id=$1 AND chat_id=$2 AND message_id=$3", *where)
     return n

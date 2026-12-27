@@ -34,6 +34,14 @@
    "kind": "bot_command",
    "title": "/admin_onboarding"
   },
+  "bot_cmd:/adpost": {
+   "kind": "bot_command",
+   "title": "/adpost"
+  },
+  "bot_cmd:/adwords": {
+   "kind": "bot_command",
+   "title": "/adwords"
+  },
   "bot_cmd:/agent": {
    "kind": "bot_command",
    "title": "/agent"
@@ -66,6 +74,10 @@
    "kind": "bot_command",
    "title": "/ask"
   },
+  "bot_cmd:/authors": {
+   "kind": "bot_command",
+   "title": "/authors"
+  },
   "bot_cmd:/backup": {
    "kind": "bot_command",
    "title": "/backup"
@@ -81,6 +93,10 @@
   "bot_cmd:/budget": {
    "kind": "bot_command",
    "title": "/budget"
+  },
+  "bot_cmd:/buy": {
+   "kind": "bot_command",
+   "title": "/buy"
   },
   "bot_cmd:/buyer": {
    "kind": "bot_command",
@@ -234,6 +250,10 @@
    "kind": "bot_command",
    "title": "/menu"
   },
+  "bot_cmd:/morning": {
+   "kind": "bot_command",
+   "title": "/morning"
+  },
   "bot_cmd:/move": {
    "kind": "bot_command",
    "title": "/move"
@@ -289,6 +309,10 @@
   "bot_cmd:/qr": {
    "kind": "bot_command",
    "title": "/qr"
+  },
+  "bot_cmd:/quarter": {
+   "kind": "bot_command",
+   "title": "/quarter"
   },
   "bot_cmd:/queue": {
    "kind": "bot_command",
@@ -461,6 +485,10 @@
   "bot_cmd:/ventures": {
    "kind": "bot_command",
    "title": "/ventures"
+  },
+  "bot_cmd:/verdict": {
+   "kind": "bot_command",
+   "title": "/verdict"
   },
   "bot_cmd:/version": {
    "kind": "bot_command",
@@ -8564,6 +8592,7 @@
    ],
    "api": [
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/sales/autopilot",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
@@ -8588,6 +8617,7 @@
    "api": [
     "/api/miniapp/crm/contacts",
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
     "/api/miniapp/uch/crm/promises",
@@ -8611,6 +8641,7 @@
    "api": [
     "/api/miniapp/cohorts",
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/money_settings",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
@@ -8635,6 +8666,7 @@
    "api": [
     "/api/miniapp/crm/board",
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
     "/api/miniapp/uch/crm/promises",
@@ -8657,6 +8689,7 @@
    ],
    "api": [
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/money_funnel",
     "/api/miniapp/money_funnel/spend",
     "/api/miniapp/uch/contacts",
@@ -9444,6 +9477,7 @@
    ],
    "api": [
     "/api/miniapp/crm/funnel_analytics",
+    "/api/miniapp/crm/tools/offer",
     "/api/miniapp/inbox",
     "/api/miniapp/uch/contacts",
     "/api/miniapp/uch/crm/pipeline",
@@ -10380,6 +10414,19 @@
     "/api/miniapp/swarm"
    ]
   },
+  "tile:Рост продаж": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Рост продаж",
+   "where": "Разделы → Продажи",
+   "purpose": "Вердикт по источнику, цена покупателя, реклама из слов покупателей, оплата авторам и другие счётчики денег",
+   "entry": "openSalesGrowth()",
+   "opener": "openSalesGrowth",
+   "depth": 0,
+   "screens": [
+    "s-salesgrowth"
+   ]
+  },
   "tile:Серверы и прокси": {
    "kind": "catalogue_tile",
    "section": "accounts",
@@ -10693,6 +10740,7 @@
   "openRehab": 0,
   "openResourceActivity": 0,
   "openResourceFarm": 0,
+  "openSalesGrowth": 0,
   "openSalesManager": 0,
   "openScenarios": 0,
   "openSearchHub": 0,

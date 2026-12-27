@@ -720,6 +720,34 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/live_buyer).
     from bot.handlers import live_buyer as live_buyer_handler
     dp.include_router(live_buyer_handler.router)
+    # Вердикт по источнику: /verdict — доливать или остановить
+    # (services/source_verdict).
+    from bot.handlers import source_verdict as source_verdict_handler
+    dp.include_router(source_verdict_handler.router)
+    # Продажи обратно в рекламу: /adpost — отчёт рекламщику
+    # (services/ad_conversions).
+    from bot.handlers import ad_conversions as ad_conversions_handler
+    dp.include_router(ad_conversions_handler.router)
+    # Реклама из слов покупателей: /adwords — объявления из настоящих фраз
+    # (services/ad_words).
+    from bot.handlers import ad_words as ad_words_handler
+    dp.include_router(ad_words_handler.router)
+    # Утренний голос владельца: /morning — спросил голосом, получил цифры
+    # (services/owner_voice).
+    from bot.handlers import owner_voice as owner_voice_handler
+    dp.include_router(owner_voice_handler.router)
+    # Личный закупщик покупателя: /buy — обход опубликованных витрин
+    # (services/buyer_agent).
+    from bot.handlers import buyer_agent as buyer_agent_handler
+    dp.include_router(buyer_agent_handler.router)
+    # Торговый квартал: /quarter — сосед с товаром, которого нет у вас
+    # (services/trade_quarter).
+    from bot.handlers import trade_quarter as trade_quarter_handler
+    dp.include_router(trade_quarter_handler.router)
+    # Оплата авторам за продажу: /authors — кто из авторов принёс продажи
+    # (services/author_payouts).
+    from bot.handlers import author_payouts as author_payouts_handler
+    dp.include_router(author_payouts_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1730,6 +1758,10 @@ async def main() -> None:
         # останется без ответа (services/link_watch).
         from services import link_watch as _link_watch
         _spawn(_resilient("link_watch", _link_watch.run, pool, bot))
+        # Продажи обратно в рекламу: только тем, кто задал адрес отчёта
+        # (services/ad_conversions).
+        from services import ad_conversions as _ad_conversions
+        _spawn(_resilient("ad_conversions", _ad_conversions.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))

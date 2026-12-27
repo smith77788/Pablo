@@ -363,6 +363,7 @@ function crmAct(op, a, b) {
       ${pactsHtml(deal.pacts || [], deal.pactSend, deal.pactWord)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
+      <div id="crmOffer"><button type="button" class="btn btn-s" style="width:100%;min-height:44px;margin-top:10px" onclick="crmAct('offer',this)">📄 Сравнить с чужим КП</button></div>
       ${deal.showcase ? `<button type="button" class="btn btn-s" style="width:100%;min-height:44px;margin-top:10px" onclick="copyText('${escJs(deal.showcase)}')">🛍 Скопировать витрину для клиента</button>` : ''}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
       ${econ(deal.economics)}
@@ -684,6 +685,26 @@ function crmAct(op, a, b) {
   // Что подсказка прочитала, по источникам: основной аккаунт (Хранилище),
   // аккаунты флота (с «Столом лидов») и боты. Ноль — честно сказать, что
   // судили только по карточке.
+  // Разбор чужого КП (services/crm_offer_compare): без ИИ, текст не сохраняется.
+  async function offer(btn) {
+    const text = await askPrompt('Вставьте текст чужого предложения: строки «товар — цена»', {multiline: true});
+    if (!text || !text.trim()) return;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/miniapp/crm/tools/offer', {method: 'POST', body: JSON.stringify({text})});
+      const box = crmEl('crmOffer');
+      if (!box) return;
+      const items = (r.rows || []).map(x =>
+        `<li style="padding:6px 0;border-bottom:1px solid var(--sep)">${esc(x.theirs)}: у них ${esc(exactNum(x.their_price))}` +
+        (x.ours ? `, у нас «${esc(x.ours)}» ${esc(exactNum(x.our_price))} ${x.cheaper ? '✅' : '⚠️'}` : ' · у нас не нашли') + '</li>').join('');
+      box.innerHTML = r.found ? '<ul class="crm-offer" style="list-style:none;padding:0;margin:10px 0 0;font-size:var(--fs-sm)">' + items + '</ul>' +
+        (r.draft ? `<button type="button" class="btn btn-s" style="width:100%;margin-top:8px" onclick="copyText('${escJs(r.draft)}')">📋 Черновик: где мы дешевле</button>` : '')
+        : '<p style="color:var(--hint)">Не нашёл строк «товар — цена». Вставьте список из предложения.</p>';
+    } catch (e) {
+      toast(errRu(e));
+    } finally { btn.disabled = false; }
+  }
+
   function nextReadLine(r) {
     const main = Number(r.vault || 0), fleet = Number(r.fleet || 0) + Number(r.desk || 0),
       bots = Number(r.bot || 0) + Number(r.relay || 0);
@@ -1073,7 +1094,7 @@ function crmAct(op, a, b) {
       return send('/crm', {deal_value:v, currency}, btn, 'Сумма сохранена');
     },
     unremind: btn => send('/crm/reminder', {remind_at: null, text: ''}, btn, 'Напоминание снято'),
-    tools, slice, sort, params, export: exportSlice, more: moreMenu, look, ava, steps, card,
+    tools, slice, sort, params, export: exportSlice, more: moreMenu, look, ava, steps, card, offer,
     active: () => !!st.stage,
   };
 }
