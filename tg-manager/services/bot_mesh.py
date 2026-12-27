@@ -71,12 +71,11 @@ def should_process(env: dict, max_depth: int = 10, max_visits: int = 3, seen_ste
 
 def advance(env: dict) -> dict:
     new_env = dict(env)
+    target = target_of(env)
     new_env["step"] = new_env.get("step", 0) + 1
     new_env["depth"] = new_env.get("depth", 0) + 1
-    target = target_of(env)
     if target:
         new_env.setdefault("trace", []).append(target.get("bot"))
-    
     route = new_env.get("route", [])
     if new_env["step"] >= len(route):
         new_env["status"] = "done"
@@ -111,6 +110,9 @@ def process_incoming(env: dict) -> dict:
         return {"action": "drop", "reason": DROP_NO_ROUTE}
     
     next_env = advance(env)
+    if target_of(next_env) is None and next_env.get("status") == "done":
+        return {"action": "forward", "to_bot": target.get("bot"), "capability": target.get("capability"), "next_env": next_env}
+    
     if is_terminal(next_env):
         return {"action": "terminal", "next_env": next_env}
     
