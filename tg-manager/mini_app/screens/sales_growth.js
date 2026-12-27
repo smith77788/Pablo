@@ -163,6 +163,42 @@ async function growthHours() {
   }
 }
 
+// Цена живого покупателя по каждой ссылке. Расчёт тот же
+// (services/live_buyer): цены нет, пока не внесён расход или пока нет
+// покупателей, и доля оставшихся считается только среди тех, кому уже есть
+// неделя. Ноль вместо «неизвестно» здесь был бы враньём о рекламе.
+async function growthBuyers() {
+  const box = document.getElementById('growthBuyers');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/buyers');
+    const rows = d.links || [];
+    if (!rows.length) {
+      box.innerHTML = '<div class="hint">Ссылок кампаний пока нет — считать '
+        + 'цену покупателя не по чему.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + rows.map(function (r) {
+      const price = (r.per_buyer === null || r.per_buyer === undefined)
+        ? (r.spent_cents ? 'покупателей ещё нет' : 'расход не внесён')
+        : Math.floor(r.per_buyer / 100) + ' ' + esc(r.spent_currency || '') + ' за покупателя';
+      const stay = (r.share === null || r.share === undefined)
+        ? 'неделя ещё не прошла'
+        : Math.round(r.share * 100) + '% остались через ' + num(d.settle_days || 0) + ' дн.';
+      return '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(r.name || 'без названия') + '</div>'
+        + '<div class="row-val" style="white-space:normal">' + esc(price)
+        + '<br>пришло ' + num(r.came || 0) + ', написали ' + num(r.wrote || 0)
+        + ', купили ' + num(r.buyers || 0) + ' · ' + esc(stay)
+        + '</div></div></div>';
+    }).join('') + '</div>';
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthBuyers()')
+      + '<div class="hint">Тот же отчёт есть в боте по команде /buyer.</div>';
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -170,6 +206,7 @@ function openSalesGrowth() {
   growthNumbers();
   growthSources();
   growthHours();
+  growthBuyers();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');
