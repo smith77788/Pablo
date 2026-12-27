@@ -162,6 +162,7 @@ const _UD_SCREENS = {
   // Ждущие ответа: открываем сразу отбор ждущих, а не весь ящик — иначе
   // владелец ищет тех же людей руками.
   deals: () => (typeof openDeals === 'function') && openDeals(),
+  contacts: () => (typeof openContacts === 'function') && openContacts(),
   inbox_waiting: () => (typeof openInboxWaiting === 'function')
     ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
 };

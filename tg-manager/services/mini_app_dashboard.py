@@ -611,6 +611,29 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: deals_stale", exc_info=True)
 
+    async def _blk11(add):
+        # ── Клиенты, которым по их же ритму пора купить снова ────────────────
+        # Самый дешёвый заказ — тот, о котором напомнили вовремя, и этот
+        # расчёт в продукте уже есть (services/crm_repeat), но жил он только
+        # в утреннем плане бота: в приложении владелец о нём не узнавал.
+        # Отсюда НИЧЕГО не уходит клиенту: это напоминание владельцу.
+        try:
+            from services import crm_repeat
+
+            found = await crm_repeat.scan(pool, uid)
+            due = found.get("due") or []
+            if due:
+                first = due[0]
+                add("repeat_due", "medium",
+                    f"Пора напомнить о повторной покупке: {len(due)}",
+                    f"Ближе всех {first.get('name') or 'клиент'} — по его же ритму "
+                    "покупка уже ожидалась. Сообщение отсюда никому не уходит: "
+                    "это напоминание вам.",
+                    len(due),
+                    {"label": "📇 К контактам", "screen": "contacts"})
+        except Exception:
+            log.warning("attention: repeat_due", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -623,7 +646,7 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9, _blk10)
+               _blk9, _blk10, _blk11)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
