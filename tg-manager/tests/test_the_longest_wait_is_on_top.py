@@ -86,3 +86,39 @@ def test_экран_показывает_срез_только_когда_гор
     assert "only_overday" in src and "OVERDAY_HOURS = 24" in src
     crm = (ROOT / "services" / "mini_app_crm.py").read_text(encoding="utf-8")
     assert 'request.query.get("overday")' in crm
+
+
+def test_внутри_переписки_видно_сколько_человек_ждёт():
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def msg(hours_ago, direction):
+        return {"at": now - dt.timedelta(hours=hours_ago), "direction": direction}
+
+    # Последним писал человек — он и ждёт, со СВОЕЙ последней реплики.
+    w = unified_inbox.waiting_for([msg(9, "in"), msg(3, "in")], now=now)
+    assert w and w["hours"] == 3 and w["overday"] is False
+
+    # Последними писали мы: ждать нечего, строки быть не должно.
+    assert unified_inbox.waiting_for([msg(9, "in"), msg(1, "out")], now=now) is None
+    assert unified_inbox.waiting_for([], now=now) is None
+
+    # Дольше суток — то же, что в списке: ровно сутки уже горят.
+    assert unified_inbox.waiting_for([msg(24.001, "in")], now=now)["overday"] is True
+    assert unified_inbox.waiting_for([msg(23.9, "in")], now=now)["overday"] is False
+
+    # Порядок ленты не важен: берём самую позднюю реплику, а не последнюю в списке.
+    late = unified_inbox.waiting_for([msg(2, "in"), msg(30, "in")], now=now)
+    assert late["hours"] == 2
+
+    # Реплика без времени ленту не ломает и ожиданием не считается.
+    assert unified_inbox.waiting_for([{"at": None, "direction": "in"}], now=now) is None
+
+
+def test_экран_переписки_рисует_срок_ожидания():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "_ibWaitLine(d.waiting)" in body, "срок ожидания рисуется над перепиской"
+    assert "Ждёт ответа " in body
+    # Пусто вместо строки, когда ждать нечего: иначе «Ждёт ответа 0 мин».
+    assert "if (!w) return '';" in body
+    src = (ROOT / "services" / "unified_inbox.py").read_text(encoding="utf-8")
+    assert '"waiting": waiting_for(msgs)' in src, "ручка переписки отдаёт срок ожидания"

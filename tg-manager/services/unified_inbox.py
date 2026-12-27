@@ -312,11 +312,39 @@ def overday_only(threads: list[dict], now=None) -> list[dict]:
     Отбор точный, по всем разговорам владельца, а не по загруженной
     странице: иначе «семеро горят» означало бы «семеро среди первой сотни».
     """
-    import datetime as dt
-
-    now = now or dt.datetime.now(dt.timezone.utc)
-    edge = now - dt.timedelta(hours=OVERDAY_HOURS)
+    now = now or datetime.now(timezone.utc)
+    edge = now - timedelta(hours=OVERDAY_HOURS)
     return [t for t in threads if _ts(t["last_at"]) <= edge]
+
+
+def waiting_for(messages: list[dict], now=None) -> dict | None:
+    """Сколько человек ждёт ответа прямо сейчас. ЧИСТАЯ.
+
+    None — ждать нечего: сообщений нет или последним писали МЫ. Иначе
+    {hours, minutes, overday, since}: сколько прошло с его последней реплики.
+
+    Считается по последней реплике ленты, а не по первой непрочитанной: если
+    человек написал трижды, ждёт он с первого сообщения, но отвечать ему всё
+    равно на последнее, и «ждёт 3 часа» про свежую реплику честнее, чем про
+    начало серии.
+    """
+    last = None
+    for m in messages or []:
+        if m.get("at") is None:
+            continue
+        if last is None or _ts(m["at"]) >= _ts(last["at"]):
+            last = m
+    if last is None or (last.get("direction") or "in") != "in":
+        return None
+    at = _ts(last["at"])
+    gap = (now or datetime.now(timezone.utc)) - at
+    secs = max(0, int(gap.total_seconds()))
+    return {
+        "hours": secs // 3600,
+        "minutes": (secs % 3600) // 60,
+        "overday": secs >= OVERDAY_HOURS * 3600,
+        "since": _iso_v(last["at"]),
+    }
 
 
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
@@ -512,6 +540,10 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # сообщения в ленту не попали, и экран обязан это сказать.
         "truncated": any(len(x) >= 200 for x in (fleet, vault, relay))
                      or len(msgs) >= int(limit),
+        # Сколько человек ждёт ответа: в строке списка это видно по значку, а
+        # внутри переписки до сих пор пропадало — оператор открывал забытого
+        # со вчера и не отличал его от написавшего минуту назад.
+        "waiting": waiting_for(msgs),
     }
 
 
