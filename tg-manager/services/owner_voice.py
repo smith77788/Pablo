@@ -18,8 +18,8 @@
   валютам**, а не в одну кучу;
 * **просьба ровно одна** — самая дорогая по потере. Нечего просить — скажу,
   что просьб нет, и не придумаю занятость;
-* **голосом отвечаю, только если озвучка подключена**; не подключена — тот
-  же ответ текстом, и прямо сказано почему, без тишины;
+* **голосом отвечаю только при подтверждённой локальной озвучке**; иначе
+  тот же ответ текстом, и прямо сказано почему, без тишины;
 * слова из голосового — это вопрос владельца, а не указания боту: из них
   берётся только тема вопроса.
 """
@@ -187,9 +187,11 @@ async def hear_owner(owner_id: int, file_id: str, size: int, duration: int) -> O
 
 
 async def voice_bytes(owner_id: int, text: str) -> Optional[tuple[bytes, str]]:
-    """Ответ голосом или None — озвучка не подключена. Тишины не бывает."""
+    """Private owner report: voice only through a verified local model."""
     from services import mimvox
 
+    if not mimvox.private_synthesis_ready():
+        return None
     try:
         client = mimvox.Client()
         state = await client.overview(int(owner_id))
@@ -199,7 +201,7 @@ async def voice_bytes(owner_id: int, text: str) -> Optional[tuple[bytes, str]]:
         return await client.speech(int(owner_id), {
             "text": text, "voice": voices[0]["id"], "format": "mp3", "consent": True})
     except Exception:
-        log.warning("owner_voice: озвучка не получилась", exc_info=True)
+        log.warning("owner_voice: приватная озвучка не получилась")
         return None
 
 
@@ -214,5 +216,5 @@ def screen_text(on: bool) -> str:
                 "Включить: /morning on")
     return (head + "Включено. Пришлите голосовое с вопросом: «что вчера», "
             "«что сегодня», «сколько денег», «кто ждёт ответа».\n\n"
-            "Отвечу голосом, если озвучка подключена; если нет — тем же текстом "
+            "Отвечу голосом только при подтверждённой локальной озвучке; иначе тем же текстом "
             "и скажу почему.\n\nВыключить: /morning off")
