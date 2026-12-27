@@ -303,6 +303,47 @@ async function growthAuthors() {
   }
 }
 
+// Переключатель утреннего голоса. Он жил только в боте командой: владелец,
+// открывший приложение, выключить утреннюю сводку не мог никак. Ключ и
+// функция те же, что у бота, поэтому состояния не разойдутся.
+async function growthMorning() {
+  const box = document.getElementById('growthMorning');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/sales_growth/morning');
+    growthMorningRow(!!d.on);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthMorning()');
+  }
+}
+
+function growthMorningRow(on) {
+  const box = document.getElementById('growthMorning');
+  if (!box) return;
+  box.innerHTML = '<div class="row"><div class="row-body">'
+    + '<div class="row-name">🎙 Утренний голос</div>'
+    + '<div class="row-val" style="white-space:normal">Утром приходят вчерашние '
+    + 'цифры и одна просьба. Голосом, если озвучка подключена, иначе текстом.</div>'
+    + '</div><button class="btn btn-s" onclick="growthMorningSet(' + (on ? 'false' : 'true')
+    + ')">' + (on ? 'Выключить' : 'Включить') + '</button></div>';
+}
+
+async function growthMorningSet(on) {
+  const box = document.getElementById('growthMorning');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/morning',
+      {method: 'POST', body: JSON.stringify({on: !!on})});
+    // Рисуем то, что ответил сервер, а не то, что нажали: иначе экран
+    // показывал бы несделанное.
+    growthMorningRow(!!d.on);
+    toast(d.on ? '✅ Утренний голос включён' : 'Утренний голос выключен');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthMorning()');
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -316,6 +357,7 @@ function openSalesGrowth() {
   growthFold('growthHours');
   growthFold('growthBuyers');
   growthFold('growthAuthors');
+  growthMorning();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');
