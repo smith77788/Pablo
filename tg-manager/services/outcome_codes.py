@@ -29,6 +29,9 @@ class Outcome(NamedTuple):
 
 OK = "ok"
 ALREADY_MEMBER = "already_member"
+# Вступление в закрытый чат по заявке: заявка подана и ждёт администратора.
+# Это не сбой, и повторять нельзя — каждая попытка ещё одна заявка.
+JOIN_REQUESTED = "join_requested"
 NOT_FOUND = "not_found"
 PRIVACY_RESTRICTED = "privacy_restricted"
 TARGET_BANNED = "target_banned"
@@ -62,6 +65,7 @@ ERROR = "error"
 CATALOGUE: tuple[Outcome, ...] = (
     Outcome(OK, "Готово", False),
     Outcome(ALREADY_MEMBER, "Уже в чате", False),
+    Outcome(JOIN_REQUESTED, "Заявка подана, ждёт одобрения администратора", False),
     Outcome(NOT_FOUND, "Не найден", False),
     Outcome(PRIVACY_RESTRICTED, "Закрыл приглашения в настройках", False),
     Outcome(TARGET_BANNED, "Заблокирован в чате", False),
@@ -99,6 +103,7 @@ RETRYABLE: tuple[str, ...] = tuple(o.code for o in CATALOGUE if o.retryable)
 # не нужен, а подклассы с другими именами ловит проход по MRO.
 _ERROR_NAMES: dict[str, str] = {
     "UserAlreadyParticipantError": ALREADY_MEMBER,
+    "InviteRequestSentError": JOIN_REQUESTED,
     "UsernameNotOccupiedError": NOT_FOUND,
     "UsernameInvalidError": NOT_FOUND,
     "PeerIdInvalidError": NOT_FOUND,
@@ -125,6 +130,7 @@ _ERROR_NAMES: dict[str, str] = {
 # регулярных выражений Python и Postgres (без \d, \b и флагов).
 _MESSAGE_PATTERNS: tuple[tuple[str, str], ...] = (
     ("USER_ALREADY_PARTICIPANT|UserAlreadyParticipant|already a participant", ALREADY_MEMBER),
+    ("INVITE_REQUEST_SENT|InviteRequestSent", JOIN_REQUESTED),
     # «peer flood», «flood wait 30s», «privacy restricted», «not mutual
     # contact», «missing_invitee» — метки самого инвайтера
     # (mass_inviter_engine), а не догадки по тексту: без них отказы массового
