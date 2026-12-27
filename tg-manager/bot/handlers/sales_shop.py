@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import html
-import io
 import logging
 import time
 from typing import Any
@@ -35,10 +34,10 @@ OWNER_TALK_SEC = 15 * 60      # хозяин смотрит свою витри�
 _exams: set[str] = set()      # чей экзамен идёт: второе нажатие не тратит модель ещё раз
 NOT_COMMAND = ~F.text.startswith("/")
 ASK_SOURCE = (
-    "🏪 <b>Магазин за минуту</b>\n\nПришлите одно из трёх:\n"
+    "🏪 <b>Магазин за минуту</b>\n\nПришлите:\n"
     "• ссылку на свой открытый канал, например @moy_kanal;\n"
-    "• прайс текстом, каждая строка — название и цена;\n"
-    "• фото прайса.\n\nСоберу витрину и дам ссылку, по которой покупатели закажут прямо в Telegram. "
+    "• прайс текстом, каждая строка — название и цена.\n\n"
+    "Распознавание фото сейчас недоступно.\n\nСоберу витрину и дам ссылку, по которой покупатели закажут прямо в Telegram. "
     "Свой бот не нужен.")
 
 
@@ -131,23 +130,21 @@ async def on_source(message: Message, bot: Bot, state: FSMContext, pool=None) ->
     channel = shop_svc.channel_of(text) or (getattr(fwd, "username", None) if fwd else None)
     title = f"Магазин {message.from_user.first_name or ''}".strip()[:80]
     if not (channel or message.photo or text):
-        await message.answer("Нужна ссылка на канал, прайс текстом или его фото.", reply_markup=cancel_kb())
+        await message.answer("Нужна ссылка на канал или прайс текстом.", reply_markup=cancel_kb())
         return
     wait = await message.answer("Собираю витрину…")
     try:
         if channel:
             shop = await shop_svc.from_channel(pool, uid, channel)
         elif message.photo:
-            buf = io.BytesIO()
-            await bot.download(message.photo[-1], destination=buf)
-            shop = await shop_svc.from_photo(pool, uid, buf.getvalue(), title)
+            shop_svc.reject_photo_import()
         else:
             shop = await shop_svc.from_text(pool, uid, text, title)
     except shop_svc.ShopError as e:
         await wait.edit_text(f"⚠️ {owner_error(e)}", reply_markup=cancel_kb())
         return
     except Exception:
-        log.exception("sales_shop: магазин не открыт uid=%s", uid)
+        log.warning("sales_shop: магазин не открыт")
         await wait.edit_text("⚠️ Не получилось открыть магазин. Попробуйте ещё раз чуть позже.", reply_markup=cancel_kb())
         return
     await state.clear()
