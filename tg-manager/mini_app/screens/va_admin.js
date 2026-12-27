@@ -585,6 +585,12 @@ function _vaInstallHtml(ch, s) {
         '<div class="field-note">Этот контакт администратор будет указывать в продающих постах.</div></div>' +
       '<div class="field"><label>Постов в день</label><select id="vaPpd">' +
         [1, 2, 3, 4, 5, 6].map(function (n) { return _vaOpt(n, s.posts_per_day || 2, n); }).join('') + '</select></div>' +
+      // Канал другой тематики не должен молча брать бизнес и ссылку общей сети:
+      // включение в сеть — выбор владельца, по умолчанию канал ведётся по своей теме.
+      '<div class="field"><label>Общая стратегия сети</label><select id="vaRole">' +
+        _vaOpt('independent', 'independent', 'Вести по теме этого канала') +
+        _vaOpt('discovery', 'independent', 'Подключить к общей стратегии сети') +
+      '</select><div class="field-note">Действует, только если общая стратегия сети включена. Роль можно сменить позже в настройках канала.</div></div>' +
       '<div class="field-err" id="vaErr"></div>' +
       '<button class="btn btn-p" id="vaInstallBtn" style="width:100%" onclick="vaInstall()">🚀 Поставить администратора</button>' +
     '</div>';
@@ -1052,6 +1058,7 @@ async function vaInstall() {
         project_info: _vaVal('vaProject') || '',
         lead_contact: _vaVal('vaContact') || '',
         posts_per_day: Number(_vaVal('vaPpd') || 2),
+        business: {network_role: _vaVal('vaRole') || 'independent'},
       }),
     }, {button:'vaInstallBtn', submitted, success:'Администратор поставлен: изучает канал'});
 }

@@ -8174,6 +8174,12 @@
    "control": "select",
    "depth": 4
   },
+  "control:vaRole@js:_vaInstallHtml": {
+   "kind": "control",
+   "where": "js:_vaInstallHtml",
+   "control": "select",
+   "depth": 5
+  },
   "control:vaShare": {
    "kind": "control",
    "where": "js:_vaBusinessHtml",

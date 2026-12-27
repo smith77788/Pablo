@@ -80,10 +80,7 @@ def own_topic_settings(current: Optional[dict]) -> dict:
     """
     from services import channel_admin as ca
 
-    business = ca._business_obj(current or {})
-    if business.get("network_role"):
-        return {}
-    return {"business": {**business, "network_role": "independent"}}
+    return ca.with_own_topic({}, current)
 
 
 async def lead(pool, owner_id: int, channel_id: int) -> None:
