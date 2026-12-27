@@ -313,6 +313,22 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/summary", results_summary)
 
 
+def _hours_since(at) -> float | None:
+    """Сколько часов прошло. ЧИСТАЯ. Нет времени — None, а не ноль."""
+    import datetime as dt
+
+    if not at:
+        return None
+    if isinstance(at, str):
+        try:
+            at = dt.datetime.fromisoformat(at)
+        except ValueError:
+            return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - at).total_seconds() / 3600.0
+
+
 async def attention_items(pool, uid: int) -> dict:
     """Список «что требует внимания» владельца — без HTTP.
 
@@ -533,6 +549,68 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: ch_stale", exc_info=True)
 
+    async def _blk9(add):
+        # ── Люди, которые ждут ответа дольше суток ──────────────────────────
+        # Самая дорогая поломка продаж вообще не попадала в «требует
+        # внимания»: упавшая операция попадала, мёртвый прокси попадал, а
+        # покупатель, написавший вчера и не получивший ответа, — нет.
+        # Считаем по тому же единому ящику, что и экран «Входящие», и порог
+        # тот же, что у метки на строке: сутки.
+        try:
+            from services import unified_inbox
+
+            data = await unified_inbox.list_threads(pool, uid, only_waiting=True, limit=1)
+            waiting = int(data.get("waiting") or 0)
+            threads = data.get("threads") or []
+            # Список ждущих отсортирован «дольше всех сверху», поэтому первый
+            # и есть старший. Нет его времени — карточки нет вовсе: пугать
+            # владельца числом без срока нечестно.
+            oldest = (threads[0] or {}).get("last_at") if threads else None
+            hours = _hours_since(oldest)
+            if waiting and hours is not None and hours >= 24:
+                add("inbox_waiting", "high",
+                    f"Ждут ответа: {waiting}",
+                    f"Дольше всех ждёт человек, написавший {int(hours)} ч назад. "
+                    "Отвечать выгоднее по порядку: сверху во «Входящих» "
+                    "стоит именно он.",
+                    waiting,
+                    {"label": "📥 Открыть ждущих", "screen": "inbox_waiting"})
+        except Exception:
+            log.warning("attention: inbox_waiting", exc_info=True)
+
+    async def _blk10(add):
+        # ── Сделки, которые стоят без движения ──────────────────────────────
+        # У продавца деньги теряются не только в чате: сделка, которой никто
+        # не касался две недели, обычно уже мертва, а в воронке она всё ещё
+        # «в работе» и греет прогноз. Две недели — не выдуманный порог, а
+        # две полные недели работы: за это время не случилось НИ ОДНОГО
+        # изменения стадии, суммы или заметки.
+        try:
+            rows = await _safe_fetch(pool,
+                "SELECT COUNT(*) AS n, COALESCE(NULLIF(currency,''),'без валюты') AS cur, "
+                "       SUM(COALESCE(value,0)) AS total, "
+                "       MAX(EXTRACT(EPOCH FROM (now() - updated_at))/86400) AS days "
+                "  FROM crm_deals "
+                " WHERE owner_id=$1 AND stage NOT IN ('won','lost') "
+                "   AND updated_at < now() - INTERVAL '14 days' "
+                " GROUP BY 2 ORDER BY 3 DESC NULLS LAST", uid)
+            if rows:
+                n = sum(int(r["n"] or 0) for r in rows)
+                oldest = max(float(r["days"] or 0) for r in rows)
+                # Суммы — ПО ВАЛЮТАМ, в одну кучу не складываются.
+                money = "; ".join(
+                    f"{int(float(r['total'] or 0))} {r['cur']}"
+                    for r in rows if float(r["total"] or 0) > 0)
+                add("deals_stale", "medium",
+                    f"Сделки без движения: {n}",
+                    f"Старшей {int(oldest)} дн. без единого изменения"
+                    + (f", всего {money}" if money else "")
+                    + ". Они всё ещё числятся в работе и греют прогноз.",
+                    n,
+                    {"label": "🗂 Открыть сделки", "screen": "deals"})
+        except Exception:
+            log.warning("attention: deals_stale", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -544,7 +622,8 @@ async def attention_items(pool, uid: int) -> dict:
             got.append(it)
         return got, _add
 
-    _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8)
+    _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
+               _blk9, _blk10)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
