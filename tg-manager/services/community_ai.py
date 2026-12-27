@@ -363,6 +363,8 @@ async def generate_draft(pool: asyncpg.Pool, com: dict[str, Any], kind: str, *, 
     if not body:
         title, body = (topic or DRAFT_KINDS[kind])[:200], text.strip()
     title = pf.clean_title(title)
+    from services import community_emoji
+    title, body = community_emoji.ensure_emoji(title, body, (sec or {}).get("emoji") or "")
     # Ссылки, кнопки и картинки модели — только на адреса из данных.
     body = pf.keep_known_links(body, {x.get("link") or "" for x in sources} | {u for _t, _w, u in links})
     fact = {}
