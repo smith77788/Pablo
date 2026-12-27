@@ -2890,7 +2890,6 @@
 "test_watchdog_ancestor_receipt_cut_postgres.py": 26.9,
 "test_watchdog_outcome_during_diagnostics.py": 0.0,
 "test_watchdog_sibling_receipt_cut_postgres.py": 53.6,
-"test_wb_chat_stays_deleted.py": 0.4,
 "test_we_learn_whether_the_moved_feature_pointer_helps.py": 0.1,
 "test_webhook_catch_up_is_shown.py": 0.2,
 "test_webhook_retry_all_failed.py": 0.1,
