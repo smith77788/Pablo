@@ -112,6 +112,9 @@ def turn(monkeypatch):
     async def _noop(*a, **k):
         return None
 
+    # This fixture tests pre-existing downstream controls with a fully fake
+    # generator and Telegram client, not production admission.
+    monkeypatch.setattr(cw, "private_generation_block_reason", lambda: "")
     monkeypatch.setattr(cw, "fleet_availability", _avail)
     monkeypatch.setattr(cw, "_write_forbidden_ids", _none_set)
     monkeypatch.setattr(cw, "_warmup_allowed", _true)

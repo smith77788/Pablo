@@ -883,7 +883,7 @@ async function cwDetailLoad(more){
       html+='<div class="sec">Почему молчит сейчас</div>';
       html+='<div style="font-size:var(--fs-sm);line-height:1.6;padding:10px 12px;margin-bottom:10px;border-radius:var(--radius);background:rgba(var(--fg-rgb),.06)">';
       (dg.global||[]).forEach(g=>{ html+=`⚠️ ${esc(g)}<br>`; });
-      html+=`Готовы к ходу: <b>${dg.ready||0}</b> из ${(dg.accounts||[]).length}`;
+      if(dg.accounts?.length&&Number.isInteger(dg.ready)) html+=`Аккаунты без явных помех: <b>${dg.ready}</b> из ${dg.accounts.length}`;
       if(notReady.length) html+='<br>'+notReady.slice(0,12).map(a=>`• ${esc(a.label)} — ${esc(a.reason)}`).join('<br>');
       html+='</div>';
     }

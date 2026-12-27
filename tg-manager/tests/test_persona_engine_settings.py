@@ -109,7 +109,7 @@ def test_judge_picks_and_falls_back(monkeypatch):
     assert best == "один" and info["candidates"] == 1
 
 
-def test_persona_model_goes_first_through_the_gateway(monkeypatch):
+def test_selected_external_persona_model_does_not_override_privacy(monkeypatch):
     from services import ai_claude, ai_gateway, ai_providers
     seen = {}
 
@@ -126,10 +126,8 @@ def test_persona_model_goes_first_through_the_gateway(monkeypatch):
     text, why = _run(cw.generate_reply_detailed(
         "п", [], None, "т", "seed",
         engine={"provider": "groq", "model": "llama-x", "temperature": 1.1, "owner_id": 5}))
-    assert text == "ну норм" and why == ""
-    assert seen["prefer_provider"] == "groq" and seen["prefer_model"] == "llama-x"
-    assert seen["temperature"] == 1.1 and seen["owner_id"] == 5
-    assert seen["task"] == ai_gateway.TASK_CUSTOMER
+    assert text is None and "внешняя передача запрещена" in why
+    assert seen == {}
 
 
 # ── Ход целиком ─────────────────────────────────────────────────────────────
