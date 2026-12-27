@@ -28,3 +28,11 @@ function _admDiscoveryHtml(rep) {
   return _admListHtml(head, top, w => ['«' + esc(w.word) + '»', esc(w.title),
     num(w.owners) + (w.shared ? ' · общее' : '')]);
 }
+
+// Плитки, которые реже всего открывают за 30 дней (services/feature_opens.py).
+function _admRarestHtml(rep) {
+  if (!rep || !rep.total) return '';
+  const head = '🕳 Реже всего открывают · ' + num(rep.active) + ' владельцев открывали плитки за ' + num(rep.days) + ' дней';
+  return _admListHtml(head, rep.rarest || [], f => [esc(f.title), esc(f.where),
+    num(f.owners)]);
+}
