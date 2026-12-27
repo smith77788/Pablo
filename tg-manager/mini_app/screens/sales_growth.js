@@ -52,13 +52,33 @@ async function growthNumbers() {
     const money = Object.keys(y.money || {}).sort()
       .map(function (c) { return Math.floor((y.money[c] || 0) / 100) + ' ' + c; }).join(', ');
     const src = d.sources || {};
+    // «Ждут ответа» — единственное число, с которым можно что-то сделать прямо
+    // сейчас: карточка ведёт во «Входящие», отобранные по ждущим. Остальные
+    // карточки никуда не ведут и кликабельными не притворяются.
+    const waiting = Number(d.waiting || 0);
+    // Куда двинулось число со вчера на позавчера. Решает сервер: позавчера
+    // могло не быть вовсе, и тогда стрелки нет — пустой день не выдаём за
+    // падение, а первый день работы за рост.
+    const ch = d.change || {};
+    const arrow = function (where) {
+      if (where === 'вверх') return ' <span style="color:var(--green)">↑</span>';
+      if (where === 'вниз') return ' <span style="color:var(--danger)">↓</span>';
+      return '';
+    };
+    const moneyWhere = Object.keys(ch.money || {}).map(function (c) {
+      return (ch.money[c] || {}).where; });
+    const moneyArrow = (moneyWhere.length === 1) ? arrow(moneyWhere[0]) : '';
+    const since = ch.known
+      ? 'вчера, позавчера было ' + num(ch.orders_was || 0)
+      : 'вчера, сравнивать не с чем';
     txt('growthKpi',
-      '<div class="kpi-card"><div class="kpi-val">' + num(d.waiting || 0) + '</div>'
-      + '<div class="kpi-lbl">ждут ответа</div></div>'
-      + '<div class="kpi-card"><div class="kpi-val">' + num(y.orders || 0) + '</div>'
-      + '<div class="kpi-lbl">заказов вчера</div></div>'
+      '<div class="kpi-card' + (waiting ? ' tap" onclick="openInboxWaiting()" role="button" tabindex="0"' : '"')
+      + '><div class="kpi-val">' + num(waiting) + '</div>'
+      + '<div class="kpi-lbl">ждут ответа' + (waiting ? ' ›' : '') + '</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val">' + num(y.orders || 0) + arrow(ch.orders) + '</div>'
+      + '<div class="kpi-lbl">заказов ' + esc(since) + '</div></div>'
       + '<div class="kpi-card"><div class="kpi-val" style="font-size:var(--fs-lg)">'
-      + (money ? esc(money) : 'ноль') + '</div><div class="kpi-lbl">денег вчера</div></div>'
+      + (money ? esc(money) : 'ноль') + moneyArrow + '</div><div class="kpi-lbl">денег вчера</div></div>'
       + '<div class="kpi-card"><div class="kpi-val">' + num(src.judged || 0) + ' из '
       + num(src.seen || 0) + '</div><div class="kpi-lbl">источников можно судить</div></div>');
   } catch (e) {
