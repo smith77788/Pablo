@@ -44,7 +44,11 @@ async function loadPromises() {
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/promises' + (_PR_WHO ? '?who=' + _PR_WHO : ''));
+    // Срез всегда в одном и том же месте запроса, даже когда он пустой: путь,
+    // склеенный по условию, нельзя сопоставить с ручкой — ни глазами, ни
+    // храповиком tests/test_a_sent_filter_is_a_read_filter.py. Пустое значение
+    // ручка понимает как «без среза».
+    const d = await api('/api/miniapp/promises?who=' + encodeURIComponent(_PR_WHO));
     const items = d.items || [];
     const chips = '<div style="padding:0 16px 8px">'
       + _prWhoChip('us', '🫱 Наши', _PR_WHO === 'us') + ' '
