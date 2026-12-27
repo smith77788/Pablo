@@ -87,11 +87,51 @@ async function growthNumbers() {
   }
 }
 
+// Сами вердикты по источникам прямо в приложении. Раньше экран говорил
+// «3 из 7 можно судить» и отправлял за списком в бота. Расчёт тот же самый
+// (services/source_verdict), поэтому слова здесь и в боте не разойдутся.
+async function growthSources() {
+  const box = document.getElementById('growthSources');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/sources');
+    const rows = d.sources || [];
+    if (!rows.length) {
+      box.innerHTML = '<div class="hint">По ссылкам кампаний пока никто не '
+        + 'приходил — судить не о чем.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + rows.map(function (r) {
+      const avg = Object.keys(r.average || {}).sort().map(function (c) {
+        return Math.floor((r.average[c] || 0) / 100) + ' ' + c; }).join(', ');
+      // Оговорка про нехватку данных не прячется: вердикта нет — сказано, почему.
+      const why = (r.verdict === 'early')
+        ? 'прошло меньше суток (' + num(r.hours || 0) + ' ч) — сужу через сутки'
+        : (r.verdict === 'thin')
+          ? 'людей мало для вывода: нужно хотя бы ' + num(d.min_people || 0)
+          : (r.verdict === 'wait')
+            ? 'от остальных источников отличается не больше, чем бывает от случайности'
+            : '';
+      return '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(r.label || '') + ' ' + esc(r.name || 'без названия') + '</div>'
+        + '<div class="row-val" style="white-space:normal">пришло ' + num(r.people || 0)
+        + ', написали ' + num(r.replied || 0) + ', купили ' + num(r.buyers || 0)
+        + (avg ? ' · средний заказ ' + esc(avg) : '')
+        + (why ? '<br>' + esc(why) : '') + '</div></div></div>';
+    }).join('') + '</div>';
+  } catch (e) {
+    box.innerHTML = '<div class="hint">Вердикты сейчас не пришли: ' + esc(errRu(e))
+      + '. Тот же отчёт есть в боте по команде /verdict.</div>';
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('growthList', growthRows());
   growthNumbers();
+  growthSources();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');

@@ -122,7 +122,7 @@
   "screens/resource_passport.js": 6367,
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 6675,
-  "screens/sales_growth.js": 2735,
+  "screens/sales_growth.js": 3920,
   "screens/sales_manager.js": 34200,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
@@ -141,5 +141,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1264640
+ "total": 1266688
 }

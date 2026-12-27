@@ -120,3 +120,27 @@ def test_экран_говорит_когда_сравнивать_не_с_че�
     assert "ch.known" in body
     src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
     assert "before_known" in src and "timedelta(days=1)" in src
+
+
+def test_вердикты_по_источникам_видно_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/sources" in body
+    assert "growthSources" in body
+    # Нечего судить — так и сказано, а не пустой список.
+    assert "судить не о чем" in body
+    # Нет ответа — отправляем туда, где тот же отчёт точно есть.
+    assert "/verdict" in body
+    # Оговорки «рано» и «данных мало» не прячутся.
+    assert "сужу через сутки" in body and "людей мало для вывода" in body
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthSources"' in index, "блоку нужно место в разметке экрана"
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/sources" in snapshot
+
+
+def test_подписи_вердиктов_берутся_из_общего_словаря():
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    # Свой список подписей разошёлся бы с ботом на первой же правке.
+    assert "source_verdict._LABEL.get" in src
+    assert "source_verdict.MIN_PEOPLE" in src
+    assert "_get_uid(request)" in src and "Требуется вход" in src
