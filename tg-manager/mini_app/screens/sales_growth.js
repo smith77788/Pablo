@@ -199,14 +199,54 @@ async function growthBuyers() {
   }
 }
 
+// Раздел отчёта: сначала кнопка, по нажатию — сам отчёт. Кнопка говорит, что
+// под ней, а не «подробнее»: иначе непонятно, стоит ли ждать расчёта.
+// Подписи лежат внутри функции: наверху файла они стоили бы байтов при
+// первом открытии приложения, а нужны только на этом экране.
+// Ключи здесь нарочно не совпадают с именами функций: имя функции в ключе
+// объекта разрезатель ленивых кусков считает ссылкой-значением и оставляет
+// всю функцию в странице, то есть в первом открытии приложения у всех.
+function growthFoldLabel(id) {
+  return ({
+    'growthSources': 'Показать вердикты по источникам',
+    'growthHours': 'Показать, где теряются часы',
+    'growthBuyers': 'Показать цену покупателя',
+  })[id] || 'Показать';
+}
+
+function growthFold(id) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  // Признак «уже загружен» живёт на самом блоке, а не в глобальной
+  // переменной: новая переменная наверху файла утянула бы весь модуль в
+  // первое открытие приложения.
+  box.dataset.loaded = '';
+  const label = growthFoldLabel(id);
+  box.innerHTML = '<button class="btn btn-s" style="width:100%" '
+    + 'onclick="growthOpenFold(\'' + id + '\')">' + esc(label) + '</button>';
+}
+
+function growthOpenFold(id) {
+  const box = document.getElementById(id);
+  if (!box || box.dataset.loaded) return;   // уже открыт — второй запрос ни к чему
+  box.dataset.loaded = '1';
+  if (id === 'growthSources') return growthSources();
+  if (id === 'growthHours') return growthHours();
+  if (id === 'growthBuyers') return growthBuyers();
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('growthList', growthRows());
   growthNumbers();
-  growthSources();
-  growthHours();
-  growthBuyers();
+  // Три тяжёлых отчёта (источники, часы, покупатели) считаются по данным за
+  // недели, и раньше все три уходили на сервер при каждом открытии экрана.
+  // Теперь каждый грузится по нажатию: четыре числа сверху приходят сразу,
+  // а отчёт — когда он нужен. Уже загруженный раздел повторно не грузится.
+  growthFold('growthSources');
+  growthFold('growthHours');
+  growthFold('growthBuyers');
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');
