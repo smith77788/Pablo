@@ -43,9 +43,133 @@ function growthRows() {
   }).join('');
 }
 
+async function growthNumbers() {
+  // Числа тех же инструментов, но прямо здесь. Не ответил сервер — строка
+  // честно говорит об этом, а не показывает ноль.
+  try {
+    const d = await api('/api/miniapp/sales_growth/summary');
+    const y = d.yesterday || {};
+    const money = Object.keys(y.money || {}).sort()
+      .map(function (c) { return Math.floor((y.money[c] || 0) / 100) + ' ' + c; }).join(', ');
+    const src = d.sources || {};
+    // «Ждут ответа» — единственное число, с которым можно что-то сделать прямо
+    // сейчас: карточка ведёт во «Входящие», отобранные по ждущим. Остальные
+    // карточки никуда не ведут и кликабельными не притворяются.
+    const waiting = Number(d.waiting || 0);
+    // Куда двинулось число со вчера на позавчера. Решает сервер: позавчера
+    // могло не быть вовсе, и тогда стрелки нет — пустой день не выдаём за
+    // падение, а первый день работы за рост.
+    const ch = d.change || {};
+    const arrow = function (where) {
+      if (where === 'вверх') return ' <span style="color:var(--green)">↑</span>';
+      if (where === 'вниз') return ' <span style="color:var(--danger)">↓</span>';
+      return '';
+    };
+    const moneyWhere = Object.keys(ch.money || {}).map(function (c) {
+      return (ch.money[c] || {}).where; });
+    const moneyArrow = (moneyWhere.length === 1) ? arrow(moneyWhere[0]) : '';
+    const since = ch.known
+      ? 'вчера, позавчера было ' + num(ch.orders_was || 0)
+      : 'вчера, сравнивать не с чем';
+    txt('growthKpi',
+      '<div class="kpi-card' + (waiting ? ' tap" onclick="openInboxWaiting()" role="button" tabindex="0"' : '"')
+      + '><div class="kpi-val">' + num(waiting) + '</div>'
+      + '<div class="kpi-lbl">ждут ответа' + (waiting ? ' ›' : '') + '</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val">' + num(y.orders || 0) + arrow(ch.orders) + '</div>'
+      + '<div class="kpi-lbl">заказов ' + esc(since) + '</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val" style="font-size:var(--fs-lg)">'
+      + (money ? esc(money) : 'ноль') + moneyArrow + '</div><div class="kpi-lbl">денег вчера</div></div>'
+      + '<div class="kpi-card"><div class="kpi-val">' + num(src.judged || 0) + ' из '
+      + num(src.seen || 0) + '</div><div class="kpi-lbl">источников можно судить</div></div>');
+  } catch (e) {
+    txt('growthKpi', '<div class="hint" style="grid-column:1/-1">Цифры сейчас не '
+      + 'пришли: ' + esc(errRu(e)) + '. Сами инструменты ниже работают.</div>');
+  }
+}
+
+// Сами вердикты по источникам прямо в приложении. Раньше экран говорил
+// «3 из 7 можно судить» и отправлял за списком в бота. Расчёт тот же самый
+// (services/source_verdict), поэтому слова здесь и в боте не разойдутся.
+async function growthSources() {
+  const box = document.getElementById('growthSources');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/sources');
+    const rows = d.sources || [];
+    if (!rows.length) {
+      box.innerHTML = '<div class="hint">По ссылкам кампаний пока никто не '
+        + 'приходил — судить не о чем.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + rows.map(function (r) {
+      const avg = Object.keys(r.average || {}).sort().map(function (c) {
+        return Math.floor((r.average[c] || 0) / 100) + ' ' + c; }).join(', ');
+      // Оговорка про нехватку данных не прячется: вердикта нет — сказано, почему.
+      const why = (r.verdict === 'early')
+        ? 'прошло меньше суток (' + num(r.hours || 0) + ' ч) — сужу через сутки'
+        : (r.verdict === 'thin')
+          ? 'людей мало для вывода: нужно хотя бы ' + num(d.min_people || 0)
+          : (r.verdict === 'wait')
+            ? 'от остальных источников отличается не больше, чем бывает от случайности'
+            : '';
+      return '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(r.label || '') + ' ' + esc(r.name || 'без названия') + '</div>'
+        + '<div class="row-val" style="white-space:normal">пришло ' + num(r.people || 0)
+        + ', написали ' + num(r.replied || 0) + ', купили ' + num(r.buyers || 0)
+        + (avg ? ' · средний заказ ' + esc(avg) : '')
+        + (why ? '<br>' + esc(why) : '') + '</div></div></div>';
+    }).join('') + '</div>';
+  } catch (e) {
+    // Из ошибки нужен выход, а не один текст: кнопка «повторить» на том же
+    // вызове, и подсказка, что тот же отчёт есть в боте.
+    box.innerHTML = errHtml(errRu(e), 'growthSources()')
+      + '<div class="hint">Тот же отчёт есть в боте по команде /verdict.</div>';
+  }
+}
+
+// Карта потерь по часам — в приложении. Расчёт тот же (services/hour_map):
+// час без данных не оценивается, мерило — верхняя треть часов, а не один
+// удачный час. Сумма — оценка недобора, и это сказано словом.
+async function growthHours() {
+  const box = document.getElementById('growthHours');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/hours');
+    if (!d.measured) {
+      box.innerHTML = '<div class="hint">Часов с данными пока меньше трёх: '
+        + 'сравнивать не с чем. Час оценивается от ' + num(d.min_dialogs || 0)
+        + ' диалогов.</div>';
+      return;
+    }
+    const top = d.top || [];
+    if (!top.length) {
+      box.innerHTML = '<div class="hint">Часов хуже лучших не нашлось.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + top.map(function (r) {
+      return '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(r.day || '') + ', ' + num(r.hour || 0) + ':00</div>'
+        + '<div class="row-val" style="white-space:normal">диалогов ' + num(r.dialogs || 0)
+        + ', заказов ' + num(r.orders || 0) + ' · недобор около '
+        + num(Math.floor((r.cents || 0) / 100)) + ' ' + esc(r.currency || '')
+        + '</div></div></div>';
+    }).join('') + '</div>'
+      + (d.hint ? '<div class="hint">' + esc(d.hint) + '</div>' : '');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthHours()')
+      + '<div class="hint">Та же карта есть в боте по команде /hours.</div>';
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
+  txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('growthList', growthRows());
+  growthNumbers();
+  growthSources();
+  growthHours();
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');

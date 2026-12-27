@@ -775,8 +775,10 @@ function cbSetWelcome(op, i, k, v) {
   op = op.slice(1);
   if (op === 'fields') { const w = i;
   const steps = w.steps || [], btns = w.buttons || [];
+  const acts = {profile: '👤 профиль', find: '🔎 поиск людей', offer: '📣 предложение', kb: '🧠 база знаний', help: '❓ команды'};
   const opts = (t) => '<option value="">— ссылка —</option>' + _cbSections().map(s =>
-    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('');
+    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('') +
+    Object.keys(acts).map(k => `<option value="do:${k}"${t === 'do:' + k ? ' selected' : ''}>Подсказка: ${acts[k]}</option>`).join('');
   return '<div style="margin-top:8px;font-weight:600">📋 Требования к новичку — выделяются в приветствии</div>' +
     `Заголовок<input class="inp" maxlength="120" value="${esc(w.steps_title || 'Обязательно для новых участников')}" oninput="cbSetWelcome('steps_title', this.value)">` +
     steps.map((t, i) => `<div style="display:flex;gap:6px;align-items:center"><span>${i + 1}.</span>` +
@@ -787,12 +789,12 @@ function cbSetWelcome(op, i, k, v) {
     `<textarea class="inp" rows="2" oninput="cbSetWelcome('footer', this.value)">${esc(w.footer || '')}</textarea>` +
     '<div style="margin-top:8px;font-weight:600">Кнопки под приветствием</div>' +
     btns.map((b, i) => {
-      const sec = String(b.target || '').startsWith('section:');
+      const sec = /^(section|do):/.test(String(b.target || ''));
       return `<div style="border-top:1px solid var(--hint);padding-top:6px;margin-top:6px">Текст<input class="inp" maxlength="40" value="${esc(b.text || '')}" oninput="cbSetWelcome('@btn', ${i}, 'text', this.value)">` +
         `Ведёт в раздел<select class="inp" onchange="cbSetWelcome('@btn', ${i}, 'target', this.value || 'https://')">${opts(b.target)}</select>` +
         (sec ? '' : `Ссылка<input class="inp" value="${esc(b.target || '')}" placeholder="https://…" oninput="cbSetWelcome('@btn', ${i}, 'target', this.value)">`) +
         _cbBtn('🗑 Убрать кнопку', `cbSetWelcome('@btn-', ${i})`, 'sec') + '</div>';
-    }).join('') + (btns.length < 4 ? _cbBtn('➕ Добавить кнопку', "cbSetWelcome('@btn+')", 'sec') : '');
+    }).join('') + (btns.length < 8 ? _cbBtn('➕ Добавить кнопку', "cbSetWelcome('@btn+')", 'sec') : '');
   }
   if (op === 'prev') { const w = i;
   const lines = String(w.text || '').split('\n');

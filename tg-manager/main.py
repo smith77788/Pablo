@@ -833,6 +833,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(community_core_handler.router)
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
+    # Кнопки-действия под приветствием сообщества («Мой профиль», «Найти…»).
+    from bot.handlers import community_welcome_actions as community_welcome_actions_handler
+    dp.include_router(community_welcome_actions_handler.router)
     dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).

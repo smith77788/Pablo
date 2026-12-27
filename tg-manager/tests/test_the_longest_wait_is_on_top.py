@@ -1,0 +1,61 @@
+"""Под вкладкой «Ждут ответа» сверху тот, кто ждёт ДОЛЬШЕ всех.
+
+Общий список входящих сортируется «самые свежие сверху», и срез ждущих
+наследовал этот порядок: написавший минуту назад оказывался первым, а
+забытый со вчера — в самом низу страницы из ста разговоров. Теряют как раз
+тех, кто внизу, поэтому порядок среза перевёрнут, а экран говорит об этом
+словом.
+"""
+import datetime as dt
+from pathlib import Path
+
+from services import unified_inbox
+
+ROOT = Path(__file__).resolve().parents[1]
+SCREEN = ROOT / "mini_app" / "screens" / "crm_inbox.js"
+
+
+def _t(peer: int, hours_ago: float, waiting: bool = True) -> dict:
+    at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)
+    return {"peer_user_id": peer, "last_at": at, "waiting": waiting,
+            "channels": [], "unread": 0, "total": 1, "last_text": ""}
+
+
+def test_дольше_всех_ждущий_сверху():
+    rows = [_t(1, 0.1), _t(2, 30), _t(3, 5)]
+    order = [t["peer_user_id"] for t in unified_inbox.by_longest_wait(rows)]
+    assert order == [2, 3, 1], "забытый со вчера должен быть первым, а не последним"
+    # Исходный список не переставляется на месте: вызов ЧИСТЫЙ.
+    assert [t["peer_user_id"] for t in rows] == [1, 2, 3]
+
+
+def test_срез_ждущих_переворачивает_общий_порядок():
+    fleet = [
+        {"peer_user_id": 1, "peer_name": "Свежий", "account_id": 7,
+         "last_at": dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5),
+         "last_text": "привет", "unread": 1, "total": 1, "last_direction": "in"},
+        {"peer_user_id": 2, "peer_name": "Забытый", "account_id": 7,
+         "last_at": dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=30),
+         "last_text": "сколько стоит", "unread": 1, "total": 1, "last_direction": "in"},
+    ]
+    everyone = unified_inbox.merge_threads(fleet=fleet)
+    waiting = unified_inbox.merge_threads(fleet=fleet, only_waiting=True)
+    assert [t["peer_user_id"] for t in everyone] == [1, 2], "общий список — свежие сверху"
+    assert [t["peer_user_id"] for t in waiting] == [2, 1], "срез ждущих — дольше всех сверху"
+
+
+def test_экран_говорит_про_порядок_и_метит_забытых():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "Сверху тот, кто ждёт дольше всех." in body, "порядок надо сказать словом"
+    assert "_ibOverday" in body and "24 * 3600 * 1000" in body, "сутки ожидания — отдельная метка"
+    assert "🔥" in body
+
+
+def test_подпись_плитки_говорит_про_старшего():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "_ibWaitingBadge" in body, "подпись плитки считается отдельной функцией"
+    # Нет времени старшего — приписки нет вовсе, а не «старший неизвестно когда».
+    assert "if (!at || (Date.now() - at) < 24 * 3600 * 1000) return out;" in body
+    assert "' · старший '" in body
+    # Запрос за ждущими берёт одного, и это именно старший — иначе подпись врёт.
+    assert "/api/miniapp/inbox?waiting=1&limit=1" in body

@@ -7381,7 +7381,12 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-title">📈 Рост продаж</div>
   </div>
   <div class="sub-sb">
-    <div class="hint" style="padding:8px 16px 4px" id="growthNote"></div>
+    <div id="growthKpi" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
+      <div class="sec">Вердикты по источникам</div>
+      <div id="growthSources" style="padding:0 16px 12px"></div>
+      <div class="sec">Где теряются часы</div>
+      <div id="growthHours" style="padding:0 16px 12px"></div>
+    <div class="hint" style="padding:0 16px 4px" id="growthNote"></div>
     <div class="lst" id="growthList"></div>
   </div>
 </div>
@@ -13319,6 +13324,7 @@ function trackUsage(onclick, label, icon) {
   m[onclick] = e;
   _freqSave(m);
   if (typeof discoveryResolve === 'function') discoveryResolve(onclick);
+  if (typeof featureOpened === 'function') featureOpened(onclick);
 }
 // «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
