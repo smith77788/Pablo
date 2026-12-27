@@ -53,3 +53,78 @@ def test_one_broken_community_does_not_stop_the_rest(monkeypatch, caplog):
     assert done == [2, 3], "сообщества после сломанного тоже пересобраны"
     assert n["communities"] == 2 and n["failed"] == 1
     assert any("сообщество 1" in r.getMessage() for r in caplog.records)
+
+
+# ── Заявки и компании: та же беда, другой вход ───────────────────────────────
+# Заголовок заявки биржи или название компании тоже бывают из одних эмодзи
+# («🔥🔥🔥», «⭐️»). upsert_entity отказывал «Пустое название», и пересборка
+# графа всего сообщества обрывалась на этой записи при каждом такте: заявки
+# после неё в граф не попадали никогда.
+
+class _Conn:
+    def __init__(self):
+        self.titles = []
+
+    async def fetchval(self, sql, *a):
+        if "INSERT INTO cb_entities" in sql:
+            self.titles.append(a[2])
+            assert cg.norm(a[2]), "в граф уходит только название с ключом"
+            return 10 + len(self.titles)
+        return None
+
+    async def execute(self, sql, *a):
+        return "OK"
+
+
+class _Acquire:
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def __aenter__(self):
+        return self.conn
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _RowPool:
+    def __init__(self, row):
+        self.row, self.conn = row, _Conn()
+
+    async def fetchrow(self, sql, *a):
+        return self.row
+
+    def acquire(self):
+        return _Acquire(self.conn)
+
+
+def _run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+def test_emoji_only_listing_title_takes_the_body_line():
+    pool = _RowPool({"id": 5, "community_id": 1, "kind": "offer", "status": "published",
+                     "title": "🔥🔥🔥", "body": "⭐️\nНастройка рекламы в Telegram", "author_user_id": None})
+    assert _run(cg.sync_listing(pool, 1, 5))
+    assert pool.conn.titles == ["Настройка рекламы в Telegram"]
+
+
+def test_emoji_only_listing_without_text_gets_a_numbered_name():
+    pool = _RowPool({"id": 6, "community_id": 1, "kind": "request", "status": "approved",
+                     "title": "🚀", "body": "", "author_user_id": None})
+    assert _run(cg.sync_listing(pool, 1, 6))
+    assert pool.conn.titles == ["Публикация 6"]
+
+
+def test_emoji_only_company_name_gets_a_numbered_name():
+    pool = _RowPool({"id": 9, "community_id": 1, "name": "⭐️⭐️", "description": "", "category": "",
+                     "website": "", "verified": False, "contact_user_id": None})
+    assert _run(cg.sync_company(pool, 1, 9))
+    assert pool.conn.titles == ["Компания 9"]
+
+
+def test_real_listing_title_is_kept():
+    pool = _RowPool({"id": 7, "community_id": 1, "kind": "offer", "status": "published",
+                     "title": "Дизайн логотипов 🔥", "body": "", "author_user_id": None})
+    _run(cg.sync_listing(pool, 1, 7))
+    assert pool.conn.titles == ["Дизайн логотипов 🔥"]

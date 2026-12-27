@@ -171,6 +171,20 @@ def _member_title(m: dict[str, Any]) -> str:
     return f"Участник {m.get('tg_user_id')}"[:MAX_TITLE]
 
 
+def _keyed_title(*candidates: str, fallback: str) -> str:
+    """Первое название с непустым ключом norm(), иначе запасное. ЧИСТАЯ.
+
+    Заголовок заявки или название компании из одних эмодзи («🔥🔥🔥», «⭐️»)
+    даёт пустой ключ, и upsert_entity отказывает «Пустое название». Такой
+    отказ обрывал пересборку графа всего сообщества каждые 10 минут — как
+    раньше имя участника (см. _member_title)."""
+    for cand in candidates:
+        cand = (cand or "").strip()
+        if norm(cand):
+            return cand[:MAX_TITLE]
+    return fallback[:MAX_TITLE]
+
+
 async def sync_member(pool: asyncpg.Pool, community_id: int, tg_user_id: int) -> Optional[int]:
     """Перенести профиль участника в граф. Идемпотентно.
 
@@ -254,7 +268,8 @@ async def sync_company(pool: asyncpg.Pool, community_id: int, company_id: int) -
         return None
     async with pool.acquire() as conn:
         eid = await upsert_entity(
-            conn, community_id, "company", c["name"], description=c["description"] or "",
+            conn, community_id, "company", _keyed_title(c["name"], fallback=f"Компания {c['id']}"),
+            description=c["description"] or "",
             attrs={"category": c["category"] or "", "website": c["website"] or ""},
             company_id=c["id"], visibility="public",
             provenance="verified" if c["verified"] else "declared")
@@ -285,7 +300,9 @@ async def sync_listing(pool: asyncpg.Pool, community_id: int, listing_id: int) -
             await conn.execute("UPDATE cb_entities SET status='archived', updated_at=now() "
                                "WHERE community_id=$1 AND listing_id=$2", community_id, listing_id)
             return None
-        eid = await upsert_entity(conn, community_id, kind, l["title"], owner_tg_user_id=l["author_user_id"],
+        title = _keyed_title(l["title"], *(l["body"] or "").splitlines()[:3],
+                             fallback=f"Публикация {l['id']}")
+        eid = await upsert_entity(conn, community_id, kind, title, owner_tg_user_id=l["author_user_id"],
                                   description=(l["body"] or "")[:2000], listing_id=l["id"],
                                   attrs={"listing_kind": l["kind"]}, visibility="members")
         if l["author_user_id"]:
