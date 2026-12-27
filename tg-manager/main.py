@@ -740,6 +740,14 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/buyer_agent).
     from bot.handlers import buyer_agent as buyer_agent_handler
     dp.include_router(buyer_agent_handler.router)
+    # Торговый квартал: /quarter — сосед с товаром, которого нет у вас
+    # (services/trade_quarter).
+    from bot.handlers import trade_quarter as trade_quarter_handler
+    dp.include_router(trade_quarter_handler.router)
+    # Оплата авторам за продажу: /authors — кто из авторов принёс продажи
+    # (services/author_payouts).
+    from bot.handlers import author_payouts as author_payouts_handler
+    dp.include_router(author_payouts_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

@@ -31,6 +31,7 @@ let dealHistory = [{to_stage:'lead',changed_at:'2026-12-02T00:00:00Z'}];
 let failSave = true, cardView = null;
 const listRequests = [];
 let ticketPause, ticketRequests = 0;
+const authAttempts = [];
 let pauseSettings, settingsReads = 0, denyEffect = false;
 const effectText = "Синтетический результат сравнения CRM";
 const settingsWrites = [];
@@ -42,7 +43,13 @@ const server = http.createServer(async (req, res) => {
     let body = { items: [], rows: [], stats: {}, ok: true };
     let status = 200;
     if (url.pathname === '/api/miniapp/auth') {
-      body = {token:'fixture-bearer'};
+      let raw = '';
+      for await (const part of req) raw += part;
+      const proof = JSON.parse(raw).initData;
+      const accepted = proof === 'stub';
+      authAttempts.push({proof, accepted});
+      if (accepted) body = {token:'fixture-bearer'};
+      else { status = 401; body = {error:'Синтетическая подпись недействительна'}; }
     } else if (url.pathname === '/api/miniapp/crm/contacts') {
       const q = url.searchParams.get('q');
       const facets = url.searchParams.get('facets');
@@ -75,10 +82,22 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
       body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
     } else if (url.pathname === '/api/miniapp/url_ticket') {
-      ticketRequests++;
-      const pause = ticketPause;
-      if (pause) { pause.started(); await pause.done; }
+      let raw = '';
+      for await (const part of req) raw += part;
+      const purpose = JSON.parse(raw).path;
+      // A background stream ticket is not an export request and must not
+      // satisfy a test's intentionally held export request.
+      if (purpose === '/api/miniapp/uch/export/csv') {
+        ticketRequests++;
+        const pause = ticketPause;
+        if (pause) { pause.started(); await pause.done; }
+      }
       body = {ticket:'fixture-ticket'};
+    } else if (url.pathname === '/api/miniapp/events') {
+      // Keep the unrelated signed SSE connection realistic and open.
+      res.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+      res.write(': synthetic stream\n\n');
+      return;
     } else if (url.pathname === crmPath && req.method === 'GET') {
       cardView = url.searchParams.get('view');
       body = { contact };
@@ -308,6 +327,15 @@ try {
       ticketPause = null;
     }
   }
+  // SSE retry may renew in the background. Exercise the same real auth path
+  // explicitly: this proof must remain unaccepted before testing the action.
+  assert.equal(await page.evaluate(async () => {
+    await _reAuthInFlight;
+    await _reAuth();
+    return _deviceProof === _editorProof();
+  }), false, 'fixture accepted an intentionally unaccepted proof');
+  assert.ok(authAttempts.some(a => a.proof === 'other-test-proof' && !a.accepted),
+    'the replacement proof was not exercised against the fixture auth endpoint');
   const beforeMismatch = ticketRequests;
   await page.evaluate(() => {
     window.fixtureExportUrl = null;
