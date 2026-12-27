@@ -17,7 +17,7 @@
 """
 from aiohttp import web
 
-from services import hour_map, live_buyer, owner_voice, source_verdict
+from services import author_payouts, hour_map, live_buyer, owner_voice, source_verdict
 
 
 UP = "вверх"
@@ -174,7 +174,70 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         return _json_resp({"links": out, "settle_days": live_buyer.SETTLE_DAYS})
 
+    async def growth_authors(request):
+        """Что принёс каждый автор по своей ссылке — в приложении.
+
+        Тот же расчёт, services/author_payouts: без ставки выплаты не
+        считаются вовсе, и ставка в чужой валюте не пересчитывается по курсу.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        rate = await author_payouts.rate_of(pool, int(uid))
+        authors = await author_payouts.by_author(pool, int(uid))
+        out = []
+        for item in authors[: author_payouts.SHOW]:
+            money = dict(item.get("money") or {})
+            payouts = {}
+            for code, cents in money.items():
+                # None — не ноль: ставки нет или она в другой валюте.
+                payouts[code] = author_payouts.payout_of(
+                    rate, int(item.get("orders") or 0), int(cents), code)
+            out.append({
+                "name": item.get("name") or "",
+                "param": item.get("param") or "",
+                "people": int(item.get("people") or 0),
+                "orders": int(item.get("orders") or 0),
+                "money": money,
+                "payouts": payouts,
+            })
+        return _json_resp({
+            "authors": out,
+            "rate": author_payouts.rate_text(rate),
+            "has_rate": rate is not None,
+            "days": author_payouts.DAYS,
+        })
+
+    async def morning_state(request):
+        """Включён ли утренний голос — тем же ключом, что у бота."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        return _json_resp({"on": await owner_voice.enabled(pool, int(uid))})
+
+    async def morning_switch(request):
+        """Включить или выключить утренний голос из приложения.
+
+        Раньше этот переключатель жил только в боте командой, и владелец,
+        открывший приложение, выключить утреннюю сводку не мог никак.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        want = bool(body.get("on"))
+        # Переключатель общий с ботом: один ключ, одна функция, разойтись
+        # состояниям неоткуда.
+        await owner_voice.switch(pool, int(uid), want)
+        return _json_resp({"on": await owner_voice.enabled(pool, int(uid))})
+
     app.router.add_get("/api/miniapp/sales_growth/summary", growth_summary)
+    app.router.add_get("/api/miniapp/sales_growth/morning", morning_state)
+    app.router.add_post("/api/miniapp/sales_growth/morning", morning_switch)
+    app.router.add_get("/api/miniapp/sales_growth/authors", growth_authors)
     app.router.add_get("/api/miniapp/sales_growth/buyers", growth_buyers)
     app.router.add_get("/api/miniapp/sales_growth/hours", growth_hours)
     app.router.add_get("/api/miniapp/sales_growth/sources", growth_sources)

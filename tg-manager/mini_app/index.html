@@ -7388,6 +7388,9 @@ textarea.ff-control{resize:vertical}
       <div id="growthHours" style="padding:0 16px 12px"></div>
       <div class="sec">Цена живого покупателя</div>
       <div id="growthBuyers" style="padding:0 16px 12px"></div>
+      <div class="sec">Что принесли авторы</div>
+      <div id="growthAuthors" style="padding:0 16px 12px"></div>
+      <div id="growthMorning" style="padding:0 16px 12px"></div>
     <div class="hint" style="padding:0 16px 4px" id="growthNote"></div>
     <div class="lst" id="growthList"></div>
   </div>
@@ -13879,12 +13882,13 @@ function _chInvalidate() {
   CH_LOADING = false;
   CH_OFFSET = 0;
   CH_TOTAL = 0;
+  CH_COUNTS = null;
   CUR_CHANNELS = [];
   CH_SEL.clear();
   CH_SELECTION_REV++;
   delete FX_LAST.channels;
   updateChSelBar();
-  txt('ch-cnt', '');
+  txt('ch-cnt', ''); txt('chBlocks', '');
   txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
   txt('chLoadMore', '');
   renderChFilterChips();

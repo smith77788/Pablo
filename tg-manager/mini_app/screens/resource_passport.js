@@ -165,7 +165,11 @@ function _rlBuild() {
   }
   const _rlPath=tail=>'/api/miniapp/lifecycle/resources/'+RL_REF.join('/')+(tail||'');
   function rlCard() {
-    return _rlLoad('s-rl-card',_rlPath(),"rlDo('rlCard')",d=>{ RL_CARD=d.passport; RL_FIELDS=d.fields; return _rlCardHtml(RL_CARD); });
+    return _rlLoad('s-rl-card',_rlPath(),"rlDo('rlCard')",d=>{
+      const p=d?.passport;
+      if (d?.ok!==true||p?.origin!==RL_REF[0]||p.ref!==RL_REF[1]||p.key!==RL_REF.join(':')) throw Error();
+      RL_CARD=p; RL_FIELDS=d.fields; return _rlCardHtml(p);
+    });
   }
   function _rlCardHtml(p) {
     const a=p.assessment, open=a.requirements.filter(r=>r.ok!==true), fix=open.filter(r=>r.fix==='repair');

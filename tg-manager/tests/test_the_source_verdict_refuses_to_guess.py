@@ -167,3 +167,57 @@ def test_вердикт_считается_по_настоящим_перехо�
                            - dt.timedelta(days=3)))
     assert {r["verdict"] for r in fresh} == {sv.EARLY}, (
         "в первые сутки после перехода вердикта нет")
+
+
+def test_диалог_другого_владельца_не_считается_ответом(pool):
+    """Старая строка с тем же bot/customer не даёт читать чужой итог."""
+    async def scenario():
+        owner, foreign_owner = OWNER + 101, OWNER + 102
+        bot_id = BOT_ID + 101
+        own_customer, stale_customer, silent_customer = 7_932_101, 7_932_102, 7_932_103
+        async with pool.acquire() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            try:
+                await conn.execute(
+                    "INSERT INTO managed_bots(bot_id, added_by, token, username, is_active)"
+                    " VALUES($1,$2,$3,'sv_owner_fixture',TRUE)",
+                    bot_id, owner, f"1:sv-owner-fixture-{bot_id}")
+                link = await conn.fetchval(
+                    "INSERT INTO bot_deep_links(bot_id, name, start_param)"
+                    " VALUES($1,'Синтетический источник','fixture') RETURNING id", bot_id)
+                for uid in (own_customer, stale_customer, silent_customer):
+                    await conn.execute(
+                        "INSERT INTO deep_link_visits(link_id, user_id, visited_at)"
+                        " VALUES($1,$2,NOW()-INTERVAL '3 days')", link, uid)
+                await conn.execute(
+                    "INSERT INTO bot_sales_dialogs(owner_id,bot_id,customer_chat_id,msg_count)"
+                    " VALUES($1,$2,$3,3),($1,$2,$4,0)",
+                    owner, bot_id, own_customer, silent_customer)
+                # Свои заказы остаются в отчёте, даже если у второго клиента
+                # нет своего диалога; чужой заказ не должен менять итог.
+                await conn.execute(
+                    "INSERT INTO bot_sales_orders(owner_id,bot_id,customer_chat_id,"
+                    " total_cents,currency,status)"
+                    " VALUES($1,$3,$4,12000,'UAH','done'),"
+                    " ($1,$3,$5,4000,'USD','done'),($2,$3,$6,99999,'UAH','done')",
+                    owner, foreign_owner, bot_id, own_customer, stale_customer, silent_customer)
+                before = (await sv.report(conn, owner))[0]
+                assert before["people"] == 3 and before["replied"] == 1
+                assert before["buyers"] == 2 and before["average"] == {"UAH": 12000, "USD": 4000}
+                # Миграция v204 допускает такую строку: bot/customer уникальны,
+                # но owner_id не связан с текущим владельцем бота.
+                await conn.execute(
+                    "INSERT INTO bot_sales_dialogs(owner_id,bot_id,customer_chat_id,msg_count)"
+                    " VALUES($1,$2,$3,9)", foreign_owner, bot_id, stale_customer)
+                after = (await sv.report(conn, owner))[0]
+                assert after["people"] == before["people"]
+                assert after["buyers"] == before["buyers"]
+                assert after["average"] == before["average"]
+                assert after["replied"] == before["replied"]
+                assert after["verdict"] == before["verdict"]
+                assert await sv.report(conn, foreign_owner) == []
+            finally:
+                await tx.rollback()
+
+    _run(scenario())

@@ -30,7 +30,7 @@ const FIELDS=[field('topic','Тема','text'),field('public','Публичны�
 const setting=(key,label,text,value)=>({field:key,label,text,value,layer:'Профиль',own:false,editable:true,shadowed:[],since:null});
 
 function backend() {
-  const s={writes:[],reads:[],topic:'космос',rev:4,request:null,conflict:false,
+  const s={writes:[],reads:[],passportFault:null,topic:'космос',rev:4,request:null,conflict:false,
     draft:{id:'5',ref:'1',resource:EVIL,status:'draft',status_label:'Черновик',version:1,body:'Текст о телескопах',proofs:{}}};
   const item=(ref,title,verdict,first)=>({key:'farm:'+ref,origin:'farm',ref,kind:'channel',title,verdict,label:VERDICTS[verdict],met:4,of:5,first});
   const draft=()=>({...s.draft,editable:s.draft.status==='draft',purpose:'Публикации',topic:s.topic,language:'Русский',
@@ -52,12 +52,15 @@ function backend() {
       case 'overview': return {ok:true,origin:'farm',origins:ORIGINS,labels:VERDICTS,total:90,shown:2,counts:{ready:0,not_ready:1,unknown:1},
         causes:[{title:'Название не совпадает',why:EVIL,severity:'not_ready',resources:['farm:1']}],single_points:[{account:7,resources:['farm:1']}],
         items:[item('1',EVIL,'not_ready','Название: не то'),item('2',LONG,'unknown','Нет сверки')]};
-      case 'resources/farm/1': return {ok:true,fields:FIELDS,passport:{key:'farm:1',origin:'farm',origin_label:'Ферма',ref:'1',kind:'channel',
+      case 'resources/channel/1':
+      case 'resources/farm/1': { const receipt={ok:true,fields:FIELDS,passport:{key:'farm:1',origin:'farm',origin_label:'Ферма',ref:'1',kind:'channel',
         title:EVIL,address:'@space',status_label:'Отлёживается',created_at:AT,can_verify:true,can_repair:true,rev:s.rev,conflicts:[],events:[],
         assessment:{verdict:'not_ready',label:VERDICTS.not_ready,met:4,total:5,probes:[],requirements:[{key:'title',title:'Название',ok:false,why:'Задано другое',fix:'repair'}]},
         facts:[{field:'title',label:'Название',state:'confirmed',state_label:'Подтверждено',reason:'',want:EVIL,have:LONG,matches:false,source:'Telegram',at:AT}],
         config:[setting('topic','Тема',s.topic,s.topic),setting('public','Публичный адрес','да',true)],
         requests:s.request?[s.request]:[],revisions:[{rev:s.rev,note:'Правка',at:AT,changes:[]}]}};
+        if (at==='lifecycle/resources/channel/1') Object.assign(receipt.passport,{key:'channel:1',origin:'channel',origin_label:'Каналы и чаты'});
+        return s.passportFault?s.passportFault(receipt):receipt; }
       case 'resources/farm/1/settings': s.topic=body.changes.topic; s.rev++; return {ok:true,rev:s.rev};
       case 'resources/farm/1/repair': s.request={id:'9',kind:'repair',status:'pending',note:'',at:AT}; return {ok:true,queued:true,started:true};
       case 'verify': return {ok:true,queued:1,asked:1,started:false};
@@ -243,5 +246,32 @@ test('ответ прежнего владельца не попадает на 
   await p.evaluate(()=>{ TK='другой владелец'; release(); });
   await p.waitForTimeout(300);
   assert.equal(await p.locator('#rl-list').count(),0);
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px passport receipt must match selected resource',async t=>{
+  const {p,s,fits,clean}=await open(t,width), card=p.locator('#s-rl-card-body');
+  const bad=[
+    d=>({...d,passport:{...d.passport,ref:'2',key:'channel:2',title:'WRONG_REF'}}),
+    d=>({...d,passport:{...d.passport,origin:'farm',key:'farm:1',title:'WRONG_ORIGIN'}}),
+    d=>({...d,passport:{...d.passport,key:'channel:2',title:'WRONG_KEY'}}),
+    d=>({...d,ok:false,passport:{...d.passport,title:'UNCONFIRMED'}}),
+  ];
+  for (const fault of bad) {
+    s.passportFault=fault;
+    await p.evaluate(()=>openResourcePassport('channel','1'));
+    await card.getByText(/Повторить|WRONG_|UNCONFIRMED/).first().waitFor();
+    assert.doesNotMatch(await card.innerText(),/WRONG_|UNCONFIRMED/);
+    assert.equal(await card.locator('.rl-row').count(),0);
+    assert.equal(await card.getByRole('button',{name:'Сверить с Telegram'}).count(),0);
+    await fits();
+    s.passportFault=null;
+    await card.getByText(/Повторить/).click();
+    await card.getByText('Не совпадает с заданным',{exact:true}).waitFor();
+    await card.getByRole('button',{name:'Сверить с Telegram'}).waitFor();
+    await fits();
+  }
+  assert.deepEqual(s.writes,[]);
+  assert.equal(s.reads.filter(r=>r[0]==='resources/channel/1').length,8);
   await clean();
 });
