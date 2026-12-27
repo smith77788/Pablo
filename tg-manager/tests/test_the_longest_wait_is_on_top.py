@@ -59,3 +59,30 @@ def test_подпись_плитки_говорит_про_старшего():
     assert "' · старший '" in body
     # Запрос за ждущими берёт одного, и это именно старший — иначе подпись врёт.
     assert "/api/miniapp/inbox?waiting=1&limit=1" in body
+
+
+def test_срез_дольше_суток_точный_а_не_по_странице():
+    now = dt.datetime.now(dt.timezone.utc)
+    rows = [_t(1, 0.5), _t(2, 25), _t(3, 48)]
+    hot = unified_inbox.overday_only(rows, now=now)
+    assert [t["peer_user_id"] for t in hot] == [2, 3], "сутки считаются от времени письма"
+    # Ровно сутки — уже «дольше суток»: граница не теряет человека.
+    assert unified_inbox.overday_only([_t(4, 24.001)], now=now)
+    assert not unified_inbox.overday_only([_t(5, 23.9)], now=now)
+    # Вызов чистый: исходный список не трогаем.
+    assert len(rows) == 3
+
+
+def test_экран_показывает_срез_только_когда_горящие_есть():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "inboxOverday(" in body and "overday=1" in body
+    # Кнопка, отбирающая ноль, выглядит сломанной.
+    assert "Number(d.overday) > 0 || _ibOverday" in body
+    # Вне вкладки ждущих срок ожидания не считается вовсе.
+    assert "if (!waitingOnly) _ibOverday = false;" in body
+    # Под срезом «пусто» — не «все ответили».
+    assert "Дольше суток никто не ждёт" in body
+    src = (ROOT / "services" / "unified_inbox.py").read_text(encoding="utf-8")
+    assert "only_overday" in src and "OVERDAY_HOURS = 24" in src
+    crm = (ROOT / "services" / "mini_app_crm.py").read_text(encoding="utf-8")
+    assert 'request.query.get("overday")' in crm

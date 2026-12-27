@@ -52,8 +52,10 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             offset = 0
         try:
+            overday = request.query.get("overday") in ("1", "true", "yes")
             out = await _ui.list_threads(pool, uid, only_waiting=waiting,
                                          limit=limit, offset=offset,
+                                         only_overday=overday,
                                          source=request.query.get("source"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
