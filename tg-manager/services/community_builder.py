@@ -40,6 +40,7 @@ import asyncpg
 
 from services import community_i18n as ci
 from services import community_post_format as _pf
+from services import community_emoji
 from services import community_templates as ct
 
 log = logging.getLogger(__name__)
@@ -1024,7 +1025,8 @@ async def _apply_moderation_connection(conn, owner_id: int, community_id: int, c
     if html_text:
         threads = await section_threads(conn, community_id)
         username = (_jsonb(com["chat_info"]) or {}).get("username") or ""
-        changes["welcome_buttons"] = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username)
+        changes["welcome_buttons"] = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username,
+                                                        commands=bool(cfg.get("commands", True)))
         changes["welcome_ttl"] = int(w.get("ttl") or 0)
     changes.update({k: v for k, v in (cfg.get("moderation") or {}).items()
                     if k in ct.MODERATION_KEYS and k in chat_guard.DEFAULT_SETTINGS})
@@ -1248,7 +1250,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                     "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
-        formatted = _post_attempts(com, row["title"] or "", row["body"] or "")
+        formatted = _post_attempts(com, *community_emoji.ensure_emoji(
+            row["title"] or "", row["body"] or "", community_emoji.section_emoji(cfg, row["section_key"])))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_ai_drafts", f"«{row['title'][:60]}»"
     elif target == "listing":
@@ -1313,7 +1316,6 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                             publication_send=True)
         elif formatted:
             if table in ("cb_ai_drafts", "cb_kb_articles"):
-                from services import community_emoji
                 formatted = community_emoji.with_custom_emoji(formatted, await community_emoji.emoji_map(tg))
             msg, used = await _send_formatted(tg, hooks, base, formatted)
         else:

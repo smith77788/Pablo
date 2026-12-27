@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import re
 from typing import Any, Optional
@@ -89,6 +90,27 @@ async def scene_prompt(com: dict[str, Any], title: str, body: str) -> str:
 def _image_head_ok(data: Optional[bytes]) -> bool:
     from services import media_uploads as mu
     return bool(data) and (mu.sniff_mime(data[:16]) or "").startswith("image/")
+
+
+def finish_image(data: Optional[bytes]) -> Optional[bytes]:
+    """Картинка целиком или None. Обрезанный файл (оборвалась загрузка)
+    Pillow не раскодирует — такую обложку не ставим: Telegram показал бы
+    полоску сверху и пустое место. Целую приводим к JPEG не шире 1280 px."""
+    if not _image_head_ok(data):
+        return None
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        im = im.convert("RGB")
+        if im.width > 1280:
+            im = im.resize((1280, max(1, round(im.height * 1280 / im.width))), Image.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=88, optimize=True)
+        return out.getvalue()
+    except Exception as exc:  # noqa: BLE001 — битая картинка: без обложки
+        log.info("community_cover: картинка не раскодировалась (%s)", type(exc).__name__)
+        return None
 
 
 async def _post_json(url: str, body: dict, headers: dict[str, str]) -> Optional[dict]:
@@ -169,6 +191,7 @@ async def generate_free_image(prompt: str) -> Optional[bytes]:
         except Exception as exc:  # noqa: BLE001 — генератор недоступен: пробуем следующий
             log.info("community_cover: %s не нарисовал (%s)", name, type(exc).__name__)
             img = None
+        img = finish_image(img) if img else None
         if img:
             return img
     return None
