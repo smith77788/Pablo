@@ -17,7 +17,7 @@
 """
 from aiohttp import web
 
-from services import hour_map, owner_voice, source_verdict
+from services import hour_map, live_buyer, owner_voice, source_verdict
 
 
 UP = "вверх"
@@ -146,6 +146,35 @@ def setup_routes(app: web.Application, pool) -> None:
             "hint": hour_map.shift_hint(data.get("top") or []),
         })
 
+    async def growth_buyers(request):
+        """Цена живого покупателя по каждой ссылке — в приложении.
+
+        Тот же расчёт, services/live_buyer.report: цены нет, пока не внесён
+        расход или пока нет покупателей, и доля оставшихся считается только
+        среди тех, кому уже есть неделя.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        rows = await live_buyer.report(pool, int(uid))
+        out = []
+        for row in rows:
+            out.append({
+                "name": row.get("name") or "",
+                "came": int(row.get("came") or 0),
+                "wrote": int(row.get("wrote") or 0),
+                "buyers": int(row.get("buyers") or 0),
+                "money": dict(row.get("money") or {}),
+                "spent_cents": int(row.get("spent_cents") or 0),
+                "spent_currency": str(row.get("spent_currency") or ""),
+                # None — не ноль: расход не внесён или покупателей ещё нет.
+                "per_buyer": row.get("per_buyer"),
+                "settled": int(row.get("settled") or 0),
+                "share": row.get("share"),
+            })
+        return _json_resp({"links": out, "settle_days": live_buyer.SETTLE_DAYS})
+
     app.router.add_get("/api/miniapp/sales_growth/summary", growth_summary)
+    app.router.add_get("/api/miniapp/sales_growth/buyers", growth_buyers)
     app.router.add_get("/api/miniapp/sales_growth/hours", growth_hours)
     app.router.add_get("/api/miniapp/sales_growth/sources", growth_sources)

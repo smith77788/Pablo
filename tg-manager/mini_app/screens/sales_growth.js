@@ -163,13 +163,90 @@ async function growthHours() {
   }
 }
 
+// Цена живого покупателя по каждой ссылке. Расчёт тот же
+// (services/live_buyer): цены нет, пока не внесён расход или пока нет
+// покупателей, и доля оставшихся считается только среди тех, кому уже есть
+// неделя. Ноль вместо «неизвестно» здесь был бы враньём о рекламе.
+async function growthBuyers() {
+  const box = document.getElementById('growthBuyers');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales_growth/buyers');
+    const rows = d.links || [];
+    if (!rows.length) {
+      box.innerHTML = '<div class="hint">Ссылок кампаний пока нет — считать '
+        + 'цену покупателя не по чему.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + rows.map(function (r) {
+      const price = (r.per_buyer === null || r.per_buyer === undefined)
+        ? (r.spent_cents ? 'покупателей ещё нет' : 'расход не внесён')
+        : Math.floor(r.per_buyer / 100) + ' ' + esc(r.spent_currency || '') + ' за покупателя';
+      const stay = (r.share === null || r.share === undefined)
+        ? 'неделя ещё не прошла'
+        : Math.round(r.share * 100) + '% остались через ' + num(d.settle_days || 0) + ' дн.';
+      return '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(r.name || 'без названия') + '</div>'
+        + '<div class="row-val" style="white-space:normal">' + esc(price)
+        + '<br>пришло ' + num(r.came || 0) + ', написали ' + num(r.wrote || 0)
+        + ', купили ' + num(r.buyers || 0) + ' · ' + esc(stay)
+        + '</div></div></div>';
+    }).join('') + '</div>';
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'growthBuyers()')
+      + '<div class="hint">Тот же отчёт есть в боте по команде /buyer.</div>';
+  }
+}
+
+// Раздел отчёта: сначала кнопка, по нажатию — сам отчёт. Кнопка говорит, что
+// под ней, а не «подробнее»: иначе непонятно, стоит ли ждать расчёта.
+// Подписи лежат внутри функции: наверху файла они стоили бы байтов при
+// первом открытии приложения, а нужны только на этом экране.
+// Ключи здесь нарочно не совпадают с именами функций: имя функции в ключе
+// объекта разрезатель ленивых кусков считает ссылкой-значением и оставляет
+// всю функцию в странице, то есть в первом открытии приложения у всех.
+function growthFoldLabel(id) {
+  return ({
+    'growthSources': 'Показать вердикты по источникам',
+    'growthHours': 'Показать, где теряются часы',
+    'growthBuyers': 'Показать цену покупателя',
+  })[id] || 'Показать';
+}
+
+function growthFold(id) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  // Признак «уже загружен» живёт на самом блоке, а не в глобальной
+  // переменной: новая переменная наверху файла утянула бы весь модуль в
+  // первое открытие приложения.
+  box.dataset.loaded = '';
+  const label = growthFoldLabel(id);
+  box.innerHTML = '<button class="btn btn-s" style="width:100%" '
+    + 'onclick="growthOpenFold(\'' + id + '\')">' + esc(label) + '</button>';
+}
+
+function growthOpenFold(id) {
+  const box = document.getElementById(id);
+  if (!box || box.dataset.loaded) return;   // уже открыт — второй запрос ни к чему
+  box.dataset.loaded = '1';
+  if (id === 'growthSources') return growthSources();
+  if (id === 'growthHours') return growthHours();
+  if (id === 'growthBuyers') return growthBuyers();
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('growthList', growthRows());
   growthNumbers();
-  growthSources();
-  growthHours();
+  // Три тяжёлых отчёта (источники, часы, покупатели) считаются по данным за
+  // недели, и раньше все три уходили на сервер при каждом открытии экрана.
+  // Теперь каждый грузится по нажатию: четыре числа сверху приходят сразу,
+  // а отчёт — когда он нужен. Уже загруженный раздел повторно не грузится.
+  growthFold('growthSources');
+  growthFold('growthHours');
+  growthFold('growthBuyers');
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');

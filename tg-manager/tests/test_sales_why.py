@@ -22,6 +22,9 @@ def _stub(monkeypatch, faqs=(), products=(), reply="Есть латте за 60 
         monkeypatch.setattr(bsp, n, lst)
     monkeypatch.setattr(bsp, "load_posts_knowledge", lambda *a, **k: _ret(""))
 
+    from services import ai_gateway
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
+
     async def gen(persona, products, dialog, text, *a):
         dialog["_ai_meta"] = meta or {"model": "m1"}
         return reply
@@ -82,3 +85,16 @@ def test_обещание_позвать_человека_отмечено(monke
     _stub(monkeypatch, reply="Оператор уже спешит к вам в чат")
     r = run(sw.explain(None, P, "у вас есть доставка?", []))
     assert any("обещание позвать человека" in w for w in r["why"])
+
+def test_privacy_refusal_does_not_claim_used_knowledge(monkeypatch):
+    from services import ai_gateway
+    _stub(monkeypatch, products=[{"name": "Секрет", "price_cents": 100}],
+          meta={"ai_down": "privacy", "privacy_blocked": True})
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: False)
+    def forbidden(*a, **k):
+        raise AssertionError("private knowledge prompt must not be built")
+    monkeypatch.setattr(bsp, "load_posts_knowledge", forbidden)
+    monkeypatch.setattr(bsp, "list_examples", forbidden)
+    r = run(sw.explain(None, P, "есть Секрет?", []))
+    assert len(r["why"]) == 1 and "Локальная модель" in r["why"][0]
+    assert "В базе знаний нет ответа" not in r["why"][0]
