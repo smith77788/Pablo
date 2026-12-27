@@ -34,6 +34,30 @@ def _main(html: str):
     return max(re.finditer(r"<script>(.*?)</script>", html, re.S), key=lambda m: len(m.group(1)))
 
 
+# Единственное исключение: неизменяемая строка без вызовов/выражений.
+_SPINNER_DECL = """const _spinnerHtml = '<div class="spin-wrap"><div class="spin"></div></div>';"""
+
+
+def _check_module_top_level(rel: str, src: str) -> None:
+    toks = lz.tokenize(src)
+    spans = [(f.start, f.end) for f in lz.top_level_functions(toks)]
+    if rel == "screens/app_shell.js":
+        # Только точная единственная декларация сразу за use strict.
+        m = re.match(r"'use strict';\s*(" + re.escape(_SPINNER_DECL) + ")", src)
+        if m and src.count(_SPINNER_DECL) == 1:
+            spans.append(m.span(1))
+    spans.sort()
+    starts = [a for a, _ in spans]
+    for t in toks:
+        if t.depth != 0 or (t.kind == "str" and t.val in ("'use strict'", '"use strict"')):
+            continue
+        if t.kind == "p" and t.val == ";":
+            continue
+        k = bisect.bisect_right(starts, t.start) - 1
+        assert k >= 0 and spans[k][0] <= t.start < spans[k][1], (
+            f"{rel}: код вне функции ({t.val!r}) исполнился бы при загрузке модуля")
+
+
 def _module_functions(html: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for rel in _APP_TAG.findall(html):
@@ -42,20 +66,23 @@ def _module_functions(html: str) -> dict[str, str]:
         for fn in lz.top_level_functions(lz.tokenize(src)):
             assert fn.name not in out, f"{fn.name} объявлена в двух модулях"
             out[fn.name] = rel
-        # В модулях — только функции: исполняемый при загрузке код остаётся
-        # в index.html, иначе порядок подключения снова стал бы важен.
-        toks = lz.tokenize(src)
-        spans = [(f.start, f.end) for f in lz.top_level_functions(toks)]
-        starts = [s for s, _ in spans]
-        for t in toks:
-            if t.depth != 0 or (t.kind == "str" and t.val in ("'use strict'", '"use strict"')):
-                continue
-            if t.kind == "p" and t.val == ";":
-                continue
-            k = bisect.bisect_right(starts, t.start) - 1
-            assert k >= 0 and spans[k][0] <= t.start < spans[k][1], (
-                f"{rel}: код вне функции ({t.val!r}) исполнился бы при загрузке модуля")
+        _check_module_top_level(rel, src)
     return out
+
+
+def test_only_exact_side_effect_free_spinner_literal_is_allowed():
+    import pytest
+
+    prefix = "'use strict';\n"
+    rel = "screens/app_shell.js"
+    _check_module_top_level(rel, prefix + _SPINNER_DECL)
+    for bad in ("const something = 1;", "const _spinnerHtml = makeHtml();",
+                _SPINNER_DECL + "\nstart();", _SPINNER_DECL + "\n" + _SPINNER_DECL):
+        with pytest.raises(AssertionError):
+            _check_module_top_level(rel, prefix + bad)
+    with pytest.raises(AssertionError):
+        _check_module_top_level("screens/app_contacts.js", prefix + _SPINNER_DECL)
+    assert _APP_TAG.findall(_html())[0] == rel
 
 
 def test_modules_follow_the_main_script_before_any_screen():

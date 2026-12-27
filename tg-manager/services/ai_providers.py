@@ -170,7 +170,7 @@ def _provider(
     return AiProvider(name=name, api_key=api_key, base_url=base_url, models=models)
 
 
-def ai_missing_hint(what: str, *, admin: bool) -> str:
+def ai_missing_hint(what: str, *, admin: bool, local_only: bool = False) -> str:
     """Что сказать, когда ИИ не подключён, — по роли того, кто читает.
 
     Ключи ИИ платформенные: их задаёт администратор платформы (/admin в боте).
@@ -178,8 +178,16 @@ def ai_missing_hint(what: str, *, admin: bool) -> str:
     и он ищет то, чего не найдёт. Поэтому владелец читает, ЧЬЯ это настройка, а
     администратор — где именно она лежит. ``what`` — что именно не работает
     без ИИ, одной фразой («флот вступает в чат, но писать ему нечем»).
+    Для приватного пути local_only=True: не советуем внешние ключи и
+    не обещаем, что подключение модели само возобновит действия.
     """
     what = (what or "").strip().rstrip(".")
+    if local_only:
+        if admin:
+            return (f"{what}. Проверьте наличие подтверждённого локального пути; "
+                    "внешние модели здесь не используются.")
+        return (f"{what}. За проверку локального пути отвечает администратор платформы; "
+                "с вашей стороны настраивать нечего.")
     if admin:
         return (f"Не задан ни один ключ ИИ: {what}. Задайте ключ Anthropic или "
                 "провайдера (OpenRouter, Groq, Gemini) в боте: /admin → "

@@ -136,5 +136,11 @@
   "emoji": "↗",
   "icon": "arrow-up-right",
   "filled": false
+ },
+ {
+  "key": "networks",
+  "emoji": "🌐",
+  "icon": "world",
+  "filled": false
  }
 ]

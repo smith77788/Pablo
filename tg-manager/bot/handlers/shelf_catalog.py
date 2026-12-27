@@ -24,7 +24,8 @@ ASK = ("📸 <b>Каталог по фото полки</b>\n\n"
        "Снимите полку, витрину или вешалку одним кадром и пришлите фото сюда. "
        "Я перечислю, что вижу, и заведу позиции в прайс <b>без цены</b> — "
        "продаваться они не будут, пока вы не назовёте цену.\n\n"
-       "Потом просто наговорите голосом: «медовик полторы тысячи, эклеры по сто».")
+       "Потом напишите цены текстом: «медовик 1500, эклеры 100». "
+       "Локальное распознавание речи сейчас недоступно.")
 
 NO_SHOP = ("Сначала подключите менеджера продаж — тогда будет куда класть товары: /shop")
 
@@ -92,20 +93,10 @@ async def got_prices(message: Message, bot: Bot, state: FSMContext, pool=None) -
         return
     said = (message.text or "").strip()
     if message.voice or message.audio:
-        from services import sales_senses
-        buf = io.BytesIO()
-        try:
-            await bot.download(message.voice or message.audio, destination=buf)
-            said = await sales_senses.transcribe(
-                buf.getvalue(), "voice.ogg", int(message.from_user.id)) or ""
-        except Exception:
-            log.warning("shelf_catalog: голос не распознан", exc_info=True)
-            said = ""
-        if not said:
-            await message.answer("Голос не разобрал. Напишите цены текстом: "
-                                 "«медовик 1500, эклеры 100».",
-                                 reply_markup=cancel_kb())
-            return
+        from services.sales_senses import SPEECH_UNAVAILABLE
+        await message.answer(SPEECH_UNAVAILABLE + " Напишите цены текстом: "
+                             "«медовик 1500, эклеры 100».", reply_markup=cancel_kb())
+        return
     waiting = await sc.waiting(pool, int(persona["id"]))
     prices = sc.voice_prices(said, [w["name"] for w in waiting])
     done = await sc.apply_prices(pool, int(persona["id"]), prices)

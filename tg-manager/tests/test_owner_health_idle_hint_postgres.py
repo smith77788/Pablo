@@ -18,6 +18,42 @@ pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL"
 _QUICK = '{"account_ids":[12],"check_spambot":false}'
 
 
+# ПОЧЕМУ ЧУЖИЕ ОЖИДАЮЩИЕ ОТКЛАДЫВАЮТСЯ. Обычный опрос берёт самые старые
+# ожидающие операции ВСЕЙ базы, не только этого теста, и подсказка здоровья
+# двигает только голову ВСЕЙ очереди. Тесты одной части CI делят одну базу, и
+# более ранний тест иногда оставляет свои ожидающие строки (27.12.2026 их было
+# две). Они старше строк этого теста, поэтому занимали два слота из четырёх, и
+# test_health_hint_waits_for_strict_fifo_but_normal_claim_still_batches падал
+# через раз с {older, first} вместо {older, first, later} (три вливания из семи).
+# На время теста такие строки помечаются requires_approval — отбор их не видит,
+# статус и всё остальное не меняется, — а в finally пометка возвращается.
+async def _set_aside_foreign_pending(pool, owners):
+    return await pool.fetch(
+        """WITH foreign_rows AS (
+               SELECT id, requires_approval AS was
+               FROM operation_queue
+               WHERE status='pending' AND requires_approval IS NOT TRUE
+                 AND owner_id <> ALL($1::bigint[])
+               FOR UPDATE
+           )
+           UPDATE operation_queue oq SET requires_approval=TRUE
+           FROM foreign_rows f WHERE oq.id=f.id
+           RETURNING oq.id, f.was""",
+        list(owners),
+    )
+
+
+async def _restore_foreign_pending(pool, parked):
+    if not parked:
+        return
+    await pool.execute(
+        "UPDATE operation_queue oq SET requires_approval=v.was "
+        "FROM unnest($1::bigint[], $2::boolean[]) AS v(id, was) WHERE oq.id=v.id",
+        [r["id"] for r in parked],
+        [r["was"] for r in parked],
+    )
+
+
 async def _exercise(monkeypatch, scenario):
     from services import op_worker as worker
     from services import shared_sessions
@@ -44,9 +80,8 @@ async def _exercise(monkeypatch, scenario):
     owner = 68121300
 
     async def observe(_pool, _bot, row):
-        # Обычный опрос берёт ВСЮ очередь базы. Если тест той же части CI
-        # оставил свою ожидающую операцию, она тоже приходит сюда; в счёт
-        # идут только операции этого теста, остальные просто не запускаются.
+        # Чужие операции сюда приходить не должны: их откладывает
+        # _set_aside_foreign_pending ниже. Фильтр — вторая линия защиты.
         if row.get("owner_id") in (owner, owner + 1):
             called.append(row["id"])
         worker._active_op_ids.discard(row["id"])
@@ -55,6 +90,7 @@ async def _exercise(monkeypatch, scenario):
 
     async with asyncpg.create_pool(DSN, min_size=2, max_size=4) as pool:
         await pool.execute("DELETE FROM executor_lease")
+        parked = await _set_aside_foreign_pending(pool, (owner, owner + 1))
         try:
 
             async def seed(
@@ -80,6 +116,7 @@ async def _exercise(monkeypatch, scenario):
 
             await scenario(pool, seed, claim, leased, called, worker, owner)
         finally:
+            await _restore_foreign_pending(pool, parked)
             await pool.execute(
                 "DELETE FROM operation_queue WHERE owner_id IN ($1,$2)",
                 owner,
@@ -91,39 +128,92 @@ async def _exercise(monkeypatch, scenario):
             )
 
 
-def test_health_hint_waits_for_strict_fifo_but_normal_claim_still_batches(monkeypatch):
-    async def scenario(pool, seed, claim, leased, called, _worker, owner):
-        # Even with four slots, the hint cannot pass older ordinary work.
-        older = await seed("bulk_create_channels", uid=owner + 1)
-        first = await seed()
-        later = await seed(
-            params='{"account_ids":[12],"check_spambot":false,"cross_owner":false}'
+async def _strict_fifo_then_batch(pool, seed, claim, leased, called, _worker, owner):
+    # Even with four slots, the hint cannot pass older ordinary work.
+    older = await seed("bulk_create_channels", uid=owner + 1)
+    first = await seed()
+    later = await seed(
+        params='{"account_ids":[12],"check_spambot":false,"cross_owner":false}'
+    )
+    await claim(health_hint_ids=(first, later))
+    assert called == [], "no executor lease"
+    await leased()
+    await claim(health_hint_ids=())
+    assert called == [], "an empty hint is not a standard poll"
+    await claim(health_hint_ids=(older, first, later))
+    assert called == [], "an unrelated type or a newer row cannot start"
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.fetchval(
+            "SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE", older
         )
         await claim(health_hint_ids=(first, later))
-        assert called == [], "no executor lease"
-        await leased()
-        await claim(health_hint_ids=())
-        assert called == [], "an empty hint is not a standard poll"
-        await claim(health_hint_ids=(older, first, later))
-        assert called == [], "an unrelated type or a newer row cannot start"
-        async with pool.acquire() as conn, conn.transaction():
-            await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE", older
-            )
-            await claim(health_hint_ids=(first, later))
-            assert called == [], "an older locked row is not permission to reorder"
-        assert (
-            await pool.fetchval(
-                "SELECT count(*) FROM operation_queue WHERE id=ANY($1::bigint[]) AND status='pending'",
-                [older, first, later],
-            )
-            == 3
+        assert called == [], "an older locked row is not permission to reorder"
+    assert (
+        await pool.fetchval(
+            "SELECT count(*) FROM operation_queue WHERE id=ANY($1::bigint[]) AND status='pending'",
+            [older, first, later],
         )
-        await claim()
-        assert set(called) == {older, first, later}
-        assert len(called) == 3, "a lost hint still uses the standard batch poll"
+        == 3
+    )
+    await claim()
+    assert set(called) == {older, first, later}
+    assert len(called) == 3, "a lost hint still uses the standard batch poll"
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+
+def test_health_hint_waits_for_strict_fifo_but_normal_claim_still_batches(monkeypatch):
+    asyncio.run(_exercise(monkeypatch, _strict_fifo_then_batch))
+
+
+def test_rows_left_by_earlier_tests_do_not_take_this_tests_slots(monkeypatch):
+    """Регресс к флаку 27.12.2026: две более старые чужие ожидающие строки
+    (как их оставляет ранний тест той же части CI) занимали два слота из
+    четырёх, и обычный опрос запускал {older, first} без later. Теперь они
+    отложены на время теста и после него возвращаются как были."""
+    stranger = 68121302
+
+    async def leave_two_foreign_rows():
+        conn = await asyncpg.connect(DSN)
+        try:
+            await conn.execute(
+                "DELETE FROM operation_queue WHERE owner_id=$1", stranger
+            )
+            return [
+                await conn.fetchval(
+                    "INSERT INTO operation_queue(owner_id, op_type, total_items, params, status, requires_approval) "
+                    "VALUES($1,'bulk_create_channels',1,'{}'::jsonb,'pending',$2) RETURNING id",
+                    stranger,
+                    was,
+                )
+                for was in (False, None)
+            ]
+        finally:
+            await conn.close()
+
+    async def foreign_state(ids):
+        conn = await asyncpg.connect(DSN)
+        try:
+            return [
+                tuple(r)
+                for r in await conn.fetch(
+                    "SELECT status, requires_approval FROM operation_queue "
+                    "WHERE id=ANY($1::bigint[]) ORDER BY id",
+                    ids,
+                )
+            ]
+        finally:
+            await conn.execute(
+                "DELETE FROM operation_queue WHERE owner_id=$1", stranger
+            )
+            await conn.close()
+
+    foreign = asyncio.run(leave_two_foreign_rows())
+    try:
+        asyncio.run(_exercise(monkeypatch, _strict_fifo_then_batch))
+    finally:
+        state = asyncio.run(foreign_state(foreign))
+    assert state == [("pending", False), ("pending", None)], (
+        "чужие строки возвращены как были и не запущены"
+    )
 
 
 def test_health_hint_only_claims_exact_matching_head_once(monkeypatch):

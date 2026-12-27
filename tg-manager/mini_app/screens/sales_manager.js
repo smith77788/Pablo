@@ -201,7 +201,7 @@ async function openSalesManager(botId) {
     body.outerHTML = body.outerHTML.replace(
       'id="s-sales-body"', 'id="s-sales-body" class="sb-pass"');
   }
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const [pers, bots] = await Promise.all([
       api('/api/miniapp/sales/personas'),
@@ -263,7 +263,7 @@ async function openPurchaseForecast() {
   _spScreen('s-forecast', '🔮 Прогноз покупок', ()=>openPurchaseForecast());
   push('s-forecast');
   const body = document.getElementById('s-forecast-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/ai/forecast');
     const segs = d.segments || [];
@@ -332,7 +332,7 @@ async function openPersonaEditor(id) {
   _spScreen('s-salesedit', id ? '✏️ Настройка менеджера' : '➕ Новый менеджер', '');
   push('s-salesedit');
   const body = document.getElementById('s-salesedit-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     let persona = {}, products = [], faqs = [], examples = [];
     if (_spAccounts === null) {
@@ -1777,7 +1777,7 @@ async function spOrders(pid, keep) {
   const body = document.getElementById('s-salesorders-body');
   if (typeof pid === 'string') body.dataset.st = pid;
   const flt = body.dataset.st || '';
-  if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!keep) body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET
       + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
@@ -1886,7 +1886,7 @@ async function spAiJournal(only, keep) {
     SP_AI_ONLY = only || '';
   }
   const body = document.getElementById('s-salesai-body');
-  if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!keep) body.innerHTML = _spinnerHtml;
   try {
     const q = '/api/miniapp/sales/ai-journal?limit=30&offset=' + SP_AI_ROWS.length +
       (SP_AI_ONLY ? '&only=' + SP_AI_ONLY : '');
@@ -2031,7 +2031,7 @@ async function spPrice(step) {
     const out = document.getElementById('spPriceOut');
     const text = (document.getElementById('spPriceText').value || '').trim();
     if (!text) { toast('Вставьте прайс'); return; }
-    out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    out.innerHTML = _spinnerHtml;
     try {
       const d = await api('/api/miniapp/sales/persona/' + pid + '/price/preview',
         { method: 'POST', body: JSON.stringify({ text: text }) });
@@ -2098,7 +2098,7 @@ async function spAuto(step) {
     const pid = _spCurrent && _spCurrent.id;
     const out = document.getElementById('spAutoOut');
     const text = (document.getElementById('spAutoText').value || '').trim();
-    out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    out.innerHTML = _spinnerHtml;
     try {
       const d = await api('/api/miniapp/sales/persona/' + pid + '/autofill',
         { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: text }) });
@@ -2210,7 +2210,7 @@ async function spHome(arg) {
   _spScreen('s-sales', '💰 Продажи', () => spHome());
   push('s-sales');
   const body = document.getElementById('s-sales-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const [d, bots] = await Promise.all([
       api('/api/miniapp/sales/home'),
@@ -2517,7 +2517,7 @@ async function spTeam(act, arg) {
     push('s-salesteam');
   }
   const body = document.getElementById('s-salesteam-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/team');
     const desc = { admin: 'настройки точек, одобрения, приглашает людей',
@@ -2562,7 +2562,7 @@ async function spKb(act, id) {
     push('s-saleskb');
   }
   const body = document.getElementById('s-saleskb-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/knowledge');
     const items = d.items || [];
@@ -2595,7 +2595,7 @@ async function spCrash(pid) {
   _spScreen('s-salescrash', '🧪 Краш-тест', () => spCrash(pid));
   if (!document.getElementById('s-salescrash').classList.contains('show')) push('s-salescrash');
   const body = document.getElementById('s-salescrash-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' +
+  body.innerHTML = _spinnerHtml +
     '<div style="text-align:center;color:var(--hint)">Покупатели пишут менеджеру, это до минуты…</div>';
   try {
     const d = await api('/api/miniapp/sales/persona/' + pid + '/crash', { method: 'POST', body: '{}' });
@@ -2646,7 +2646,7 @@ async function spMarket(act) {
     if (act !== 're') push('s-salesmarket');
   }
   const body = document.getElementById('s-salesmarket-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/market');
     const intro = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">Просьбы клиентов, ' +

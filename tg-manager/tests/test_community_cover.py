@@ -10,7 +10,16 @@ import pytest
 from services import community_cover as cover
 from services import community_post_format as pf
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+def _png() -> bytes:
+    import io
+
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (64, 36), (30, 60, 90)).save(out, "PNG")
+    return out.getvalue()
+
+
+PNG = _png()
 URL = "https://infragram.example/media/u/" + "a" * 32
 
 
@@ -67,7 +76,8 @@ def test_only_free_generators_in_order(monkeypatch):
     monkeypatch.setattr(cover, "_pollinations", fake("pollinations", PNG))
     # OpenAI подключён, но он платный — его генератор не зовётся вовсе.
     _providers(monkeypatch, ["openai", "gemini", "openrouter"])
-    assert _run(cover.generate_free_image("scene")) == PNG
+    # Готовая обложка — целая картинка, приведённая к JPEG.
+    assert _run(cover.generate_free_image("scene")).startswith(b"\xff\xd8")
     assert calls == ["gemini", "openrouter", "pollinations"]
 
 
@@ -85,7 +95,7 @@ def test_first_success_wins_and_errors_fall_through(monkeypatch):
     monkeypatch.setattr(cover, "_openrouter", ok)
     monkeypatch.setattr(cover, "_pollinations", never)
     _providers(monkeypatch, ["gemini", "openrouter"])
-    assert _run(cover.generate_free_image("scene")) == PNG
+    assert _run(cover.generate_free_image("scene")).startswith(b"\xff\xd8")
 
 
 def test_gemini_and_openrouter_answers_are_parsed(monkeypatch):

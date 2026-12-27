@@ -523,7 +523,7 @@ function mpChanPickNone() {
 async function loadMpChannelPicker(force) {
   const box = document.getElementById('mpChannels');
   if (!box || (!force && box.dataset.loaded === '1')) return;
-  if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (force) box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_PAGE
                         + '&offset=' + MP_CHAN_OFFSET
@@ -772,7 +772,7 @@ async function sendMassPublish() {
 // ── Proxies ─────────────────────────────────────────────────────
 function openProxies() {
   push('s-proxies');
-  txt('proxyList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyList', _spinnerHtml);
   loadProxies();
 }
 
@@ -1253,7 +1253,7 @@ async function toggleProxyStats() {
   const box = document.getElementById('proxyStatsBox');
   if (box.style.display !== 'none') { box.style.display='none'; return; }
   box.style.display='block';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/proxy_stats');
     const list = r.proxies||[];
@@ -1456,7 +1456,7 @@ function toggleProxyImport() {
 async function checkProxyIsolation() {
   const box = document.getElementById('proxyIsolationBox');
   box.style.display='block';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/proxies/isolation_check');
     let h = '';
@@ -1530,7 +1530,7 @@ async function submitProxyImport() {
 // «Прокси», и открывается он тапом по счётчику («Живых», «Мёртвых», …).
 function openProxyPool(filter) {
   push('s-proxy-pool');
-  txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyPoolList',_spinnerHtml);
   const inp = document.getElementById('ppSearch'); if (inp) inp.value = '';
   PP_SEARCH = '';
   const want = ['all','alive','dead','backup'].includes(filter) ? filter : 'all';
@@ -1599,7 +1599,7 @@ async function loadMoreProxies() {
   if (PP_LOADING) return;
   PP_LOADING = true;
   const box = document.getElementById('ppLoadMore');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/proxies?limit='+PP_PAGE+'&offset='+_proxyPoolData.length+_ppStateQS()+fleetSortQS('proxies'));
     const known = new Set(_proxyPoolData.map(p=>String(p.id)));
@@ -1729,7 +1729,7 @@ function resetPpFilters() {
   if (PP_FILTER !== 'all') {
     PP_FILTER = 'all';
     _proxyPoolData = [];
-    txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('proxyPoolList',_spinnerHtml);
     txt('ppLoadMore','');
     loadProxyPool();
     return;
@@ -1746,7 +1746,7 @@ function proxyPoolFilter(filter, el) {
   // Перезагружаем с сервера: иначе срез резал бы только загруженное.
   // Накопленную страницу сбрасываем, чтобы «показано N из M» считало срез.
   _proxyPoolData = [];
-  txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyPoolList',_spinnerHtml);
   txt('ppLoadMore','');
   loadProxyPool();
 }
@@ -1770,8 +1770,8 @@ async function proxyPoolCleanDead() {
 // ── Broadcast Schedule (Mass Messaging Pro) ─────────────────────
 async function openBroadcastSchedule() {
   push('s-broadcast-schedule');
-  txt('bcSchedList','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('bcAbList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('bcSchedList',_spinnerHtml);
+  txt('bcAbList',_spinnerHtml);
   txt('bcAnalyticsBars','');
   txt('bcAnalyticsList','');
   loadBroadcastSchedule();
@@ -1966,7 +1966,7 @@ async function submitBcSchedule() {
 // ── Авторегистрация ─────────────────────────────────────────────
 async function openAutoreg() {
   push('s-autoreg');
-  txt('autoregProList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('autoregProList',_spinnerHtml);
   txt('autoregProMore','');
   loadAutoregPro();
 }

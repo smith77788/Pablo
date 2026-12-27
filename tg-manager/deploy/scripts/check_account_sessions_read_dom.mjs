@@ -15,7 +15,7 @@ before(async()=>{
 });
 after(async()=>{await browser?.close();if(output)fs.rmSync(output,{recursive:true,force:true});});
 const flush=p=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-const body={ok:true,can_close:false,sessions:[{hash:'-9223372036854770001',device:'Тестовый телефон'}]};
+const body={ok:true,can_close:false,sessions:[{hash:'-9223372036854770001',device:'Тестовый телефон',trusted:false,official:true}]};
 for(const width of [320,390]) {
   test(width+'px renders exact owner sessions after same-proof renewal and fences stale reads',async t=>{
     const p=await browser.newPage({viewport:{width,height:820},isMobile:true,hasTouch:true,serviceWorkers:'block'});
@@ -123,8 +123,19 @@ for(const width of [320,390]) {
     await list.getByText('Список сеансов не подтверждён').waitFor();
     assert.equal(await list.getByText('Неточный токен').count(),0);
     await list.getByRole('button',{name:/Повторить/}).tap();
-    const empty=await request(7);
-    await complete(empty,200,{ok:true,sessions:[]});
+    const wrongTrust=await request(7);
+    await complete(wrongTrust,200,{ok:true,can_close:true,sessions:[{hash:'123',device:'Неподтверждённое устройство',trusted:'false',official:true}]});
+    await list.getByText('Список сеансов не подтверждён').waitFor();
+    assert.equal(await list.getByText('Неподтверждённое устройство').count(),0);
+    assert.equal(await list.getByRole('button',{name:/Это я|Завершить/}).count(),0);
+    await list.getByRole('button',{name:/Повторить/}).tap();
+    const wrongOfficial=await request(8);
+    await complete(wrongOfficial,200,{ok:true,can_close:true,sessions:[{hash:'123',device:'Неподтверждённый тип',trusted:false,official:'false'}]});
+    await list.getByText('Список сеансов не подтверждён').waitFor();
+    assert.equal(await list.getByRole('button',{name:/Это я|Завершить/}).count(),0);
+    await list.getByRole('button',{name:/Повторить/}).tap();
+    const empty=await request(9);
+    await complete(empty,200,{ok:true,can_close:false,sessions:[]});
     await list.getByText('Чужих сеансов нет').waitFor();
     assert.deepEqual(writes,[]);
     assert.deepEqual(errors,[]);

@@ -360,6 +360,6 @@ async function flQueue(kind) {
 // Вернулись во вкладку браузера — сразу свежие цифры, а не через 20 секунд.
 try {
   document.addEventListener('visibilitychange', () => {
-    if (_flVisible() && _flAutoOn()) _flLoad(true);
+    if (!document.hidden && _flVisible() && _flAutoOn()) _flLoad(true);
   });
 } catch (_) {}

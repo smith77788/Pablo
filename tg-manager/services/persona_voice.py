@@ -295,6 +295,16 @@ def _parse_judge(raw: str, n: int) -> tuple[int | None, str]:
     return best - 1, str(d.get("why") or "")[:200]
 
 
+def private_model_ready() -> bool:
+    """Mixed persona prompts may contain a private conversation or saved memory."""
+    from services import ai_gateway
+    try:
+        return ai_gateway.local_model_available() is True
+    except Exception:  # noqa: BLE001 - fail closed without logging provider details
+        log.warning("persona_voice: локальная модель недоступна")
+        return False
+
+
 async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: str = "",
                     owner_id: Optional[int] = None, use_judge: bool = False) -> tuple[str, dict]:
     """Лучшая из реплик-кандидатов. Возвращает (текст | '', сведения о выборе).
@@ -307,7 +317,7 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
     if not pool_:
         return "", info
     ranked = rank_locally(pool_)
-    if len(pool_) == 1 or not use_judge:
+    if len(pool_) == 1 or not use_judge or not private_model_ready():
         return ranked[0], info
     from services import ai_gateway
     persona_txt = (voice.prompt if voice else "")[:2500]
@@ -317,9 +327,11 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
         r = await ai_gateway.chat(
             [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
             task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
-            temperature=0.1)
-    except Exception as exc:  # noqa: BLE001 - судья необязателен
-        log.warning("persona_voice.pick_best: судья недоступен: %s", exc)
+            temperature=0.1, local_only=True)
+    except Exception:  # noqa: BLE001 - судья необязателен
+        log.warning("persona_voice.pick_best: судья недоступен")
+        return ranked[0], info
+    if r.privacy_blocked:
         return ranked[0], info
     idx, why = _parse_judge(r.text or "", len(pool_))
     if idx is None:
