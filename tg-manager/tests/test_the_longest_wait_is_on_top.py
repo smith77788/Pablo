@@ -49,3 +49,13 @@ def test_экран_говорит_про_порядок_и_метит_забы�
     assert "Сверху тот, кто ждёт дольше всех." in body, "порядок надо сказать словом"
     assert "_ibOverday" in body and "24 * 3600 * 1000" in body, "сутки ожидания — отдельная метка"
     assert "🔥" in body
+
+
+def test_подпись_плитки_говорит_про_старшего():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "_ibWaitingBadge" in body, "подпись плитки считается отдельной функцией"
+    # Нет времени старшего — приписки нет вовсе, а не «старший неизвестно когда».
+    assert "if (!at || (Date.now() - at) < 24 * 3600 * 1000) return out;" in body
+    assert "' · старший '" in body
+    # Запрос за ждущими берёт одного, и это именно старший — иначе подпись врёт.
+    assert "/api/miniapp/inbox?waiting=1&limit=1" in body

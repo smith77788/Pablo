@@ -81,8 +81,20 @@ async function loadInboxBadge() {
     const d = await api('/api/miniapp/inbox?waiting=1&limit=1');
     if (epoch !== _ibListEpoch) { _ibBadgeAt = 0; return; }
     _ibWaitingCount = Number(d.waiting || 0);
-    txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
+    txt('m-inbox-cnt', _ibWaitingBadge(_ibWaitingCount, (d.threads || [])[0], d.total));
   } catch (_) { _ibBadgeAt = 0; }
+}
+
+// Подпись плитки «Входящие». Одного числа мало: семеро ждущих, где старший
+// ждёт с позавчера, и семеро, написавших за час, — это разные дни владельца.
+// Запрос идёт за ждущими, а они отсортированы «дольше всех сверху», поэтому
+// первый в ответе и есть старший. Нет его времени — приписки нет вовсе.
+function _ibWaitingBadge(waiting, oldest, total) {
+  if (!waiting) return total ? 'все отвечены' : '';
+  const out = '⏳ ' + num(waiting) + ' ждут';
+  const at = oldest && oldest.last_at ? Date.parse(oldest.last_at) : 0;
+  if (!at || (Date.now() - at) < 24 * 3600 * 1000) return out;
+  return out + ' · старший ' + _ibWhen(oldest.last_at);
 }
 
 // Вход из подсказки копайлота «N горячих ждут ответа» — сразу фильтр ждущих.
