@@ -21,9 +21,9 @@
 """
 from __future__ import annotations
 import re
-from pathlib import Path
+from tests.miniapp_source import app_html
 
-HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = app_html()
 _JS = "\n".join(re.findall(r"<script>(.*?)</script>", HTML, re.DOTALL))
 
 _REDRAW = ("txt(", "innerHTML", "errHtml", "empty(")
