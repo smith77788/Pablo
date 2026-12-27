@@ -251,7 +251,10 @@ def test_builder_group_greets_with_current_settings_not_the_old_copy():
         assert asyncio.run(cw.greet(Bot(), -100123, _user(username="bino"), "Society", old, pool=object())) == "msg"
         assert sent["text"].startswith("<b>👋 @bino, добро пожаловать в Infragram Society!</b>")
         assert "<blockquote>1️⃣ Прочитайте правила." in sent["text"]
-        assert [b.text for row in sent["reply_markup"].inline_keyboard for b in row] == ["📌 Правила", "🤝 Представиться"]
+        # Разделы, которых в группе нет (маркетплейс, вакансии, база), не выходят;
+        # кнопки-подсказки — выходят (27.12.2026: «кнопок для новичка мало»).
+        assert [b.text for row in sent["reply_markup"].inline_keyboard for b in row] == [
+            "📌 Правила", "🤝 Представиться", "👤 Мой профиль", "🔎 Найти специалиста", "❓ Все команды"]
         # Чат не из конструктора — как раньше, по настройкам «Охраны чатов».
         asyncio.run(cw.greet(Bot(), -5, _user(), "Чат", old, pool=object()))
         assert sent["text"] == "старый простой текст Анна &lt;Б&gt;"
