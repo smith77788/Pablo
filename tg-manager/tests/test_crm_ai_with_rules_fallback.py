@@ -42,8 +42,8 @@ def test_inbox_asks_model_then_uses_rules(monkeypatch):
 
 def test_next_step_stays_private_and_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
-    # Локальный контур (решение владельца можно вернуть одной точкой).
-    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)
+    # Устаревший флаг не разрешает отправку частных данных.
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', True)
     from services import crm_step_templates
     async def no_template(*a, **k):
         return None
@@ -55,21 +55,22 @@ def test_next_step_stays_private_and_uses_rules(monkeypatch):
     assert result['privacy_blocked'] is True
 
 
-def test_next_step_asks_the_model_when_the_owner_allows(monkeypatch):
-    """Решение владельца 27.12 «Пускать ИИ снова»: модель спрашивают, а не
-    отказывают ей молча. Не ответила — подсказка по правилам с причиной."""
+def test_next_step_never_uses_external_model_even_with_legacy_flag(monkeypatch):
     calls = no_providers(monkeypatch)
     from services import crm_step_templates
     async def no_template(*a, **k):
         return None
+    def forbidden(*a, **kw):
+        raise AssertionError("private prompt must not be constructed")
     monkeypatch.setattr(crm_step_templates, 'find', no_template)
     monkeypatch.setattr(ns, '_cache', {})
-    assert ai_gateway.DIALOG_AI_EXTERNAL is True
-    ctx = {'name': 'Тим', 'crm': {'stage': 'contact'}, 'transcript': 'Кл: Сколько стоит?'}
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', True)
+    monkeypatch.setattr(ai_gateway, 'local_model_available', lambda: False)
+    monkeypatch.setattr(ns, 'build_prompt', forbidden)
+    ctx = {'name': SENTINEL, 'crm': {'stage': 'contact'}, 'transcript': SENTINEL}
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
-    assert calls, 'модель не спросили'
-    assert result['by'] == 'rules' and not result.get('privacy_blocked')
-    assert 'Локальная модель' not in result['note'] and 'по правилам' in result['note']
+    assert not calls and result['by'] == 'rules' and result['privacy_blocked'] is True
+    assert 'Локальная модель' in result['note'] and 'по правилам' in result['note']
 
 
 def test_promises_ask_model_then_use_rules(monkeypatch):

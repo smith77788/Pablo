@@ -536,19 +536,18 @@ def local_model_available() -> bool:
     return False
 
 
-# Переписка клиентов и внешние модели — РЕШЕНИЕ ВЛАДЕЛЬЦА, одна точка.
-# 27.12.2026 ночью переписку закрыли от внешних моделей, а своей модели на
-# сервере нет: сводку в карточке CRM и ответы бота-продавца стали писать
-# правила, и ИИ «перестал понимать диалоги». В тот же день владелец ответил
-# «Пускать ИИ снова»: в CRM («Что сделать дальше», «Перед разговором») и у
-# бота-продавца переписку читают внешние модели (OpenRouter, Groq, Claude).
-# False вернёт оба места в локальный контур (подсказки и ответы по правилам).
-DIALOG_AI_EXTERNAL = True
+# Legacy compatibility marker, not an authorization switch. Private dialogue
+# text must stay local; enabling an external provider is never consent to send it.
+DIALOG_AI_EXTERNAL = False
 
 
 def dialog_ai_allowed() -> bool:
-    """Можно ли звать модель с перепиской клиента (CRM и бот-продавец)."""
-    return bool(DIALOG_AI_EXTERNAL) or local_model_available() is True
+    """Private CRM and sales dialogue require verified local inference."""
+    try:
+        return local_model_available() is True
+    except Exception:
+        log.warning("ai_gateway: локальная модель не подтверждена")
+        return False
 
 
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,

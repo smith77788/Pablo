@@ -892,7 +892,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
     """
     from services import ai_gateway
     reply = await ai_gateway.chat(
-        messages, task=ai_gateway.TASK_CUSTOMER, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
+        messages, task=ai_gateway.TASK_CUSTOMER, local_only=True,
         owner_id=persona.get("owner_id"),
         max_tokens=_clamp(persona.get("max_tokens", 400), 64, 1200),
         temperature=float(persona.get("temperature") or 0.7),
@@ -902,7 +902,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
             "model": reply.model, "errors": reply.errors,
             "latency_ms": reply.latency_ms, "limited": reply.limited,
             "privacy_blocked": reply.privacy_blocked}
-    return reply.text, info
+    return (None if reply.privacy_blocked else reply.text), info
 
 
 def _example_messages(examples: list[dict] | None) -> list[dict]:
@@ -1021,8 +1021,7 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
         meta.update(provider=info.get("provider"), model=info.get("model"),
                     latency_ms=meta["latency_ms"] + int(info.get("latency_ms") or 0))
         if not txt:
-            log.warning("bot_sales_persona: generation failed (%s) — fallback",
-                        "; ".join(info["errors"])[:300] or "нет провайдеров")
+            log.warning("bot_sales_persona: приватная генерация недоступна — запасной ответ")
             # Модель не ответила вовсе: клиента ведут люди (handle_incoming).
             if info.get("privacy_blocked"):
                 meta["privacy_blocked"] = True
@@ -1071,14 +1070,9 @@ async def diagnose_generation(persona: dict, products: list[dict] | None = None)
         if info.get("privacy_blocked"):
             out["privacy_blocked"] = True
             out["error"] = "Локальная модель недоступна; передача внешним моделям запрещена."
-        elif not info["providers"]:
-            out["error"] = ("Не настроен ни один AI-провайдер. Задайте ключ в "
-                            "«Настройки» → «🧠 ИИ платформы».")
-        elif info["errors"]:
-            out["error"] = ("Ни один провайдер/модель не ответили:\n"
-                            + "\n".join(info["errors"][:6]))
         else:
-            out["error"] = "Провайдеры вернули пустой ответ."
+            # Do not return raw private inference errors or suggest external keys.
+            out["error"] = "Локальная модель не ответила; передача внешним моделям запрещена."
     return out
 
 
@@ -1101,9 +1095,9 @@ async def extract_prefs_summary(persona: dict, dialog: dict) -> dict | None:
     reply = await ai_gateway.chat(
         [{"role": "system", "content": sys},
          {"role": "user", "content": convo[:4000]}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"), local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"), local_only=True,
         max_tokens=250, temperature=0.2, timeout=20.0)
-    if not reply.text:
+    if reply.privacy_blocked or not reply.text:
         return None
     try:
         m = re.search(r"\{.*\}", reply.text, re.S)

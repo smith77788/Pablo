@@ -24,9 +24,9 @@
 посчитаны программой (`dialog_facts`) и поданы модели отдельной строкой, а
 строку «цен не было» при цифрах в переписке `guard_brief` выбрасывает.
 
-ПЕРЕПИСКА И ВНЕШНИЕ МОДЕЛИ — решение владельца (ai_gateway.DIALOG_AI_EXTERNAL,
-27.12.2026: «Пускать ИИ снова»). Пока оно в силе, подсказку пишет модель
-шлюза; иначе промпт не строится вовсе и подсказка идёт по правилам.
+ПЕРЕПИСКА — только в подтверждённом локальном контуре (без передачи внешним
+моделям). Если локальная модель недоступна, промпт не строится вовсе,
+а подсказка и факты остаются доступны по правилам.
 
 ДОРОГАЯ МОДЕЛЬ — ТОЛЬКО ДЛЯ ЦЕННЫХ (план CRM, п. 9). Надёжная платная модель
 идёт первой для клиента, чья сделка не меньше средней у владельца, или кто
@@ -926,7 +926,6 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         log.warning("crm_next_step: разрешение на модель не подтверждено")
     if not allowed:
         return _private_rules(rule, ctx, now)
-    private = not ai_gateway.DIALOG_AI_EXTERNAL
     system, user = build_prompt(ctx, now)
     key = (int(owner_id), str(contact_id))
     fp = hashlib.sha256((system + user).encode("utf-8")).hexdigest()
@@ -941,7 +940,7 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         reply = await ai_gateway.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             task=ai_task(ctx), owner_id=owner_id, max_tokens=800,
-            temperature=0.4, timeout=30.0, local_only=private)
+            temperature=0.4, timeout=30.0, local_only=True)
     except Exception:
         log.warning("crm_next_step: шлюз ИИ недоступен")
     # Готовность могла измениться между проверкой и вызовом шлюза.
@@ -967,7 +966,7 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
         return out
-    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply, local_only=private)}
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply, local_only=True)}
 
 
 def _private_rules(rule: dict, ctx: dict, now: datetime) -> dict:

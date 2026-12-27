@@ -1,8 +1,7 @@
 """Private customer examples, history and diagnostics must not reach providers.
 
-Это локальный контур бота-продавца. Владелец 27.12.2026 выбрал «Пускать ИИ
-снова» (ai_gateway.DIALOG_AI_EXTERNAL); здесь проверено, что контур держится,
-если решение вернут, поэтому каждый тест включает его явно.
+A legacy flag cannot bypass these boundaries. Test both flag values with
+synthetic data and only mocked, explicitly local model success.
 """
 import asyncio
 
@@ -10,9 +9,9 @@ import pytest
 
 from services import ai_gateway, bot_sales_persona as bsp, semantic_memory as sm
 
-@pytest.fixture(autouse=True)
-def _private_contour(monkeypatch):
-    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+@pytest.fixture(autouse=True, params=[False, True])
+def _private_contour(monkeypatch, request):
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", request.param)
 
 
 SECRET = "Синтетика: имя Тестовое, ул. Примерная 17, закрытый заказ 42"
@@ -129,3 +128,31 @@ def test_quality_notification_only_to_owner_private_destination(monkeypatch):
     monkeypatch.setattr(notify_topics, "send_api", send)
     assert asyncio.run(sales_qc._notify(None, 42, [], 1, pool=object()))
     assert calls == [(42, "advice", {"reply_markup": None, "private_only": True})]
+
+
+@pytest.mark.parametrize("available", [False, "yes", None, True])
+def test_dialog_readiness_is_strict_and_legacy_flag_is_inert(monkeypatch, available):
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: available)
+    assert ai_gateway.dialog_ai_allowed() is (available is True)
+
+
+def test_dialog_readiness_error_is_fail_closed(monkeypatch, caplog):
+    def fail():
+        raise RuntimeError(SECRET)
+    monkeypatch.setattr(ai_gateway, "local_model_available", fail)
+    assert ai_gateway.dialog_ai_allowed() is False
+    assert SECRET not in caplog.text
+
+
+def test_inconsistent_blocked_reply_is_not_accepted_or_logged(monkeypatch, caplog):
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
+    async def blocked(_messages, **kwargs):
+        assert kwargs["local_only"] is True
+        return ai_gateway.AiReply(text=SECRET, privacy_blocked=True, errors=[SECRET])
+    monkeypatch.setattr(ai_gateway, "chat", blocked)
+    txt, info = asyncio.run(bsp._run_completion(PERSONA, [{"role":"user", "content": SECRET}]))
+    assert txt is None and info["privacy_blocked"]
+    result = asyncio.run(bsp.diagnose_generation(PERSONA, []))
+    assert result["privacy_blocked"] is True and not result["reply"] and SECRET not in str(result)
+    assert asyncio.run(bsp.extract_prefs_summary(PERSONA, {"history":[{"role":"user", "content":SECRET},{"role":"assistant", "content":SECRET}]})) is None
+    assert SECRET not in caplog.text

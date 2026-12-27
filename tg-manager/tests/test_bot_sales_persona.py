@@ -770,7 +770,7 @@ def test_auto_responder_human_delivery_and_silence():
 def test_diagnose_no_providers(monkeypatch):
     import asyncio
     from services import ai_gateway, ai_providers
-    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", True)
     def forbidden(*a, **k):
         raise AssertionError("private diagnostic must not discover providers")
     monkeypatch.setattr(ai_providers, "configured_providers", forbidden)
@@ -783,7 +783,7 @@ def test_diagnose_no_providers(monkeypatch):
 def test_diagnose_does_not_probe_configured_external_provider(monkeypatch):
     import asyncio
     from services import ai_gateway, ai_providers
-    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", True)
     def forbidden(*a, **k):
         raise AssertionError("private diagnostic must not call external gateway")
     monkeypatch.setattr(ai_providers, "configured_providers", forbidden)
@@ -792,34 +792,37 @@ def test_diagnose_does_not_probe_configured_external_provider(monkeypatch):
     assert r["ok"] is False and r["providers"] == [] and r["privacy_blocked"]
 
 
-def test_seller_bot_asks_the_model_when_the_owner_allows(monkeypatch):
-    """Решение владельца 27.12 «Пускать ИИ снова»: бот-продавец снова зовёт
-    модель шлюза с перепиской, а не отвечает заготовкой без попытки."""
+def test_seller_bot_verified_local_model_mock_preserves_private_route(monkeypatch):
+    """The existing model workflow remains available only in a verified local contour."""
     import asyncio
     from services import ai_gateway
     seen = {}
 
     async def chat(messages, **kw):
         seen.update(kw, messages=messages)
-        return ai_gateway.AiReply(text="Маргарита 450 ₽, привезём за час.", provider="groq",
-                                  model="m", providers=["groq"])
+        return ai_gateway.AiReply(text="Маргарита 450 ₽, привезём за час.", provider="local",
+                                  model="m", providers=["local"])
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", True)
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
     assert ai_gateway.dialog_ai_allowed() is True
     r = asyncio.run(bsp.diagnose_generation({"name": "A"}, []))
-    assert r["ok"] is True and r["provider"] == "groq"
-    assert seen["local_only"] is False and seen["task"] == ai_gateway.TASK_CUSTOMER
+    assert r["ok"] is True and r["provider"] == "local"
+    assert seen["local_only"] is True and seen["task"] == ai_gateway.TASK_CUSTOMER
 
 
-def test_seller_bot_without_keys_names_where_to_set_them(monkeypatch):
+def test_seller_bot_local_unavailable_does_not_suggest_external_keys(monkeypatch):
     import asyncio
     from services import ai_gateway
 
-    async def chat(messages, **kw):
-        return ai_gateway.AiReply(providers=[])
-    monkeypatch.setattr(ai_gateway, "chat", chat)
+    async def forbidden(messages, **kw):
+        raise AssertionError("unconfirmed local readiness must not call provider")
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", True)
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: False)
+    monkeypatch.setattr(ai_gateway, "chat", forbidden)
     r = asyncio.run(bsp.diagnose_generation({"name": "A"}, []))
-    assert r["ok"] is False and not r.get("privacy_blocked")
-    assert "ИИ платформы" in r["error"]
+    assert r["ok"] is False and r.get("privacy_blocked") is True
+    assert "Локальная модель" in r["error"] and "ИИ платформы" not in r["error"]
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
