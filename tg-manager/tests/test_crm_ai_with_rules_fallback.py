@@ -1,8 +1,8 @@
-"""Переписка идёт модели (решение владельца 26.12.2026), а при её сбое — правилам.
-
-Запрет от 24.12.2026 на передачу переписки внешнему ИИ владелец снял карточкой:
-«Публичное и переписка, постоянно». Здесь проверяется, что каждая функция
-действительно обращается к модели и не остаётся без ответа, когда та молчит."""
+"""Регрессии ИИ и локального разбора: поведение отдельных путей при отказе.
+Inbox, Sales QC и память частных диалогов используют локальную границу.
+Остальные CRM пути проверяются здесь отдельно на прежнем контракте отказа модели;
+эти тесты не являются разрешением на передачу переписки и не подтверждают их приватность.
+"""
 from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
@@ -29,13 +29,14 @@ def no_providers(monkeypatch):
     return calls
 
 
-def test_inbox_asks_model_then_uses_rules(monkeypatch):
+def test_inbox_keeps_private_messages_and_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     messages = [{'direction': 'in', 'text': 'Сколько стоит? ' + SENTINEL}]
     intent = asyncio.run(ia.classify(messages, owner_id=12))
     draft = asyncio.run(ia.draft_reply(messages, owner_id=12, business=SENTINEL))
     summary = asyncio.run(ia.summarize(messages, owner_id=12))
-    assert calls, 'модель не спросили'
+    assert calls == [], 'переписка попала во внешний шлюз'
+    assert draft['privacy_blocked'] and summary['privacy_blocked']
     assert intent['by'] == 'rules' and intent['intent'] == 'price'
     assert draft['by'] == 'rules' and draft['draft'] and SENTINEL not in draft['draft']
     assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
@@ -102,7 +103,7 @@ def test_background_promises_do_not_mark_privacy_blocked_as_processed(monkeypatc
     assert asyncio.run(cp.scan_recent(Pool())) == 0 and not writes
 
 
-def test_sales_review_and_memory_ask_model(monkeypatch):
+def test_sales_review_and_memory_stay_local(monkeypatch):
     from services import sales_qc, semantic_memory
     calls = no_providers(monkeypatch)
     class Pool:
@@ -111,8 +112,9 @@ def test_sales_review_and_memory_ask_model(monkeypatch):
         async def execute(self, *a):
             raise AssertionError('unprocessed private facts must not be committed')
     assert asyncio.run(sales_qc.review(None, 12, {'signals':['test'], 'history':[{'role':'user','content':SENTINEL}]})) is None
+    assert not calls  # private quality review stays local
     assert asyncio.run(semantic_memory.extract_facts_via_gateway(Pool(), 1, 2, 12)) == 0
-    assert calls
+    assert not calls
 
 
 def test_voice_judge_asks_model_then_ranks_locally(monkeypatch):

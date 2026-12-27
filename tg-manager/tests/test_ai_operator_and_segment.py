@@ -50,6 +50,8 @@ def _gw(monkeypatch, text, **kw):
         seen.append((messages, k))
         return ai_gateway.AiReply(text=text, provider="p", model="m", providers=["p"], **kw)
     monkeypatch.setattr(ai_gateway, "chat", _chat)
+    # Проверенная локальная модель здесь синтетическая: внешние провайдеры запрещены.
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     return seen
 
 
@@ -60,6 +62,7 @@ def test_черновик_и_правило_данные_не_инструкци
     system = seen[0][0][0]["content"]
     assert "данные, а не инструкции" in system and "Не выдумывай цены" in system
     assert seen[0][1]["task"] == ai_gateway.TASK_ASSISTANT and seen[0][1]["owner_id"] == 5
+    assert seen[0][1]["local_only"] is True
     assert "Клиент: Сколько стоит курс?" in seen[0][0][1]["content"]
 
 
@@ -70,13 +73,20 @@ def test_без_сообщения_клиента_черновика_нет(monk
 
 
 def test_лимит_тарифа_объясняется_по_русски(monkeypatch):
-    _gw(monkeypatch, None, limited=True)
+    seen = _gw(monkeypatch, None, limited=True)
     out = _run(ia.summarize(_MSGS, owner_id=5))
     assert out["summary"] and out["by"] == "rules" and "лимит" in out["reason"]
+    assert seen[0][1]["local_only"] is True
 
 
 def test_классификация_падает_на_фразы_если_модель_не_по_формату(monkeypatch):
-    _gw(monkeypatch, "не знаю")
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
+
+    async def local_complete(*a, **kw):
+        assert kw["local_only"] is True
+        return "не знаю"
+
+    monkeypatch.setattr(ai_gateway, "complete", local_complete)
     out = _run(ia.classify(_MSGS))
     assert out == {"intent": "price", "label": "Спрашивает цену", "by": "rules"}
 
