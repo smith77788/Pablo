@@ -1022,7 +1022,7 @@ async function openNarrative(keep) {
     NARR_ROWS = NARR_OFFSET ? NARR_ROWS.concat(_page) : _page;
     const rows = NARR_ROWS;
     const narrTotal = totalOf(d, rows);
-    if (!rows.length) { txt('narrativeList', empty('📖','Кампаний нет','Нажмите + Создать', {label:'📖 Создать кампанию', fn:'openNarrativeModal()'})); return; }
+    if (!rows.length) { txt('narrativeList', empty('📖','Кампаний нет', narrativePrivacyReason())); return; }
     const typeLabel = {trend:'📈 Тренд',launch:'🚀 Запуск',awareness:'💡 Осведомлённость',counter:'⚔️ Контр'};
     const statusCls = {draft:'b-gy',active:'b-gr',paused:'b-or',completed:'b-bl',cancelled:'b-gy'};
     txt('narrativeList', rows.map(r => `
@@ -1124,59 +1124,21 @@ async function resumeNarrative(cid) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
+function narrativePrivacyReason() {
+  return 'Локальная модель недоступна; внешняя передача запрещена';
+}
+
 async function openNarrativeModal() {
-  NC_CHANNELS_SELECTED = new Set();
-  txt('nc-selcount', 'Выбрано: 0 каналов');
-  txt('nc-channels', '<div class="spin-wrap"><div class="spin"></div></div>');
   showModal('mo-narrative');
-  try {
-    const d = await api('/api/miniapp/channels');
-    const chs = d.channels||[];
-    if (!chs.length) { txt('nc-channels', empty('📢','Нет каналов','Создайте канал в фабрике — тогда его можно добавить в связку',{label:'📡 Фабрика каналов',fn:'openChannelFactory()'})); return; }
-    txt('nc-channels', chs.map(c=>`
-      <div class="row tap" onclick="toggleNcChannel(${c.id})">
-        <div class="row-ico" id="ncc-${c.id}" style="background:var(--bg-blue-16)">📢</div>
-        <div class="row-body">
-          <div class="row-name">${esc(c.title||c.username||c.id)}</div>
-          <div class="row-val">${c.username?'@'+esc(c.username):''}</div>
-        </div>
-      </div>
-    `).join(''));
-  } catch(e) {
-    txt('nc-channels', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNarrativeModal')}));
-  }
+  txt('nc-channels', esc(narrativePrivacyReason()));
+  txt('nc-err', narrativePrivacyReason());
+  const submit=document.querySelector('#mo-narrative [onclick="submitNarrativeCreate()"]');
+  if(submit)submit.disabled=true;
 }
 
-function toggleNcChannel(id) {
-  const ico = document.getElementById('ncc-'+id);
-  if (NC_CHANNELS_SELECTED.has(id)) {
-    NC_CHANNELS_SELECTED.delete(id);
-    if (ico) { ico.textContent='📢'; ico.style.background='rgba(96,165,250,.16)'; }
-  } else {
-    NC_CHANNELS_SELECTED.add(id);
-    if (ico) { ico.textContent='✅'; ico.style.background='rgba(52,211,153,.16)'; }
-  }
-  txt('nc-selcount', `Выбрано: ${NC_CHANNELS_SELECTED.size} ${plural(NC_CHANNELS_SELECTED.size,'канал','канала','каналов')}`);
-}
-
-async function submitNarrativeCreate() {
-  const errEl = document.getElementById('nc-err');
-  errEl.textContent = '';
-  const topic = document.getElementById('nc-topic').value.trim();
-  const core_message = document.getElementById('nc-message').value.trim();
-  const campaign_type = document.getElementById('nc-type').value;
-  const spread_hours = parseInt(document.getElementById('nc-hours').value)||4;
-  if (!topic) { errEl.textContent='Введите тему'; return; }
-  if (!core_message) { errEl.textContent='Введите послание'; return; }
-  if (NC_CHANNELS_SELECTED.size===0) { errEl.textContent='Выберите хотя бы один канал'; return; }
-  try {
-    await api('/api/miniapp/narrative',{method:'POST',body:JSON.stringify({
-      topic, core_message, campaign_type, spread_hours, channel_ids:[...NC_CHANNELS_SELECTED]
-    })});
-    closeModal('mo-narrative');
-    toast('✅ Нарратив-кампания запущена');
-    openNarrative();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
+function submitNarrativeCreate() {
+  // A stale form or old confirmation must not POST a private draft.
+  txt('nc-err', narrativePrivacyReason());
 }
 
 // ── Self Promo ──────────────────────────────────────────────────

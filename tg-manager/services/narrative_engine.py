@@ -127,21 +127,19 @@ def _build_angle_prompt(
     )
 
 
-async def _call_ai(prompt: str, ai_provider, owner_id: int | None = None) -> str:
-    """Вызов AI через единый шлюз; заглушка — если ИИ не настроен вовсе.
+class PrivateNarrativeInferenceUnavailable(RuntimeError):
+    """Opaque campaign content cannot be sent to an external model."""
 
-    ai_provider оставлен как признак «ключи есть»: провайдера и модель выбирает
-    шлюз (services/ai_gateway) — с паузами по лимитам и учётом на владельца."""
-    if ai_provider is None:
-        return f"[Пост будет сгенерирован AI при наличии ключей]\n\n{prompt[:100]}..."
+
+def privacy_reason() -> str:
     from services import ai_gateway
+    return getattr(ai_gateway, "PRIVACY_MESSAGE",
+                   "Локальная модель недоступна; внешняя передача запрещена")
 
-    text = await ai_gateway.complete(prompt, task=ai_gateway.TASK_BACKGROUND,
-                                     owner_id=owner_id, max_tokens=600,
-                                     temperature=0.85)
-    if text:
-        return text
-    return f"[AI недоступен]\n\nТема: {prompt[:80]}..."
+
+async def _call_ai(prompt: str, ai_provider, owner_id: int | None = None) -> str:
+    """Do not construct a provider request or turn private input into a placeholder."""
+    raise PrivateNarrativeInferenceUnavailable(privacy_reason())
 
 
 async def generate_campaign_posts(
@@ -151,53 +149,8 @@ async def generate_campaign_posts(
     spread_hours: int,
     ai_provider,
 ) -> list[dict]:
-    """
-    Генерирует channels_count разных постов на одну тему с разных углов.
-
-    Возвращает список dict с ключами: angle, content, scheduled_offset_minutes
-    """
-    if channels_count <= 0:
-        return []
-
-    # Распределяем углы между каналами
-    angles = [_ANGLES[i % len(_ANGLES)] for i in range(channels_count)]
-
-    # Интервал между постами (равномерно в течение spread_hours)
-    total_minutes = spread_hours * 60
-    if channels_count > 1:
-        interval_minutes = total_minutes // channels_count
-    else:
-        interval_minutes = 0
-
-    # Генерируем посты параллельно
-    tasks = []
-    for i, angle in enumerate(angles):
-        prompt = _build_angle_prompt(
-            topic=topic,
-            core_message=core_message,
-            angle=angle,
-            campaign_type="trend",
-            channel_index=i,
-            total_channels=channels_count,
-        )
-        tasks.append(_call_ai(prompt, ai_provider))
-
-    contents = await asyncio.gather(*tasks, return_exceptions=True)
-
-    posts = []
-    for i, (angle, content) in enumerate(zip(angles, contents)):
-        if isinstance(content, asyncio.CancelledError):
-            raise content
-        if isinstance(content, BaseException):
-            log.warning("narrative_engine post %d generation error: %s", i, content)
-            content = f"[Ошибка генерации: {type(content).__name__}]"
-        posts.append({
-            "angle": angle,
-            "content": str(content),
-            "scheduled_offset_minutes": i * interval_minutes,
-        })
-
-    return posts
+    """No verified private model; generation must fail before any work."""
+    raise PrivateNarrativeInferenceUnavailable(privacy_reason())
 
 
 # ── DB operations ─────────────────────────────────────────────────────────────
@@ -214,68 +167,8 @@ async def create_campaign(
     ai_provider=None,
     channel_meta: list[dict] | None = None,
 ) -> int:
-    """
-    Создаёт кампанию, генерирует посты и планирует время публикации.
-
-    channel_meta: parallel list to channel_usernames, each {"channel_id", "acc_id"} —
-    identifies the managed_channels row + owning Telethon account used to publish
-    (see _publish_post; there is no channel<->bot relationship in the schema, so
-    posting always goes through the channel's own account session, like self_promo.py).
-
-    Возвращает ID созданной кампании.
-    """
-    if not channel_usernames:
-        raise ValueError("Нужен хотя бы один канал")
-
-    channel_meta = channel_meta or []
-    while len(channel_meta) < len(channel_usernames):
-        channel_meta.append({})
-
-    # Генерация постов
-    posts_data = await generate_campaign_posts(
-        topic=topic,
-        core_message=core_message,
-        channels_count=len(channel_usernames),
-        spread_hours=spread_hours,
-        ai_provider=ai_provider,
-    )
-
-    now = datetime.now(timezone.utc)
-
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            # Создаём кампанию
-            campaign_id = await conn.fetchval(
-                """INSERT INTO narrative_campaigns
-                   (owner_id, topic, core_message, campaign_type, spread_hours,
-                    posts_total, status, started_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, 'active', NOW())
-                   RETURNING id""",
-                owner_id, topic, core_message, campaign_type,
-                spread_hours, len(channel_usernames),
-            )
-
-            # Создаём посты
-            for i, (username, post) in enumerate(zip(channel_usernames, posts_data)):
-                scheduled_at = now + timedelta(
-                    minutes=post["scheduled_offset_minutes"]
-                )
-                meta = channel_meta[i] if i < len(channel_meta) else {}
-                await conn.execute(
-                    """INSERT INTO narrative_posts
-                       (campaign_id, owner_id, channel_username, channel_id, acc_id, angle,
-                        content, scheduled_at, status)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')""",
-                    campaign_id, owner_id, username,
-                    meta.get("channel_id"), meta.get("acc_id"),
-                    post["angle"], post["content"], scheduled_at,
-                )
-
-    log.info(
-        "narrative_engine: created campaign %d for user %d, %d posts, spread %dh",
-        campaign_id, owner_id, len(channel_usernames), spread_hours,
-    )
-    return campaign_id
+    """Never create or schedule an AI campaign without verified private inference."""
+    raise PrivateNarrativeInferenceUnavailable(privacy_reason())
 
 
 async def get_campaign(pool: asyncpg.Pool, campaign_id: int, owner_id: int) -> dict | None:
