@@ -25,6 +25,12 @@ function _csSessionChanged() {
 }
 
 function channelSettingsScopeChanged(scope) {
+  // Та же смена владельца отзывает уже показанные отложенные публикации.
+  const scheduled = document.getElementById('csUpcoming');
+  if (scheduled?._chScheduledScope && scheduled._chScheduledScope !== scope) {
+    scheduled.replaceChildren();
+    closeModal('mo-ch-sched');
+  }
   if (!_csActive || _csActive.scope === scope) return;
   _csActive = null;
   const modal = document.getElementById('csMbg');
