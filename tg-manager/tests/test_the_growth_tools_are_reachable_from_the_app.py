@@ -58,3 +58,22 @@ def test_справочник_не_платит_первым_открытием(
     assert "GROWTH_TOOLS" not in top, (
         "справочник на верхнем уровне попадёт в первое открытие: держите его "
         "внутри функции")
+
+
+def test_цифры_приходят_в_приложение_а_не_только_в_бота():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/summary" in body
+    assert "growthKpi" in body
+    assert "Цифры сейчас не" in body, "сбой запроса не должен выглядеть нулём"
+    page = INDEX.read_text(encoding="utf-8")
+    assert 'id="growthKpi"' in page
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/summary" in snapshot, (
+        "новый маршрут обязан попасть в снимок тем же коммитом")
+
+
+def test_сводка_считается_по_владельцу():
+    api = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    assert "_get_uid(request)" in api and "Требуется вход" in api
+    assert "int(uid)" in api, "запрос обязан быть по владельцу входа"
+    assert "money" in api, "суммы отдаём по валютам, а не одной цифрой"
