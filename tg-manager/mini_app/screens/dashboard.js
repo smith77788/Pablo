@@ -155,21 +155,27 @@ async function _udLoad() {
 // Переходы на экраны — по явному списку, а не по имени функции из ответа
 // сервера: иначе переименование экрана превращает кнопку в мёртвую, а бэкенд
 // начинает знать про устройство фронта.
-const _UD_SCREENS = {
-  health:   () => (typeof openHealth === 'function') && openHealth(),
-  bots:     () => { push('s-bots'); if (typeof loadBots === 'function') loadBots(); },
-  channels: () => (typeof openChannels === 'function') && openChannels(),
-  // Ждущие ответа: открываем сразу отбор ждущих, а не весь ящик — иначе
-  // владелец ищет тех же людей руками.
-  deals: () => (typeof openDeals === 'function') && openDeals(),
-  // Забытые сделки: открываем доску сразу с отбором «⏳ Без движения», а не
-  // всю доску — иначе владелец ищет те же сделки руками.
-  deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
-  contacts: () => (typeof openContacts === 'function') && openContacts(),
-  growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
-  inbox_waiting: () => (typeof openInboxWaiting === 'function')
-    ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
-};
+// Карта открывашек держится в ФУНКЦИИ, а не объектом верхнего уровня:
+// объект попадает в первое открытие мини-аппа у каждого владельца, а функция
+// уезжает в ленивый кусок экрана (services/miniapp_lazy). Зовут её только
+// вызовом: голая ссылка на имя вернула бы карту обратно в страницу.
+function _udScreens() {
+  return {
+    health:   () => (typeof openHealth === 'function') && openHealth(),
+    bots:     () => { push('s-bots'); if (typeof loadBots === 'function') loadBots(); },
+    channels: () => (typeof openChannels === 'function') && openChannels(),
+    // Ждущие ответа: открываем сразу отбор ждущих, а не весь ящик — иначе
+    // владелец ищет тех же людей руками.
+    deals: () => (typeof openDeals === 'function') && openDeals(),
+    // Забытые сделки: открываем доску сразу с отбором «⏳ Без движения», а не
+    // всю доску — иначе владелец ищет те же сделки руками.
+    deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
+    contacts: () => (typeof openContacts === 'function') && openContacts(),
+    growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
+    inbox_waiting: () => (typeof openInboxWaiting === 'function')
+      ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
+  };
+}
 
 const _UD_SEV = {
   high:   { color: 'var(--red,#ef4444)',    ico: '🔴' },
@@ -184,7 +190,7 @@ async function _udAct(idx) {
   if (!it || !it.action) return;
   const a = it.action;
   // Неизвестный экран — сказать, а не молчать: немая кнопка выглядит сломанной.
-  if (a.screen) { const go = _UD_SCREENS[a.screen]; if (go) go(); else toast('⚠️ Раздел недоступен'); return; }
+  if (a.screen) { const go = _udScreens()[a.screen]; if (go) go(); else toast('⚠️ Раздел недоступен'); return; }
   if (!a.endpoint) return;
   const btn = document.getElementById('udBtn' + idx);
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
