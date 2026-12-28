@@ -206,6 +206,14 @@ async function wishesTell(item) {
   return loadWishes();
 }
 
+// Отбор в файле ТОТ ЖЕ, что на экране, и стоит он в том же месте запроса:
+// иначе владелец нажал бы «Сегодня», скачал файл и нашёл там чужие строки.
+function promisesCsv() {
+  return openTicketLink('/api/miniapp/promises.csv?who=' + encodeURIComponent(_PR_WHO)
+    + '&due=' + (_PR_DUE ? 'today' : 'all'),
+  '✅ Файл обещаний открывается…');
+}
+
 function wishesCsv() {
   return openTicketLink('/api/miniapp/wishes.csv', '✅ Список закупки открывается…');
 }
@@ -316,7 +324,11 @@ async function loadPromises() {
         + '. Клиенту отсюда ничего не уходит: напомнить или снять обещание можете только вы.</div>'
       : '';
     const tail = _prPager(d, 'promisesPage');
-    box.innerHTML = chips + word + head
+    // Экрана хватает глазами, но не хватает, чтобы разложить обещания по дням
+    // или отдать их помощнику: в файле весь отбор, а не первые пятьдесят.
+    const save = '<div style="padding:0 16px 8px"><button class="btn btn-s" '
+      + 'onclick="promisesCsv()">⬇️ Обещания файлом (CSV)</button></div>';
+    box.innerHTML = chips + word + head + save
       + items.map(function (p) { return _prRow(p); }).join('')
       + tail;
   } catch (e) {
