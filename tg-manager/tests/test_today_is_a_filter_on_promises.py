@@ -31,11 +31,17 @@ def test_день_считается_по_поясу_владельца():
 
 
 def test_отбор_берёт_только_открытые_и_только_этот_день():
-    i = API.index('request.query.get("due") == "today"')
-    block = API[i - 400:i + 400]
-    assert "crm_promises.owner_tz(pool, int(uid))" in block
-    assert "crm_promises.day_bounds(now, tz)" in block
-    assert "p.status = 'open' AND p.due_at >=" in API
+    # Отбор описан в одном месте (_filters), потому что им пользуется и
+    # экран, и файл обещаний: второе описание разошлось бы с первым.
+    i = API.index('if due == "today":')
+    block = API[i:i + 400]
+    assert "p.status = 'open' AND p.due_at >=" in block
+    # А границы дня берутся по поясу владельца там, где отбор собирается.
+    j = API.index("where, extra = _filters(")
+    around = API[j - 400:j + 400]
+    assert "crm_promises.owner_tz(pool, int(uid))" in around
+    assert "crm_promises.day_bounds(now, tz)" in around
+    assert 'request.query.get("due")' in around
     # Число на кнопке считает база по всем обещаниям, а не по строкам экрана.
     assert '"today": today_cnt' in API
     assert "WHERE owner_id = $1 AND status = 'open' AND due_at >= $2 AND due_at < $3" in API
