@@ -13,12 +13,13 @@ try{
     const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true});
     try {
     let state='empty';
-    const errors=[],writes=[];
+    const errors=[],writes=[],promiseReads=[];
     page.on('pageerror',e=>errors.push(e.message));
     const url=await serveSyntheticMiniApp(page,process.argv[2],(u,req)=>{
       if(req.method()!=='GET'&&!u.pathname.endsWith('/auth'))writes.push(u.pathname);
       if(u.pathname.endsWith('/auth'))return {token:'synthetic',user_id:1};
       if(u.pathname.endsWith('/dashboard/attention'))return receipts[state];
+      if(u.pathname==='/api/miniapp/promises'){promiseReads.push(u.searchParams.get('who'));return receipts.promises_list;}
       if(u.pathname.endsWith('/dashboard/live'))return receipts.live_failed;
       if(u.pathname.endsWith('/summary'))return receipts.summary_failed;
       return {ok:true,items:[],total:0};
@@ -51,7 +52,10 @@ try{
     assert.match(text,/Клиенты обещали и не сделали: 1/);
     assert.equal(await body.locator('button[id^=udBtn]').count(),2);
     await body.locator('button[id^=udBtn]').first().tap();
-    await page.waitForFunction(()=>STACK[STACK.length-1]==='s-contacts');
+    await page.waitForFunction(()=>STACK[STACK.length-1]==='s-promises');
+    await page.locator('#prBody').getByText('Synthetic promise',{exact:true}).first().waitFor();
+    assert.match(await page.locator('#prBody').innerText(),/Просрочено: 4/);
+    assert.deepEqual(promiseReads,['']);
     await page.evaluate(()=>back());
     await page.waitForFunction(()=>STACK[STACK.length-1]==='s-uni-dash');
     await read('partial');

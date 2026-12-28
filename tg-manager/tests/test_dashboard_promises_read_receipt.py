@@ -31,7 +31,7 @@ async def snapshots(monkeypatch):
         pytest.skip("disposable PostgreSQL required")
     from urllib.parse import urlsplit
     assert urlsplit(DSN).hostname == "127.0.0.1"
-    from services import mini_app_api, mini_app_dashboard, results_summary
+    from services import mini_app_api, mini_app_dashboard, mini_app_promises, results_summary
     from services.mini_app_auth import make_token
 
     key = "1:synthetic-promises-attention-no-real-data"
@@ -52,6 +52,7 @@ async def snapshots(monkeypatch):
     wrapped = ReadPool()
     app = web.Application()
     mini_app_dashboard.setup_routes(app, wrapped)
+    mini_app_promises.setup_routes(app, wrapped)
     auth = lambda owner: {"Authorization": "Bearer " + make_token(owner, key)}
     prefix = "/api/miniapp/dashboard/"
     result = {}
@@ -60,7 +61,8 @@ async def snapshots(monkeypatch):
     try:
         async with TestClient(TestServer(app)) as client:
             async def get(which, name, owner=OWNER, status=200, signed=True):
-                url = ("/api/miniapp/summary" if which == "summary" else prefix+which)
+                url = ("/api/miniapp/summary" if which == "summary" else
+                       "/api/miniapp/promises" if which == "promises" else prefix+which)
                 response = await client.get(url+"?fixture="+query_id+name,
                                             headers=auth(owner) if signed else {})
                 assert response.status == status
@@ -96,11 +98,15 @@ async def snapshots(monkeypatch):
                     uid, cid, who, due, status, f"fixture-{serial}")
             result["success"] = await get("attention", "success")
             result["other"] = await get("attention", "other", owner=OTHER)
+            await get("promises", "unsigned", status=401, signed=False)
+            result["promises_list"] = await get("promises", "success")
+            result["promises_other"] = await get("promises", "other", owner=OTHER)
             await pool.execute(
                 "INSERT INTO operation_queue(owner_id,op_type,status,label,finished_at) "
                 "VALUES($1,'fixture_type','failed','Synthetic operation',now())", OWNER)
             wrapped.fail = True
             result["partial"] = await get("attention", "partial")
+            result["promises_list_partial"] = await get("promises", "partial")
             wrapped.fail = False
             result["recovered"] = await get("attention", "recovered")
             yield result
@@ -145,7 +151,14 @@ def test_signed_promises_preserve_counts_partial_and_recovery(snapshots):
     assert "Людей ждёт 2" in own[OURS]["detail"]
     assert own[THEIRS]["count"] == 1 and own[THEIRS]["severity"] == "medium"
     assert "Людей 1" in own[THEIRS]["detail"]
-    assert all(own[k]["action"]["screen"] == "contacts" for k in (OURS,THEIRS))
+    assert all(own[k]["action"]["screen"] == "promises" for k in (OURS,THEIRS))
+    listed = snapshots["promises_list"]
+    foreign_listed = snapshots["promises_other"]
+    assert len(listed["items"]) == 7 and listed["broken"] == 4 and listed["broken_ours"] == 3
+    assert len(foreign_listed["items"]) == 1 and foreign_listed["broken"] == 1
+    assert {p["id"] for p in listed["items"]}.isdisjoint({p["id"] for p in foreign_listed["items"]})
+    # The separately available list is not evidence that the aggregate succeeded.
+    assert snapshots["promises_list_partial"] == listed
     assert DIAG not in own
     foreign = _by_kind(snapshots["other"])
     assert foreign[OURS]["count"] == 1 and THEIRS not in foreign

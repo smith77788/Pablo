@@ -172,6 +172,7 @@ function _udScreens() {
     deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
     contacts: () => (typeof openContacts === 'function') && openContacts(),
     growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
+    promises: () => (typeof openPromises === 'function') && openPromises(),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')
       ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
   };

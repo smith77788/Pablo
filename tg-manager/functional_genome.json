@@ -10423,6 +10423,22 @@
     "/api/miniapp/notary"
    ]
   },
+  "tile:Обещания": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Обещания",
+   "where": "Разделы → Продажи",
+   "purpose": "Кто что обещал и к какому сроку — по всем клиентам сразу: наши обещания и обещания клиентов, просроченные сверху",
+   "entry": "openPromises()",
+   "opener": "openPromises",
+   "depth": 0,
+   "screens": [
+    "s-promises"
+   ],
+   "api": [
+    "/api/miniapp/promises"
+   ]
+  },
   "tile:Облако": {
    "kind": "catalogue_tile",
    "section": "accounts",
@@ -11163,6 +11179,7 @@
   "openPresencePacks": 1,
   "openProfileSetter": 1,
   "openProfilesHub": 0,
+  "openPromises": 0,
   "openPromo": 1,
   "openProxies": 0,
   "openRanking": 1,
