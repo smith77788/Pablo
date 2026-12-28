@@ -87,12 +87,35 @@ async def cb_compose(
     )
 
 
+_SEGMENT_LOST = ("Сегмент получателей потерян. Выберите получателей заново — "
+                 "без них рассылка ушла бы всем подписчикам.")
+_BIGINT_MAX = (1 << 63) - 1
+
+
+def _segment_targets(data: dict) -> tuple[bool, list[int] | None]:
+    """Получатели из черновика: (годится ли, список или None = вся аудитория).
+
+    Если сегмент выбирали (в черновике есть segment_lang или segment_user_ids),
+    а список пуст, испорчен или пропал, — это не «всем»: рассылка, которую
+    владелец видел как сегмент, не должна расшириться до всех подписчиков."""
+    if "segment_lang" not in data and "segment_user_ids" not in data:
+        return True, None
+    ids = data.get("segment_user_ids")
+    if (not isinstance(ids, list) or not ids
+            or not all(type(i) is int and 0 < i <= _BIGINT_MAX for i in ids)):
+        return False, None
+    return True, ids
+
+
 @router.message(Broadcast.waiting_message)
 async def msg_broadcast_text(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
     data = await state.get_data()
-    segment_user_ids = data.get("segment_user_ids")
+    seg_ok, segment_user_ids = _segment_targets(data)
+    if not seg_ok:
+        await message.answer(_SEGMENT_LOST, reply_markup=_bc_cancel_kb(data.get("bot_id", 0)))
+        return
     if segment_user_ids:
         count = len(segment_user_ids)
     else:
@@ -185,6 +208,10 @@ async def cb_confirm(
     if not text and not photo_file_id:
         await callback.answer("Текст рассылки пуст.", show_alert=True)
         return
+    seg_ok, segment_user_ids = _segment_targets(data)
+    if not seg_ok:
+        await callback.answer(_SEGMENT_LOST, show_alert=True)
+        return
 
     row = await db.get_bot(pool, callback_data.bot_id, callback.from_user.id)
     if not row:
@@ -193,12 +220,10 @@ async def cb_confirm(
         return
     await safe_answer(callback)
 
-    segment_user_ids = data.get("segment_user_ids")
     if segment_user_ids:
         total = len(segment_user_ids)
     else:
         total = await db.get_audience_count(pool, row["bot_id"])
-        segment_user_ids = None
 
     buttons = data.get("buttons")
     bc_id = await db.create_broadcast(
@@ -325,6 +350,10 @@ async def msg_button_url(
         return
 
     data = await state.get_data()
+    seg_ok, _segment = _segment_targets(data)
+    if not seg_ok:
+        await message.answer(_SEGMENT_LOST, reply_markup=_bc_cancel_kb(data.get("bot_id", 0)))
+        return
     btn_text = data.get("pending_btn_text", "Открыть")
     buttons = data.get("buttons") or []
     buttons.append({"text": btn_text, "url": url})
@@ -339,9 +368,7 @@ async def msg_button_url(
         else ""
     )
     btn_list = "\n".join(f"  • {b['text']} → {b['url']}" for b in buttons)
-    count = len(data.get("segment_user_ids") or []) or await db.get_audience_count(
-        pool, data["bot_id"]
-    )
+    count = len(_segment) if _segment else await db.get_audience_count(pool, data["bot_id"])
 
     preview_header = (
         "📸 <b>Фото + подпись:</b>\n\n"
