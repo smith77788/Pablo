@@ -95,7 +95,7 @@ def test_the_screen_can_load_the_rest():
     assert "_ibRowsHtml" in more, "догруженные строки рисуются другой разметкой"
     assert "has_more" in more, "экран не узнает, что страница последняя"
     box = js_function("_ibMoreHtml")
-    assert "Загрузить ещё" in box and "Поиск идёт по загруженным" in box, (
+    assert "Загрузить ещё" in box and "Поиск идёт по всем" in box, (
         "остаток не назван или про поиск не сказано — «ничего не найдено» "
         "снова читается как «такого человека нет»")
     assert "loadMoreInbox" in js_function("openInbox") or "_ibMoreHtml" in js_function("openInbox"), (

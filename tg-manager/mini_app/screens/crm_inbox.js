@@ -124,7 +124,8 @@ async function openInbox(waiting) {
     if (!waitingOnly) _ibOverday = false;   // вне ждущих срок ожидания не считается
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
       + (waitingOnly && _ibOverday ? '&overday=1' : '')
-      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
+      + '&q=' + encodeURIComponent(_ibQuery));
     if (!_ibListIsCurrent(epoch)) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
       return;
@@ -525,17 +526,17 @@ function _ibRowsHtml(rows, base) {
   }).join('');
 }
 
-// Остаток — честной строкой, как в списках ботов и прокси. Поиск идёт по
-// загруженным разговорам, и об этом сказано прямо: иначе «ничего не найдено»
-// читалось бы как «такого человека нет».
+// Остаток — честной строкой, как в списках ботов и прокси. Поиск при этом
+// ищет на сервере по всем разговорам среза, и строка об этом говорит:
+// догружать ради поиска не надо.
 function _ibMoreHtml() {
   if (!_ibHasMore) return '';
   return '<div id="ibLoadMore" style="margin:8px 16px">'
     + '<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" '
     + 'onclick="uxMoreGuard(this,()=>(loadMoreInbox()))">Загрузить ещё · показано '
     + num(_ibRows.length) + ' из ' + num(_ibShownTotal) + '</button>'
-    + '<div class="lst-more-note">Поиск идёт по загруженным ' + num(_ibRows.length)
-    + ' из ' + num(_ibShownTotal) + ' — догрузите остальные, если нужного нет.</div></div>';
+    + '<div class="lst-more-note">Поиск идёт по всем ' + num(_ibShownTotal)
+    + ' разговорам: ищет сервер, догружать для этого не нужно.</div></div>';
 }
 
 async function loadMoreInbox() {
@@ -547,7 +548,8 @@ async function loadMoreInbox() {
   try {
     const d = await api('/api/miniapp/inbox?offset=' + _ibRows.length
       + (_ibWaiting ? '&waiting=1' : '')
-      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
+      + '&q=' + encodeURIComponent(_ibQuery));
     if (!_ibListIsCurrent(epoch)) return;
     const known = new Set(_ibRows.map(function (t) { return String(t.peer_user_id); }));
     const add = (d.threads || []).filter(function (t) { return !known.has(String(t.peer_user_id)); });
@@ -596,8 +598,64 @@ function inboxSource(src) {
   return openInbox();
 }
 
+// Поиск спрашивает СЕРВЕР, но не на каждую букву: пауза в 400 мс, иначе на
+// «Иванов» ушло бы шесть чтений ящика. Загруженные строки прячутся сразу —
+// глазу нужен отклик, — а список заменяет ответ сервера.
+let _ibSearchTimer = null;
+
+function _ibSearchSoon() {
+  if (_ibSearchTimer) clearTimeout(_ibSearchTimer);
+  _ibSearchTimer = setTimeout(function () { _ibSearchTimer = null; _ibSearchNow(); }, 400);
+}
+
+async function _ibSearchNow() {
+  const list = document.querySelector('#s-inbox .ib-list .lst');
+  if (!list) return;
+  const epoch = _ibListEpoch, asked = _ibQuery;
+  try {
+    const d = await api('/api/miniapp/inbox?' + (_ibWaiting ? 'waiting=1' : '')
+      + (_ibWaiting && _ibOverday ? '&overday=1' : '')
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
+      + '&q=' + encodeURIComponent(asked));
+    // Пока ответ шёл, владелец мог уйти с экрана или дописать запрос: чужой
+    // ответ на экране — та же ложь, что и поиск по загруженному.
+    if (!_ibListIsCurrent(epoch) || asked !== _ibQuery) return;
+    _ibRows = d.threads || [];
+    _ibHasMore = !!d.has_more;
+    if (d.shown_total != null) _ibShownTotal = Number(d.shown_total);
+    list.innerHTML = _ibRowsHtml(_ibRows, 0);
+    const more = document.getElementById('ibLoadMore');
+    if (more) more.outerHTML = _ibMoreHtml();
+    else if (_ibHasMore) list.insertAdjacentHTML('afterend', _ibMoreHtml());
+    _ibShowFound(_ibRows.length);
+  } catch (e) {
+    // Поиск не удался — список остаётся прежним, и об этом говорят словом.
+    toast('⚠️ ' + errRu(e));
+  }
+}
+
+// Строка под списком: сколько нашлось и где искали. «Ничего не найдено» без
+// этого читается как «такого человека нет вовсе».
+function _ibShowFound(shown) {
+  let note = document.getElementById('ibSearchNone');
+  if (!note) {
+    const list = document.querySelector('#s-inbox .ib-list .lst');
+    if (!list) return;
+    note = document.createElement('div');
+    note.id = 'ibSearchNone';
+    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:var(--fs-md)';
+    list.appendChild(note);
+  }
+  note.textContent = shown
+    ? ''
+    : (_ibQuery ? 'Ничего не найдено среди всех ' + num(_ibShownTotal) + ' разговоров'
+                : 'Ничего не найдено');
+  note.style.display = shown ? 'none' : '';
+}
+
 function inboxFilter(q) {
   _ibQuery = String(q || '');
+  _ibSearchSoon();
   const needle = _ibQuery.trim().toLowerCase();
   let shown = 0;
   document.querySelectorAll('#s-inbox .ib-row').forEach(function (r) {
@@ -607,17 +665,7 @@ function inboxFilter(q) {
     r.style.display = ok ? '' : 'none';
     if (ok) shown++;
   });
-  let note = document.getElementById('ibSearchNone');
-  if (!note) {
-    const list = document.querySelector('#s-inbox .ib-list .lst');
-    if (!list) return shown;
-    note = document.createElement('div');
-    note.id = 'ibSearchNone';
-    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:var(--fs-md)';
-    note.textContent = 'Ничего не найдено';
-    list.appendChild(note);
-  }
-  note.style.display = shown ? 'none' : '';
+  _ibShowFound(shown);
   return shown;
 }
 async function inboxPickTpl() {
