@@ -61,7 +61,11 @@ def setup_routes(app: web.Application, pool) -> None:
                                          # по всем разговорам: по загруженной
                                          # сотне «ничего не найдено» значило
                                          # «нет среди ста».
-                                         query=request.query.get("q"))
+                                         query=request.query.get("q"),
+                                         # Тип входящего («готов купить») —
+                                         # тоже отбор, и его делает сервер по
+                                         # всем ждущим, а не экран по сотне.
+                                         intent=request.query.get("intent"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
             from services.ai_inbox_assist import label_threads
