@@ -421,7 +421,14 @@ async def demand_rows(pool, owner_id: int, limit: int = DEMAND_LIMIT) -> list[di
              "first_at": r["first_at"], "last_at": r["last_at"]} for r in rows]
 
 
-def demand_csv(rows: list[dict]) -> bytes:
+async def demand_total(pool, owner_id: int) -> int:
+    """Сколько всего товаров в открытом спросе: чтобы файл не врал объёмом."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(DISTINCT item) FROM crm_wishes "
+        "WHERE owner_id = $1 AND status = 'open'", owner_id) or 0)
+
+
+def demand_csv(rows: list[dict], total: Optional[int] = None) -> bytes:
     """Список закупки: что везти и скольким это обещано. ЧИСТАЯ.
 
     «Ждут сообщения» — те, кто сам просил сообщить: это не просто спрос, а
@@ -442,6 +449,10 @@ def demand_csv(rows: list[dict]) -> bytes:
                     r.get("waiting") or 0,
                     "" if r.get("top_price") is None else f"{float(r['top_price']):.2f}",
                     _d(r.get("first_at")), _d(r.get("last_at"))])
+    # Обрезка не молчит: закупщик должен видеть, что товаров больше, чем строк.
+    if total is not None and int(total) > len(rows):
+        w.writerow([f"… и ещё {int(total) - len(rows)} товаров: в файле первые "
+                    f"{len(rows)} по числу покупателей", "", "", "", "", "", ""])
     return buf.getvalue().encode("utf-8-sig")
 
 

@@ -29,6 +29,23 @@ def test_в_файле_то_что_нужно_закупщику():
     assert crm_promises.demand_csv([ROW]).startswith(b"\xef\xbb\xbf")
 
 
+def test_обрезка_не_молчит():
+    # Товаров больше, чем строк: закупщик должен это видеть, а не считать,
+    # что весь спрос перед ним.
+    text = crm_promises.demand_csv([ROW], 3).decode("utf-8-sig")
+    assert "… и ещё 2 товаров: в файле первые 1 по числу покупателей" in text
+    # Ровно столько, сколько есть — никакой лишней строки.
+    assert "и ещё" not in crm_promises.demand_csv([ROW], 1).decode("utf-8-sig")
+    assert "и ещё" not in crm_promises.demand_csv([ROW]).decode("utf-8-sig")
+
+
+def test_потолок_виден_в_обработчике():
+    assert "DEMAND_SHOW = 500" in API
+    assert "demand_rows(pool, int(uid), limit=DEMAND_SHOW)" in API
+    assert "demand_total(pool, int(uid))" in API
+    assert "demand_csv(rows, total)" in API
+
+
 def test_пустые_поля_не_выдумываются():
     thin = dict(ROW, top_price=None, first_at=None, last_at=None)
     line = crm_promises.demand_csv([thin]).decode("utf-8-sig").strip().splitlines()[1]

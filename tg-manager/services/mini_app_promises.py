@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 SHOW = 50          # столько строк отдаём экрану за раз
 RECENT_DAYS = 30   # закрытые за столько дней — чтобы видеть, что уже сделано
+DEMAND_SHOW = 500  # товаров в списке закупки; сверх того файл честно говорит, сколько ещё
 
 
 def who_is_ours(who: str) -> bool:
@@ -216,14 +217,15 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Требуется вход в Infragram", 401)
         try:
-            rows = await crm_promises.demand_rows(pool, int(uid))
+            rows = await crm_promises.demand_rows(pool, int(uid), limit=DEMAND_SHOW)
+            total = await crm_promises.demand_total(pool, int(uid))
         except Exception:
             log.exception("wishes_csv uid=%s", uid)
             return _err("Не удалось собрать список закупки.", 500)
         if not rows:
             return _err("Спроса пока нет: собирать нечего", 404)
         return web.Response(
-            body=crm_promises.demand_csv(rows), content_type="text/csv", headers={
+            body=crm_promises.demand_csv(rows, total), content_type="text/csv", headers={
                 "Content-Disposition": 'attachment; filename="infragram-demand.csv"',
                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
