@@ -3396,6 +3396,13 @@
    "title": "пусто — любые",
    "depth": 3
   },
+  "control:cwText": {
+   "kind": "control",
+   "where": "js:_cwRender",
+   "control": "textarea",
+   "title": "Привет! Подпишитесь на … [ссылка](https://t.me/...)",
+   "depth": 2
+  },
   "control:cwTopics": {
    "kind": "control",
    "where": "s-chatwarmup",

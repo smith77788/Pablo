@@ -39,6 +39,7 @@
   "screens/catalog_counters.js": 2130,
   "screens/channel_manage.js": 15494,
   "screens/channel_settings.js": 6537,
+  "screens/channel_welcome.js": 4180,
   "screens/chat_guard.js": 5089,
   "screens/clone_adapt.js": 7160,
   "screens/cmdcenter.js": 4989,
@@ -141,5 +142,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1269760
+ "total": 1273940
 }

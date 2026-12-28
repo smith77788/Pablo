@@ -191,6 +191,7 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
           [['all','Все'],['none','Выключены'],...(s.reactions === 'some' ? [['some','Выборочно (в Telegram)']] : [])])}
         ${_csSelect('ttl','Автоудаление сообщений',s.ttl || 0,CS_TTL)}
         ${_csToggle('join_request','Вступление по заявке',s.join_request,'Новых участников одобряет администратор')}
+        <button type="button" class="btn btn-s" data-cs-welcome style="width:100%;margin-top:8px">👋 Приветствие новым подписчикам</button>
       </section>
       ${g ? `<section data-cs-pane="group" hidden>
         ${_csSelect('slowmode','Медленный режим',s.slowmode || 0,CS_SLOW)}
@@ -211,6 +212,8 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
     <p class="cs-hint">Изменения применяются сразу через аккаунт-владельца ${what}.</p>
   `);
   _csSetPane(state, modal, state.pane);
+  const welcome = modal.querySelector('[data-cs-welcome]');
+  if (welcome) welcome.onclick = () => { closeModal('csMbg'); openChWelcome([state.id]); };
   for (const button of modal.querySelectorAll('[data-cs-tab]')) {
     button.onclick = () => _csSetPane(state, modal, button.dataset.csTab);
   }
