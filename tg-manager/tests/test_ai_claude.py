@@ -146,10 +146,15 @@ async def test_spintax_falls_back_to_claude_only_when_allowed(monkeypatch):
     import services.spintax_ai as spin
     from services.spintax_service import SpintaxServiceError
 
+    strict_attempts = []
+    claude_calls = []
+
     async def fake_claude(system, user):
+        claude_calls.append((system, user))
         return "ОТ CLAUDE"
 
-    async def free_fails(system, user, providers):
+    async def free_fails(system, user, providers, *, strict_free=False):
+        strict_attempts.append(strict_free)
         raise SpintaxServiceError("бесплатные молчат")
 
     async def none(*a, **k):
@@ -161,9 +166,13 @@ async def test_spintax_falls_back_to_claude_only_when_allowed(monkeypatch):
     monkeypatch.setattr(spin, "configured_providers", lambda: ["groq"])
     monkeypatch.setattr(spin, "_free_complete", free_fails)
     assert await spin.complete("s", "u") == "ОТ CLAUDE"
+    assert strict_attempts == [False]
+    assert claude_calls == [("s", "u")]
     # Автоматика (посты вирт. администратора, комментарии) в Claude не ходит.
     with pytest.raises(SpintaxServiceError, match="бесплатные молчат"):
         await spin.complete("s", "u", paid_fallback=False)
+    assert strict_attempts == [False, True]
+    assert claude_calls == [("s", "u")]
 
 
 async def test_spintax_failover_when_claude_empty(monkeypatch):

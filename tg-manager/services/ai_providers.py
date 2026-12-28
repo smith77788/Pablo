@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
-# Existing official OpenRouter route for the VA public-catalog-only lane.
+# Canonical route for catalogue and strict admission; the existing manual
+# configuration default remains unchanged and is checked for equality in tests.
 OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 # Переопределения ключей из БД (platform_settings) имеют приоритет над env.
@@ -215,7 +216,7 @@ async def refresh_openrouter_models(*, force: bool = False, timeout: float = 10.
     if not force and (fresh or (_OR_LIVE["key"] == key and now - _OR_LIVE["tried"] < _OR_RETRY_S)):
         return list(_OR_LIVE["models"])
     _OR_LIVE["tried"], _OR_LIVE["key"] = now, key
-    base = _env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+    base = _env("OPENROUTER_BASE_URL", OPENROUTER_DEFAULT_BASE_URL).rstrip("/")
     try:
         import aiohttp
         async with aiohttp.ClientSession() as sess:

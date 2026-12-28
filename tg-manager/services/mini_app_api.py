@@ -6286,10 +6286,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": False, "privacy_blocked": True,
                                "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
 
-        # Личные образцы и память не собираем даже в промпт без локальной модели.
+        # Личные образцы и память не собираем даже в промпт, пока владелец не
+        # открыл их моделям (ai_gateway.DIALOG_AI_EXTERNAL, 28.12 «Открыть и их»)
+        # и нет локальной модели.
         if not _pv.private_model_ready():
             return private_unavailable()
-        f = _persona_fields(body, local_only=True)
+        from services import ai_gateway
+        private = not ai_gateway.DIALOG_AI_EXTERNAL
+        f = _persona_fields(body, local_only=private)
         message = (str(body.get("message") or "").strip()[:500]
                    or "Привет! Как тебе последние новости в твоей теме?")
         from services import chat_warmup as _cw
@@ -6333,7 +6337,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # Тот же «мотор», что у живой реплики: выбранная модель, смелость, и
         # для «лучшего» — три варианта и судья. Владелец видит и варианты, и
         # почему выбран этот: так настраивают голос, а не гадают.
-        from services import ai_gateway
         n = 3 if f["quality"] == "best" else 1
         try:
             outs = await asyncio.gather(*[ai_gateway.chat(
@@ -6341,10 +6344,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                  {"role": "user", "content": user}],
                 task=ai_gateway.TASK_ASSISTANT, owner_id=uid, max_tokens=200,
                 temperature=_pe.temperature_for(persona),
-                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"], local_only=True,
+                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"], local_only=private,
             ) for _ in range(n)])
         except Exception:
-            log.warning("persona_preview: локальная модель недоступна")
+            log.warning("persona_preview: модель недоступна")
             return _err("ИИ сейчас недоступен — попробуйте позже", 422)
         if any(r.privacy_blocked for r in outs):
             return private_unavailable()
@@ -6353,7 +6356,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         cands = [c for c in cands if c]
         if not cands:
             if not any(r.text for r in outs):
-                return _err("Локальная модель не ответила — попробуйте позже", 422)
+                return _err(("Локальная модель" if private else "ИИ") + " не ответил — попробуйте позже", 422)
             return _err("Ответ модели не прошёл проверку образа — попробуйте ещё раз", 422)
         reply, info = await _pv.pick_best(cands, voice, context=f"Собеседник: {message}",
                                           owner_id=uid, use_judge=len(cands) > 1)

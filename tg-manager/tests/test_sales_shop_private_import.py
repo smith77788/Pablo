@@ -13,6 +13,14 @@ IMAGE = b"SYNTHETIC_PRIVATE_IMAGE_0700"
 AMBIGUOUS = PRIVATE + " стоимость в записи 1500"
 
 
+@pytest.fixture(autouse=True)
+def _private_contour(monkeypatch):
+    """Эти тесты — про закрытый контур: владелец не пускал переписку во внешние модели.
+    Открытый путь (решение King 28.12 «Открыть и их») проверяет
+    tests/test_persona_and_price_read_with_the_model.py."""
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+
+
 def _guards(monkeypatch):
     calls = []
 

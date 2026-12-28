@@ -78,6 +78,18 @@ def test_the_provider_carries_all_free_models(live, monkeypatch):
     assert prov.models == live["models"]
 
 
+@pytest.mark.parametrize("override", [None, "https://example.invalid/custom/v1/", "",
+                                      " https://example.invalid/custom/v1/ "])
+def test_configured_openrouter_route_preserves_exact_default_and_override(live, monkeypatch, override):
+    monkeypatch.setattr(ai_providers, "_KEY_OVERRIDES", {"OPENROUTER_API_KEY": "synthetic"})
+    if override is None:
+        monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("OPENROUTER_BASE_URL", override)
+    prov = next(p for p in ai_providers.configured_providers() if p.name == "openrouter")
+    assert prov.base_url == (ai_providers.OPENROUTER_DEFAULT_BASE_URL if override is None else override)
+
+
 def test_refresh_without_a_key_does_nothing(live, monkeypatch):
     monkeypatch.setattr(ai_providers, "_KEY_OVERRIDES", {})
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
