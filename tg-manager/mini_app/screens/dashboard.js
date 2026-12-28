@@ -219,14 +219,15 @@ function _udRenderAttention(d) {
       'мёртвых прокси и молчащих ботов нет.</div></div>';
   }
   const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
-    (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
+    (_UD_ITEMS.some(it => it.kind === 'promises_unavailable') ? 'Часть данных не подтверждена'
+      : d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
   // Деньги и техника — разные беды, и смотрят на них по-разному. Пока карточки
   // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
   // аккаунта. Внутри групп порядок прежний — по важности.
   const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
-    'promises_ours_overdue', 'promises_theirs_overdue']);
+    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable']);
   const parts = [[], []];
   _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
   // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы
