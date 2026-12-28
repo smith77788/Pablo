@@ -658,6 +658,10 @@
    "kind": "bot_command",
    "title": "/list"
   },
+  "bot_cmd:/loud": {
+   "kind": "bot_command",
+   "title": "/loud"
+  },
   "bot_cmd:/match": {
    "kind": "bot_command",
    "title": "/match"
