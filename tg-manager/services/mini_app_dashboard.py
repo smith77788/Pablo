@@ -701,6 +701,34 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: promises_overdue", exc_info=True)
 
+    async def _blk14(add):
+        # ── Просят то, чего нет ──────────────────────────────────────────────
+        # Желание клиента («есть размер M?», «когда будет чёрный?») — это
+        # деньги, которые уже пришли и ушли ни с чем. Реестр желаний
+        # (crm_wishes) живёт в карточке клиента, и владелец не видит ни что
+        # просят чаще всего, ни скольким людям он обещал сообщить. Здесь
+        # обещал — значит клиент САМ просил сообщить (флаг notify).
+        try:
+            from services.crm_promises import count_wish_waiting, wish_groups
+
+            waiting = await count_wish_waiting(pool, uid)
+            groups = await wish_groups(pool, uid, limit=3)
+            if waiting or groups:
+                top = "; ".join(
+                    f"{g['item']} — {g['n']}" for g in groups if g.get("item"))
+                add("wishes_waiting", "medium",
+                    (f"Ждут товар: {waiting}" if waiting
+                     else f"Просят то, чего нет: {sum(int(g['n']) for g in groups)}"),
+                    (f"Чаще всего просят: {top}. " if top else "")
+                    + ("Эти люди сами просили сообщить, когда появится — "
+                       "сообщение им не уходит само, его отправляете вы."
+                       if waiting else
+                       "Просили, но сообщить не просили: догонять их нечем."),
+                    waiting or sum(int(g["n"]) for g in groups),
+                    {"label": "📇 Открыть клиентов", "screen": "contacts"})
+        except Exception:
+            log.warning("attention: wishes_waiting", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -713,7 +741,7 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9, _blk10, _blk11, _blk12, _blk13)
+               _blk9, _blk10, _blk11, _blk12, _blk13, _blk14)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
