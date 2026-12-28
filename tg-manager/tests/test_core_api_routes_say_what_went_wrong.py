@@ -11,7 +11,10 @@ from __future__ import annotations
 
 from tests.miniapp_source import api_files, api_function
 
-CEILING = 342
+# Все модули API переведены (пачки 1–9 потока B и «Круги» других потоков,
+# 24–28.12): голых веток не осталось ни одной. Потолок ноль — новая ручка
+# сразу отвечает через owner_reason.response(exc, fallback=…).
+CEILING = 0
 
 
 def _bare_generic_branches() -> list[str]:

@@ -268,6 +268,7 @@ GET /api/miniapp/content_mesh/{mesh_id}
 GET /api/miniapp/content_mesh/{mesh_id}/targets
 GET /api/miniapp/content_meshes
 GET /api/miniapp/crm/board
+GET /api/miniapp/crm/board.csv
 GET /api/miniapp/crm/contacts
 GET /api/miniapp/crm/deal/{deal_id}/activity
 GET /api/miniapp/crm/deals
@@ -873,6 +874,7 @@ HEAD /api/miniapp/content_mesh/{mesh_id}
 HEAD /api/miniapp/content_mesh/{mesh_id}/targets
 HEAD /api/miniapp/content_meshes
 HEAD /api/miniapp/crm/board
+HEAD /api/miniapp/crm/board.csv
 HEAD /api/miniapp/crm/contacts
 HEAD /api/miniapp/crm/deal/{deal_id}/activity
 HEAD /api/miniapp/crm/deals
