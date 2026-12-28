@@ -5229,7 +5229,7 @@
    "kind": "control",
    "where": "js:labDo",
    "control": "select",
-   "title": "Тип текста Нейтральное Обучение Природа Творчество",
+   "title": "Тема Общее Обучение Природа Творчество",
    "depth": 4
   },
   "control:lab-ref": {
@@ -7025,6 +7025,13 @@
    "control": "input:search",
    "title": "Поиск по названию или адресу",
    "depth": 3
+  },
+  "control:prSearch": {
+   "kind": "control",
+   "where": "js:_prSearchBox",
+   "control": "input:search",
+   "title": "Имя, ник или слово из обещания",
+   "depth": 2
   },
   "control:promoBotUsername": {
    "kind": "control",

@@ -110,7 +110,7 @@
   "screens/presence_avatar.js": 1942,
   "screens/preset_library.js": 3044,
   "screens/project_overview.js": 2443,
-  "screens/promises.js": 4096,
+  "screens/promises.js": 4608,
   "screens/proxy_history.js": 3674,
   "screens/quick_replies.js": 3541,
   "screens/quiet_notices.js": 1381,
@@ -142,5 +142,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1279488
+ "total": 1281024
 }
