@@ -108,3 +108,19 @@ def test_обещание_закрывает_человек_и_только_св
     assert "toast('⚠️ ' + errRu(e));" in SCREEN
     snap = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
     assert "POST /api/miniapp/promises/{promise_id}/status" in snap
+
+
+def test_видно_откуда_обещание_и_на_чём_оно_основано():
+    """Обещание, найденное ИИ, показывается вместе с цитатой из переписки.
+
+    Владелец вправе не верить разбору на слово: по цитате видно, на чём ИИ
+    основал обещание. Цитата — слова человека, то есть данные, и экранируется.
+    Цитаты не сохранилось — так и сказано, а не подставлен текст обещания.
+    """
+    assert "🤖 нашёл ИИ в переписке" in SCREEN
+    assert "✍️ записано руками" in SCREEN
+    assert "цитаты не сохранилось" in SCREEN
+    assert "esc(String(p.quote).slice(0, 160))" in SCREEN
+    # Ручка отдаёт и источник, и цитату — иначе показывать нечего.
+    assert '"source"' in (ROOT / "services" / "crm_promises.py").read_text(encoding="utf-8")
+    assert "crm_promises.promise_view" in API
