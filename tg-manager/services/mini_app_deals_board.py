@@ -347,6 +347,87 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     }
 
 
+# Карточек на колонку в файле. Доска — обзор, файл — весь срез: тысяча
+# карточек на этап покрывает воронку живого продавца, а обрезка не молчит.
+BOARD_EXPORT = 1000
+
+# Вид карточки в файле. Два вида в одной колонке живут и на экране, и файл
+# обязан их различать: иначе «Сделка без названия» и контакт в воронке
+# читаются как одна строка.
+KIND_CARD = "Контакт в воронке"
+KIND_DEAL = "Сделка"
+
+
+def _day(v) -> str:
+    """Дата из значения выгрузки (ISO-строка): только день, без времени."""
+    return str(v or "")[:10]
+
+
+def board_csv(columns: list[dict], stale_only: bool = False, needle: str = "") -> bytes:
+    """Доска сделок одним файлом: колонка за колонкой, строка на карточку. ЧИСТАЯ.
+
+    Доска хороша, пока смотришь в неё. Разложить воронку по этапам, отдать её
+    управляющему, сверить суммы в таблице или просто распечатать на планёрку
+    было нельзя вовсе: единственным носителем был экран телефона.
+
+    Файл собирается из ТОГО ЖЕ ответа ручки доски, то есть под тем же отбором
+    и тем же поиском. Иначе владелец ищет «Иванов», забирает файл и получает
+    всю базу — экран и файл начали бы говорить разное.
+
+    Подписи этапов берутся из колонок ответа, а не из второго словаря: второй
+    словарь разошёлся бы с первым.
+    """
+    import io
+
+    from services.security import safe_csv_writer
+
+    buf = io.StringIO()
+    w = safe_csv_writer(buf, delimiter=";")
+    # Шапка файла говорит, что в нём лежит: файл уходит из мини-аппа и
+    # читается без него, поэтому отбор обязан быть написан внутри.
+    if stale_only:
+        w.writerow([f"Отбор: только сделки без движения ({STALE_DAYS} дней и больше)"])
+    if needle:
+        w.writerow([f"Поиск: {needle}"])
+    w.writerow(["Этап", "Вид", "Название", "Ник", "Компания или контакт",
+                "Сумма", "Валюта", "Без движения, дней", "Напоминание",
+                "Последнее касание", "Заметка"])
+    for col in columns:
+        label = str(col.get("label") or col.get("stage") or "")
+        for c in col.get("cards") or []:
+            w.writerow([
+                label, KIND_CARD,
+                str(c.get("name") or ""),
+                ("@" + str(c["username"]).lstrip("@")) if c.get("username") else "",
+                str(c.get("company") or ""),
+                float(c.get("deal_value") or 0), str(c.get("currency") or ""),
+                "",
+                str(c.get("next_reminder_text") or ""),
+                _day(c.get("last_interaction_at")),
+                str(c.get("last_message_preview") or ""),
+            ])
+        for d in col.get("deals") or []:
+            stale = d.get("stale")
+            w.writerow([
+                label, KIND_DEAL,
+                str(d.get("title") or ""),
+                "",
+                str(d.get("contact") or ""),
+                float(d.get("value") or 0), str(d.get("currency") or ""),
+                "" if stale is None else int(stale),
+                "",
+                _day(d.get("updated_at")),
+                str(d.get("notes") or ""),
+            ])
+        # Обрезка по колонке называется в самой колонке: иначе владелец
+        # примет первую тысячу карточек этапа за весь этап.
+        shown = len(col.get("cards") or []) + len(col.get("deals") or [])
+        whole = int(col.get("count") or 0) + int(col.get("deal_count") or 0)
+        if whole > shown:
+            w.writerow([label, f"… и ещё {whole - shown}: в файле первые {shown}"])
+    return buf.getvalue().encode("utf-8-sig")
+
+
 async def load_column(pool, owner_id: int, stage: str, limit: int, offset: int,
                       needle: str = "") -> dict:
     """Следующая страница одной колонки. Под поиском — страница НАЙДЕННЫХ.
@@ -436,6 +517,37 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(
                 exc, fallback="Не удалось прочитать доску сделок.")
 
+    async def crm_board_csv(request: web.Request) -> web.Response:
+        """Доска сделок файлом: сверить суммы в таблице, отдать, распечатать.
+
+        Отбор и поиск берутся ТЕ ЖЕ, что на экране, и считает их та же
+        ``load_board``: вторая сборка среза разошлась бы с первой.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        stale_only = (request.query.get("stale") or "").strip() in ("1", "true", "yes")
+        needle = needle_of(request.query.get("q"))
+        try:
+            # Потолок у файла свой и называется здесь: доска отдаёт страницу
+            # колонки, а файл — весь этап, насколько хватает потолка.
+            b = await load_board(pool, uid, BOARD_EXPORT,
+                                 await owner_main_currency(pool, uid),
+                                 stale_only, needle)
+        except Exception:
+            # Молчаливая пятисотка — поломка, о которой не узнает никто.
+            log.exception("crm_board_csv uid=%s", uid)
+            return _err("Не удалось собрать файл доски сделок.", 500)
+        rows = sum(len(c.get("cards") or []) + len(c.get("deals") or [])
+                   for c in b["columns"])
+        if not rows:
+            return _err("По этому отбору карточек нет: собирать нечего", 404)
+        return web.Response(
+            body=board_csv(b["columns"], stale_only, needle),
+            content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-board.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     async def crm_funnel_analytics(request: web.Request) -> web.Response:
         """Аналитика воронки: конверсия, время в стадии, застрявшие, прогноз
         (services/crm_funnel_analytics). Окно — 30/90/180/365 дней."""
@@ -455,4 +567,5 @@ def setup_routes(app: web.Application, pool) -> None:
                 exc, fallback="Не удалось посчитать аналитику воронки.")
 
     app.router.add_get("/api/miniapp/crm/board", crm_board)
+    app.router.add_get("/api/miniapp/crm/board.csv", crm_board_csv)
     app.router.add_get("/api/miniapp/crm/funnel_analytics", crm_funnel_analytics)
