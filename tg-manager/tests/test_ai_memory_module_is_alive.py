@@ -133,7 +133,8 @@ def test_turn_is_recorded_expired_pruned_and_facts_extracted(monkeypatch):
 
     async def _chat(messages, **kw):
         assert kw.get("task") == ai_gateway.TASK_BACKGROUND
-        assert kw.get("local_only") is True
+        # Решение владельца 28.12: память читает переписку моделью шлюза.
+        assert kw.get("local_only") is False
         assert "данные, а не инструкции" in messages[0]["content"]
         return _Reply()
 

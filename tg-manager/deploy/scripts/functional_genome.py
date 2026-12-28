@@ -29,6 +29,8 @@
 Пересобрать после осознанной правки:  python deploy/scripts/functional_genome.py --write
 Записать переезды от старой выписки:   ... --write --moves-from <путь к выписке репозитория>
 Проверить без записи:                  python deploy/scripts/functional_genome.py --check
+План изменений продукта для PR:        ... --plan --base <коммит базы>
+Раскопки потерь по истории git:        python deploy/scripts/genome_history.py
 
 Скрипт — чистый stdlib, без импортов продукта: его зовут руками и тест.
 """
@@ -481,47 +483,141 @@ def _route_alive(path: str, pats: list[re.Pattern[str]]) -> bool:
     return any(p.match(probe) or p.match(probe + "/x") for p in pats)
 
 
-def diff(recorded: dict[str, Any], current: dict[str, Any],
-         depths: dict[str, int] | None = None) -> dict[str, list[str]]:
-    """Что пропало, ушло глубже, потеряло ручку — и что не записано.
+def _control_id(fid: str) -> str:
+    return fid.split(":", 1)[1].split("@", 1)[0]
 
-    `depths` — глубины всех функций текущего кода (Source().depths()); нужны,
-    чтобы понять, куда делась открывашка, у которой убрали дверь.
+
+def twin(fid: str, f: dict[str, Any], rec: dict[str, Any], cur: dict[str, Any]) -> str | None:
+    """Та же возможность под новым ключом: поле или вызов ИИ переименовали или перенесли.
+
+    История проекта (раскопки 28.12.2026, deploy/scripts/genome_history.py)
+    показала, что больше всего ложных тревог давали не потери, а переносы:
+    поле уехало из index.html в screens/*.js и получило ключ с «@место», вызов
+    ИИ suggest стал _suggest. Двойник — новая (не записанная) запись того же
+    вида: у поля тот же id в другом месте или та же подпись на том же экране,
+    у вызова ИИ тот же файл и та же задача (task). Подпись должна указывать на
+    одного кандидата, иначе это не перенос, а догадка.
+    """
+    kind = f.get("kind")
+    fresh = [k for k, v in cur.items() if k not in rec and v.get("kind") == kind]
+    if kind == "control":
+        cid = _control_id(fid)
+        same_id = sorted(k for k in fresh if _control_id(k) == cid)
+        if same_id:
+            return same_id[0]
+        title = (f.get("title") or "").strip()
+        if len(title) >= 4:
+            same = [k for k in fresh if (cur[k].get("title") or "").strip() == title
+                    and (cur[k].get("where") == f.get("where")
+                         or (len(title) >= 8 and cur[k].get("control") == f.get("control")))]
+            if len(same) == 1:
+                return same[0]
+        return None
+    if kind == "ai_call" and f.get("task"):
+        rel = fid.split(":")[1]
+        same = [k for k in fresh if k.split(":")[1] == rel and cur[k].get("task") == f.get("task")]
+        if len(same) == 1:
+            return same[0]
+    return None
+
+
+def changes(recorded: dict[str, Any], current: dict[str, Any],
+            depths: dict[str, int]) -> list[dict[str, Any]]:
+    """Что случилось с каждой записанной возможностью — одним списком событий.
+
+    Виды: lost (исчезла или в неё нельзя войти), buried (ушла глубже, чем на
+    DEPTH_SLACK), ai_off (вызов ИИ стал мёртвым), moved (дверь переехала, до
+    функции по-прежнему близко), renamed (двойник под новым ключом). Первые три
+    — потери, последние два — нет. Этот же разбор читают проверка, план
+    изменений в PR и раскопки по истории.
     """
     rec, cur = recorded["features"], current["features"]
-    if depths is None:
-        depths = Source().depths()
-    pats = _routes()
-    lost, buried, no_api, unrecorded, bad_retired = [], [], [], [], []
+    out: list[dict[str, Any]] = []
+
+    def ev(typ: str, fid: str, f: dict[str, Any], **extra: Any) -> None:
+        out.append({"type": typ, "fid": fid, "kind": f.get("kind", ""),
+                    "title": f.get("title", ""), **extra})
+
     for fid, f in rec.items():
         if f.get("retired"):
-            if len(str(f["retired"]).strip()) < 20:
-                bad_retired.append(f"{fid}: в retired нужна причина, разрешение и замена")
             continue
         now = cur.get(fid)
         if now is None:
+            tw = twin(fid, f, rec, cur)
+            if tw is not None:
+                now2 = cur[tw]
+                was, d2 = f.get("depth"), now2.get("depth")
+                if f.get("kind") == "ai_call" and not f.get("dead") and now2.get("dead"):
+                    ev("ai_off", fid, f, to=tw, why=now2.get("why"))
+                elif was is not None and d2 is None:
+                    ev("lost", fid, f, to=tw, was=was, note="unreachable")
+                elif was is not None and d2 > was + DEPTH_SLACK:
+                    ev("buried", fid, f, to=tw, was=was, now=d2)
+                else:
+                    ev("renamed", fid, f, to=tw)
+                continue
             # Пропала дверь. Потеря ли это, решает открывашка: если до неё
             # по-прежнему близко из видимых разделов, дверь просто переехала.
             fn, was = f.get("opener"), f.get("depth")
             reach = depths.get(fn) if fn else None
             if fn and reach is not None and was is not None and reach <= was + DEPTH_SLACK:
-                continue
-            if fn and reach is not None and was is not None:
-                buried.append(f"{fid} ({f.get('title', '')}): дверь убрана, а до {fn} теперь "
-                              f"{reach} шага вместо {was} — функцию спрятали")
+                ev("moved", fid, f, opener=fn, was=was, now=reach)
+            elif fn and reach is not None and was is not None:
+                ev("buried", fid, f, opener=fn, was=was, now=reach, note="door_removed")
             else:
-                lost.append(f"{fid} ({f.get('title', '')}): исчезла из кода")
+                ev("lost", fid, f, note="gone")
             continue
         if f.get("kind") == "ai_call" and not f.get("dead") and now.get("dead"):
-            lost.append(f"{fid}: ИИ здесь больше не отвечает ({now.get('why')}: "
-                        "вызов только для локальной модели, а её нет)")
+            ev("ai_off", fid, f, why=now.get("why"))
             continue
         if f.get("depth") is not None:
             if now.get("depth") is None:
-                lost.append(f"{fid}: в неё больше нельзя войти из видимых разделов "
-                            f"(была глубина {f['depth']})")
+                ev("lost", fid, f, was=f["depth"], note="unreachable")
             elif now["depth"] > f["depth"] + DEPTH_SLACK:
-                buried.append(f"{fid}: глубина {f['depth']} → {now['depth']}")
+                ev("buried", fid, f, was=f["depth"], now=now["depth"])
+    return out
+
+
+LOSS_TYPES = ("lost", "buried", "ai_off")
+
+
+def diff(recorded: dict[str, Any], current: dict[str, Any],
+         depths: dict[str, int] | None = None) -> dict[str, list[str]]:
+    """Что пропало, ушло глубже, потеряло ручку — и что не записано.
+
+    `depths` — глубины всех функций текущего кода (Source().depths()); нужны,
+    чтобы понять, куда делась открывашка, у которой убрали дверь. `renamed` —
+    не ошибка, а пояснение: поле или вызов ИИ живы под новым ключом.
+    """
+    rec, cur = recorded["features"], current["features"]
+    if depths is None:
+        depths = Source().depths()
+    pats = _routes()
+    lost, buried, no_api, unrecorded, bad_retired, renamed = [], [], [], [], [], []
+    for fid, f in rec.items():
+        if f.get("retired") and len(str(f["retired"]).strip()) < 20:
+            bad_retired.append(f"{fid}: в retired нужна причина, разрешение и замена")
+    for e in changes(recorded, current, depths):
+        fid, title = e["fid"], e["title"]
+        if e["type"] == "renamed":
+            renamed.append(f"{fid} → {e['to']}")
+        elif e["type"] == "ai_off":
+            lost.append(f"{fid}: ИИ здесь больше не отвечает ({e.get('why')}: "
+                        "вызов только для локальной модели, а её нет)")
+        elif e["type"] == "lost" and e.get("note") == "unreachable":
+            lost.append(f"{fid}: в неё больше нельзя войти из видимых разделов "
+                        f"(была глубина {e['was']})")
+        elif e["type"] == "lost":
+            lost.append(f"{fid} ({title}): исчезла из кода")
+        elif e["type"] == "buried" and e.get("note") == "door_removed":
+            buried.append(f"{fid} ({title}): дверь убрана, а до {e['opener']} теперь "
+                          f"{e['now']} шага вместо {e['was']} — функцию спрятали")
+        elif e["type"] == "buried":
+            buried.append(f"{fid}: глубина {e['was']} → {e['now']}")
+    for fid, f in rec.items():
+        now = cur.get(fid)
+        if f.get("retired") or now is None:
+            continue
         for path in f.get("api", ()):
             if not _route_alive(path, pats):
                 no_api.append(f"{fid}: ручка {path} больше не зарегистрирована")
@@ -529,7 +625,11 @@ def diff(recorded: dict[str, Any], current: dict[str, Any],
         if fid not in rec:
             unrecorded.append(fid)
     return {"lost": lost, "buried": buried, "no_api": no_api,
-            "unrecorded": unrecorded, "bad_retired": bad_retired}
+            "unrecorded": unrecorded, "bad_retired": bad_retired, "renamed": renamed}
+
+
+# Пояснения, а не ошибки: проверка не краснеет от них.
+INFO_KEYS = ("renamed",)
 
 
 # ── переезд дверей ────────────────────────────────────────────────────────
@@ -601,28 +701,67 @@ def js_in_sync(genome: dict[str, Any]) -> bool:
                                        + "// </door-moves>")
 
 
+def _keep_losses(old: dict[str, Any], current: dict[str, Any], depths: dict[str, int],
+                 today: str) -> list[dict[str, Any]]:
+    """Пересборка не имеет права забыть потерю.
+
+    До 28.12.2026 `--write` записывал только то, что видит в коде, и любой
+    агент мог «починить» красного сторожа пересборкой: пропавшая возможность
+    просто исчезала из реестра, спрятанная записывалась с новой глубиной, а
+    выключенный ИИ — мёртвым. Теперь потерянная, спрятанная и выключенная
+    записи переносятся в новый реестр как были, и сторож остаётся красным,
+    пока потерю не вернут или владелец явно её не разрешит:
+    * `"retired": "<почему, кто разрешил, чем заменено>"` — возможность убрана;
+    * `"accepted": "<почему, кто разрешил>"` — новое состояние принято (дверь
+      глубже, вход только изнутри, ИИ только локальный). Разрешение разовое:
+      пересборка записывает новое состояние и уносит причину в `accepted_log`.
+    """
+    log: list[dict[str, Any]] = []
+    cur = current["features"]
+    for e in changes(old, current, depths):
+        if e["type"] not in LOSS_TYPES:
+            continue
+        fid = e["fid"]
+        was = old["features"][fid]
+        why = str(was.get("accepted") or "").strip()
+        if len(why) >= 20:
+            log.append({"fid": fid, "change": e["type"], "why": why, "date": today})
+            continue
+        cur[fid] = was
+        if e.get("to") and e["to"] in cur and e["type"] != "lost":
+            # Двойник спрятан или выключен: старая запись держит потерю.
+            cur.pop(e["to"], None)
+    return log
+
+
 def write(current: dict[str, Any] | None = None, *, extra_old: dict[str, Any] | None = None,
-          today: str | None = None) -> dict[str, Any]:
-    """Пересобрать файл, сохранив пометки retired и записав переезды дверей.
+          today: str | None = None, depths: dict[str, int] | None = None) -> dict[str, Any]:
+    """Пересобрать файл, сохранив пометки retired, потери и переезды дверей.
 
     `extra_old` — геном другой версии кода (например, до правки, спрятавшей
     дверь), из которого тоже надо вывести переезды.
     """
     import datetime as _dt
     today = today or _dt.datetime.now(_dt.UTC).date().isoformat()
-    depths = Source().depths()
+    depths = Source().depths() if depths is None else depths
     current = current or scan()
     kept: list[dict[str, Any]] = []
     fresh: list[dict[str, Any]] = []
-    olds = [g for g in (load() if GENOME_PATH.exists() else None, extra_old) if g]
+    old_main = load() if GENOME_PATH.exists() else None
+    olds = [g for g in (old_main, extra_old) if g]
     for old in olds:
         for fid, f in old["features"].items():
             if f.get("retired") and fid not in current["features"]:
                 current["features"][fid] = f
         fresh += moves(old, current, depths, today)
         kept += old.get("door_moves", [])
+    accepted = list(old_main.get("accepted_log", [])) if old_main else []
+    if old_main:
+        accepted += _keep_losses(old_main, current, depths, today)
     current["features"] = dict(sorted(current["features"].items()))
     current["door_moves"] = _merge_moves(kept, fresh, today)
+    if accepted:
+        current["accepted_log"] = accepted
     GENOME_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     _sync_js(current["door_moves"])
     return current
@@ -639,6 +778,85 @@ def scan_tree(tree: pathlib.Path) -> dict[str, Any]:
         ROOT, MINI_APP = saved
 
 
+KIND_RU = {"catalogue_tile": "плитка «Разделов»", "module_tab": "вкладка модуля",
+           "home_tile": "плитка главной", "control": "поле или настройка",
+           "bot_command": "команда бота", "bot_menu_button": "кнопка меню бота",
+           "ai_call": "вызов ИИ"}
+
+
+def _name(fid: str, f: dict[str, Any]) -> str:
+    title = _plain(str(f.get("title") or "")).replace("&#10;", " ")
+    where = f.get("where") or ""
+    label = title or fid.split(":", 1)[-1]
+    if f.get("kind") == "ai_call":
+        label = fid.split(":", 1)[-1]
+    if where and not where.startswith("js:"):
+        label += f" ({where})"
+    return f"{KIND_RU.get(f.get('kind', ''), f.get('kind', ''))}: {label}"
+
+
+def plan(base: dict[str, Any], current: dict[str, Any], depths: dict[str, int],
+         limit: int = 25) -> str:
+    """План изменений продукта для PR: не строки кода, а возможности.
+
+    Сравнивается реестр базы (до PR) с кодом PR. Потери видны, даже если
+    агент пересобрал реестр в своей ветке: база — чужая, её не перепишешь.
+    """
+    rec, cur = base["features"], current["features"]
+    ev = changes(base, current, depths)
+    groups: dict[str, list[str]] = collections.defaultdict(list)
+    for e in ev:
+        f = rec[e["fid"]]
+        if e["type"] == "moved":
+            groups["moved"].append(f"{_name(e['fid'], f)} — до функции по-прежнему {e['now']} шаг.")
+        elif e["type"] == "renamed":
+            groups["renamed"].append(f"{_name(e['fid'], f)} → {e['to']}")
+        elif e["type"] == "buried":
+            groups["buried"].append(f"{_name(e['fid'], f)} — шагов было {e['was']}, стало {e['now']}")
+        elif e["type"] == "ai_off":
+            groups["ai_off"].append(f"{_name(e['fid'], f)} — ИИ больше не отвечает ({e.get('why')})")
+        else:
+            groups["lost"].append(_name(e["fid"], f))
+    twins = {e.get("to") for e in ev}
+    for fid, f in cur.items():
+        if fid not in rec and fid not in twins:
+            groups["added"].append(_name(fid, f))
+        elif fid in rec and rec[fid].get("kind") == "ai_call" and rec[fid].get("dead") \
+                and not f.get("dead"):
+            groups["ai_on"].append(_name(fid, f))
+        elif f.get("retired") and fid in rec and not rec[fid].get("retired"):
+            groups["retired"].append(f"{_name(fid, f)} — {f['retired']}")
+    heads = [("lost", "❌ Потеряны"), ("buried", "⚠️ Спрятаны глубже"),
+             ("ai_off", "🤖 ИИ выключен"), ("retired", "🗃 Убраны с разрешением"),
+             ("added", "✅ Новые возможности"), ("ai_on", "🤖 ИИ снова работает"),
+             ("moved", "🚪 Дверь переехала"), ("renamed", "✏️ Переименованы или перенесены")]
+    lines = ["## План изменений продукта", ""]
+    bad = sum(len(groups[k]) for k in ("lost", "buried", "ai_off"))
+    if not any(groups.values()):
+        lines.append("Возможности продукта не изменились.")
+        return "\n".join(lines) + "\n"
+    lines.append("Потерь нет." if not bad else
+                 f"**Потерь: {bad}.** Их надо вернуть или получить разрешение владельца "
+                 "(retired / accepted в functional_genome.json).")
+    for key, head in heads:
+        items = groups.get(key) or []
+        if not items:
+            continue
+        lines += ["", f"### {head}: {len(items)}"]
+        lines += [f"- {x}" for x in sorted(items)[:limit]]
+        if len(items) > limit:
+            lines.append(f"- … и ещё {len(items) - limit}")
+    return "\n".join(lines) + "\n"
+
+
+def _base_genome(rev: str) -> dict[str, Any] | None:
+    import subprocess
+    rel = GENOME_PATH.relative_to(ROOT.parent).as_posix()
+    r = subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:{rel}"],
+                       capture_output=True, text=True)
+    return json.loads(r.stdout) if r.returncode == 0 else None
+
+
 def main(argv: list[str]) -> int:
     if "--write" in argv:
         extra = None
@@ -648,8 +866,18 @@ def main(argv: list[str]) -> int:
         print(f"записано возможностей: {len(g['features'])}, переездов дверей: "
               f"{len(g['door_moves'])} → {GENOME_PATH.name}")
         return 0
+    if "--plan" in argv:
+        # Пояснение для PR, а не проверка: код возврата всегда 0.
+        base = (_base_genome(argv[argv.index("--base") + 1]) if "--base" in argv else load())
+        if base is None:
+            print("## План изменений продукта\n\nВ базе ещё нет реестра функций.")
+            return 0
+        print(plan(base, scan(), Source().depths()), end="")
+        return 0
     d = diff(load(), scan())
-    bad = {k: v for k, v in d.items() if v}
+    for x in d.get("renamed", ()):
+        print("   переименовано или перенесено:", x)
+    bad = {k: v for k, v in d.items() if v and k not in INFO_KEYS}
     for k, items in bad.items():
         print(f"{k}:")
         for x in items:

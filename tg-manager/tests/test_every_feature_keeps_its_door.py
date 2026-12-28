@@ -19,6 +19,9 @@
 * осознанное слияние или удаление с разрешения владельца — пометить запись
   `"retired": "<почему, кто разрешил, чем заменено>"` и пересобрать:
   python deploy/scripts/functional_genome.py --write
+* дверь осознанно глубже, вход только изнутри, ИИ только локальный — поле
+  `"accepted": "<почему, кто разрешил>"` у записи и пересборка (разрешение
+  разовое, уходит в accepted_log). Пересборка без пометки потерю не сотрёт.
 * новая возможность — просто пересобрать той же командой.
 """
 from __future__ import annotations
@@ -60,7 +63,8 @@ def test_nothing_recorded_was_lost(state):
     rec, cur, depths = state
     d = fg.diff(rec, cur, depths)
     assert not d["lost"], (
-        "возможности пропали — вернуть или пометить retired с разрешением владельца:\n  "
+        "возможности пропали — вернуть или пометить retired с разрешением владельца "
+        "(пересборка --write потерю не сотрёт):\n  "
         + "\n  ".join(d["lost"]))
 
 
@@ -69,7 +73,8 @@ def test_nothing_recorded_was_buried(state):
     d = fg.diff(rec, cur, depths)
     assert not d["buried"], (
         "до возможностей стало дальше идти из видимых разделов — так пропало "
-        "Хранилище:\n  " + "\n  ".join(d["buried"]))
+        "Хранилище. Вернуть дверь или записать разрешение владельца полем "
+        "\"accepted\": \"<почему, кто разрешил>\":\n  " + "\n  ".join(d["buried"]))
 
 
 def test_every_recorded_route_is_still_served(state):
