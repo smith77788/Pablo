@@ -154,6 +154,7 @@ GET /api/miniapp/audience_dna
 GET /api/miniapp/audience_dna/{bot_id}/history
 GET /api/miniapp/audience_dna/{bot_id}/profile
 GET /api/miniapp/audit
+GET /api/miniapp/audit.csv
 GET /api/miniapp/auto_funnel/{funnel_id}
 GET /api/miniapp/auto_funnel/{funnel_id}/people
 GET /api/miniapp/auto_funnels
@@ -753,6 +754,7 @@ HEAD /api/miniapp/audience_dna
 HEAD /api/miniapp/audience_dna/{bot_id}/history
 HEAD /api/miniapp/audience_dna/{bot_id}/profile
 HEAD /api/miniapp/audit
+HEAD /api/miniapp/audit.csv
 HEAD /api/miniapp/auto_funnel/{funnel_id}
 HEAD /api/miniapp/auto_funnel/{funnel_id}/people
 HEAD /api/miniapp/auto_funnels
