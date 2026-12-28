@@ -9652,6 +9652,7 @@ textarea.ff-control{resize:vertical}
       <div class="field-note"><span id="tplLen">0</span>/4096 · кнопки выше вставляют подстановку: {name} — имя получателя, {А|Б} — один из вариантов</div>
       <div id="tplPreview" style="display:none;font-size:var(--fs-sm);color:var(--hint);background:var(--bg2);border-radius:8px;padding:8px;margin-top:6px;white-space:pre-wrap"></div>
       <span class="chip" style="margin-top:6px" onclick="previewTpl()">🎲 Как увидит получатель</span>
+      <span class="chip" style="margin-top:6px" id="tplAiBtn" onclick="tplAiDraft()">✨ Написать с ИИ</span>
     </div>
     <div class="field-err" id="tplErr"></div>
     <button class="btn btn-p" data-main id="tplBtn" onclick="saveTpl()" style="width:100%">💾 Сохранить</button>

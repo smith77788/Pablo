@@ -1945,6 +1945,7 @@ POST /api/miniapp/stars/experiment
 POST /api/miniapp/stars/experiment/{exp_id}/evaluate
 POST /api/miniapp/strike/launch
 POST /api/miniapp/template
+POST /api/miniapp/template/ai
 POST /api/miniapp/transport/ipv6
 POST /api/miniapp/uch/ai
 POST /api/miniapp/uch/ai/run

@@ -114,7 +114,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор воронки", 400)
         # Verify ownership via managed_bots
         funnel = await _safe_fetchrow(pool,
-            """SELECT f.id, f.name, f.trigger_type, f.keyword, f.is_active, mb.username AS bot_username
+            """SELECT f.id, f.bot_id, f.name, f.trigger_type, f.keyword, f.is_active,
+                      mb.username AS bot_username
                FROM funnels f JOIN managed_bots mb ON mb.bot_id=f.bot_id
                WHERE f.id=$1 AND mb.added_by=$2 AND mb.deleted_at IS NULL""", funnel_id, uid)
         if not funnel:

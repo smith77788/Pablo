@@ -30,13 +30,7 @@ from bot.utils.op_helpers import cancel_kb
 router = Router()
 log = logging.getLogger(__name__)
 
-_AI_SYSTEM = (
-    "Ты помощник по написанию сообщений для Telegram-ботов. "
-    "Пиши ТОЛЬКО текст шаблона — без заголовков, пояснений, кавычек вокруг ответа. "
-    "Используй HTML-теги для форматирования: <b>жирный</b>, <i>курсив</i>. "
-    "Плейсхолдеры пиши в формате {{NAME}}. "
-    "Длина — до 1000 символов. Тон — согласно запросу пользователя."
-)
+from services.template_ai import SYSTEM as _AI_SYSTEM  # одна подсказка с мини-аппом
 
 
 def _ai_preview_kb(bot_id: int) -> InlineKeyboardMarkup:

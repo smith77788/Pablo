@@ -1423,6 +1423,26 @@ def segment_tag(segment) -> str:
     return s[len(SEGMENT_TAG_PREFIX):].strip().lstrip("#").strip()[:SEGMENT_TAG_MAX]
 
 
+# Сегмент по ВОРОНКЕ: «funnel:<id>» — активные (не дошедшие до конца)
+# подписчики воронки этого бота. В боте была кнопка «Рассылка подписчикам
+# цепочки», в мини-аппе такой аудитории не было (паритет 28.12.2026). Номер
+# воронки идёт параметром, а воронка сверяется с ботом рассылки: чужая воронка
+# даёт пустую аудиторию, а не чужих подписчиков.
+SEGMENT_FUNNEL_PREFIX = "funnel:"
+
+
+def segment_funnel(segment) -> int:
+    """Номер воронки сегмента «funnel:12» → 12. Не воронка или мусор → 0."""
+    s = str(segment or "")
+    if not s.startswith(SEGMENT_FUNNEL_PREFIX):
+        return 0
+    raw = s[len(SEGMENT_FUNNEL_PREFIX):].strip()
+    if not raw.isdigit():
+        return 0
+    n = int(raw)
+    return n if 0 < n <= 2**31 - 1 else 0
+
+
 def segment_clause(segment, next_ph: int = 2) -> tuple[str, list]:
     """Условие сегмента и его параметры ПОСЛЕ bot_id ($1).
 
@@ -1430,6 +1450,15 @@ def segment_clause(segment, next_ph: int = 2) -> tuple[str, list]:
     условие ссылается на её колонки напрямую.
     """
     raw = str(segment or "")
+    if raw.startswith(SEGMENT_FUNNEL_PREFIX):
+        fid = segment_funnel(raw)
+        if not fid:
+            return " AND FALSE", []
+        return (" AND EXISTS (SELECT 1 FROM funnel_subscriptions fs"
+                "             JOIN funnels f ON f.id=fs.funnel_id"
+                "             WHERE f.bot_id=bot_users.bot_id AND fs.user_id=bot_users.user_id"
+                f"               AND fs.funnel_id=${next_ph} AND fs.completed=false)",
+                [fid])
     tag = segment_tag(segment)
     if raw.startswith(SEGMENT_TAG_PREFIX) and not tag:
         # Сломанный тег-сегмент фейлится ЗАКРЫТО: пустое условие означало бы
@@ -1444,15 +1473,16 @@ def segment_clause(segment, next_ph: int = 2) -> tuple[str, list]:
 
 
 def is_known_segment(segment) -> bool:
-    """«all», известное временное окно или непустой тег."""
+    """«all», известное временное окно, непустой тег или воронка."""
     s = str(segment or "all")
-    return s == "all" or s in BROADCAST_SEGMENTS or bool(segment_tag(s))
+    return (s == "all" or s in BROADCAST_SEGMENTS or bool(segment_tag(s))
+            or bool(segment_funnel(s)))
 
 
 def is_subset_segment(segment) -> bool:
     """Сегмент сужает аудиторию (а значит, рассылка идёт по подмножеству)."""
     s = str(segment or "all")
-    return bool(BROADCAST_SEGMENTS.get(s)) or bool(segment_tag(s))
+    return bool(BROADCAST_SEGMENTS.get(s)) or bool(segment_tag(s)) or bool(segment_funnel(s))
 
 
 async def broadcast_audience_ids(pool, bot_id: int, segment: str | None = None) -> list[int]:
