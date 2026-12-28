@@ -119,7 +119,8 @@ def card_payload(row) -> dict:
 # остаётся, а показывается ОДНОЙ доской: в той же колонке этапа, с той же
 # суммой по валютам. Стадии у обеих таблиц одни (schema_v272).
 
-_DEAL_COLUMNS = "d.id, d.title, d.contact, d.stage, d.value, d.currency, d.notes, d.updated_at"
+_DEAL_COLUMNS = ("d.id, d.title, d.contact, d.stage, d.value, d.currency, d.notes, "
+                 "d.updated_at, d.next_reminder_at, d.next_reminder_text")
 
 
 STALE_DAYS = 14   # столько сделка стоит без движения, чтобы считаться мёртвой
@@ -157,6 +158,10 @@ def deal_payload(row, main_currency: str) -> dict:
         # Ник клиента, если он есть в строке: с доски можно написать, не
         # открывая карточку. Разбирает сервер — правило ссылки одно.
         "nick": nick_of(r.get("contact")),
+        # Напоминание по сделке: срок и текст те же, что у карточки клиента,
+        # и присылает их тот же цикл (services/crm_reminders.py).
+        "next_reminder_at": _iso(r.get("next_reminder_at")),
+        "next_reminder_text": (r.get("next_reminder_text") or "")[:120],
         # Доска режет текст; правка по обрезанному стёрла бы хвост.
         "cut": len(r.get("contact") or "") > 120 or len(r.get("notes") or "") > 200,
         "updated_at": _iso(r.get("updated_at")),

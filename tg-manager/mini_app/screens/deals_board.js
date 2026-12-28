@@ -232,6 +232,11 @@ function _dkDealCard(d) {
     '<div class="dk-name">💼 ' + esc(d.title) + '</div>' +
     (d.contact ? '<div class="dk-sub">' + esc(d.contact) + '</div>' : '') +
     (d.value ? '<div class="dk-val">' + _dkAmount(d.value) + ' ' + esc(d.currency) + '</div>' : '') +
+    (d.next_reminder_at
+      ? '<div class="dk-rem' + (new Date(d.next_reminder_at) <= new Date() ? ' due' : '') + '">⏰ ' +
+        (new Date(d.next_reminder_at) <= new Date() ? 'Пора: ' : '') +
+        esc(d.next_reminder_text || 'напоминание') + '</div>'
+      : '') +
     (d.updated_at ? '<div class="dk-rem">' + esc(ago(d.updated_at)) + '</div>' : '') +
     (Number(d.stale) > 0 ? '<div class="dk-rem" style="color:var(--danger)">⏳ ' +
       num(d.stale) + ' дн. без движения</div>' : '') +
@@ -240,10 +245,11 @@ function _dkDealCard(d) {
 
 function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE || _DK_STALE); }
 
-// Подходит ли карточка под отбор. isDeal — простая сделка: у неё нет
-// напоминания, поэтому в «⏰ Пора» она не попадает.
+// Подходит ли карточка под отбор. Напоминание есть у обеих: и у карточки
+// контакта, и у простой сделки (schema_v695), поэтому «⏰ Пора» отбирает их
+// одинаково.
 function _dkMatch(c, isDeal) {
-  if (_DK_DUE && (isDeal || !c.next_reminder_at || new Date(c.next_reminder_at) > new Date())) return false;
+  if (_DK_DUE && (!c.next_reminder_at || new Date(c.next_reminder_at) > new Date())) return false;
   // «Забытые» — про простые сделки: срок без движения считает сервер, и
   // только у них. Карточке контакта такой метки не выдают, поэтому под этим
   // отбором её не показывают, а не выдают за свежую.
@@ -712,6 +718,67 @@ function _dkFindDeal(id) {
   return null;
 }
 
+// Напоминание по сделке прямо в её окне: доска показывала «без движения» и
+// давала написать, но назначить возврат было нечем. Срок уходит в UTC-ISO:
+// наивная локальная строка легла бы как UTC и сдвинула срок на пояс.
+function _dkRemindHtml(id, d) {
+  const cur = d.next_reminder_at
+    ? '<div style="font-size:var(--fs-md);margin:0 0 6px">⏰ ' + esc(dt(d.next_reminder_at)) +
+      (d.next_reminder_text ? ' · ' + esc(d.next_reminder_text) : '') + '</div>'
+    : '';
+  return '<div style="margin-top:12px">' +
+    '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Напоминание</div>' +
+    cur +
+    '<input id="dkRemindAt" class="inp" type="datetime-local" style="width:100%" value="' +
+      (d.next_reminder_at ? esc(toLocalInput(new Date(d.next_reminder_at))) : '') + '">' +
+    '<input id="dkRemindText" class="inp" type="text" maxlength="300" style="width:100%;margin-top:6px" ' +
+      'placeholder="О чём напомнить" value="' + esc(d.next_reminder_text || '') + '">' +
+    '<div class="preset-row" style="margin-top:6px">' +
+      '<span class="chip" role="button" tabindex="0" onclick="dkRemindIn(1)">Завтра 10:00</span> ' +
+      '<span class="chip" role="button" tabindex="0" onclick="dkRemindIn(3)">Через 3 дня</span> ' +
+      '<span class="chip" role="button" tabindex="0" onclick="dkRemindIn(7)">Через неделю</span>' +
+    '</div>' +
+    '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkSaveRemind(' + id + ')">' +
+      '⏰ Напомнить</button>' +
+    (d.next_reminder_at ? '<button class="btn btn-s" style="width:100%;margin-top:6px" ' +
+      'onclick="dkDropRemind(' + id + ')">Снять напоминание</button>' : '') +
+  '</div>';
+}
+
+function dkRemindIn(days) {
+  const el = document.getElementById('dkRemindAt');
+  if (!el) return;
+  const d = new Date();
+  d.setDate(d.getDate() + Number(days || 1));
+  d.setHours(10, 0, 0, 0);
+  el.value = toLocalInput(d);
+}
+
+async function dkSaveRemind(id) {
+  const at = (document.getElementById('dkRemindAt') || {}).value || '';
+  const text = ((document.getElementById('dkRemindText') || {}).value || '').trim();
+  if (!at) { toast('⚠️ Укажите дату и время'); return; }
+  return _dkPutRemind(id, localToUtcIso(at), text, '⏰ Напомню в срок');
+}
+
+function dkDropRemind(id) {
+  return _dkPutRemind(id, '', '', '⏰ Напоминание снято');
+}
+
+async function _dkPutRemind(id, at, text, okMsg) {
+  try {
+    await api('/api/miniapp/crm/deal/' + Number(id) + '/reminder',
+      {method: 'PUT', body: JSON.stringify({remind_at: at, text: text})});
+    toast('✅ ' + okMsg);
+    closeModal('mo-dk-card');
+    return loadDealsBoard();
+  } catch (e) {
+    // Окно остаётся открытым: срок не сохранён, и человек должен это видеть
+    // там же, где его ставил.
+    toast('⚠️ ' + errRu(e, 'Напоминание не сохранилось'));
+  }
+}
+
 function dkOpenDeal(id) {
   id = parseInt(id, 10);
   const f = _dkFindDeal(id);
@@ -728,6 +795,7 @@ function dkOpenDeal(id) {
     (facts ? '<div style="margin:0 0 12px">' + facts + '</div>' : '') +
     '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages +
+    _dkRemindHtml(id, d) +
     '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkEditDeal(' + id + ')">✏️ Изменить</button>' +
     '<button class="btn btn-d" style="width:100%;margin-top:6px" onclick="dkDeleteDeal(' + id + ', this)">🗑 Удалить сделку</button>' +
     '<div id="dkHist" data-deal="' + id + '" style="margin-top:12px"></div>';

@@ -75,8 +75,10 @@ async def _with_db(body):
             await pool.execute(ddl)
         # Миграция из репозитория, а не копия её текста.
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "schema_v292_crm_deal_currency.sql"), encoding="utf-8") as f:
-            await pool.execute(f.read())
+        for mig in ("schema_v292_crm_deal_currency.sql",
+                    "schema_v695_deal_reminders.sql"):
+            with open(os.path.join(root, mig), encoding="utf-8") as f:
+                await pool.execute(f.read())
         return await body(pool)
     finally:
         if pool is not None:
