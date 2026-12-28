@@ -410,7 +410,7 @@ for (const width of [320,390,430]) test(width+'px: только явный за�
   await press('#farm-body','Ручной план без ИИ');
   await p.locator('#lab-ai summary').click();
   assert.deepEqual(s.writes,[]);
-  const request=p.getByRole('button',{name:'Запросить черновик'}), insert=p.getByRole('button',{name:'Вставить в текст'});
+  const request=p.getByRole('button',{name:'Запросить',exact:true}), insert=p.getByRole('button',{name:'Вставить',exact:true});
   await request.click();
   assert.deepEqual(s.writes,[],'ресурс явно не выбран');
   await p.selectOption('#lab-ref','2');
@@ -437,7 +437,7 @@ for (const width of [320,390,430]) test(width+'px: только явный за�
   for(const malformed of [{ok:false,suggestion:'Новые знания'},{ok:true,suggestion:'Один'},{ok:true,suggestion:'Раз два три четыре пять шесть'},{ok:true,suggestion:'<b>Новые знания</b>'}]){
     s.suggestion=malformed;
     await request.click();
-    await result.filter({hasText:'Черновик недоступен'}).waitFor();
+    await result.filter({hasText:'Черновик недоступен.'}).waitFor();
     assert.ok(await insert.isDisabled());
     assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE Новые знания');
   }
@@ -485,7 +485,7 @@ for (const width of [320,390,430]) test(width+'px: ИИ запрос pending, н
   for(const failure of [401,403,409,429,503]){
     status=failure;
     await p.locator('#lab-ai-request').click();
-    await p.locator('#lab-ai-result',{hasText:failure===429?'Лимит ручных запросов исчерпан':'Черновик недоступен'}).waitFor();
+    await p.locator('#lab-ai-result',{hasText:failure===429?'Лимит ИИ исчерпан.':'Черновик недоступен.'}).waitFor();
     assert.ok(await p.locator('#lab-ai-insert').isDisabled());
   }
   assert.equal(await p.evaluate(()=>TK),authToken);
