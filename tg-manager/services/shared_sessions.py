@@ -592,6 +592,17 @@ async def yield_soft(key: str) -> bool:
         return False
     bucket = _soft.get(ek)
     entry = _entries.get(ek)
+    if entry is not None and entry.client is not None and entry.refs == 0:
+        # Держателей нет: подключение только досиживает простой перед
+        # закрытием. Ждать его (FLEET_SHARED_IDLE_SEC) незачем — закрываем
+        # сразу, иначе проверка аккаунта, ушедшего от слушателя, получала
+        # «сессия используется».
+        _soft.pop(ek, None)
+        if entry.idle_handle is not None:
+            entry.idle_handle.cancel()
+            entry.idle_handle = None
+        await _close_entry(entry, "yield")
+        return entry.client is None
     if not bucket or entry is None or entry.client is None:
         return False
     if entry.refs > len(bucket):

@@ -21,9 +21,12 @@ Telegram не терпит двух одновременных подключе�
 безвозвратная смерть ключа — см. op_worker.py, account_warmer.py). Поэтому:
   • слушаем только аккаунты с явным tg_accounts.listener_enabled=TRUE —
     оператор осознанно выделяет их под мониторинг, а не под обычные операции;
-  • захват — через ЕДИНЫЙ арбитр op_worker.try_claim_account/release_accounts
-    (тот же, что использует ghost_engine.py) — аккаунт, занятый операцией,
-    слушатель не тронет, и наоборот;
+  • захват — через ЕДИНЫЙ арбитр op_worker (claim_listener_share поверх
+    try_claim_account/release_accounts). В режиме совместной работы
+    (services/shared_sessions) слушатель держит аккаунт ДОЛЕЙ, как операция:
+    операции владельца работают с аккаунтом через то же общее подключение,
+    а слушатель присоединяется к аккаунту, занятому операциями. Без режима
+    захват исключительный, как раньше;
   • продление аренды — БЕСПЛАТНО: op_worker.renew_leases() уже вызывается в
     главном цикле воркера каждый опрос и продлевает ВСЕ аккаунты, арендованные
     этим процессом (см. op_worker.py:1422) — отдельный heartbeat не нужен.
@@ -225,7 +228,7 @@ async def _start_one(pool, bot, acc_id: int) -> bool:
     from services.logger import log_exc_swallow
     from services import op_worker as _opw
 
-    if not await _opw.try_claim_account(acc_id):
+    if not await _opw.claim_listener_share(acc_id):
         try:
             reason = await _holder_reason(pool, acc_id)
         except Exception:
@@ -286,7 +289,7 @@ async def _start_one(pool, bot, acc_id: int) -> bool:
             except Exception:
                 log_exc_swallow(log, f"audience_listener: disconnect acc={acc_id} на паузе")
             claimed = False
-            await _opw.release_accounts([acc_id])
+            await _opw.release_listener_share(acc_id)
             await _note_state(pool, acc_id, "waiting", _PAUSE_REASON)
             return False
         _listening[acc_id] = client
@@ -298,7 +301,7 @@ async def _start_one(pool, bot, acc_id: int) -> bool:
         await _note_state(pool, acc_id, "failed", _failure_reason(e))
         if claimed:
             try:
-                await _opw.release_accounts([acc_id])
+                await _opw.release_listener_share(acc_id)
             except Exception:
                 pass
         return False
@@ -317,7 +320,7 @@ async def _stop_one(acc_id: int) -> None:
     try:
         from services import op_worker as _opw
 
-        await _opw.release_accounts([acc_id])
+        await _opw.release_listener_share(acc_id)
     except Exception:
         log_exc_swallow(log, f"audience_listener: release acc={acc_id} упал")
     log.info("audience_listener: acc=%d отключён", acc_id)
