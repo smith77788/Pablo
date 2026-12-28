@@ -87,3 +87,24 @@ def test_карточки_итогов_ведут_на_этот_экран():
     assert dash.count('"screen": "promises"') == 2, "обе карточки ведут к обещаниям"
     body = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text(encoding="utf-8")
     assert "promises: () => (typeof openPromises === 'function') && openPromises()," in body
+
+
+def test_обещание_закрывает_человек_и_только_своё():
+    """Из экрана можно закрыть, снять и подтвердить срок — и ничего больше.
+
+    Автозакрытия в реестре нет нарочно: «сделано» решает владелец. Чужое
+    обещание тронуть нельзя, и по ответу нельзя узнать, есть ли оно у соседа.
+    """
+    assert 'add_post("/api/miniapp/promises/{promise_id}/status"' in API
+    # Три перехода и ни одного больше: остальные статусы реестра выдумывать
+    # приложению незачем.
+    assert 'status not in ("open", "done", "cancelled")' in API
+    # Смену статуса делает реестр — там же, где её делает карточка клиента.
+    assert "crm_promises.set_status(pool, int(uid), pid, status)" in API
+    # Чужое и несуществующее отвечают одинаково.
+    assert "Обещание не найдено" in API and '404' in API
+    assert "promiseSet(" in SCREEN
+    # Ошибку экран показывает, а не глотает: иначе владелец решит, что сделано.
+    assert "toast('⚠️ ' + errRu(e));" in SCREEN
+    snap = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "POST /api/miniapp/promises/{promise_id}/status" in snap

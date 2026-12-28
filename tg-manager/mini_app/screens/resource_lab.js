@@ -69,7 +69,7 @@ function _labBuild() {
       '<label class="rl-edit">Текст<textarea id="lab-text" class="inp" rows="9" maxlength="10000"'+lock+'>'+UI.esc(d.body)+'</textarea></label>'+
       '<label class="rl-edit">Выпустить не раньше<input id="lab-after" class="inp" type="datetime-local" value="'+_labLocal(d.publish_after)+'"'+lock+'></label>'+
       (d.id?'':'<label class="rl-edit">Шаг плана, дней<input id="lab-step" class="inp" type="number" min="1" max="30" value="1">'+
-        '<span class="field-note">2–30 разных непустых текстов через ---. Даты «не раньше», не расписание Telegram. Каждый одобряется отдельно.</span></label><div id="lab-plan" class="field-note" role="status"></div>')+'</div>';
+        '<span class="field-note">2–30 разных непустых текстов через ---. Каждый одобряется отдельно. Даты «не раньше», не расписание Telegram.</span></label><div id="lab-plan" class="field-note" role="status"></div>')+'</div>';
     if (r?.claims.length) h+=UI.block('Проверка фактов',r.claims.map(c=>'<label class="rl-edit">«'+UI.esc(c.text)+'»<span class="field-note">'+
       UI.esc(c.kinds.join(', '))+'</span><input class="inp" data-claim="'+UI.esc(c.id)+'" maxlength="500" placeholder="Откуда это известно: ссылка или источник" value="'+
       UI.esc(c.proof)+'"'+lock+'></label>').join(''));
