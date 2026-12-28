@@ -403,6 +403,48 @@ async def wish_groups(pool, owner_id: int, limit: int = 5) -> list[dict]:
     return [{"item": r["item"], "n": int(r["n"]), "waiting": int(r["waiting"])} for r in rows]
 
 
+DEMAND_LIMIT = 500
+
+
+async def demand_rows(pool, owner_id: int, limit: int = DEMAND_LIMIT) -> list[dict]:
+    """Весь открытый спрос по товарам, крупный первым — для списка закупки."""
+    rows = await pool.fetch(
+        "SELECT item, COUNT(DISTINCT contact_id) AS people, COUNT(*) AS n, "
+        "       COUNT(*) FILTER (WHERE notify) AS waiting, MAX(want_price) AS top_price, "
+        "       MIN(created_at) AS first_at, MAX(updated_at) AS last_at "
+        "  FROM crm_wishes WHERE owner_id = $1 AND status = 'open' "
+        " GROUP BY item ORDER BY COUNT(DISTINCT contact_id) DESC, item LIMIT $2",
+        owner_id, int(limit))
+    return [{"item": r["item"], "people": int(r["people"]), "n": int(r["n"]),
+             "waiting": int(r["waiting"]),
+             "top_price": float(r["top_price"]) if r["top_price"] is not None else None,
+             "first_at": r["first_at"], "last_at": r["last_at"]} for r in rows]
+
+
+def demand_csv(rows: list[dict]) -> bytes:
+    """Список закупки: что везти и скольким это обещано. ЧИСТАЯ.
+
+    «Ждут сообщения» — те, кто сам просил сообщить: это не просто спрос, а
+    люди, которым владелец уже пообещал написать.
+    """
+    import io
+
+    from services.security import safe_csv_writer
+
+    buf = io.StringIO()
+    w = safe_csv_writer(buf, delimiter=";")
+    w.writerow(["Товар", "Людей просят", "Записей", "Ждут сообщения",
+                "Готовы платить, максимум", "Первый раз", "Последний раз"])
+    for r in rows:
+        def _d(v):
+            return v.date().isoformat() if hasattr(v, "date") else ""
+        w.writerow([r.get("item") or "", r.get("people") or 0, r.get("n") or 0,
+                    r.get("waiting") or 0,
+                    "" if r.get("top_price") is None else f"{float(r['top_price']):.2f}",
+                    _d(r.get("first_at")), _d(r.get("last_at"))])
+    return buf.getvalue().encode("utf-8-sig")
+
+
 async def count_wish_waiting(pool, owner_id: int) -> int:
     return int(await pool.fetchval(
         f"SELECT COUNT(DISTINCT w.contact_id) FROM crm_wishes w WHERE w.owner_id = $1 AND {WISH_SQL}",
