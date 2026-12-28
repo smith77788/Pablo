@@ -139,7 +139,11 @@ async function loadDealsBoard() {
   if (!body) return;
   if (!_DK) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _DK = await api('/api/miniapp/crm/board');
+    // Отбор «без движения» уходит НА СЕРВЕР и стоит всегда на одном месте
+    // запроса, даже снятый: забытые сделки — самые старые, а колонка грузится
+    // свежими сверху, и отбор по загруженным карточкам показывал бы пустоту
+    // рядом с «забытых 7» на той же колонке.
+    _DK = await api('/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0'));
     _dkRender();
   } catch (e) {
     body.innerHTML = errHtml(errRu(e), 'loadDealsBoard()');
@@ -231,11 +235,13 @@ function dkToggleDue() {
 // означало «трое среди первой страницы колонок».
 function _dkStaleTotal() { return Number((_DK || {}).stale_total || 0); }
 
+// Переключение отбора — это новое чтение доски, а не перерисовка: сервер
+// отдаёт под ним ровно забытые сделки, самыми старыми вперёд.
 function dkToggleStale() {
   _DK_STALE = !_DK_STALE;
   const chip = document.getElementById('dkStaleChip');
   if (chip) chip.classList.toggle('on', _DK_STALE);
-  _dkRender();
+  return loadDealsBoard();
 }
 
 function _dkCount(col) { return (col.count || 0) + (col.deal_count || 0); }
@@ -282,11 +288,16 @@ function _dkRender() {
   const anyMore = cols.some(function (c) { return c.has_more || c.deals_has_more; });
   const searchNote = (_dkFiltering() && anyMore)
     ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">' +
-      (_DK_STALE
-        ? 'Отбор идёт по загруженным карточкам: забытые сделки могут лежать и глубже. Нажмите «Показать ещё» в колонке, чтобы доска подтянула остальные.'
-        : 'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.') + '</div>'
+      'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.' + '</div>'
     : '';
-  body.innerHTML = searchNote + '<div class="dk-board">' + cols.map(function (col) {
+  // Под отбором доска говорит, что в ней сейчас лежит: иначе пропавшие
+  // карточки воронки читались бы как «контактов в работе нет».
+  const staleNote = _DK_STALE
+    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">'
+      + '⏳ Показаны сделки без движения, самые старые сверху — всего ' + num(_dkStaleTotal())
+      + '. Карточки воронки под этим отбором не показываются: срок без движения считается только у сделок.</div>'
+    : '';
+  body.innerHTML = staleNote + searchNote + '<div class="dk-board">' + cols.map(function (col) {
     col.deals = col.deals || [];
     const cards = col.cards.filter(function (c) { return _dkMatch(c, false); });
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
