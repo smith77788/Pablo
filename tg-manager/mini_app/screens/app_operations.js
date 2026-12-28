@@ -321,7 +321,7 @@ function _opDetLiveHtml(o) {
   else if (gap) h += `<div data-op-evidence-gap class="field-note">Счётчик очереди выше на ${num(gap)}. Журнал не подтверждает исход для этой разницы. Это не означает ни успеха, ни ошибки.</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:var(--fs-md);margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
-  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
+  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(dt(timing.cancellation))}</div>`;
   const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
   const wallText = timing.cancelled && !timing.stopping ? 'Время окончательной остановки не записано.'
     : wallLabel + ': ' + (timing.wall === null ? 'не подтверждено' : _opDuration(timing.wall) + ' · включая ожидание');
@@ -356,7 +356,7 @@ function _opDetLiveHtml(o) {
 async function opDetAct(kind, id, run) {
   // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
   const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
-  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
+  if (kind === 'cancel') { if (await (_sc ? cancelOp(id, _sc) : cancelOp(id, true)) === false) return; }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') return runNowOp(id, run);
@@ -434,9 +434,11 @@ function _opJournalExports(panel, scope) {
       const rev = STACK_REV;
       const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
         && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
-      if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
-        editorScope:scope, editorActive:active,
-      });
+      // PDF — тот же отчёт документом: итог, счётчики целей, неудачи с причинами.
+      const kind = b.dataset.journalCsv;
+      const url = kind === 'pdf' ? '/api/miniapp/operation/'+OPLOG_ID+'/report.pdf'
+        : path+(kind==='errors'?'?status=error':'');
+      if (active()) exportCSV(url, {editorScope:scope, editorActive:active});
     };
   }
 }
@@ -523,7 +525,7 @@ async function cancelOp(id, confirm = true) {
   const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
     ? () => opDetConfirm(confirm)
     : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
-  if (confirm !== false && !(await _ask())) return;
+  if (confirm !== false && !(await _ask())) return false;
   try {
     await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
     // Идущая операция останавливается после текущего действия — «отменена»
@@ -907,7 +909,7 @@ async function copyFunnelToBot() {
   }
   const unlock=lockFunnelEditor(view);
   try {
-    const d=await api('/api/miniapp/bots', {editorScope:scope,editorActive:active});
+    const d=await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT, {editorScope:scope,editorActive:active});
     if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
     const list=Array.isArray(d?.bots)?d.bots:[];
     const options=list.flatMap(bot=>{
@@ -1217,7 +1219,7 @@ async function _netbcLoadBots() {
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   txt('netbcTotal', '0'); txt('netbcSelCount', '0');
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
@@ -1342,7 +1344,7 @@ function buildAudience(d, botId, botName) {
     <div class="lst" style="padding:14px 14px 10px;margin:0 16px">
       <div class="chart" style="height:70px">${growth.map(g=>{
         const h = Math.max(3, Math.round((g.new_users||0)/max*60));
-        const lbl = new Date(g.day).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'});
+        const lbl = dt(g.day, {day:'2-digit',month:'2-digit'});
         return `<div class="bar-wrap"><div class="bar" style="height:${h}px"></div><div class="bar-lbl">${lbl}</div></div>`;
       }).join('')}</div>
     </div>`;
@@ -1765,19 +1767,40 @@ async function filterOpLog(status) {
   }
 }
 
+// Счётчик живёт в отдельной стабильной функции: сам загрузчик сводки
+// остаётся ленивым и вызывается только при открытии блока.
+function _opsFailuresGeneration(advance=false) {
+  if (advance) _opsFailuresGeneration.value = (_opsFailuresGeneration.value || 0) + 1;
+  return _opsFailuresGeneration.value;
+}
+
 // Сводка «что чаще всего срывается». Группы (вид операции + причина без
 // номеров и имён) считает services/error_digest — тот же код, которым это
 // печатает админка, но в срезе владельца. Открывается по раскрытию блока,
 // а не на каждом входе в журнал: лишний запрос на каждом открытии экрана.
 async function loadOpsFailures() {
-  const host = document.getElementById('opsFailBody');
-  if (!host) return;
-  const days = Number((document.getElementById('opsFailDays') || {}).value || 7);
+  const host = document.getElementById('opsFailBody'), period = document.getElementById('opsFailDays');
+  if (!host || !period) return;
+  const days = Number(period.value), scope = _editorAuth(), rev = STACK_REV;
+  const run = _opsFailuresGeneration(true);
+  const current = () => run === _opsFailuresGeneration() && rev === STACK_REV && STACK.at(-1) === 's-ops' &&
+    host.isConnected && host.closest('details')?.open && Number(period.value) === days &&
+    !!scope.token && scope.proof === _deviceProof && scope === _editorAuth();
+  if (!current()) return;
   host.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/operations/failures?days=' + days);
-    const groups = (d && d.groups) || [];
-    const failed = Number(d && d.failed || 0), fin = Number(d && d.finished || 0);
+    const d = await api('/api/miniapp/operations/failures?days=' + days,{editorScope:scope,editorActive:current});
+    if (!current()) return;
+    const groups = d?.groups, failed = d?.failed, fin = d?.finished, gt = d?.groups_total;
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    // Counts and rows are read separately; an inconsistent receipt isn't a healthy empty digest.
+    const sampled = Math.min(failed,20000); // error_digest: row cap, then 10000 groups, then page of 15
+    if (d?.days !== days || ![failed,fin,gt].every(count) || failed > fin || !Array.isArray(groups) ||
+        groups.length !== Math.min(gt,15) || gt > Math.min(sampled,10000) || d.has_more !== (gt > groups.length) ||
+        (failed === 0) !== (groups.length === 0) ||
+        !groups.every(g=>count(g?.count) && g.count > 0 && typeof g.op_type === 'string' && typeof g.error === 'string' && typeof g.last_at === 'string' && dtOf(g.last_at))) throw Error('Сводка сбоев не подтверждена');
+    const shown = groups.reduce((n,g)=>n+g.count,0), omitted = gt-groups.length;
+    if (omitted ? shown+omitted > sampled : shown !== sampled) throw Error('Сводка сбоев не подтверждена');
     if (!groups.length) {
       // Собираем в переменную и присваиваем одной строкой — так же, как
       // остальные экраны: подстановки в строке с innerHTML считает сторож
@@ -1793,11 +1816,11 @@ async function loadOpsFailures() {
     const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
     // Причин бывает больше, чем приехало: без этой подписи обрезанный список
     // читается как «вот все мои беды», и чинят не ту причину.
-    const gt = Number(d && d.groups_total || groups.length);
     const cut = gt > groups.length
       ? `<p style="color:var(--hint);font-size:var(--fs-sm)">Показаны ${num(groups.length)} частых причин из ${num(gt)}</p>`
       : '';
-    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + cut;
+    const capped = failed > 20000 || gt === 10000 ? '<p>Причины по ограниченной выборке сбоев.</p>' : '';
+    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + capped + cut;
     host.innerHTML = head + groups.map(g => `
       <div class="row">
         <div class="row-body">
@@ -1807,7 +1830,7 @@ async function loadOpsFailures() {
           <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="opsFailOpen('${escJs(String(g.op_type||''))}')">Показать такие операции</button></div>
         </div>
       </div>`).join('');
-  } catch(e) { host.innerHTML = errHtml(errRu(e), 'loadOpsFailures()'); }
+  } catch(e) { if (current()) host.innerHTML = errHtml(errRu(e,'Сводка сбоев недоступна'), 'loadOpsFailures()'); }
 }
 
 // Из группы — в журнал по этому типу и статусу «ошибки»: раньше причину

@@ -313,6 +313,22 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/summary", results_summary)
 
 
+def _hours_since(at) -> float | None:
+    """Сколько часов прошло. ЧИСТАЯ. Нет времени — None, а не ноль."""
+    import datetime as dt
+
+    if not at:
+        return None
+    if isinstance(at, str):
+        try:
+            at = dt.datetime.fromisoformat(at)
+        except ValueError:
+            return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - at).total_seconds() / 3600.0
+
+
 async def attention_items(pool, uid: int) -> dict:
     """Список «что требует внимания» владельца — без HTTP.
 
@@ -322,7 +338,7 @@ async def attention_items(pool, uid: int) -> dict:
     что считать проблемой.
     """
     from services.mini_app_api import (
-        _safe_fetch, _safe_fetchrow, _safe_fetchval, account_health_summary, log, op_status,
+        _mark_degraded, _safe_fetch, _safe_fetchrow, _safe_fetchval, account_health_summary, log, op_status,
     )
 
     items: list[dict] = []
@@ -533,6 +549,228 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: ch_stale", exc_info=True)
 
+    async def _blk9(add):
+        # ── Люди, которые ждут ответа дольше суток ──────────────────────────
+        # Самая дорогая поломка продаж вообще не попадала в «требует
+        # внимания»: упавшая операция попадала, мёртвый прокси попадал, а
+        # покупатель, написавший вчера и не получивший ответа, — нет.
+        # Считаем по тому же единому ящику, что и экран «Входящие», и порог
+        # тот же, что у метки на строке: сутки.
+        try:
+            from services import unified_inbox
+
+            data = await unified_inbox.list_threads(pool, uid, only_waiting=True, limit=1)
+            waiting = int(data.get("waiting") or 0)
+            threads = data.get("threads") or []
+            # Список ждущих отсортирован «дольше всех сверху», поэтому первый
+            # и есть старший. Нет его времени — карточки нет вовсе: пугать
+            # владельца числом без срока нечестно.
+            oldest = (threads[0] or {}).get("last_at") if threads else None
+            hours = _hours_since(oldest)
+            if waiting and hours is not None and hours >= 24:
+                add("inbox_waiting", "high",
+                    f"Ждут ответа: {waiting}",
+                    f"Дольше всех ждёт человек, написавший {int(hours)} ч назад. "
+                    "Отвечать выгоднее по порядку: сверху во «Входящих» "
+                    "стоит именно он.",
+                    waiting,
+                    {"label": "📥 Открыть ждущих", "screen": "inbox_waiting"})
+        except Exception:
+            log.warning("attention: inbox_waiting", exc_info=True)
+
+    async def _blk10(add):
+        # ── Сделки, которые стоят без движения ──────────────────────────────
+        # У продавца деньги теряются не только в чате: сделка, которой никто
+        # не касался две недели, обычно уже мертва, а в воронке она всё ещё
+        # «в работе» и греет прогноз. Две недели — не выдуманный порог, а
+        # две полные недели работы: за это время не случилось НИ ОДНОГО
+        # изменения стадии, суммы или заметки.
+        try:
+            # Порог один на весь продукт: доска сделок красит карточку тем же.
+            from services.mini_app_deals_board import STALE_DAYS as _STALE
+            rows = await _safe_fetch(pool,
+                "SELECT COUNT(*) AS n, COALESCE(NULLIF(currency,''),'без валюты') AS cur, "
+                "       SUM(COALESCE(value,0)) AS total, "
+                "       MAX(EXTRACT(EPOCH FROM (now() - updated_at))/86400) AS days "
+                "  FROM crm_deals "
+                " WHERE owner_id=$1 AND stage NOT IN ('won','lost') "
+                f"   AND updated_at < now() - INTERVAL '{_STALE} days' "
+                " GROUP BY 2 ORDER BY 3 DESC NULLS LAST", uid)
+            if rows:
+                n = sum(int(r["n"] or 0) for r in rows)
+                oldest = max(float(r["days"] or 0) for r in rows)
+                # Суммы — ПО ВАЛЮТАМ, в одну кучу не складываются.
+                money = "; ".join(
+                    f"{int(float(r['total'] or 0))} {r['cur']}"
+                    for r in rows if float(r["total"] or 0) > 0)
+                add("deals_stale", "medium",
+                    f"Сделки без движения: {n}",
+                    f"Старшей {int(oldest)} дн. без единого изменения"
+                    + (f", всего {money}" if money else "")
+                    + ". Они всё ещё числятся в работе и греют прогноз.",
+                    n,
+                    {"label": "🗂 Открыть забытые", "screen": "deals_stale"})
+        except Exception:
+            log.warning("attention: deals_stale", exc_info=True)
+
+    async def _blk11(add):
+        # ── Клиенты, которым по их же ритму пора купить снова ────────────────
+        # Самый дешёвый заказ — тот, о котором напомнили вовремя, и этот
+        # расчёт в продукте уже есть (services/crm_repeat), но жил он только
+        # в утреннем плане бота: в приложении владелец о нём не узнавал.
+        # Отсюда НИЧЕГО не уходит клиенту: это напоминание владельцу.
+        try:
+            from services import crm_repeat
+
+            found = await crm_repeat.scan(pool, uid)
+            due = found.get("due") or []
+            if due:
+                first = due[0]
+                add("repeat_due", "medium",
+                    f"Пора напомнить о повторной покупке: {len(due)}",
+                    f"Ближе всех {first.get('name') or 'клиент'} — по его же ритму "
+                    "покупка уже ожидалась. Сообщение отсюда никому не уходит: "
+                    "это напоминание вам.",
+                    len(due),
+                    {"label": "📇 К контактам", "screen": "contacts"})
+        except Exception:
+            log.warning("attention: repeat_due", exc_info=True)
+
+    async def _blk12(add):
+        # ── Авторы приносят продажи, а ставка не задана ──────────────────────
+        # Пока ставки нет, выплаты не считаются вовсе — ни здесь, ни в боте.
+        # Владелец при этом видит отчёт по авторам без единой суммы к выплате
+        # и не понимает, почему. Карточка говорит прямо, чего не хватает;
+        # саму ставку здесь не выдумываем — это решение владельца о деньгах.
+        try:
+            from services import author_payouts
+
+            rate = await author_payouts.rate_of(pool, uid)
+            if rate is None:
+                authors = await author_payouts.by_author(pool, uid)
+                selling = [a for a in authors if int(a.get("orders") or 0) > 0]
+                if selling:
+                    add("author_rate_unset", "medium",
+                        f"Ставка авторам не задана, а продажи идут: {len(selling)}",
+                        "Пока ставки нет, выплаты не считаются вовсе — ни в "
+                        "приложении, ни в боте. Задайте её командой /authors: "
+                        "процент с продажи или фиксированную сумму за продажу.",
+                        len(selling),
+                        {"label": "📈 Что принесли авторы", "screen": "growth"})
+        except Exception:
+            log.warning("attention: author_rate_unset", exc_info=True)
+
+    async def _blk13(add):
+        # ── Обещания, срок которых прошёл ───────────────────────────────────
+        # Сделки теряются не на этапах воронки, а на мелких обещаниях из чата:
+        # «пришлём счёт до пятницы», «оплачу в понедельник». Реестр обещаний
+        # есть, но живёт ВНУТРИ карточки клиента: пока владелец не откроет
+        # нужного человека, он не узнает, что срок прошёл. Наше нарушенное
+        # обещание и обещание клиента — разные беды, поэтому и карточки две:
+        # за своё отвечаем мы, за клиентское — только напоминаем.
+        try:
+            from services.crm_promises import BROKEN_SQL
+
+            rows = await pool.fetch(
+                "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people, "
+                "       MAX(EXTRACT(EPOCH FROM (now() - p.due_at))/86400) AS days "
+                "  FROM crm_promises p "
+                f" WHERE p.owner_id=$1 AND {BROKEN_SQL} "
+                " GROUP BY 1", uid)
+            by_who = {str(r["who"]): r for r in rows or []}
+            ours = by_who.get("us")
+            if ours:
+                n, people = int(ours["n"] or 0), int(ours["people"] or 0)
+                add("promises_ours_overdue", "high",
+                    f"Наши обещания просрочены: {n}",
+                    f"Людей ждёт {people}, старшему обещанию {int(float(ours['days'] or 0))} дн. "
+                    "Клиенту отсюда ничего не уходит: срок прошёл, и сказать "
+                    "ему можете только вы.",
+                    n,
+                    {"label": "🤝 Открыть обещания", "screen": "promises"})
+            theirs = by_who.get("client")
+            if theirs:
+                n, people = int(theirs["n"] or 0), int(theirs["people"] or 0)
+                add("promises_theirs_overdue", "medium",
+                    f"Клиенты обещали и не сделали: {n}",
+                    f"Людей {people}, старшему обещанию {int(float(theirs['days'] or 0))} дн. "
+                    "Обещание закрывает человек, а не система: напомните или "
+                    "снимите его в карточке клиента.",
+                    n,
+                    {"label": "🤝 Открыть обещания", "screen": "promises"})
+        except Exception:
+            _mark_degraded()
+            log.warning("attention: promises_overdue unavailable")
+            add("promises_unavailable", "medium",
+                "Не удалось проверить обещания",
+                "Число не подтверждено. Обновите сводку.", 0)
+
+    async def _blk14(add):
+        # ── Просят то, чего нет ──────────────────────────────────────────────
+        # Желание клиента («есть размер M?», «когда будет чёрный?») — это
+        # деньги, которые уже пришли и ушли ни с чем. Реестр желаний
+        # (crm_wishes) живёт в карточке клиента, и владелец не видит ни что
+        # просят чаще всего, ни скольким людям он обещал сообщить. Здесь
+        # обещал — значит клиент САМ просил сообщить (флаг notify).
+        try:
+            from services.crm_promises import count_wish_waiting, wish_groups
+
+            waiting = await count_wish_waiting(pool, uid)
+            groups = await wish_groups(pool, uid, limit=3)
+            if waiting or groups:
+                top = "; ".join(
+                    f"{g['item']} — {g['n']}" for g in groups if g.get("item"))
+                add("wishes_waiting", "medium",
+                    (f"Ждут товар: {waiting}" if waiting
+                     else f"Просят то, чего нет: {sum(int(g['n']) for g in groups)}"),
+                    (f"Чаще всего просят: {top}. " if top else "")
+                    + ("Эти люди сами просили сообщить, когда появится — "
+                       "сообщение им не уходит само, его отправляете вы."
+                       if waiting else
+                       "Просили, но сообщить не просили: догонять их нечем."),
+                    waiting or sum(int(g["n"]) for g in groups),
+                    {"label": "🧾 Открыть желания",
+                     "screen": "wishes_waiting" if waiting else "wishes"})
+        except Exception:
+            log.warning("attention: wishes_waiting", exc_info=True)
+
+    async def _blk15(add):
+        # ── Срок сегодня ─────────────────────────────────────────────────────
+        # Нарушенные обещания уже нарушены, до завтрашних есть целый день.
+        # Сегодняшний срок — единственный, на который владелец ещё влияет, и
+        # до сих пор «Итоги» о нём молчали: карточка появлялась ПОСЛЕ того,
+        # как обещание сгорело. День считается в поясе владельца, иначе
+        # вечернее обещание киевлянина попало бы во «вчера».
+        try:
+            import datetime as _dt_today
+
+            from services import crm_promises
+
+            tz = await crm_promises.owner_tz(pool, uid)
+            day_from, day_to = crm_promises.day_bounds(
+                _dt_today.datetime.now(_dt_today.timezone.utc), tz)
+            rows = await pool.fetch(
+                "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people "
+                "  FROM crm_promises p "
+                "  WHERE p.owner_id=$1 AND p.status='open' "
+                "    AND p.due_at >= $2 AND p.due_at < $3 "
+                "  GROUP BY 1", uid, day_from, day_to)
+            ours = next((r for r in rows or [] if str(r["who"]) == "us"), None)
+            if ours and int(ours["n"] or 0):
+                n, people = int(ours["n"] or 0), int(ours["people"] or 0)
+                add("promises_due_today", "medium",
+                    f"Обещано на сегодня: {n}",
+                    f"Ждёт людей: {people}. Срок ещё не прошёл — это те обещания, "
+                    "которые сегодня ещё можно сдержать.",
+                    n,
+                    {"label": "📅 Открыть сегодняшние", "screen": "promises_today"})
+        except Exception:
+            _mark_degraded()
+            log.warning("attention: promises_due_today unavailable")
+            add("promises_unavailable", "medium",
+                "Не удалось проверить обещания",
+                "Число не подтверждено. Обновите сводку.", 0)
+
     def _collector():
         got: list[dict] = []
 
@@ -544,11 +782,16 @@ async def attention_items(pool, uid: int) -> dict:
             got.append(it)
         return got, _add
 
-    _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8)
+    _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
+               _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
-        items.extend(got)
+        for item in got:
+            if item["kind"] == "promises_unavailable" and any(
+                    existing["kind"] == "promises_unavailable" for existing in items):
+                continue
+            items.append(item)
 
     _order = {"high": 0, "medium": 1, "info": 2}
     items.sort(key=lambda i: (_order.get(i["severity"], 3), -i["count"]))

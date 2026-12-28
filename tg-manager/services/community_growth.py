@@ -164,7 +164,7 @@ async def invite_card(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[s
     if st["seat_no"]:
         text.append(f"Ваше место в первом составе №{st['seat_no']}.")
     elif s["invite_seat"] and free:
-        text.append(f"Приведите друзей: {s['invite_seat']}, и {'бессрочное место ваше бесплатно' if s['join_stars'] else 'место в первом составе ваше'}. Уже засчитано: "
+        text.append(f"Приведите друзей: {s['invite_seat']}, и {'бессрочное место ваше бесплатно' if (s['join_stars'] or s.get('join_usdt')) else 'место в первом составе ваше'}. Уже засчитано: "
                     f"{got['counted']}.")
     if st["until"] and not st["seat_no"] and s["invite_days"]:
         text.append(f"Каждый друг продлевает ваш доступ на {s['invite_days']} дн.")

@@ -15,7 +15,7 @@ function dayLabel(iso, today, tomorrow) {
   const key = localDay(iso);
   if (key === today) return 'Сегодня';
   if (key === tomorrow) return 'Завтра';
-  return key ? new Date(iso).toLocaleDateString('ru-RU',{weekday:'long',...DATE}) : 'Без даты';
+  return key ? dt(iso, {weekday:'long',...DATE}) : 'Без даты';
 }
 function summary(it,num) {
   const r = it.result || {};

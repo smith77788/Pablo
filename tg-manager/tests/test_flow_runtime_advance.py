@@ -178,3 +178,69 @@ def test_mass_nodes_need_their_settings():
     probs = " ".join(fe.problems(g))
     assert "не выбран бот" in probs and "пустой текст рассылки" in probs
     assert "не выбрана операция" in probs
+
+
+class _OpsPool:
+    """Поддельная база для разбора завершённых операций."""
+
+    def __init__(self, cursor, flows, ops):
+        self.cursor, self.flows, self.ops = cursor, flows, ops
+        self.cursor_writes, self.runs = [], []
+
+    async def fetchval(self, sql, *args):
+        if "FROM automation_cursors" in sql:
+            return self.cursor
+        if "INSERT INTO flow_runs" in sql:
+            self.runs.append(args)
+            return len(self.runs)
+        if "count(*) FROM flow_runs" in sql:
+            return 0
+        raise AssertionError(sql)
+
+    async def execute(self, sql, *args):
+        assert "automation_cursors" in sql
+        self.cursor_writes.append(args[1])
+
+    async def fetch(self, sql, *args):
+        if "FROM flow_definitions" in sql:
+            return self.flows
+        if "FROM operation_queue" in sql:
+            self.ops_args = args
+            return self.ops
+        raise AssertionError(sql)
+
+
+def _op_flow(outcome="any", op_type=""):
+    return {"id": 3, "owner_id": 5, "graph": fe.validate_graph({"nodes": [
+        _n("n1", "trigger.operation", op_type=op_type, outcome=outcome),
+        _n("n2", "act.notify", text="{{event.op_name}}: {{event.status_ru}}"),
+    ], "edges": [{"from": "n1", "to": "n2"}]})}
+
+
+def test_first_operation_scan_only_sets_cursor():
+    pool = _OpsPool(None, [_op_flow()], [{"id": 1}])
+    assert asyncio.run(fr.scan_operations(pool, now_ms=1000)) == 0
+    assert pool.cursor_writes == [1000] and not pool.runs
+
+
+def test_finished_operation_starts_matching_flow_once_per_op():
+    ops = [{"id": 70, "owner_id": 5, "op_type": "mass_invite", "status": "failed",
+            "label": "Инвайт в клуб", "done_items": 3, "total_items": 10,
+            "error_msg": "FloodWait", "fin_ms": 900},
+           {"id": 71, "owner_id": 5, "op_type": "mass_invite", "status": "done",
+            "label": "", "done_items": 10, "total_items": 10, "error_msg": None, "fin_ms": 950}]
+    pool = _OpsPool(500, [_op_flow(outcome="problem")], ops)
+    assert asyncio.run(fr.scan_operations(pool, now_ms=1000)) == 1
+    run = pool.runs[0]
+    assert run[3] == "operation" and run[4] == 70
+    ctx = json.loads(run[8])
+    assert ctx["event"]["op_name"] == "Инвайт в клуб"
+    assert ctx["event"]["status_ru"] == "с ошибкой" and ctx["event"]["done"] == 3
+    assert pool.ops_args[2] == 500 and pool.ops_args[3] == 1000
+    assert pool.cursor_writes == [1000]
+
+
+def test_no_operation_flows_moves_cursor_without_reading_queue():
+    pool = _OpsPool(500, [], [])
+    assert asyncio.run(fr.scan_operations(pool, now_ms=2000)) == 0
+    assert pool.cursor_writes == [2000] and not hasattr(pool, "ops_args")

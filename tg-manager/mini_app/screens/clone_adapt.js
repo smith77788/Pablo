@@ -170,7 +170,7 @@ async function openCloneModal(prefill) {
     // Берём список ЦЕЛИКОМ (потолок ручки 5000): выбор целей и поиск по ним
     // идут по загруженному, а ручка отдаёт по 500 — бот за потолком страницы
     // не был бы целью вовсе, и «Никого не нашлось» было бы неправдой.
-    const d = await api('/api/miniapp/bots?limit=5000');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     CLA.bots = (d.bots || d || []).filter(b => b.bot_id);
     if (CLA.bots.length < 2) {
       srcEl.innerHTML = '<option value="">Нужно минимум два бота</option>';

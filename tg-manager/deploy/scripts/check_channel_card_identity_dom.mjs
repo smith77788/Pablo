@@ -406,6 +406,10 @@ for (const width of [320,390]) for (const scenario of ['rival after queued resul
     const isList=['new catalogue selection','same catalogue'].includes(scenario);
     if(!isList)await card('-7','Первый ресурс');
     await p.evaluate(()=>{
+      // Сначала подтягиваем куски, в которых живут эти функции: иначе
+      // объявление из куска затрёт подмену при первом же вызове, и проверка
+      // будет зависеть от того, как сложились куски, а не от поведения.
+      ['askConfirm','_cmSubmit','pollOpResult','runChLeave'].forEach(n=>window.__lzWarm(n));
       askConfirm=async()=>true;
       _cmSubmit=()=>new Promise(resolve=>{window.resolveTestReceipt=resolve;});
       pollOpResult=(id,label,done)=>{window.testDone=done;};

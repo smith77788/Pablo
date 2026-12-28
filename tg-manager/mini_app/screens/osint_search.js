@@ -59,7 +59,7 @@ async function openOsint() {
         '<div class="row-body">' +
           '<div class="row-name">' + esc(o.label || 'Поиск по нику') + '</div>' +
           '<div class="row-val"><span class="badge ' + st[0] + '">' + st[1] + '</span>' +
-            (o.created_at ? ' · ' + esc(new Date(o.created_at).toLocaleString('ru-RU')) : '') + '</div>' +
+            (o.created_at ? ' · ' + esc(dt(o.created_at)) : '') + '</div>' +
         '</div><span class="chev">›</span></div>';
     }).join('');
   } catch (e) {

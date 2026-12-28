@@ -24,7 +24,7 @@ import re
 
 log = logging.getLogger(__name__)
 
-REVIEW_LIMIT = 10          # диалогов на ИИ за сутки на владельца (экономия токенов)
+REVIEW_LIMIT = 10          # диалогов в разбор за сутки на владельца (экономия токенов)
 OWNERS_PER_SWEEP = 3       # владельцев за один проход пульта (раз в 5 минут)
 QUIET_HOURS = 2            # диалог закончился: клиент молчит столько часов
 WINDOW_HOURS = 36          # и писал не раньше этого
@@ -124,8 +124,17 @@ def summary_text(findings: list[dict], reviewed: int, candidates: int) -> str:
         lines.append(f"— {html.escape(str(who))}: {html.escape(f.get('reason') or KIND_LABEL[f['kind']])}")
     if len(bad) > 5:
         lines.append(f"…и ещё {len(bad) - 5}.")
-    if candidates:
-        lines += ["", f"Куратору знаний ушло исправлений: {candidates}. В базу они попадут "
+    wins = sum(1 for f in bad if f.get("replay") == "win")
+    fails = sum(1 for f in bad if f.get("replay") == "fail")
+    if wins or fails:
+        line = (f"Переиграл проигранные продажи с исправлением: клиент купил в {wins}, "
+                f"ушёл в {fails}.")
+        if fails:
+            line += " Исправления, которые не помогли, я снял."
+        lines += ["", line]
+    left = candidates - fails
+    if left > 0:
+        lines += ["", f"Куратору знаний ушло исправлений: {left}. В базу они попадут "
                       "после вашего одобрения."]
     return "\n".join(lines)
 
@@ -179,13 +188,23 @@ async def dialogs_to_review(pool, owner_id: int) -> list[dict]:
 async def review(pool, owner_id: int, d: dict) -> dict | None:
     """Один диалог через ИИ → вывод; None — модель не ответила."""
     from services import ai_gateway
-    prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
-              + transcript(d["history"]))
-    reply = await ai_gateway.chat(
-        [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
-        temperature=0.2)
-    return parse_verdict(reply.text or "")
+    reply = None
+    if ai_gateway.dialog_ai_allowed():
+        prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
+                  + transcript(d["history"]))
+        reply = await ai_gateway.chat(
+            [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
+            max_tokens=300, temperature=0.2)
+    verdict = parse_verdict(reply.text or "") if reply else None
+    if verdict is None and (reply is None or not reply.text):
+        # Модель не ответила — вывод по признакам диалога. Раньше
+        # разбор молча кончался ничем, и сводка владельцу не приходила никогда.
+        from services import dialog_rules
+        v = dialog_rules.sales_verdict(_history(d["history"]), d["signals"],
+                                       fallback=d.get("fallback") or "")
+        verdict = v and {**v, "reason": v["reason"][:300]}
+    return verdict
 
 
 async def save(pool, owner_id: int, d: dict, v: dict) -> dict:
@@ -206,7 +225,9 @@ async def save(pool, owner_id: int, d: dict, v: dict) -> dict:
         int(owner_id), d.get("persona_id"), int(d["id"]), int(d["bot_id"]),
         int(d["customer_chat_id"]), v["kind"], v["reason"], cand, d["last_at"])
     return {"kind": v["kind"], "reason": v["reason"], "candidate": cand,
-            "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"]}
+            "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"],
+            "replayable": bool(cand and v["answer"] and v["kind"] in ("lost", "wrong")),
+            "question": v["question"], "answer": v["answer"]}
 
 
 async def run_owner(pool, http, owner_id: int) -> dict:
@@ -214,7 +235,8 @@ async def run_owner(pool, http, owner_id: int) -> dict:
     await pool.execute(
         "INSERT INTO bot_sales_qc_runs(owner_id, ran_at) VALUES($1, now()) "
         "ON CONFLICT (owner_id) DO UPDATE SET ran_at = now()", int(owner_id))
-    findings, reviewed = [], 0
+    from services import sales_replay
+    findings, reviewed, replays = [], 0, 0
     for d in await dialogs_to_review(pool, owner_id):
         try:
             v = await review(pool, owner_id, d)
@@ -224,7 +246,17 @@ async def run_owner(pool, http, owner_id: int) -> dict:
         if not v:
             continue
         reviewed += 1
-        findings.append(await save(pool, owner_id, d, v))
+        f = await save(pool, owner_id, d, v)
+        if f.get("replayable") and replays < sales_replay.LIMIT:
+            replays += 1
+            try:
+                f["replay"] = await sales_replay.check(
+                    pool, owner_id, int(d["persona_id"]), d["history"], int(f["candidate"]),
+                    f["question"], f["answer"])
+            except Exception:
+                log.warning("sales_qc: переигровка диалога %s не удалась", d["id"],
+                            exc_info=True)
+        findings.append(f)
     out = {"reviewed": reviewed, "findings": findings, "sent": False}
     if reviewed:
         out["sent"] = await _notify(http, owner_id, findings, reviewed, pool=pool)
@@ -244,7 +276,7 @@ async def _notify(http, owner_id: int, findings: list[dict], reviewed: int, pool
     if pool is not None:
         from services import notify_topics
         return await notify_topics.send_api(pool, http, token, int(owner_id), "advice", text,
-                                            reply_markup=kb)
+                                            reply_markup=kb, private_only=True)
     try:
         ok, _ = await bot_api.send_message(http, token, int(owner_id), text, reply_markup=kb)
     except Exception:

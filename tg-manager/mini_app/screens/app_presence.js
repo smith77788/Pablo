@@ -21,7 +21,7 @@ async function openPpDetail(packId, packName) {
   try {
     const [pack, botsD, chD] = await Promise.all([
       api(`/api/miniapp/presence_pack/${packId}`),
-      api('/api/miniapp/bots'),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT),
       api('/api/miniapp/channels'),
     ]);
     PP_BOT_SEL = pack.bot_id || null;
@@ -86,7 +86,9 @@ async function seedPresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'},
+      'Засеять посты в каналы пакета? Публикации появятся в Telegram.');
+    if (!r) return;
     toast(`⏳ Посев поставлен в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -95,7 +97,9 @@ async function promotePresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'},
+      'Назначить бота пакета администратором во всех его каналах и группах?');
+    if (!r) return;
     toast(`⏳ Назначение бота поставлено в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -840,6 +844,7 @@ async function chooseChannelCatalogImport() {
 
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
+    {value: 'welcome', label: '👋 Изменить приветствие', sub: 'Приветствие новым подписчикам в одном или нескольких каналах'},
     {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
     {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
     {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
@@ -850,6 +855,7 @@ async function chMoreActions() {
     {value: 'export', label: '📤 Экспорт своих каналов', sub: 'Файл или список ссылок на каналы, где вы владелец или админ'},
     {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
+  if (v === 'welcome') return openChWelcome();
   if (v === 'imp_ch') return importAllResources('channels');
   if (v === 'imp_gr') return importAllResources('groups');
   if (v === 'refresh') return refreshChannelsMeta();
@@ -1524,7 +1530,7 @@ function channelRankRow(k) {
   const move=found && k.prev_position ? k.prev_position-k.position : 0;
   return `<div class="row"><div class="row-body">
     <div class="row-name">${esc(k.title)}</div><div class="row-val">${esc(k.keyword)}</div>
-    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+new Date(k.checked_at).toLocaleString('ru-RU'):''}</p></div>
+    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+dt(k.checked_at):''}</p></div>
     <button class="btn btn-s" onclick="removeChannelKeyword(${Number(k.id)},this)" aria-label="Удалить ключ">✕</button></div>`;
 }
 

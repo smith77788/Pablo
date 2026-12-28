@@ -579,6 +579,7 @@ async def _run_parse(
         "flood_wait": st.flood_wait,
         "partial": st.partial,
         "note": st.run_note,
+        "account_id": st.account_id,
     }
     if status == "failed":
         out["error"] = st.run_note

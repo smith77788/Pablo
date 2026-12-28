@@ -9,7 +9,17 @@
 // ПОСЛЕ основного блока, поэтому объявления глобальных переменных экрана
 // остаются в index.html.
 
-let _botCardSequence = 0;
+let _botCardSequence = 0, _botCardProofWatch;
+function retireBotDetailProof(scope) {
+  if (!CUR_BOT?.scope || CUR_BOT.scope === scope) return;
+  _botCardProofWatch?.abort();
+  _botCardProofWatch = null;
+  ++_botCardSequence;
+  CUR_BOT = null;
+  prepareResourceCardMenu('bd-resource-menu', 'bot', '');
+  txt('bd-name', 'Бот');
+  txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
 const _botScreenReads = new Map();
 function _botStartRead(screen, botId) {
   const read = {botId, token: TK};
@@ -23,13 +33,16 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
-  const seq = ++_botCardSequence, session = _editorAuth();
+  const session = _editorAuth(), seq = ++_botCardSequence;
+  const verifiedProof = !!session.proof && !!session.token && session.proof === _deviceProof;
+  _botCardProofWatch?.abort();
+  _botCardProofWatch = null;
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
-  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
-  const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
+  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected, () => active());
+  const b = valid && verifiedProof && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name, scope:session} : null;
+  CUR_BOT = valid && verifiedProof ? {id:botId, name, scope:session} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
@@ -37,10 +50,19 @@ async function openBot(botId) {
   const visible = () => seq === _botCardSequence && STACK.length === depth &&
     STACK.at(-1) === 's-botdetail' && document.getElementById('s-botdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
+  if (!verifiedProof) {
+    txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+    return;
+  }
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
   }
+  const watch = _botCardProofWatch = new AbortController();
+  const checkProof = () => retireBotDetailProof(_editorAuth());
+  const opts = {signal:watch.signal};
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, checkProof, opts);
+  document.addEventListener('visibilitychange', checkProof, opts);
   try {
     const d = await api('/api/miniapp/bot/'+expected, {editorScope:session, editorActive:active});
     if (!visible()) return;
@@ -69,10 +91,7 @@ async function openBot(botId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      CUR_BOT = null;
-      txt('bd-name', 'Бот');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retireBotDetailProof(_editorAuth());
       return;
     }
     txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
@@ -940,10 +959,43 @@ async function saveBotNote() {
   }
 }
 
+let _cmdScope, _cmdLife;
+const _cmdWrites = new Set();
+const _cmdPending = id => [..._cmdWrites].some(r=>r.botId === id);
+function _cmdRetire(scope) {
+  if (!_cmdScope || _cmdScope === scope && scope.proof === _deviceProof) return;
+  _cmdLife?.abort();
+  _cmdScope = CMD_BOT_ID = null;
+  CMD_LIST = [];
+  _botScreenReads.delete('s-botcommands');
+  window.closeCmdModal?.();
+  _botCommandControls(false);
+  txt('cmdList', errHtml('Сеанс изменился. Откройте заново.', null));
+}
+function _cmdCurrent(read) {
+  const scope = _editorAuth();
+  _cmdRetire(scope);
+  return !!read && _botScreenReads.get('s-botcommands') === read && read.scope === scope &&
+    scope === _cmdScope && scope.token && scope.proof === _deviceProof &&
+    read.rev === STACK_REV && read.botId === CMD_BOT_ID &&
+    document.getElementById('s-botcommands')?.classList.contains('show');
+}
+function _cmdReady() {
+  const read = _botScreenReads.get('s-botcommands');
+  return _cmdCurrent(read) && read.commands && !read.mutating ? read : null;
+}
 async function openBotCommands(botId) {
-  CMD_BOT_ID = botId;
-  if (typeof closeCmdModal === 'function') closeCmdModal();
+  const scope = _editorAuth();
+  if (!scope.proof || !scope.token || scope.proof !== _deviceProof) return;
+  _cmdLife?.abort();
+  _cmdScope = scope;
+  CMD_BOT_ID = String(botId);
+  window.closeCmdModal?.();
   push('s-botcommands');
+  const opts = {signal:(_cmdLife = new AbortController()).signal};
+  const sync = () => _cmdRetire(_editorAuth());
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync, opts);
+  document.addEventListener('visibilitychange', sync, opts);
   loadBotCommands();
 }
 
@@ -958,15 +1010,27 @@ function _botCommandControls(ready) {
 
 async function loadBotCommands() {
   const screen = 's-botcommands';
-  if (!document.getElementById(screen)?.classList.contains('show')) return;
+  const scope = _editorAuth();
+  if (scope !== _cmdScope || !scope.token || scope.proof !== _deviceProof ||
+      !document.getElementById(screen)?.classList.contains('show')) return;
+  if (_cmdPending(CMD_BOT_ID)) {
+    CMD_LIST = [];
+    _botCommandControls(false);
+    txt('cmdList', errHtml('Список временно недоступен. Повторите позже.', retryCall('loadBotCommands')));
+    return;
+  }
   const read = _botStartRead(screen, CMD_BOT_ID);
+  read.scope = scope; read.rev = STACK_REV;
+  window.closeCmdModal?.();
   CMD_LIST = [];
   _botCommandControls(false);
   txt('cmdList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/bot/'+read.botId+'/commands');
-    if (!_botShowsRead(screen, read)) return;
-    if (!Array.isArray(d.commands)) throw Error('Сервер не вернул список команд');
+    const d = await api('/api/miniapp/bot/'+read.botId+'/commands',
+      {editorScope:scope, editorActive:()=>_cmdCurrent(read)});
+    if (!_cmdCurrent(read)) return;
+    if (!Array.isArray(d.commands) || !d.commands.every(c=>typeof c?.command === 'string' && typeof c.description === 'string'))
+      throw Error('Сервер не вернул список команд');
     read.commands = CMD_LIST = d.commands;
     txt('cmdList', d.commands.length ? d.commands.map((c,i)=>`
       <div class="row">
@@ -979,7 +1043,7 @@ async function loadBotCommands() {
     `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
     _botCommandControls(true);
   } catch(e) {
-    if (_botShowsRead(screen, read)) txt('cmdList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadBotCommands')}));
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   }
 }
 
@@ -987,10 +1051,26 @@ async function clearBotCommands() {
   await confirmBotCommandRemoval(null);
 }
 
+function _cmdFailure(read) {
+  if (!_cmdCurrent(read)) return;
+  read.commands = null; CMD_LIST = [];
+  window.closeCmdModal?.();
+  _botCommandControls(false);
+  return true;
+}
+async function _cmdWrite(read, commands, active) {
+  if (_cmdPending(read.botId)) throw Error('Список временно недоступен');
+  _cmdWrites.add(read);
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/commands', {method:'PUT', body:JSON.stringify({commands}),
+      editorScope:read.scope, editorActive:active, noAuthReplay:true});
+    if (r?.ok !== true) throw Error('Результат не подтверждён');
+  } finally { _cmdWrites.delete(read); }
+}
 async function confirmBotCommandRemoval(index) {
-  const screen = 's-botcommands', read = _botScreenReads.get(screen);
-  if (!_botShowsRead(screen, read) || !read.commands || read.mutating) return;
-  const {commands,botId} = read, n = commands.length;
+  const read = _cmdReady();
+  if (!read) return;
+  const {commands} = read, n = commands.length;
   const clear = index === null, cmd = clear ? null : commands[index];
   if (!n || (!clear && !cmd)) return;
   const message = clear
@@ -999,22 +1079,24 @@ async function confirmBotCommandRemoval(index) {
   read.mutating = true;
   _botCommandControls(false);
   try {
-    if (!await askConfirm(message) || !_botShowsRead(screen, read)) return;
+    if (!await askConfirm(message) || !_cmdCurrent(read)) return;
     const remaining = clear ? [] : commands.filter((_,i) => i !== index);
-    await api('/api/miniapp/bot/'+botId+'/commands', {method:'PUT', body:JSON.stringify({commands:remaining})});
-    if (!_botShowsRead(screen, read)) return;
+    await _cmdWrite(read, remaining, ()=>_cmdCurrent(read));
+    if (!_cmdCurrent(read)) return;
     toast(clear ? '🗑 Все команды удалены' : '🗑 Команда /'+cmd.command+' удалена');
     await loadBotCommands();
   } catch(e) {
-    if (_botShowsRead(screen, read)) toast('⚠️ '+errRu(e,'Не удалось удалить команды'));
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   } finally {
     read.mutating = false;
-    if (_botOwnsRead(screen, read)) _botCommandControls(true);
+    if (_cmdCurrent(read)) _botCommandControls(!!read.commands);
   }
 }
 
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  _cmdRetire(scope);
+  retireBotDetailProof(scope);
   globalThis.checkBotSubscriberProof?.(scope);
   globalThis.botCatalogScopeChanged?.(scope);
   const view = _botStatsView;

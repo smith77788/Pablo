@@ -42,8 +42,9 @@ PLANS = {
 def setup_routes(app, pool) -> None:
     from aiohttp import web
 
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         bad_body_response, log,
     )
@@ -218,9 +219,10 @@ def setup_routes(app, pool) -> None:
                 "status": status,
                 "status_label": _ae.STATUS_LABELS.get(status, "⚪ Неизвестно"),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ract_status uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать активность ресурса.")
 
     async def ract_delete(request: web.Request) -> web.Response:
         """Удалить сессию оживления вместе с журналом (как «🗑» в боте).

@@ -257,7 +257,7 @@ async function _wgLoadBots() {
   sel.innerHTML = '';
   sel.add(new Option('Загрузка…', ''));
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     sel.innerHTML = '';
     if (!bots.length) sel.add(new Option('Нет активных ботов — добавьте бота в разделе «Боты»', ''));
@@ -274,9 +274,12 @@ async function _wgLoadBots() {
 function wgWhereToggle() {
   const v = document.getElementById('wgWhere').value;
   document.getElementById('wgChatWrap').style.display = v === 'chat' ? 'block' : 'none';
-  txt('wgWhereNote', v === 'me'
-    ? 'Виджет придёт вам в личку с ботом — так удобно проверить вид. Если ещё не открывали этого бота, откройте его и нажмите «Старт».'
-    : 'Пока Telegram (Bot API 10.4) пускает виджеты только в личные чаты с ботом: в группу отправка не пройдёт, пока Telegram её не откроет. Бот должен состоять в группе и иметь право отправлять медиа; в каналы виджеты не идут.');
+  // С 13 ноября 2026 Telegram закрыл отправку виджетов обычным ботам даже в личку
+  // (services/bot_widgets.py): владелец должен знать это до нажатия «Отправить».
+  const closed = 'С 13 ноября 2026 Telegram не принимает виджеты от обычных ботов, даже в личку. Предпросмотр работает, а отправка пройдёт, когда Telegram снова откроет виджеты. ';
+  txt('wgWhereNote', closed + (v === 'me'
+    ? 'Тогда виджет придёт вам в личку с ботом — так удобно проверить вид. Если ещё не открывали этого бота, откройте его и нажмите «Старт».'
+    : 'В группы Telegram виджеты не пускал и раньше. Бот должен состоять в группе и иметь право отправлять медиа; в каналы виджеты не идут.'));
 }
 
 async function wgSend() {
@@ -348,7 +351,7 @@ function _wgVotesLine(w) {
 
 function _wgRow(w) {
   const where = Number(w.chat_id) > 0 ? 'личка' : 'группа';
-  const when = new Date(w.created_at).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  const when = dt(w.created_at, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
   const votes = _wgVotesLine(w);
   return `<div class="row" style="flex-wrap:wrap">
     <div class="row-ico" style="background:var(--bg-blue-16)">🧩</div>

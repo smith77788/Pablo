@@ -18,11 +18,10 @@
 проверки CI, хуки, деплой, схему базы, зависимости, правила агентов и себя
 (PROTECTED в рамках). Не ходит в Telegram и не трогает аккаунты.
 
-НА КАКИХ МОДЕЛЯХ. На тех, что уже подключены к Infragram: сначала Claude
-(services/ai_claude, длинный ответ стримингом), при сбое — общий шлюз
-services/ai_gateway (OpenAI, OpenRouter, Groq, Gemini — что настроено).
-AUTODEV_PROVIDER сужает выбор: anthropic — только Claude; имя другого
-провайдера — он первым в шлюзе.
+НА КАКИХ МОДЕЛЯХ. По умолчанию (auto) — бесплатные модели общего шлюза
+services/ai_gateway как фоновая задача. Платный Claude — только при
+AUTODEV_PROVIDER=anthropic (решение владельца 27.12.2026: автоматика ходит на
+бесплатных моделях); имя другого провайдера — он первым в шлюзе.
 
 ВКЛЮЧЕНИЕ. Выключен, пока нет AUTODEV_ENABLED=1 и AUTODEV_GITHUB_TOKEN
 (токен с правом на contents и pull requests только этого репозитория).
@@ -128,7 +127,10 @@ async def ask_model(system: str, user: str, max_tokens: int, *, provider: str = 
     """(текст или None, потрачено токенов, кто ответил). Не бросает."""
     from services import ai_claude, ai_gateway
     spent = 0
-    if provider in ("auto", "anthropic", "claude") and ai_claude.enabled():
+    # Платный Claude — только по явному AUTODEV_PROVIDER=anthropic. «auto» идёт
+    # бесплатными моделями шлюза как фоновая задача: агент работает сам, без
+    # человека, и до 27.12.2026 тратил до 600 тысяч токенов Claude в день.
+    if provider in ("anthropic", "claude") and ai_claude.enabled():
         try:
             text, usage = await ai_claude.complete_with_usage(
                 system, user, max_tokens=max_tokens, timeout=600.0)
@@ -141,7 +143,7 @@ async def ask_model(system: str, user: str, max_tokens: int, *, provider: str = 
             return None, spent, ""
     reply = await ai_gateway.chat(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_ASSISTANT, max_tokens=min(max_tokens, 8000),
+        task=ai_gateway.TASK_BACKGROUND, max_tokens=min(max_tokens, 8000),
         temperature=0.2, timeout=300.0,
         prefer_provider="" if provider == "auto" else provider)
     spent += reply.input_tokens + reply.output_tokens

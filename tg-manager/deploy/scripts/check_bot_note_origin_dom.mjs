@@ -110,7 +110,7 @@ try {
     stops.shift()(); await page.evaluate(()=>window.scopedNote);
     assert.equal(auth,beforeAuth);
     assert.equal(await field.inputValue(),''); assert.equal(await save.isDisabled(),true);
-    await page.evaluate(()=>back());
+    await page.evaluate(async()=>{back();await _reAuth();});
     mode='hold'; await note(73); await until(()=>readHolds.length===1);
     await page.evaluate(()=>back()); mode=''; await open(74,'Beta');
     readHolds.shift()(); await new Promise(r=>setTimeout(r,80));

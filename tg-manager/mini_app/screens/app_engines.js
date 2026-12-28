@@ -134,7 +134,9 @@ function crosspostShowAll() {
 
 async function runCrosspost() {
   try {
-    const r = await api('/api/miniapp/crosspost/run', {method:'POST', body:'{}'});
+    const r = await launchWithPreview('/api/miniapp/crosspost/run', {method:'POST', body:'{}'},
+      'Запустить кросспостинг по всем включённым правилам? Посты уйдут в каналы.');
+    if (!r) return;
     toast('🔁 Кросспостинг запущен'+(r.op_id?` · операция #${r.op_id}`:''));
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
@@ -454,7 +456,7 @@ async function selectNetwork(netId) {
 function renderProjectTopologyHistory(entries) {
   const rows = Array.isArray(entries) ? entries : [];
   txt('netTopologyHistoryEntries', rows.length ? rows.map(event => {
-    const time = event.occurred_at ? new Date(event.occurred_at).toLocaleString('ru-RU') : '';
+    const time = event.occurred_at ? dt(event.occurred_at) : '';
     const checkLink = /^[1-9]\d*$/.test(event.operation_id)
       ? `<button type="button" class="btn btn-s" data-operation-id="${esc(event.operation_id)}"
                  onclick="openOpDetail(this.dataset.operationId)">Открыть проверку</button>` : '';
@@ -1293,7 +1295,7 @@ async function openWfBotsModal() {
   // 5000).
   if (!BOTS.length || BOTS_TOTAL > BOTS.length) {
     try {
-      const d = await api('/api/miniapp/bots?limit=5000');
+      const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
       BOTS = listOf(d, 'bots');
       BOTS_TOTAL = Number(totalOf(d, BOTS));
     } catch (e) {

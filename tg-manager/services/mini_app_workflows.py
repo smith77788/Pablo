@@ -61,7 +61,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetch,
+        _err, _get_uid, _json_resp, _safe_fetch,
         _safe_fetchrow, log,
     )
     from services.security import validate_string
@@ -232,7 +232,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                         is_active=False, bot_id=bot_id)
         if not res.get("ok"):
             log.warning("workflow_create_plural uid=%s: %s", uid, res.get("error"))
-            return _err(_INTERNAL_ERROR, 500)
+            # Это не исключение, а отказ движка: причина у него есть, но она
+            # для журнала (английская и внутренняя). Владельцу — что именно не
+            # получилось, а не «Повторите позже»: повтор ничего не изменит.
+            return _err("Сценарий не создан.", 500)
         if trig[0]:
             try:
                 await _wf.set_trigger(pool, uid, res["id"], trig[0], trig[1])

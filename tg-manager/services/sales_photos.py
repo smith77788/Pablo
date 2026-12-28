@@ -7,15 +7,23 @@ bot_sales_product_photos; бот отправляет его в Telegram фай�
 клиенту уходит фото с подписью «название — цена». Не больше двух фото за ход,
 и только по товарам, о которых спросил сам клиент: перечисление всего прайса
 в ответе не превращается в альбом.
+
+Загруженное фото видно и покупателю в магазине (services/sales_shop): у него
+есть постоянная публичная ссылка /media/p/{id}/{подпись}. Подпись — HMAC от
+номера товара на ключе бота: адрес нельзя подобрать перебором номеров, а
+убранное владельцем фото по старой ссылке больше не отдаётся.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 from urllib.parse import urlsplit
 
 MAX_PER_TURN = 2
 MAX_URL = 500
 MAX_UPLOAD = 5 * 1024 * 1024
 UPLOADED = "upload"
+SIG_LEN = 32
 
 
 def clean_url(value) -> str:
@@ -57,6 +65,65 @@ def photo_of(product: dict) -> str:
     if attrs.get("photo") == UPLOADED:
         return UPLOADED
     return clean_url(attrs.get("photo"))
+
+
+def _secret() -> bytes:
+    """Ключ подписи — токен главного бота (config.BOT_TOKEN), b'' без него."""
+    try:
+        from config import BOT_TOKEN
+    except Exception:  # noqa: BLE001 — без настроенного бота ссылки просто нет
+        return b""
+    return str(BOT_TOKEN or "").encode()
+
+
+def public_sig(product_id) -> str:
+    """Подпись публичной ссылки на загруженное фото товара, '' без ключа. ЧИСТАЯ."""
+    key = _secret()
+    if len(key) < 20 or type(product_id) is not int or product_id <= 0:
+        return ""
+    return hmac.new(key, f"sales-photo:{product_id}".encode(), hashlib.sha256).hexdigest()[:SIG_LEN]
+
+
+def sig_ok(product_id, sig) -> bool:
+    want = public_sig(product_id)
+    return bool(want) and isinstance(sig, str) and hmac.compare_digest(want, sig)
+
+
+def buyer_url(product: dict, public_base: str) -> str:
+    """Ссылка на фото товара, которую можно показать покупателю, или ''. ЧИСТАЯ.
+
+    Ссылку владельца отдаёт как есть, загруженный файл — по подписанному
+    адресу на сервере мини-аппа (public_base, https)."""
+    photo = photo_of(product)
+    if photo != UPLOADED:
+        return photo
+    try:
+        pid = int(product.get("id") or 0)
+    except (TypeError, ValueError):
+        return ""
+    sig = public_sig(pid)
+    base = clean_url(public_base)
+    if not sig or not base:
+        return ""
+    return f"{base.rstrip('/')}/media/p/{pid}/{sig}"
+
+
+def server_base() -> str:
+    """Внешний https-адрес сервера мини-аппа или ''."""
+    from services.community_cover import public_base
+    return public_base()
+
+
+async def load_public(pool, product_id, sig) -> tuple[str, bytes] | None:
+    """Загруженное фото по публичной ссылке: подпись верна и фото не убрано."""
+    if type(product_id) is not int or product_id <= 0 or not sig_ok(product_id, sig):
+        return None
+    row = await pool.fetchrow(
+        "SELECT ph.mime, ph.data FROM bot_sales_product_photos ph "
+        "JOIN bot_sales_products p ON p.id=ph.product_id AND p.owner_id=ph.owner_id "
+        "WHERE ph.product_id=$1 AND p.attributes->>'photo'=$2",
+        product_id, UPLOADED)
+    return (str(row["mime"]), bytes(row["data"])) if row else None
 
 
 async def save_upload(pool, product_id: int, owner_id: int, data: bytes) -> str:

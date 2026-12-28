@@ -80,11 +80,21 @@ async def _go(tmp_path):
         f = (tmp_path / "app" / (request.match_info["p"] or "index.html")).resolve()
         return web.FileResponse(f) if f.is_relative_to(tmp_path) and f.is_file() else web.Response(status=404)
 
-    async def bus_submit(_pool, owner, op_type, params, **_kw):
+    from services import op_preview
+
+    async def bus_submit(_pool, owner, op_type, params, **kw):
+        # Предпросмотр запуска (?preview=1) — как в настоящем submit: отдать,
+        # что встало бы, и ничего не ставить.
+        if op_preview.active():
+            raise op_preview.OperationPreview(await op_preview.summarize(
+                pool, owner, op_type, params, total_items=kw.get("total_items") or 0,
+                label=kw.get("label"), scheduled_for=kw.get("scheduled_for")))
         return await submit(owner, op_type, params)
 
     old_submit, operation_bus.submit = operation_bus.submit, bus_submit
-    app = web.Application()
+    app = web.Application(middlewares=[op_preview.make_middleware(
+        lambda data, status=200: web.json_response(data, status=status),
+        lambda msg, status=400: web.json_response({"error": msg}, status=status))])
     mini_app_spaces.setup_routes(app, pool)
     mini_app_community_builder.setup_routes(app, pool)
     app.router.add_get("/__drift", drift)

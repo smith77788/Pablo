@@ -91,7 +91,12 @@ def _call(monkeypatch, method, path, *, query=None, bot=None, plan=True,
     monkeypatch.setattr(bot_api, "get_my_description", _tg("description", ""))
     monkeypatch.setattr(bot_api, "get_my_short_description", _tg("short", ""))
     monkeypatch.setattr(bot_api, "get_my_commands", _tg("commands", []))
+    async def _can_use(pool, uid, bot_id):
+        assert uid == UID
+        return bot is not None
+
     monkeypatch.setattr(M, "_get_uid", lambda r: UID)
+    monkeypatch.setattr(M, "_user_can_use_bot", _can_use)
     app = web.Application()
     SP.setup_routes(app, _Pool(audience))
     for r in app.router.routes():
@@ -123,7 +128,8 @@ def test_the_history_route_reads_the_owners_checks(monkeypatch):
 
 
 def test_the_history_route_refuses_unknown_types_and_ids(monkeypatch):
-    for q in ({"type": "user", "id": "5"}, {"type": "bot", "id": "x"}, {"type": "bot"}):
+    for q in ({"type": "user", "id": "5"}, {"type": "bot", "id": "x"}, {"type": "bot"},
+              {"type": "bot", "id": "-3"}):
         st, d, _ = _call(monkeypatch, "GET", "/api/miniapp/seo/history", query=q)
         assert st == 400 and d["error"]
 

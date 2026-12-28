@@ -1170,8 +1170,13 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    «Готово» уезжали за край без единого намёка, что они есть. Теперь вкладки
    берут ширину по надписи и переносятся на следующую строку: полоса выше на
    один ряд, зато виден весь набор фильтров. */
-.seg:has(> :nth-child(5)){flex-wrap:wrap;row-gap:2px}
-.seg:has(> :nth-child(5)) > .seg-opt{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:20px;max-width:100%;padding-left:10px;padding-right:10px}
+/* Четыре вкладки со значком ломались ПО ПРОБЕЛУ между значком и словом:
+   на «Поиске по прокси» кружок «🔴» оставался на одной строке, а «Мёртвые»
+   уезжало на вторую — вкладка становилась вдвое выше соседних, и полоса
+   выглядела сломанной (снимок обхода 25.12.2026). Четыре вкладки ведут себя
+   как пять: ширина по надписи, перенос рядом, многоточие вместо разрыва. */
+.seg:has(> :nth-child(4)){flex-wrap:wrap;row-gap:2px}
+.seg:has(> :nth-child(4)) > .seg-opt{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:20px;max-width:100%;padding-left:10px;padding-right:10px}
 .seg-opt.on{background:var(--accent-soft-2);color:var(--accent);font-weight:600}
 .seg-btn{flex:1;padding:7px 10px;text-align:center;font-size:var(--fs-md);font-weight:600;color:var(--hint);cursor:pointer;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg2);transition:all .2s var(--ease)}
 .seg-btn.on{background:var(--btn-solid);color:var(--btn-text);border-color:transparent;box-shadow:0 2px 10px rgba(var(--accent-rgb),.25)}
@@ -1745,6 +1750,7 @@ textarea.ff-control{resize:vertical}
     <div id="summaryWrap"></div>
     <!-- «Продолжить: …» — последний открытый раздел (screens/ux_kit.js). -->
     <div id="homeResume"></div>
+    <div id="doorMoves"></div>
     <!-- Закреплённое владельцем: его собственные разделы выше наших плиток.
          Пусто, пока ничего не закреплено (screens/ux_kit.js). -->
     <div id="homePinned"></div>
@@ -2104,8 +2110,6 @@ textarea.ff-control{resize:vertical}
     </div>
     <!-- Выживаемость флота: доля потерь за 7 и 30 дней и что их вызывает. -->
     <div id="accSurvival" style="display:none;margin:4px 0 8px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2);font-size:var(--fs-md);line-height:1.45"></div>
-    <!-- Быстрое удаление невоскрешаемых (появляется, когда есть мёртвые) -->
-    <button id="purgeDeadBtn" onclick="purgeDeadAccounts()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(248,113,113,.14);color:var(--red);font-size:var(--fs-md);font-weight:600;cursor:pointer">🗑 Удалить мёртвые аккаунты (<span id="purgeDeadN">0</span>)</button>
     <!-- Снять кулдаун со всех остывающих (появляется, когда есть остывающие) -->
     <button id="resetCooledBtn" onclick="resetAllCooled()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(96,165,250,.14);color:var(--blue);font-size:var(--fs-md);font-weight:600;cursor:pointer">⚡ Снять кулдаун со всех остывающих (<span id="resetCooledN">0</span>)</button>
     <!-- Массовые действия по аккаунтам -->
@@ -2922,6 +2926,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Поиск по нику</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <div class="mgmt-tile" onclick="openPhoneChecker()">
+        <div class="mgmt-tile-ico">📞</div>
+        <div class="mgmt-tile-lbl">Проверка номеров</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <!-- Лидогенерация: аккаунт, уже состоящий в чужом чате, ловит в новых
            сообщениях ключевые слова владельца (services/keyword_watcher).
            Движок с фоновым циклом был написан и имел дверь только в боте. -->
@@ -3116,6 +3125,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Входящие</div>
         <div class="mgmt-tile-val" id="m-inbox-cnt"></div>
       </div>
+      <div class="mgmt-tile" onclick="openVault()">
+        <div class="mgmt-tile-ico">🗄</div>
+        <div class="mgmt-tile-lbl">Хранилище</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <div class="mgmt-tile" onclick="openSalesManager()">
         <div class="mgmt-tile-ico">🧑‍💼</div>
         <div class="mgmt-tile-lbl">Менеджер продаж</div>
@@ -3134,6 +3148,16 @@ textarea.ff-control{resize:vertical}
       <div class="mgmt-tile" onclick="openReferral()">
         <div class="mgmt-tile-ico">🤝</div>
         <div class="mgmt-tile-lbl">Реферальная программа</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openPromises()">
+        <div class="mgmt-tile-ico">🤝</div>
+        <div class="mgmt-tile-lbl">Обещания</div>
+        <div class="mgmt-tile-val" id="m-promises-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openSalesGrowth()">
+        <div class="mgmt-tile-ico">📈</div>
+        <div class="mgmt-tile-lbl">Рост продаж</div>
         <div class="mgmt-tile-val"></div>
       </div>
       <div class="mgmt-tile" onclick="openMpMarket()">
@@ -3545,7 +3569,7 @@ textarea.ff-control{resize:vertical}
             <option value="me" selected>Себе — в личку с ботом</option>
             <option value="chat">В группу</option>
           </select>
-          <div class="field-note" id="wgWhereNote">Виджет придёт вам в личку с ботом — так удобно проверить вид. Если ещё не открывали этого бота, откройте его и нажмите «Старт».</div>
+          <div class="field-note" id="wgWhereNote">С 13 ноября 2026 Telegram не принимает виджеты от обычных ботов, даже в личку. Предпросмотр работает, а отправка пройдёт, когда Telegram снова откроет виджеты.</div>
         </div>
         <div class="field" id="wgChatWrap" style="display:none">
           <label>Группа: @username или числовой id</label>
@@ -3919,7 +3943,7 @@ textarea.ff-control{resize:vertical}
         <summary style="cursor:pointer;font-size:var(--fs-md)">🚀 Рост после создания (первый пост, подписчики, оживление)</summary>
         <label style="font-size:var(--fs-md);color:var(--hint);display:block;margin:10px 0 4px">Первый пост (необязательно)</label>
         <textarea id="gpFirstPost" rows="2" placeholder="{Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитесь" class="ff-control" style="resize:none"></textarea>
-        <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">Поддерживаются {A|B}, {{CITY_NAME}} и {{COUNTRY}}.</div>
+        <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">Поддерживаются {A|B}, {{CITY_NAME}}, {{COUNTRY}} и {{BOT_LINK}} — ссылка с меткой города на бота Гео-сети этого города (если он уже создан; иначе строка со ссылкой не публикуется).</div>
         <label class="chk-row" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:8px">
           <input type="checkbox" id="gpPinFirst" checked><span style="font-size:var(--fs-md)">📌 Закрепить первый пост</span>
         </label>
@@ -7352,6 +7376,41 @@ textarea.ff-control{resize:vertical}
   </div>
 </div>
 
+<!-- Обещания по всем клиентам (services/crm_promises, ручка
+     services/mini_app_promises). Экран mini_app/screens/promises.js -->
+<div class="screen" id="s-promises">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🤝 Обещания</div>
+  </div>
+  <div class="sub-sb"><div id="prBody"></div></div>
+</div>
+
+<!-- Рост продаж: инструменты владельца, которые жили только в боте
+     (services/source_verdict, live_buyer, ad_words, ad_conversions,
+     author_payouts, hour_map, shift_plan, ai_cost, trade_quarter,
+     buyer_agent, owner_voice). Экран mini_app/screens/sales_growth.js -->
+<div class="screen" id="s-salesgrowth">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">📈 Рост продаж</div>
+  </div>
+  <div class="sub-sb">
+    <div id="growthKpi" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
+      <div class="sec">Вердикты по источникам</div>
+      <div id="growthSources" style="padding:0 16px 12px"></div>
+      <div class="sec">Где теряются часы</div>
+      <div id="growthHours" style="padding:0 16px 12px"></div>
+      <div class="sec">Цена живого покупателя</div>
+      <div id="growthBuyers" style="padding:0 16px 12px"></div>
+      <div class="sec">Что принесли авторы</div>
+      <div id="growthAuthors" style="padding:0 16px 12px"></div>
+      <div id="growthMorning" style="padding:0 16px 12px"></div>
+    <div class="hint" style="padding:0 16px 4px" id="growthNote"></div>
+    <div class="lst" id="growthList"></div>
+  </div>
+</div>
+
 <!-- Instagram: общение и CRM, отдельные идентификаторы от Telegram. -->
 <div class="screen" id="s-instagram">
   <div class="hdr">
@@ -8994,6 +9053,7 @@ textarea.ff-control{resize:vertical}
       <input id="alSearch" class="inp" type="search" placeholder="🔍 Цель, причина, тип операции"
              oninput="alSearch(this.value)" aria-label="Поиск по журналу">
     </div>
+    <div id="alDaysSeg"></div>
     <div class="lf-chips" id="alChips" role="group" aria-label="Отбор по исходу шага"></div>
     <div class="lst" id="alList" style="margin:0 16px"></div>
     <div id="alMore" style="margin:10px 16px"></div>
@@ -12108,6 +12168,7 @@ const MODULE_KEYWORDS = {
   'Профили':'персоны персона личность аватар имя описание оформление аккаунтов',
   'Интеграции':'api ключи ключ api-ключ токен вебхук webhook sheets amocrm bitrix',
   'Сеть ботов':'задачи между ботами связки бот каналы пакет mesh рой кластер',
+  'Хранилище':'архив переписка диалоги личка удалённые изменённые',
   
   'Реферальная программа':'реферал приглашение код партнёрка',
   'Рабочие пространства':'воркспейс команда доступ участники контур',
@@ -12122,6 +12183,7 @@ const MODULE_KEYWORDS = {
   'Массовые жалобы':'strike страйк жалоба репорт снос бан заблокировать report abuse удалить конкурента',
   'Приглашения':'массовый инвайт прямые пригласить добавить участников инвайтинг invite',
   'Парсер':'собрать спарсить аудиторию участников подписчиков выгрузить парсинг',
+  'Проверка номеров':'телефон телефоны номер номера есть ли в телеграм регистрация чекер phone checker',
   'Поиск по нику':'osint осинт найти человека аккаунты соцсети ник username почта email профили пробить blackbird',
   'Перехват ключей':'лиды лидогенерация ключевые слова перехват мониторинг чатов ищу нужен заказ keyword watcher',
   'Рассылки':'спам рассылка сообщения дм dm broadcast массовая отправка публикация в каналы единая кампания всё сразу campaign сеть ботов всем подписчикам расписание отложенная a/b тест эксперимент',
@@ -12217,6 +12279,8 @@ const MODULE_DESCS = {
   
   'Хранилище':'История переписки: удалённые и изменённые сообщения',
   'Менеджер продаж':'Бот-продавец: товары, ответы на вопросы, заказы',
+  'Рост продаж':'Вердикт по источнику, цена покупателя, реклама из слов покупателей, оплата авторам и другие счётчики денег',
+  'Обещания':'Кто что обещал и к какому сроку — по всем клиентам сразу: наши обещания и обещания клиентов, просроченные сверху',
   'Мотор роста':'Цели роста, самопиар и радар ниши: чужие чаты по теме, вступление и комментарии',
   'Накрутка':'Просмотры, реакции, сторис, подписчики',
   'Восстановление':'Возврат аккаунтов после ограничений',
@@ -12238,6 +12302,7 @@ const MODULE_DESCS = {
   'Массовая публикация':'Пост во все каналы/аккаунты разом','Массопубликация':'Пост во все каналы/аккаунты разом',
   'Приглашения':'Много людей темпом флота или один человек с доказанным итогом','Парсер':'Сбор аудитории из чатов и каналов',
   'Поиск по нику':'Аккаунты человека по нику или почте на 600 сайтах',
+  'Проверка номеров':'Есть ли номера из списка в Telegram и чьи это аккаунты',
   'Перехват ключей':'Лиды из чужих чатов: аккаунт ловит ваши ключевые слова',
   'Поиск Telegram':'Позиции ботов и каналов, живая выдача, SEO и вывод в топ — в одном месте',
   'Конкуренты':'Мониторинг конкурентов','Разведка рекламы':'Анализ рекламы и каналов',
@@ -12683,6 +12748,7 @@ async function loadHome() {
   loadOnboarding();
   if (typeof loadSummary === 'function') loadSummary();
   renderFrequent();
+  if (typeof doorMovesHome === 'function') doorMovesHome();
   if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
 
@@ -12712,19 +12778,13 @@ const _ONBOARD_ACT = {
   operation:       'openMassOps',
   invite:          'openMassInvite',
   add_bot:         'openBotAddModal',
+  open_shop:       'openShopInBot',
   sales_manager:   'openSalesManager',
   inbox:           'openInbox',
   contacts:        'openContacts',
   deals:           'openDeals',
   vault_connect:   'openVaultConnect',
 };
-// Первое действие: короткий выбор вместо одного инвайта — инвайту нужна
-// собранная аудитория и своя группа, у новичка их нет.
-const _ONBOARD_FIRST = [
-  {value:'openWarmup',     label:'🔥 Прогреть аккаунт',    sub:'Безопасный старт: аккаунт ведёт себя как живой, первый день — сегодня'},
-  {value:'openParser',     label:'🎯 Собрать аудиторию',   sub:'Участники группы или канала конкурента — база для инвайта и рассылки'},
-  {value:'openMassInvite', label:'📨 Пригласить в группу', sub:'Если аудитория уже собрана'},
-];
 // Цель новичка (services/onboarding.py, GOALS): от неё зависит путь чеклиста.
 // Пока цель не выбрана, карточка сначала спрашивает её — продавцу, пришедшему
 // ради бота, первым шагом больше не предлагают аккаунт и прокси.
@@ -12936,7 +12996,7 @@ function _cwSettingsHtml(p, s){
   s = s || {};
   const hours=[['','круглосуточно']].concat([...Array(24).keys()].map(h=>[String(h),String(h).padStart(2,'0')+':00']));
   const from = s.active_from==null?'':String(s.active_from), to = s.active_to==null?'':String(s.active_to);
-  const days = p==='cwE' ? [['keep', s.ends_at?('Как сейчас — до '+new Date(s.ends_at).toLocaleString('ru-RU')):'Как сейчас — без срока']].concat(CW_DAYS) : CW_DAYS;
+  const days = p==='cwE' ? [['keep', s.ends_at?('Как сейчас — до '+dt(s.ends_at)):'Как сейчас — без срока']].concat(CW_DAYS) : CW_DAYS;
   const row = (lbl, html, hint) => `<div class="field" style="margin-bottom:8px"><label>${esc(lbl)}</label>${html}${hint?`<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:3px">${esc(hint)}</div>`:''}</div>`;
   return row('Язык реплик', _cwSel(p+'Lang', CW_LANGS, s.lang||'ru'))
     + `<div class="field" style="margin-bottom:8px"><label>Часы работы (по вашему поясу)</label><div style="display:flex;gap:6px;align-items:center">`
@@ -13059,11 +13119,6 @@ const FD_STEP_TITLE = {
   operable_invite:'Не прошли порог инвайта',
 };
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
-function pulseActionLabel(a) {
-  return ({vault:'Открыть Хранилище', governor:'Открыть инвайт', operation:'Открыть операцию',
-    segment_hot:'Написать оффер', intents:'Сигналы намерения', purge_dead:'Удалить мёртвые',
-    campaign:'Планировщик', invite:'Запустить инвайт', geo:'Гео-сеть', growth:'Мотор роста', bots:'Сеть ботов', community:'Комьюнити', chatwarmup:'Разогрев чата', seo:'Оптимизировать SEO', retention:'Удержание приглашённых', health:'Открыть здоровье', vlayer:'Дожать горячих'})[a&&a.kind] || 'Открыть';
-}
 // Действие подсказки Пульса — ОБЪЕКТ {kind, param}, и param бывает строкой.
 // Класть его в атрибут через JSON.stringify нельзя: свои кавычки JSON и
 // неэкранированный апостроф рвут разметку. Держим действия в карте, в атрибут
@@ -13138,6 +13193,10 @@ function runPulseAction(a) {
   // «Открыть канбан» у сообщения клиента в боте и «ждут ответа» из уведомлений.
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
+  // Обещания и желания из бота: план на сегодня и уведомления ведут прямо
+  // в нужный отбор, а не в общий список, где эти же строки искать заново.
+  if (k==='promises') return openPromises(prm === 'today' ? 'today' : null);
+  if (k==='wishes') return openPromises(prm === 'waiting' ? 'waiting' : 'wishes');
   if (k==='crm') return openCRM();
   if (k==='inbox') return openInbox(true);
   if (k==='account_sessions' && prm) return openAccountSessions(prm);
@@ -13290,6 +13349,8 @@ function trackUsage(onclick, label, icon) {
   e.count++; e.last = Date.now(); e.label = label; if (icon) e.icon = icon;
   m[onclick] = e;
   _freqSave(m);
+  if (typeof discoveryResolve === 'function') discoveryResolve(onclick);
+  if (typeof featureOpened === 'function') featureOpened(onclick);
 }
 // «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
@@ -13609,6 +13670,7 @@ const BOT_GRADS = [
 const BOT_PAGE = 500;           // шаг «загрузить ещё»
 let BOT_OFFSET = 0;             // сколько уже загружено (следующая страница)
 let BOT_TOTAL = 0;              // сколько всего у пользователя (серверный счёт)
+let BOT_COUNTS = null;          // срезы по ВСЕМУ парку: {total, ok, off, problem, attention}
 let BOT_LOADING = false;
 let BOT_SEARCH = '';
 let BOT_FILTER = 'all';
@@ -13841,12 +13903,13 @@ function _chInvalidate() {
   CH_LOADING = false;
   CH_OFFSET = 0;
   CH_TOTAL = 0;
+  CH_COUNTS = null;
   CUR_CHANNELS = [];
   CH_SEL.clear();
   CH_SELECTION_REV++;
   delete FX_LAST.channels;
   updateChSelBar();
-  txt('ch-cnt', '');
+  txt('ch-cnt', ''); txt('chBlocks', '');
   txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
   txt('chLoadMore', '');
   renderChFilterChips();
@@ -14302,7 +14365,7 @@ function renderOps() {
       const pct = o.total_items>0?Math.min(99,Math.round((o.done_items||0)/o.total_items*100)):0;
       // done не может превышать total — защита от «34/17» у старых операций.
       const dDone = o.total_items>0?Math.min(o.done_items||0,o.total_items):(o.done_items||0);
-      const [bc,bl]=_opLifeBadge(o);
+      const [bc,bl]=o.farm_note && o.lifecycle==='done' ? ['b-gr','🌾 По расписанию'] : _opLifeBadge(o);
       const schedule = o.lifecycle==='waiting' ? _opDetTime(o.scheduled_for) : '';
       const waitNote = schedule ? ' · не раньше ' + esc(schedule) : '';
       const reasonTone = o.status==='failed' ? 'var(--red)' : o.status==='partial' ? 'var(--orange,#e0a040)' : 'var(--hint)';
@@ -14319,7 +14382,7 @@ function renderOps() {
           <div class="ava ava-orange">⚙️</div>
           <div class="li-body">
             <div class="li-name">${esc(o.label||opRu(o.op_type)||'операция')}</div>
-            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+'/'+num(o.total_items):'—'}</span>${o.lifecycle==='running' && !o.active_wait ? ' · Время завершения неизвестно' : ''}${waitNote}${elapsed}</div>
+            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+'/'+num(o.total_items):o.farm_note||'—'}</span>${o.farm_note && o.finished_at?'. Последний проход: '+dt(o.finished_at):''}${o.lifecycle==='running' && !o.active_wait ? ' · Время завершения неизвестно' : ''}${waitNote}${elapsed}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             <span class="badge ${bc}">${bl}</span>
@@ -14372,7 +14435,7 @@ function _opDetTime(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) return '';
   const ms = Date.parse(value);
   if (!(ms > Date.now())) return '';
-  return new Date(ms).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+  return dt(ms, {dateStyle:'short',timeStyle:'short'});
 }
 function _opSnapshotStamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
@@ -14426,7 +14489,7 @@ function _opIsLive(o) {
     .indexOf(String((o && o.status) || '')) >= 0;
 }
 function _opClock(iso) {
-  try { return new Date(iso).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}); }
+  try { return dt(iso, {hour:'2-digit', minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 // Одна строка «что происходит сейчас» — словами, по реальному состоянию.
@@ -14701,8 +14764,8 @@ async function openOpDetail(opId) {
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}" data-op-spaced>${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span></div><div class="field-note">${_opQueueScope(o)}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
-        ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
+        <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?dt(o.created_at):''}</div></div></div>
+        ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${dt(finished)}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
         ${o.error_msg?`<div class="row"><div class="row-body"><div class="row-name">${o.status==='failed'?'Причина ошибки':o.status==='partial'?'Итог':o.status==='paused'?'Причина паузы':(o.status==='pending'||o.status==='running')?'Последнее событие':'Ошибка'}</div><div class="row-val" style="color:${o.status==='partial'?'var(--orange,#e0a040)':(o.status==='pending'||o.status==='running'||o.status==='paused')?'var(--hint)':'var(--red)'};white-space:pre-line">${o.error_msg===o.summary?opSummaryHtml(o.error_msg,o.op_type):esc(o.error_msg)}</div></div></div>`:''}
       </div>
@@ -14858,6 +14921,7 @@ async function openOpDetail(opId) {
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="pdf">📄 Отчёт PDF</button>
             ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>
@@ -15005,7 +15069,7 @@ function renderOpLog() {
   if (el) {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<button class="row tap" style="width:100%;border-width:0 0 1px;background:none;text-align:left;color:inherit" onclick="openOpLogRow(${i})"><span class="row-body" style="display:block;overflow-wrap:anywhere">
-          <span class="row-name" style="display:block">${esc(l.target)}</span>
+          <span class="row-name" style="display:block">${esc(l.target_label||l.target)}</span>
           <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${l.publication?'b-or':_opLogBadge(l.status)}">${esc(l.publication?.label||_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
         </span><span class="chev">›</span></button>`).join('')
       : `<div style="padding:14px;font-size:var(--fs-md);color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
@@ -15136,22 +15200,10 @@ async function loadCRM(append = false, refreshTags = false) {
     if (!contacts.length && !append) {
       txt('crmList', (CRM_QUERY || CRM_TAG || crmAct('active'))
         ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"crmAct('slice','');setCRMTag('')"})
-        : empty('👤','Нет контактов','Создайте первый контакт.', {label:'➕ Добавить контакт', fn:'openCrmContactModal()'}));
+        : empty('👤','Клиентов пока нет','Здесь появятся те, кто написал вам или вашему боту, и кого вы добавите сами. Весь справочник — в «Контактах».', {label:'➕ Добавить клиента', fn:'openCrmContactModal()'}));
       return;
     }
-    const html = contacts.map(c=>{
-      const name = [c.first_name, c.last_name].filter(Boolean).join(' ') || (c.username?'@'+c.username:(c.phone||(c.tg_user_id?'Пользователь '+c.tg_user_id:'Без имени')));
-      const tags = (c.tags||[]).map(t=>`<span class="badge b-gy">#${esc(t)}</span>`).join(' ');
-      return `<button class="li crm-client-row" type="button" onclick="openCrmClient('${escJs(String(c.id))}')">
-        <span class="ava ava-red" aria-hidden="true">👤</span>
-        <span class="li-body" style="min-width:0;text-align:left">
-          <span class="li-name" style="display:block;overflow-wrap:anywhere">${esc(name)}${c.username && name!=='@'+c.username?` <span style="color:var(--hint)">@${esc(c.username)}</span>`:''}</span>
-          <span class="li-sub" style="display:block;overflow-wrap:anywhere">${c.phone?esc(c.phone)+' · ':''}${tags||'без тегов'}</span>
-          ${c.crm?`<span class="li-sub" style="display:block;overflow-wrap:anywhere;margin-top:2px">${crmAct('row',c.crm)}</span>`:''}
-        </span>
-        <span aria-hidden="true" style="color:var(--hint)">›</span>
-      </button>`;
-    }).join('');
+    const html = contacts.map(c=>crmAct('card',c)).join('');
     if (append) document.getElementById('crmList').insertAdjacentHTML('beforeend', html);
     else txt('crmList', html);
     CRM_OFFSET = offset + contacts.length;
@@ -15309,6 +15361,14 @@ const PROXY_IMPORT_CHUNK = 400;
 // называлась. Берём максимум, который отдаёт сервер, и если парк всё равно
 // больше — говорим об этом прямо в списке, а не молчим.
 const PROXY_PICK_LIMIT = 1000;
+// То же и с ботами: четырнадцать экранов брали список ботов БЕЗ лимита и
+// получали умолчание ручки — 500, — а ещё несколько просили кто 500, кто
+// 5000. Выпадашка бота за этой границей не показывала бота вовсе, и причина
+// нигде не называлась: у владельца с парком больше пятисот часть ботов
+// нельзя было выбрать ни в рассылке, ни в планировщике, ни в сети ботов.
+// Берём ровно тот максимум, который отдаёт ручка (max_val=5000), и под одним
+// именем — иначе числа снова разойдутся по экранам.
+const BOT_PICK_LIMIT = 5000;
 function _proxyTruncOption(d, shown) {
   const total = (d && d.total != null) ? d.total : shown;
   if (total <= shown) return '';
@@ -15422,7 +15482,7 @@ async function loadSub() {
 
 function updatePlan(plan, exp) {
   let t = plan==='paid'?'Платный — без ограничений':'Бесплатный — до 5 ботов';
-  if (plan==='paid' && exp) { const d=new Date(exp); t+=' · до '+d.toLocaleDateString('ru-RU'); }
+  if (plan==='paid' && exp) { const _upTo = dt(exp, 'd'); if (_upTo) t+=' · до '+_upTo; }
   txt('planVal', t);
 }
 
@@ -16856,7 +16916,7 @@ async function openAiMemory(keep, inPlace) {
         <div class="row-body">
           <div class="row-name">${m.pinned?'📌 ':''}${esc(m.title||m.body.slice(0,60))}</div>
           <div class="row-val wrap">${m.title?esc(m.body.slice(0,140)):''}${m.body.length>(m.title?140:60)?'…':''}</div>
-          <div class="row-val" style="font-size:var(--fs-xs);color:var(--hint)">${esc(MEM_KIND_RU[m.kind]||'Заметка')}${m.source==='ai'||m.source==='ai_tool'?' · добавил ассистент':''} · ${m.updated_at?new Date(m.updated_at).toLocaleDateString('ru-RU'):''} ${(m.tags||[]).map(t=>'#'+esc(t)).join(' ')}</div>
+          <div class="row-val" style="font-size:var(--fs-xs);color:var(--hint)">${esc(MEM_KIND_RU[m.kind]||'Заметка')}${m.source==='ai'||m.source==='ai_tool'?' · добавил ассистент':''} · ${m.updated_at?dt(m.updated_at,'d'):''} ${(m.tags||[]).map(t=>'#'+esc(t)).join(' ')}</div>
         </div>
         <div class="row-right" style="display:flex;gap:4px">
           <button class="icon-btn sm" onclick="event.stopPropagation();toggleAiMemPin(${Number(m.id)}, this)" aria-label="${m.pinned?'Открепить':'Закрепить'}" title="${m.pinned?'Открепить':'Закрепить'}">${m.pinned?'📍':'📌'}</button>
@@ -17468,7 +17528,7 @@ async function openVLayer() {
         const who = e.entity_id ? (e.name || _vlWho(e)) : '';
         return `<div class="row"${open}>
         <div class="row-body"><div class="row-name">${esc(e.label)}</div>
-          <div class="row-val">${who?esc(who)+' · ':''}${e.at?new Date(e.at).toLocaleString('ru-RU'):''}</div></div>
+          <div class="row-val">${who?esc(who)+' · ':''}${e.at?dt(e.at):''}</div></div>
       </div>`; }).join('') + '</div>';
     }
     html += '<div style="height:16px"></div>';
@@ -17765,7 +17825,7 @@ const SHIELD_MODE_SHORT = {pause:'Пауза и охлаждение', cool:'Т�
 function shieldPct(v) { return Math.round((Number(v)||0)*100) + '%'; }
 function shieldWhen(ts) {
   if (!ts) return '';
-  try { return new Date(ts).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); }
+  try { return dt(ts, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 
@@ -17892,7 +17952,7 @@ async function openShield() {
         <div class="row-ico" style="background:var(--bg2)">🚨</div>
         <div class="row-body" onclick="openAccount(${Number(x.account_id)})" role="button" tabindex="0">
           <div class="row-name">${esc(x.name||'Аккаунт')}</div>
-          <div class="row-val" style="color:var(--red)">${x.reset_until?('Сбрасывают пароль 2FA — сработает '+new Date(x.reset_until).toLocaleString('ru-RU')):'Пароль 2FA сменили не через Infragram'}</div>
+          <div class="row-val" style="color:var(--red)">${x.reset_until?('Сбрасывают пароль 2FA — сработает '+dt(x.reset_until)):'Пароль 2FA сменили не через Infragram'}</div>
         </div>
         <button class="btn btn-o" style="font-size:var(--fs-sm);padding:6px 10px" onclick="accSecAction(${Number(x.account_id)}, '${x.reset_until?'decline_reset':'close_foreign'}', this)">${x.reset_until?'🛡 Отменить сброс':'🚪 Закрыть чужих'}</button>
       </div>`).join(''));
@@ -18483,7 +18543,7 @@ async function openGpDetail(planId, planName, more = false) {
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
       ${d.rollout?.length ? `<div class="card">
-        <strong>Задание: ${d.rollout.reduce((n,w)=>n+Number(w.targets),0).toLocaleString('ru-RU')} каналов · ${d.rollout.length} партий</strong>
+        <strong>Задание: ${exactNum(d.rollout.reduce((n,w)=>n+(Number(w.targets)||0),0))} каналов · ${d.rollout.length} партий</strong>
         <select class="inp" aria-label="Партия задания" style="min-height:44px" onchange="openGpDetail(this.value,this.selectedOptions[0].textContent)">
           ${d.rollout.filter(w=>_gpOperationId(w.id)).map(w=>`<option value="${w.id}" ${String(w.id)===String(planId)?'selected':''}>
           Партия ${Number(w.wave)} · ${num(w.targets)} · ${esc(stb(w.status)[1])}</option>`).join('')}
@@ -18958,7 +19018,7 @@ async function openMultigeo() {
   txt('mgProfiles','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('mgSummary','');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     MG_BOTS = d.bots||[];
     if (!MG_BOTS.length) {
       sel.innerHTML='<option value="">Нет ботов</option>';
@@ -19230,7 +19290,7 @@ async function openSemanticMemory(more) {
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
     txt('semList', rows.map(r => {
       const on = r.enabled !== false;
-      const last = r.last_at ? ' · последний диалог '+new Date(r.last_at).toLocaleDateString('ru-RU') : '';
+      const last = r.last_at ? ' · последний диалог '+dt(r.last_at,'d') : '';
       return `
       <div class="row tap" onclick="openSemFacts(${Number(r.bot_id)},'${escJs(r.first_name||r.username||'Бот')}')">
         <div class="row-ico" style="background:var(--bg-purple-16)">🤖</div>
@@ -19379,6 +19439,15 @@ function num(v) {
 function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' : ''; }
 
 // Счётчик над списком каналов: «1 каналов» и «3 каналов» не склонялись.
+// Точное число, со всеми разрядами: цена, оборот, население. `num` для
+// таких мест не годится — он сокращает (12,8К), а в цене сокращение это
+// потеря. Не число — прочерк, а не «NaN»: сырой `Number(x).toLocaleString`
+// печатал NaN на пустой цене и на цене строкой.
+function exactNum(v, miss) {
+  const n = Number(v);
+  if (v === null || v === undefined || v === '' || !isFinite(n)) return miss === undefined ? '—' : miss;
+  return n.toLocaleString('ru-RU');
+}
 function plural(n, one, few, many) {
   n = Math.abs(Math.trunc(Number(n) || 0));
   const d = n % 10, h = n % 100;
@@ -19497,9 +19566,31 @@ function listOf(d, key) {
 function totalOf(d, rows) {
   return (d && !Array.isArray(d) && d.total != null) ? d.total : rows.length;
 }
+// Время, пришедшее с сервера, бывает не временем: пустая строка, 0, «—»,
+// строка с таймзоной, которую Safari не читает. `new Date` на таком даёт
+// Invalid Date, а арифметика с ним — NaN, и владелец видел «NaN дн назад»
+// и «Invalid Date» вместо даты. Разбор живёт в ОДНОМ месте: `dt` печатает
+// дату, `ago` — давность, и оба молчат, когда времени на самом деле нет.
+function dtOf(ts) {
+  // Ноль — это не 1 января 1970 года, а «времени нет»: так его присылают
+  // и база, и Telegram. Печатать 01.01.1970 значит врать уверенно.
+  if (ts === null || ts === undefined || ts === '' || ts === 0 || ts === '0') return null;
+  const d = (ts instanceof Date) ? ts : new Date(typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts);
+  return isNaN(d.getTime()) ? null : d;
+}
+// dt(ts) — дата и время по-русски; dt(ts, 'd') — только дата; dt(ts, {…}) —
+// свой набор полей, как у toLocaleString. Пусто, если времени нет; третий
+// довод — что печатать вместо пустоты (например «—»).
+function dt(ts, kind, miss) {
+  const d = dtOf(ts);
+  if (!d) return miss === undefined ? '' : miss;
+  if (kind && typeof kind === 'object') return d.toLocaleString('ru-RU', kind);
+  return kind === 'd' ? d.toLocaleDateString('ru-RU') : d.toLocaleString('ru-RU');
+}
 function ago(ts) {
-  if (!ts) return '';
-  const s=(Date.now()-new Date(ts))/1000;
+  const _d = dtOf(ts);
+  if (!_d) return '';
+  const s=(Date.now()-_d)/1000;
   if(s<60) return 'только что';
   if(s<3600) return Math.floor(s/60)+' мин назад';
   if(s<86400) return Math.floor(s/3600)+' ч назад';
@@ -20414,6 +20505,8 @@ function renderAudSegChart(segments) {
 <script src="screens/app_content_graph.js"></script>
 <script src="screens/app_settings.js"></script>
 <script src="screens/app_engines.js"></script>
+<script src="screens/promises.js"></script>
+<script src="screens/sales_growth.js"></script>
 <!-- Точечно вынесенные экраны (см. docs/CLAUDE.md → «Известный технический
      долг»). Подключаются ПОСЛЕ основного скрипта — используют его глобальные
      хелперы (push/txt/esc/api/toast/empty), которые к этому моменту уже
@@ -20486,6 +20579,9 @@ function renderAudSegChart(segments) {
 <script src="screens/quick_replies.js"></script>
 <script src="screens/vault_connect.js"></script>
 <script src="screens/vault_promo.js"></script>
+<script src="screens/door_moves.js"></script>
+<script src="screens/discovery_words.js"></script>
+<script src="screens/admin_insights.js"></script>
 <script src="screens/resource_actions.js"></script>
 <script src="screens/money_funnel.js"></script>
 <script src="screens/cohorts.js"></script>

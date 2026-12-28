@@ -19,8 +19,9 @@ def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
+        _BAD_BODY, _err, _get_uid, _json_resp, _list_limit,
         _page_meta, log, bad_body_response, _list_offset,
     )
     from services.security import validate_integer
@@ -46,9 +47,10 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES($1,$2,TRUE)
                    ON CONFLICT(owner_id) DO UPDATE SET auto_reoptimize=$2""",
                 uid, enabled)
-        except Exception:
+        except Exception as exc:
             log.exception("reopt_setting uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Настройка переоптимизации не сохранена.")
         return _json_resp({"ok": True, "enabled": enabled})
 
     async def ranking_track(request: web.Request) -> web.Response:
@@ -371,9 +373,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 "items": items,
                 "page": _page_meta(offset, limit, len(items), int(total or 0)),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ranking_search_events uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать события поиска.")
 
     app.router.add_get("/api/miniapp/ranking", ranking_overview)
     app.router.add_get("/api/miniapp/ranking/search_events", ranking_search_events)

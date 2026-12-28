@@ -7,7 +7,7 @@
 (bot/handlers/crm_plan.py), — без своей логики подсчёта.
 
 GET  /api/miniapp/crm/tools                 — состояние: переключатели, сайт, месяцы книги
-POST /api/miniapp/crm/tools/toggle          — {key: weekly|unhappy|book, on: bool}
+POST /api/miniapp/crm/tools/toggle          — {key: weekly|mentor|unhappy|book, on: bool}
 GET  /api/miniapp/crm/tools/weekly          — недельная сводка сейчас (текст)
 GET  /api/miniapp/crm/tools/passport        — паспорт бизнеса (текст)
 GET  /api/miniapp/crm/tools/qr              — QR для кассы: [{username, url, png (data URL)}]
@@ -31,7 +31,7 @@ from typing import Optional
 
 from aiohttp import web
 
-TOGGLES = ("weekly", "unhappy", "book")
+TOGGLES = ("weekly", "mentor", "unhappy", "book")
 _TAG = re.compile(r"<[^>]+>")
 _MONTH = re.compile(r"^(\d{4})-(\d{2})$")
 
@@ -102,7 +102,7 @@ def _file(data: bytes, filename: str, content_type: str) -> web.Response:
 async def _toggles(pool, uid: int) -> dict:
     row = await pool.fetchrow(
         "SELECT COALESCE(cs.unhappy_alert, TRUE) AS unhappy, COALESCE(cs.sales_book, TRUE) AS book, "
-        "       COALESCE(wd.enabled, TRUE) AS weekly "
+        "       COALESCE(wd.enabled, TRUE) AS weekly, COALESCE(wd.mentor, TRUE) AS mentor "
         "  FROM (SELECT $1::bigint AS owner_id) o "
         "  LEFT JOIN crm_settings cs ON cs.owner_id = o.owner_id "
         "  LEFT JOIN crm_weekly_digests wd ON wd.owner_id = o.owner_id", int(uid))
@@ -153,6 +153,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if key == "weekly":
                 from services.crm_weekly import set_enabled
+                await set_enabled(pool, uid, on)
+            elif key == "mentor":
+                from services.crm_mentor import set_enabled
                 await set_enabled(pool, uid, on)
             elif key == "book":
                 from services.crm_sales_book import set_enabled
@@ -228,6 +231,25 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "site": await _site(pool, uid)})
         except Exception as exc:
             log.exception("crm_tools site uid=%s", uid)
+            return _owner_reason.response(exc)
+
+    async def offer(request: web.Request) -> web.Response:
+        """Разбор чужого КП (services/crm_offer_compare): только сравнение, без сохранения."""
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        text = (body or {}).get("text")
+        if not isinstance(text, str) or not text.strip():
+            return _err("Вставьте текст чужого предложения", 400)
+        try:
+            from services import crm_offer_compare
+            return _json_resp(await crm_offer_compare.run(pool, uid, text))
+        except Exception as exc:
+            log.exception("crm_tools offer uid=%s", uid)
             return _owner_reason.response(exc)
 
     async def book_csv(request: web.Request) -> web.Response:
@@ -325,6 +347,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)
     app.router.add_post("/api/miniapp/crm/tools/site", site)
+    app.router.add_post("/api/miniapp/crm/tools/offer", offer)
     app.router.add_get("/api/miniapp/crm/tools/book.csv", book_csv)
     app.router.add_get("/api/miniapp/crm/tools/passport.csv", passport_csv)
     app.router.add_get("/api/miniapp/crm/tools/export.zip", export_zip)

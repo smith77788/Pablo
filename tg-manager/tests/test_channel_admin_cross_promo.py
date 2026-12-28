@@ -18,13 +18,29 @@ def test_should_cross_promote_cadence():
 
 
 def test_pick_cross_sibling_round_robin_and_linkable_only():
-    sibs = [{"username": "a"}, {"username": ""}, {"username": "b"}]
+    sibs = [{"username": "a", "topic": "кулинария"}, {"username": "", "topic": "сад"},
+            {"username": "b", "topic": "выпечка"}]
     # пустой username пропускаем, остальные — по кругу
     assert ca.pick_cross_sibling(sibs, 0)["username"] == "a"
     assert ca.pick_cross_sibling(sibs, 1)["username"] == "b"
     assert ca.pick_cross_sibling(sibs, 2)["username"] == "a"
-    assert ca.pick_cross_sibling([{"username": ""}], 0) is None
+    assert ca.pick_cross_sibling([{"username": "", "topic": "сад"}], 0) is None
     assert ca.pick_cross_sibling([], 0) is None
+
+
+def test_channel_without_known_topic_is_not_recommended():
+    """Без тематики не понять, нужен ли канал этим читателям: совет вслепую — пост не по теме."""
+    assert ca.pick_cross_sibling([{"username": "a", "topic": ""}, {"username": "b"}], 0) is None
+
+
+def test_recommendation_is_plain_and_only_when_the_topic_fits():
+    """Владелец 27.12.2026: подаём как рекомендацию, а не «наш соседний канал»,
+    и только если тема нужна читателям этого канала."""
+    t = ca.cross_promo_topic({"username": "traffic_news", "title": "Трафик", "topic": "арбитраж трафика"})
+    assert "наш" not in t.lower() and "родственн" not in t.lower()
+    assert "нужна ли его тема читателям" in t
+    assert "не упоминай его вовсе и напиши обычный пост" in t
+    assert "Не выдавай совет за отзыв подписчика" in t
 
 
 def test_cross_promo_topic_has_link_and_no_fabrication_rule():

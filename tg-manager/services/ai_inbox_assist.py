@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import timezone
 from typing import Optional
 
 from services import ai_gateway
@@ -141,7 +142,7 @@ def reply_account_id(messages: list[dict]) -> Optional[int]:
 
 async def draft_reply(messages: list[dict], *, owner_id: Optional[int] = None,
                       business: str = "", persona: str = "",
-                      strategy: str = "") -> dict:
+                      strategy: str = "", knowledge: Optional[dict] = None) -> dict:
     """Черновик ответа оператору. {draft|None, reason, provider, model}.
 
     `persona` — голос персоны аккаунта, на который написал человек
@@ -171,12 +172,20 @@ async def draft_reply(messages: list[dict], *, owner_id: Optional[int] = None,
         task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=300,
         temperature=0.5)
     if not r.text:
-        return {"draft": None, "reason": _reason(r)}
+        # Модель не ответила (лимит, ключ, сбой): черновик собирают правила из базы
+        # знаний и прайса владельца, а без них — заготовка по типу сообщения.
+        from services import dialog_rules
+        last, kb = _last_incoming(messages), knowledge or {}
+        text, basis = dialog_rules.draft(
+            last, classify_text(last), faqs=kb.get("faqs"), products=kb.get("products"),
+            currency=kb.get("currency") or "")
+        return {"draft": text, "reason": _reason(r), "by": "rules",
+                "note": f"{_reason(r)}. Без ИИ: {basis}"}
     return {"draft": r.text.strip().strip('"«»'), "reason": "",
             "provider": r.provider, "model": r.model}
 
 
-async def summarize(messages: list[dict], *, owner_id: Optional[int] = None) -> dict:
+async def summarize(messages: list[dict], *, owner_id: Optional[int] = None, tz=None) -> dict:
     """Сводка разговора. {summary|None, reason}."""
     if not any((m.get("text") or "").strip() for m in messages or []):
         return {"summary": None, "reason": "Сообщений нет — сводить нечего"}
@@ -190,16 +199,19 @@ async def summarize(messages: list[dict], *, owner_id: Optional[int] = None) -> 
         task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
         temperature=0.2)
     if not r.text:
-        return {"summary": None, "reason": _reason(r)}
+        from services import dialog_rules
+        return {"summary": dialog_rules.summary(messages[-60:], tz or timezone.utc),
+                "reason": _reason(r), "note": _reason(r), "by": "rules"}
     return {"summary": r.text.strip(), "reason": ""}
 
 
 def _reason(r: ai_gateway.AiReply) -> str:
+    """Почему ответила не модель — владельцу, чтобы было видно, что чинить."""
     if r.limited:
-        return "Дневной лимит ИИ по тарифу исчерпан — обновится завтра"
+        return "Дневной лимит ИИ по тарифу исчерпан, обновится завтра"
     if not r.providers:
         return "ИИ не настроен: не задан ни один ключ модели"
-    return "Модель сейчас не ответила — попробуйте ещё раз через минуту"
+    return "Модель сейчас не ответила"
 
 
 async def _reply_context(pool, owner_id: int, thread: dict, peer_id: Optional[int] = None):
@@ -243,13 +255,36 @@ async def _reply_context(pool, owner_id: int, thread: dict, peer_id: Optional[in
     return voice, strategy, label
 
 
+async def load_knowledge(pool, owner_id: int, messages: list[dict]) -> dict:
+    """База знаний и прайс того продавца, которому писал человек.
+
+    Продавцов у владельца бывает несколько, с разными товарами: берём того,
+    что назначен боту из переписки, а без него — единственного. Не ясно, чей
+    это клиент, — пусто: чужая цена в черновике хуже заготовки."""
+    from services import bot_sales_persona as sp
+    try:
+        personas = await sp.list_personas(pool, int(owner_id))
+        bots = {int(m["bot_id"]) for m in messages or [] if m.get("bot_id")}
+        mine = [p for p in personas if p.get("bot_id") and int(p["bot_id"]) in bots] or personas
+        if len(mine) != 1:
+            return {}
+        pid = int(mine[0]["id"])
+        return {"faqs": await sp.list_faq(pool, pid, active_only=True),
+                "products": await sp.list_products(pool, pid, active_only=True),
+                "currency": sp.catalog_currency(mine[0])}
+    except Exception:  # noqa: BLE001 - без базы знаний остаётся заготовка
+        log.warning("inbox draft: база знаний owner=%s не прочитана", owner_id, exc_info=True)
+        return {}
+
+
 def setup_routes(app, pool) -> None:
     """POST /api/miniapp/inbox/{peer}/ai-draft и /ai-summary.
 
     POST, а не GET: каждый вызов тратит обращение к ИИ из дневного лимита, и
     предзагрузка ссылок не должна его списывать."""
     from services import unified_inbox as _ui
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log as _log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log as _log
 
     def _peer(request):
         try:
@@ -277,19 +312,22 @@ def setup_routes(app, pool) -> None:
             voice, strategy, state = await _reply_context(pool, uid, thread, _peer(request))
             out = await draft_reply(msgs, owner_id=uid,
                                     persona=voice.prompt if voice else "",
-                                    strategy=strategy)
-            if out.get("draft") and voice is not None and voice.persona is not None:
+                                    strategy=strategy,
+                                    knowledge=await load_knowledge(pool, uid, msgs))
+            by_model = out.get("by") != "rules"   # заготовка — не голос персоны
+            if by_model and out.get("draft") and voice is not None and voice.persona is not None:
                 from services import persona_voice as _pv
                 out["draft"] = _pv.enforce_style(out["draft"], voice.persona) or out["draft"]
-            if voice is not None and voice.persona is not None:
+            if by_model and voice is not None and voice.persona is not None:
                 out["persona"] = voice.persona.name
-            if state:
+            if by_model and state:
                 out["state"] = state
             out["intent"] = await classify(msgs, owner_id=uid)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("inbox ai_draft")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Черновик ответа не составлен.")
 
     async def ai_summary(request):
         try:
@@ -297,12 +335,14 @@ def setup_routes(app, pool) -> None:
             if err is not None:
                 return err
             msgs = thread.get("messages") or []
-            out = await summarize(msgs, owner_id=uid)
+            from services.crm_promises import owner_tz
+            out = await summarize(msgs, owner_id=uid, tz=await owner_tz(pool, uid))
             out["intent"] = await classify(msgs, owner_id=uid)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("inbox ai_summary")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Пересказ переписки не составлен.")
 
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-draft", ai_draft)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-summary", ai_summary)

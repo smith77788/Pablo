@@ -132,7 +132,12 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if not await sd.take_dialog(pool, uid, bot_id, chat_id):
                 return _err("Этот диалог не найден среди ваших ботов", 404)
-            return _json_resp({"ok": True})
+            # Журнал доступа к клиенту (изобретение №31): запись ставит сама
+            # ручка, отдавшая клиента, поэтому её не обойти мимо кода.
+            from services import client_access_log as _cal
+            await _cal.record_by_ids(pool, uid, bot_id, chat_id, _cal.TAKE)
+            notice = await _cal.notice_once(pool, uid)
+            return _json_resp({"ok": True, "notice": notice})
         except Exception as exc:
             log.exception("sales_desk take uid=%s bot=%s", uid, bot_id)
             return _owner_reason.response(exc)
@@ -182,7 +187,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 why = await sd.deliver_staff_text(pool, http, None, int(owner), bot_id, chat_id, text)
             if why:
                 return _err(why, 409)
-            return _json_resp({"ok": True})
+            from services import client_access_log as _cal
+            await _cal.record(pool, owner_id=int(owner), actor_id=int(uid),
+                              client=chat_id, what=_cal.REPLY)
+            # Сторож увода (изобретение №32): сообщение уже ушло, здесь только
+            # предупреждение человеку — один раз и только когда повод был.
+            from services import leak_guard as _lg
+            notice = None
+            if _lg.findings(text, await _lg.known_contacts(pool, int(owner))):
+                notice = await _lg.notice_once(pool, int(uid))
+            return _json_resp({"ok": True, "notice": notice})
         except Exception as exc:
             log.exception("sales_desk reply uid=%s bot=%s", uid, bot_id)
             return _owner_reason.response(exc)
@@ -224,7 +238,12 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import sales_team as st
             if not await st.set_shift(pool, uid, on):
                 return _err("Вы не состоите ни в одной команде продаж", 404)
-            return _json_resp({"ok": True, "shift": shift_view(await st.teams_of(pool, uid))})
+            # Передача смены за 30 секунд (services/shift_handover): что осталось
+            # за уходящим и что числится за приходящим.
+            from services import shift_handover as _ho
+            return _json_resp({"ok": True,
+                               "shift": shift_view(await st.teams_of(pool, uid)),
+                               "handover": await _ho.notify_api(pool, uid, leaving=not on)})
         except Exception as exc:
             log.exception("sales_desk shift uid=%s", uid)
             return _owner_reason.response(exc)

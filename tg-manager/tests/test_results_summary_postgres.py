@@ -103,8 +103,10 @@ async def _seed(p):
     await p.execute(
         "INSERT INTO bot_sales_orders (owner_id, bot_id, customer_chat_id, total_cents, "
         "currency, status) VALUES ($1, $2, 1, 777700, 'USD', 'done')", OTHER, BOT_OTHER)
+    # Две выигранные сделки в РАЗНЫХ валютах: их суммы складывать нельзя.
     await p.execute(
-        "INSERT INTO crm_deals (owner_id, title, stage, value) VALUES ($1, 'd', 'won', 300)",
+        "INSERT INTO crm_deals (owner_id, title, stage, value, currency) "
+        "VALUES ($1, 'd', 'won', 300, 'USD'), ($1, 'д2', 'won', 50000, 'RUB')",
         OWNER)
 
 
@@ -119,7 +121,14 @@ def test_counts_only_own_and_current_period(pool):
     m = s["money"]
     assert m["by_currency"] == {"USD": 4000}, m
     assert m["orders"] == 2
-    assert m["deals_won"] == 1 and m["deals_value"] == 300.0
+    assert m["deals_won"] == 2, m
+    assert m["deals_by_currency"] == {"USD": 300.0, "RUB": 50000.0}, m
+    assert "deals_value" not in m, (
+        "один итог по всем валютам — это рубли, сложенные с долларами")
+    # Строка для владельца называет каждую валюту отдельно.
+    line = rs.fmt_money(m)
+    assert "сделки:" in line and "300" in line and "50 000" in line, line
+    assert "50300" not in line.replace(" ", "") and "50 300" not in line, line
 
 
 def test_leads_count_matches_the_new_users_feed(pool):

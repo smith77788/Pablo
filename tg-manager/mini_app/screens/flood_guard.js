@@ -237,7 +237,7 @@ function _fgFormValues() {
 async function fgApplyAll() {
   const v = _fgFormValues();
   let bots = [];
-  try { const d = await api('/api/miniapp/bots'); bots = (d && d.bots) || d || []; }
+  try { const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT); bots = (d && d.bots) || d || []; }
   catch (e) { toast('⚠️ ' + errRu(e, 'Боты не загрузились')); return; }
   if (!Array.isArray(bots) || !bots.length) { toast('Нет ботов'); return; }
   const label = (FG_MODES.find(m => m[0] === v.mode) || ['', v.mode])[1];

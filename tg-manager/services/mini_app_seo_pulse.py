@@ -99,14 +99,14 @@ def setup_routes(app: web.Application, pool) -> None:
         etype = str(request.query.get("type") or "bot")
         if etype not in TYPES:
             return _err("Тип объекта — bot или channel", 400)
+        from services.mini_app_api import _list_limit
         try:
             eid = int(request.query.get("id") or 0)
-            limit = int(request.query.get("limit") or 10)
         except ValueError:
-            return _err("Номер объекта и число проверок — целые числа", 400)
+            return _err("Номер объекта — целое число", 400)
         if eid <= 0:
             return _err("Не указан объект", 400)
-        limit = max(1, min(limit, HISTORY_MAX))
+        limit = _list_limit(request, 10, HISTORY_MAX)
         try:
             if not await _plan_ok(uid):
                 return _json_resp({"locked": True, "min_plan": MIN_PLAN, "type": etype,
@@ -132,9 +132,14 @@ def setup_routes(app: web.Application, pool) -> None:
         from database import db as _db
 
         from services import bot_api
+        from services.mini_app_api import _user_can_use_bot
         try:
             if not await _plan_ok(uid):
                 return _err("SEO-проверка бота доступна с тарифа Starter", 403)
+            # Доступ — той же калиткой, что у остальных ручек бота: свой, из
+            # экосистемы или пространства; ошибка базы доступ закрывает.
+            if not await _user_can_use_bot(pool, uid, bot_id):
+                return _err("Бот не найден или выключен", 404)
             bot = await _db.get_bot(pool, bot_id, uid)
         except Exception as exc:  # noqa: BLE001 — граница маршрута
             log.exception("seo_bot_check get_bot uid=%d bot=%d", uid, bot_id)

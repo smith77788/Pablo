@@ -77,7 +77,7 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
 
   function render() {
     const msg = l.message || '';
-    heading.textContent = l.target || 'Цель';
+    heading.textContent = l.target_label || l.target || 'Цель';
     status.className = 'badge '+(l.publication?'b-or':badgeOf(l.status));
     status.textContent = l.publication?.label || statusOf(l.status);
     const date = new Date(l.created_at || '');
