@@ -189,12 +189,12 @@ async def review(pool, owner_id: int, d: dict) -> dict | None:
     """Один диалог через ИИ → вывод; None — модель не ответила."""
     from services import ai_gateway
     reply = None
-    if ai_gateway.local_model_available():
+    if ai_gateway.dialog_ai_allowed():
         prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
                   + transcript(d["history"]))
         reply = await ai_gateway.chat(
             [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=True,
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
             max_tokens=300, temperature=0.2)
     verdict = parse_verdict(reply.text or "") if reply else None
     if verdict is None and (reply is None or not reply.text):
