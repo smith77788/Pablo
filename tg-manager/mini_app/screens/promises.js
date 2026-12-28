@@ -7,6 +7,8 @@
 // через esc(), как и имя клиента.
 
 let _PR_WHO = '';   // '', 'us' или 'client' — чей срез показан
+let _PR_TAB = 'promises';   // 'promises' или 'wishes' — что показываем
+let _WSH_WAITING = false;   // только те, кто сам просил сообщить
 
 function _prWhoChip(key, label, on) {
   return '<span class="chip' + (on ? ' on' : '') + '" role="button" tabindex="0" '
@@ -69,6 +71,104 @@ async function openPromises() {
   await loadPromises();
 }
 
+// Вкладки одного экрана, а не второй экран: обещания и ожидания — это один
+// вопрос «что мы кому должны», и разводить их по разным дверям значило бы
+// заставить владельца помнить, в какой из них смотреть (замысел, пункт 6).
+function _prTabs() {
+  return '<div style="padding:8px 16px">'
+    + '<span class="chip' + (_PR_TAB === 'promises' ? ' on' : '') + '" role="button" tabindex="0" '
+    + 'onclick="promisesTab(\'promises\')">🤝 Обещания</span> '
+    + '<span class="chip' + (_PR_TAB === 'wishes' ? ' on' : '') + '" role="button" tabindex="0" '
+    + 'onclick="promisesTab(\'wishes\')">🧾 Просят товар</span>'
+    + '</div>';
+}
+
+function promisesTab(tab) {
+  _PR_TAB = (tab === 'wishes') ? 'wishes' : 'promises';
+  return (_PR_TAB === 'wishes') ? loadWishes() : loadPromises();
+}
+
+function _wshPrice(v) {
+  const n = Number(v);
+  return (n > 0) ? ' · готов за ' + num(Math.round(n)) : '';
+}
+
+function _wshRow(w) {
+  const id = Number(w.id);
+  const open = w.contact_id
+    ? ' <button class="btn btn-s" onclick="openContactTimeline(\'' + esc(w.contact_id) + '\')">Карточка</button>'
+    : '';
+  return '<div class="row"><div class="row-body">'
+    + '<div class="row-name">' + (w.waiting ? '🔔 ' : '👀 ') + esc(w.item || 'без названия') + '</div>'
+    + '<div class="row-val">' + esc(w.name) + ' · ' + esc(w.kind_label || 'просил') + _wshPrice(w.want_price) + '</div>'
+    + (w.quote ? '<div class="row-val" style="white-space:normal;color:var(--hint)">«'
+        + esc(String(w.quote).slice(0, 160)) + '»</div>' : '')
+    + '<div class="row-val">'
+      + (w.waiting ? '<span style="color:var(--green)">просил сообщить</span>'
+                   : '<span style="color:var(--hint)">сообщить не просил</span>')
+      + open
+      + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'done\')">Привезли</button>'
+      + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'dropped\')">Не ждём</button>'
+    + '</div></div></div>';
+}
+
+async function wishSet(id, status) {
+  try {
+    await api('/api/miniapp/wishes/' + Number(id) + '/status',
+      {method: 'POST', body: JSON.stringify({status: status})});
+    toast(status === 'done' ? '✅ Отмечено: привезли' : '✅ Снято из ожиданий');
+  } catch (e) {
+    toast('⚠️ ' + errRu(e));
+  }
+  return loadWishes();
+}
+
+async function wishesWaiting(on) {
+  _WSH_WAITING = !!on;
+  return loadWishes();
+}
+
+async function loadWishes() {
+  const box = document.getElementById('prBody');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/wishes?waiting=' + (_WSH_WAITING ? '1' : '0'));
+    const items = d.items || [];
+    const chips = _prTabs() + '<div style="padding:0 16px 8px">'
+      + '<span class="chip' + (_WSH_WAITING ? '' : ' on') + '" role="button" tabindex="0" '
+      + 'onclick="wishesWaiting(false)">Все</span> '
+      + '<span class="chip' + (_WSH_WAITING ? ' on' : '') + '" role="button" tabindex="0" '
+      + 'onclick="wishesWaiting(true)">🔔 Просили сообщить</span>'
+      + '</div>';
+    if (!items.length) {
+      box.innerHTML = chips + empty('🧾',
+        _WSH_WAITING ? 'Сообщить никто не просил' : 'Желаний пока нет',
+        _WSH_WAITING
+          ? 'Снимите отбор, чтобы увидеть тех, кто просто спрашивал: это тоже спрос.'
+          : 'Желания появляются сами: ИИ читает переписку и запоминает, что просили и чего не нашлось. Добавить можно и руками — в карточке клиента.');
+      return;
+    }
+    // Что просят чаще всего — спрос, который виден только в сумме по людям.
+    const groups = (d.groups || []).filter(function (g) { return g && g.item; });
+    const top = groups.length
+      ? '<div style="margin:0 16px 8px;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:var(--fs-sm)">'
+        + '📊 Чаще всего просят: '
+        + groups.map(function (g) { return esc(g.item) + ' — ' + num(g.n); }).join('; ')
+        + '</div>'
+      : '';
+    const tail = d.more
+      ? '<div style="padding:8px 16px;color:var(--hint);font-size:var(--fs-sm)">Показаны первые '
+        + num(d.show) + ' — закройте лишние, и список станет короче.</div>'
+      : '';
+    box.innerHTML = chips + top
+      + items.map(function (w) { return _wshRow(w); }).join('')
+      + tail;
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'loadWishes()');
+  }
+}
+
 async function loadPromises() {
   const box = document.getElementById('prBody');
   if (!box) return;
@@ -80,7 +180,7 @@ async function loadPromises() {
     // ручка понимает как «без среза».
     const d = await api('/api/miniapp/promises?who=' + encodeURIComponent(_PR_WHO));
     const items = d.items || [];
-    const chips = '<div style="padding:0 16px 8px">'
+    const chips = _prTabs() + '<div style="padding:0 16px 8px">'
       + _prWhoChip('us', '🫱 Наши', _PR_WHO === 'us') + ' '
       + _prWhoChip('client', '🫲 Клиентов', _PR_WHO === 'client')
       + '</div>';
