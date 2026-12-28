@@ -40,7 +40,11 @@ try {
         if (url.pathname === '/api/miniapp/dashboard_realtime') {
           const n = ++analyticsCalls;
           if (n === 2) await new Promise(resolve=>{analyticsGate=resolve;});
-          return route.fulfill({json:{top_channels:[{name:n===2 ? 'Устаревшая аналитика' : 'Тестовый канал',subscribers:11}]}});
+          const range=url.searchParams.get('range')||'7d';
+          const series=Array.from({length:Number(range.replace('d',''))},()=>({value:0}));
+          return route.fulfill({json:{range,total_subscribers:0,total_channels:1,total_posts:0,total_accounts:0,growth_7d:0,
+            subs_history:series,views_history:series,engagement_history:series,recent_activity:[],
+            top_channels:[{name:n===2 ? 'Устаревшая аналитика' : 'Тестовый канал',subscribers:11}]}});
         }
         if (url.pathname === '/api/miniapp/dashboard/visual') {
           if (++visualCalls === 1) return route.fulfill({status:500,json:{error:'fixture'}});
@@ -76,6 +80,7 @@ try {
     }, theme);
 
     await page.goto('http://dashboard.test/miniapp/');
+    await page.waitForFunction(()=>window.__appBooted===true);
     await page.evaluate(()=>{openUnifiedDashboard();});
     const body = page.locator('#udBody'), tabs = page.locator('#udTabs');
     const analytics = tabs.getByText('Аналитика');
