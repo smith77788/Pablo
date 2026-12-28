@@ -141,6 +141,59 @@ def free_text_models(catalog) -> list[str]:
     return rank_free_models(ids)
 
 
+
+def zero_rate_text_catalog(catalog) -> list[str]:
+    """Explicit zero-rate/text metadata only, not proof of an actual invoice."""
+    from decimal import Decimal, InvalidOperation
+
+    admitted = []
+    for model in catalog if isinstance(catalog, list) and len(catalog) <= 4096 else []:
+        if not isinstance(model, dict):
+            continue
+        architecture = model.get("architecture")
+        pricing = model.get("pricing")
+        if (not isinstance(architecture, dict)
+                or not isinstance(architecture.get("output_modalities"), list)
+                or "text" not in architecture["output_modalities"]
+                or not isinstance(pricing, dict)
+                or not {"prompt", "completion"} <= set(pricing)):
+            continue
+        try:
+            if not all(type(v) in (str, int, float) and Decimal(str(v)).is_finite()
+                       and Decimal(str(v)) == 0 for v in pricing.values()):
+                continue
+        except (InvalidOperation, ValueError):
+            continue
+        admitted.append(model)
+    return free_text_models(admitted)
+
+
+async def verified_va_free_text_models(provider) -> list[str]:
+    """One bounded public catalogue GET on the canonical route; no key on the GET."""
+    if provider.name != "openrouter" or provider.base_url not in (
+            OPENROUTER_DEFAULT_BASE_URL, OPENROUTER_DEFAULT_BASE_URL + "/"):
+        return []
+    import json
+    import aiohttp
+    try:
+        async with aiohttp.ClientSession(trust_env=False) as session:
+            async with session.get(OPENROUTER_DEFAULT_BASE_URL + "/models",
+                                   allow_redirects=False,
+                                   timeout=aiohttp.ClientTimeout(total=8)) as response:
+                if response.status != 200:
+                    return []
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(body) + len(chunk) > 2 * 1024 * 1024:
+                        return []
+                    body.extend(chunk)
+                data = json.loads(body)
+                return zero_rate_text_catalog(data.get("data")) if isinstance(data, dict) else []
+    except Exception:
+        # Public metadata may be unavailable; no fallback to claimed free provider.
+        return []
+
+
 def openrouter_models() -> list[str]:
     explicit = [v for v in (_env("OPENROUTER_MODELS", ""), _env("OPENROUTER_MODEL", ""))
                 if v.strip()]

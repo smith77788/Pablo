@@ -5225,6 +5225,13 @@
    "title": "Выпустить не раньше",
    "depth": 6
   },
+  "control:lab-ai-theme": {
+   "kind": "control",
+   "where": "js:labDo",
+   "control": "select",
+   "title": "Тип текста Нейтральное Обучение Природа Творчество",
+   "depth": 4
+  },
   "control:lab-ref": {
    "kind": "control",
    "where": "js:_labBuild",

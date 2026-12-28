@@ -35,9 +35,22 @@ import html
 import logging
 import re
 import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 log = logging.getLogger(__name__)
+_REDACT_FAILURE_LOGS: ContextVar[bool] = ContextVar("owner_guard_redact_failure_logs", default=False)
+
+
+@contextmanager
+def redacted_failure_logs():
+    """Redact only this call context; concurrent legacy callers are unchanged."""
+    token = _REDACT_FAILURE_LOGS.set(True)
+    try:
+        yield
+    finally:
+        _REDACT_FAILURE_LOGS.reset(token)
 
 # Пять промахов — замок на 15 минут (четырёхзначный код иначе перебирается за
 # минуты). Подтверждение действует 10 минут на том же сеансе.
@@ -127,7 +140,10 @@ async def get_state(pool, owner_id: int) -> dict:
             "SELECT (pin_hash IS NOT NULL) AS has_pin, failed_attempts, locked_until "
             "FROM owner_guard WHERE owner_id=$1", int(owner_id))
     except Exception as exc:
-        log.warning("owner_guard.get_state owner=%s: %s", owner_id, exc)
+        if _REDACT_FAILURE_LOGS.get():
+            log.warning("owner_guard: PIN state unavailable")
+        else:
+            log.warning("owner_guard.get_state owner=%s: %s", owner_id, exc)
         return {"has_pin": False, "failed_attempts": 0, "locked_until": None}
     if not row:
         return {"has_pin": False, "failed_attempts": 0, "locked_until": None}
@@ -267,7 +283,10 @@ async def guard_dangerous(pool, owner_id: int, sid: str | None, *, mandatory: bo
                 "SELECT pin_ok_until > now() FROM owner_sessions "
                 "WHERE owner_id=$1 AND sid=$2 AND revoked_at IS NULL", int(owner_id), sid))
         except Exception as exc:
-            log.warning("owner_guard.guard_dangerous owner=%s: %s", owner_id, exc)
+            if _REDACT_FAILURE_LOGS.get():
+                log.warning("owner_guard: PIN confirmation unavailable")
+            else:
+                log.warning("owner_guard.guard_dangerous owner=%s: %s", owner_id, exc)
     return {"allowed": ok, "need_pin": not ok}
 
 

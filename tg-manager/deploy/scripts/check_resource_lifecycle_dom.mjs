@@ -65,6 +65,7 @@ function backend() {
       case 'resources/farm/1/repair': s.request={id:'9',kind:'repair',status:'pending',note:'',at:AT}; return {ok:true,queued:true,started:true};
       case 'verify': return {ok:true,queued:1,asked:1,started:false};
       case 'drafts/plan': return {ok:true,created:body.bodies.length};
+      case 'drafts/suggest': return s.suggestion||{ok:true,suggestion:'Новые знания'};
       case 'lab/outage': return {ok:true,shown:2,total:9,accounts:[{id:7,name:'space_admin_with_long_name',resources:2,alone:1},{id:8,name:'',resources:1,alone:0}],
         result:body.accounts.length?{labels:VERDICTS,before:{ready:2,not_ready:0,unknown:0},after:{ready:1,not_ready:1,unknown:0},
           stopped:[{origin:'farm',ref:'1',title:EVIL,by:null}],kept:[{origin:'farm',ref:'2',title:LONG,by:8}]}:null};
@@ -399,6 +400,145 @@ for (const width of [320,390]) test(width+'px: запись паспорта с�
   await p.waitForFunction(()=>!document.getElementById('s-rl-card-body')?.dataset.busy);
   assert.deepEqual(await p.evaluate(()=>receiptToasts),before);
   assert.equal(await p.inputValue('#rl-value'),'Другая настройка');
+  assert.equal(s.writes.length,2);
+  await clean();
+});
+
+for (const width of [320,390,430]) test(width+'px: только явный запрос короткого ИИ черновика и отдельная вставка',async t=>{
+  const {p,s,press,fits,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  assert.deepEqual(s.writes,[]);
+  const request=p.getByRole('button',{name:'Запросить',exact:true}), insert=p.getByRole('button',{name:'Вставить',exact:true});
+  await request.click();
+  assert.deepEqual(s.writes,[],'ресурс явно не выбран');
+  await p.selectOption('#lab-ref','2');
+  await p.fill('#lab-text','PRIVATE_FIXTURE ');
+  await p.selectOption('#lab-ai-theme','learning');
+  const result=p.locator('#lab-ai-result');
+  await fits();
+  assert.deepEqual(s.writes,[]);
+  await request.click();
+  await result.filter({hasText:'Новые знания'}).waitFor();
+  assert.equal(s.writes.length,1);
+  const [route,body]=s.writes[0];
+  assert.equal(route,'drafts/suggest');
+  assert.deepEqual(Object.keys(body).sort(),['request_id','theme']);
+  assert.equal(body.theme,'learning');
+  assert.match(body.request_id,/^[0-9a-f]{32}$/);
+  assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE ');
+  assert.ok(await insert.isEnabled());
+  await p.evaluate(()=>{const f=document.getElementById('lab-text');f.setSelectionRange(f.value.length,f.value.length);});
+  await insert.click();
+  assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE Новые знания');
+  assert.ok(await insert.isDisabled());
+  assert.equal(s.writes.length,1,'вставка не сохраняет и не одобряет черновик');
+  for(const malformed of [{ok:false,suggestion:'Новые знания'},{ok:true,suggestion:'Один'},{ok:true,suggestion:'Раз два три четыре пять шесть'},{ok:true,suggestion:'<b>Новые знания</b>'}]){
+    s.suggestion=malformed;
+    await request.click();
+    await result.filter({hasText:'Черновик недоступен.'}).waitFor();
+    assert.ok(await insert.isDisabled());
+    assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE Новые знания');
+  }
+  assert.equal(s.writes.length,5);
+  assert.equal(new Set(s.writes.map(x=>x[1].request_id)).size,5);
+  await clean();
+});
+
+for (const width of [320,390,430]) test(width+'px: ИИ запрос pending, новый экран и 401/429 без повтора',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  await p.selectOption('#lab-ref','1');
+  await p.fill('#lab-text','OLD_PRIVATE');
+  let arrive,release;
+  const sent=new Promise(resolve=>{arrive=resolve;}), held=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  let status=200;
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/drafts/suggest',async route=>{
+    assert.equal(route.request().headers()['authorization'],'Bearer offline-owner');
+    const reply=s.api(new URL(route.request().url()),route.request());
+    if(s.writes.length===1){arrive();await held;}
+    await route.fulfill({status,json:status===200?reply:status===503?{starting:true}:status===403?{need_pin:true}:{ok:false}});
+  });
+  await p.evaluate(()=>{const b=document.getElementById('lab-ai-request');b.click();b.click();});
+  await sent;
+  assert.equal(s.writes.length,1);
+  assert.ok(await p.locator('#lab-ai-request').isDisabled());
+  await p.evaluate(()=>back());
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  await p.selectOption('#lab-ref','2');
+  await p.fill('#lab-text','NEW_PRIVATE');
+  await p.locator('#lab-ai-request').click();
+  assert.equal(s.writes.length,1);
+  release();
+  await p.waitForFunction(()=>LAB_KIT.ai.pending===null);
+  assert.equal(await p.locator('#lab-ai-result').innerText(),'');
+  assert.equal(await p.inputValue('#lab-text'),'NEW_PRIVATE');
+  assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  const authToken=await p.evaluate(()=>TK);
+  let authRequests=0;p.on('request',r=>{if(new URL(r.url()).pathname==='/api/miniapp/auth')authRequests++;});
+  for(const failure of [401,403,409,429,503]){
+    status=failure;
+    await p.locator('#lab-ai-request').click();
+    await p.locator('#lab-ai-result',{hasText:failure===429?'Лимит ИИ исчерпан.':'Черновик недоступен.'}).waitFor();
+    assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  }
+  assert.equal(await p.evaluate(()=>TK),authToken);
+  assert.equal(authRequests,0);
+  assert.deepEqual(await p.evaluate(()=>confirms),[]);
+  assert.equal(s.writes.length,6,'401/403/PIN/409/429/boot503 не повторяются');
+  status=200;
+  await p.locator('#lab-ai-request').click();
+  await p.locator('#lab-ai-result',{hasText:'Новые знания'}).waitFor();
+  await p.evaluate(()=>{TK='fixture-other-owner';});
+  await p.locator('#lab-ai-insert').click();
+  assert.equal(await p.inputValue('#lab-text'),'NEW_PRIVATE','старый scope не вставляет текст');
+  assert.equal(s.writes.length,7);
+  await p.locator('#lab-ai-result',{hasText:'Сеанс изменился'}).waitFor();
+  assert.ok(await p.locator('#lab-ai-request').isDisabled());
+  await clean();
+});
+
+for (const width of [320,390,430]) test(width+'px: поздний ИИ результат не переживает смену типа или proof',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  await p.selectOption('#lab-ref','1');
+  await p.fill('#lab-text','UNCHANGED_PRIVATE');
+  let arrivals=[], releases=[];
+  const sent=[0,1].map(i=>new Promise(resolve=>arrivals[i]=resolve));
+  const holds=[0,1].map(i=>new Promise(resolve=>releases[i]=resolve));
+  t.after(()=>releases.forEach(f=>f()));
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/drafts/suggest',async route=>{
+    const reply=s.api(new URL(route.request().url()),route.request()), i=s.writes.length-1;
+    arrivals[i](); await holds[i];
+    await route.fulfill({json:reply});
+  });
+  await p.selectOption('#lab-ai-theme','learning');
+  await p.locator('#lab-ai-request').click();
+  await sent[0];
+  await p.selectOption('#lab-ai-theme','nature');
+  assert.equal(s.writes.length,1);
+  releases[0]();
+  await p.waitForFunction(()=>LAB_KIT.ai.pending===null);
+  assert.equal(await p.locator('#lab-ai-result').innerText(),'');
+  assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  await p.locator('#lab-ai-request').click();
+  await sent[1];
+  assert.deepEqual(s.writes.map(x=>x[1].theme),['learning','nature']);
+  assert.notEqual(s.writes[0][1].request_id,s.writes[1][1].request_id);
+  await p.evaluate(()=>{TK='fixture-other-owner';});
+  releases[1]();
+  await p.locator('#lab-ai-result',{hasText:'Сеанс изменился'}).waitFor();
+  assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  assert.ok(await p.locator('#lab-ai-request').isDisabled());
+  assert.equal(await p.inputValue('#lab-text'),'UNCHANGED_PRIVATE');
   assert.equal(s.writes.length,2);
   await clean();
 });
