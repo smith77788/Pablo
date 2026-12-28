@@ -12958,9 +12958,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Неизвестный исход шага", 400)
         limit = _list_limit(request, 200, 1000)
         offset = _list_offset(request)
+        # Окно журнала: неделя или месяц. Уборка держит строки 30 суток, а
+        # экран брал только неделю — и двухнедельная операция выглядела
+        # стёртой, хотя лежит в базе.
+        from services.operation_evidence import audit_days
+        days = audit_days(request.query.get("days"))
         try:
-            entries, total = await audit_page(pool, uid, limit, offset, q, verdict)
-            return _json_resp({"entries": entries, "page": _page_meta(offset, limit, len(entries), total)})
+            entries, total = await audit_page(pool, uid, limit, offset, q, verdict, days)
+            return _json_resp({"entries": entries, "days": days,
+                               "page": _page_meta(offset, limit, len(entries), total)})
         except Exception as exc:
             log.exception("audit_trail")
             return _owner_reason.response(exc)
@@ -12979,6 +12985,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             AUDIT_EXPORT,
             VERDICTS,
             audit_csv,
+            audit_days,
             audit_page,
         )
 
@@ -12989,7 +12996,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             # Потолок свой и назван здесь, а итог приходит рядом: файл,
             # который молчит об обрезке, выдаёт себя за весь журнал.
-            entries, total = await audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict)
+            entries, total = await audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict,
+                                              audit_days(request.query.get("days")))
         except Exception:
             log.exception("audit_csv uid=%s", uid)
             return _err("Не удалось собрать файл журнала.", 500)
