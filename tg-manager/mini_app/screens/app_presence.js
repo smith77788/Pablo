@@ -86,7 +86,9 @@ async function seedPresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'},
+      'Засеять посты в каналы пакета? Публикации появятся в Telegram.');
+    if (!r) return;
     toast(`⏳ Посев поставлен в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -95,7 +97,9 @@ async function promotePresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'},
+      'Назначить бота пакета администратором во всех его каналах и группах?');
+    if (!r) return;
     toast(`⏳ Назначение бота поставлено в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }

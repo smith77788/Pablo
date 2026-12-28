@@ -22,9 +22,8 @@ operation_bus.OP_REGISTRY проверяет звенья пути:
               (completed_targets / settled_targets / completed_steps). Иначе
               «Повторить» шлёт второе сообщение тем, кто его уже получил.
 
-Отчёт (карточка операции, лог, CSV) и история (список операций) общие для
-всех операций шины, поэтому по операциям не проверяются; PDF-отчёта по
-операциям в мини-аппе нет вовсе — это общий разрыв, он печатается отдельно.
+Отчёт (карточка операции, лог, CSV, PDF) и история (список операций) общие
+для всех операций шины, поэтому по операциям не проверяются.
 
 Это не живой прогон: связи найдены по коду, по именам функций и маршрутов.
 Каждое «нет» — повод открыть код, а не готовый приговор.
@@ -58,9 +57,10 @@ STEP_RU = {
 }
 PREVIEW_ROUTE = re.compile(
     r"preview|preflight|estimate|dry|audience|forecast|/plan\b|/check\b|rights_check|"
-    r"options|quote|simulate|predraft", re.I)
+    r"options|quote|simulate|predraft|mass_targets|preview=1", re.I)
 SUBMIT_LIKE = re.compile(r"submit|kick|enqueue|launch|_queue_op|start_op|run_op|_put_op", re.I)
-CONFIRM_JS = re.compile(r"\b(askConfirm|showConfirm|factoryConfirm|confirmLaunch|showPopup)\s*\(")
+CONFIRM_JS = re.compile(r"\b(askConfirm|showConfirm|factoryConfirm|confirmLaunch|showPopup|launchWithPreview|"
+                        r"confirmFactoryWrite|confirmDelete)\s*\(|_factoryGuard\b")
 
 
 # ── реестр операций ──────────────────────────────────────────────────────────
@@ -88,59 +88,94 @@ def op_registry(root: pathlib.Path = ROOT) -> dict[str, dict]:
 
 # ── python: функции, вызовы, маршруты, постановки ────────────────────────────
 
+def _modname(root: pathlib.Path, path: pathlib.Path) -> str:
+    return ".".join(path.relative_to(root).with_suffix("").parts)
+
+
 class _Py(ast.NodeVisitor):
-    def __init__(self, path: pathlib.Path, src: str, ops: frozenset = frozenset()):
+    """Один модуль: функции под именем «модуль:функция», их вызовы, маршруты,
+    постановки операций. Вызов связывается с функцией, только если понятно,
+    какая это функция: своя функция модуля, импортированная по имени или
+    вызванная через импортированный модуль. `conn.execute`, `bot.start` —
+    методы объектов: по одному имени они слились бы с чужими «execute» и
+    «start» и связали бы всё со всем."""
+
+    def __init__(self, path, src, ops, mod, known_modules):
         self.path, self.src, self.stack, self.ops = path, src, [], ops
+        self.mod, self.known = mod, known_modules
         self.lines = src.splitlines()
+        self.local: set[str] = set()
+        self.imports: dict[str, tuple] = {}
         self.dynamic: set[str] = set()      # функции, что ставят операцию по переменной
         self.fn_ops = collections.defaultdict(set)    # константы-операции внутри функции
         self.fn_names = collections.defaultdict(set)  # имена, на которые функция ссылается
-        self.tables = collections.defaultdict(set)    # таблицы модуля «ключ → операция»
+        self.tables = collections.defaultdict(set)    # таблицы «ключ → операция»
         self.assign_target = None
         self.names_to_op: dict[str, str] = {}
-        self.modules: set[str] = set()
         self.funcs: dict[str, dict] = {}
+        self.raw_calls = collections.defaultdict(list)   # функция → [(вид, имя, модуль-псевдоним)]
         self.routes: list[tuple[str, str]] = []
-        self.submits: list[tuple[str, str | None]] = []
+        self.submits: list[tuple[str, str]] = []
+
+    # первый проход: что определено и что импортировано
+    def prepare(self, tree):
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.local.add(node.name)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.asname:
+                        self.imports[a.asname] = ("mod", a.name)
+                    else:
+                        self.imports[a.name.split(".")[0]] = ("mod", a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                for a in node.names:
+                    full = f"{node.module}.{a.name}"
+                    self.imports[a.asname or a.name] = (
+                        ("mod", full) if full in self.known else ("name", node.module, a.name))
+
+    def key(self, name: str) -> str:
+        return f"{self.mod}:{name}"
 
     def _fn(self, node):
-        name = node.name
-        rec = self.funcs.setdefault(name, {"calls": set(), "src": "", "args": set()})
+        k = self.key(node.name)
+        rec = self.funcs.setdefault(k, {"src": "", "args": set()})
         rec["src"] += "\n".join(self.lines[node.lineno - 1:node.end_lineno])
         rec["args"] |= {a.arg for a in node.args.args + node.args.kwonlyargs}
-        self.stack.append(name)
+        self.stack.append(node.name)
         self.generic_visit(node)
         self.stack.pop()
 
     visit_FunctionDef = visit_AsyncFunctionDef = _fn
 
-    def visit_Import(self, node):
-        for a in node.names:
-            self.modules.add((a.asname or a.name).split(".")[0])
-
-    def visit_ImportFrom(self, node):
-        for a in node.names:
-            self.modules.add(a.asname or a.name)
+    def resolve(self, f) -> str | None:
+        if isinstance(f, ast.Name):
+            if f.id in self.local:
+                return self.key(f.id)
+            imp = self.imports.get(f.id)
+            if imp and imp[0] == "name":
+                return f"{imp[1]}:{imp[2]}"
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            imp = self.imports.get(f.value.id)
+            if imp and imp[0] == "mod":
+                return f"{imp[1]}:{f.attr}"
+        return None
 
     def visit_Call(self, node):
         f = node.func
         name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else None)
-        # В граф вызовов идут только прямые вызовы и вызовы через модуль
-        # (`_w.completed_targets`, `operation_bus.submit`). `conn.execute`,
-        # `bot.start` — методы объектов: по имени они слились бы с чужими
-        # функциями «execute» и «start» и связали бы всё со всем.
-        linked = isinstance(f, ast.Name) or (
-            isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in self.modules)
-        if name and self.stack and linked:
-            self.funcs[self.stack[-1]]["calls"].add(name)
+        target = self.resolve(f)
+        if target and self.stack:
+            self.raw_calls[self.key(self.stack[-1])].append(target)
         if name in ("add_get", "add_post", "add_put", "add_patch", "add_delete", "add_route"):
             consts = [a for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
             paths = [a.value for a in consts if a.value.startswith("/")]
             handler = node.args[-1] if node.args else None
-            hname = (handler.attr if isinstance(handler, ast.Attribute) else
-                     handler.id if isinstance(handler, ast.Name) else None)
-            if paths and hname:
-                self.routes.append((paths[0], hname))
+            hkey = self.resolve(handler) if handler is not None else None
+            if hkey is None and isinstance(handler, ast.Name):
+                hkey = self.key(handler.id)
+            if paths and hkey:
+                self.routes.append((paths[0], hkey))
         if name and SUBMIT_LIKE.search(name) and self.stack:
             consts = [a.value for a in list(node.args[:4]) + [k.value for k in node.keywords
                       if k.arg in ("op_type", "op")]
@@ -152,11 +187,9 @@ class _Py(ast.NodeVisitor):
                     head = str(a.values[0].value)
                     consts += sorted(o for o in self.ops if head and o.startswith(head))
             for op in dict.fromkeys(consts):
-                self.submits.append((self.stack[-1], op))
-            if consts:
-                pass
-            elif name in ("submit", "_submit") or any(
-                    isinstance(a, ast.Name) and "op" in a.id for a in node.args[:4]):
+                self.submits.append((self.key(self.stack[-1]), op))
+            if not consts and (name in ("submit", "_submit") or any(
+                    isinstance(a, ast.Name) and "op" in a.id for a in node.args[:4])):
                 self.dynamic.add(self.stack[-1])
         self.generic_visit(node)
 
@@ -198,7 +231,7 @@ class _Py(ast.NodeVisitor):
 
     def table_ops(self, fn: str) -> set[str]:
         """Операции, которые функция ставит из таблицы: свои константы и
-        таблицы модуля, на которые она ссылается."""
+        таблицы, на которые она ссылается."""
         out = set(self.fn_ops.get(fn, ()))
         for n in self.fn_names.get(fn, ()):
             out |= self.tables.get(n, set())
@@ -206,28 +239,34 @@ class _Py(ast.NodeVisitor):
 
 
 def scan_python(root: pathlib.Path = ROOT, ops: frozenset = frozenset()):
-    funcs: dict[str, dict] = collections.defaultdict(lambda: {"calls": set(), "src": "", "args": set(), "files": set()})
+    """Граф функций продукта. Ключ функции — «модуль:имя» (services.op_worker:_exec_x)."""
+    funcs: dict[str, dict] = {}
     routes: dict[str, set[str]] = collections.defaultdict(set)
-    submits: dict[str, set[str]] = collections.defaultdict(set)   # op -> funcs
+    submits: dict[str, set[str]] = collections.defaultdict(set)   # op -> функции
     bot_submits: dict[str, set[str]] = collections.defaultdict(set)
     files = sorted((root / "services").rglob("*.py")) + sorted((root / "bot").rglob("*.py"))
+    known = {_modname(root, p) for p in files}
+    known |= {m.rsplit(".", 1)[0] for m in known if m.endswith(".__init__")}
+    visitors = []
     for p in files:
         src = p.read_text(encoding="utf-8", errors="replace")
         try:
             tree = ast.parse(src)
         except SyntaxError:
             continue
-        v = _Py(p, src, ops)
-        for node in ast.walk(tree):   # импорт в конце модуля (циклы) тоже считается
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                v.visit_Import(node) if isinstance(node, ast.Import) else v.visit_ImportFrom(node)
+        mod = _modname(root, p)
+        if mod.endswith(".__init__"):
+            mod = mod[: -len(".__init__")]
+        v = _Py(p, src, ops, mod, known)
+        v.prepare(tree)
         v.visit(tree)
+        visitors.append(v)
         rel = str(p.relative_to(root))
-        for n, r in v.funcs.items():
-            funcs[n]["calls"] |= r["calls"]
-            funcs[n]["src"] += r["src"]
-            funcs[n]["args"] |= r["args"]
-            funcs[n]["files"].add(rel)
+        for k, r in v.funcs.items():
+            rec = funcs.setdefault(k, {"calls": set(), "src": "", "args": set(), "files": set()})
+            rec["src"] += r["src"]
+            rec["args"] |= r["args"]
+            rec["files"].add(rel)
         for path, h in v.routes:
             routes[h].add(path)
         if rel.endswith("operation_bus.py"):
@@ -239,7 +278,27 @@ def scan_python(root: pathlib.Path = ROOT, ops: frozenset = frozenset()):
         # «кнопка → тип операции» или из таблицы модуля: ставит их все.
         for fn in v.dynamic:
             for op in v.table_ops(fn):
-                dest[op].add(fn)
+                dest[op].add(v.key(fn))
+    # Вызов через импорт по имени из пакета (`from services.op_drivers.x import f`)
+    # указывает на модуль, где f определена; повторный экспорт — на исходный.
+    alias = {}
+    for v in visitors:
+        for name, imp in v.imports.items():
+            if imp[0] == "name" and v.key(name) not in funcs:
+                alias[v.key(name)] = f"{imp[1]}:{imp[2]}"
+
+    def real(t: str) -> str:
+        for _ in range(4):
+            if t in funcs or t not in alias:
+                return t
+            t = alias[t]
+        return t
+
+    for v in visitors:
+        for k, targets in v.raw_calls.items():
+            funcs.setdefault(k, {"calls": set(), "src": "", "args": set(), "files": set()})
+            funcs[k]["calls"] |= {real(t) for t in targets}
+    scan_python.real = real
     callers: dict[str, set[str]] = collections.defaultdict(set)
     for n, r in funcs.items():
         for c in r["calls"]:
@@ -275,7 +334,7 @@ def reaches_journal(fn: str, funcs, depth: int = 6) -> bool:
     seen, frontier = {fn}, {fn}
     for _ in range(depth + 1):
         for f in frontier:
-            if set(funcs.get(f, {}).get("calls", ())) & _JOURNAL:
+            if {c.rsplit(":", 1)[-1] for c in funcs.get(f, {}).get("calls", ())} & _JOURNAL:
                 return True
         nxt = set()
         for f in frontier:
@@ -305,8 +364,16 @@ def reaches_log(fn: str, funcs, depth: int = 6) -> bool:
 
 
 def executors(root: pathlib.Path = ROOT) -> dict[str, str]:
-    src = (root / "services/op_worker.py").read_text(encoding="utf-8")
-    return dict(re.findall(r'^\s+"([a-z_0-9]+)"\s*:\s*(_(?:exec|dispatch)_\w+)', src, re.M))
+    """Тип операции → «модуль:исполнитель» (исполнитель может жить в op_drivers)."""
+    path = root / "services/op_worker.py"
+    src = path.read_text(encoding="utf-8")
+    v = _Py(path, src, frozenset(), "services.op_worker", set())
+    v.prepare(ast.parse(src))
+    out = {}
+    for op, fn in re.findall(r'^\s+"([a-z_0-9]+)"\s*:\s*(_(?:exec|dispatch)_\w+)', src, re.M):
+        key = v.resolve(ast.Name(id=fn)) or f"services.op_worker:{fn}"
+        out[op] = scan_python.real(key) if hasattr(scan_python, "real") else key
+    return out
 
 
 # ── мини-апп: где вызывается маршрут и что стоит рядом ───────────────────────
@@ -464,6 +531,8 @@ def compass(root: pathlib.Path = ROOT) -> list[dict]:
         screens = "".join(screen_text(indexes, p) for p in called[:4])
         preview_call = r"['\"`]/api/miniapp/[^'\"`]*(" + PREVIEW_ROUTE.pattern + r")"
         preview = bool(handler_args) or bool(re.search(preview_call, ctx, re.I)) \
+            or bool(re.search(r"\b(massTargets|launchWithPreview)\s*\(", ctx)) \
+            or bool(re.search(r"\b(renderFactoryNamePreview|cbReviewChanges|initFactoryReceipt)\b", screens)) \
             or bool(re.search(preview_call, screens, re.I))
         ex = execs.get(op)
         if called:
@@ -499,6 +568,11 @@ def compass(root: pathlib.Path = ROOT) -> list[dict]:
     return rows
 
 
+def _has_pdf_report(root: pathlib.Path = ROOT) -> bool:
+    snap = root / "tests" / "miniapp_routes_snapshot.txt"
+    return snap.exists() and "/api/miniapp/operation/{op_id}/report.pdf" in snap.read_text(encoding="utf-8")
+
+
 def summary(rows: list[dict]) -> dict:
     users = [r for r in rows if r["kind"] in ("user", "bot_only")]
     n = len(users)
@@ -516,8 +590,9 @@ def markdown(rows: list[dict]) -> str:
            f"ставит сам продукт в фоне: {s['background']}; никто не ставит (тип заменён, "
            f"исполнитель оставлен для старых очередей): {s['orphan']}.", "",
            "Пункт 8 замысла: без входа, предпросмотра, подтверждения, исполнения, итога по "
-           "целям, повтора, отчёта и истории функция не готова. Отчёт (карточка, лог, CSV) "
-           "и история общие для всех операций; PDF-отчёта по операциям нет ни у одной.", "",
+           "целям, повтора, отчёта и истории функция не готова. Отчёт (карточка, лог, CSV"
+           + (", PDF" if _has_pdf_report() else "") + ") и история общие для всех операций"
+           + ("." if _has_pdf_report() else "; PDF-отчёта по операциям нет ни у одной."), "",
            "| Звено | Есть у операций, которые запускает человек |", "|---|---|"]
     for st in STEPS:
         out.append(f"| {STEP_RU[st]} | {s[st]} из {n} |")

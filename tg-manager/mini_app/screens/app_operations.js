@@ -434,9 +434,11 @@ function _opJournalExports(panel, scope) {
       const rev = STACK_REV;
       const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
         && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
-      if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
-        editorScope:scope, editorActive:active,
-      });
+      // PDF — тот же отчёт документом: итог, счётчики целей, неудачи с причинами.
+      const kind = b.dataset.journalCsv;
+      const url = kind === 'pdf' ? '/api/miniapp/operation/'+OPLOG_ID+'/report.pdf'
+        : path+(kind==='errors'?'?status=error':'');
+      if (active()) exportCSV(url, {editorScope:scope, editorActive:active});
     };
   }
 }

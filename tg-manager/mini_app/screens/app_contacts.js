@@ -1511,6 +1511,12 @@ function importContactsFile() {
 async function _doImportContacts(inp) {
   const file = inp && inp.files && inp.files[0];
   if (!file) return;
+  // Импорт не только пополняет хранилище: по готовности воркер сам раскладывает
+  // контакты по книгам ВСЕХ аккаунтов флота (contacts_push). Это действие с
+  // флотом — спрашиваем до загрузки, а не сообщаем после.
+  const kb = Math.max(1, Math.round((file.size || 0) / 1024));
+  if (!await askConfirm('Импортировать базу «' + file.name + '» (' + kb + ' КБ)?\n\n'
+      + 'Контакты попадут в хранилище, а затем — в книги контактов всех аккаунтов флота.')) return;
   toast('📥 Загружаю файл…');
   try {
     const fd = new FormData();
@@ -1538,9 +1544,10 @@ async function _doImportContacts(inp) {
 // op contacts_push). Обратное к syncContacts (книги → хранилище). Раньше это
 // происходило только при подключении аккаунта — ручной двери не было.
 async function pushContactsToFleet() {
-  toast('📲 Раскладываю контакты по книгам флота…');
   try {
-    const d = await api('/api/miniapp/uch/push', {method:'POST'});
+    const d = await launchWithPreview('/api/miniapp/uch/push', {method:'POST'},
+      'Разложить контакты из хранилища по книгам ВСЕХ аккаунтов флота?');
+    if (!d) return;
     if (d.queued) {
       toast(`📲 Выгрузка ${d.contacts||''} контактов в книги ${d.accounts||''} аккаунтов запущена — идёт в фоне`);
       return;

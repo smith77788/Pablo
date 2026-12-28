@@ -3123,6 +3123,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.middlewares.append(cache_invalidate_middleware)
     app.middlewares.append(compress_middleware)
     app.middlewares.append(plan_gate_middleware)
+    # Предпросмотр запуска (?preview=1): обработчик проходит свой путь до
+    # постановки и вместо неё отвечает, что встанет. Ближе к ручке, чем
+    # страховки выше: те ловят Exception, а предпросмотр — BaseException.
+    from services import op_preview as _op_preview
+    app.middlewares.append(_op_preview.make_middleware(_json_resp, _err))
     # Apply security middleware (rate limiting + security headers)
     app.middlewares.append(security_middleware())
 

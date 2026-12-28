@@ -479,6 +479,7 @@ GET /api/miniapp/operation/{op_id}/editable
 GET /api/miniapp/operation/{op_id}/geo_counters
 GET /api/miniapp/operation/{op_id}/log
 GET /api/miniapp/operation/{op_id}/log.csv
+GET /api/miniapp/operation/{op_id}/report.pdf
 GET /api/miniapp/operation_timing
 GET /api/miniapp/operations
 GET /api/miniapp/operations/export
@@ -1073,6 +1074,7 @@ HEAD /api/miniapp/operation/{op_id}
 HEAD /api/miniapp/operation/{op_id}/editable
 HEAD /api/miniapp/operation/{op_id}/log
 HEAD /api/miniapp/operation/{op_id}/log.csv
+HEAD /api/miniapp/operation/{op_id}/report.pdf
 HEAD /api/miniapp/operations
 HEAD /api/miniapp/operations/export
 HEAD /api/miniapp/operations/failures
