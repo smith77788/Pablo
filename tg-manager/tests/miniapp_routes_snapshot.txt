@@ -516,6 +516,7 @@ GET /api/miniapp/presence_pack/{pack_id}
 GET /api/miniapp/presence_packs
 GET /api/miniapp/preset_library
 GET /api/miniapp/profile_setter/status
+GET /api/miniapp/promises
 GET /api/miniapp/promo
 GET /api/miniapp/proxies
 GET /api/miniapp/proxies/isolation_check
@@ -1106,6 +1107,7 @@ HEAD /api/miniapp/presence_pack/{pack_id}
 HEAD /api/miniapp/presence_packs
 HEAD /api/miniapp/preset_library
 HEAD /api/miniapp/profile_setter/status
+HEAD /api/miniapp/promises
 HEAD /api/miniapp/promo
 HEAD /api/miniapp/proxies
 HEAD /api/miniapp/proxies/isolation_check
@@ -1818,6 +1820,7 @@ POST /api/miniapp/preset_library/clone
 POST /api/miniapp/profile_setter
 POST /api/miniapp/profile_setter/preview
 POST /api/miniapp/profile_setter/twofa
+POST /api/miniapp/promises/{promise_id}/status
 POST /api/miniapp/promo/order
 POST /api/miniapp/promo/order/{order_id}/boost
 POST /api/miniapp/promo/order/{order_id}/cancel
