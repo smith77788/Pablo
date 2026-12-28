@@ -151,8 +151,23 @@ async def owner_main_currency(pool, owner_id: int) -> str:
         return owner_currency.DEFAULT_MAIN
 
 
-async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str) -> dict:
-    """Простые сделки по этапам: счёт, суммы по валютам и первая страница."""
+# Отбор «без движения» как кусок WHERE: один на счёт и на карточки, иначе
+# счёт говорил бы про одни сделки, а колонка показывала другие.
+STALE_WHERE = (f"d.stage NOT IN ('won', 'lost') "
+               f"AND d.updated_at < now() - INTERVAL '{STALE_DAYS} days'")
+
+
+async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
+                     stale_only: bool = False) -> dict:
+    """Простые сделки по этапам: счёт, суммы по валютам и первая страница.
+
+    ``stale_only`` — отбор «без движения», и он ЧИТАЮЩИЙ. Экран отбирал
+    загруженные карточки у себя, а колонка грузится свежими сверху: забытые
+    сделки как раз те, что не влезли в первую страницу. Владелец видел
+    «забытых 7» на колонке и пустой экран под отбором — число и список
+    говорили разное. Теперь отбирает база, и забытые идут самыми старыми
+    вперёд: спасать надо то, что стоит дольше всех.
+    """
     sums = await pool.fetch(
         f"""SELECT d.stage, UPPER(COALESCE(d.currency, $2)) AS cur, COUNT(*) AS cnt,
                   COALESCE(SUM(d.value), 0) AS total,
@@ -171,8 +186,9 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str) ->
         f"""SELECT * FROM (
                 SELECT {_DEAL_COLUMNS},
                        ROW_NUMBER() OVER (PARTITION BY d.stage
-                                          ORDER BY d.updated_at DESC, d.id DESC) AS rn
-                FROM crm_deals d WHERE d.owner_id = $1
+                                          ORDER BY d.updated_at {'ASC' if stale_only else 'DESC'}, d.id DESC) AS rn
+                FROM crm_deals d
+                WHERE d.owner_id = $1{' AND ' + STALE_WHERE if stale_only else ''}
             ) t WHERE rn <= $2""",
         owner_id, per_stage,
     )
@@ -192,7 +208,8 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str) ->
     return out
 
 
-async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "RUB") -> dict:
+async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "RUB",
+                     stale_only: bool = False) -> dict:
     """Доска целиком: все стадии и первая страница карточек в каждой.
 
     В колонке два вида карточек: контакт в воронке и простая сделка. Счёт и
@@ -204,7 +221,7 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     # Три независимых чтения идут разом: по очереди доска открывалась 3+ с.
     summary, deals, rows = await asyncio.gather(
         pipeline(pool, owner_id),
-        load_deals(pool, owner_id, per_stage, main_currency),
+        load_deals(pool, owner_id, per_stage, main_currency, stale_only),
         pool.fetch(
         f"""SELECT * FROM (
                 SELECT {_CARD_COLUMNS},
@@ -219,7 +236,10 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
         owner_id, per_stage,
     ))
     by_stage: dict[str, list] = {}
-    for r in rows:
+    # Под отбором «без движения» карточек воронки нет вовсе: срок без движения
+    # считается только у сделок, и показывать рядом контакты значило бы выдать
+    # их за отобранные. Экран говорит об этом словами, а не прячет молча.
+    for r in ([] if stale_only else rows):
         by_stage.setdefault(r["stage"], []).append(card_payload(r))
     stages = list(summary.get("stages", []))
     known = {s["stage"] for s in stages}
@@ -238,20 +258,25 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
         columns.append({
             "stage": s["stage"],
             "label": s["label"],
-            "count": int(s["count"]),
+            "count": 0 if stale_only else int(s["count"]),
             "by_currency": money,
             "cards": cards,
-            "has_more": int(s["count"]) > len(cards),
+            "has_more": (not stale_only) and int(s["count"]) > len(cards),
             "deals": d["cards"],
-            "deal_count": int(d["count"]),
-            "deals_has_more": int(d["count"]) > len(d["cards"]),
+            "deal_count": int(d.get("stale_count") or 0) if stale_only else int(d["count"]),
+            "deals_has_more": (int(d.get("stale_count") or 0) if stale_only
+                               else int(d["count"])) > len(d["cards"]),
             # Сколько сделок этапа стоят без движения — точно, по всей базе.
             "stale_count": int(d.get("stale_count") or 0),
         })
     return {
         "columns": columns,
-        "total": int(summary.get("total") or 0),
-        "deals_total": sum(int(d["count"]) for d in deals.values()),
+        "total": 0 if stale_only else int(summary.get("total") or 0),
+        "stale_only": bool(stale_only),
+        # Под отбором в шапке стоит число отобранных, а не всех: иначе
+        # «сделок 120» над семью карточками выдавало бы отбор за всю доску.
+        "deals_total": sum(int(d.get("stale_count") or 0) if stale_only else int(d["count"])
+                           for d in deals.values()),
         "stale_total": sum(int(d.get("stale_count") or 0) for d in deals.values()),
         "reminders_7d": int(summary.get("reminders_7d") or 0),
         "per_stage": per_stage,
@@ -316,13 +341,20 @@ def setup_routes(app: web.Application, pool) -> None:
                 # колонка с потолком, которая молчит о нём, выглядела бы всей.
                 return _json_resp({"stage": col["stage"], "cards": col["cards"],
                                    "total": col["total"], "has_more": col["has_more"]})
-            b = await load_board(pool, uid, limit, await owner_main_currency(pool, uid))
+            # «⏳ Без движения» — отбор ЧИТАЮЩИЙ: иначе экран отбирал бы
+            # загруженные карточки, а забытые как раз не влезают в первую
+            # страницу колонки. Значение приходит всегда и на одном месте.
+            stale_only = (request.query.get("stale") or "").strip() in ("1", "true", "yes")
+            b = await load_board(pool, uid, limit, await owner_main_currency(pool, uid),
+                                 stale_only)
             # У каждой колонки свой count и has_more (load_board), а у доски —
             # общий итог: контакты в воронке и простые сделки отдельно.
             return _json_resp({"columns": b["columns"], "total": b["total"],
                                "deals_total": b["deals_total"],
                                "reminders_7d": b["reminders_7d"],
                                "per_stage": b["per_stage"],
+                               "stale_only": b["stale_only"],
+                               "stale_total": b["stale_total"],
                                "currency": b["currency"]})
         except Exception as exc:
             log.exception("crm_board uid=%s stage=%s", uid, stage or "-")

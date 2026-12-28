@@ -234,3 +234,43 @@ def test_stale_deals_are_counted_by_the_database_over_all_pages():
     won = next((c for c in board["columns"] if c["stage"] == "won"), None)
     if won is not None:
         assert won["stale_count"] == 0
+
+
+def test_the_stale_filter_finds_deals_the_first_page_never_shows():
+    """Под отбором «без движения» доска отдаёт забытые, а не то, что влезло.
+
+    Колонка грузится свежими сверху, а забытые — самые старые: именно они и
+    не попадают в первую страницу. Пока отбор резал загруженное, владелец
+    видел счёт забытых на колонке и пустоту под отбором.
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        old = "now() - INTERVAL '40 days'"
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, updated_at) "
+            f"VALUES($1,'Забытая старшая','lead',10,'RUB',{old} - INTERVAL '5 days'),"
+            f"      ($1,'Забытая младшая','lead',20,'RUB',{old}),"
+            "       ($1,'Свежая','lead',30,'RUB', now()),"
+            "       ($1,'Свежая на другом этапе','qualified',40,'RUB', now())", ME)
+        # per_stage=1: без отбора видна свежая, под отбором — самая старая.
+        plain = await B.load_board(pool, ME, per_stage=1, main_currency="RUB")
+        stale = await B.load_board(pool, ME, per_stage=1, main_currency="RUB",
+                                   stale_only=True)
+        return plain, stale
+
+    plain, stale = _run(_with_db(body))
+    p_lead = next(c for c in plain["columns"] if c["stage"] == "lead")
+    s_lead = next(c for c in stale["columns"] if c["stage"] == "lead")
+    assert [d["title"] for d in p_lead["deals"]] == ["Свежая"]
+    assert [d["title"] for d in s_lead["deals"]] == ["Забытая старшая"], \
+        "под отбором приходит забытая, и самая старая вперёд"
+    assert s_lead["deals_has_more"] is True, "их две, показана одна — доска об этом говорит"
+    assert s_lead["count"] == 0 and s_lead["cards"] == [], \
+        "карточки воронки под отбором не подмешиваются"
+    assert stale["stale_only"] is True and stale["deals_total"] == 2
+    # Этап, где все сделки свежие, под отбором ПУСТ: иначе отбор только
+    # переставлял бы карточки, а не отбирал.
+    s_q = next(c for c in stale["columns"] if c["stage"] == "qualified")
+    assert s_q["deals"] == [] and s_q["deal_count"] == 0
