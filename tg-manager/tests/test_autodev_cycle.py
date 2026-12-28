@@ -17,7 +17,8 @@ TEST = "tg-manager/tests/test_demo.py"
 
 
 class FakeGitHub:
-    def __init__(self, prs=None, checks=None, files=None):
+    def __init__(self, prs=None, checks=None, files=None, closed=None):
+        self.closed = list(closed or [])
         self.prs = list(prs or [])
         self.checks = dict(checks or {})
         self.files = {SVC: "def f():\n    return 1\n", "tg-manager/CLAUDE.md": "правила",
@@ -40,6 +41,9 @@ class FakeGitHub:
 
     async def check_runs(self, sha):
         return self.checks.get(sha, [])
+
+    async def recent_closed(self, prefix, limit=40):
+        return list(getattr(self, "closed", []))
 
     async def job_log_tail(self, job_id, lines=120):
         return "FAILED tests/test_demo.py::test_x - assert 1 == 2"
@@ -322,3 +326,27 @@ async def test_plan_with_prose_around_json_opens_pr(env):
     answer = "Посмотрел бэклог {и сбои}.\n```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"
     out = await autodev.run_once(None, None, gh=gh, ask=scripted(answer, CHANGE))
     assert out.get("pr") == 501
+
+
+
+# ── повторы и переписывание файлов (24–26.12) ────────────────────────────────
+
+DONE = [{"number": 1002, "title": "Автономно: Покрыть тестами чистую логику распада виртуального слоя",
+         "merged": True}]
+REPEAT = dict(PLAN, title="Тесты чистой логики распада виртуального слоя")
+
+
+async def test_repeat_of_merged_task_is_replaced_by_another(env):
+    gh = FakeGitHub(closed=DONE)
+    ask = scripted(REPEAT, PLAN, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out.get("pr") == 501
+    assert "повторяет уже сделанную" in ask.calls[1]
+    assert "#1002" in ask.calls[0]          # влитые PR видны при выборе
+
+
+async def test_two_repeats_open_nothing(env):
+    gh = FakeGitHub(closed=DONE)
+    out = await autodev.run_once(None, None, gh=gh, ask=scripted(REPEAT, REPEAT))
+    assert "повтор" in out["skipped"] and not gh.branches
+    assert "повтор" in autodev.outcome_message(out)
