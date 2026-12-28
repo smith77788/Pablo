@@ -322,6 +322,16 @@ async def _exec_check_accounts_health(
     # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
     # Освобождение — централизованно в finally _run_op_task по op_id.
     candidate_accounts = len(accounts)
+    # Аккаунты на приёме входящих (audience_listener) слушатель держит часами и
+    # без паузы не отдаёт: у владельца с 31 слушающим аккаунтом из 32 итог был
+    # «Не допущены к проверке: 31 из 32». Пауза действует, пока идёт эта
+    # операция; после неё слушатель подключает аккаунты обычным проходом.
+    try:
+        from services import audience_listener
+        await audience_listener.pause_for_check(pool, op_id, [int(a["id"]) for a in accounts])
+    except Exception as exc:
+        _w.log.warning("check_accounts_health op=%s: приём входящих не приостановлен (%s)",
+                       op_id, type(exc).__name__)
     from services.operation_bus import is_ordinary_quick_owner_health
     handoff = _w._quick_health_handoff.set(is_ordinary_quick_owner_health(params))
     try:

@@ -637,6 +637,10 @@ CACHE: dict[str, str] = {
     "services/audience_listener.py:_listening": "acc_id->TelegramClient подключённых слушателей, "
         "process-local; корректность держит op_worker.try_claim_account/release_accounts (в БД), "
         "не этот словарь — при рестарте переустановится со следующего tick()",
+    "services/audience_listener.py:_paused": (
+        "acc_id -> операции проверки этого процесса, поставившие приём на паузу; "
+        "пауза касается только клиентов слушателя этого же процесса и гаснет, когда "
+        "операции уходят из op_worker._active_op_ids; после рестарта пуста, вреда нет"),
     "services/audience_listener.py:_last_state": (
         "последнее записанное в tg_accounts состояние приёма, только чтобы не писать "
         "одно и то же раз в минуту; правда — в БД (schema_v502), после рестарта первая "
