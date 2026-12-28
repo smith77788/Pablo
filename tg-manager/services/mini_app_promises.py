@@ -121,4 +121,40 @@ def setup_routes(app: web.Application, pool) -> None:
             "recent_days": RECENT_DAYS,
         })
 
+    async def promise_status(request):
+        """Закрыть обещание или снять его. Закрывает ЧЕЛОВЕК, не система.
+
+        Автозакрытия в реестре нет нарочно: «сделано» решает владелец. Отсюда
+        клиенту по-прежнему ничего не уходит — меняется только наша отметка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            pid = int(request.match_info.get("promise_id") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            return _err("Неверное обещание", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        status = str((body or {}).get("status") or "")
+        # Из приложения доступны только эти три перехода: «проверьте» → «ждём»
+        # (владелец подтвердил разбор ИИ), «сделано» и «снято». Остальные
+        # статусы реестра тут не нужны, и выдумывать их мы не вправе.
+        if status not in ("open", "done", "cancelled"):
+            return _err("Такого действия у обещания нет", 400)
+        try:
+            ok = await crm_promises.set_status(pool, int(uid), pid, status)
+        except Exception:
+            return _err("Не удалось изменить обещание.", 500)
+        if not ok:
+            # Чужое обещание и несуществующее отвечают одинаково: по ответу
+            # нельзя узнать, есть ли у соседа обещание с таким номером.
+            return _err("Обещание не найдено", 404)
+        return _json_resp({"ok": True, "status": status})
+
     app.router.add_get("/api/miniapp/promises", promises_list)
+    app.router.add_post("/api/miniapp/promises/{promise_id}/status", promise_status)

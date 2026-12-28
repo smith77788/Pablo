@@ -22,11 +22,32 @@ function _prRow(p) {
   const open = p.contact_id
     ? ' <button class="btn btn-s" onclick="openContactTimeline(\'' + esc(p.contact_id) + '\')">Карточка</button>'
     : '';
+  const id = Number(p.id);
+  // Закрывает обещание человек: автозакрытия в реестре нет нарочно.
+  // «Проверьте срок» — разбор ИИ, и подтвердить его тоже может только владелец.
+  const acts = (p.status === 'check'
+      ? ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'open\')">Срок верен</button>'
+      : '')
+    + ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'done\')">Сделано</button>'
+    + ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'cancelled\')">Снять</button>';
   return '<div class="row"><div class="row-body">'
     + '<div class="row-name">' + (p.ours ? '🫱 Мы — ' : '🫲 Клиент — ') + esc(p.name) + '</div>'
     + '<div class="row-val" style="white-space:normal">' + esc(String(p.text || '').slice(0, 200)) + '</div>'
-    + '<div class="row-val">' + late + open + '</div>'
+    + '<div class="row-val">' + late + open + acts + '</div>'
     + '</div></div>';
+}
+
+async function promiseSet(id, status) {
+  try {
+    await api('/api/miniapp/promises/' + Number(id) + '/status',
+      {method: 'POST', body: JSON.stringify({status: status})});
+    toast(status === 'done' ? '✅ Обещание закрыто'
+        : (status === 'cancelled' ? '✅ Обещание снято' : '✅ Срок подтверждён'));
+  } catch (e) {
+    // Молча «обновить список» нельзя: владелец решит, что сделано, а оно нет.
+    toast('⚠️ ' + errRu(e));
+  }
+  return loadPromises();
 }
 
 async function promisesWho(who) {
