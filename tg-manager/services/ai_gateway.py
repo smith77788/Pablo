@@ -385,6 +385,9 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
     return False
 
 
+_FARM_AUTO_DISABLED = "Автоматические обращения Фермы к ИИ отключены"
+
+
 async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
@@ -399,6 +402,10 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         raise ValueError(f"неизвестная задача ИИ: {task}")
     if local_only:
         return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
+    # Owner chose no automatic Farm AI. No public provenance exists for current inputs.
+    # Refuse before quota admission, provider discovery or any external request.
+    if share == llm_share.FARM:
+        return AiReply(privacy_blocked=True, errors=[_FARM_AUTO_DISABLED])
     started = time.monotonic()
     reply = AiReply()
     allowed, info = await check_limit(owner_id, task)
@@ -587,14 +594,185 @@ def dialog_ai_allowed() -> bool:
     return bool(DIALOG_AI_EXTERNAL) or local_model_available() is True
 
 
+
+async def _complete_va_public_catalog(prompt: str, system: str) -> Optional[str]:
+    """VA public-only catalogue generation, no fallback to arbitrary configured routes."""
+    from services import ai_providers, va_catalog
+    if prompt != va_catalog.PUBLIC_BATCH or system != va_catalog.SYSTEM:
+        return None
+    model = None
+    try:
+        provider = next((p for p in ai_providers.configured_providers()
+                     if p.name == "openrouter" and p.base_url in (
+                         ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                         ai_providers.OPENROUTER_DEFAULT_BASE_URL + "/")), None)
+        if provider is None:
+            return None
+        # Existing background budget and model cooldown/retirement remain authoritative.
+        if llm_share._pool() is None or await llm_share.refusal("openrouter", ""):
+            return None
+        free = await ai_providers.verified_va_free_text_models(provider)
+        configured = [m for m in ai_providers.rank_free_models(provider.models) if m in free]
+        candidates = [m for m in dict.fromkeys(configured + free)
+                      if len(m) <= 160 and va_catalog.FREE_ID.fullmatch(m)]
+        scope = llm_gate.retirement_scope(provider)
+        for candidate in candidates:
+            if (not await llm_gate.model_retired("openrouter", candidate, scope=scope)
+                    and not await llm_gate.blocked_until("openrouter", candidate)):
+                model = candidate
+                break
+        if model is None:
+            return None
+        await llm_share.note("openrouter", "")
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+        # Use the SDK's transport class (httpx2 on current releases), no SDK
+        # retries, redirects, proxy env or paid/other-provider fallbacks.
+        async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=20.0) as http:
+            async with AsyncOpenAI(api_key=provider.api_key,
+                                   base_url=ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                                   http_client=http, max_retries=0, timeout=20.0) as client:
+                async with client.chat.completions.with_streaming_response.create(
+                    model=model, messages=[{"role": "system", "content": system},
+                                           {"role": "user", "content": prompt}],
+                    max_tokens=6000, temperature=0.5,
+                ) as response:
+                    payload = bytearray()
+                    async for chunk in response.iter_bytes(chunk_size=16384):
+                        if len(payload) + len(chunk) > 128 * 1024:
+                            await llm_gate.note_call("openrouter", ok=False)
+                            return None
+                        payload.extend(chunk)
+        choice = json.loads(payload)["choices"][0]
+        content = choice["message"]["content"]
+        if (choice.get("finish_reason") != "stop" or not isinstance(content, str)
+                or not content or len(content.encode("utf-8")) > va_catalog.MAX_JSON):
+            await llm_gate.note_call("openrouter", ok=False)
+            return None
+        await llm_gate.note_ok("openrouter", model)
+        return content
+    except Exception as exc:
+        # Never echo payload, provider error, prompt or key.
+        if model:
+            try:
+                if not await llm_gate.note_limit("openrouter", model, exc):
+                    await llm_gate.note_call("openrouter", ok=False)
+                if model_gone(exc):
+                    await llm_gate.note_retired("openrouter", model, scope=scope)
+            except Exception:
+                log.info("VA public catalogue: quota receipt unavailable")
+        log.info("VA public catalogue: model unavailable")
+        return None
+
+
+# Manual-only verified-rate metadata cache. Never populated by a background job.
+_FARM_MANUAL_RATE_TTL = 15 * 60
+_FARM_MANUAL_RATE_CACHE: tuple[float, tuple[str, ...]] | None = None
+
+
+async def _complete_farm_manual_public(theme: str, *, authorize) -> Optional[str]:
+    """Called only after a signed manual request's durable claim. Fixed public input."""
+    from services import ai_providers, va_catalog
+    from services.resource_lifecycle import manual_ai
+
+    prompt = manual_ai.public_prompt(theme)
+    if prompt is None:
+        return None
+    global _FARM_MANUAL_RATE_CACHE
+    model = None
+    try:
+        provider = next((p for p in ai_providers.configured_providers()
+                         if p.name == "openrouter" and p.base_url in (
+                             ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                             ai_providers.OPENROUTER_DEFAULT_BASE_URL + "/")), None)
+        if provider is None:
+            return None
+        cache = _FARM_MANUAL_RATE_CACHE
+        now = time.monotonic()
+        if (type(cache) is tuple and len(cache) == 2 and type(cache[0]) is float
+                and 0 <= now - cache[0] < _FARM_MANUAL_RATE_TTL
+                and type(cache[1]) is tuple and 0 < len(cache[1]) <= 4096
+                and all(type(mid) is str and len(mid) <= 160 and va_catalog.FREE_ID.fullmatch(mid)
+                        for mid in cache[1])):
+            free = cache[1]
+        else:
+            _FARM_MANUAL_RATE_CACHE = None
+            # Explicit click only; public canonical metadata GET, no key/prompt.
+            verified = await ai_providers.verified_va_free_text_models(provider)
+            if type(verified) is not list or not 0 < len(verified) <= 4096:
+                return None
+            free = tuple(mid for mid in ai_providers.rank_free_models(verified)
+                         if len(mid) <= 160 and va_catalog.FREE_ID.fullmatch(mid))
+            if not free:
+                return None
+            _FARM_MANUAL_RATE_CACHE = (time.monotonic(), free)
+        configured = [m for m in ai_providers.rank_free_models(provider.models) if m in free]
+        scope = llm_gate.retirement_scope(provider)
+        for candidate in dict.fromkeys(configured + list(free)):
+            if (not await llm_gate.model_retired("openrouter", candidate, scope=scope)
+                    and not await llm_gate.blocked_until("openrouter", candidate)):
+                model = candidate
+                break
+        if model is None:
+            return None
+        # Public metadata/model gates may have waited; verify the current signed
+        # owner/PIN again before any inference. There is no automatic retry.
+        await authorize()
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+        # Same SDK-owned transport; exactly one inference attempt, no retries,
+        # redirects or proxy env.
+        async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=12.0) as http:
+            async with AsyncOpenAI(api_key=provider.api_key, base_url=ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                                   http_client=http, max_retries=0, timeout=12.0) as client:
+                async with client.chat.completions.with_streaming_response.create(
+                    model=model, messages=[{"role": "user", "content": prompt}],
+                    max_tokens=32, temperature=0.4,
+                ) as response:
+                    payload = bytearray()
+                    async for chunk in response.iter_bytes(chunk_size=4096):
+                        if len(payload) + len(chunk) > 4096:
+                            await llm_gate.note_call("openrouter", ok=False)
+                            return None
+                        payload.extend(chunk)
+        choices = json.loads(payload)["choices"]
+        if type(choices) is not list or len(choices) != 1:
+            await llm_gate.note_call("openrouter", ok=False)
+            return None
+        choice = choices[0]
+        value = manual_ai.validated_suggestion(theme, choice["message"]["content"])
+        if choice.get("finish_reason") != "stop" or value is None:
+            await llm_gate.note_call("openrouter", ok=False)
+            return None
+        await llm_gate.note_ok("openrouter", model)
+        return value
+    except (manual_ai.AuthorizationDenied, manual_ai.LifecycleError):
+        raise
+    except Exception as exc:
+        if model:
+            try:
+                if not await llm_gate.note_limit("openrouter", model, exc):
+                    await llm_gate.note_call("openrouter", ok=False)
+            except Exception:
+                log.info("Farm manual AI: quota receipt unavailable")
+        # No provider error, model output, identifiers or payload in logs.
+        return None
+
+
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
                    temperature: float = 0.7, timeout: float = 25.0,
-                   local_only: bool = False, share: str = "") -> Optional[str]:
+                   local_only: bool = False, share: str = "",
+                   va_public_catalog: bool = False) -> Optional[str]:
     """Один промпт → текст или None. Для генераторов без диалога."""
     if local_only:
         # Fail closed before assembling a dialogue or entering any provider.
         return None
+    if share == llm_share.FARM:
+        # The automatic Farm lane is disabled; no manual capability is implied.
+        return None
+    if va_public_catalog:
+        if task != TASK_BACKGROUND or owner_id is not None or share:
+            return None
+        return await _complete_va_public_catalog(prompt, system)
     messages: list[dict] = []
     if system:
         messages.append({"role": "system", "content": system})

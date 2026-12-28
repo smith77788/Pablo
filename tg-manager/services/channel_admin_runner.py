@@ -359,6 +359,13 @@ async def run_once(pool, bot, *, now: datetime | None = None) -> dict:
         log.exception("channel_admin_runner: каналы-образцы")
 
     stats["reports"] = await _daily_reports(pool, bot)
+    # Fixed public scene catalog refresh is independent of every draft and owner.
+    # Its durable 24-hour claim bounds all replicas and restart retries.
+    try:
+        from services import va_catalog
+        await va_catalog.refresh_due(pool)
+    except Exception:
+        log.info("channel_admin_runner: публичный каталог иллюстраций недоступен")
     return stats
 
 

@@ -338,7 +338,7 @@ async def attention_items(pool, uid: int) -> dict:
     что считать проблемой.
     """
     from services.mini_app_api import (
-        _safe_fetch, _safe_fetchrow, _safe_fetchval, account_health_summary, log, op_status,
+        _mark_degraded, _safe_fetch, _safe_fetchrow, _safe_fetchval, account_health_summary, log, op_status,
     )
 
     items: list[dict] = []
@@ -671,7 +671,7 @@ async def attention_items(pool, uid: int) -> dict:
         try:
             from services.crm_promises import BROKEN_SQL
 
-            rows = await _safe_fetch(pool,
+            rows = await pool.fetch(
                 "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people, "
                 "       MAX(EXTRACT(EPOCH FROM (now() - p.due_at))/86400) AS days "
                 "  FROM crm_promises p "
@@ -699,7 +699,11 @@ async def attention_items(pool, uid: int) -> dict:
                     n,
                     {"label": "🤝 Открыть обещания", "screen": "promises"})
         except Exception:
-            log.warning("attention: promises_overdue", exc_info=True)
+            _mark_degraded()
+            log.warning("attention: promises_overdue unavailable")
+            add("promises_unavailable", "medium",
+                "Не удалось проверить обещания",
+                "Число не подтверждено. Обновите сводку.", 0)
 
     async def _blk14(add):
         # ── Просят то, чего нет ──────────────────────────────────────────────
@@ -745,7 +749,7 @@ async def attention_items(pool, uid: int) -> dict:
             tz = await crm_promises.owner_tz(pool, uid)
             day_from, day_to = crm_promises.day_bounds(
                 _dt_today.datetime.now(_dt_today.timezone.utc), tz)
-            rows = await _safe_fetch(pool,
+            rows = await pool.fetch(
                 "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people "
                 "  FROM crm_promises p "
                 "  WHERE p.owner_id=$1 AND p.status='open' "
@@ -761,7 +765,11 @@ async def attention_items(pool, uid: int) -> dict:
                     n,
                     {"label": "📅 Открыть сегодняшние", "screen": "promises_today"})
         except Exception:
-            log.warning("attention: promises_due_today", exc_info=True)
+            _mark_degraded()
+            log.warning("attention: promises_due_today unavailable")
+            add("promises_unavailable", "medium",
+                "Не удалось проверить обещания",
+                "Число не подтверждено. Обновите сводку.", 0)
 
     def _collector():
         got: list[dict] = []
@@ -779,7 +787,11 @@ async def attention_items(pool, uid: int) -> dict:
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
-        items.extend(got)
+        for item in got:
+            if item["kind"] == "promises_unavailable" and any(
+                    existing["kind"] == "promises_unavailable" for existing in items):
+                continue
+            items.append(item)
 
     _order = {"high": 0, "medium": 1, "info": 2}
     items.sort(key=lambda i: (_order.get(i["severity"], 3), -i["count"]))
