@@ -624,14 +624,19 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
     for r in bots:
         r["history"] = _as_list(r.get("history"))
     relay = await (_safe if want(SRC_RELAY) else _none)(pool,
-        """SELECT m.direction, m.text, m.created_at, s.bot_id, b.username AS bot_username
+        """SELECT m.direction, m.text, m.created_at, s.bot_id, b.username AS bot_username,
+                  s.first_name AS peer_name, s.username AS peer_username
              FROM relay_messages m
              JOIN relay_sessions s ON s.id = m.session_id
              JOIN managed_bots b ON b.bot_id = s.bot_id
             WHERE b.added_by=$1 AND s.user_id=$2
             ORDER BY m.created_at DESC LIMIT 200""", uid, pid)
     name = username = ""
-    for r in fleet + vault:
+    # Имя человека берём из ЛЮБОГО источника разговора, не только из флота и
+    # Хранилища: покупатель, который писал только релею бота, приходил в
+    # переписку безымянным, а заведённая из такого разговора карточка
+    # называлась бы «Без имени».
+    for r in fleet + vault + relay:
         name = name or (r.get("peer_name") or "")
         username = username or (r.get("peer_username") or "")
     cid = None

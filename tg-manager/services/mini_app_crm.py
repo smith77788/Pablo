@@ -110,6 +110,47 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(
                 exc, fallback="Не удалось отметить переписку прочитанной.")
 
+    async def inbox_make_contact(request: web.Request) -> web.Response:
+        """Завести клиента прямо из разговора: входящий покупатель — не гость.
+
+        Разговор без контакта в CRM был тупиком: написал покупатель, оператор
+        прочитал — и дальше ни карточки, ни воронки, ни обещаний, потому что
+        всё это ключуется по ``unified_contacts.id``. Завести человека можно
+        было только руками в хабе контактов, по id, который там не виден.
+
+        Имя и ник берутся из самого разговора на СЕРВЕРЕ: телу запроса здесь
+        верить нечему, это переписка, то есть данные. Запись идёт одной
+        общей дверью (``ensure_contact_by_telegram_id``), чтобы второй
+        набор правил не разошёлся с первым.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        pid = _peer(request)
+        if not pid:
+            return _err("Неверный собеседник", 400)
+        try:
+            from services.contacts_hub.repository import ensure_contact_by_telegram_id
+
+            data = await _ui.get_thread(pool, uid, pid, limit=1)
+            if data.get("contact_id"):
+                # Карточка уже есть — это не ошибка и не вторая карточка:
+                # возвращаем ту же, экран просто её откроет.
+                return _json_resp({"ok": True, "contact_id": data["contact_id"],
+                                   "created": False})
+            name = str(data.get("name") or "").strip()[:120]
+            nick = str(data.get("username") or "").strip().lstrip("@")[:32]
+            cid = await ensure_contact_by_telegram_id(
+                pool, int(uid), pid, username=nick or None,
+                display_name=name or None)
+            if not cid:
+                return _err("Не удалось завести клиента: попробуйте ещё раз", 502)
+            return _json_resp({"ok": True, "contact_id": str(cid), "created": True})
+        except Exception as exc:
+            log.exception("inbox_make_contact uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось завести клиента из разговора.")
+
     async def inbox_reply(request: web.Request) -> web.Response:
         """Ответить человеку через релей бота, которому он написал.
 
@@ -266,6 +307,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/inbox", inbox_list)
     app.router.add_get("/api/miniapp/inbox/{peer_user_id}", inbox_thread)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/read", inbox_read)
+    app.router.add_post("/api/miniapp/inbox/{peer_user_id}/contact", inbox_make_contact)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/reply", inbox_reply)
     app.router.add_get("/api/miniapp/money_funnel", money_funnel_get)
     app.router.add_post("/api/miniapp/money_funnel/spend", money_funnel_spend)
