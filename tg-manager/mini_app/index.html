@@ -686,7 +686,7 @@ body.wide .ib-row.on{background:var(--accent-soft)}
    .card и .lst она есть, у панелей, собранных инлайном, не было. Рамка —
    стандарт; инлайновая рамка, если задана, перебивает это правило сама. */
 div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
-.lst{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;margin:0 16px;box-shadow:var(--shadow)}
+.lst{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;margin:0 16px}
 /* Пустой список — это рамка с нулевой высотой, на экране серая полоска
    непонятно откуда. Пока в нём ничего нет, его не видно. */
 .lst:empty{display:none}
@@ -1188,8 +1188,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .sel-bar-link{color:var(--accent);cursor:pointer;font-weight:600}
 .sel-bar-acts{display:flex;gap:6px;flex-wrap:wrap}
 .sel-bar-acts .mini-btn{flex:1;min-width:calc(50% - 3px);text-align:center;padding:8px 6px}
-.acc-row.sel{background:rgba(var(--accent-rgb),.08)}
-.li.tap.sel{background:rgba(var(--accent-rgb),.08)}
+.acc-row.sel,.li.tap.sel{background:rgba(var(--accent-rgb),.08)}
 .acc-check{width:20px;height:20px;border-radius:6px;border:2px solid var(--hint);display:flex;align-items:center;justify-content:center;font-size:var(--fs-sm);color:var(--text);flex-shrink:0;margin-right:2px;transition:all .15s var(--spring)}
 .acc-check.on{background:var(--accent);border-color:var(--accent);box-shadow:0 0 8px rgba(var(--accent-rgb),.3)}
 
@@ -1236,10 +1235,9 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .mgmt-tile:active{border-color:var(--border-strong)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
-.mgmt-tile-ico{position:relative;font-size:21px;line-height:1;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;color:var(--c-teal)}
-.mgmt-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
+.mgmt-tile-ico,.qa-tile-ico{position:relative;font-size:21px;line-height:1;display:flex;align-items:center;justify-content:center;color:var(--c-teal)}
+.mgmt-tile-ico{width:46px;height:46px;border-radius:14px}
 .mgmt-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
-.mgmt-tile-ico>*:not(svg){position:relative;z-index:1}
 .mgmt-tile-lbl{font-size:var(--fs-xs);font-weight:600;color:var(--text);opacity:.9;line-height:1.22;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
 .mgmt-tile-val{font-size:var(--fs-xs);color:var(--accent);font-weight:700;min-height:12px;line-height:1;font-variant-numeric:tabular-nums}
 /* Слот значения есть у каждой плитки, но счётчик приходит далеко не всем:
@@ -1482,10 +1480,10 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .qa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:0 16px 4px}
 .qa-tile{background:var(--bg2);border-radius:var(--radius-lg);padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:transform .12s,opacity .12s;text-align:center}
 .qa-tile:active{opacity:.7}
-.qa-tile-ico{position:relative;font-size:21px;line-height:1;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:13px;margin:0 auto;color:var(--c-teal)}
-.qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
+.qa-tile-ico{width:44px;height:44px;border-radius:13px;margin:0 auto}
+.mgmt-tile-ico::after,.qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
-.qa-tile-ico>*:not(svg){position:relative;z-index:1}
+.mgmt-tile-ico>*:not(svg),.qa-tile-ico>*:not(svg){position:relative;z-index:1}
 .qa-tile-lbl{font-size:var(--fs-xs);font-weight:600;color:var(--hint);line-height:1.2;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
 /* Copilot «Что делать дальше» */
 .copilot-card{display:flex;align-items:flex-start;gap:11px;background:var(--bg2);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius-lg);padding:12px 12px 12px 13px;margin-bottom:8px;cursor:pointer;box-shadow:var(--shadow);transition:transform .12s,opacity .12s;position:relative}
