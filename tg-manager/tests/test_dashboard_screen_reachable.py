@@ -31,19 +31,12 @@ def _html() -> str:
         return f.read()
 
 
-def _js_func(name: str) -> str:
-    h = _html()
-    m = re.search(r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", h)
-    assert m, f"функция {name} в мини-аппе не найдена"
-    depth = 0
-    for j in range(m.end() - 1, len(h)):
-        if h[j] == "{":
-            depth += 1
-        elif h[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return h[m.start():j + 1]
-    raise AssertionError(f"не удалось найти конец функции {name}")
+from tests.miniapp_source import js_function as _js_func
+
+
+def _dashboard_source() -> str:
+    with open(os.path.join(ROOT, "mini_app", "screens", "dashboard.js"), encoding="utf-8") as f:
+        return f.read()
 
 
 def test_there_is_a_way_in():
@@ -63,7 +56,7 @@ def test_screen_reads_both_routes():
 
 def test_every_metric_reads_its_own_key():
     """У метрик разные поля в ответе; общий `value` вернул бы нули везде."""
-    h = _html()
+    h = _dashboard_source()
     m = re.search(r"const DASH_METRICS\s*=\s*\{(.*?)\n\};", h, re.S)
     assert m, "таблицы метрик нет"
     table = m.group(1)
@@ -79,7 +72,7 @@ def test_every_metric_reads_its_own_key():
 
 def test_source_of_numbers_is_named():
     """Цифра без источника — утверждение, которое нечем проверить."""
-    h = _html()
+    h = _dashboard_source()
     m = re.search(r"const DASH_METRICS\s*=\s*\{(.*?)\n\};", h, re.S)
     table = m.group(1)
     assert table.count("src:") == 4, "не у каждой метрики назван источник"
@@ -95,7 +88,7 @@ def test_empty_period_is_not_zero_and_error_is_not_empty():
 
 def test_owner_payments_are_not_called_revenue():
     """payments.user_id = владелец — это его расходы, не выручка."""
-    h = _html()
+    h = _html() + _dashboard_source()
     assert "revenue_30d_usd" not in h, (
         "на экран попала «выручка», которая на деле — платежи владельца")
 

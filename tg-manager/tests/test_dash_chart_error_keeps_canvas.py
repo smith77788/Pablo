@@ -10,10 +10,7 @@ from pathlib import Path
 HTML = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
 
 
-def _fn(name: str) -> str:
-    start = HTML.index(f"async function {name}(")
-    end = HTML.index("\n}\n", start)
-    return HTML[start:end]
+from tests.miniapp_source import js_function as _fn
 
 
 def test_wrapper_still_holds_canvas_and_empty_slot():
