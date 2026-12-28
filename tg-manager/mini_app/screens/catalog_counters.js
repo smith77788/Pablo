@@ -56,6 +56,12 @@ const CAT_CNT_VIEW = {
   // что-нибудь сейчас. Ноль просроченных при ждущих — тоже новость хорошая.
   promises: (c) => c.broken ? _catNum(c.broken) + ' просрочено'
     : (c.waiting ? _catNum(c.waiting) + ' ждут срока' : 'обещаний нет'),
+  // Беда важнее счёта: «34 аккаунта» не говорит, работает ли флот сейчас.
+  // Порядок строгий — потерянные, спамблок, пауза: первое не чинится само.
+  health: (c) => c.dead ? _catNum(c.dead) + ' потеряно'
+    : (c.spamblock ? _catNum(c.spamblock) + ' в спамблоке'
+      : (c.cooling ? _catNum(c.cooling) + ' на паузе'
+        : (c.total ? _catNum(c.total) + ' в порядке' : 'аккаунтов нет'))),
 };
 
 // id плитки по ключу. Имена исторические (часть «-cnt», часть «-val»), и
@@ -66,6 +72,7 @@ const CAT_CNT_IDS = {
   cloud: 'm-cloud-val', workflows: 'm-workflow-val',
   networks: 'm-netbuild-val', growth: 'm-growthhub-val',
   promises: 'm-promises-val',
+  health: 'm-health-val',
 };
 
 async function loadCatalogCounters(force) {
