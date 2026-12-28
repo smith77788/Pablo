@@ -513,11 +513,16 @@ function crmAct(op, a, b) {
       const p = await api(u + '?item=' + encodeURIComponent(item));
       // Три разных «никому не уйдёт»: нечем писать, никто не просил, или
       // товар уже закрыт. Один общий ответ на все три врал бы владельцу.
+      // Не «ещё трое», а кто именно: догонять их владельцу придётся руками
+      // из своего Telegram, и для этого нужны имена.
+      const lost = p.unreachable
+        ? '. Писать нечем (' + p.unreachable + '): ' + (p.unreachable_who || 'без имени')
+        : '';
       if (!p.recipients) return toast(p.unreachable
-        ? 'Писать нечем: эти клиенты не писали вашему боту'
+        ? 'Писать нечем: ' + (p.unreachable_who || 'эти клиенты не писали вашему боту')
         : 'Сообщить об этом товаре никто не просил');
       const text = await askPrompt('Сообщение для ' + p.recipients + ' — ждут «' + item + '»'
-        + (p.unreachable ? '. Ещё ' + p.unreachable + ' не писали боту' : ''), {multiline: true, value: p.draft});
+        + lost, {multiline: true, value: p.draft});
       if (!text || !text.trim()) return;
       let n = p.recipients;
       if (n > 1) { n = parseInt(await askPrompt('Сколько штук? Напишем первым по очереди', {value: String(n)}), 10); if (!(n > 0)) return; n = Math.min(n, p.recipients); }
