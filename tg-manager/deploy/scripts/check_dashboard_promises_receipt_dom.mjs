@@ -7,7 +7,10 @@ const browser=await (await chromiumOf()).launch(LAUNCH);
 const failures=[];
 try{
   for(const width of [320,390]){
-    const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    // serveSyntheticMiniApp stubs registration and aborts foreign requests.
+    // Playwright's extra serviceWorkers:block injects an unguarded getter into
+    // sandboxed widget iframes; keep the sandbox and the strict pageerror check.
+    const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true});
     try {
     let state='empty';
     const errors=[],writes=[];
