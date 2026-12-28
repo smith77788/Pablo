@@ -12,10 +12,11 @@ from aiohttp import web
 
 
 def setup_routes(app: web.Application, pool: Any) -> None:
+    from services import owner_reason
     from services.doclab import LabError, blocks, store
     from services.doclab import source as src
     from services.doclab import values as vl
-    from services.mini_app_api import _INTERNAL_ERROR, UploadTooLarge, _err, _get_uid, _json_resp, log, read_upload, read_upload_text
+    from services.mini_app_api import UploadTooLarge, _err, _get_uid, _json_resp, log, read_upload, read_upload_text
 
     Handler = Callable[[int, int, dict[str, Any], web.Request], Awaitable[Any]]
 
@@ -60,9 +61,9 @@ def setup_routes(app: web.Application, pool: Any) -> None:
                 return _err(str(e), 409)
             except LabError as e:
                 return _err(str(e), 400)
-            except Exception:
+            except Exception as exc:
                 log.exception("doclab %s uid=%s", fn.__name__, uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return owner_reason.response(exc)
         return _lab_route
 
     def _num(v: Any, what: str, zero: bool = False) -> int:
