@@ -725,7 +725,8 @@ async def attention_items(pool, uid: int) -> dict:
                        if waiting else
                        "Просили, но сообщить не просили: догонять их нечем."),
                     waiting or sum(int(g["n"]) for g in groups),
-                    {"label": "📇 Открыть клиентов", "screen": "contacts"})
+                    {"label": "🧾 Открыть желания",
+                     "screen": "wishes_waiting" if waiting else "wishes"})
         except Exception:
             log.warning("attention: wishes_waiting", exc_info=True)
 

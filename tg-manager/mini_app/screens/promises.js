@@ -66,9 +66,14 @@ async function promisesWho(who) {
   return loadPromises();
 }
 
-async function openPromises() {
+// tab: 'wishes' — сразу вкладка желаний, 'waiting' — она же с отбором тех,
+// кто просил сообщить. Так карточка из «Итогов» приводит туда, где дело, а
+// не на экран, где его ещё надо найти.
+async function openPromises(tab) {
   push('s-promises');
-  await loadPromises();
+  _PR_TAB = (tab === 'wishes' || tab === 'waiting') ? 'wishes' : 'promises';
+  _WSH_WAITING = (tab === 'waiting');
+  await (_PR_TAB === 'wishes' ? loadWishes() : loadPromises());
 }
 
 // Вкладки одного экрана, а не второй экран: обещания и ожидания — это один
