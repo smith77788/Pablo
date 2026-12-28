@@ -7,6 +7,7 @@
 // через esc(), как и имя клиента.
 
 let _PR_WHO = '';   // '', 'us' или 'client' — чей срез показан
+let _PR_DUE = false; // только срок на сегодня
 let _PR_TAB = 'promises';   // 'promises' или 'wishes' — что показываем
 let _WSH_WAITING = false;   // только те, кто сам просил сообщить
 
@@ -61,7 +62,12 @@ async function promiseSet(id, status) {
   return loadPromises();
 }
 
-async function promisesWho(who) {
+async function promisesToday() {
+  _PR_DUE = !_PR_DUE;
+  return loadPromises();
+}
+
+function promisesWho(who) {
   _PR_WHO = (_PR_WHO === who) ? '' : who;
   return loadPromises();
 }
@@ -213,18 +219,26 @@ async function loadPromises() {
     // склеенный по условию, нельзя сопоставить с ручкой — ни глазами, ни
     // храповиком tests/test_a_sent_filter_is_a_read_filter.py. Пустое значение
     // ручка понимает как «без среза».
-    const d = await api('/api/miniapp/promises?who=' + encodeURIComponent(_PR_WHO));
+    const d = await api('/api/miniapp/promises?who=' + encodeURIComponent(_PR_WHO)
+      + '&due=' + (_PR_DUE ? 'today' : 'all'));
     const items = d.items || [];
     const chips = _prTabs() + '<div style="padding:0 16px 8px">'
       + _prWhoChip('us', '🫱 Наши', _PR_WHO === 'us') + ' '
-      + _prWhoChip('client', '🫲 Клиентов', _PR_WHO === 'client')
+      + _prWhoChip('client', '🫲 Клиентов', _PR_WHO === 'client') + ' '
+      // Срок сегодня — единственные обещания, которые ещё можно сдержать:
+      // нарушенные уже нарушены, а до завтрашних есть день.
+      + '<span class="chip' + (_PR_DUE ? ' on' : '') + '" role="button" tabindex="0" '
+      + 'onclick="promisesToday()">📅 Сегодня' + (Number(d.today) > 0 ? ' · ' + num(d.today) : '') + '</span>'
       + '</div>';
     if (!items.length) {
       // Пусто под срезом и пусто вообще — разные вещи, и говорить об этом
       // надо разными словами: иначе «обещаний нет» прозвучит про всех.
       box.innerHTML = chips + empty('🤝',
-        _PR_WHO ? 'В этом срезе обещаний нет' : 'Обещаний пока нет',
-        _PR_WHO
+        _PR_DUE ? 'На сегодня сроков нет'
+          : (_PR_WHO ? 'В этом срезе обещаний нет' : 'Обещаний пока нет'),
+        _PR_DUE
+          ? 'Сегодня ничего не обещано. Нарушенные при этом могут лежать — снимите отбор.'
+          : _PR_WHO
           ? 'Снимите срез, чтобы увидеть остальные обещания.'
           : 'Обещания появляются сами: ИИ читает переписку и вылавливает «пришлём счёт до пятницы» или «оплачу в понедельник». Можно добавить и руками — в карточке клиента.');
       return;
