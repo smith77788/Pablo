@@ -114,8 +114,8 @@ def test_every_launch_with_preview_calls_a_route_that_supports_it():
     for route in allowed:
         parts = [re.escape(x) for x in re.split(r"\{[^}]+\}", route)]
         pats.append(re.compile(r".{0,80}?".join(parts) + r"['\"`]"))
-    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "mini_app").rglob("*.js")))
-    js += (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    from tests.miniapp_source import miniapp_everything
+    js = miniapp_everything()
     calls = re.findall(r"launchWithPreview\(\s*([^\n]{0,160})", js)
     calls = [c for c in calls if not c.startswith("path,")]   # само определение помощника
     assert calls, "launchWithPreview больше никто не зовёт"
