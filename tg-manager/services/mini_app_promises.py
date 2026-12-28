@@ -18,6 +18,7 @@
   текст обещания — это слова человека, то есть данные, и экран их экранирует.
 """
 import logging
+import re
 
 from aiohttp import web
 
@@ -37,6 +38,17 @@ def who_is_ours(who: str) -> bool:
     заплатил» и «мы не прислали счёт» требуют разных действий.
     """
     return str(who or "") == "us"
+
+
+def nick_of(row: dict) -> str | None:
+    """Ник клиента в Telegram — только если по нему и правда можно написать.
+
+    ЧИСТАЯ. Ссылка t.me работает лишь для ника из букв, цифр и подчёркиваний
+    длиной от 5; всё прочее («+79990000000», пустая строка, чужая ссылка) дало
+    бы кнопку, ведущую в никуда, а это хуже её отсутствия.
+    """
+    nick = str(row.get("username") or "").strip().lstrip("@")
+    return nick if re.fullmatch(r"[A-Za-z0-9_]{5,32}", nick) else None
 
 
 def name_of(row: dict) -> str:
@@ -137,6 +149,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "ours": who_is_ours(r["who"]),
                 "contact_id": str(r["contact_id"]) if r["contact_id"] else None,
                 "name": name_of(dict(r)),
+                "username": nick_of(dict(r)),
                 "overdue_days": overdue_days(r["due_at"], now) if view["broken"] else None,
             })
         broken = [i for i in items if i["broken"]]
@@ -239,6 +252,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "quote": r["quote"],
                 "contact_id": str(r["contact_id"]) if r["contact_id"] else None,
                 "name": name_of(dict(r)),
+                "username": nick_of(dict(r)),
             })
         return _json_resp({
             "items": items,
