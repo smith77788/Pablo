@@ -301,13 +301,22 @@ async function loadPromises() {
           : 'Обещания появляются сами: ИИ читает переписку и вылавливает «пришлём счёт до пятницы» или «оплачу в понедельник». Можно добавить и руками — в карточке клиента.');
       return;
     }
+    // Как мы держим слово. Мера честная ровно настолько, насколько честны
+    // отметки: «сделано» ставит владелец, и экран об этом прямо говорит.
+    const kept = Number(d.kept_in_time) + Number(d.kept_late);
+    const word = kept
+      ? '<div style="margin:0 16px 8px;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:var(--fs-sm)">'
+        + '🤞 Держим слово: ' + num(d.kept_in_time) + ' из ' + num(kept) + ' в срок'
+        + (Number(d.kept_late) ? ', ' + num(d.kept_late) + ' с опозданием' : '')
+        + ' за ' + num(d.recent_days) + ' дн. Считаем по вашим отметкам «Сделано».</div>'
+      : '';
     const head = d.broken
       ? '<div style="margin:0 16px 8px;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:var(--fs-sm)">'
         + '🔥 Просрочено: ' + num(d.broken) + (d.broken_ours ? ', из них наших ' + num(d.broken_ours) : '')
         + '. Клиенту отсюда ничего не уходит: напомнить или снять обещание можете только вы.</div>'
       : '';
     const tail = _prPager(d, 'promisesPage');
-    box.innerHTML = chips + head
+    box.innerHTML = chips + word + head
       + items.map(function (p) { return _prRow(p); }).join('')
       + tail;
   } catch (e) {
