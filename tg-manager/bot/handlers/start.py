@@ -351,6 +351,14 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
 
+    if message.chat.type == "private":
+        # Каналы, куда бота добавили до первого /start: их кнопок человек ещё не видел.
+        try:
+            from bot.handlers.channel_checkup import announce_pending
+            await announce_pending(message, pool)
+        except Exception:
+            log_exc_swallow(log, "Не удалось показать каналы, добавленные до запуска бота")
+
     if is_workspace_start(start_param):
         from bot.handlers.inline_workspace import open_workspace
         await open_workspace(message, start_param, pool)

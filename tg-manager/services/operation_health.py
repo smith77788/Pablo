@@ -84,7 +84,7 @@ SELECT op_type, LEFT({_REASON}, 160) AS error, COUNT(*)::int AS n
 # («Добавлено 1 из 2…»), а не причина. Причина живёт в строках журнала: код
 # итога цели (сохранённый или выведенный, outcome_codes.sql_outcome). Успех,
 # «уже в чате» и пропуски — не сбой.
-_NOT_A_FAILURE = ("ok", "already_member", "skipped_dedup", "skipped_opt_out")
+_NOT_A_FAILURE = ("ok", "already_member", "join_requested", "skipped_dedup", "skipped_opt_out")
 TARGET_REASONS_SQL = f"""
 SELECT q.op_type, {_outcomes.sql_outcome("l.")} AS code, COUNT(*)::int AS n
   FROM operation_log l

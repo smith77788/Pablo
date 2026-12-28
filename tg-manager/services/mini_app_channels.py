@@ -1206,7 +1206,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def channels_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными каналами.
-        body: {op: post|title|about|username|promote|delete|clear|leave,
+        body: {op: post|title|about|username|welcome|welcome_off|promote|delete|clear|leave,
                channel_ids: [..], value?/text?/confirm?/clear_limit?}"""
         uid = _get_uid(request)
         if not uid:
@@ -1279,6 +1279,26 @@ def setup_routes(app: web.Application, pool) -> None:
                     total_items=n, label=f"Публикация в каналы: {n}")
                 return _json_resp(
                     {"ok": True, "op_id": op_id, "op_ids": [op_id], "count": n})
+            if op in ("welcome", "welcome_off"):
+                # Родное «Приветствие» Telegram: ставит аккаунт канала
+                # (services/channel_welcome.py), текст — как ввёл владелец.
+                from services import channel_welcome as _cw
+                value = ""
+                if op == "welcome":
+                    value = str(body.get("text") or "").strip()
+                    _html_ok, werr = _cw.prepare(value)
+                    if werr:
+                        return _err(werr, 400)
+                pairs = [{"channel_id": int(c["channel_id"]), "acc_id": int(c["acc_id"]),
+                          "title": c.get("title") or "",
+                          "access_hash": int(c.get("access_hash") or 0),
+                          "username": c.get("username") or ""} for c in chans]
+                op_id = await _obus.submit(
+                    pool, uid, "bulk_chan_exec",
+                    {"op": "chan_welcome" if op == "welcome" else "chan_welcome_off",
+                     "value": value, "channel_acc_pairs": pairs},
+                    total_items=n, label=f"Приветствие каналов: {n}")
+                return _json_resp({"ok": True, "op_id": op_id, "count": n})
             if channel_manage_worker_op(op):
                 return await _submit_channel_manage(uid, op, chans, body)
             if op == "promote":
@@ -1300,6 +1320,32 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("channels_mass uid=%d op=%s", uid, op)
             return _owner_reason.response(exc)
+
+    async def channels_welcome(request: web.Request) -> web.Response:
+        """Каналы для редактора приветствия: все с аккаунтом, роль и 👋."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import channel_welcome as _cw
+        rows = await _safe_fetch(pool,
+            "SELECT channel_id, title, username, type, is_admin, is_creator FROM managed_channels "
+            "WHERE owner_id=$1 AND acc_id IS NOT NULL ORDER BY lower(coalesce(title,'')), channel_id",
+            uid)
+        try:
+            states = await _cw.states(pool, uid)
+        except Exception:
+            log.warning("channels_welcome: состояние не прочитано uid=%s", uid, exc_info=True)
+            states = {}
+        items = []
+        for r in rows or ():
+            st = states.get(int(r["channel_id"])) or {}
+            items.append({"channel_id": int(r["channel_id"]),
+                          "channel_id_text": str(r["channel_id"]),
+                          "title": r.get("title") or "", "username": r.get("username") or "",
+                          "type": r.get("type") or "", "role": managed_channel_role(r),
+                          "welcome_on": bool(st.get("on")), "welcome_text": st.get("text") or ""})
+        return _json_resp({"items": items, "total": len(items),
+                           "supported": _cw.ephemeral_api() is not None})
 
     async def channel_add(request: web.Request) -> web.Response:
         """Вступить в существующий канал/группу по ссылке и добавить в управление."""
@@ -1930,6 +1976,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channels/description_plan/{plan_id}/save", channel_description_plan_save)
     app.router.add_post("/api/miniapp/channels/description_plan/{plan_id}/probe", channel_description_plan_probe)
     app.router.add_post("/api/miniapp/channels/mass", channels_mass)
+    app.router.add_get("/api/miniapp/channels/welcome", channels_welcome)
     app.router.add_post("/api/miniapp/channels/bulk_delete", channels_bulk_delete)
     app.router.add_delete("/api/miniapp/channel/{ch_id}", channel_remove)
     app.router.add_post("/api/miniapp/channel/{ch_id}/manage", channel_manage)

@@ -1387,6 +1387,8 @@ _CHAN_EXEC_OPS = {
     "chan_about": "📄 Описание",
     "chan_title": "📛 Название",
     "chan_avatar": "🖼 Аватар",
+    "chan_welcome": "👋 Приветствие",
+    "chan_welcome_off": "👋 Приветствие выключено",
     "chan_delete": "💥 Удаление каналов в Telegram",
     "chan_clear": "🧹 Очистка постов",
     "chan_leave": "🚪 Выход из каналов",
@@ -1743,6 +1745,34 @@ async def _exec_bulk_chan_exec(
                             err_list.append(
                                 f"❌ {chan_title}: "
                                 f"{_html.escape(_w.redact_secrets(_perr)[:60])}")
+
+                elif op in ("chan_welcome", "chan_welcome_off"):
+                    # Родное приветствие Telegram (services/channel_welcome.py).
+                    # Спинтакс — свой вариант на канал, как у постов.
+                    from services import channel_welcome as _cw
+                    _kw = {"acc": acc, "access_hash": _pair_hash, "username": _pair_uname}
+                    if op == "chan_welcome":
+                        from services.dm_engine import expand_spintax as _spin
+                        _html_text, _werr = _cw.prepare(_spin(value))
+                        if not _werr:
+                            _werr = await _cw.set_welcome(
+                                acc["session_str"], ch_id, _html_text, **_kw)
+                    else:
+                        _werr = await _cw.clear_welcome(acc["session_str"], ch_id, **_kw)
+                    if _werr:
+                        err_list.append(f"❌ {chan_title}: {_html.escape(_w.redact_secrets(_werr)[:120])}")
+                    else:
+                        ok_list.append(f"✅ {chan_title}")
+                        try:
+                            await _cw.save_state(pool, owner_id, ch_id,
+                                                 value if op == "chan_welcome" else None)
+                        except Exception as e:
+                            _w.log_exc_swallow(_w.log, f"bulk_chan_exec: welcome state ch={ch_id}: {e}")
+                    if _werr == _cw.NEED_UPDATE:
+                        # Без новой схемы Telegram ни один канал не выйдет —
+                        # не гоняем аккаунты впустую по остальным.
+                        return {"status": "failed", "ok": prior_ok + len(ok_list),
+                                "fail": len(err_list), "summary": _werr}
 
                 elif op in ("chan_delete", "chan_clear", "chan_leave"):
                     ok, line = await _w._chan_destructive_step(

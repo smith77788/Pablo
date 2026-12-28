@@ -188,6 +188,7 @@ for (const width of [320,390,430]) {
     await press('#s-lab-draft','Сохранить черновик');
     assert.equal(s.writes.at(-1)[0],'lab/outage','без даты план не отправляется');
     await p.fill('#lab-after','2027-01-10T10:00');
+    await p.selectOption('#lab-ref','1');
     await p.fill('#lab-step','2');
     await fits();
     await press('#s-lab-draft','Сохранить черновик');
@@ -273,5 +274,131 @@ for (const width of [320,390]) test(width+'px passport receipt must match select
   }
   assert.deepEqual(s.writes,[]);
   assert.equal(s.reads.filter(r=>r[0]==='resources/channel/1').length,8);
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px: ручной план в контенте Фермы сначала показывается, затем сохраняется',async t=>{
+  const {p,s,press,fits,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-text').waitFor();
+  await p.fill('#lab-text','Первый текст\n---\nВторой текст');
+  await p.fill('#lab-after','2027-01-10T10:00');
+  await p.fill('#lab-step','2');
+  assert.equal(await p.inputValue('#lab-ref'),'','ресурс не выбирается за владельца');
+  await press('#s-lab-draft','Сохранить черновик');
+  assert.deepEqual(s.writes,[]);
+  await p.selectOption('#lab-ref','2');
+  for (const bad of ['Первый текст\n---\n \n---\nВторой текст','Один текст\n---\nОдин текст']) {
+    await p.fill('#lab-text',bad);
+    await p.locator('#lab-plan',{hasText:'Проверьте план'}).waitFor();
+    await press('#s-lab-draft','Сохранить черновик');
+    assert.deepEqual(s.writes,[],'некорректный план не отправляется');
+  }
+  await p.fill('#lab-text','Первый текст\n---\nВторой текст\n---\nТретий текст');
+  await p.fill('#lab-step','31');
+  await p.locator('#lab-plan',{hasText:'Проверьте план'}).waitFor();
+  await press('#s-lab-draft','Сохранить черновик');
+  assert.deepEqual(s.writes,[]);
+  await p.fill('#lab-step','2');
+  const plan=p.locator('#lab-plan');
+  await plan.filter({hasText:'3 черновиков · 4 дн.'}).waitFor();
+  assert.match(await plan.innerText(),/2027-01-10T10:00/);
+  assert.match(await plan.innerText(),/2027-01-14T10:00/);
+  assert.match(await p.locator('#s-lab-draft').innerText(),/не расписание Telegram/);
+  assert.deepEqual(s.writes,[],'ввод и предпросмотр не создают черновики');
+  await p.fill('#lab-step','3');
+  await plan.filter({hasText:'3 черновиков · 6 дн.'}).waitFor();
+  assert.match(await plan.innerText(),/2027-01-16T10:00/);
+  await fits();
+  await press('#s-lab-draft','Сохранить черновик');
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  assert.equal(s.writes.length,1);
+  const [route,body]=s.writes[0];
+  assert.equal(route,'drafts/plan');
+  assert.deepEqual(body,{ref:'2',bodies:['Первый текст','Второй текст','Третий текст'],start:await p.evaluate(()=>new Date('2027-01-10T10:00').toISOString()),every_days:3});
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px: запоздалое сохранение не уничтожает новый ручной план',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-text').waitFor();
+  await p.selectOption('#lab-ref','1');
+  await p.fill('#lab-text','Старый первый\n---\nСтарый второй');
+  await p.fill('#lab-after','2027-01-10T10:00');
+  let arrive,release;
+  const sent=new Promise(resolve=>{arrive=resolve;}), held=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/drafts/plan',async route=>{
+    const reply=s.api(new URL(route.request().url()),route.request());
+    if(s.writes.length===1){arrive();await held;}
+    await route.fulfill({json:reply});
+  });
+  await p.evaluate(()=>{const real=toast;window.planToasts=[];toast=(msg,...args)=>{planToasts.push(String(msg));return real(msg,...args);};});
+  await press('#s-lab-draft','Сохранить черновик');
+  await sent;
+  assert.equal(s.writes.length,1);
+  await p.evaluate(()=>back());
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ref').waitFor();
+  await p.selectOption('#lab-ref','2');
+  const body='Новый первый\n---\nНовый второй';
+  await p.fill('#lab-text',body);
+  await p.fill('#lab-after','2027-02-10T10:00');
+  await p.fill('#lab-step','3');
+  await press('#s-lab-draft','Сохранить черновик');
+  assert.equal(s.writes.length,1,'старый pending POST сохраняет блокировку');
+  release();
+  await p.waitForFunction(()=>!document.getElementById('s-lab-draft-body')?.dataset.busy);
+  assert.equal(await p.evaluate(()=>STACK.at(-1)),'s-lab-draft','старый receipt не возвращает новый экран назад');
+  assert.equal(await p.inputValue('#lab-text'),body);
+  assert.equal(await p.inputValue('#lab-ref'),'2');
+  assert.equal(await p.inputValue('#lab-step'),'3');
+  assert.deepEqual(await p.evaluate(()=>planToasts.filter(x=>x.includes('План создан'))),[]);
+  await press('#s-lab-draft','Сохранить черновик');
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  assert.equal(s.writes.length,2);
+  assert.deepEqual(s.writes[1][1].bodies,['Новый первый','Новый второй']);
+  assert.equal(s.writes[1][1].ref,'2');
+  assert.equal(await p.evaluate(()=>planToasts.filter(x=>x.includes('План создан')).length),1);
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px: запись паспорта сохраняет ошибку, старый scope не получает успех',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourcePassport('farm','1'));
+  await p.locator('#rl-set-topic').waitFor();
+  await press('#rl-set-topic','Изменить');
+  await p.fill('#rl-value','Черновая настройка');
+  let arrive,release;
+  const sent=new Promise(resolve=>{arrive=resolve;}), held=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/resources/farm/1/settings',async route=>{
+    if(s.writes.length===0) {
+      s.writes.push(['resources/farm/1/settings',route.request().postDataJSON()]);
+      return route.fulfill({json:{ok:false}});
+    }
+    const reply=s.api(new URL(route.request().url()),route.request());
+    arrive();await held;
+    await route.fulfill({json:reply});
+  });
+  await p.evaluate(()=>{const real=toast;window.receiptToasts=[];toast=(msg,...args)=>{receiptToasts.push(String(msg));return real(msg,...args);};});
+  await press('#rl-set-topic','Сохранить');
+  await p.waitForFunction(()=>receiptToasts.some(x=>x.includes('Результат не подтверждён')));
+  assert.equal(await p.inputValue('#rl-value'),'Черновая настройка');
+  assert.equal(s.writes.length,1);
+  await p.fill('#rl-value','Другая настройка');
+  await press('#rl-set-topic','Сохранить');
+  await sent;
+  const before=await p.evaluate(()=>[...receiptToasts]);
+  await p.evaluate(()=>{TK='fixture-other-owner';});
+  release();
+  await p.waitForFunction(()=>!document.getElementById('s-rl-card-body')?.dataset.busy);
+  assert.deepEqual(await p.evaluate(()=>receiptToasts),before);
+  assert.equal(await p.inputValue('#rl-value'),'Другая настройка');
+  assert.equal(s.writes.length,2);
   await clean();
 });

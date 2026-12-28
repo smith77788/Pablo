@@ -230,5 +230,35 @@ async def bot_in_channel(event: ChatMemberUpdated, bot: Bot, pool) -> None:
                                      can_invite=bool(getattr(new, "can_invite_users", False))),
             parse_mode=None, reply_markup=act.channel_actions(chat, channel_id))
     except Exception:
-        # Человек мог не запускать бота: тогда писать ему нельзя, доступ всё равно сохранён.
+        # Человек мог не запускать бота: тогда писать ему нельзя, доступ всё равно
+        # сохранён, а кнопки канала покажет его первый /start (announce_pending).
         log.info("channel_checkup: сообщение о канале %s не доставлено", channel_id, exc_info=True)
+        return
+    await va_bot_door.mark_announced(pool, user.id, channel_id)
+
+
+async def announce_pending(message, pool) -> int:
+    """/start: каналы, куда бота добавили до первого запуска, — с их кнопками.
+
+    Без этого человек, добавивший бота в канал по ссылке «выбрать канал» раньше,
+    чем нажал «Запустить», так и не узнавал, что канал подключён, и не видел
+    «Веди канал сам» (прод 27.12.2026: «bot can't initiate conversation»)."""
+    from types import SimpleNamespace
+
+    from bot.handlers import chat_guard_activation as act
+    from services import guard_welcome as gw
+
+    uid = message.from_user.id
+    sent = 0
+    for ch in await va_bot_door.unannounced(pool, uid):
+        chat = SimpleNamespace(id=va_bot_door.chat_id_of(ch["channel_id"]),
+                               username=ch["username"] or None, title=ch["title"])
+        # Про право приглашать здесь ничего не знаем — только первые два абзаца.
+        note = "\n\n".join(gw.channel_note(ch["title"], can_post=True,
+                                            can_invite=True).split("\n\n")[:2])
+        await message.answer(note,
+                             parse_mode=None,
+                             reply_markup=act.channel_actions(chat, ch["channel_id"]))
+        await va_bot_door.mark_announced(pool, uid, ch["channel_id"])
+        sent += 1
+    return sent

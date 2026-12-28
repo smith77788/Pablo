@@ -136,7 +136,8 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
     // Подтверждения и обновление карточки остаются в штатных обработчиках.
     if (item.acc_id && (item.role === 'owner' || item.role === 'admin')) {
       management.push(['Подготовить публикацию', () => openChPostModal(id)],
-        ['Изменить название или описание', () => openChanEdit(id)]);
+        ['Изменить название или описание', () => openChanEdit(id)],
+        ['Изменить приветствие', () => openChWelcome([id])]);
     }
     if (Number.isSafeInteger(Number(id)) && item.acc_id) {
       if (item.role === 'owner') {
@@ -206,6 +207,7 @@ function openSelectedResourceActions(type, trigger) {
       ['Публикации и настройки', [
         ['Изменить название', guarded(() => openChMass('title'))],
         ['Изменить описание', guarded(() => openChMass('about'))],
+        ['Изменить приветствие', guarded(() => openChWelcome(ids))],
         ...(ids.length === 1 ? [['Изменить @имя', guarded(() => openChMass('username'))]] : []),
         ['Назначить администраторов', guarded(() => runChMass('promote'))],
         ['Настроить автопостинг', guarded(() => openChAutopost(ids))],
