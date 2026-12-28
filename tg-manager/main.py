@@ -72,6 +72,7 @@ from bot.handlers import net_broadcast as net_bc_handler
 from bot.handlers import network_bulk as net_bulk_handler
 from bot.handlers import ranking as ranking_handler
 from bot.handlers import accounts as accounts_handler
+from bot.handlers import keep_online as keep_online_handler
 from bot.handlers import referral as referral_handler
 from bot.handlers import channel_ops as channel_ops_handler
 from bot.handlers import admin as admin_handler
@@ -602,6 +603,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.callback_query.middleware(OwnerZoneMiddleware())
 
     dp.include_router(notify_channel_handler.router)
+    # Пульт «Модератора чатов» в личке: ввод приветствия и стоп-слов держит
+    # состояние FSM — рано, чтобы общий текстовый обработчик не перехватил ввод.
+    from bot.handlers import chat_guard_remote as chat_guard_remote_handler
+    dp.include_router(chat_guard_remote_handler.router)
     # Темы уведомлений: /topics и ссылка «добавить бота» в группу. Рано: /start
     # с параметром topics в группе должен дойти сюда раньше общего /start.
     from bot.handlers import notify_topics_setup as notify_topics_handler
@@ -620,12 +625,129 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
     dp.include_router(inline_crm_handler.router)
+    from bot.handlers import sales_group_card as sales_group_card_handler
+    dp.include_router(sales_group_card_handler.router)
+    from bot.handlers import sales_shop as sales_shop_handler
+    dp.include_router(sales_shop_handler.router)
+    from bot.handlers import sales_forgotten as sales_forgotten_handler
+    dp.include_router(sales_forgotten_handler.router)
+    from bot.handlers import pay_check as pay_check_handler
+    dp.include_router(pay_check_handler.router)
+    from bot.handlers import sales_secret as sales_secret_handler
+    dp.include_router(sales_secret_handler.router)
     # Вопрос-приглашение сообщества: ссылка /start cbq_<токен> раньше общего /start.
     from bot.handlers import community_live_handler
     dp.include_router(community_live_handler.guest_router)
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)
+    # Проверка продавца пересылкой: /seller и ?start=seller. Держит состояние
+    # ожидания пересылки — раньше общих обработчиков текста.
+    from bot.handlers import seller_check as seller_check_handler
+    dp.include_router(seller_check_handler.router)
+    # Покупки из любого чата: гостевые сообщения главного бота.
+    from bot.handlers import net_search as net_search_handler
+    dp.include_router(net_search_handler.router)
+    # Все заказы покупателя у продавцов сети: /myorders и ?start=orders.
+    from bot.handlers import buyer_orders as buyer_orders_handler
+    dp.include_router(buyer_orders_handler.router)
+    # Поручение покупателя: /errand, /errands и ?start=errand. Держит состояние
+    # ожидания текста — раньше общих обработчиков текста.
+    from bot.handlers import buyer_errand as buyer_errand_handler
+    dp.include_router(buyer_errand_handler.router)
+    # Общий список покупок семьи: /list, /add и «+ молоко» в группе.
+    from bot.handlers import family_list as family_list_handler
+    dp.include_router(family_list_handler.router)
+    # Каталог по фото полки: /shelf, фото витрины и цены голосом.
+    from bot.handlers import shelf_catalog as shelf_catalog_handler
+    dp.include_router(shelf_catalog_handler.router)
+    # Ответ на чужое предложение: /rival — разбор скриншота конкурента.
+    from bot.handlers import rival_offer as rival_offer_handler
+    dp.include_router(rival_offer_handler.router)
+    # Самые дорогие минуты: очередь ожидающих диалогов по сгорающим деньгам
+    # (services/money_queue).
+    from bot.handlers import money_queue as money_queue_handler
+    dp.include_router(money_queue_handler.router)
+    # Подготовленное второе касание: карточки владельцу, отправляет человек
+    # (services/second_touch).
+    from bot.handlers import second_touch as second_touch_handler
+    dp.include_router(second_touch_handler.router)
+    # Голос клиента в работу: кнопки карточки с расшифровкой
+    # (services/voice_to_work).
+    from bot.handlers import voice_to_work as voice_to_work_handler
+    dp.include_router(voice_to_work_handler.router)
+    # Нагрузка смены: /shift — сколько у кого диалогов (services/shift_load).
+    from bot.handlers import shift_load as shift_load_handler
+    dp.include_router(shift_load_handler.router)
+    # Три ответа под пальцем: кнопки готовых ответов (services/quick_replies).
+    from bot.handlers import quick_replies as quick_replies_handler
+    dp.include_router(quick_replies_handler.router)
+    # Лучшие ответы: /best — ответы, после которых купили (services/best_answers).
+    from bot.handlers import best_answers as best_answers_handler
+    dp.include_router(best_answers_handler.router)
+    # Настройка словами: /rules — правило маршрутизации (services/word_rules).
+    from bot.handlers import word_rules as word_rules_handler
+    dp.include_router(word_rules_handler.router)
+    # Песочница изменений: /sandbox — правка сначала на прошлом (services/sandbox).
+    from bot.handlers import sandbox as sandbox_handler
+    dp.include_router(sandbox_handler.router)
+    # Переезд с другой CRM: /move — выгрузка сделок (services/crm_import).
+    from bot.handlers import crm_import as crm_import_handler
+    dp.include_router(crm_import_handler.router)
+    # Сторож подключений: /links — связи, от которых зависит ответ (services/link_watch).
+    from bot.handlers import link_watch as link_watch_handler
+    dp.include_router(link_watch_handler.router)
+    # Журнал доступа к клиенту: /access — кто открывал карточки
+    # (services/client_access_log).
+    from bot.handlers import client_access_log as client_access_handler
+    dp.include_router(client_access_handler.router)
+    # Сторож от увода клиентов: /leaks — чужие контакты в ответах
+    # (services/leak_guard).
+    from bot.handlers import leak_guard as leak_guard_handler
+    dp.include_router(leak_guard_handler.router)
+    # Карта потерь по часам: /hours — где неделя теряет заказы
+    # (services/hour_map).
+    from bot.handlers import hour_map as hour_map_handler
+    dp.include_router(hour_map_handler.router)
+    # Смена по прогнозу: /plan — расписание смен из прогноза диалогов
+    # (services/shift_plan).
+    from bot.handlers import shift_plan as shift_plan_handler
+    dp.include_router(shift_plan_handler.router)
+    # Цена ошибки ИИ: /aicost — что стоила бы пойманная ошибка (services/ai_cost).
+    from bot.handlers import ai_cost as ai_cost_handler
+    dp.include_router(ai_cost_handler.router)
+    # Цена живого покупателя: /buyer — цепочка по ссылкам кампаний
+    # (services/live_buyer).
+    from bot.handlers import live_buyer as live_buyer_handler
+    dp.include_router(live_buyer_handler.router)
+    # Вердикт по источнику: /verdict — доливать или остановить
+    # (services/source_verdict).
+    from bot.handlers import source_verdict as source_verdict_handler
+    dp.include_router(source_verdict_handler.router)
+    # Продажи обратно в рекламу: /adpost — отчёт рекламщику
+    # (services/ad_conversions).
+    from bot.handlers import ad_conversions as ad_conversions_handler
+    dp.include_router(ad_conversions_handler.router)
+    # Реклама из слов покупателей: /adwords — объявления из настоящих фраз
+    # (services/ad_words).
+    from bot.handlers import ad_words as ad_words_handler
+    dp.include_router(ad_words_handler.router)
+    # Утренний голос владельца: /morning — спросил голосом, получил цифры
+    # (services/owner_voice).
+    from bot.handlers import owner_voice as owner_voice_handler
+    dp.include_router(owner_voice_handler.router)
+    # Личный закупщик покупателя: /buy — обход опубликованных витрин
+    # (services/buyer_agent).
+    from bot.handlers import buyer_agent as buyer_agent_handler
+    dp.include_router(buyer_agent_handler.router)
+    # Торговый квартал: /quarter — сосед с товаром, которого нет у вас
+    # (services/trade_quarter).
+    from bot.handlers import trade_quarter as trade_quarter_handler
+    dp.include_router(trade_quarter_handler.router)
+    # Оплата авторам за продажу: /authors — кто из авторов принёс продажи
+    # (services/author_payouts).
+    from bot.handlers import author_payouts as author_payouts_handler
+    dp.include_router(author_payouts_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -687,6 +809,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     from bot.handlers import budget_radar as budget_radar_handler
     dp.include_router(budget_radar_handler.router)
     dp.include_router(accounts_handler.router)
+    dp.include_router(keep_online_handler.router)
     dp.include_router(referral_handler.router)
     dp.include_router(channel_ops_handler.router)
     dp.include_router(health_handler.router)
@@ -700,6 +823,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # чтобы системные сообщения/команды модерации обрабатывались первыми; когда
     # чат не под охраной, хендлер поднимает SkipHandler и апдейт идёт дальше.
     dp.include_router(chat_guard_handler.router)
+    # Кнопки поста «Модератор активирован» (GuardCb wset/wpanel/wrights).
+    from bot.handlers import chat_guard_activation as chat_guard_activation_handler
+    dp.include_router(chat_guard_activation_handler.router)
     # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     # Ядро сообщества — раньше общих команд и заявок: чего не обслуживает, отдаёт дальше.
@@ -707,6 +833,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(community_core_handler.router)
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
+    # Кнопки-действия под приветствием сообщества («Мой профиль», «Найти…»).
+    from bot.handlers import community_welcome_actions as community_welcome_actions_handler
+    dp.include_router(community_welcome_actions_handler.router)
     dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
@@ -935,16 +1064,13 @@ async def main() -> None:
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
     try:
+        from services.ai_keys import PROVIDERS as _AI_KEY_PROVIDERS
         from services.ai_providers import set_ai_keys, configured_providers
         from services.token_vault import decrypt_token
         _ai_map = {}
-        for _env_name, _skey in (
-            ("OPENAI_API_KEY", "ai_openai_key"),
-            ("ANTHROPIC_API_KEY", "ai_anthropic_key"),
-            ("OPENROUTER_API_KEY", "ai_openrouter_key"),
-            ("GROQ_API_KEY", "ai_groq_key"),
-            ("GEMINI_API_KEY", "ai_gemini_key"),
-        ):
+        # Тот же список, что в мини-аппе: ключ нового провайдера, заданный там,
+        # подхватывается и после рестарта.
+        for _pid, _label, _skey, _env_name in _AI_KEY_PROVIDERS:
             _val = await _db.get_platform_setting(pool, _skey, "")
             if _val:
                 _ai_map[_env_name] = decrypt_token(_val)  # хранится зашифрованным
@@ -1429,6 +1555,8 @@ async def main() -> None:
     _allowed_updates = [
         "message", "callback_query", "inline_query",
         "chosen_inline_result", "pre_checkout_query",
+        # Покупки из любого чата: упоминание главного бота в чате, где его нет.
+        "guest_message",
         # «Хранилище» (Echo Vault): без этих типов Telegram НЕ доставит
         # business-апдейты и архив останется пустым.
         "business_connection", "business_message",
@@ -1605,6 +1733,38 @@ async def main() -> None:
         # Гарантия ответа: клиент ждёт дольше срока → напоминание (services/crm_reply_timer).
         from services import crm_reply_timer as _crm_reply_timer
         _spawn(_resilient("crm_reply_timer", _crm_reply_timer.run, pool, bot))
+        # Поручение покупателя: сеть сама ищет и пишет тому, кто просил
+        # (services/buyer_errand).
+        from services import buyer_errand as _buyer_errand
+        _spawn(_resilient("buyer_errand", _buyer_errand.run, pool, bot))
+        # Общий список покупок: к пунктам сами подбираются продавцы сети
+        # (services/family_list).
+        from services import family_list as _family_list
+        _spawn(_resilient("family_list", _family_list.run, pool, bot))
+        # Карта спроса сети: новым продавцам — что искали и не нашли
+        # (services/demand_map).
+        from services import demand_map as _demand_map
+        _spawn(_resilient("demand_map", _demand_map.run, pool, bot))
+        # Вечерняя распродажа остатков: предложение тем, кто сам искал
+        # (services/evening_sale).
+        from services import evening_sale as _evening_sale
+        _spawn(_resilient("evening_sale", _evening_sale.run, pool, bot))
+        # Самые дорогие минуты: напоминание владельцу о ждущем клиенте
+        # (services/money_queue).
+        from services import money_queue as _money_queue
+        _spawn(_resilient("money_queue", _money_queue.run, pool, bot))
+        # Подготовленное второе касание: раскладывает карточки владельцу
+        # (services/second_touch).
+        from services import second_touch as _second_touch
+        _spawn(_resilient("second_touch", _second_touch.run, pool, bot))
+        # Сторож подключений: порванная связь находится до того, как клиент
+        # останется без ответа (services/link_watch).
+        from services import link_watch as _link_watch
+        _spawn(_resilient("link_watch", _link_watch.run, pool, bot))
+        # Продажи обратно в рекламу: только тем, кто задал адрес отчёта
+        # (services/ad_conversions).
+        from services import ad_conversions as _ad_conversions
+        _spawn(_resilient("ad_conversions", _ad_conversions.run, pool, bot))
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
@@ -1631,6 +1791,10 @@ async def main() -> None:
             _resilient("shadowban_monitor", shadowban_monitor.run, pool, bot)
         )
         _spawn(_resilient("op_worker", op_worker.run, pool, bot))
+        # «Держать в сети» по режимам владельца — в том же процессе, что и
+        # op_worker: общее подключение аккаунта живёт в процессе.
+        from services import keep_online as _keep_online
+        _spawn(_resilient("keep_online", _keep_online.run, pool, bot))
         _spawn(
             _resilient("behavioral_engine", behavioral_engine.run, pool, bot)
         )

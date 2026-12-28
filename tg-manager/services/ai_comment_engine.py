@@ -98,7 +98,8 @@ async def generate_comment(post_text: str, niche: str = "", tone: str = "neutral
                                         extra_instruction=extra_instruction,
                                         persona=persona)
     try:
-        raw = await spintax_ai.complete(system, user)
+        # Комментарии пишутся сами: только бесплатные модели (владелец 27.12.2026).
+        raw = await spintax_ai.complete(system, user, paid_fallback=False)
     except Exception as exc:
         log.warning("ai_comment generate failed: %s", exc)
         return ""

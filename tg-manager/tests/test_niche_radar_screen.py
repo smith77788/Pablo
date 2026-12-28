@@ -40,8 +40,10 @@ def test_search_and_presence_are_queued_as_operations():
 
 def test_presence_asks_before_acting_in_other_peoples_chats():
     f = js_function("nrPresence")
-    assert "askConfirm(" in f, "действия в чужих чатах без подтверждения"
-    assert f.index("askConfirm(") < f.index("/presence`")
+    # Подтверждение — в launchWithPreview: сначала предпросмотр того же запуска,
+    # затем вопрос с числами, и только после «Да» — постановка.
+    assert "launchWithPreview(" in f, "действия в чужих чатах без подтверждения"
+    assert f.index("launchWithPreview(") < f.index("/presence`")
     assert "ЧУЖИХ" in f and "Операциях" in f
 
 

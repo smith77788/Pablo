@@ -13,9 +13,14 @@
   • напоминает о продлении, а тех, кто держит статус за вклад, от платы
     освобождает.
 
-ДЕНЬГИ. Счёт выставляет бот ВЛАДЕЛЬЦА сообщества (подключённый в Infragram),
-поэтому звёзды приходят на баланс его бота, а не нам. Оплату засчитывает
-`on_payment` из `auto_responder` — одна дверь, ключ повтора `charge_id`.
+ДЕНЬГИ. С 26.12.2026 платный вход оплачивается в USDT (TRC-20): человек
+переводит сумму до цента на кошелёк ВЛАДЕЛЬЦА сообщества (usdt_wallet в
+настройках), автопроверка (services/payment_checker) узнаёт перевод по сумме и
+сама впускает (`confirm_usdt_payment`). Деньги идут владельцу, не нам.
+Звёзды (счёт от бота владельца, `on_payment` из `auto_responder`) остались за
+рубильником services/stars_payments и по умолчанию не выставляются; уже
+выставленные счета и оплаченный доступ работают. Ключ повтора — `charge_id`
+(для USDT — «usdt:» + хэш транзакции).
 
 ГРАНИЦЫ. Исключить движок может только того, у кого был оплаченный срок и он
 вышел вместе с отсрочкой; кто за вход не платил, того неоплата не касается.
@@ -41,6 +46,7 @@ log = logging.getLogger(__name__)
 
 PAYLOAD = "cbcore:"
 HOLD_MINUTES = 15
+USDT_HOLD_MINUTES = 60      # перевод USDT идёт минуты: место и сумма держатся дольше
 RENEW_HOLD_DAYS = 14        # ссылка из напоминания должна пережить отсрочку
 SCORE_EVERY_HOURS = 6
 LAPSE_DAYS = 30             # сколько вклад должен быть ниже порога до снятия
@@ -59,6 +65,7 @@ SOURCE_LABELS = {"payment": "оплата", "return": "возвращение", 
                  "invite": "за приглашённых друзей"}
 _EDITABLE = {
     "founder_limit": (0, 200000), "join_stars": (0, 10000), "renew_stars": (0, 10000),
+    "join_usdt": (0, 100000), "renew_usdt": (0, 100000),
     "period_days": (1, 366), "grace_days": (1, 60), "core_min": (5, 1000), "node_min": (5, 1000),
     "invite_seat": (0, 100), "invite_days": (0, 365),
 }
@@ -118,6 +125,12 @@ async def save_settings(pool, owner_id: int, community_id: int, data: dict[str, 
         if data["autonomy"] not in ("review", "auto"):
             raise ValueError("Неизвестный режим")
         new["autonomy"] = data["autonomy"]
+    if "usdt_wallet" in data:
+        from services import usdt_checkout
+        wallet = str(data["usdt_wallet"] or "").strip()
+        if wallet and not usdt_checkout.valid_wallet(wallet):
+            raise ValueError("Это не адрес кошелька TRON: он начинается с T и длиной 34 знака")
+        new["usdt_wallet"] = wallet
     if "bot_id" in data:
         bot_id = int(data["bot_id"]) if str(data["bot_id"] or "").strip().isdigit() else None
         if bot_id and not await pool.fetchval(
@@ -128,6 +141,8 @@ async def save_settings(pool, owner_id: int, community_id: int, data: dict[str, 
     labels = [merged[k].lower() for k in _LABELS]
     if len(set(labels)) != len(labels):
         raise ValueError("Метки должны отличаться друг от друга")
+    if (merged.get("join_usdt") or merged.get("renew_usdt")) and not merged.get("usdt_wallet"):
+        raise ValueError("Для платного входа в USDT укажите свой кошелёк TRC-20: деньги придут на него")
     if (merged["join_stars"] or merged["renew_stars"]) and not merged["bot_id"]:
         raise ValueError("Для платного входа выберите бота, на который придут звёзды")
     if new:
@@ -375,18 +390,43 @@ async def _bot_token(pool, bot_id: int) -> str:
     return decrypt_token(raw) if raw else ""
 
 
+def paid(s: dict[str, Any], which: str = "join") -> bool:
+    """Платный ли вход (или продление): цена задана в звёздах или в USDT."""
+    return bool(s.get(f"{which}_stars") or s.get(f"{which}_usdt"))
+
+
+def price(s: dict[str, Any], which: str = "join") -> Optional[dict[str, int]]:
+    """Чем человек может заплатить сейчас: {"stars": n, "usdt": $}. None — нечем.
+
+    USDT — основной способ (нужен кошелёк владельца). Звёзды — только если их
+    включила площадка (services/stars_payments). Цена есть, а заплатить нечем —
+    None: заявку тогда решает владелец, бесплатным вход от этого не становится.
+    """
+    from services import stars_payments, usdt_checkout
+    usdt = int(s.get(f"{which}_usdt") or 0)
+    if usdt and usdt_checkout.valid_wallet(s.get("usdt_wallet") or ""):
+        return {"stars": 0, "usdt": usdt}
+    stars = int(s.get(f"{which}_stars") or 0)
+    if stars and stars_payments.enabled():
+        return {"stars": stars, "usdt": 0}
+    return None
+
+
 async def offer(pool, s: dict[str, Any], tg: int) -> Optional[dict[str, Any]]:
-    """Что предложить человеку сейчас: вид счёта и цена. None — платить не за что."""
+    """Что предложить человеку сейчас: вид счёта и цена. None — платить не за что
+    или нечем (тогда заявку решает владелец)."""
     st = await standing(pool, s, tg)
     if st["banned"] or st["seat_no"]:
         return None
     if st["until"]:
-        return {"kind": "renew", "stars": s["renew_stars"]} if s["renew_stars"] else None
-    if not s["join_stars"]:
+        p = price(s, "renew")
+        return {"kind": "renew", **p} if p else None
+    p = price(s, "join") if paid(s, "join") else None
+    if not p:
         return None
     async with pool.acquire() as conn:
         free = await taken(conn, s["community_id"], tg) < s["founder_limit"]
-    return {"kind": "founder" if free else "join", "stars": s["join_stars"]}
+    return {"kind": "founder" if free else "join", **p}
 
 
 async def open_invoice(pool, http, s: dict[str, Any], tg: int, title: str, *, what: dict | None = None,
@@ -394,7 +434,10 @@ async def open_invoice(pool, http, s: dict[str, Any], tg: int, title: str, *, wh
     """Счёт от имени бота владельца. Открытый счёт на тех же условиях не
     плодится; место первого состава держится, пока счёт жив."""
     what = what or await offer(pool, s, tg)
-    if not what or not what["stars"] or not s["bot_id"]:
+    if what and what.get("usdt"):
+        return await _open_usdt_invoice(pool, s, tg, what)
+    from services import stars_payments
+    if not what or not what.get("stars") or not s["bot_id"] or not stars_payments.enabled():
         return None
     cid, kind = s["community_id"], what["kind"]
     subscription = kind == "renew" and s["period_days"] == SUBSCRIPTION_DAYS
@@ -446,6 +489,55 @@ async def open_invoice(pool, http, s: dict[str, Any], tg: int, title: str, *, wh
     return {**inv, "link": link}
 
 
+async def _open_usdt_invoice(pool, s: dict[str, Any], tg: int, what: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Счёт в USDT на кошелёк владельца: сумма до цента, засчитывает автопроверка.
+    Тот же открытый счёт отдаётся повторно, пока он жив: сумма у человека не меняется."""
+    from services import usdt_checkout
+    cid, kind, usd = s["community_id"], what["kind"], int(what["usdt"])
+    cents = usd * 100
+    hold = RENEW_HOLD_DAYS * 1440 if kind == "renew" else USDT_HOLD_MINUTES
+    async with pool.acquire() as conn, conn.transaction():
+        s = await _lock(conn, cid)
+        wallet = (s.get("usdt_wallet") or "").strip()
+        if not usdt_checkout.valid_wallet(wallet):
+            return None
+        if kind == "founder" and await taken(conn, cid, tg) >= s["founder_limit"]:
+            kind = "join"
+        old = await conn.fetchrow("SELECT * FROM cb_core_invoices WHERE community_id=$1 AND tg_user_id=$2 "
+                                  "AND status='open' FOR UPDATE", cid, tg)
+        if (old and old["usdt_cents"] == cents and old["kind"] == kind and old["hold_until"] > _now()
+                and old["period_days"] == s["period_days"]):
+            row = await conn.fetchrow("SELECT * FROM usdt_checkouts WHERE kind='cb' AND ref=$1", str(old["id"]))
+            if row and row["wallet"] == wallet and row["confirmed_at"] is None:
+                return {**dict(old), "link": "", "usdt": usdt_checkout.public(dict(row)), "usdt_row": dict(row)}
+        if old:
+            await conn.execute("UPDATE cb_core_invoices SET status='expired' WHERE id=$1", old["id"])
+        inv = dict(await conn.fetchrow(
+            """INSERT INTO cb_core_invoices(community_id, tg_user_id, bot_id, kind, stars, usdt_cents,
+                                            period_days, subscription, hold_until)
+               VALUES($1,$2,$3,$4,0,$5,$6,FALSE, now() + make_interval(mins => $7)) RETURNING *""",
+            cid, tg, int(s["bot_id"] or 0), kind, cents, s["period_days"], hold))
+        row = await usdt_checkout.open_in_tx(conn, kind="cb", ref=str(inv["id"]), buyer_id=tg,
+                                             wallet=wallet, base_usd=usd, ttl_minutes=hold)
+    return {**inv, "link": "", "usdt": usdt_checkout.public(row), "usdt_row": row}
+
+
+def usdt_pay_text(inv: dict[str, Any]) -> str:
+    """Как заплатить по счёту в USDT — для сообщения в Telegram."""
+    from services import usdt_checkout
+    return usdt_checkout.instructions_html(inv["usdt_row"])
+
+
+def usdt_pay_buttons(inv: dict[str, Any]) -> list[list[dict]]:
+    from services import usdt_checkout
+    return usdt_checkout.copy_buttons(inv["usdt_row"])
+
+
+def price_text(inv: dict[str, Any]) -> str:
+    """Цена счёта для текста: «12.34 USDT» или «50 ⭐»."""
+    return f"{inv['usdt']['amount']} USDT" if inv.get("usdt") else f"{inv['stars']} ⭐"
+
+
 def _invoice_id(payload: Any) -> Optional[int]:
     raw = str(payload or "")
     tail = raw[len(PAYLOAD):] if raw.startswith(PAYLOAD) else ""
@@ -495,29 +587,70 @@ async def on_payment(pool, bot_id: int, payment: dict[str, Any], payer: int) -> 
         inv = await conn.fetchrow("SELECT * FROM cb_core_invoices WHERE id=$1 AND bot_id=$2", iid, bot_id)
         if not inv or inv["tg_user_id"] != int(payer or 0):
             return None
-        s = await _lock(conn, inv["community_id"])
-        cid, tg = inv["community_id"], inv["tg_user_id"]
-        if await conn.execute(
-                """INSERT INTO cb_core_charges(charge_id, community_id, invoice_id, tg_user_id, stars)
-                   VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING""",
-                charge, cid, iid, tg, int(payment.get("total_amount") or 0)) != "INSERT 0 1":
+        res = await _credit_in_tx(conn, dict(inv), charge, stars=int(payment.get("total_amount") or 0))
+    if res:
+        await soc.mod_log(pool, res["community_id"], "движок", "core_paid", res["tg_user_id"],
+                          f"{payment.get('total_amount')} ⭐ — " + _granted(res))
+    return res
+
+
+def _granted(res: dict[str, Any]) -> str:
+    return f"место №{res['seat_no']}" if res["seat_no"] else f"до {res['until']:%d.%m.%Y}"
+
+
+async def _credit_in_tx(conn, inv: dict[str, Any], charge: str, *, stars: int = 0,
+                        usdt_cents: int = 0) -> Optional[dict[str, Any]]:
+    """Засчитать оплату счёта внутри транзакции: место или срок доступа.
+    None — это списание уже учтено (ключ повтора charge_id)."""
+    s = await _lock(conn, inv["community_id"])
+    cid, tg, iid = inv["community_id"], inv["tg_user_id"], inv["id"]
+    if await conn.execute(
+            """INSERT INTO cb_core_charges(charge_id, community_id, invoice_id, tg_user_id, stars, usdt_cents)
+               VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING""",
+            charge, cid, iid, tg, stars, usdt_cents) != "INSERT 0 1":
+        return None
+    await conn.execute("UPDATE cb_core_invoices SET status='paid', paid_at=COALESCE(paid_at, now()) WHERE id=$1",
+                       iid)
+    seat = until = None
+    if inv["kind"] == "founder":
+        seat = await _seat(conn, s, tg, "payment", force=True)
+    else:
+        until = await conn.fetchval(
+            """INSERT INTO cb_core_access(community_id, tg_user_id, until, auto_renew)
+               VALUES($1,$2, now() + make_interval(days => $3), $4)
+               ON CONFLICT (community_id, tg_user_id) DO UPDATE SET
+                 until=GREATEST(cb_core_access.until, now()) + make_interval(days => $3),
+                 auto_renew=$4, remind_stage=0, removed_at=NULL, updated_at=now()
+               RETURNING until""", cid, tg, inv["period_days"], inv["subscription"])
+    return {"community_id": cid, "tg_user_id": tg, "kind": inv["kind"], "seat_no": seat, "until": until,
+            "bot_id": inv["bot_id"]}
+
+
+async def confirm_usdt_payment(pool, checkout: dict[str, Any], tx_hash: str) -> Optional[dict[str, Any]]:
+    """Перевод USDT за вход пришёл (services/payment_checker). None — уже учтён.
+    Деньги уже у владельца, поэтому место выдаётся, даже если квота кончилась."""
+    from services import usdt_checkout
+    try:
+        iid = int(checkout["ref"])
+    except (TypeError, ValueError):
+        return None
+    async with pool.acquire() as conn, conn.transaction():
+        if not await usdt_checkout.claim_in_tx(conn, int(checkout["id"]), tx_hash):
             return None
-        await conn.execute("UPDATE cb_core_invoices SET status='paid', paid_at=COALESCE(paid_at, now()) WHERE id=$1",
-                           iid)
-        seat = until = None
-        if inv["kind"] == "founder":
-            seat = await _seat(conn, s, tg, "payment", force=True)
-        else:
-            until = await conn.fetchval(
-                """INSERT INTO cb_core_access(community_id, tg_user_id, until, auto_renew)
-                   VALUES($1,$2, now() + make_interval(days => $3), $4)
-                   ON CONFLICT (community_id, tg_user_id) DO UPDATE SET
-                     until=GREATEST(cb_core_access.until, now()) + make_interval(days => $3),
-                     auto_renew=$4, remind_stage=0, removed_at=NULL, updated_at=now()
-                   RETURNING until""", cid, tg, inv["period_days"], inv["subscription"])
-    await soc.mod_log(pool, cid, "движок", "core_paid", tg,
-                      f"{payment.get('total_amount')} ⭐ — " + (f"место №{seat}" if seat else f"до {until:%d.%m.%Y}"))
-    return {"community_id": cid, "tg_user_id": tg, "kind": inv["kind"], "seat_no": seat, "until": until}
+        inv = await conn.fetchrow("SELECT * FROM cb_core_invoices WHERE id=$1 AND tg_user_id=$2",
+                                  iid, int(checkout["buyer_id"]))
+        if not inv:
+            return None
+        res = await _credit_in_tx(conn, dict(inv), "usdt:" + tx_hash,
+                                  usdt_cents=usdt_checkout_cents(checkout))
+    if res:
+        await soc.mod_log(pool, res["community_id"], "движок", "core_paid", res["tg_user_id"],
+                          f"{float(checkout['amount']):.2f} USDT — " + _granted(res))
+    return res
+
+
+def usdt_checkout_cents(checkout: dict[str, Any]) -> int:
+    return int(round(float(checkout["amount"]) * 100))
 
 
 async def community_of(pool, community_id: int) -> Optional[dict[str, Any]]:
@@ -950,7 +1083,8 @@ async def _remind(pool, http, tg_api, com: dict[str, Any], s: dict[str, Any]) ->
         if st["seat_no"] or st["moderator"] or st["banned"] or (s["status_covers_fee"] and st["statuses"]):
             continue
         over = r["until"] <= _now()
-        inv = await open_invoice(pool, http, s, tg, com["title"], what={"kind": "renew", "stars": s["renew_stars"]})
+        p = price(s, "renew")
+        inv = await open_invoice(pool, http, s, tg, com["title"], what={"kind": "renew", **p}) if p else None
         if not inv:
             continue  # продлить нечем — не пугаем сроком и не исключаем
         # Повторить ту же отметку нельзя: два прохода не пришлют напоминание дважды.
@@ -964,7 +1098,11 @@ async def _remind(pool, http, tg_api, com: dict[str, Any], s: dict[str, Any]) ->
         text = (f"⏳ Доступ в «{title}» закончился. Продлите в течение {s['grace_days']} дн., чтобы остаться."
                 if over else f"⏳ Доступ в «{title}» действует до {r['until']:%d.%m.%Y}. Продлить можно заранее, "
                              "оставшиеся дни сохранятся.")
-        markup = {"inline_keyboard": [[{"text": f"Продлить за {inv['stars']} ⭐", "url": inv["link"]}]]}
+        if inv.get("usdt"):
+            text += "\n\nПродление — переводом USDT:\n" + usdt_pay_text(inv)
+            markup = {"inline_keyboard": usdt_pay_buttons(inv)}
+        else:
+            markup = {"inline_keyboard": [[{"text": f"Продлить за {inv['stars']} ⭐", "url": inv["link"]}]]}
         # Не открывал основного бота — напишет тот, через который он платил.
         for api in (tg_api, cb.BotApiTelegram(http, await _bot_token(pool, inv["bot_id"]))):
             try:
@@ -1082,6 +1220,9 @@ async def overview(pool, owner_id: int, community_id: int) -> dict[str, Any]:
               (SELECT COALESCE(SUM(stars), 0) FROM cb_core_charges WHERE community_id=$1) AS stars_total,
               (SELECT COALESCE(SUM(stars), 0) FROM cb_core_charges WHERE community_id=$1
                 AND created_at > now() - interval '30 days') AS stars_month,
+              (SELECT COALESCE(SUM(usdt_cents), 0) FROM cb_core_charges WHERE community_id=$1) AS usdt_cents_total,
+              (SELECT COALESCE(SUM(usdt_cents), 0) FROM cb_core_charges WHERE community_id=$1
+                AND created_at > now() - interval '30 days') AS usdt_cents_month,
               (SELECT COUNT(*) FROM cb_core_returnees WHERE community_id=$1) AS returnees,
               (SELECT COUNT(*) FROM cb_core_returnees WHERE community_id=$1 AND used_by IS NOT NULL) AS returned,
               (SELECT COUNT(*) FROM cb_core_returnees WHERE community_id=$1 AND used_by IS NULL
@@ -1120,7 +1261,8 @@ async def overview(pool, owner_id: int, community_id: int) -> dict[str, Any]:
     com = await community_of(pool, community_id)
     share = community_growth.share_url(s["gate_link"], community_growth.invite_text(
         com["title"], free=free, limit=s["founder_limit"])) if com and s["gate_link"] else ""
-    return {"settings": s, "share": share, "seats": seats, "leaders": leaders, "people": people, "bots": bots,
+    from services import stars_payments
+    return {"settings": s, "share": share, "stars_on": stars_payments.enabled(), "seats": seats, "leaders": leaders, "people": people, "bots": bots,
             "expired": [{"tg_user_id": e["tg_user_id"], "name": e["name"], "until": e["until"].isoformat()}
                         for e in expired[:100]],
             "stats": {**{k: int(v or 0) for k, v in c.items()}, "held": max(0, busy - int(c["seats"])),

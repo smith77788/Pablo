@@ -178,11 +178,10 @@ async function goAskSend() {
   try {
     const d = await api(`/api/miniapp/geo_os/${p.id}/ask`, {method: 'POST', body: JSON.stringify({question}), timeoutMs: 90000});
     if (_go !== p || !document.getElementById('goAnswer')) return;
-    txt('goAnswer', d.privacy_blocked === true ? UI.alert({title: 'Локальная модель недоступна', detail: 'Внешняя передача данных запрещена. Проверки выше остаются в силе.'})
-      : !d.ok ? UI.alert({title: 'Модель сейчас не отвечает', detail: 'Проверки выше считаются без неё и остаются в силе.'})
+    txt('goAnswer', !d.ok ? UI.alert({title: 'Ответа сейчас нет', detail: 'Проверки выше остаются в силе.'})
       : `<div class="go-proof"><div class="go-answer">${UI.esc(d.answer)}</div>
         ${d.refs.filter(a => p.nodes.has(a)).map(a => goBtn(UI.esc(p.nodes.get(a).title), 'chip', 'goNode', goAddr(a))).join('')}
-        <div class="go-dim">Ответ модели по сохранённой версии. Решение остаётся за вами.${d.dropped_refs ? ` Убрано ссылок на несуществующее: ${d.dropped_refs}.` : ''}</div></div>`);
+        <div class="go-dim">Ответ по сохранённой версии. Решение остаётся за вами.${d.dropped_refs ? ` Убрано ссылок на несуществующее: ${d.dropped_refs}.` : ''}</div></div>`);
   } catch (e) { if (_go === p) txt('goAnswer', errHtml(errRu(e, 'Ответа нет'), retryCall('goAskSend'))); }
 }
 

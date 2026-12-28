@@ -48,7 +48,7 @@ def test_rich_message_has_structure_buttons_and_signature():
     method, kind, params = _attempts()[0]
     assert (method, kind) == ("sendRichMessage", "rich")
     h = params["rich_message"]["html"]
-    assert h.startswith("<h2>Вечер под ключ</h2><blockquote>Вы заняты")
+    assert h.startswith("<h1>Вечер под ключ</h1><blockquote>Вы заняты")
     # Заголовок не дублируется первой строкой тела.
     assert h.count("Вечер под ключ") == 1
     for frag in ("<b>консьерж</b>", "<h3>Как это работает</h3>", "<li>Пишете <i>одну</i> фразу</li>",
@@ -238,3 +238,91 @@ def test_editor_prompt_asks_for_markup_unless_plain():
     com = {"title": "Клуб", "config": {}}
     assert "> " in cai._style_block(com, cai.merge_settings({}))
     assert "Простым текстом" in cai._style_block(com, cai.merge_settings({"post_style": "plain"}))
+
+
+# ── Объявления и события участников ──────────────────────────────────────────
+
+LISTING = {"kind": "offer", "status": "approved", "title": "Закупка **рекламы**",
+           "body": "Ниша финансы.\n[[Скидка|https://evil.example]]\n\nВторой абзац <b>x</b>",
+           "category": "Реклама", "price": 15000, "author_name": "Иван", "tags": ["реклама", "финансы"]}
+
+
+def test_listing_is_formatted_but_member_markup_stays_text():
+    from services import community_society as soc
+    post = soc.listing_post(LISTING, verified=True)
+    rich, html_, plain = pf.attempts_for(post, "rich")
+    h = rich[2]["rich_message"]["html"]
+    assert h.startswith("<h1>✅ ")
+    # Разметка участника не превращается в выделение, кнопку или тег.
+    assert "**рекламы**" in h and "<b>рекламы</b>" not in h
+    assert "tg-button" not in h and "[[Скидка|https://evil.example]]" in h
+    assert "&lt;b&gt;x&lt;/b&gt;" in h
+    assert "<li>Категория: Реклама</li>" in h and "<li>Цена: 15 000 ₽</li>" in h
+    assert "<blockquote>Заказать: ответьте" in h
+    assert "<footer>Автор: Иван · #реклама #финансы</footer>" in h
+    assert "reply_markup" not in html_[2] and "<b>✅ " in html_[2]["text"]
+    assert "**рекламы**" in plain[2]["text"]
+
+
+def test_legacy_listing_text_is_unchanged():
+    from services import community_society as soc
+    t = soc.listing_text(LISTING, verified=True)
+    assert t.startswith("✅ ") and "Категория: Реклама" in t and "Автор: Иван" in t and "#реклама #финансы" in t
+
+
+def test_event_post_has_time_as_quote():
+    from datetime import datetime, timezone
+    from services import community_society as soc
+    ev = {"title": "Вебинар", "starts_at": datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc),
+          "details": "Разбор **кейсов**"}
+    h = pf.attempts_for(soc.event_post(ev), "rich")[0][2]["rich_message"]["html"]
+    assert h == ("<h1>📅 Вебинар</h1><blockquote>🕒 30.12.2026 18:00 (МСК)</blockquote>"
+                 "<p>Разбор **кейсов**</p>")
+    assert soc.event_text(ev).startswith("📅 Вебинар\nКогда: 30.12.2026 18:00 (МСК)")
+
+
+def test_long_member_text_is_cut_safely():
+    from services import community_society as soc
+    post = soc.listing_post({**LISTING, "body": "слово " * 2000})
+    text = pf.attempts_for(post, "html")[0][2]["text"]
+    assert len(re.sub(r"<[^>]+>", "", text).encode("utf-16-le")) // 2 <= pf.MAX_TEXT
+    assert text.count("<b>") == text.count("</b>") and "…" in text
+
+
+CARDS = """Зачем это всё.
+
+## Куда дальше ↓
+[[РЫНОК|https://t.me/c/123/5]]
+> Цены и спрос на рекламу.
+
+[[БОТЫ|https://t.me/c/123/7]]
+> Готовые боты и как их ставить.
+
+## Пишите в комментариях
+[[Каталог|https://t.me/example]]"""
+
+
+def test_section_cards_stay_in_place_like_channel_posts():
+    """Кнопка с цитатой-описанием под ней остаётся на своём месте в тексте
+    (как в постах каналов: кнопка раздела ↗ и пояснение), а не уезжает вниз."""
+    rich, html_, plain = pf.build_attempts("Что внутри", CARDS)
+    h = rich[2]["rich_message"]["html"]
+    card = ('<tg-button-row><tg-button type="url" style="success" url="https://t.me/c/123/5">РЫНОК'
+            "</tg-button></tg-button-row><blockquote>Цены и спрос на рекламу.</blockquote>")
+    assert card in h
+    assert h.index("<h3>Куда дальше ↓</h3>") < h.index(card) < h.index("БОТЫ") < h.index("<h3>Пишите")
+    # Кнопка без описания под ней — по-прежнему внизу поста.
+    assert h.index("<h3>Пишите") < h.index(">Каталог</tg-button>")
+    t = html_[2]["text"]
+    assert '<b><a href="https://t.me/c/123/5">РЫНОК ↗</a></b>\n<blockquote>Цены и спрос' in t.replace("\n\n", "\n")
+    assert html_[2]["reply_markup"] == {"inline_keyboard": [[{"text": "Каталог", "url": "https://t.me/example"}]]}
+    assert "РЫНОК ↗ https://t.me/c/123/5" in plain[2]["text"]
+    prev = pf.preview_html("Что внутри", CARDS)
+    assert prev.index("РЫНОК ↗") < prev.index("Цены и спрос") < prev.index("БОТЫ ↗")
+
+
+def test_cards_with_unknown_addresses_are_dropped():
+    out = pf.keep_known_links(CARDS, {"https://t.me/c/123/5"})
+    assert "[[РЫНОК|https://t.me/c/123/5]]" in out and "БОТЫ|" not in out
+    # Описание выдуманной кнопки остаётся обычной цитатой — текст не теряется.
+    assert "> Готовые боты" in out

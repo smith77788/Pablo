@@ -295,6 +295,19 @@ def _parse_judge(raw: str, n: int) -> tuple[int | None, str]:
     return best - 1, str(d.get("why") or "")[:200]
 
 
+def private_model_ready() -> bool:
+    """Можно ли звать модель с образцами, памятью и перепиской персоны.
+
+    Решение владельца — ai_gateway.DIALOG_AI_EXTERNAL (28.12 «Открыть и их»):
+    при нём внешние модели читают и голос персоны; без него — только локальная."""
+    from services import ai_gateway
+    try:
+        return ai_gateway.dialog_ai_allowed() is True
+    except Exception:  # noqa: BLE001 - fail closed without logging provider details
+        log.warning("persona_voice: модель для персоны недоступна")
+        return False
+
+
 async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: str = "",
                     owner_id: Optional[int] = None, use_judge: bool = False) -> tuple[str, dict]:
     """Лучшая из реплик-кандидатов. Возвращает (текст | '', сведения о выборе).
@@ -307,7 +320,7 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
     if not pool_:
         return "", info
     ranked = rank_locally(pool_)
-    if len(pool_) == 1 or not use_judge:
+    if len(pool_) == 1 or not use_judge or not private_model_ready():
         return ranked[0], info
     from services import ai_gateway
     persona_txt = (voice.prompt if voice else "")[:2500]
@@ -316,10 +329,12 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
     try:
         r = await ai_gateway.chat(
             [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
-            local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
-            temperature=0.1)
-    except Exception as exc:  # noqa: BLE001 - судья необязателен
-        log.warning("persona_voice.pick_best: судья недоступен: %s", exc)
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
+            temperature=0.1, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
+    except Exception:  # noqa: BLE001 - судья необязателен
+        log.warning("persona_voice.pick_best: судья недоступен")
+        return ranked[0], info
+    if r.privacy_blocked:
         return ranked[0], info
     idx, why = _parse_judge(r.text or "", len(pool_))
     if idx is None:
@@ -549,12 +564,23 @@ async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) 
             + "\nСообщения:\n" + "\n".join(f"- {t[:300]}" for t in said))
     r = await ai_gateway.chat(
         [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
         max_tokens=400, temperature=0.2)
     if not r.text:
-        # No local model/result means no consolidation, not an empty finding.
-        # Do not advance freshness or prune the unprocessed memory.
-        return None
+        # Модель не ответила (лимит, ключ, сбой): дописываем прямо сказанное о себе
+        # правилами. Память при этом не чистим: правила видят не всё.
+        from services import dialog_rules
+        fresh = dialog_rules.self_statements(said, p.self_facts or "")
+        if not fresh:
+            return None
+        facts = "; ".join(x for x in [(p.self_facts or "").strip(" ;"), *fresh] if x)[:SELF_FACTS_MAX]
+        try:
+            await pool.execute("UPDATE persona_profiles SET self_facts=$2, self_facts_at=NOW() WHERE id=$1",
+                               int(persona_id), facts)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("persona_voice.consolidate persona=%s: не записано: %s", persona_id, exc)
+            return None
+        return facts
     facts = " ".join(r.text.split()).strip(' "«»')
     if facts.upper().rstrip(".") in ("НЕТ", "NONE"):
         facts = ""
@@ -755,9 +781,18 @@ async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
             + "\nПоследние реплики:\n" + "\n".join(str(x) for x in row["lines"]))
     r = await ai_gateway.chat(
         [{"role": "system", "content": _PEER_SYSTEM}, {"role": "user", "content": user}],
-        local_only=True, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
+        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
         temperature=0.2)
     notes = " ".join((r.text or "").split())[:PEER_NOTES_MAX]
+    if not notes:
+        from services import dialog_rules
+        theirs = [str(x).partition(": ")[2] for x in row["lines"] if not str(x).startswith("Ты: ")]
+        old = (row["notes"] or "").strip(" ;")
+        new = dialog_rules.self_statements(theirs, old, limit=4)
+        name = dialog_rules.person_facts(theirs).get("name")
+        if name and name.lower() not in old.lower():
+            new.insert(0, f"зовут {name}")
+        notes = "; ".join(x for x in [old, *new] if x)[:PEER_NOTES_MAX] if new else ""
     if not notes:
         return ""
     try:

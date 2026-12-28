@@ -25,11 +25,17 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import provider_marketplace as _mp
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit,
         _list_offset,
         int_field, log,
     )
     from services.security import validate_string
+
+    def _with_photo_urls(products):
+        """У каждого товара — photo_url: то фото, что видит покупатель, или ''."""
+        from services import sales_photos
+        base = sales_photos.server_base()
+        return [{**p, "photo_url": sales_photos.buyer_url(p, base)} for p in products or []]
 
     def _with_platform(uid, out):
         """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
@@ -94,8 +100,10 @@ def setup_routes(app: web.Application, pool) -> None:
         p = await _sp_owned(uid, pid)
         if not p:
             return _err("Не найдено", 404)
+        from services import persona_targets
         return _json_resp({"persona": p,
-                           "products": await _bsp.list_products(pool, pid),
+                           "targets": await persona_targets.targets(pool, pid),
+                           "products": _with_photo_urls(await _bsp.list_products(pool, pid)),
                            "faqs": await _bsp.list_faq(pool, pid),
                            "examples": await _bsp.list_examples(pool, pid),
                            "delivery": await _bsp.list_delivery(pool, pid),
@@ -178,29 +186,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не найден, выключен или без сессии", 403)
         _acs.forget_account(account_id)
         return _json_resp({"ok": True, "persona": r})
-
-    async def sp_unassign(request):
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            pid = int(request.match_info["pid"])
-        except (KeyError, ValueError):
-            return _err("Неверный идентификатор", 400)
-        try:
-            d = await request.json()
-        except Exception:
-            d = {}
-        if isinstance(d, dict) and d.get("target") == "account":
-            from services import account_sales as _acs
-            p = await _sp_owned(uid, pid)
-            if not p:
-                return _err("Не найдено", 404)
-            ok = await _bsp.unassign_from_account(pool, pid, uid)
-            if p.get("account_id"):
-                _acs.forget_account(int(p["account_id"]))
-            return _json_resp({"ok": ok})
-        return _json_resp({"ok": await _bsp.unassign_from_bot(pool, pid, uid)})
 
     async def sp_product_add(request):
         uid = _get_uid(request)
@@ -304,7 +289,28 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
         if why:
             return _err(why, 404 if why == "Товар не найден" else 400)
-        return _json_resp({"ok": True})
+        return _json_resp({"ok": True, "photo_url": sales_photos.buyer_url(
+            {"id": prid, "attributes": {"photo": sales_photos.UPLOADED}}, sales_photos.server_base())})
+
+    async def sales_photo_public(request):
+        """GET /media/p/{prid}/{sig}: фото товара для покупателя, без входа."""
+        from services import sales_photos
+        try:
+            prid = int(request.match_info["prid"])
+        except (KeyError, ValueError):
+            return web.Response(status=404, text="not found")
+        got = await sales_photos.load_public(pool, prid, request.match_info.get("sig", ""))
+        if not got:
+            return web.Response(status=404, text="not found")
+        mime, data = got
+        return web.Response(body=data, headers={
+            "Content-Type": mime,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=300",
+            "Referrer-Policy": "no-referrer",
+        })
 
     async def sp_product_delete(request):
         uid = _get_uid(request)
@@ -741,6 +747,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Неверный запрос", 400)
         try:
+            if (d or {}).get("field"):
+                return _json_resp(_with_platform(uid, await sales_autopilot.set_field(
+                    pool, uid, str(d["field"]), d.get("value"))))
             return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
                 pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
         except ValueError as e:
@@ -830,11 +839,11 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_patch("/api/miniapp/sales/persona/{pid}", sp_update)
     app.router.add_delete("/api/miniapp/sales/persona/{pid}", sp_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/assign", sp_assign)
-    app.router.add_post("/api/miniapp/sales/persona/{pid}/unassign", sp_unassign)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/product", sp_product_add)
     app.router.add_patch("/api/miniapp/sales/product/{prid}", sp_product_update)
     app.router.add_delete("/api/miniapp/sales/product/{prid}", sp_product_delete)
     app.router.add_post("/api/miniapp/sales/product/{prid}/photo", sp_product_photo)
+    app.router.add_get("/media/p/{prid}/{sig}", sales_photo_public)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/test", sp_test)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/stats", sp_stats)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/chat", sp_chat)
@@ -854,8 +863,16 @@ def setup_routes(app: web.Application, pool) -> None:
     # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
     from services import mini_app_sales_setup
     mini_app_sales_setup.setup_routes(app, pool)
+    # Сеть магазинов по городам Гео-сети: экран сети, подписи городов, посты со ссылкой.
+    from services import mini_app_shop_network
+    mini_app_shop_network.setup_routes(app, pool)
     from services import mini_app_sales_home
     mini_app_sales_home.setup_routes(app, pool)
+    # «Сеть Infragram»: показ в поиске, открытая история, заявки-лиды.
+    from services import mini_app_sales_network
+    mini_app_sales_network.setup_routes(app, pool)
+    from services import mini_app_sales_targets
+    mini_app_sales_targets.setup_routes(app, pool)
     # Открытый адрес посредника сделки для ИИ-агентов покупателей.
     from services import deal_mediator_http
     deal_mediator_http.setup_routes(app, pool)

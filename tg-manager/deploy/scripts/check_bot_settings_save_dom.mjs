@@ -206,9 +206,11 @@ try {
     await page.waitForFunction(()=>!BOT_SETTINGS.saving.size);
     assert.equal(posts.length,oldCalls);
     const pastReads=reads;
-    await clickEntry();
+    assert.equal(await page.getByRole('button',{name:/Настройки Telegram/}).count(),0,
+      'stale card settings control should be removed after the proof changes');
     assert.equal(await dialog.isVisible(),false,'stale card may not reopen settings');
     assert.equal(reads,pastReads);
+    await page.evaluate(()=>_reAuth());
     await page.evaluate(()=>openBot(77));
     await clickEntry(); await text.waitFor();
     assert.equal(reads,pastReads+1,'freshly opened own card still works');

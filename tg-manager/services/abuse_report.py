@@ -795,14 +795,8 @@ async def find_recent_duplicate(pool, owner_id: int, clean: dict,
             "created_at": created.isoformat() if created else None}
 
 
-async def history(pool, owner_id: int, limit: int = 30, *,
-                  q: str | None = None, status: str | None = None) -> list[dict]:
-    """Последние обращения оператора (журнал, метаданные).
-
-    q — подстрока по цели/ref_id/категории; status — фильтр (sent≈submitted).
-    """
-    from services import report_case as _rc
-    lim = max(1, min(int(limit), 100))
+def _history_where(owner_id: int, q: str | None, status: str | None) -> tuple[str, list]:
+    """Условие журнала обращений и его аргументы — одно на список и на счёт."""
     filters = ["owner_id=$1"]
     args: list = [int(owner_id)]
     if status:
@@ -818,24 +812,60 @@ async def history(pool, owner_id: int, limit: int = 30, *,
         filters.append(
             f"(target ILIKE ${len(args)} OR ref_id ILIKE ${len(args)} "
             f"OR category ILIKE ${len(args)})")
-    where = " AND ".join(filters)
+    return " AND ".join(filters), args
+
+
+async def history_total(pool, owner_id: int, *,
+                        q: str | None = None, status: str | None = None) -> int:
+    """Сколько всего обращений под ЭТИМ срезом.
+
+    Раньше экран брал общее число дел и ставил его рядом с найденными по
+    запросу: «Показаны 3 из 212» — число не о том, что видно.
+    """
+    where, args = _history_where(owner_id, q, status)
+    try:
+        row = await pool.fetchrow(
+            f"SELECT COUNT(*) AS n FROM abuse_reports WHERE {where}", *args)
+    except Exception:
+        return 0
+    return int((row and row["n"]) or 0)
+
+
+async def history(pool, owner_id: int, limit: int = 30, *,
+                  q: str | None = None, status: str | None = None,
+                  offset: int = 0) -> list[dict]:
+    """Последние обращения оператора (журнал, метаданные).
+
+    q — подстрока по цели/ref_id/категории; status — фильтр (sent≈submitted);
+    offset — страница: без него тридцать первое дело было недостижимо.
+    """
+    from services import report_case as _rc
+    lim = max(1, min(int(limit), 100))
+    off = max(0, int(offset))
+    where, args = _history_where(owner_id, q, status)
     sql_new = (
         "SELECT ref_id, target, category, status, recipient, created_at, sent_at, "
         "channel, api_status, user_confirmed_at, evidence, context "
-        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC LIMIT ${len(args) + 1}")
+        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC, id DESC "
+        f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}")
     sql_old = (
         "SELECT ref_id, target, category, status, recipient, created_at, sent_at "
-        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC LIMIT ${len(args) + 1}")
+        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC, id DESC "
+        f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}")
     try:
-        rows = await pool.fetch(sql_new, *args, lim)
+        rows = await pool.fetch(sql_new, *args, lim, off)
     except Exception:
         try:
-            rows = await pool.fetch(sql_old, *args, lim)
+            rows = await pool.fetch(sql_old, *args, lim, off)
         except Exception:
             return []
     out = []
     for r in rows or []:
-        keys = r.keys()
+        # asyncpg отдаёт keys() ОДНОРАЗОВЫМ итератором: первая же проверка
+        # «поле есть?» его съедала, и все следующие оказывались ложными. Живой
+        # журнал из-за этого приходил почти пустым — без ref_id, цели,
+        # категории, получателя и даты, хотя в базе всё лежало.
+        keys = set(r.keys())
         st = r["status"] if "status" in keys else "unknown"
         # «sent» из старых записей = запрос ушёл, не «модерация одобрила».
         label_key = _rc.SUBMITTED if st == "sent" else st

@@ -16,3 +16,5 @@ root) and `tg-manager/.claude/settings.json` with the workspace guard hooks (ses
 
 Real Telegram accounts, sessions (`*.session`) and `.env` files hold credentials; tests use synthetic data and the
 stub pool from `tg-manager/tests/conftest.py`.
+
+Owner's top requirement (25.12.2026): read `tg-manager/docs/OWNER_REQUIREMENTS.md` before any work.

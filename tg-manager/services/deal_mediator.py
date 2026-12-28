@@ -110,11 +110,17 @@ async def point(pool, username: str) -> Optional[dict]:
     if not u or len(u) > 64:
         return None
     row = await pool.fetchrow(
-        "SELECT p.*, mb.username AS bot_username FROM managed_bots mb "
-        "JOIN bot_sales_personas p ON p.bot_id = mb.bot_id "
+        "SELECT p.*, mb.bot_id AS via_bot, mb.username AS bot_username FROM managed_bots mb "
+        "JOIN bot_sales_personas p ON p.bot_id = mb.bot_id OR p.id = ("
+        "  SELECT e.persona_id FROM sales_persona_extra e "
+        "  WHERE e.kind = 'bot' AND e.target_id = mb.bot_id) "
         "WHERE lower(mb.username) = lower($1) AND p.is_active = TRUE "
         "AND p.agent_deals_enabled = TRUE LIMIT 1", u)
-    return dict(row) if row else None
+    if not row:
+        return None
+    out = dict(row)
+    out["bot_id"] = out.pop("via_bot")   # бот, к которому обратились
+    return out
 
 
 async def offer(pool, p: dict) -> dict:

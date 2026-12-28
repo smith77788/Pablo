@@ -147,3 +147,13 @@ def test_weekly_digest_shows_radar():
     text = crm_weekly.digest_text({"radar": "📉 Радар: тест\n📅 Сезон: тест"})
     assert "📉 Радар: тест\n📅 Сезон: тест" in text
     assert crm_weekly.digest_text({"radar": None}) is None
+
+
+def test_season_names_hits_that_are_short_in_stock():
+    """Р5: хит прошлого сезона, которого на складе меньше проданного, назван цифрами."""
+    rows = [_o(datetime(2025, 12, 5, tzinfo=timezone.utc), [{"name": "Свеча", "qty": 3}, {"name": "Мыло", "qty": 1}])
+            for _ in range(5)]
+    text = R.season_text(rows, NOW, {"свеча": 4, "мыло": 10})
+    assert text.endswith("На складе меньше, чем продали тогда: Свеча — 4 из 15")
+    assert R.season_text(rows, NOW, {"свеча": 40}).endswith("Стоит заранее проверить остатки")
+    assert R.season_text(rows, NOW).endswith("Стоит заранее проверить остатки")

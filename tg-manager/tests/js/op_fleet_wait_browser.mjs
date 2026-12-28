@@ -20,6 +20,12 @@ try {
     function esc(s) { let n = document.createElement('div'); n.textContent = s; return n.innerHTML; }
     const num = String, opRu = s => s;
     const _opLifeBadge = o => ['fixture', o.lifecycle];
+    // Значок постоянной операции фермы объявлен в странице ПОСЛЕ среза,
+    // который читает этот обход, поэтому в браузере его не было вовсе и
+    // renderRow падал на неизвестном имени. Подставляем честную заглушку:
+    // здесь строки не фермы, и значок для них пустой.
+    const _opFarmBadge = () => null;
+    const _opFarmLine = () => '';
     const _opDetTime = s => s;
     const _opSnapshotTiming = () => ({wall:null,stopping:false});
     const opCanRetry = () => false, opCanRetryTargets = () => false;

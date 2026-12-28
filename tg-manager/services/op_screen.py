@@ -26,11 +26,18 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from services import account_status  # словарь статусов: без зависимостей
+
 LIVE = ("running", "pausing", "waiting", "paused", "stopping", "needs_review")
 TERMINAL = ("done", "partial", "failed", "stopped")
-_BAD_ACC = {"banned": "заблокирован", "spamblock": "спам-блок",
-            "deactivated": "удалён", "session_expired": "сессия истекла",
-            "frozen": "заморожен", "deleted": "удалён"}
+# Какие статусы считаем негодными для работы и как они читаются владельцу —
+# и то, и другое из единственного словаря (services/account_status.py). Свой
+# набор слов здесь говорил «заблокирован», «удалён», «сессия истекла» вместо
+# «забанен», «аккаунт удалён», «сессия отозвана»: один и тот же аккаунт
+# читался по-разному на соседних экранах. А свой НАБОР статусов означал бы,
+# что седьмой статус словаря тихо станет рабочим.
+_BAD_ACC = {code: account_status.ru_label(code)
+            for code in sorted(account_status.DEAD_STATUSES)}
 
 
 def _int(v: Any) -> int:

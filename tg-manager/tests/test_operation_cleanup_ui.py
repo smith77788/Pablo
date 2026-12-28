@@ -584,8 +584,14 @@ function askConfirm(question) {
   assert.match(question, /#9007199254740993/);
   return confirm;
 }
-async function api(path) { requests.push(path); return {op_id: 44}; }
+// Предпросмотр (launchWithPreview): тот же адрес с ?preview=1 ничего не
+// ставит, а отвечает планом; ставит только второй запрос — после «Да».
+async function api(path) {
+  requests.push(path);
+  return path.endsWith('?preview=1') ? {preview: true, lines: ['Целей: 1']} : {op_id: 44};
+}
 function toast() {}
+function errRu(e, fallback) { return fallback; }
 function pollOpResult(id) { results.push(id); }
 const tg = null;
 (async () => {
@@ -593,15 +599,17 @@ const tg = null;
   await pinLastPost(Number(id));
   await pinLastPost('../other');
   await pinLastPost(id);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(requests, ['/api/miniapp/channel/9007199254740993/pin?preview=1']);
   confirm = true;
+  requests.length = 0;
   await pinLastPost(id);
-  assert.deepEqual(requests, ['/api/miniapp/channel/9007199254740993/pin']);
+  assert.deepEqual(requests, ['/api/miniapp/channel/9007199254740993/pin?preview=1',
+                              '/api/miniapp/channel/9007199254740993/pin']);
   assert.deepEqual(results, [44]);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    subprocess.run([node, "-"], input=js_function("pinLastPost") + "\n" + script,
-                   text=True, check=True)
+    subprocess.run([node, "-"], input=js_function("launchWithPreview") + "\n" + js_function("pinLastPost")
+                   + "\n" + script, text=True, check=True)
 
 
 def test_saved_cleanup_result_reopens_without_resubmitting_confirmation():
