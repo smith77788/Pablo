@@ -14920,6 +14920,7 @@ async function openOpDetail(opId) {
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="pdf">📄 Отчёт PDF</button>
             ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>

@@ -287,7 +287,9 @@ async function submitPhoneCheck() {
   const btn = document.getElementById('phoneCheckBtn');
   btn.disabled=true; btn.textContent='Отправляю…';
   try {
-    const r = await api('/api/miniapp/phone_check',{method:'POST',body:JSON.stringify({phones})});
+    const r = await launchWithPreview('/api/miniapp/phone_check',{method:'POST',body:JSON.stringify({phones})},
+      'Проверить номера через аккаунты флота? Номера попадут в их контакты на время проверки.');
+    if (!r) return;
     // Потолок партии и отброшенное считаем вслух: раньше из двух тысяч номеров
     // проверялись первые пятьсот, и тост сообщал только это число.
     const extra = [];
@@ -749,7 +751,9 @@ async function addCommunityChannel() {
   const name = await askPrompt('Название канала (топика):');
   if (!name) return;
   try {
-    const r = await api('/api/miniapp/community/node/'+_CUR_CNODE+'/channels',{method:'POST',body:JSON.stringify({name})});
+    const r = await launchWithPreview('/api/miniapp/community/node/'+_CUR_CNODE+'/channels',{method:'POST',body:JSON.stringify({name})},
+      'Создать канал «'+name+'» в сообществе?');
+    if (!r) return;
     toast('🖥 Канал создаётся'+(r.op_id?` · операция #${r.op_id}`:''));
     setTimeout(()=>openCommunityNode(_CUR_CNODE, document.getElementById('cnodeTitle').textContent.replace('🏛 ','')), 1500);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -786,7 +790,9 @@ async function livenCommunity(id) {
   const n = await askPrompt('Сколько аккаунтов флота ввести в сообщество?', {value:'5'});
   if (!n) return;
   try {
-    const r = await api('/api/miniapp/community/node/'+id+'/liven',{method:'POST',body:JSON.stringify({count:parseInt(n)||5})});
+    const r = await launchWithPreview('/api/miniapp/community/node/'+id+'/liven',{method:'POST',body:JSON.stringify({count:parseInt(n)||5})},
+      'Ввести аккаунты флота в сообщество? Они вступят в группу от своего имени.');
+    if (!r) return;
     toast('🏛 Оживление запущено'+(r.op_id?` · операция #${r.op_id}`:''));
   } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }

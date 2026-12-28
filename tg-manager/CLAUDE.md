@@ -58,6 +58,8 @@
 
 - Код Infragram — только в `tg-manager/`; прод на Python 3.12; версия aiogram — всегда из `requirements.txt`.
 - Всё массовое идёт через `services/operation_bus.submit`, не прямым `INSERT INTO operation_queue`.
+  Запуск из мини-аппа — через `launchWithPreview`: предпросмотр того же запуска и подтверждение
+  (`services/op_preview.py`, замысел п. 8); сторож — `tests/test_a_mass_launch_shows_what_it_will_do.py`.
 - Здоровье аккаунта читается из одного места: `infra_memory.get_account_health` / `is_account_quarantined`.
 - `session_str` и `proxy_url` шифруются через `services/token_vault.py`.
 - asyncpg биндит DATE/TIMESTAMPTZ без каста (приводить на границе `repository.coerce_date`) и отдаёт jsonb

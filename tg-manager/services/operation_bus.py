@@ -1624,6 +1624,14 @@ async def submit(
     ):
         raise ValueError("Неверные параметры публикации черновика")
 
+    # Предпросмотр (services/op_preview.py): обработчик дошёл до постановки с
+    # готовыми параметрами — отдаём, что встало бы, и ничего не ставим.
+    from services import op_preview as _op_preview
+    if _op_preview.active():
+        raise _op_preview.OperationPreview(await _op_preview.summarize(
+            pool, owner_id, op_type, params, total_items=total_items,
+            label=label, scheduled_for=scheduled_for))
+
     # A user already waiting for stored evidence should not consume a quota
     # unit just to learn that their next submission cannot be admitted. The
     # database guard remains authoritative for exact direct references only.

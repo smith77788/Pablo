@@ -280,15 +280,15 @@ async function cbWizardCreateAuto() {
   if (w.busy) return;
   w.account = _cbVal('cbw-acc');
   const title = _cbVal('cbw-title').trim();
-  if (!await askConfirm('Создать супергруппу вашим аккаунтом и ввести бота администратором? '
-      + 'Это реальное создание группы в Telegram, его нельзя отменить. Сразу после — развёртывание.')) return;
   w.busy = true;
-  toast('🏛 Создаю группу — это займёт до пары минут…');
   try {
-    await api('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({
+    const r = await launchWithPreview('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({
       template_key: w.template, lang: w.lang || '',
       title: title, description: _cbVal('cbw-desc').trim() || null,
-      account_id: w.account || null})});
+      account_id: w.account || null})},
+      'Создать супергруппу вашим аккаунтом и ввести бота администратором? '
+      + 'Это реальное создание группы в Telegram, его нельзя отменить. Сразу после — развёртывание.');
+    if (!r) return;
     CB.wizard = null;
     toast('🚀 Запущено: создание группы и развёртывание. Прогресс — в списке операций.');
     await cbLoadOverview();
@@ -1581,8 +1581,12 @@ async function cbClubMembers(id) {
   } catch (e) { el.innerHTML = _cbErr(e); }
 }
 async function cbClubInvite(id) {
-  if (!await askConfirm('Создать персональные одноразовые ссылки всем, кто проходит правило, и отправить их в личные сообщения (дойдёт тем, кто запускал бота)?')) return;
-  try { await api(_cbPath('/club/' + Number(id) + '/invite'), {method: 'POST', body: '{}'}); toast('🔐 Приглашения рассылаются — ход в «Развёртывании»'); }
+  try {
+    const r = await launchWithPreview(_cbPath('/club/' + Number(id) + '/invite'), {method: 'POST', body: '{}'},
+      'Создать персональные одноразовые ссылки всем, кто проходит правило, и отправить их в личные сообщения (дойдёт тем, кто запускал бота)?');
+    if (!r) return;
+    toast('🔐 Приглашения рассылаются — ход в «Развёртывании»');
+  }
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 

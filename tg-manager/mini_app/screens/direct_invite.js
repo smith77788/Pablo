@@ -152,8 +152,10 @@ function _diModule() {
     DI.busy.ready = true;
     _diListRender();
     try {
-      if (!await askConfirm('Отправить приглашения?\n' + names)) return;
-      await api('/api/miniapp/direct_invites/run', {method: 'POST', body: JSON.stringify({ids: ready.map(x => x.id), mode: 'send'})});
+      const r = await launchWithPreview('/api/miniapp/direct_invites/run',
+        {method: 'POST', body: JSON.stringify({ids: ready.map(x => x.id), mode: 'send'})},
+        'Отправить приглашения?\n' + names);
+      if (!r) return;
       toast('🚀 Поставлено в очередь: ' + ready.length);
     } catch (e) {
       toast('⚠️ ' + errRu(e, 'Ответ не пришёл. Сверяю с журналом'));
