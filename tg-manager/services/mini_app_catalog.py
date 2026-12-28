@@ -83,6 +83,21 @@ _COUNTERS: tuple[tuple[str, str], ...] = (
                           COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL
                                              AND cooldown_until > now()) AS cooling
                      FROM tg_accounts WHERE owner_id=$1"""),
+    # Прогрев: сколько аккаунтов греются прямо сейчас. Запрос ДОСЛОВНО как у
+    # экрана «Здоровье» (warmup_active): план прогрева переживает свой аккаунт,
+    # и без связки с живым аккаунтом выходило «на прогреве 49» при 34 аккаунтах.
+    ("warmup", """SELECT COUNT(*) AS active FROM account_warmup_plans wp
+                          JOIN tg_accounts ta ON ta.id = wp.account_id
+                                             AND ta.owner_id = wp.owner_id
+                          WHERE wp.owner_id=$1 AND wp.status='active'"""),
+    # Восстановление: в работе, застрявшие и вернувшиеся. Фазы — те же, что
+    # складывает account_rehab.rehab_overview для экрана; «застряли» важнее
+    # «вернулись», потому что застрявшими владельцу ещё предстоит заняться.
+    ("rehab", """SELECT COUNT(*) FILTER (WHERE phase IN ('appeal','warming','recheck'))
+                            AS in_progress,
+                         COUNT(*) FILTER (WHERE phase='stuck') AS stuck,
+                         COUNT(*) FILTER (WHERE phase='freed') AS freed
+                    FROM account_rehab_state WHERE owner_id=$1"""),
 )
 
 
