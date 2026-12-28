@@ -365,10 +365,49 @@ def waiting_for(messages: list[dict], now=None) -> dict | None:
     }
 
 
+QUERY_MAX = 64   # длиннее никто не ищет: это уже не поиск, а вставка текста
+
+
+def search_threads(threads: list[dict], query: str, decrypt=None) -> list[dict]:
+    """Разговоры, где встречается запрос: имя, ник, id или текст последнего.
+
+    ЧИСТАЯ (расшифровка приходит аргументом). Экран искал по ЗАГРУЖЕННОЙ
+    сотне и писал «Ничего не найдено»: у владельца с тридцатью тысячами
+    разговоров это читалось как «такого человека нет». Слияние и так идёт по
+    всем разговорам владельца, поэтому отбор здесь честный.
+
+    Текст последнего сообщения лежит шифром, и расшифровывается он только
+    ради поиска: без этого «найти по слову из переписки» было бы обещанием,
+    которого продукт не держит.
+    """
+    # «Пётр» и «Петр» для ищущего — одно слово: без этого поиск по имени с
+    # «ё» не находил бы человека, который есть.
+    def fold(value: str) -> str:
+        return str(value or "").lower().replace("ё", "е")
+
+    needle = fold(str(query or "").strip().lstrip("@"))[:QUERY_MAX]
+    if not needle:
+        return list(threads)
+    out = []
+    for t in threads:
+        hay = [str(t.get("name") or ""), str(t.get("username") or ""),
+               str(t.get("peer_user_id") or ""), str(t.get("last_text") or "")]
+        enc = t.get("last_text_enc")
+        if enc and decrypt is not None:
+            try:
+                hay.append(str(decrypt(enc) or ""))
+            except Exception:  # noqa: BLE001 — сломанный шифр не ломает поиск
+                log.warning("поиск входящих: текст не расшифрован", exc_info=True)
+        if needle in fold(" ".join(hay)):
+            out.append(t)
+    return out
+
+
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100, offset: int = 0,
                        only_overday: bool = False,
-                       source: str | None = None) -> dict:
+                       source: str | None = None,
+                       query: str | None = None) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -466,6 +505,12 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                   if any(c.get("source") == src for c in (t.get("channels") or []))]
     else:
         src = ""
+    # Поиск — тоже отбор, и он идёт по ВСЕМ разговорам владельца, а не по
+    # загруженной сотне. Расшифровка текста стоит десятки микросекунд на
+    # строку, поэтому она в потоке и только когда поиск вправду просили.
+    needle = str(query or "").strip()[:QUERY_MAX]
+    if needle:
+        picked = await asyncio.to_thread(search_threads, picked, needle, _decrypt)
     by_source = {key: 0 for key in SOURCE_LABEL}
     for t in ([x for x in all_threads if x["waiting"]] if only_waiting else all_threads):
         for key in {c.get("source") for c in (t.get("channels") or [])}:
@@ -485,6 +530,9 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         # из 30 000» звала бы догружать отвеченные.
         "shown_total": len(picked),
         "source": src,
+        # Экран должен знать, что искал СЕРВЕР: иначе он снова начал бы
+        # уверять, что ищет по всему ящику, отбирая загруженное.
+        "query": needle,
         "by_source": by_source,
         "source_labels": dict(SOURCE_LABEL),
         "offset": off,
