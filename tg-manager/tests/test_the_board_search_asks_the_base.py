@@ -39,7 +39,7 @@ def test_счёт_найденных_считает_база_а_не_экран(
     i = SRC.index("async def load_board(")
     body = SRC[i:SRC.index("async def load_column(")]
     assert "COUNT(*) OVER (PARTITION BY COALESCE(cc.stage, 'lead')) AS stage_total" in body
-    assert 'found[r["stage"]] = int(r["stage_total"] or 0)' in body
+    assert 'found[r["stage"]] = int(dict(r).get("stage_total") or 0)' in body
     assert 'int(found.get(s["stage"], 0)) if needle' in body
     assert '"query": needle,' in body
     # Итог доски под поиском — число найденных, а не всех.

@@ -270,8 +270,9 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     # Сколько контактов этапа подходит под поиск — считает БАЗА тем же
     # запросом (окно по этапу), а не экран по загруженной странице.
     found: dict[str, int] = {}
-    for r in rows:
-        found[r["stage"]] = int(r["stage_total"] or 0)
+    if needle:
+        for r in rows:
+            found[r["stage"]] = int(dict(r).get("stage_total") or 0)
     # Деньги колонки под поиском — тоже по найденным: сумма воронки целиком
     # над тремя найденными карточками была бы красивой и неверной. Валюты не
     # складываются, суммы идут ПО ВАЛЮТАМ.
