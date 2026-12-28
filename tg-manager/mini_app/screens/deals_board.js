@@ -334,16 +334,31 @@ function _dkRender() {
   // отчёт — когда владелец разбирается, где теряются сделки. Рядом — быстрый
   // текстовый отчёт в буфер (как в «Пересечениях» и «Плане роста»): переслать
   // партнёру или вставить в заметку, не открывая аналитику.
-  '<div style="display:flex;gap:8px;padding:0 16px 16px">' +
+  '<div style="display:flex;gap:8px;padding:0 16px 8px">' +
     '<button class="btn btn-s" style="flex:2" onclick="dkAnalytics(' + (_DK_AN_DAYS) + ')">📈 Аналитика воронки</button>' +
     '<button class="btn btn-s" style="flex:1" onclick="dkCopyReport()">📋 Отчёт</button>' +
-  '</div><div id="dkAn"></div>';
+  '</div>' +
+  // Доска файлом: отчёт в буфер — это итоги по этапам, а в таблице нужны
+  // сами карточки. Файл собирает сервер ПОД ТЕМ ЖЕ отбором, поэтому ссылка
+  // несёт и «без движения», и строку поиска.
+  '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" ' +
+    'onclick="dkBoardCsv()">⬇️ Доска файлом (CSV)</button></div>' +
+  '<div id="dkAn"></div>';
 }
 
 // Текстовый отчёт по воронке: по стадиям — число сделок и суммы по валютам
 // (by_currency — серверный итог по стадии, тот же, что в шапке колонки),
 // плюс итоги «в работе» и «выиграно». Суммы НЕ складываем между валютами
 // (CLAUDE.md: рубли с долларами — красивое неверное число).
+// Доска уходит файлом под ТЕМ ЖЕ отбором, что на экране: иначе владелец
+// ищет «Иванов», забирает файл и получает всю воронку. Значения стоят на
+// постоянных местах — ссылка не собирается по условию.
+function dkBoardCsv() {
+  return openTicketLink('/api/miniapp/crm/board.csv?stale=' + (_DK_STALE ? '1' : '0')
+    + '&q=' + encodeURIComponent(_DK_Q),
+  '✅ Файл доски сделок открывается…');
+}
+
 function dkReportText() {
   if (!_DK) return '';
   const cols = _DK.columns || [];
