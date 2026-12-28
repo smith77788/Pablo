@@ -12,7 +12,7 @@
   операция не гоняет аккаунты по остальным каналам;
 * исполнитель массовой правки ставит приветствие по каналу, со своим
   вариантом спинтакса, и запоминает, где оно стоит;
-* ручка, маршрут и двери в мини-аппе (кнопка в списке, меню выбранных,
+* ручка, маршрут и двери в мини-аппе («⋯ Ещё» над списком, меню выбранных,
   меню канала, настройки канала);
 * таблица состояния на живом Postgres.
 """
@@ -267,8 +267,12 @@ def test_mass_route_queues_one_operation_for_welcome():
 
 def test_every_door_opens_the_editor():
     index = _read("mini_app/index.html")
-    assert 'onclick="openChWelcome()"' in index and "👋 Приветствие" in index
     assert '<script src="screens/channel_welcome.js"></script>' in index
+    # Над списком каналов не больше шести кнопок (test_the_channel_list_is_not_under_a_button_wall),
+    # поэтому вход из списка — первым пунктом «⋯ Ещё».
+    more = _read("mini_app/screens/app_presence.js")
+    assert "{value: 'welcome', label: '👋 Изменить приветствие'" in more
+    assert "if (v === 'welcome') return openChWelcome();" in more
     actions = _read("mini_app/screens/resource_actions.js")
     assert "['Изменить приветствие', guarded(() => openChWelcome(ids))]" in actions
     assert "['Изменить приветствие', () => openChWelcome([id])]" in actions

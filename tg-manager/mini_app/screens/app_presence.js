@@ -840,6 +840,7 @@ async function chooseChannelCatalogImport() {
 
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
+    {value: 'welcome', label: '👋 Изменить приветствие', sub: 'Приветствие новым подписчикам в одном или нескольких каналах'},
     {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
     {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
     {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
@@ -850,6 +851,7 @@ async function chMoreActions() {
     {value: 'export', label: '📤 Экспорт своих каналов', sub: 'Файл или список ссылок на каналы, где вы владелец или админ'},
     {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
+  if (v === 'welcome') return openChWelcome();
   if (v === 'imp_ch') return importAllResources('channels');
   if (v === 'imp_gr') return importAllResources('groups');
   if (v === 'refresh') return refreshChannelsMeta();

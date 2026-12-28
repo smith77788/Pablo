@@ -61,7 +61,7 @@ function _cwRender(state) {
     const noRights = c.role === 'member';
     const sub = [c.username ? '@' + c.username : '', c.welcome_on ? '👋 приветствие есть' : '',
       noRights ? 'аккаунт не админ' : ''].filter(Boolean).join(' · ');
-    return `<label class="li" style="gap:10px;cursor:pointer"><input type="checkbox" data-cw-id="${id}"` +
+    return `<label class="li chk-row" style="gap:10px;cursor:pointer"><input type="checkbox" data-cw-id="${id}"` +
       `${state.sel.has(c.channel_id_text) ? ' checked' : ''}><span class="li-body"><span class="li-name">` +
       `${esc(c.title || 'Канал ' + c.channel_id_text)}</span>${sub ? `<span class="li-sub">${esc(sub)}</span>` : ''}</span></label>`;
   }).join('') || '<p class="hint">Ничего не найдено</p>';
