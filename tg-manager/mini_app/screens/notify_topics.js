@@ -107,10 +107,10 @@ function _ntRender() {
     const name = t.url
       ? `<a href="${esc(t.url)}" onclick="try{tg.openTelegramLink('${escJs(t.url)}');return false}catch(_){return true}" style="color:var(--accent)">${esc(t.title)}</a>`
       : esc(t.title);
-    const opts = modes.map(m => `<option value="${esc(m.key)}" ${m.key === (t.mode || 'loud') ? 'selected' : ''}>${esc(m.title)}</option>`).join('');
-    return `<div style="display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 0;border-bottom:1px solid var(--sep)">
-      <span style="flex:1;min-width:0"><span style="font-size:var(--fs-base)">${name}</span><div class="li-sub">${Number(t.count_24h) || 0} за сутки</div></span>
-      <select aria-label="Режим темы ${esc(t.title)}" style="${field};width:auto;max-width:52%" onchange="ntTopicMode('${escJs(t.key)}',this)">${opts}</select></div>`;
+    const opts = modes.map(m => `<option value="${m.key}"${m.key === (t.mode || 'loud') ? ' selected' : ''}>${esc(m.title)}</option>`).join('');
+    return `<div class="chk-row" style="display:flex;align-items:center;gap:8px;min-height:44px">
+      <span style="flex:1">${name}<div class="li-sub">${Number(t.count_24h) || 0} за сутки</div></span>
+      <select aria-label="Режим темы" style="${field};width:auto" onchange="ntTopicMode('${escJs(t.key)}',this)">${opts}</select></div>`;
   }).join('');
   const saved = d.mode && d.mode !== 'off';
   _ntModal(`<div class="modal-title">🗂 Темы уведомлений</div>
@@ -129,7 +129,7 @@ function _ntRender() {
       <span><span style="font-size:var(--fs-base)">Своя ветка у каждого проекта и магазина</span>
       <div class="li-sub" style="white-space:normal">Уведомления проекта приходят только в его ветку, с пометкой вида. ${projHint}</div></span></label>
     ${d.last_error ? `<div class="li-sub" style="color:var(--red);white-space:normal;padding:6px 0">⚠️ ${esc(d.last_error)}</div>` : ''}
-    ${made ? `<div class="sec" style="margin:10px 0 4px">Темы</div>${made}<div class="li-sub" style="white-space:normal;padding:2px 0 6px">«Без звука» — приходит тихо. «Сводкой раз в час» — уведомления без кнопок собираются в одно сообщение. То же меняется кнопками в самой теме или командами /loud, /quiet, /batch.</div>` : ''}
+    ${made ? `<div class="sec" style="margin:10px 0 4px">Темы</div>${made}<div class="li-sub">Режим меняется и в самой теме: /loud, /quiet, /batch.</div>` : ''}
     <div role="status" id="ntErr" style="color:var(--red);font-size:var(--fs-md);min-height:16px"></div>
     <button class="btn btn-p" style="width:100%;min-height:44px" onclick="ntSave()">Сохранить</button>
     ${saved ? '<button class="btn btn-s" id="ntCheckBtn" style="width:100%;min-height:44px;margin-top:8px" onclick="ntCheck(this)">Создать темы и проверить</button>' : ''}
@@ -138,19 +138,17 @@ function _ntRender() {
 }
 
 async function ntTopicMode(key, sel) {
-  const seq = _ntSeq, prev = (_ntData?.topics || []).find(t => t.key === key)?.mode || 'loud';
+  const t = (_ntData?.topics || []).find(x => x.key === key) || {};
   sel.disabled = true;
   try {
     await api('/api/miniapp/notify_topics/mode', {method: 'POST', body: JSON.stringify({key, mode: sel.value})});
-    const t = (_ntData?.topics || []).find(x => x.key === key);
-    if (t) t.mode = sel.value;
-    toast(sel.options[sel.selectedIndex]?.text || 'Режим сохранён');
+    t.mode = sel.value;
+    toast(sel.options[sel.selectedIndex].text);
   } catch (e) {
-    sel.value = prev;
-    if (_ntCurrent(seq)) toast(errRu(e, 'Не удалось сменить режим'));
-  } finally {
-    sel.disabled = false;
+    sel.value = t.mode || 'loud';
+    toast(errRu(e, 'Не удалось сменить режим'));
   }
+  sel.disabled = false;
 }
 
 function ntToggleCat(key, on) {
