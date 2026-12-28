@@ -439,7 +439,7 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
 /* ─── Header ─────────────────────────────────────────────────── */
 .hdr{padding:calc(var(--safe-t) + 8px) 14px 10px;background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border);display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:50}
 .back{width:40px;height:40px;border-radius:50%;background:var(--bg2);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:16px;color:var(--text);flex-shrink:0;border:1px solid var(--border);transition:transform .15s var(--spring),opacity .12s}
-.back:active{opacity:.6;transform:scale(.88)}
+.back:active{opacity:.6}
 /* Кнопка «назад» Telegram показана — своя стрелка в шапке не нужна (см. _syncBackButton). */
 html.tg-back .hdr > .back{display:none}
 /* flex:1 означает основу 0: заголовок не претендовал на место вообще и первым
@@ -650,16 +650,14 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 /* ─── Tabbar ─────────────────────────────────────────────────── */
 #tabbar{position:fixed;bottom:0;left:0;right:0;height:calc(var(--tab-h) + var(--safe-b));padding-bottom:var(--safe-b);background:var(--glass);backdrop-filter:saturate(150%) blur(20px);-webkit-backdrop-filter:saturate(150%) blur(20px);border-top:1px solid var(--glass-border);display:flex;z-index:100}
 .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;user-select:none;transition:transform .15s var(--spring)}
-.tab:active{transform:scale(.88)}
-.tab-ico{font-size:22px;line-height:1;position:relative;color:var(--hint);display:flex;align-items:center;justify-content:center;padding:5px 15px;border-radius:13px;transition:color .2s var(--ease),background .2s var(--ease),transform .2s var(--spring)}
+.tab-ico{font-size:22px;line-height:1;position:relative;color:var(--hint);display:flex;align-items:center;justify-content:center;padding:5px 15px;border-radius:13px}
 .tab-ico svg{width:23px;height:23px;display:block}
 .tab.on .tab-ico{color:var(--accent);background:var(--accent-soft)}
-.tab:active .tab-ico{transform:scale(.9)}
 .tab-lbl{font-size:var(--fs-xs);color:var(--hint);font-weight:600;transition:color .2s}
 .tab.on .tab-lbl{color:var(--accent)}
 
 /* ─── Section ────────────────────────────────────────────────── */
-.sec{padding:12px 16px 4px;font-size:var(--fs-xs);font-weight:700;color:var(--hint);text-transform:uppercase;letter-spacing:.08em;display:flex;align-items:center;gap:6px}
+.sec{padding:12px 16px 4px;display:flex;align-items:center;gap:6px}
 .sec-row{display:flex;align-items:center;justify-content:space-between;padding:9px 16px 4px}
 .sec-row .sec{padding:0}
 /* Строка «что здесь делают» под заголовком раздела каталога. Отступ слева —
@@ -678,7 +676,7 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 
 /* ─── Cards ──────────────────────────────────────────────────── */
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
-.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease),border-color .2s;min-height:72px;box-shadow:var(--shadow)}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;min-height:72px;box-shadow:var(--shadow)}
 .card-ico{font-size:20px;margin-bottom:4px}
 .card-val{font-size:22px;font-weight:700;letter-spacing:-.5px}
 .card-lbl{font-size:var(--fs-sm);color:var(--hint);margin-top:3px;line-height:1.3}
@@ -840,7 +838,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 
 /* ─── Progress ───────────────────────────────────────────────── */
 .prog{height:4px;background:var(--sep);border-radius:2px;margin-top:6px;overflow:hidden}
-.prog-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--accent-3),var(--accent));transition:width .5s var(--ease)}
+.prog-fill{height:100%;border-radius:2px;transition:width .5s var(--ease)}
 
 /* ─── Empty / Error ──────────────────────────────────────────── */
 .empty{text-align:center;padding:24px 20px;color:var(--hint)}
@@ -954,7 +952,6 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .field{margin-bottom:12px}
 .field label{display:block;font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin-bottom:5px;letter-spacing:.03em}
 .field textarea,.field input,.field select{width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 12px;font-size:var(--fs-base);color:var(--text);font-family:inherit;resize:none;outline:none;-webkit-appearance:none;appearance:none;transition:border-color .2s,box-shadow .2s}
-.field textarea:focus,.field input:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.12)}
 /* Поле формы, лежащее ПРЯМО в теле экрана (без обёртки с отступом), упиралось в
    край: рамка ввода вплотную к границе экрана — визуально «кривое окно». 16px —
    канонический отступ приложения (тот же, что у .sec). Правило узкое, только для
@@ -1204,7 +1201,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    и уезжала за экран вместе со своей строкой. Потолок в 100% возвращает
    её в границы, а перенос внутри кнопки разрешён и так. */
 .profile-hdr > *{max-width:100%}
-.profile-ava{width:76px;height:76px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:var(--text);margin-bottom:10px;flex-shrink:0}
+.profile-ava{width:76px;height:76px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;margin-bottom:10px;flex-shrink:0}
 .pava-blue{background:linear-gradient(135deg,#5bcbe3,#359ad4)}
 .pava-green{background:linear-gradient(135deg,#9ad164,#46ba43)}
 .pava-orange{background:linear-gradient(135deg,#febb5b,#f68136)}
@@ -9053,6 +9050,7 @@ textarea.ff-control{resize:vertical}
       <input id="alSearch" class="inp" type="search" placeholder="🔍 Цель, причина, тип операции"
              oninput="alSearch(this.value)" aria-label="Поиск по журналу">
     </div>
+    <div id="alDaysSeg"></div>
     <div class="lf-chips" id="alChips" role="group" aria-label="Отбор по исходу шага"></div>
     <div class="lst" id="alList" style="margin:0 16px"></div>
     <div id="alMore" style="margin:10px 16px"></div>
