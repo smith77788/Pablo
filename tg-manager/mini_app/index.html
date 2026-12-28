@@ -13192,6 +13192,10 @@ function runPulseAction(a) {
   // «Открыть канбан» у сообщения клиента в боте и «ждут ответа» из уведомлений.
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
+  // Обещания и желания из бота: план на сегодня и уведомления ведут прямо
+  // в нужный отбор, а не в общий список, где эти же строки искать заново.
+  if (k==='promises') return openPromises(prm === 'today' ? 'today' : null);
+  if (k==='wishes') return openPromises(prm === 'waiting' ? 'waiting' : 'wishes');
   if (k==='crm') return openCRM();
   if (k==='inbox') return openInbox(true);
   if (k==='account_sessions' && prm) return openAccountSessions(prm);
