@@ -45,6 +45,10 @@ _SCAN_INTERVAL = 60  # секунд между проверками listener_ena
 
 # acc_id -> Telethon TelegramClient. Process-local (см. докстринг модуля).
 _listening: dict[int, Any] = {}
+# acc_id -> операции проверки, которые поставили приём на паузу. Пауза живёт,
+# пока операция идёт в этом процессе (см. pause_for_check, _pause_live).
+_paused: dict[int, set[int]] = {}
+_PAUSE_REASON = "идёт проверка аккаунта"
 # Последнее записанное состояние приёма по аккаунту. Пишем в БД и в журнал
 # только при смене: проход раз в минуту иначе засыпал бы и то, и другое.
 _last_state: dict[int, tuple[str, str]] = {}
@@ -274,6 +278,17 @@ async def _start_one(pool, bot, acc_id: int) -> bool:
                     log, f"audience_listener: disconnect acc={acc_id} после сбоя")
             raise
 
+        if _pause_live(acc_id):
+            # Проверка здоровья поставила паузу, пока шло подключение: отдаём
+            # аккаунт ей, иначе она ждала бы его зря до конца своего окна.
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=5)
+            except Exception:
+                log_exc_swallow(log, f"audience_listener: disconnect acc={acc_id} на паузе")
+            claimed = False
+            await _opw.release_accounts([acc_id])
+            await _note_state(pool, acc_id, "waiting", _PAUSE_REASON)
+            return False
         _listening[acc_id] = client
         log.info("audience_listener: acc=%d подключён (owner=%d)", acc_id, owner_id)
         await _note_state(pool, acc_id, "connected")
@@ -306,6 +321,42 @@ async def _stop_one(acc_id: int) -> None:
     except Exception:
         log_exc_swallow(log, f"audience_listener: release acc={acc_id} упал")
     log.info("audience_listener: acc=%d отключён", acc_id)
+
+
+def _pause_live(acc_id: int) -> bool:
+    """Стоит ли пауза: хотя бы одна поставившая её операция ещё идёт.
+
+    Снимать паузу отдельным вызовом не нужно: операция, которая кончилась,
+    упала или прервана, уходит из op_worker._active_op_ids, и пауза гаснет сама."""
+    ops = _paused.get(int(acc_id))
+    if not ops:
+        return False
+    from services import op_worker as _opw
+
+    ops.intersection_update(_opw._active_op_ids)
+    if not ops:
+        _paused.pop(int(acc_id), None)
+        return False
+    return True
+
+
+async def pause_for_check(pool, op_id: int, acc_ids) -> list[int]:
+    """Отпустить аккаунты на время проверки здоровья. Вернёт поставленных на паузу.
+
+    Слушатель держит сессию часами, а второе подключение той же сессии — это
+    AUTH_KEY_DUPLICATED. Поэтому проверка, которую владелец запустил сам, без
+    паузы не получала такие аккаунты вовсе. Пауза отключает клиента и отдаёт
+    аренду арбитру; пока операция идёт, проход `tick` аккаунт не подключает.
+    """
+    paused: list[int] = []
+    for raw in dict.fromkeys(acc_ids):
+        acc_id = int(raw)
+        _paused.setdefault(acc_id, set()).add(int(op_id))
+        paused.append(acc_id)
+        if acc_id in _listening:
+            await _stop_one(acc_id)
+            await _note_state(pool, acc_id, "waiting", _PAUSE_REASON)
+    return paused
 
 
 def client_for(acc_id: int) -> Any | None:
@@ -382,7 +433,7 @@ async def tick(pool, bot) -> None:
         await _note_state(pool, acc_id, "")
 
     for acc_id in wanted:
-        if acc_id not in _listening:
+        if acc_id not in _listening and not _pause_live(acc_id):
             await _start_one(pool, bot, acc_id)
 
 
