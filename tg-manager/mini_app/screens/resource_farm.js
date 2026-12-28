@@ -585,7 +585,7 @@ async function _farmContent(editorScope,editorActive) {
   const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [],
     purpose: '', language: 'ru', backup_admin: false };
   const opt = (o, val) => Object.keys(o).map(k => '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(o[k]) + '</option>').join('');
-  let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
+  let h = UI.block('Публикации', UI.button('Ручной план без ИИ', 'openResourceDraft', 'new')) + UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
     '<input id="farm-p-name" placeholder="Название профиля" value="' + UI.esc(p.name) + '" class="inp" style="flex:1 1 100%">' +
     '<select id="farm-p-preset" class="inp" style="flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(presets).map(([k, v]) => [k, 'Пресет: ' + v])), p.preset) + '</select>' +
