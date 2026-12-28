@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.miniapp_source import js_function
+
 HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
 
 
@@ -46,8 +48,14 @@ def test_kpi_row_is_single_source_of_counts():
 
 def test_render_no_longer_populates_tile_counts():
     # renderCards не пишет числа в плитки (иначе снова дубль)
-    m = re.search(r"function renderCards\(d\)\s*\{(.*?)\nfunction renderMiniChart",
-                  HTML, re.DOTALL)
-    assert m, "renderCards не найден"
-    body = m.group(1)
+    body = js_function("renderCards")
     assert "s('qa-bots'" not in body and "s('qa-accs'" not in body
+
+
+def test_home_chart_has_one_module_owner_and_remains_boot():
+    app = Path(__file__).resolve().parents[1] / "mini_app"
+    source = (app / "screens/home_screen.js").read_text(encoding="utf-8")
+    assert "function renderMiniChart(" not in HTML
+    assert source.count("function renderMiniChart(") == 1
+    assert js_function("renderMiniChart") in source
+    assert "renderMiniChart" in (app / "lazy_boot.txt").read_text(encoding="utf-8").splitlines()

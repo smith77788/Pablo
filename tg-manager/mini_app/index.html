@@ -676,7 +676,7 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 
 /* ─── Cards ──────────────────────────────────────────────────── */
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
-.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;min-height:72px;box-shadow:var(--shadow)}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;min-height:72px}
 .card-ico{font-size:20px;margin-bottom:4px}
 .card-val{font-size:22px;font-weight:700;letter-spacing:-.5px}
 .card-lbl{font-size:var(--fs-sm);color:var(--hint);margin-top:3px;line-height:1.3}
@@ -1232,7 +1232,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:var(--fs-md);color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
-.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
+.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center;min-height:68px;justify-content:flex-start}
 .mgmt-tile:active{border-color:var(--border-strong)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
@@ -10824,10 +10824,17 @@ function _mirrorId() {
   } catch(_) { return null; }
 }
 
+// Тело входа: подпись Telegram, бот-зеркало и пояс устройства (пояс владельца,
+// пока он не выбрал свой в Настройках; services/quiet_hours.note_device_zone).
+function _authBody() {
+  const b = {initData: tg.initData, mirror: _mirrorId() || undefined};
+  try { b.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch(_) {}
+  return b;
+}
+
 async function acquireSessionToken(accept=(token,proof)=>(_deviceProof=proof,token), allows) {
   if (tg.initData) {                       // обычный путь внутри Telegram
-    const _body = {initData: tg.initData};
-    const _m = _mirrorId(); if (_m) _body.mirror = _m;
+    const _body = _authBody(), _m = _body.mirror;
     const r = await fetchT('/api/miniapp/auth', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(_body),
@@ -11153,8 +11160,7 @@ function _reAuth() {
         await acquireSessionToken(renew, proof => TK===before && proof===_editorProof());
         return;
       }
-      const _rb = {initData: tg.initData};
-      const _rm = _mirrorId(); if (_rm) _rb.mirror = _rm;
+      const _rb = _authBody(), _rm = _rb.mirror;
       const r = await fetchT('/api/miniapp/auth', {
         method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+TK},
         body: JSON.stringify(_rb),
@@ -13561,27 +13567,6 @@ function renderCards(d) {
   // единый источник, без дублей). Ничего не заполняем.
   // Mini chart from recent_activity
   renderMiniChart(d.recent_activity||[]);
-}
-
-function renderMiniChart(acts) {
-  const el = document.getElementById('miniChart');
-  if (!el) return;
-  const days = homeActivityWeek(acts);
-  const total = days.reduce((sum, day) => sum + day.count, 0);
-  if (!total) {
-    el.innerHTML = empty('📅', 'Нет недавних операций', 'В полученной ленте нет операций за последние 7 календарных дней.');
-    return;
-  }
-  const max = Math.max(...days.map(day => day.count));
-  const label = days.map(day => day.date.toLocaleDateString('ru-RU') + ': ' + day.count).join(', ');
-  el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:8px">
-    <span style="font-size:var(--fs-sm);font-weight:600;color:var(--hint)">Из последних 10 операций, не полная статистика</span>
-    <span class="badge b-bl">${total} в срезе</span>
-  </div>
-  <div class="mini-bars" role="img" aria-label="${esc(label)}">${days.map(({date,count})=>`<div class="mini-bar-col">
-    <div class="mini-bar-item" style="height:${Math.max(3,Math.round(count/max*48))}px;background:${count>0?'linear-gradient(to top,var(--btn),rgba(96,165,250,.45))':'rgba(var(--fg-rgb),.06)'}"></div>
-    <div class="mini-bar-lbl">${date.toLocaleDateString('ru-RU',{weekday:'short'})}</div>
-  </div>`).join('')}</div>`;
 }
 
 function renderAct(items) {
