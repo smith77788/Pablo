@@ -91,6 +91,8 @@ def test_privacy_refusal_does_not_claim_used_knowledge(monkeypatch):
     _stub(monkeypatch, products=[{"name": "Секрет", "price_cents": 100}],
           meta={"ai_down": "privacy", "privacy_blocked": True})
     monkeypatch.setattr(ai_gateway, "local_model_available", lambda: False)
+    # Локальный контур (решение владельца 28.12 можно вернуть одной точкой).
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
     def forbidden(*a, **k):
         raise AssertionError("private knowledge prompt must not be built")
     monkeypatch.setattr(bsp, "load_posts_knowledge", forbidden)
