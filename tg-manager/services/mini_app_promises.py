@@ -82,6 +82,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if only in ("us", "client"):
             args.append(only)
             where = " AND p.who = $2"
+        # «Сегодня» — день ВЛАДЕЛЬЦА, а не UTC: вечернее обещание киевлянина
+        # иначе попало бы во «вчера». Срок считается по его поясу.
+        tz = await crm_promises.owner_tz(pool, int(uid))
+        day_from, day_to = crm_promises.day_bounds(now, tz)
+        if request.query.get("due") == "today":
+            args.extend([day_from, day_to])
+            where += (f" AND p.status = 'open' AND p.due_at >= ${len(args) - 1} "
+                      f"AND p.due_at < ${len(args)}")
         try:
             rows = await pool.fetch(
                 "SELECT p.id, p.who, p.text, p.due_at, p.status, p.source, "
@@ -112,11 +120,22 @@ def setup_routes(app: web.Application, pool) -> None:
                 "overdue_days": overdue_days(r["due_at"], now) if view["broken"] else None,
             })
         broken = [i for i in items if i["broken"]]
+        try:
+            # Число на кнопке «Сегодня» не зависит от того, сколько строк
+            # влезло на экран: его считает база по всем обещаниям владельца.
+            today_cnt = int(await pool.fetchval(
+                "SELECT COUNT(*) FROM crm_promises "
+                " WHERE owner_id = $1 AND status = 'open' AND due_at >= $2 AND due_at < $3",
+                int(uid), day_from, day_to) or 0)
+        except Exception:
+            log.exception("promises_list today uid=%s", uid)
+            today_cnt = 0
         return _json_resp({
             "items": items,
             "broken": len(broken),
             "broken_ours": sum(1 for i in broken if i["ours"]),
             "open": sum(1 for i in items if i["status"] in ("open", "check")),
+            "today": today_cnt,
             "more": more,
             "show": SHOW,
             "recent_days": RECENT_DAYS,
