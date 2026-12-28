@@ -27,9 +27,9 @@ async function fixture(t) {
     const scope={token:'fixture',proof:'fixture'};
     Object.assign(window,{TK:'fixture',_editorAuth:()=>scope,_deviceProof:'fixture',subscriberListScopes:new WeakMap(),BS_BOT_ID:null,BS_TAG:'',BS_OFFSET:0,BS_NAME:'',BS_TOTAL:0,
       BP_BOT_ID:null, CMD_LIST:[],CMD_BOT_ID:null, BSTATS_BOT_ID:null,BSTATS_BOT_NAME:'',BSTATS_SUBS:0, requests:[], notices:[], clipboard:[],
-      STACK:[],
+      STACK:[],STACK_REV:0,
       push:id=>{
-        if(STACK.at(-1)!==id) STACK.push(id);
+        if(STACK.at(-1)!==id) {STACK.push(id);window.STACK_REV++;}
         document.querySelector('.screen.show')?.classList.remove('show');
         document.getElementById(id).classList.add('show');
       },

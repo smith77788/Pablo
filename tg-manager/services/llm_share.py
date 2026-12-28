@@ -11,7 +11,8 @@
 меньше половины бесплатного дня: Groq упирается в токены в сутки раньше, чем
 в запросы, OpenRouter без пополнения даёт порядка 50 запросов в сутки на все
 бесплатные модели. Переопределение — LLM_BG_DAILY_<ПРОВАЙДЕР> (число; 0 —
-фон на этом провайдере не ходит вовсе). Платные провайдеры доли не имеют.
+фон на этом провайдере не ходит вовсе). Из платных долю имеет только Claude
+(PAID): по умолчанию доля ноль — фон в него не ходит; ферма — никогда.
 
 Полоса внутри доли фона. 21–25.12.2026 ферма каналов (посты и реплики в своих
 чатах, сотни ресурсов) к утру съедала всю долю фона, и выжимки CRM, тоже
@@ -27,10 +28,21 @@ import os
 
 log = logging.getLogger(__name__)
 
-DEFAULT_CAPS = {"groq": 150, "gemini": 100, "openrouter": 15}
+DEFAULT_CAPS = {"groq": 150, "gemini": 100, "openrouter": 15,
+                "cloudflare": 150, "sambanova": 30,
+                # Claude — платный. 23–27.12.2026 счёт Anthropic был пуст, а
+                # фон, исчерпав бесплатные доли, каждый раз шёл в Claude: пока
+                # деньги были, именно так их и съедали ферма и выжимки.
+                # Владелец 27.12: «Я же говорил использовать бесплатные модели»
+                # — фон в Claude не ходит. Разрешить небольшую долю —
+                # LLM_BG_DAILY_ANTHROPIC в деплое (ферма всё равно ноль).
+                "anthropic": 0}
+# Платные провайдеры с долей фона: отказ звучит иначе — «бесплатного» здесь нет.
+PAID = ("anthropic",)
 # Полосы внутри доли фона: кому сколько из неё можно взять за день.
 FARM = "farm"
-LANE_CAPS = {FARM: {"groq": 50, "gemini": 30, "openrouter": 5}}
+LANE_CAPS = {FARM: {"groq": 50, "gemini": 30, "openrouter": 5,
+                    "cloudflare": 60, "sambanova": 10, "anthropic": 0}}
 _env = os.getenv  # quality-gate: allow-env — доля фона по провайдеру задаётся в деплое
 
 
@@ -86,10 +98,38 @@ async def _has_room(provider: str, lane: str = "") -> bool:
 async def refusal(provider: str, lane: str = "") -> str | None:
     """Почему фоновой задаче (в полосе lane) сегодня нельзя звать провайдера;
     None — можно. Сперва общая доля фона, затем полоса."""
+    name = (provider or "").strip().lower()
+    paid = name in PAID
+    if lane == FARM:
+        # Farm consumes shared free quotas; unknown accounting is not permission.
+        if paid:
+            return REFUSED_FARM_PAID
+        if name not in LANE_CAPS[FARM]:
+            return REFUSED_FARM_UNMETERED
+        try:
+            pool = _pool()
+            if pool is None:
+                return REFUSED_FARM_ACCOUNTING
+            for bucket in ("", FARM):
+                limit = cap(name, bucket)
+                if limit is None:
+                    return REFUSED_FARM_UNMETERED
+                row = await pool.fetchrow(
+                    "SELECT calls FROM llm_usage WHERE day=CURRENT_DATE AND provider=$1",
+                    _key(name, bucket))
+                # A successful SELECT with no row is a known zero for this day.
+                count = row["calls"] if row is not None else 0
+                if type(count) is not int or count < 0:
+                    return REFUSED_FARM_ACCOUNTING
+                if count >= limit:
+                    return REFUSED_LANE[FARM] if bucket else REFUSED
+        except Exception:  # noqa: BLE001 - existing gateway throttles typed refusals
+            return REFUSED_FARM_ACCOUNTING
+        return None
     if not await _has_room(provider):
-        return REFUSED
+        return REFUSED_PAID if paid else REFUSED
     if lane and not await _has_room(provider, lane):
-        return REFUSED_LANE.get(lane, REFUSED)
+        return REFUSED_PAID if paid else REFUSED_LANE.get(lane, REFUSED)
     return None
 
 
@@ -112,4 +152,9 @@ REFUSED = "дневная доля бесплатного ИИ для фонов
 REFUSED_LANE = {
     FARM: "дневная доля бесплатного ИИ для фермы каналов исчерпана — остаток оставлен CRM и клиентам",
 }
-REFUSALS = (REFUSED, *REFUSED_LANE.values())
+REFUSED_PAID = "дневная доля платного ИИ для фоновых задач исчерпана — деньги оставлены клиентам и CRM"
+REFUSED_FARM_ACCOUNTING = "учёт дневной доли фермы недоступен — запрос не выполнен"
+REFUSED_FARM_UNMETERED = "для провайдера не подтверждена дневная доля фермы — запрос не выполнен"
+REFUSED_FARM_PAID = "ферма не использует платный провайдер — запрос не выполнен"
+REFUSALS = (REFUSED, *REFUSED_LANE.values(), REFUSED_PAID,
+            REFUSED_FARM_ACCOUNTING, REFUSED_FARM_UNMETERED, REFUSED_FARM_PAID)

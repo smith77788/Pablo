@@ -50,7 +50,8 @@ def test_set_is_created_once_then_read(monkeypatch):
         if method == "getStickerSet":
             if not created:
                 return {"ok": False, "error_code": 400, "description": "Bad Request: STICKERSET_INVALID"}
-            return {"ok": True, "result": {"stickers": [{"emoji": "📊", "custom_emoji_id": "9"},
+            return {"ok": True, "result": {"title": ce.TITLE,
+                                           "stickers": [{"emoji": "📊", "custom_emoji_id": "9"},
                                                         {"emoji": "⚙️", "custom_emoji_id": "8"}]}}
         raise AssertionError(method)
 
@@ -93,3 +94,63 @@ def test_no_set_means_posts_go_out_as_before(monkeypatch):
 def test_ai_is_told_to_use_the_set():
     for e in ("📊", "🚀", "🔥"):
         assert e in pf.MARKUP_GUIDE
+
+
+def test_titles_get_set_emoji_even_when_ai_forgot():
+    """27.12: ИИ-пост в Society вышел совсем без эмодзи — модель их не поставила.
+    Бот ставит значок из набора сам: по смыслу, иначе значок раздела."""
+    title, body = ce.ensure_emoji("ЗАЧЕМ НУЖНО ЗАПОЛНИТЬ ПРОФИЛЬ /ME",
+                                  "Вступление.\n\n## Как вас ищут партнёры\nТекст\n\n## 🚀 Уже есть\nx\n\n## Пишите в комментариях",
+                                  "💬")
+    assert title == "🤝 ЗАЧЕМ НУЖНО ЗАПОЛНИТЬ ПРОФИЛЬ /ME"
+    assert "## 💼 Как вас ищут партнёры" in body and "## 🚀 Уже есть" in body
+    assert "## 💬 Пишите в комментариях" in body
+    assert ce.ensure_emoji("Просто текст", "", "💬")[0] == "💬 Просто текст"
+    assert ce.ensure_emoji("Просто текст", "", "🧭")[0] == "🔥 Просто текст"
+    # Идемпотентно: второй проход ничего не добавляет.
+    assert ce.ensure_emoji(title, body, "💬") == (title, body)
+    out = ce.with_custom_emoji(pf.build_attempts(title, body), {"🤝": "5"})
+    assert out[0][2]["rich_message"]["html"].startswith('<h1><tg-emoji emoji-id="5">🤝</tg-emoji> ЗАЧЕМ')
+
+
+def test_old_art_is_replaced_in_the_same_set(monkeypatch):
+    """27.12: значки вышли мельче соседних наборов — перерисовали во весь квадрат.
+    Набор у владельца уже добавлен, поэтому заменяем рисунки на месте, а не
+    создаём новый набор."""
+    from services import bot_api
+    ce._STATE.update(map=None, failed_at=0.0)
+    state = {"title": "Infragram"}
+    every = [{"emoji": it["emoji"], "custom_emoji_id": f"c{i}", "file_id": f"f{i}"}
+             for i, it in enumerate(ce.pack())]
+    replaced, calls = [], []
+
+    async def fake_call(_s, _t, method, **p):
+        calls.append(method)
+        if method == "getMe":
+            return {"ok": True, "result": {"username": "MEXAHI3MBOT"}}
+        if method == "getStickerSet":
+            return {"ok": True, "result": {"title": state["title"], "stickers": every}}
+        if method == "setStickerSetTitle":
+            state["title"] = p["title"]
+            return {"ok": True, "result": True}
+        raise AssertionError(method)
+
+    async def fake_upload(_s, _t, owner, name, it, method="addStickerToSet", old_sticker=""):
+        replaced.append((method, it["key"], old_sticker))
+        return True
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    monkeypatch.setattr(ce, "_upload", fake_upload)
+    monkeypatch.setattr("config.ADMIN_IDS", [42], raising=False)
+    tg = type("Tg", (), {"_session": object(), "_token": "t"})()
+    try:
+        assert asyncio.run(ce.emoji_map(tg))
+        assert len(replaced) == len(ce.pack())
+        assert {m for m, _k, _o in replaced} == {"replaceStickerInSet"}
+        assert replaced[0][2] == "f0" and state["title"] == ce.TITLE
+        ce._STATE.update(map=None, failed_at=0.0)
+        replaced.clear()
+        asyncio.run(ce.emoji_map(tg))
+        assert replaced == []                     # новая версия — второй раз не трогаем
+    finally:
+        ce._STATE.update(map=None, failed_at=0.0)

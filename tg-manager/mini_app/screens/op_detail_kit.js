@@ -257,6 +257,7 @@ function _odkMenuItems(kind, i) {
     ['Скопировать идентификатор', () => _odkCopy(o.id)],
     ['Перейти в проект', (o.review_project_id && typeof openNetworkBuilder === 'function') ? () => openNetworkBuilder(Number(o.review_project_id)) : null, 'Операция не привязана к проекту.'],
     ['Экспортировать журнал', () => exportCSV('/api/miniapp/operation/' + o.id + '/log.csv')],
+    ['Отчёт PDF', () => exportCSV('/api/miniapp/operation/' + o.id + '/report.pdf')],
     ['Обновить', () => openOpDetail(o.id)],
   ];
   if (kind === 'event') {

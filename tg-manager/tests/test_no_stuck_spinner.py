@@ -21,9 +21,9 @@
 """
 from __future__ import annotations
 import re
-from pathlib import Path
+from tests.miniapp_source import app_html
 
-HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = app_html()
 _JS = "\n".join(re.findall(r"<script>(.*?)</script>", HTML, re.DOTALL))
 
 _REDRAW = ("txt(", "innerHTML", "errHtml", "empty(")
@@ -47,7 +47,7 @@ def _stuck_spinner_functions(src: str | None = None):
     risky = []
     for name, body in re.findall(r"(?:async )?function (\w+)\([^)]*\)\s*\{(.*?)\n\}",
                                  src if src is not None else _JS, re.DOTALL):
-        if "spin-wrap" not in body:
+        if "spin-wrap" not in body and not re.search(r"\b_spinnerHtml\b", body):
             continue
         for c in _catch_bodies(body):
             if "toast" in c and not any(k in c for k in _REDRAW):
@@ -62,6 +62,8 @@ def test_the_measurer_still_sees_a_real_dead_end():
             "  txt('box', '<div class=\"spin-wrap\"><div class=\"spin\"></div></div>');\n"
             "  try { go(); } catch (e) { toast('ошибка'); }\n}\n")
     assert _stuck_spinner_functions(sick) == ["loadSick"]
+    shared = sick.replace('\'<div class="spin-wrap"><div class="spin"></div></div>\'', "_spinnerHtml")
+    assert shared != sick and _stuck_spinner_functions(shared) == ["loadSick"]
 
 
 def test_the_measurer_does_not_flag_an_early_return_for_load_more():

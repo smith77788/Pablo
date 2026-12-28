@@ -3123,6 +3123,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.middlewares.append(cache_invalidate_middleware)
     app.middlewares.append(compress_middleware)
     app.middlewares.append(plan_gate_middleware)
+    # Предпросмотр запуска (?preview=1): обработчик проходит свой путь до
+    # постановки и вместо неё отвечает, что встанет. Ближе к ручке, чем
+    # страховки выше: те ловят Exception, а предпросмотр — BaseException.
+    from services import op_preview as _op_preview
+    app.middlewares.append(_op_preview.make_middleware(_json_resp, _err))
     # Apply security middleware (rate limiting + security headers)
     app.middlewares.append(security_middleware())
 
@@ -5960,7 +5965,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (TypeError, ValueError):
             return 60
 
-    def _persona_fields(body: dict) -> dict:
+    def _persona_fields(body: dict, *, local_only: bool = False) -> dict:
         """Поля персоны из тела запроса — проверенные и обрезанные."""
         interests_raw = body.get("interests", "")
         if isinstance(interests_raw, list):
@@ -6001,9 +6006,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "memory_enabled": body.get("memory_enabled", True) not in (False, 0, "0", "false"),
             # «Мотор» персоны (schema_v345). Провайдер — только из настроенных
             # на платформе: имя чужого провайдера молча не сработало бы никогда.
-            "ai_provider": provider if provider in _configured_provider_names() else "",
+            "ai_provider": provider if not local_only and provider in _configured_provider_names() else "",
             "ai_model": (str(body.get("ai_model") or "").strip()[:96]
-                         if provider in _configured_provider_names() else ""),
+                         if not local_only and provider in _configured_provider_names() else ""),
             "creativity": _creativity(body.get("creativity")),
             "quality": quality if quality in _PERSONA_QUALITY else "fast",
             "split_messages": body.get("split_messages", True) not in (False, 0, "0", "false"),
@@ -6266,8 +6271,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     async def persona_preview(request: web.Request) -> web.Response:
         """Как персона ответит на реплику — до того, как она заговорит в чатах.
 
-        Данные формы, а не сохранённая запись: владелец подбирает характер и
-        сразу видит голос. Ответ модели — только показ, наружу не уходит.
+        Данные формы и собственная память владельца: только локальный разбор.
+        Ответ модели — только показ, ничего не отправляем собеседнику.
         """
         uid = _get_uid(request)
         if not uid:
@@ -6276,14 +6281,28 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
-        f = _persona_fields(body)
-        if not f["persona_name"]:
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        if not (validate_string(body.get("persona_name"), max_len=64) or "").strip():
             return _err("Сначала укажите имя персоны", 400)
+        from services import persona_voice as _pv
+
+        def private_unavailable():
+            return _json_resp({"ok": False, "privacy_blocked": True,
+                               "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
+
+        # Личные образцы и память не собираем даже в промпт, пока владелец не
+        # открыл их моделям (ai_gateway.DIALOG_AI_EXTERNAL, 28.12 «Открыть и их»)
+        # и нет локальной модели.
+        if not _pv.private_model_ready():
+            return private_unavailable()
+        from services import ai_gateway
+        private = not ai_gateway.DIALOG_AI_EXTERNAL
+        f = _persona_fields(body, local_only=private)
         message = (str(body.get("message") or "").strip()[:500]
                    or "Привет! Как тебе последние новости в твоей теме?")
         from services import chat_warmup as _cw
         from services import persona_engine as _pe
-        from services import persona_voice as _pv
         persona = _pe.PersonaProfile(
             persona_id=0, account_id=0, name=f["persona_name"], bio=f["bio"] or "",
             age=f["age"], interests=f["interests"], speech_style=f["speech_style"],
@@ -6315,7 +6334,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     if mem:
                         voice.prompt += "\n\n" + mem
             except Exception:
-                log.warning("persona_preview uid=%d: память персоны не прочитана", uid)
+                log.warning("persona_preview: память персоны не прочитана")
         # Тот же промпт и та же доводка, что у живой реплики в чате.
         asked = {"id": 1, "sender_name": "Собеседник", "text": message, "is_fleet": False}
         system, user = _cw.build_dialogue_prompt(
@@ -6323,7 +6342,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # Тот же «мотор», что у живой реплики: выбранная модель, смелость, и
         # для «лучшего» — три варианта и судья. Владелец видит и варианты, и
         # почему выбран этот: так настраивают голос, а не гадают.
-        from services import ai_gateway
         n = 3 if f["quality"] == "best" else 1
         try:
             outs = await asyncio.gather(*[ai_gateway.chat(
@@ -6331,17 +6349,19 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                  {"role": "user", "content": user}],
                 task=ai_gateway.TASK_ASSISTANT, owner_id=uid, max_tokens=200,
                 temperature=_pe.temperature_for(persona),
-                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"],
+                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"], local_only=private,
             ) for _ in range(n)])
         except Exception:
-            log.exception("persona_preview uid=%d", uid)
+            log.warning("persona_preview: модель недоступна")
             return _err("ИИ сейчас недоступен — попробуйте позже", 422)
+        if any(r.privacy_blocked for r in outs):
+            return private_unavailable()
         cands = [_pv.enforce_style(_cw.sanitize_reply(r.text), persona)
                  for r in outs if r.text]
         cands = [c for c in cands if c]
         if not cands:
             if not any(r.text for r in outs):
-                return _err("ИИ не ответил: проверьте ключи ИИ в настройках", 422)
+                return _err(("Локальная модель" if private else "ИИ") + " не ответил — попробуйте позже", 422)
             return _err("Ответ модели не прошёл проверку образа — попробуйте ещё раз", 422)
         reply, info = await _pv.pick_best(cands, voice, context=f"Собеседник: {message}",
                                           owner_id=uid, use_judge=len(cands) > 1)
@@ -12041,6 +12061,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
     mini_app_mimvox.setup_routes(app, pool)
+    # Обещания по всем клиентам одним экраном (services/mini_app_promises).
+    from services import mini_app_promises
+    mini_app_promises.setup_routes(app, pool)
+
     # Цифры экрана «Рост продаж» прямо в приложении (services/mini_app_sales_growth).
     from services import mini_app_sales_growth
     mini_app_sales_growth.setup_routes(app, pool)

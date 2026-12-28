@@ -253,8 +253,21 @@ async def _record(owner_id: Optional[int], task: str, reply: AiReply) -> None:
         log.warning("ai_gateway: учёт расхода не записан (owner=%s): %s", owner_id, exc)
 
 
+async def _paid_background_refusal(task: str, share: str) -> Optional[str]:
+    """Можно ли фону (полосе share) сейчас платить за Claude; None — можно, и
+    запрос уже учтён в дневной доле. Ответ клиенту и помощник доли не имеют."""
+    if task != TASK_BACKGROUND:
+        return None
+    refused = await llm_share.refusal("anthropic", share)
+    if refused:
+        return refused
+    await llm_share.note("anthropic", share)
+    return None
+
+
 async def _try_claude(system: str, history: list[dict], max_tokens: int,
-                      reply: AiReply, timeout: float = 25.0) -> bool:
+                      reply: AiReply, timeout: float = 25.0, *,
+                      task: str = TASK_CUSTOMER, share: str = "") -> bool:
     from services import ai_claude
     if not ai_claude.enabled():
         return False
@@ -262,6 +275,13 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
     model = ai_claude.CHAT_MODEL
     if await llm_gate.blocked_until("anthropic", model):
         reply.errors.append(f"anthropic/{model}{_PAUSED}")
+        return False
+    # Фон в Claude идёт только в запас и в пределах своей дневной доли: до
+    # 27.12.2026 ферма и выжимки, исчерпав бесплатное, без счёта шли в
+    # платную модель и так опустошили счёт.
+    refused = await _paid_background_refusal(task, share)
+    if refused:
+        reply.errors.append(f"anthropic: {refused}")
         return False
     try:
         # Таймаут вызывающего доходит до Claude: раньше здесь всегда стояли
@@ -336,9 +356,10 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
                 client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
                                      timeout=timeout)
                 clients[prov.name] = client
+            extra = ai_providers.extra_params(prov.name, model)
             resp = await client.chat.completions.create(
                 model=model, messages=messages, max_tokens=max_tokens,
-                temperature=temperature)
+                temperature=temperature, **({"extra_body": extra} if extra else {}))
             choice = resp.choices[0]
             text = (choice.message.content or "").strip()
             if not text:
@@ -364,6 +385,9 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
     return False
 
 
+_FARM_AUTO_DISABLED = "Автоматические обращения Фермы к ИИ отключены"
+
+
 async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                owner_id: Optional[int] = None, max_tokens: int = 400,
                temperature: float = 0.7, prefer_provider: str = "",
@@ -378,6 +402,10 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         raise ValueError(f"неизвестная задача ИИ: {task}")
     if local_only:
         return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
+    # Owner chose no automatic Farm AI. No public provenance exists for current inputs.
+    # Refuse before quota admission, provider discovery or any external request.
+    if share == llm_share.FARM:
+        return AiReply(privacy_blocked=True, errors=[_FARM_AUTO_DISABLED])
     started = time.monotonic()
     reply = AiReply()
     allowed, info = await check_limit(owner_id, task)
@@ -402,7 +430,8 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                 messages, task, max_tokens, temperature, prefer_provider,
                 prefer_model, timeout, reply, share)
         if not done and not claude_first:
-            await _try_claude(system, history, max_tokens, reply, timeout)
+            await _try_claude(system, history, max_tokens, reply, timeout,
+                              task=task, share=share)
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
         reply.errors.append(f"шлюз: {type(exc).__name__}: {str(exc)[:140]}")
     reply.latency_ms = int((time.monotonic() - started) * 1000)
@@ -475,49 +504,59 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
     b64 = base64.b64encode(data).decode()
     ask = "Опиши картинку." + (f" Подпись к ней: {hint[:300]}" if hint else "")
     try:
-        from services import ai_claude
-        if ai_claude.enabled():
-            reply.providers.append("anthropic")
-            try:
-                text, usage = await ai_claude.describe_image(
-                    VISION_SYSTEM, b64, mt, ask, timeout=timeout)
-                reply.text, reply.provider, reply.model = text, "anthropic", usage.get("model", "")
-                reply.input_tokens = usage.get("input_tokens", 0)
-                reply.output_tokens = usage.get("output_tokens", 0)
-            except Exception as exc:  # noqa: BLE001 - failover
-                reply.errors.append(f"anthropic: {type(exc).__name__}: {str(exc)[:140]}")
-        if not reply.text:
-            from services import ai_providers
-            msgs = [{"role": "system", "content": VISION_SYSTEM},
-                    {"role": "user", "content": [
-                        {"type": "text", "text": ask},
-                        {"type": "image_url",
-                         "image_url": {"url": f"data:{mt};base64,{b64}"}}]}]
-            for prov in ai_providers.configured_providers():
-                models = [m for m in (prov.models or []) if vision_capable(m)]
-                if not models:
+        # Сперва бесплатные модели со зрением, Claude — в запас и в пределах
+        # дневной доли фона: картинки в чатах флота приходят сами, без
+        # человека, и раньше каждая шла сначала в платную модель.
+        from services import ai_providers
+        msgs = [{"role": "system", "content": VISION_SYSTEM},
+                {"role": "user", "content": [
+                    {"type": "text", "text": ask},
+                    {"type": "image_url",
+                     "image_url": {"url": f"data:{mt};base64,{b64}"}}]}]
+        for prov in ai_providers.configured_providers():
+            models = [m for m in (prov.models or []) if vision_capable(m)]
+            if not models:
+                continue
+            if prov.name not in reply.providers:
+                reply.providers.append(prov.name)
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
+                                 timeout=timeout)
+            for model in models[:2]:
+                if await llm_gate.blocked_until(prov.name, model):
+                    reply.errors.append(f"{prov.name}/{model}{_PAUSED}")
                     continue
-                if prov.name not in reply.providers:
-                    reply.providers.append(prov.name)
-                from openai import AsyncOpenAI
-                client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
-                                     timeout=timeout)
-                for model in models[:2]:
-                    try:
-                        resp = await client.chat.completions.create(
-                            model=model, messages=msgs, max_tokens=200, temperature=0.2)
-                        text = (resp.choices[0].message.content or "").strip()
-                    except Exception as exc:  # noqa: BLE001
-                        reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}")
-                        continue
-                    if text:
-                        usage = getattr(resp, "usage", None)
-                        reply.text, reply.provider, reply.model = text, prov.name, model
-                        reply.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-                        reply.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-                        break
-                if reply.text:
+                try:
+                    resp = await client.chat.completions.create(
+                        model=model, messages=msgs, max_tokens=200, temperature=0.2)
+                    text = (resp.choices[0].message.content or "").strip()
+                except Exception as exc:  # noqa: BLE001
+                    await llm_gate.note_limit(prov.name, model, exc)
+                    reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}")
+                    continue
+                if text:
+                    usage = getattr(resp, "usage", None)
+                    reply.text, reply.provider, reply.model = text, prov.name, model
+                    reply.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                    reply.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
                     break
+            if reply.text:
+                break
+        from services import ai_claude
+        if not reply.text and ai_claude.enabled():
+            reply.providers.append("anthropic")
+            refused = await _paid_background_refusal(TASK_BACKGROUND, "")
+            if refused:
+                reply.errors.append(f"anthropic: {refused}")
+            else:
+                try:
+                    text, usage = await ai_claude.describe_image(
+                        VISION_SYSTEM, b64, mt, ask, timeout=timeout)
+                    reply.text, reply.provider, reply.model = text, "anthropic", usage.get("model", "")
+                    reply.input_tokens = usage.get("input_tokens", 0)
+                    reply.output_tokens = usage.get("output_tokens", 0)
+                except Exception as exc:  # noqa: BLE001 - запасного нет
+                    reply.errors.append(f"anthropic: {type(exc).__name__}: {str(exc)[:140]}")
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
         reply.errors.append(f"зрение: {type(exc).__name__}: {str(exc)[:140]}")
     if reply.text:
@@ -536,14 +575,204 @@ def local_model_available() -> bool:
     return False
 
 
+# Переписка клиентов и внешние модели — РЕШЕНИЕ ВЛАДЕЛЬЦА, одна точка.
+# 27.12.2026 ночью переписку закрыли от внешних моделей, а своей модели на
+# сервере нет: сводку в карточке CRM и ответы бота-продавца стали писать
+# правила, и ИИ «перестал понимать диалоги». В тот же день владелец ответил
+# «Пускать ИИ снова»: в CRM («Что сделать дальше», «Перед разговором») и у
+# бота-продавца переписку читают внешние модели (OpenRouter, Groq, Claude).
+# 28.12.2026 на вопрос о контроле качества продаж и памяти о людях владелец
+# ответил «Уже должны быть открыты»: разбор диалогов продавца (sales_qc,
+# переигровка правки sales_replay, тест-чат sales_why) и память о собеседнике
+# (semantic_memory) тоже читают переписку моделью шлюза.
+# False вернёт все эти места в локальный контур (правила на своём сервере).
+DIALOG_AI_EXTERNAL = True
+
+
+def dialog_ai_allowed() -> bool:
+    """Можно ли звать модель с перепиской клиента (CRM и бот-продавец)."""
+    return bool(DIALOG_AI_EXTERNAL) or local_model_available() is True
+
+
+
+async def _complete_va_public_catalog(prompt: str, system: str) -> Optional[str]:
+    """VA public-only catalogue generation, no fallback to arbitrary configured routes."""
+    from services import ai_providers, va_catalog
+    if prompt != va_catalog.PUBLIC_BATCH or system != va_catalog.SYSTEM:
+        return None
+    model = None
+    try:
+        provider = next((p for p in ai_providers.configured_providers()
+                     if p.name == "openrouter" and p.base_url in (
+                         ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                         ai_providers.OPENROUTER_DEFAULT_BASE_URL + "/")), None)
+        if provider is None:
+            return None
+        # Existing background budget and model cooldown/retirement remain authoritative.
+        if llm_share._pool() is None or await llm_share.refusal("openrouter", ""):
+            return None
+        free = await ai_providers.verified_va_free_text_models(provider)
+        configured = [m for m in ai_providers.rank_free_models(provider.models) if m in free]
+        candidates = [m for m in dict.fromkeys(configured + free)
+                      if len(m) <= 160 and va_catalog.FREE_ID.fullmatch(m)]
+        scope = llm_gate.retirement_scope(provider)
+        for candidate in candidates:
+            if (not await llm_gate.model_retired("openrouter", candidate, scope=scope)
+                    and not await llm_gate.blocked_until("openrouter", candidate)):
+                model = candidate
+                break
+        if model is None:
+            return None
+        await llm_share.note("openrouter", "")
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+        # Use the SDK's transport class (httpx2 on current releases), no SDK
+        # retries, redirects, proxy env or paid/other-provider fallbacks.
+        async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=20.0) as http:
+            async with AsyncOpenAI(api_key=provider.api_key,
+                                   base_url=ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                                   http_client=http, max_retries=0, timeout=20.0) as client:
+                async with client.chat.completions.with_streaming_response.create(
+                    model=model, messages=[{"role": "system", "content": system},
+                                           {"role": "user", "content": prompt}],
+                    max_tokens=6000, temperature=0.5,
+                ) as response:
+                    payload = bytearray()
+                    async for chunk in response.iter_bytes(chunk_size=16384):
+                        if len(payload) + len(chunk) > 128 * 1024:
+                            await llm_gate.note_call("openrouter", ok=False)
+                            return None
+                        payload.extend(chunk)
+        choice = json.loads(payload)["choices"][0]
+        content = choice["message"]["content"]
+        if (choice.get("finish_reason") != "stop" or not isinstance(content, str)
+                or not content or len(content.encode("utf-8")) > va_catalog.MAX_JSON):
+            await llm_gate.note_call("openrouter", ok=False)
+            return None
+        await llm_gate.note_ok("openrouter", model)
+        return content
+    except Exception as exc:
+        # Never echo payload, provider error, prompt or key.
+        if model:
+            try:
+                if not await llm_gate.note_limit("openrouter", model, exc):
+                    await llm_gate.note_call("openrouter", ok=False)
+                if model_gone(exc):
+                    await llm_gate.note_retired("openrouter", model, scope=scope)
+            except Exception:
+                log.info("VA public catalogue: quota receipt unavailable")
+        log.info("VA public catalogue: model unavailable")
+        return None
+
+
+# Manual-only verified-rate metadata cache. Never populated by a background job.
+_FARM_MANUAL_RATE_TTL = 15 * 60
+_FARM_MANUAL_RATE_CACHE: tuple[float, tuple[str, ...]] | None = None
+
+
+async def _complete_farm_manual_public(theme: str, *, authorize) -> Optional[str]:
+    """Called only after a signed manual request's durable claim. Fixed public input."""
+    from services import ai_providers, va_catalog
+    from services.resource_lifecycle import manual_ai
+
+    prompt = manual_ai.public_prompt(theme)
+    if prompt is None:
+        return None
+    global _FARM_MANUAL_RATE_CACHE
+    model = None
+    try:
+        provider = next((p for p in ai_providers.configured_providers()
+                         if p.name == "openrouter" and p.base_url in (
+                             ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                             ai_providers.OPENROUTER_DEFAULT_BASE_URL + "/")), None)
+        if provider is None:
+            return None
+        cache = _FARM_MANUAL_RATE_CACHE
+        now = time.monotonic()
+        if (type(cache) is tuple and len(cache) == 2 and type(cache[0]) is float
+                and 0 <= now - cache[0] < _FARM_MANUAL_RATE_TTL
+                and type(cache[1]) is tuple and 0 < len(cache[1]) <= 4096
+                and all(type(mid) is str and len(mid) <= 160 and va_catalog.FREE_ID.fullmatch(mid)
+                        for mid in cache[1])):
+            free = cache[1]
+        else:
+            _FARM_MANUAL_RATE_CACHE = None
+            # Explicit click only; public canonical metadata GET, no key/prompt.
+            verified = await ai_providers.verified_va_free_text_models(provider)
+            if type(verified) is not list or not 0 < len(verified) <= 4096:
+                return None
+            free = tuple(mid for mid in ai_providers.rank_free_models(verified)
+                         if len(mid) <= 160 and va_catalog.FREE_ID.fullmatch(mid))
+            if not free:
+                return None
+            _FARM_MANUAL_RATE_CACHE = (time.monotonic(), free)
+        configured = [m for m in ai_providers.rank_free_models(provider.models) if m in free]
+        scope = llm_gate.retirement_scope(provider)
+        for candidate in dict.fromkeys(configured + list(free)):
+            if (not await llm_gate.model_retired("openrouter", candidate, scope=scope)
+                    and not await llm_gate.blocked_until("openrouter", candidate)):
+                model = candidate
+                break
+        if model is None:
+            return None
+        # Public metadata/model gates may have waited; verify the current signed
+        # owner/PIN again before any inference. There is no automatic retry.
+        await authorize()
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+        # Same SDK-owned transport; exactly one inference attempt, no retries,
+        # redirects or proxy env.
+        async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=12.0) as http:
+            async with AsyncOpenAI(api_key=provider.api_key, base_url=ai_providers.OPENROUTER_DEFAULT_BASE_URL,
+                                   http_client=http, max_retries=0, timeout=12.0) as client:
+                async with client.chat.completions.with_streaming_response.create(
+                    model=model, messages=[{"role": "user", "content": prompt}],
+                    max_tokens=32, temperature=0.4,
+                ) as response:
+                    payload = bytearray()
+                    async for chunk in response.iter_bytes(chunk_size=4096):
+                        if len(payload) + len(chunk) > 4096:
+                            await llm_gate.note_call("openrouter", ok=False)
+                            return None
+                        payload.extend(chunk)
+        choices = json.loads(payload)["choices"]
+        if type(choices) is not list or len(choices) != 1:
+            await llm_gate.note_call("openrouter", ok=False)
+            return None
+        choice = choices[0]
+        value = manual_ai.validated_suggestion(theme, choice["message"]["content"])
+        if choice.get("finish_reason") != "stop" or value is None:
+            await llm_gate.note_call("openrouter", ok=False)
+            return None
+        await llm_gate.note_ok("openrouter", model)
+        return value
+    except (manual_ai.AuthorizationDenied, manual_ai.LifecycleError):
+        raise
+    except Exception as exc:
+        if model:
+            try:
+                if not await llm_gate.note_limit("openrouter", model, exc):
+                    await llm_gate.note_call("openrouter", ok=False)
+            except Exception:
+                log.info("Farm manual AI: quota receipt unavailable")
+        # No provider error, model output, identifiers or payload in logs.
+        return None
+
+
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
                    temperature: float = 0.7, timeout: float = 25.0,
-                   local_only: bool = False, share: str = "") -> Optional[str]:
+                   local_only: bool = False, share: str = "",
+                   va_public_catalog: bool = False) -> Optional[str]:
     """Один промпт → текст или None. Для генераторов без диалога."""
     if local_only:
         # Fail closed before assembling a dialogue or entering any provider.
         return None
+    if share == llm_share.FARM:
+        # The automatic Farm lane is disabled; no manual capability is implied.
+        return None
+    if va_public_catalog:
+        if task != TASK_BACKGROUND or owner_id is not None or share:
+            return None
+        return await _complete_va_public_catalog(prompt, system)
     messages: list[dict] = []
     if system:
         messages.append({"role": "system", "content": system})

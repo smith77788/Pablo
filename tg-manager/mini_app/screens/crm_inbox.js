@@ -17,6 +17,7 @@ let _ibHost = null;
 // Поиск по списку: по имени, нику и последнему сообщению. Длинный список
 // разговоров иначе листался глазами.
 let _ibQuery = '';
+let _ibIntent = '';   // отбор по типу входящего: его делает сервер, не экран
 // Сколько разговоров в ТЕКУЩЕМ срезе (вкладка «Все» или «Ждут ответа») и
 // есть ли ещё страница. Экран писал «Все · 30 000» и показывал сотню: до сто
 // первого нельзя было добраться никаким действием, а поиск шёл по той же
@@ -81,12 +82,30 @@ async function loadInboxBadge() {
     const d = await api('/api/miniapp/inbox?waiting=1&limit=1');
     if (epoch !== _ibListEpoch) { _ibBadgeAt = 0; return; }
     _ibWaitingCount = Number(d.waiting || 0);
-    txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
+    txt('m-inbox-cnt', _ibWaitingBadge(_ibWaitingCount, (d.threads || [])[0], d.total));
   } catch (_) { _ibBadgeAt = 0; }
+}
+
+// Подпись плитки «Входящие». Одного числа мало: семеро ждущих, где старший
+// ждёт с позавчера, и семеро, написавших за час, — это разные дни владельца.
+// Запрос идёт за ждущими, а они отсортированы «дольше всех сверху», поэтому
+// первый в ответе и есть старший. Нет его времени — приписки нет вовсе.
+function _ibWaitingBadge(waiting, oldest, total) {
+  if (!waiting) return total ? 'все отвечены' : '';
+  const out = '⏳ ' + num(waiting) + ' ждут';
+  const at = oldest && oldest.last_at ? Date.parse(oldest.last_at) : 0;
+  if (!at || (Date.now() - at) < 24 * 3600 * 1000) return out;
+  return out + ' · старший ' + _ibWhen(oldest.last_at);
 }
 
 // Вход из подсказки копайлота «N горячих ждут ответа» — сразу фильтр ждущих.
 function openInboxWaiting() { return openInbox(true); }
+
+// Срез «дольше суток» внутри ждущих. Отбор делает сервер по ВСЕМ разговорам,
+// а не по загруженной сотне: иначе «семеро горят» означало бы «семеро среди
+// первой сотни».
+var _ibOverday = false;
+function inboxOverday(on) { _ibOverday = !!on; return openInbox(true); }
 
 async function openInbox(waiting) {
   _ibTpl = null;   // шаблоны могли поменять на своём экране
@@ -96,6 +115,9 @@ async function openInbox(waiting) {
   _ibPeer = _ibHost = null;
   _ibRows = [];
   if (waiting !== undefined) _ibWaiting = !!waiting;
+  // Вне вкладки ждущих тип входящего не значит ничего: отбор снимается, а не
+  // висит невидимым, отрезая половину ящика.
+  if (!_ibWaiting) _ibIntent = '';
   const waitingOnly = _ibWaiting;
   _mountClassicScreen('s-inbox', '📥 Входящие', () => openInbox(), {titleId:true});
   push('s-inbox');
@@ -103,8 +125,12 @@ async function openInbox(waiting) {
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
+    if (!waitingOnly) _ibOverday = false;   // вне ждущих срок ожидания не считается
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
-      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
+      + (waitingOnly && _ibOverday ? '&overday=1' : '')
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
+      + '&q=' + encodeURIComponent(_ibQuery)
+      + '&intent=' + encodeURIComponent(_ibIntent));
     if (!_ibListIsCurrent(epoch)) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
       return;
@@ -122,6 +148,24 @@ async function openInbox(waiting) {
       '<div class="seg-opt' + (_ibWaiting ? ' on' : '') + '" role="button" tabindex="0" onclick="openInbox(true)">⏳ Ждут ответа · ' + num(d.waiting || 0) + '</div>' +
       '</div>';
     out += _ibSourceChips();
+    // Под вкладкой «Ждут ответа» порядок обратный общему: сверху тот, кто
+    // ждёт дольше всех. Это надо сказать словом, иначе список читается как
+    // «самые свежие сверху», и забытый со вчера кажется неважным.
+    if (_ibWaiting && _ibRows.length > 1) {
+      out += '<div class="hint" style="margin:0 16px 8px">Сверху тот, кто ждёт дольше всех.</div>';
+    }
+    // Чип появляется, только когда горящие есть: кнопка, отбирающая ноль,
+    // выглядит сломанной.
+    if (_ibWaiting && (Number(d.overday) > 0 || _ibOverday)) {
+      out += '<div class="filter-chips" style="margin:0 16px 8px">'
+        + '<div class="chip' + (_ibOverday ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'onclick="inboxOverday(' + (_ibOverday ? 'false' : 'true') + ')">🔥 Дольше суток · '
+        + num(d.overday || 0) + '</div></div>';
+    }
+    // Тип входящего стоял меткой на строке, но отобрать по нему было нечем:
+    // владелец с сотней ждущих читал метки глазами. «Покажи тех, кто готов
+    // купить» — первый вопрос утра. Отбирает СЕРВЕР по всем ждущим.
+    if (_ibWaiting) out += _ibIntentChips();
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
@@ -140,6 +184,25 @@ async function openInbox(waiting) {
       out += empty('🔍', 'В этом источнике пусто',
         'Снимите срез, чтобы увидеть остальные разговоры.',
         {label: 'Показать все', fn: "inboxSource('')"});
+      body.innerHTML = out;
+      return;
+    }
+    if (!_ibRows.length && _ibIntent) {
+      // Пусто под отбором — не «все ответили»: ждущие есть, просто с другим
+      // типом входящего. Тип ставится по фразам последнего сообщения, и это
+      // надо сказать прямо: иначе отбор выглядит всезнающим.
+      out += empty(IB_INTENT_ICON[_ibIntent] || '🔍',
+        'Таких среди ждущих нет',
+        'Тип определяется по словам последнего сообщения клиента, так что часть разговоров остаётся без метки. Снимите отбор, чтобы увидеть всех ждущих.',
+        {label: 'Показать всех ждущих', fn: "inboxIntent('" + _ibIntent + "')"});
+      body.innerHTML = out;
+      return;
+    }
+    if (!_ibRows.length && _ibOverday) {
+      // Под срезом «пусто» — не «все ответили»: ждущие есть, просто моложе суток.
+      out += empty('🔥', 'Дольше суток никто не ждёт',
+        'Ждущие есть, но все написали меньше суток назад.',
+        {label: 'Показать всех ждущих', fn: 'inboxOverday(false)'});
       body.innerHTML = out;
       return;
     }
@@ -233,7 +296,8 @@ async function openInboxThread(i) {
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
-    let out = '<div style="padding:8px 16px">';
+    let out = _ibWaitLine(d.waiting);
+    out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
       const mine = m.direction === 'out';
@@ -434,6 +498,32 @@ function _ibKeepDraft() {
 // Разметка строк списка. Вынесена, чтобы догрузка дописывала ТЕ ЖЕ строки:
 // индекс в data-i обязан совпадать с местом разговора в _ibRows, иначе тап по
 // догруженной строке открыл бы чужую переписку.
+// Ждёт дольше суток — таких теряют. Метка отличает забытого со вчера от
+// написавшего минуту назад: оба «ждут», но это разные истории.
+function _ibOverday(at) {
+  const t = Date.parse(at || '');
+  if (!t) return false;
+  return (Date.now() - t) >= 24 * 3600 * 1000;
+}
+
+function _ibWaitAge(w) {
+  const h = Number((w || {}).hours || 0), m = Number((w || {}).minutes || 0);
+  if (h >= 24) return Math.floor(h / 24) + ' сут ' + (h % 24) + ' ч';
+  if (h > 0) return h + ' ч ' + m + ' мин';
+  return m + ' мин';
+}
+
+// Сколько человек ждёт ответа — над перепиской. Строки нет вовсе, когда
+// последними писали мы: тогда ждёт он нас не больше, чем мы его.
+function _ibWaitLine(w) {
+  if (!w) return '';
+  const hot = !!w.overday;
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;font-size:var(--fs-sm);'
+    + 'background:var(--bg2);color:' + (hot ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (hot ? '🔥 ' : '⏳ ') + 'Ждёт ответа ' + _ibWaitAge(w)
+    + (hot ? ' — дольше суток' : '') + '</div>';
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
@@ -444,7 +534,7 @@ function _ibRowsHtml(rows, base) {
     }).join(' · ');
     return '<div class="row ib-row' + (t.unread ? ' ib-unread' : '') + (t.waiting ? ' ib-wait' : '') + '" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
       '<div class="row-body">' +
-        '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
+        '<div class="row-name">' + (t.waiting ? (_ibOverday(t.last_at) ? '🔥 ' : '⏳ ') : '') + esc(nm) +
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
@@ -456,17 +546,17 @@ function _ibRowsHtml(rows, base) {
   }).join('');
 }
 
-// Остаток — честной строкой, как в списках ботов и прокси. Поиск идёт по
-// загруженным разговорам, и об этом сказано прямо: иначе «ничего не найдено»
-// читалось бы как «такого человека нет».
+// Остаток — честной строкой, как в списках ботов и прокси. Поиск при этом
+// ищет на сервере по всем разговорам среза, и строка об этом говорит:
+// догружать ради поиска не надо.
 function _ibMoreHtml() {
   if (!_ibHasMore) return '';
   return '<div id="ibLoadMore" style="margin:8px 16px">'
     + '<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" '
     + 'onclick="uxMoreGuard(this,()=>(loadMoreInbox()))">Загрузить ещё · показано '
     + num(_ibRows.length) + ' из ' + num(_ibShownTotal) + '</button>'
-    + '<div class="lst-more-note">Поиск идёт по загруженным ' + num(_ibRows.length)
-    + ' из ' + num(_ibShownTotal) + ' — догрузите остальные, если нужного нет.</div></div>';
+    + '<div class="lst-more-note">Поиск идёт по всем ' + num(_ibShownTotal)
+    + ' разговорам: ищет сервер, догружать для этого не нужно.</div></div>';
 }
 
 async function loadMoreInbox() {
@@ -478,7 +568,9 @@ async function loadMoreInbox() {
   try {
     const d = await api('/api/miniapp/inbox?offset=' + _ibRows.length
       + (_ibWaiting ? '&waiting=1' : '')
-      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : ''));
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
+      + '&q=' + encodeURIComponent(_ibQuery)
+      + '&intent=' + encodeURIComponent(_ibIntent));
     if (!_ibListIsCurrent(epoch)) return;
     const known = new Set(_ibRows.map(function (t) { return String(t.peer_user_id); }));
     const add = (d.threads || []).filter(function (t) { return !known.has(String(t.peer_user_id)); });
@@ -503,6 +595,33 @@ async function loadMoreInbox() {
 
 // Чипы источников. Пустой срез не показываем, кроме включённого: иначе
 // снять его будет нечем. Слова — с сервера (unified_inbox.SOURCE_LABEL).
+// Отбор по типу входящего. Чисел на чипах нет нарочно: чтобы их показать,
+// пришлось бы расшифровать текст всех тридцати тысяч разговоров при каждом
+// открытии экрана. Нарисованный ноль был бы хуже отсутствия числа, а
+// честное число стоило бы владельцу пяти секунд ожидания на каждом входе.
+const IB_INTENT_NAMES = {ready_to_buy: 'Готов купить', price: 'Спрашивает цену',
+  complaint: 'Жалоба', question: 'Вопрос'};
+
+function _ibIntentChips() {
+  const keys = ['ready_to_buy', 'price', 'complaint', 'question'];
+  return '<div class="filter-chips" style="margin:0 16px 8px">'
+    + keys.map(function (k) {
+      return '<div class="chip' + (_ibIntent === k ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'onclick="inboxIntent(\'' + k + '\')">' + (IB_INTENT_ICON[k] || '') + ' '
+        + esc(IB_INTENT_NAMES[k]) + '</div>';
+    }).join(' ')
+    + '</div>';
+}
+
+// Повторное нажатие снимает отбор: иначе из него нельзя выйти, не уходя с
+// экрана. Отбор живёт одно открытие, как и прочие.
+function inboxIntent(kind) {
+  const next = (_ibIntent === kind) ? '' : String(kind || '');
+  if (next === _ibIntent) return;
+  _ibIntent = next;
+  return openInbox(true);
+}
+
 function _ibSourceChips() {
   const by = _ibBySource, names = _ibSourceLabels;
   if (!by || !names) return '';
@@ -527,8 +646,65 @@ function inboxSource(src) {
   return openInbox();
 }
 
+// Поиск спрашивает СЕРВЕР, но не на каждую букву: пауза в 400 мс, иначе на
+// «Иванов» ушло бы шесть чтений ящика. Загруженные строки прячутся сразу —
+// глазу нужен отклик, — а список заменяет ответ сервера.
+let _ibSearchTimer = null;
+
+function _ibSearchSoon() {
+  if (_ibSearchTimer) clearTimeout(_ibSearchTimer);
+  _ibSearchTimer = setTimeout(function () { _ibSearchTimer = null; _ibSearchNow(); }, 400);
+}
+
+async function _ibSearchNow() {
+  const list = document.querySelector('#s-inbox .ib-list .lst');
+  if (!list) return;
+  const epoch = _ibListEpoch, asked = _ibQuery;
+  try {
+    const d = await api('/api/miniapp/inbox?' + (_ibWaiting ? 'waiting=1' : '')
+      + (_ibWaiting && _ibOverday ? '&overday=1' : '')
+      + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
+      + '&q=' + encodeURIComponent(asked)
+      + '&intent=' + encodeURIComponent(_ibIntent));
+    // Пока ответ шёл, владелец мог уйти с экрана или дописать запрос: чужой
+    // ответ на экране — та же ложь, что и поиск по загруженному.
+    if (!_ibListIsCurrent(epoch) || asked !== _ibQuery) return;
+    _ibRows = d.threads || [];
+    _ibHasMore = !!d.has_more;
+    if (d.shown_total != null) _ibShownTotal = Number(d.shown_total);
+    list.innerHTML = _ibRowsHtml(_ibRows, 0);
+    const more = document.getElementById('ibLoadMore');
+    if (more) more.outerHTML = _ibMoreHtml();
+    else if (_ibHasMore) list.insertAdjacentHTML('afterend', _ibMoreHtml());
+    _ibShowFound(_ibRows.length);
+  } catch (e) {
+    // Поиск не удался — список остаётся прежним, и об этом говорят словом.
+    toast('⚠️ ' + errRu(e));
+  }
+}
+
+// Строка под списком: сколько нашлось и где искали. «Ничего не найдено» без
+// этого читается как «такого человека нет вовсе».
+function _ibShowFound(shown) {
+  let note = document.getElementById('ibSearchNone');
+  if (!note) {
+    const list = document.querySelector('#s-inbox .ib-list .lst');
+    if (!list) return;
+    note = document.createElement('div');
+    note.id = 'ibSearchNone';
+    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:var(--fs-md)';
+    list.appendChild(note);
+  }
+  note.textContent = shown
+    ? ''
+    : (_ibQuery ? 'Ничего не найдено среди всех ' + num(_ibShownTotal) + ' разговоров'
+                : 'Ничего не найдено');
+  note.style.display = shown ? 'none' : '';
+}
+
 function inboxFilter(q) {
   _ibQuery = String(q || '');
+  _ibSearchSoon();
   const needle = _ibQuery.trim().toLowerCase();
   let shown = 0;
   document.querySelectorAll('#s-inbox .ib-row').forEach(function (r) {
@@ -538,17 +714,7 @@ function inboxFilter(q) {
     r.style.display = ok ? '' : 'none';
     if (ok) shown++;
   });
-  let note = document.getElementById('ibSearchNone');
-  if (!note) {
-    const list = document.querySelector('#s-inbox .ib-list .lst');
-    if (!list) return shown;
-    note = document.createElement('div');
-    note.id = 'ibSearchNone';
-    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:var(--fs-md)';
-    note.textContent = 'Ничего не найдено';
-    list.appendChild(note);
-  }
-  note.style.display = shown ? 'none' : '';
+  _ibShowFound(shown);
   return shown;
 }
 async function inboxPickTpl() {

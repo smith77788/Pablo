@@ -52,6 +52,23 @@ const CAT_CNT_VIEW = {
     : _catNum(c.total) + ' черновиков') : 'сеток нет',
   growth: (c) => c.active ? _catNum(c.active) + ' '
     + _catPlural(c.active, 'цель', 'цели', 'целей') : 'целей нет',
+  // Просроченное важнее общего счёта: «12 обещаний» не говорит, горит ли
+  // что-нибудь сейчас. Ноль просроченных при ждущих — тоже новость хорошая.
+  promises: (c) => c.broken ? _catNum(c.broken) + ' просрочено'
+    : (c.waiting ? _catNum(c.waiting) + ' ждут срока' : 'обещаний нет'),
+  // Беда важнее счёта: «34 аккаунта» не говорит, работает ли флот сейчас.
+  // Порядок строгий — потерянные, спамблок, пауза: первое не чинится само.
+  health: (c) => c.dead ? _catNum(c.dead) + ' потеряно'
+    : (c.spamblock ? _catNum(c.spamblock) + ' в спамблоке'
+      : (c.cooling ? _catNum(c.cooling) + ' на паузе'
+        : (c.total ? _catNum(c.total) + ' в порядке' : 'аккаунтов нет'))),
+  // Прогрев идёт или не идёт — других состояний у плитки нет.
+  warmup: (c) => c.active ? _catNum(c.active) + ' греются' : 'прогрев не идёт',
+  // Застрявшими владельцу ещё предстоит заняться, поэтому они важнее
+  // вернувшихся: «вернулись» — это уже сделанное дело.
+  rehab: (c) => c.in_progress ? _catNum(c.in_progress) + ' восстанавливаются'
+    : (c.stuck ? _catNum(c.stuck) + ' застряли'
+      : (c.freed ? _catNum(c.freed) + ' вернулись' : 'никого не восстанавливаем')),
 };
 
 // id плитки по ключу. Имена исторические (часть «-cnt», часть «-val»), и
@@ -61,6 +78,10 @@ const CAT_CNT_IDS = {
   notif: 'm-notif-cnt', bots: 'm-bots-cnt', links: 'm-links-cnt',
   cloud: 'm-cloud-val', workflows: 'm-workflow-val',
   networks: 'm-netbuild-val', growth: 'm-growthhub-val',
+  promises: 'm-promises-val',
+  health: 'm-health-val',
+  warmup: 'm-warmup-val',
+  rehab: 'm-rehab-val',
 };
 
 async function loadCatalogCounters(force) {

@@ -29,7 +29,10 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 PACK_DIR = Path(__file__).resolve().parent.parent / "deploy" / "emoji"
-TITLE = "Infragram"
+# Название набора — заодно метка версии рисунков. Сменили рисунки — меняем
+# название: бот заменит значки в уже созданном наборе (replaceStickerInSet),
+# и владельцу не нужно добавлять набор заново. 27.12: значки во весь квадрат.
+TITLE = "Infragram 3D"
 RETRY_AFTER = 3600          # после отказа создать набор — не чаще раза в час
 
 # Процесс-локальный кэш: карта «эмодзи → id» живёт до перезапуска; расхождение
@@ -81,6 +84,51 @@ async def _create(session, token: str, owner_id: int, name: str) -> None:
         raise RuntimeError(str((data or {}).get("description") or "createNewStickerSet не прошёл"))
 
 
+async def _upload(session, token: str, owner_id: int, name: str, it: dict[str, Any],
+                  method: str = "addStickerToSet", old_sticker: str = "") -> bool:
+    import aiohttp
+
+    from services import bot_api
+    form = aiohttp.FormData()
+    form.add_field("user_id", str(owner_id))
+    form.add_field("name", name)
+    if old_sticker:
+        form.add_field("old_sticker", old_sticker)
+    form.add_field("sticker", json.dumps({"sticker": "attach://e0", "format": "static",
+                                          "emoji_list": [it["emoji"]]}, ensure_ascii=False))
+    form.add_field("e0", (PACK_DIR / f"{it['key']}.webp").read_bytes(),
+                   filename=f"{it['key']}.webp", content_type="image/webp")
+    try:
+        async with session.post(bot_api.api_url(token, method), data=form,
+                                timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            data = await resp.json(content_type=None)
+        if isinstance(data, dict) and data.get("ok"):
+            return True
+        log.info("community_emoji: %s не загружен (%s): %s", it["key"], method,
+                 (data or {}).get("description"))
+    except Exception as exc:  # noqa: BLE001 — без нового значка набор всё равно работает
+        log.info("community_emoji: %s не загружен (%s, %s)", it["key"], method, type(exc).__name__)
+    return False
+
+
+async def _add(session, token: str, owner_id: int, name: str, it: dict[str, Any]) -> None:
+    await _upload(session, token, owner_id, name, it)
+
+
+async def _refresh_art(session, token: str, owner_id: int, name: str, sticker_set: dict[str, Any]) -> None:
+    """Набор с рисунками прошлой версии: заменяем каждый значок на месте, затем ставим новое название."""
+    from services import bot_api
+    by_emoji = {_bare(it["emoji"]): it for it in pack()}
+    ok = True
+    for st in sticker_set.get("stickers") or []:
+        it = by_emoji.get(_bare(st.get("emoji") or ""))
+        if it and st.get("file_id"):
+            ok = await _upload(session, token, owner_id, name, it, "replaceStickerInSet",
+                               st["file_id"]) and ok
+    if ok:
+        await bot_api._call(session, token, "setStickerSetTitle", name=name, title=TITLE)
+
+
 async def emoji_map(tg: Any) -> dict[str, str]:
     """Карта «обычный эмодзи → id своего эмодзи». Пусто — набора нет."""
     if _STATE["map"] is not None:
@@ -104,7 +152,17 @@ async def emoji_map(tg: Any) -> dict[str, str]:
                 raise RuntimeError("нет ADMIN_IDS — некому создать набор")
             await _create(session, token, int(ADMIN_IDS[0]), name)
             got = await bot_api._call(session, token, "getStickerSet", name=name)
+        if got.get("ok") and (got.get("result") or {}).get("title") != TITLE and ADMIN_IDS:
+            await _refresh_art(session, token, int(ADMIN_IDS[0]), name, got.get("result") or {})
+            got = await bot_api._call(session, token, "getStickerSet", name=name)
         result = _emoji_map(got.get("result") or {}) if got.get("ok") else {}
+        missing = [it for it in pack() if _bare(it["emoji"]) not in result]
+        if result and missing and ADMIN_IDS:
+            # В наборе ещё нет новых значков (набор создан раньше) — дорисовываем.
+            for it in missing:
+                await _add(session, token, int(ADMIN_IDS[0]), name, it)
+            got = await bot_api._call(session, token, "getStickerSet", name=name)
+            result = _emoji_map(got.get("result") or {}) if got.get("ok") else result
         if not result:
             raise RuntimeError("набор пуст или не прочитан")
         _STATE["map"] = result
@@ -164,3 +222,70 @@ def with_custom_emoji(attempts: list[tuple[str, str, dict[str, Any]]],
     for a in attempts:
         out += [x for x in extra if x[1] == a[1] + "+emoji"] + [a]
     return out
+
+
+# ── Эмодзи в заголовках, даже если ИИ их не поставил ─────────────────────────
+# 27.12 владелец увидел ИИ-пост совсем без эмодзи: модель не выполнила просьбу
+# начать заголовки значком. Бот ставит значок сам — по смыслу строки, иначе
+# значок раздела, иначе общий.
+_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("рын", "цен", "спрос", "реклам", "трафик"), "📊"),
+    (("рост", "кейс", "результат", "цифр", "статист"), "📈"),
+    (("деньг", "доход", "заработ", "оплат", "прибыл", "бюджет"), "💰"),
+    (("сделк", "партн", "контракт", "заказчик", "подрядчик"), "💼"),
+    (("бот",), "🤖"),
+    (("инструмент", "настрой", "автомат", "сервис"), "⚙"),
+    (("покуп", "маркет", "магазин", "товар", "продаж"), "🛒"),
+    (("запуск", "старт", "начать", "начн"), "🚀"),
+    (("иде", "совет", "лайфхак", "фишк"), "💡"),
+    (("итог", "вывод", "чек-лист", "чеклист", "готов"), "✅"),
+    (("безопас", "риск", "защит", "бан", "блокир", "ошибк"), "🛡"),
+    (("новост", "анонс", "обновлен"), "📢"),
+    (("поиск", "найт", "ищ", "находи"), "🔍"),
+    (("дат", "событ", "встреч", "вебинар", "эфир"), "📅"),
+    (("материал", "гайд", "инструкц", "шаг"), "📚"),
+    (("знаком", "представ", "нетворк", "профил", "довер"), "🤝"),
+    (("обсужд", "вопрос", "мнени", "комментар", "пишите"), "💬"),
+    (("знан", "разбер", "почему", "зачем", "как "), "🧠"),
+)
+
+
+def _pack_emoji() -> set[str]:
+    return {_bare(it["emoji"]) for it in pack()}
+
+
+def _starts_with_emoji(s: str) -> bool:
+    import unicodedata
+    ch = (s or "").lstrip()[:1]
+    return bool(ch) and (unicodedata.category(ch) == "So" or _bare(ch) in _pack_emoji())
+
+
+def pick(text: str, default: str) -> str:
+    low = (text or "").lower()
+    for words, emoji in _KEYWORDS:
+        # Слово, а не кусок слова: «просто» — не «рост».
+        if any(re.search(r"(?<![а-яёa-z])" + re.escape(w.strip()), low) for w in words):
+            return emoji
+    return default
+
+
+def ensure_emoji(title: str, body: str, section_emoji: str = "") -> tuple[str, str]:
+    """Заголовок и подзаголовки «## …» без значка получают эмодзи из набора."""
+    own = _pack_emoji()
+    fallback = _bare(section_emoji) if _bare(section_emoji) in own else "🔥"
+    if title and not _starts_with_emoji(title):
+        title = f"{pick(title, fallback)} {title}"
+    lines = []
+    for line in (body or "").split("\n"):
+        m = re.match(r"^(#{1,6}\s+)(.*)$", line)
+        if m and m.group(2).strip() and not _starts_with_emoji(m.group(2)):
+            line = f"{m.group(1)}{pick(m.group(2), '📌')} {m.group(2)}"
+        lines.append(line)
+    return title, "\n".join(lines)
+
+
+def section_emoji(cfg: dict[str, Any], key: str) -> str:
+    for s in (cfg or {}).get("sections") or []:
+        if s.get("key") == key:
+            return s.get("emoji") or ""
+    return ""

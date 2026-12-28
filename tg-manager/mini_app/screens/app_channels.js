@@ -494,9 +494,10 @@ function buildChDetail(d) {
 async function pinLastPost(chId) {
   const exactId = typeof chId === 'string' ? chId : Number.isSafeInteger(chId) ? String(chId) : '';
   if (!/^-?[1-9]\d*$/.test(exactId)) return;
-  if (!await askConfirm(`Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`)) return;
   try {
-    const result = await api('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'});
+    const result = await launchWithPreview('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'},
+      `Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`);
+    if (!result) return;
     toast('📌 Закрепление поставлено в очередь');
     tg?.HapticFeedback?.impactOccurred('medium');
     if (result.op_id) pollOpResult(result.op_id, 'Закрепление поста');
@@ -918,31 +919,15 @@ function renderChBlocks(b) {
 function renderChFilterChips() {
   const box = document.getElementById('chFilterChips');
   if (!box) return;
-  // Счётчики приходят с сервера по ВСЕМ видимым каналам. Пока их нет (первый
-  // кадр), показываем загруженное — но как только приедут, цифра становится
-  // настоящей, а не «сколько успело загрузиться».
-  let by;
-  if (CH_COUNTS) {
-    by = {all:CH_COUNTS.all||0, channel:CH_COUNTS.channel||0, group:CH_COUNTS.group||0,
-          mine:CH_COUNTS.mine||0, foreign:CH_COUNTS.foreign||0};
-  } else {
-    by = {all:CUR_CHANNELS.length, channel:0, group:0, mine:0, foreign:0};
-    CUR_CHANNELS.forEach(c => {
-      if (c.type==='supergroup'||c.type==='group'||c.type==='chat') by.group++; else by.channel++;
-      if (c.role==='owner') by.mine++;
-      else if (c.role==='member') by.foreign++;
-    });
-  }
-  const defs = [['all','Все',by.all], ['mine','👑 Мои',by.mine],
-                ['channel','📡 Каналы',by.channel], ['group','💬 Группы',by.group],
-                ['foreign','👤 Чужие',by.foreign]];
-  // Активный срез показываем всегда, даже если в нём ноль: иначе чип, которым
-  // его снять, исчезает с экрана, и пустой список выглядит как «каналов нет».
-  const vis = defs.filter(([k,,n]) => k==='all' || n>0 || k===CH_FILTER);
+  const by = CH_COUNTS;
+  const defs = [['all','Все'], ['mine','👑 Мои'], ['channel','📡 Каналы'],
+                ['group','💬 Группы'], ['foreign','👤 Чужие']];
+  // Без подтверждённых счётчиков оставляем фильтры доступными, но без цифр.
+  const vis = defs.filter(([k]) => !by || k==='all' || by[k]>0 || k===CH_FILTER);
   if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
   box.style.display='flex';
-  box.innerHTML = vis.map(([k,lbl,n]) =>
-    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
+  box.innerHTML = vis.map(([k,lbl]) =>
+    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl}${Number.isInteger(by?.[k]) && by[k]>=0?' '+by[k]:''}</span>`).join('');
 }
 
 function updateChSelBar() {

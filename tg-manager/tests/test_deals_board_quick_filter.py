@@ -1,5 +1,6 @@
 """Доска сделок: быстрый отбор по загруженным карточкам — поиск по имени,
-компании, нику и названию сделки и чип «⏰ Пора» (напоминание уже наступило)."""
+компании, нику и названию сделки, чип «⏰ Пора» (напоминание уже наступило) и
+чип «⏳ Без движения» (сделки, которых никто не касался две недели)."""
 import json
 import re
 import subprocess
@@ -15,7 +16,7 @@ def _fn(name):
 
 
 def _run(body):
-    js = ("let _DK_Q='', _DK_DUE=false;" + _fn("_dkFiltering") + _fn("_dkMatch") + body)
+    js = ("let _DK_Q='', _DK_DUE=false, _DK_STALE=false;" + _fn("_dkFiltering") + _fn("_dkMatch") + body)
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -52,3 +53,34 @@ def test_board_renders_filtered_cards_and_explains_empty_column():
     assert "Не подходит под отбор" in SRC
     # Поле поиска вне dkTop — перерисовка доски не сбивает набор.
     assert SRC.index('id="dkQ"') < SRC.index("'<div id=\"dkBody\">'")
+
+
+def test_stale_chip_keeps_only_forgotten_deals():
+    """Отбор «⏳ Без движения» оставляет сделки с посчитанным сервером сроком.
+
+    Карточка контакта такой метки не получает вовсе: показать её под этим
+    отбором значило бы выдать её за свежую, а скрыть — честно.
+    """
+    r = _run(
+        "_DK_STALE=true;const out=[];"
+        "out.push(_dkMatch({title:'Забытая',stale:23}, true));"
+        "out.push(_dkMatch({title:'Живая',stale:null}, true));"
+        "out.push(_dkMatch({title:'Без поля'}, true));"
+        "out.push(_dkMatch({name:'Иван Петров'}, false));"
+        "out.push(_dkFiltering());"
+        "_DK_STALE=false; out.push(_dkFiltering());"
+        "console.log(JSON.stringify(out))"
+    )
+    assert r == [True, False, False, False, True, False]
+
+
+def test_stale_and_query_narrow_together():
+    """Два отбора складываются: «забытые» И по тексту, а не «или»."""
+    r = _run(
+        "_DK_STALE=true;_DK_Q='сайт';const out=[];"
+        "out.push(_dkMatch({title:'Сайт под ключ',stale:30}, true));"
+        "out.push(_dkMatch({title:'Сайт под ключ',stale:null}, true));"
+        "out.push(_dkMatch({title:'Лендинг',stale:30}, true));"
+        "console.log(JSON.stringify(out))"
+    )
+    assert r == [True, False, False]

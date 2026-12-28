@@ -229,11 +229,22 @@ def merge_threads(fleet=None, vault=None, bots=None, contacts=None,
                r.get("last_direction") == "in")
 
     out = list(by.values())
-    if only_waiting:
-        out = [t for t in out if t["waiting"]]
     # Ждущие ответа — первыми, внутри — самые свежие сверху.
     out.sort(key=lambda t: (not t["waiting"], -_ts(t["last_at"]).timestamp()))
+    if only_waiting:
+        out = by_longest_wait([t for t in out if t["waiting"]])
     return out[: max(1, int(limit))]
+
+
+def by_longest_wait(threads: list[dict]) -> list[dict]:
+    """Ждущие — тот, кто ждёт ДОЛЬШЕ всех, сверху. ЧИСТАЯ.
+
+    Общий список сортируется «самые свежие сверху», и под вкладкой «Ждут
+    ответа» это переворачивало смысл: написавший минуту назад оказывался
+    первым, а забытый со вчера — в самом низу, куда никто не доскроллит.
+    Теряют как раз тех, кто внизу.
+    """
+    return sorted(threads, key=lambda t: _ts(t["last_at"]).timestamp())
 
 
 def merge_messages(fleet=None, vault=None, bots=None, limit: int = 200,
@@ -292,9 +303,144 @@ async def _safe(pool, q, *a):
         return []
 
 
+OVERDAY_HOURS = 24      # столько ждут те, кого обычно теряют
+
+
+def overday_only(threads: list[dict], now=None) -> list[dict]:
+    """Только те, кто ждёт дольше суток. ЧИСТАЯ.
+
+    Отбор точный, по всем разговорам владельца, а не по загруженной
+    странице: иначе «семеро горят» означало бы «семеро среди первой сотни».
+    """
+    now = now or datetime.now(timezone.utc)
+    edge = now - timedelta(hours=OVERDAY_HOURS)
+    return [t for t in threads if _ts(t["last_at"]) <= edge]
+
+
+def _as_dt(v):
+    """Время реплики как datetime, чем бы оно ни пришло. None — непонятное."""
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    if isinstance(v, str) and v.strip():
+        try:
+            at = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    return None
+
+
+def waiting_for(messages: list[dict], now=None) -> dict | None:
+    """Сколько человек ждёт ответа прямо сейчас. ЧИСТАЯ.
+
+    None — ждать нечего: сообщений нет или последним писали МЫ. Иначе
+    {hours, minutes, overday, since}: сколько прошло с его последней реплики.
+
+    Считается по последней реплике ленты, а не по первой непрочитанной: если
+    человек написал трижды, ждёт он с первого сообщения, но отвечать ему всё
+    равно на последнее, и «ждёт 3 часа» про свежую реплику честнее, чем про
+    начало серии.
+    """
+    last_at = None
+    last = None
+    for m in messages or []:
+        # Время реплики бота-продавца приходит строкой из JSON истории, а
+        # аккаунта — настоящим datetime: считать разницу можно только после
+        # приведения, иначе ручка переписки падает целиком (27.12.2026).
+        at = _as_dt(m.get("at"))
+        if at is None:
+            continue
+        if last_at is None or at >= last_at:
+            last_at, last = at, m
+    if last is None or (last.get("direction") or "in") != "in":
+        return None
+    at = last_at
+    gap = (now or datetime.now(timezone.utc)) - at
+    secs = max(0, int(gap.total_seconds()))
+    return {
+        "hours": secs // 3600,
+        "minutes": (secs % 3600) // 60,
+        "overday": secs >= OVERDAY_HOURS * 3600,
+        "since": _iso_v(last["at"]),
+    }
+
+
+QUERY_MAX = 64   # длиннее никто не ищет: это уже не поиск, а вставка текста
+
+
+def search_threads(threads: list[dict], query: str, decrypt=None) -> list[dict]:
+    """Разговоры, где встречается запрос: имя, ник, id или текст последнего.
+
+    ЧИСТАЯ (расшифровка приходит аргументом). Экран искал по ЗАГРУЖЕННОЙ
+    сотне и писал «Ничего не найдено»: у владельца с тридцатью тысячами
+    разговоров это читалось как «такого человека нет». Слияние и так идёт по
+    всем разговорам владельца, поэтому отбор здесь честный.
+
+    Текст последнего сообщения лежит шифром, и расшифровывается он только
+    ради поиска: без этого «найти по слову из переписки» было бы обещанием,
+    которого продукт не держит.
+    """
+    # «Пётр» и «Петр» для ищущего — одно слово: без этого поиск по имени с
+    # «ё» не находил бы человека, который есть.
+    def fold(value: str) -> str:
+        return str(value or "").lower().replace("ё", "е")
+
+    needle = fold(str(query or "").strip().lstrip("@"))[:QUERY_MAX]
+    if not needle:
+        return list(threads)
+    out = []
+    for t in threads:
+        hay = [str(t.get("name") or ""), str(t.get("username") or ""),
+               str(t.get("peer_user_id") or ""), str(t.get("last_text") or "")]
+        enc = t.get("last_text_enc")
+        if enc and decrypt is not None:
+            try:
+                hay.append(str(decrypt(enc) or ""))
+            except Exception:  # noqa: BLE001 — сломанный шифр не ломает поиск
+                log.warning("поиск входящих: текст не расшифрован", exc_info=True)
+        if needle in fold(" ".join(hay)):
+            out.append(t)
+    return out
+
+
+def filter_by_intent(threads: list[dict], intent: str, decrypt=None,
+                     classify=None) -> list[dict]:
+    """Ждущие разговоры с таким типом входящего. ЧИСТАЯ (разбор — аргументом).
+
+    Метки «Готов купить», «Спрашивает цену», «Жалоба», «Вопрос» уже стояли на
+    строках списка, но отобрать по ним было нечем: владелец с сотней ждущих
+    читал их глазами. «Покажи тех, кто готов купить» — это первый вопрос утра,
+    и ответ на него не должен зависеть от того, сколько строк влезло.
+
+    Отбор только по ЖДУЩИМ: у отвеченного разговора тип входящего ничего не
+    значит — человек уже не ждёт, и показывать его под «Готов купить» значило
+    бы звать владельца к делу, которого нет.
+    """
+    if not intent or classify is None:
+        return list(threads)
+    out = []
+    for t in threads:
+        if not t.get("waiting"):
+            continue
+        text = str(t.get("last_text") or "")
+        enc = t.get("last_text_enc")
+        if not text and enc and decrypt is not None:
+            try:
+                text = str(decrypt(enc) or "")
+            except Exception:  # noqa: BLE001 — сломанный шифр не ломает отбор
+                log.warning("отбор входящих по типу: текст не расшифрован", exc_info=True)
+                text = ""
+        if classify(text) == intent:
+            out.append(t)
+    return out
+
+
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100, offset: int = 0,
-                       source: str | None = None) -> dict:
+                       only_overday: bool = False,
+                       source: str | None = None,
+                       query: str | None = None,
+                       intent: str | None = None) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -376,8 +522,12 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # показывал сто разговоров: до сто первого нельзя было добраться никаким
     # действием, а поиск по экрану шёл по тем же ста. Слияние всё равно идёт
     # по всем разговорам владельца, поэтому смещение здесь — просто срез.
-    picked = ([t for t in all_threads if t["waiting"]] if only_waiting
+    picked = (by_longest_wait([t for t in all_threads if t["waiting"]]) if only_waiting
               else all_threads)
+    # «Дольше суток» — срез внутри ждущих: у отвеченного разговора срок
+    # ожидания не считается вовсе, поэтому вне вкладки ждущих отбора нет.
+    if only_overday and only_waiting:
+        picked = overday_only(picked)
     # Срез по источнику: «покажи тех, кто пишет ботам-продавцам». Источники
     # уже лежат в разговоре (`channels`), а экран показывал их только
     # подписью — отобрать по ним было нечем. Слияние всё равно идёт по всем
@@ -388,6 +538,22 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                   if any(c.get("source") == src for c in (t.get("channels") or []))]
     else:
         src = ""
+    # Поиск — тоже отбор, и он идёт по ВСЕМ разговорам владельца, а не по
+    # загруженной сотне. Расшифровка текста стоит десятки микросекунд на
+    # строку, поэтому она в потоке и только когда поиск вправду просили.
+    needle = str(query or "").strip()[:QUERY_MAX]
+    if needle:
+        picked = await asyncio.to_thread(search_threads, picked, needle, _decrypt)
+    # Тип входящего — тоже отбор, и считает его сервер по всем ждущим
+    # разговорам владельца. Разбор фразами мгновенный, но текст лежит шифром,
+    # поэтому расшифровка идёт в потоке и только когда отбор просили.
+    from services.ai_inbox_assist import INTENTS, classify_text
+    want = str(intent or "").strip()
+    if want in INTENTS and want != "other":
+        picked = await asyncio.to_thread(
+            filter_by_intent, picked, want, _decrypt, classify_text)
+    else:
+        want = ""
     by_source = {key: 0 for key in SOURCE_LABEL}
     for t in ([x for x in all_threads if x["waiting"]] if only_waiting else all_threads):
         for key in {c.get("source") for c in (t.get("channels") or [])}:
@@ -407,11 +573,18 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         # из 30 000» звала бы догружать отвеченные.
         "shown_total": len(picked),
         "source": src,
+        # Экран должен знать, что искал СЕРВЕР: иначе он снова начал бы
+        # уверять, что ищет по всему ящику, отбирая загруженное.
+        "query": needle,
+        "intent": want,
         "by_source": by_source,
         "source_labels": dict(SOURCE_LABEL),
         "offset": off,
         "has_more": off + len(threads) < len(picked),
         "waiting": sum(1 for t in all_threads if t["waiting"]),
+        # Точное число горящих: считаем по ВСЕМ разговорам, а не по странице.
+        "overday": len(overday_only([t for t in all_threads if t["waiting"]])),
+        "overday_hours": OVERDAY_HOURS,
         "unread": sum(t["unread"] for t in all_threads),
     }
 
@@ -477,6 +650,10 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # сообщения в ленту не попали, и экран обязан это сказать.
         "truncated": any(len(x) >= 200 for x in (fleet, vault, relay))
                      or len(msgs) >= int(limit),
+        # Сколько человек ждёт ответа: в строке списка это видно по значку, а
+        # внутри переписки до сих пор пропадало — оператор открывал забытого
+        # со вчера и не отличал его от написавшего минуту назад.
+        "waiting": waiting_for(msgs),
     }
 
 

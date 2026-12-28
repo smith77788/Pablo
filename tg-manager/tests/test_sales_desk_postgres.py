@@ -51,6 +51,8 @@ def test_передача_сообщения_возврат_и_напомина�
     async def _fake(persona, messages):
         return "Конечно, расскажу", {"providers": ["x"], "provider": "x", "model": "m",
                                      "errors": [], "latency_ms": 1}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _fake)
 
     async def body():

@@ -41,7 +41,7 @@ function _currentSegmentFilters() {
   return f;
 }
 
-function openContacts() { CONTACT_SEGMENT = null; push('s-contacts'); txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>'); loadContacts(); loadContactStats(); }
+function openContacts() { CONTACT_SEGMENT = null; push('s-contacts'); txt('contactsList',_spinnerHtml); loadContacts(); loadContactStats(); }
 
 async function changeVaultOwner(select) {
   const ownerId = Number(select && select.value);
@@ -57,7 +57,7 @@ async function changeVaultOwner(select) {
 async function setVaultInbox(f) {
   VAULT_FOLDER = f;
   renderVaultFolders();
-  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vaultList',_spinnerHtml);
   try { await reloadVaultDialogs(); }
   catch(e) { txt('vaultList', errHtml(errRu(e), "setVaultInbox('"+f+"')")); }
 }
@@ -131,7 +131,7 @@ function vaultSearchDebounced() {
 async function vaultDoSearch() {
   const q = (document.getElementById('vaultSearch').value||'').trim();
   if (q.length < 2) { await reloadVaultDialogs(); return; }
-  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vaultList',_spinnerHtml);
   try {
     // Сначала диалоги по имени/нику/заметке — как поиск чатов в Telegram,
     // ниже — совпадения в тексте сообщений.
@@ -170,7 +170,7 @@ async function openVaultRecent(kind, more) {
   if (!more) {
     push('s-vaultrecent');
     txt('vrecent-title', kind === 'edited' ? '✏️ Изменённые' : '🗑 Удалённые собеседником');
-    txt('vaultRecentList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('vaultRecentList',_spinnerHtml);
     VREC_ROWS = []; VREC_TOTAL = 0; VREC_KIND = kind;
   }
   try {
@@ -390,7 +390,7 @@ async function openContactDetail(id) {
   clearContactDetailContext();
   push('s-contactdetail');
   txt('cdTitle','Контакт');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinnerHtml);
   const body = document.getElementById('cdBody'), loading = body.firstElementChild;
   const read = contactDetailRead = {nav:STACK_REV,scope,id,content:loading};
   // Other contact subviews reuse this same DOM screen, even without a push.
@@ -598,7 +598,7 @@ async function saveCurrentSegment() {
 async function openSavedSegments() {
   push('s-segments');
   const box = document.getElementById('segmentsList');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/uch/segments');
     const segs = d.segments || [];
@@ -852,7 +852,7 @@ function cancelIntentEdit() {
 // правило, поэтому ложные срабатывания оставались невидимыми.
 async function openIntentHits(ruleId) {
   const box = document.getElementById('intentRules');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api(`/api/miniapp/uch/intent/hits?rule_id=${ruleId ? Number(ruleId) : ''}`);
     const hits = d.hits || [];
@@ -1064,7 +1064,7 @@ async function submitContactInvite() {
 function editContact() {
   if (!CURRENT_CONTACT_ID) return;
   push('s-contactedit');
-  txt('ceBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ceBody',_spinnerHtml);
   loadEditForm(CURRENT_CONTACT_ID);
 }
 
@@ -1145,7 +1145,7 @@ async function toggleContactFavorite() {
 async function openContactTimeline(id) {
   push('s-contactdetail');
   txt('cdTitle','📅 Хронология');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/timeline');
     const items = d.timeline||[];
@@ -1201,7 +1201,7 @@ function contactJourneyHtml(j) {
 async function openContactVersions(id) {
   push('s-contactdetail');
   txt('cdTitle','📜 Версии');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/versions');
     const vers = d.versions||[];
@@ -1271,7 +1271,7 @@ function uchRelHint(t) { return UCH_REL_HINT[t] || ''; }
 async function openContactRelationships(id) {
   push('s-contactdetail');
   txt('cdTitle','🕸 Связи');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/relationships');
     const rels = d.relationships||[];
@@ -1297,7 +1297,7 @@ async function openContactRelationships(id) {
 async function openContactIdentity(id) {
   push('s-contactdetail');
   txt('cdTitle','🔑 Граф личности');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/identity');
     const ids = d.identities||[];
@@ -1331,7 +1331,7 @@ async function openContactCRM(id) {
   // человека. Здесь не показываем кнопки, работающие с карточкой контакта.
   document.getElementById('cdActions').style.display = 'none';
   txt('cdTitle','💼 CRM');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/crm');
     const crm = d.crm||{};
@@ -1511,6 +1511,10 @@ function importContactsFile() {
 async function _doImportContacts(inp) {
   const file = inp && inp.files && inp.files[0];
   if (!file) return;
+  // Импорт потом раскладывает контакты по книгам всего флота — спрашиваем до.
+  const kb = Math.max(1, Math.round((file.size || 0) / 1024));
+  if (!await askConfirm('Импортировать базу «' + file.name + '» (' + kb + ' КБ)?\n\n'
+      + 'Контакты попадут в хранилище, а затем — в книги контактов всех аккаунтов флота.')) return;
   toast('📥 Загружаю файл…');
   try {
     const fd = new FormData();
@@ -1538,9 +1542,10 @@ async function _doImportContacts(inp) {
 // op contacts_push). Обратное к syncContacts (книги → хранилище). Раньше это
 // происходило только при подключении аккаунта — ручной двери не было.
 async function pushContactsToFleet() {
-  toast('📲 Раскладываю контакты по книгам флота…');
   try {
-    const d = await api('/api/miniapp/uch/push', {method:'POST'});
+    const d = await launchWithPreview('/api/miniapp/uch/push', {method:'POST'},
+      'Разложить контакты из хранилища по книгам ВСЕХ аккаунтов флота?');
+    if (!d) return;
     if (d.queued) {
       toast(`📲 Выгрузка ${d.contacts||''} контактов в книги ${d.accounts||''} аккаунтов запущена — идёт в фоне`);
       return;
@@ -1600,7 +1605,7 @@ async function detectDuplicates() {
   // ничего. Соседние плитки (openUchConflicts/openUchGraph/openUchSmartTags) push
   // делают — эта одна выпадала из ряда. push на уже открытый экран идемпотентен.
   push('s-uchduplicates');
-  txt('dupBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dupBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/duplicates');
     const dupes = d.duplicates||[];
@@ -1676,7 +1681,7 @@ async function mergeContacts(primary, secondary) {
 
 async function openUchConflicts() {
   push('s-uchconflicts');
-  txt('confBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('confBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/uch/conflicts');
     const conflicts = d.conflicts||[];
@@ -1820,7 +1825,7 @@ function viewSavedSegment(id, name) {
   const q = document.getElementById('contactSearch'); if (q) q.value = '';
   document.querySelectorAll('#contactFilterSeg [data-f]').forEach(b => b.classList.remove('on'));
   push('s-contacts');
-  txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('contactsList',_spinnerHtml);
   loadContacts();
 }
 

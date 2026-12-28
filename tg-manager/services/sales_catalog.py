@@ -173,14 +173,60 @@ def confirmed(reply: str, source: str) -> list[dict]:
             for r in rows if r["price_cents"] > 0 and (str(r["price_cents"] // 100) in digits or str(r["price_cents"]) in digits)]
 
 
+class CatalogModelError(ValueError):
+    """Безопасная причина: разбор прайса моделью не вышел."""
+
+
+_LOCAL_PRICE_UNAVAILABLE = (
+    "Прайс не разобран правилами: локальная модель недоступна, внешняя передача запрещена. "
+    "Пришлите прайс текстом: название и цена на каждой строке."
+)
+_LOCAL_PRICE_UNCONFIRMED = (
+    "Локальный разбор прайса не подтверждён. Пришлите прайс текстом: "
+    "название и цена на каждой строке."
+)
+_MODEL_PRICE_UNCONFIRMED = (
+    "Модель не нашла в прайсе строк с ценой, которые есть в самом тексте. Пришлите прайс текстом: "
+    "название и цена на каждой строке."
+)
+_MODEL_PRICE_BUSY = (
+    "Модель сейчас не ответила. Попробуйте ещё раз через минуту или пришлите прайс текстом: "
+    "название и цена на каждой строке."
+)
+
+
 async def ask_model(owner_id: int, text: str) -> list[dict]:
-    """Правила ничего не нашли — пробует модель. Сбой или лимит — пусто."""
+    """Правила не разобрали прайс — разбирает модель.
+
+    Внешние модели читают прайс по решению владельца (ai_gateway.DIALOG_AI_EXTERNAL,
+    28.12 «Открыть и их»); без него — только подтверждённая локальная модель.
+    Цена из ответа модели берётся, лишь если эти цифры есть в самом прайсе."""
     from services import ai_gateway
     if len((text or "").strip()) < 20:
         return []
-    r = await ai_gateway.chat([{"role": "system", "content": ASK_LINES}, {"role": "user", "content": text[:6000]}],
-                              task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=1500, temperature=0.0)
-    return confirmed(r.text or "", text)
+    private = not ai_gateway.DIALOG_AI_EXTERNAL
+    try:
+        ready = type(owner_id) is int and owner_id > 0 and ai_gateway.dialog_ai_allowed() is True
+    except Exception:
+        ready = False
+    if not ready:
+        raise CatalogModelError(_LOCAL_PRICE_UNAVAILABLE)
+    unconfirmed = _LOCAL_PRICE_UNCONFIRMED if private else _MODEL_PRICE_UNCONFIRMED
+    try:
+        r = await ai_gateway.chat(
+            [{"role": "system", "content": ASK_LINES}, {"role": "user", "content": text[:6000]}],
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=1500,
+            temperature=0.0, local_only=private)
+        blocked = r.privacy_blocked
+        silent = not blocked and not (r.text or "").strip()
+        goods = [] if blocked or r.limited else confirmed(r.text or "", text)
+    except Exception:
+        raise CatalogModelError(unconfirmed) from None
+    if blocked:
+        raise CatalogModelError(_LOCAL_PRICE_UNAVAILABLE)
+    if not goods:
+        raise CatalogModelError(_MODEL_PRICE_BUSY if (silent or r.limited) and not private else unconfirmed)
+    return goods
 
 
 def from_text(text: str) -> list[dict]:

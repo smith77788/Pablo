@@ -188,14 +188,16 @@ async def dialogs_to_review(pool, owner_id: int) -> list[dict]:
 async def review(pool, owner_id: int, d: dict) -> dict | None:
     """Один диалог через ИИ → вывод; None — модель не ответила."""
     from services import ai_gateway
-    prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
-              + transcript(d["history"]))
-    reply = await ai_gateway.chat(
-        [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
-        temperature=0.2)
-    verdict = parse_verdict(reply.text or "")
-    if verdict is None and not reply.text:
+    reply = None
+    if ai_gateway.dialog_ai_allowed():
+        prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
+                  + transcript(d["history"]))
+        reply = await ai_gateway.chat(
+            [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
+            max_tokens=300, temperature=0.2)
+    verdict = parse_verdict(reply.text or "") if reply else None
+    if verdict is None and (reply is None or not reply.text):
         # Модель не ответила — вывод по признакам диалога. Раньше
         # разбор молча кончался ничем, и сводка владельцу не приходила никогда.
         from services import dialog_rules
@@ -274,7 +276,7 @@ async def _notify(http, owner_id: int, findings: list[dict], reviewed: int, pool
     if pool is not None:
         from services import notify_topics
         return await notify_topics.send_api(pool, http, token, int(owner_id), "advice", text,
-                                            reply_markup=kb)
+                                            reply_markup=kb, private_only=True)
     try:
         ok, _ = await bot_api.send_message(http, token, int(owner_id), text, reply_markup=kb)
     except Exception:

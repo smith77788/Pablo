@@ -1,79 +1,28 @@
-"""Иллюстрации к постам виртуального администратора через УЖЕ настроенные
-ИИ-провайдеры (services.ai_providers).
+"""VA public illustration catalog generation and legacy manually requested raster images.
 
-Владелец: «если к посту по смыслу нужно изображение — добавляем, если нет —
-пропускаем». Поэтому:
-  1. decide_illustration() спрашивает текстовую модель (ai_claude.complete):
-     нужна ли посту картинка и какой у неё короткий промпт;
-  2. generate_image_bytes() генерирует картинку через первый доступный
-     image-способный провайдер (OpenAI Images, затем Gemini/Imagen).
-
-Доставка. В операцию кладём ЛЁГКИЙ текстовый media_prompt, а не саму картинку:
-op_worker генерирует байты в момент публикации и переотправляет их через
-Telethon (тот же путь, что и для загруженных фото). Картинку в params не кладём
-— это раздуло бы operation_queue.
-
-Fail-open на каждом шаге: нет провайдера/ключа, плохой ответ или сбой сети —
-просто без картинки, публикацию НЕ роняем (пост уходит текстом, как и раньше).
+VA refresh is independent of draft text; actual raster requests remain available
+for the separate manual media workflow. VA publication uses validated local scenes.
 """
 from __future__ import annotations
 
 import base64
-import json
 import logging
-import re
 
 from config import env_text
 
 log = logging.getLogger(__name__)
 
-_DECIDE_SYS = (
-    "Ты — выпускающий редактор Telegram-канала. По тексту поста реши, нужна ли "
-    "ему иллюстрация, чтобы он выглядел живее и уместнее. Иллюстрация НУЖНА "
-    "анонсам, обзорам, подборкам, новостям о продукте, визуальным темам. Она НЕ "
-    "нужна коротким заметкам, цитатам, вопросам, опросам, чисто текстовым "
-    "рассуждениям. Ответь СТРОГО одним JSON-объектом без пояснений: "
-    '{"need": true|false, "prompt": "<короткое англоязычное описание картинки '
-    'для генератора, без текста на изображении>"}. Если картинка не нужна — '
-    '{"need": false, "prompt": ""}.'
-)
-
 _IMG_SIZE = env_text("VA_IMAGE_SIZE", "1024x1024")
 
 
-def _extract_json(raw: str) -> dict:
-    """Вытащить первый JSON-объект из ответа модели (она любит обрамлять текстом)."""
-    if not raw:
-        return {}
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not m:
-        return {}
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else {}
-    except Exception:
-        return {}
-
-
-async def decide_illustration(text: str, pillar: str = "") -> tuple[bool, str]:
-    """Нужна ли посту картинка и её промпт. Fail-open → (False, "")."""
-    text = (text or "").strip()
-    if len(text) < 20:
-        return False, ""
-    try:
-        from services import ai_claude
-        raw = await ai_claude.complete(
-            _DECIDE_SYS,
-            f"Рубрика: {pillar or '—'}\n\nПост:\n{text[:1500]}",
-            timeout=40.0,
-        )
-    except Exception:
-        log.debug("va_image.decide_illustration: модель недоступна", exc_info=True)
-        return False, ""
-    data = _extract_json(raw)
-    need = bool(data.get("need"))
-    prompt = str(data.get("prompt") or "").strip()[:400]
-    return (need and bool(prompt)), prompt
+async def decide_illustration() -> str | None:
+    """Generate the fixed public scene batch via the existing strict gateway lane."""
+    from services import ai_gateway, va_catalog
+    return await ai_gateway.complete(
+        va_catalog.PUBLIC_BATCH, system=va_catalog.SYSTEM,
+        task=ai_gateway.TASK_BACKGROUND, va_public_catalog=True,
+        max_tokens=6000, temperature=0.5, timeout=20.0,
+    )
 
 
 async def _openai_image(provider, prompt: str) -> bytes | None:

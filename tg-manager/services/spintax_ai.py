@@ -12,13 +12,23 @@ import logging
 import os
 
 from services import llm_gate
-from services.ai_providers import configured_providers, normalize_models
+from services.ai_providers import (
+    OPENROUTER_DEFAULT_BASE_URL,
+    configured_providers,
+    extra_params,
+    normalize_models,
+    rank_free_models,
+)
 from services.logger import log_exc_swallow
 from services.spintax_service import SpintaxServiceError
 
 log = logging.getLogger(__name__)
 
 _SPIN_TEMPERATURE = 0.35  # низкая: модель точнее следует тексту, меньше «творчества»
+_AUTO_FREE_UNAVAILABLE = (
+    "Автоматический запрос не отправлен: нет модели :free на официальном маршруте OpenRouter. "
+    "Стоимость других маршрутов не подтверждена."
+)
 
 # Сильные модели специально для /spin. Порядок = приоритет; для OpenRouter
 # переопределяется переменной окружения SPIN_MODELS (список через запятую).
@@ -67,16 +77,32 @@ def unavailable_reason() -> str:
     return "ИИ не подключён: нет ключа ни одной модели, писать комментарии нечем"
 
 
-async def complete(system: str, user: str) -> str:
-    """Единичный запрос к LLM. Предпочитает Claude Opus 4.8 (если задан
-    ANTHROPIC_API_KEY), иначе/при сбое — перебор OpenAI-совместимых провайдеров."""
-    # 1) Claude Opus 4.8 (adaptive thinking, effort=xhigh) — предпочтительный путь.
+async def complete(system: str, user: str, *, paid_fallback: bool = True) -> str:
+    """Единичный запрос к LLM. Ручной путь перебирает настроенные
+    OpenAI-совместимые провайдеры; Claude только в запас.
+
+    До 27.12.2026 Claude шёл первым и с самой дорогой моделью: посты каналов и
+    комментарии, которые пишутся сами, без человека, опустошили счёт.
+    Владелец: «Я же говорил использовать бесплатные модели». paid_fallback=False
+    — для автоматики: только официальный OpenRouter и модели, отмеченные :free
+    в существующем классификаторе. Это допуск, не проверка фактического тарифа.
+    Подтверждённый лимит остаётся AiPaused."""
+    providers = configured_providers()
+    if not paid_fallback:
+        return await _free_complete(system, user, providers, strict_free=True)
+
     from services import ai_claude
+    free_error: SpintaxServiceError | None = None
+    if providers:
+        try:
+            return await _free_complete(system, user, providers)
+        except SpintaxServiceError as exc:
+            free_error = exc
 
     # Модели на паузе по лимиту (services/llm_gate) пропускаются без запроса:
     # повторный удар в исчерпанный лимит только сжигает остаток квоты.
     paused: list = []
-    if ai_claude.enabled():
+    if paid_fallback and ai_claude.enabled():
         until = await llm_gate.blocked_until("anthropic", ai_claude.MODEL)
         if until:
             paused.append(until)
@@ -87,25 +113,53 @@ async def complete(system: str, user: str) -> str:
                     await llm_gate.note_ok("anthropic", ai_claude.MODEL)
                     return text
                 await llm_gate.note_call("anthropic", ok=False)
-            except Exception as exc:  # noqa: BLE001 - failover на OpenAI-совместимые провайдеры
+            except Exception as exc:  # noqa: BLE001 - запасного пути дальше нет
                 lim = await llm_gate.note_limit("anthropic", ai_claude.MODEL, exc)
                 if lim:
                     paused.append(lim)
                 else:
                     await llm_gate.note_call("anthropic", ok=False)
-                log_exc_swallow(log, "spin: Claude недоступен, failover на OpenAI-провайдеры")
+                log_exc_swallow(log, "spin: Claude в запасе тоже не ответил")
+    if free_error is not None:
+        raise free_error
+    if paused:
+        raise AiPaused(min(paused))
+    if ai_claude.enabled():
+        raise SpintaxServiceError("Claude не ответил, других AI-провайдеров нет")
+    raise SpintaxServiceError(
+        "AI не настроен: добавьте ANTHROPIC_API_KEY, OPENROUTER_API_KEY, "
+        "GROQ_API_KEY или GEMINI_API_KEY"
+    )
 
-    # 2) OpenAI-совместимый failover (OpenRouter/Groq/Gemini/Ollama).
-    providers = configured_providers()
-    if not providers:
-        if paused:
-            raise AiPaused(min(paused))
-        if ai_claude.enabled():
-            raise SpintaxServiceError("Claude не ответил, других AI-провайдеров нет")
-        raise SpintaxServiceError(
-            "AI не настроен: добавьте ANTHROPIC_API_KEY, OPENROUTER_API_KEY, "
-            "GROQ_API_KEY или GEMINI_API_KEY"
-        )
+
+def _automatic_free_models(models: list[str]) -> list[str]:
+    """Тот же классификатор :free, без перестановки приоритетов моделей."""
+    free = set(rank_free_models(models))
+    return [model for model in models if model in free]
+
+
+async def _free_complete(system: str, user: str, providers: list, *,
+                         strict_free: bool = False) -> str:
+    """Перебор OpenAI-совместимых провайдеров; кидает SpintaxServiceError/AiPaused."""
+    # Не считаем имя провайдера или OpenAI-совместимость доказательством тарифа.
+    # В автоматике проверяем маршрут и эффективные модели (включая SPIN_MODELS)
+    # до создания SDK и даже до запроса каталога.
+    attempts = []
+    for provider in providers:
+        if not strict_free:
+            attempts.append((provider, None))
+            continue
+        if provider.name != "openrouter" or provider.base_url not in (
+            OPENROUTER_DEFAULT_BASE_URL, OPENROUTER_DEFAULT_BASE_URL + "/"
+        ):
+            continue
+        admitted = _automatic_free_models(models_for(provider))
+        if admitted:
+            attempts.append((provider, admitted))
+    if strict_free and not attempts:
+        raise SpintaxServiceError(_AUTO_FREE_UNAVAILABLE)
+
+    paused: list = []
     try:
         from openai import AsyncOpenAI
     except ImportError as exc:  # pragma: no cover - зависит от окружения
@@ -116,17 +170,19 @@ async def complete(system: str, user: str) -> str:
         {"role": "user", "content": user},
     ]
     failures: list[tuple[str, str]] = []
-    for provider in providers:
+    for provider, admitted in attempts:
         client = AsyncOpenAI(api_key=provider.api_key, base_url=provider.base_url, timeout=45.0)
         scope = llm_gate.retirement_scope(provider)
         tried: list[str] = []
-        models = list(models_for(provider))
+        models = list(models_for(provider) if admitted is None else admitted)
         discovered = False
         had_retired = False
         while models or (had_retired and not discovered):
             if not models:
                 discovered = True
                 models = await _live_models(client, provider.name, excluded=tried, scope=scope)
+                if strict_free:
+                    models = _automatic_free_models(models)
                 if not models:
                     break
             model = models.pop(0)
@@ -142,11 +198,13 @@ async def complete(system: str, user: str) -> str:
                 paused.append(until)
                 continue
             try:
+                extra = extra_params(provider.name, model)
                 response = await client.chat.completions.create(
                     model=model,
                     messages=messages,
                     max_tokens=4000,
                     temperature=_SPIN_TEMPERATURE,
+                    **({"extra_body": extra} if extra else {}),
                 )
                 choice = response.choices[0]
                 text = choice.message.content or ""

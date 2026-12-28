@@ -3150,6 +3150,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Реферальная программа</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <div class="mgmt-tile" onclick="openPromises()">
+        <div class="mgmt-tile-ico">🤝</div>
+        <div class="mgmt-tile-lbl">Обещания</div>
+        <div class="mgmt-tile-val" id="m-promises-val"></div>
+      </div>
       <div class="mgmt-tile" onclick="openSalesGrowth()">
         <div class="mgmt-tile-ico">📈</div>
         <div class="mgmt-tile-lbl">Рост продаж</div>
@@ -7371,6 +7376,16 @@ textarea.ff-control{resize:vertical}
   </div>
 </div>
 
+<!-- Обещания по всем клиентам (services/crm_promises, ручка
+     services/mini_app_promises). Экран mini_app/screens/promises.js -->
+<div class="screen" id="s-promises">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🤝 Обещания</div>
+  </div>
+  <div class="sub-sb"><div id="prBody"></div></div>
+</div>
+
 <!-- Рост продаж: инструменты владельца, которые жили только в боте
      (services/source_verdict, live_buyer, ad_words, ad_conversions,
      author_payouts, hour_map, shift_plan, ai_cost, trade_quarter,
@@ -7382,6 +7397,15 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div id="growthKpi" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
+      <div class="sec">Вердикты по источникам</div>
+      <div id="growthSources" style="padding:0 16px 12px"></div>
+      <div class="sec">Где теряются часы</div>
+      <div id="growthHours" style="padding:0 16px 12px"></div>
+      <div class="sec">Цена живого покупателя</div>
+      <div id="growthBuyers" style="padding:0 16px 12px"></div>
+      <div class="sec">Что принесли авторы</div>
+      <div id="growthAuthors" style="padding:0 16px 12px"></div>
+      <div id="growthMorning" style="padding:0 16px 12px"></div>
     <div class="hint" style="padding:0 16px 4px" id="growthNote"></div>
     <div class="lst" id="growthList"></div>
   </div>
@@ -12255,6 +12279,7 @@ const MODULE_DESCS = {
   'Хранилище':'История переписки: удалённые и изменённые сообщения',
   'Менеджер продаж':'Бот-продавец: товары, ответы на вопросы, заказы',
   'Рост продаж':'Вердикт по источнику, цена покупателя, реклама из слов покупателей, оплата авторам и другие счётчики денег',
+  'Обещания':'Кто что обещал и к какому сроку — по всем клиентам сразу: наши обещания и обещания клиентов, просроченные сверху',
   'Мотор роста':'Цели роста, самопиар и радар ниши: чужие чаты по теме, вступление и комментарии',
   'Накрутка':'Просмотры, реакции, сторис, подписчики',
   'Восстановление':'Возврат аккаунтов после ограничений',
@@ -13167,6 +13192,10 @@ function runPulseAction(a) {
   // «Открыть канбан» у сообщения клиента в боте и «ждут ответа» из уведомлений.
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
+  // Обещания и желания из бота: план на сегодня и уведомления ведут прямо
+  // в нужный отбор, а не в общий список, где эти же строки искать заново.
+  if (k==='promises') return openPromises(prm === 'today' ? 'today' : null);
+  if (k==='wishes') return openPromises(prm === 'waiting' ? 'waiting' : 'wishes');
   if (k==='crm') return openCRM();
   if (k==='inbox') return openInbox(true);
   if (k==='account_sessions' && prm) return openAccountSessions(prm);
@@ -13320,6 +13349,7 @@ function trackUsage(onclick, label, icon) {
   m[onclick] = e;
   _freqSave(m);
   if (typeof discoveryResolve === 'function') discoveryResolve(onclick);
+  if (typeof featureOpened === 'function') featureOpened(onclick);
 }
 // «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
@@ -13872,12 +13902,13 @@ function _chInvalidate() {
   CH_LOADING = false;
   CH_OFFSET = 0;
   CH_TOTAL = 0;
+  CH_COUNTS = null;
   CUR_CHANNELS = [];
   CH_SEL.clear();
   CH_SELECTION_REV++;
   delete FX_LAST.channels;
   updateChSelBar();
-  txt('ch-cnt', '');
+  txt('ch-cnt', ''); txt('chBlocks', '');
   txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
   txt('chLoadMore', '');
   renderChFilterChips();
@@ -14889,6 +14920,7 @@ async function openOpDetail(opId) {
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="pdf">📄 Отчёт PDF</button>
             ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>
@@ -20472,6 +20504,7 @@ function renderAudSegChart(segments) {
 <script src="screens/app_content_graph.js"></script>
 <script src="screens/app_settings.js"></script>
 <script src="screens/app_engines.js"></script>
+<script src="screens/promises.js"></script>
 <script src="screens/sales_growth.js"></script>
 <!-- Точечно вынесенные экраны (см. docs/CLAUDE.md → «Известный технический
      долг»). Подключаются ПОСЛЕ основного скрипта — используют его глобальные

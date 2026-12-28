@@ -24,7 +24,7 @@ import json
 import logging
 import re
 import secrets
-from typing import Optional
+from typing import NoReturn, Optional
 
 from services import sales_catalog, sales_points
 
@@ -140,6 +140,17 @@ async def _open(pool, owner_id: int, *, title: str, about: str, channel: str, go
     return await of_persona(pool, persona["id"])
 
 
+async def _model_goods(owner_id: int, text: str) -> list[dict]:
+    try:
+        goods = await sales_catalog.ask_model(owner_id, text)
+    except sales_catalog.CatalogModelError as err:
+        raise ShopError(str(err)) from None
+    if not goods:
+        raise ShopError("Не нашёл ни одного товара с ценой. Пришлите прайс текстом: "
+                        "название и цена на каждой строке.")
+    return goods
+
+
 async def from_channel(pool, owner_id: int, channel: str) -> dict:
     """@канал → магазин. Уже открытый по этому каналу магазин просто обновляется."""
     from services import sales_source
@@ -147,7 +158,7 @@ async def from_channel(pool, owner_id: int, channel: str) -> dict:
         ch = await sales_catalog.read_channel(channel)
     except sales_source.SourceError as e:
         raise ShopError(str(e)) from e
-    goods = ch["goods"] or await sales_catalog.ask_model(owner_id, ch["text"])
+    goods = ch["goods"] or await _model_goods(owner_id, ch["text"])
     mine = await pool.fetchval(
         "SELECT s.persona_id FROM sales_shops s JOIN bot_sales_personas p ON p.id=s.persona_id "
         "WHERE p.owner_id=$1 AND lower(s.channel)=lower($2)", int(owner_id), channel)
@@ -163,18 +174,43 @@ async def from_channel(pool, owner_id: int, channel: str) -> dict:
 
 async def from_text(pool, owner_id: int, text: str, title: str) -> dict:
     """Прайс текстом → магазин."""
-    goods = sales_catalog.from_text(text) or await sales_catalog.ask_model(owner_id, text)
+    goods = sales_catalog.from_text(text) or await _model_goods(owner_id, text)
     return await _open(pool, owner_id, title=title, about="", channel="", goods=goods)
 
 
-async def from_photo(pool, owner_id: int, data: bytes, title: str) -> dict:
-    """Фото прайса → магазин."""
+def photo_import_open() -> bool:
+    """Читает ли модель фото прайса: решение владельца (ai_gateway.DIALOG_AI_EXTERNAL,
+    28.12 «Открыть и их»). Локальной модели со зрением нет, без решения фото не читаем."""
     from services import ai_gateway
-    r = await ai_gateway.describe_image(data, owner_id=int(owner_id), timeout=60.0, hint=(
-        "это прайс-лист. Перепиши все его строки дословно, каждую с новой строки: название — цена. Ничего не добавляй"))
-    if not r.text:
-        raise ShopError("Не получилось прочитать фото. Пришлите прайс текстом или ссылку на канал")
-    return await _open(pool, owner_id, title=title, about="", channel="", goods=sales_catalog.from_text(r.text))
+    return ai_gateway.DIALOG_AI_EXTERNAL is True
+
+
+def reject_photo_import() -> NoReturn:
+    """Локальное распознавание фото не подтверждено отдельной возможностью."""
+    raise ShopError("Распознавание фото недоступно: локальная модель зрения не подтверждена, "
+                    "внешняя передача запрещена. Пришлите прайс текстом.")
+
+
+_PHOTO_ASK = ("это прайс-лист. Перепиши все его строки дословно, каждую с новой строки: "
+              "название — цена. Ничего не добавляй")
+
+
+async def from_photo(pool, owner_id: int, data: bytes, title: str) -> dict:
+    """Фото прайса → магазин. Модель со зрением переписывает строки, цены берутся
+    правилами, а смешанный текст разбирает модель с проверкой цифр по самой записи."""
+    if not photo_import_open():
+        reject_photo_import()
+    from services import ai_gateway
+    r = await ai_gateway.describe_image(data, owner_id=int(owner_id), timeout=60.0, hint=_PHOTO_ASK)
+    if r.privacy_blocked:
+        reject_photo_import()
+    if r.limited:
+        raise ShopError("Лимит ИИ на сегодня исчерпан. Пришлите прайс текстом: название и цена на каждой строке")
+    seen = (r.text or "").strip()
+    if not seen:
+        raise ShopError("Не получилось прочитать фото. Пришлите фото чётче, прайс текстом или ссылку на канал")
+    goods = sales_catalog.from_text(seen) or await _model_goods(owner_id, seen)
+    return await _open(pool, owner_id, title=title, about="", channel="", goods=goods)
 
 
 async def add_goods(pool, shop: dict, text: str) -> dict:

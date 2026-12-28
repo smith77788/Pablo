@@ -24,6 +24,10 @@
 посчитаны программой (`dialog_facts`) и поданы модели отдельной строкой, а
 строку «цен не было» при цифрах в переписке `guard_brief` выбрасывает.
 
+ПЕРЕПИСКА И ВНЕШНИЕ МОДЕЛИ — решение владельца (ai_gateway.DIALOG_AI_EXTERNAL,
+27.12.2026: «Пускать ИИ снова»). Пока оно в силе, подсказку пишет модель
+шлюза; иначе промпт не строится вовсе и подсказка идёт по правилам.
+
 ДОРОГАЯ МОДЕЛЬ — ТОЛЬКО ДЛЯ ЦЕННЫХ (план CRM, п. 9). Надёжная платная модель
 идёт первой для клиента, чья сделка не меньше средней у владельца, или кто
 с первого сообщения просил крупный заказ (crm_big_leads). Остальным —
@@ -88,7 +92,10 @@ _NUMBER = re.compile(r"(?<![\d:.])\d{1,6}(?:[.,]\d+)?(?![\d:])")
 _PRICE_NUMBER = re.compile(
     r"\bза\s+\d|\d\s*(?:вместе с|включая|с учётом|с учетом|с доставк|без доставк)|"
     r"\d\s*за\s+(?:шт|ед|кг|г\b|грамм|час|день|месяц|услуг)|"
-    r"\bне\s+\d+\s*,?\s*а\s+\d", re.I)
+    r"\bне\s+\d+\s*,?\s*а\s+\d|"
+    # «Медовик 2 кг — 1200.», «Монтаж под ключ — 4500»: цена после тире в
+    # конце фразы. Только длинное тире, не дефис: «10-15», телефоны — мимо.
+    r"\S\s*[—–]\s*\d{2,6}(?:[.,]\d+)?\s*(?:[.!,;)]|$)", re.I)
 # Длинные цифры — телефон, карта, счёт: в карточку их не выписываем.
 _LONG_DIGITS = re.compile(r"\+?\d[\d\s()-]{6,}\d")
 # Клиент пишет, что заплатил: «перевёл», «оплатил», «скинул», «положил».
@@ -102,6 +109,32 @@ _FAREWELL = re.compile(
     r"на связи|удачи|до встречи|обращайтесь", re.I)
 _THANKS = re.compile(r"спасибо|\bспс\b|благодар", re.I)
 _REGRET = re.compile(r"жаль|увы|к сожалению|не получил|никак|не вышло|не сможем", re.I)
+# Чем ответил клиент на предложение (27.12.2026: «ИИ слабо понимает диалоги» —
+# правила видели только цену, оплату и прощание, а «подумаю», «дороговато»,
+# «беру» и «уже купил в другом месте» вели одинаково к «Ответить»).
+_REFUSED = re.compile(
+    r"^\W*(?:спасибо\W*)?(?:уже |пока )?не (?:нужно|надо|актуально)\W*(?:спасибо\W*)?$|"
+    r"\b(?:уже|больше) не (?:нужно|надо|актуально)\b|\bне интересно\b|неактуально|"
+    r"\bуже (?:купил|купила|нашёл|нашел|нашла|заказал|заказала|сделал|сделала|взял|взяла)\b"
+    r"(?!\s+у вас)(?![^.!?]*\b(?:ещё|еще|снова|повтор))|"
+    r"\bотказыва|\bпередумал|\bне буду (?:брать|заказывать|покупать)|"
+    r"\bв другом месте|\bу других\b", re.I)
+_AGREED = re.compile(
+    r"\bберу\b(?!\s+(?:паузу|время|тайм))|\bвозьму\b(?!\s+(?:паузу|время|тайм))|"
+    r"\bоформля|\bоформите|\bзаказываю\b|\bдоговорились\b|"
+    r"\bсоглас(?:ен|на)\b|\bзаписывайте\b|\bзапишите\b|\bкуда (?:платить|переводить|"
+    r"перевести|оплачивать)|\bскиньте (?:реквизиты|карту|номер карты)|\bгото(?:в|ва) "
+    r"(?:купить|заказать|оплатить|брать)", re.I)
+_THINKING = re.compile(
+    r"подума(?:ю|ем|ть)|посоветуюсь|посовещаемся|обсужу с|позже (?:напишу|отвечу|скажу)|"
+    r"напишу (?:позже|завтра|на неделе|вам позже)|вернусь (?:к вам|позже)|"
+    r"(?:^|\W)(?:пока )?не сейчас\W*$|пока не (?:готов|готова|решил|решила)|"
+    r"\bберу паузу|\bвозьму (?:паузу|время)", re.I)
+_OBJECTION = re.compile(
+    r"(?<!не )(?<!не очень )\bдорог(?:о|овато|оват|ова)\b|\bслишком дорог|\bдороже\b|"
+    r"кусается|дешевле|не потяну|нет (?:таких )?денег|\bскидк", re.I)
+_CLIENT_LABEL = {"refused": "отказался", "agreed": "согласился",
+                 "thinking": "взял время подумать", "objection": "просит дешевле или скидку"}
 _MEDIA = {"sticker": "стикер", "photo": "фото", "video": "видео", "animation": "GIF",
           "video_note": "кружок", "voice": "голосовое", "audio": "аудио",
           "document": "файл"}
@@ -215,6 +248,7 @@ def dialog_facts(msgs: list[dict]) -> dict:
             asked = i
         if m.get("direction") == "in" and _PAID.search(text):
             paid = {"text": flat[:120], "at": m.get("at"), "index": i}
+    client = _client_state(rows)
     tail_text = " ".join(str(m.get("text") or "") for m in rows[-4:])
     regret = bool(_REGRET.search(" ".join(str(m.get("text") or "") for m in rows[-8:])))
     last = rows[-1] if rows else {}
@@ -223,11 +257,45 @@ def dialog_facts(msgs: list[dict]) -> dict:
     # Оплата считается свежей, пока после неё не прошло десяти реплик.
     if paid and len(rows) - paid.pop("index") > 10:
         paid = None
-    return {"prices": prices[-5:], "paid": paid,
+    return {"prices": prices[-5:], "paid": paid, "client": client,
             "ended": bool(rows) and bye and not asks,
             "regret": regret,
             "last_who": ("Клиент" if last.get("direction") == "in" else "Мы") if last else None,
             "last_at": last.get("at") if last else None}
+
+
+def _client_state(rows: list[dict]) -> Optional[dict]:
+    """Последний ответ клиента по сути в хвосте разговора. ЧИСТАЯ.
+
+    {"kind": refused|agreed|thinking|objection, "text", "price": возражал по
+    цене (в этой реплике или раньше в хвосте)}; None — ничего такого. Берём
+    самую позднюю такую реплику клиента среди последних восьми: «подумаю»,
+    а потом «беру» — это согласие."""
+    tail = rows[-8:]
+    found, price = None, False
+    for m in tail:
+        if m.get("direction") != "in":
+            continue
+        text = re.sub(r"\s+", " ", str(m.get("text") or "")).strip()
+        if not text:
+            continue
+        objection = bool(_OBJECTION.search(text))
+        price = price or objection
+        kind = ("refused" if _REFUSED.search(text) else "agreed" if _AGREED.search(text)
+                else "thinking" if _THINKING.search(text) else "objection" if objection else None)
+        if kind:
+            found = {"kind": kind, "text": _LONG_DIGITS.sub("…", text)[:120]}
+    if found:
+        found["price"] = price
+    return found
+
+
+def _client_line(facts: dict) -> str:
+    c = facts.get("client")
+    if not c:
+        return ""
+    extra = ", смущала цена" if c.get("price") and c["kind"] in ("thinking", "refused") else ""
+    return f"Клиент {_CLIENT_LABEL[c['kind']]}{extra}: «{c['text'][:80]}»"
 
 
 def _prices_line(facts: dict) -> str:
@@ -367,6 +435,27 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Подтвердить оплату и время доставки",
                 "why": f"{name} написал, что оплатил: «{paid.get('text')}».",
                 "message": "", "remind_days": None}
+    said = (ctx.get("facts") or {}).get("client") or {}
+    quote = f"«{said.get('text', '')[:100]}»"
+    if said.get("kind") == "refused" and stage not in ("won", "lost"):
+        # Отказ — не повод «отвечать» и не повод давить: поблагодарить и
+        # вернуться не раньше чем через месяц.
+        return {"action": "Поблагодарить и не давить",
+                "why": f"{name} отказался: {quote}.", "message": "", "remind_days": 30}
+    if said.get("kind") == "agreed" and stage not in ("won", "lost"):
+        return {"action": "Оформить то, на что клиент согласился",
+                "why": f"{name} согласен: {quote}.", "message": "", "remind_days": None}
+    last_text = str(ctx.get("last_in") or "")
+    if said.get("kind") == "objection" and waiting:
+        return {"action": "Ответить на вопрос о цене",
+                "why": f"{name} пишет: {quote}.", "message": "", "remind_days": None}
+    if said.get("kind") == "thinking" and "?" not in last_text:
+        # «Подумаю и напишу» не ждёт ответа сию минуту: дать время и
+        # напомнить о себе через пару дней.
+        return {"action": "Дать время и напомнить о себе",
+                "why": f"{name} взял время подумать: {quote}"
+                       + (" Смущала цена." if said.get("price") else "."),
+                "message": "", "remind_days": 3}
     if waiting:
         return {"action": "Ответить на последнее сообщение",
                 "why": f"{name} написал и ждёт ответа.", "message": "", "remind_days": None}
@@ -418,6 +507,13 @@ def rule_step(ctx: dict, now: datetime) -> dict:
                        + (", сейчас не сложилось" if facts.get("regret") else "")
                        + ": клиент может вернуться.",
                 "message": "", "remind_days": 14}
+    last_us = facts.get("last_who") == "Мы"
+    quiet = _days_ago(facts.get("last_at"), now)
+    if last_us and quiet is not None and 2 <= quiet < 30 and facts.get("prices") and not (rem and rem > now):
+        # Мы сделали предложение и ждём: не «поставить шаг», а напомнить о нём.
+        return {"action": "Напомнить о своём предложении",
+                "why": f"Мы последними написали {quiet} дн. назад, клиент не ответил.",
+                "message": "", "remind_days": 3}
     if rem and rem < now:
         return {"action": "Связаться: напоминание просрочено",
                 "why": crm.get("next_reminder_text") or "Срок напоминания уже прошёл.",
@@ -496,12 +592,20 @@ def parse_step(raw: Optional[str]) -> Optional[dict]:
 _RULES = " — подсказка по правилам."
 
 
-def ai_note(reply) -> str:
+def ai_note(reply, *, local_only: bool = False) -> str:
     """Почему подсказка по правилам, а не от ИИ, — словами владельца. ЧИСТАЯ.
 
     Раньше на любой сбой стояло «ИИ сейчас не ответил»: исчерпанный лимит,
     отвергнутый ключ, кончившаяся квота и ответ не по формату выглядели
     одинаково, и понять, что чинить, было нельзя (21.12.2026)."""
+    if local_only:
+        if getattr(reply, "privacy_blocked", False):
+            return "Локальная модель недоступна; внешняя передача запрещена" + _RULES
+        if getattr(reply, "limited", False):
+            return "Дневной лимит ИИ по тарифу исчерпан" + _RULES
+        if getattr(reply, "text", None):
+            return "Локальная модель ответила не по формату" + _RULES
+        return "Локальная модель сейчас не ответила" + _RULES
     if reply is None:
         return "ИИ сейчас не ответил" + _RULES
     if getattr(reply, "limited", False):
@@ -542,10 +646,11 @@ def rule_brief(ctx: dict, now: datetime) -> list[str]:
             who = "Мы обещали" if p.get("who") == "us" else "Клиент обещал"
             out.append(f"{who}: {p.get('text')}" + (" (срок прошёл)" if p.get("broken") else ""))
     facts = ctx.get("facts") or {}
-    for line in (ctx.get("reliability"), _paid_line(facts), _prices_line(facts), _ending_line(facts, now)):
+    for line in (ctx.get("reliability"), _paid_line(facts), _client_line(facts),
+                 _prices_line(facts), _ending_line(facts, now)):
         if line and len(out) < 4:
             out.append(line)
-    if ctx.get("last_in") and len(out) < 4:
+    if ctx.get("last_in") and len(out) < 4 and not facts.get("client"):
         out.append("Клиент писал: «" + str(ctx["last_in"])[:120] + "»")
     return out[:4]
 
@@ -617,7 +722,13 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         "ок» после того, как не сложилось, — не отказ и не потеря интереса. "
         "Шаг выбирай по исходу: клиент написал, что оплатил или перевёл, — это "
         "оплата, шаг — подтвердить её и выполнить заказ в срок, о котором он "
-        "просил; клиент ждёт ответа — ответить; договорились о "
+        "просил; клиент согласился («беру», «куда переводить») — оформить и дать, "
+        "что он просит; клиент взял время подумать — не торопить, дать 2–3 дня и "
+        "напомнить о себе с пользой; клиент возражает по цене — ответить на "
+        "возражение ценностью или вариантом подешевле из переписки, без "
+        "выдуманных скидок; клиент отказался или купил в другом месте — "
+        "поблагодарить, не уговаривать, напомнить не раньше чем через месяц; "
+        "клиент ждёт ответа — ответить; договорились о "
         "чём-то — выполнить; разговор закрыт по-хорошему без сделки — не дави и не "
         "предлагай «уточнить потребности», если они уже понятны из переписки: "
         "предложи дружески напомнить о себе позже с поводом из разговора и поставь "
@@ -627,7 +738,7 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         "По-русски. Не выдумывай цены, скидки, сроки и обещания, которых нет в "
         "данных. " + _DATA_NOTE)
     user = "Сегодня: " + now.strftime("%Y-%m-%d") + "\n" + "\n".join(lines)
-    seen = [x for x in (_paid_line(facts), _prices_line(facts)) if x]
+    seen = [x for x in (_paid_line(facts), _client_line(facts), _prices_line(facts)) if x]
     el = _ending_line(facts, now)
     if el:
         seen.append(el)
@@ -666,17 +777,17 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     try:
         ctx["history"] = await crm_engine.get_stage_history(pool, owner_id, str(contact_id), limit=5)
     except Exception:
-        log.debug("crm_next_step: история этапов недоступна", exc_info=True)
+        log.debug("crm_next_step: история этапов недоступна")
     try:
         from services.crm_promises import list_for_contact
         ctx["promises"] = await list_for_contact(pool, owner_id, str(contact_id))
     except Exception:
-        log.debug("crm_next_step: обещания недоступны", exc_info=True)
+        log.debug("crm_next_step: обещания недоступны")
     try:
         from services import crm_repeat
         ctx["repeat"] = await crm_repeat.for_contact(pool, owner_id, str(contact_id))
     except Exception:
-        log.debug("crm_next_step: повторные покупки недоступны", exc_info=True)
+        log.debug("crm_next_step: повторные покупки недоступны")
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox
@@ -700,12 +811,12 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             ctx["last_in"] = (last_in or {}).get("text") or ""
             ctx["_msgs"] = msgs
         except Exception:
-            log.debug("crm_next_step: переписка недоступна", exc_info=True)
+            log.debug("crm_next_step: переписка недоступна")
     try:
         from services import crm_reliability
         ctx["reliability"] = await crm_reliability.for_contact(pool, owner_id, str(contact_id))
     except Exception:
-        log.debug("crm_next_step: надёжность недоступна", exc_info=True)
+        log.debug("crm_next_step: надёжность недоступна")
     try:
         row = await pool.fetchrow(
             "SELECT o.status, o.paid_at IS NOT NULL AS paid FROM bot_sales_orders o "
@@ -714,33 +825,33 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             "ORDER BY o.created_at DESC LIMIT 1", int(owner_id), str(contact_id))
         ctx["last_order"] = dict(row) if row else None
     except Exception:
-        log.debug("crm_next_step: последний заказ недоступен", exc_info=True)
+        log.debug("crm_next_step: последний заказ недоступен")
     try:
         v = await pool.fetchrow(_VALUE_SQL, int(owner_id), c.get("telegram_user_id"))
         ctx["avg_value"], ctx["big_lead"] = (v["avg_value"], bool(v["big"])) if v else (None, False)
     except Exception:
-        log.debug("crm_next_step: ценность клиента недоступна", exc_info=True)
+        log.debug("crm_next_step: ценность клиента недоступна")
     try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
         ctx["discount_rule"] = (crm_discount_guard.load_prompt_line(*await crm_discount_guard.load(pool, owner_id))
                                 or crm_discount_guard.prompt_line(ctx["discount_limits"][0]))
     except Exception:
-        log.debug("crm_next_step: потолок скидки недоступен", exc_info=True)
+        log.debug("crm_next_step: потолок скидки недоступен")
     try:
         from services import crm_life_events
         from services.crm_promises import owner_tz
         ctx["occasion"] = await crm_life_events.for_contact(
             pool, owner_id, str(contact_id), datetime.now(await owner_tz(pool, owner_id)).date())
     except Exception:
-        log.debug("crm_next_step: поводы недоступны", exc_info=True)
+        log.debug("crm_next_step: поводы недоступны")
     try:
         from services import crm_aftercare
         ctx["after"] = await crm_aftercare.for_contact(
             pool, owner_id, str(contact_id), c.get("telegram_user_id"), ctx.pop("_msgs", []))
     except Exception:
         ctx.pop("_msgs", None)
-        log.debug("crm_next_step: после покупки недоступно", exc_info=True)
+        log.debug("crm_next_step: после покупки недоступно")
     return ctx
 
 
@@ -800,12 +911,22 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             t = await tpl.find(pool, owner_id, sit)
         except Exception:
             t = None
-            log.debug("crm_next_step: шаблоны недоступны", exc_info=True)
+            log.debug("crm_next_step: шаблоны недоступны")
         if t:
             return {"action": t["action"], "why": rule["why"],
                     "message": tpl.fill(t["message"], ctx.get("name") or ""),
                     "remind_days": rule.get("remind_days"), "brief": rule_brief(ctx, now),
                     "by": "template", "situation": sit}
+    # Контекст уже нужен локальным правилам и шаблону. Не строим из него
+    # модельный промпт и не возвращаем кэш модели без подтверждения локальности.
+    try:
+        allowed = ai_gateway.dialog_ai_allowed() is True
+    except Exception:
+        allowed = False
+        log.warning("crm_next_step: разрешение на модель не подтверждено")
+    if not allowed:
+        return _private_rules(rule, ctx, now)
+    private = not ai_gateway.DIALOG_AI_EXTERNAL
     system, user = build_prompt(ctx, now)
     key = (int(owner_id), str(contact_id))
     fp = hashlib.sha256((system + user).encode("utf-8")).hexdigest()
@@ -820,17 +941,19 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         reply = await ai_gateway.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             task=ai_task(ctx), owner_id=owner_id, max_tokens=800,
-            temperature=0.4, timeout=30.0)
+            temperature=0.4, timeout=30.0, local_only=private)
     except Exception:
-        log.warning("crm_next_step: шлюз ИИ упал owner=%s", owner_id, exc_info=True)
+        log.warning("crm_next_step: шлюз ИИ недоступен")
+    # Готовность могла измениться между проверкой и вызовом шлюза.
+    if getattr(reply, "privacy_blocked", False):
+        return _private_rules(rule, ctx, now)
     step = parse_step(getattr(reply, "text", None))
     if not step:
-        log.warning("crm_next_step: подсказка по правилам owner=%s: %s", owner_id,
-                    "; ".join(getattr(reply, "errors", None) or ["ответ не разобран"])[:500])
+        log.warning("crm_next_step: ответ модели не получен или не разобран")
     if step and ctx.get("discount_limits"):
         from services.crm_discount_guard import over
         if over(step.get("message") or "", *ctx["discount_limits"]):
-            log.info("crm_next_step: черновик со скидкой выше потолка заменён owner=%s", owner_id)
+            log.info("crm_next_step: черновик со скидкой выше потолка заменён")
             return {**rule, "brief": rule_brief(ctx, now), "by": "rules",
                     "note": "Черновик ИИ предлагал скидку выше вашего потолка — подсказка по правилам."}
     if step:
@@ -844,4 +967,9 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
         return out
-    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply)}
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply, local_only=private)}
+
+
+def _private_rules(rule: dict, ctx: dict, now: datetime) -> dict:
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "privacy_blocked": True,
+            "note": "Локальная модель недоступна; внешняя передача запрещена" + _RULES}

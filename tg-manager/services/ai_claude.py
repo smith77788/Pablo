@@ -1,9 +1,9 @@
 """Claude (Anthropic) — первоклассный путь генерации через официальный SDK.
 
 Длинные тексты по умолчанию пишет та же модель, что и живой разговор
-(CHAT_MODEL ниже), с adaptive thinking и effort=high. Вызов
+(CHAT_MODEL ниже), с adaptive thinking и effort=medium. Вызов
 идёт СТРИМИНГОМ (`messages.stream` + `get_final_message`): при большом
-`max_tokens` (64000) не-стриминговый запрос упирается в HTTP-таймаут SDK, поэтому
+`max_tokens` не-стриминговый запрос упирается в HTTP-таймаут SDK, поэтому
 стриминг обязателен, а не опция.
 
 Подключение — БЕЗ обязательного API-ключа: SDK сам резолвит креды окружения по
@@ -35,19 +35,28 @@ log = logging.getLogger(__name__)
 # что у живого разговора: две разные модели по умолчанию означали, что
 # старая оставалась в работе после смены поколения (так и было: тексты шли
 # через модель прошлого поколения, дороже и медленнее текущей).
-# effort=high, а не xhigh: на xhigh ответ с потолком в 64000 токенов не
-# укладывался в таймаут вызова (120 с), и текст уходил к запасному
-# провайдеру. Рассуждения включаем явно — так запрос одинаков на всех моделях.
-_DEFAULT_MODEL = "claude-opus-5-5"
+# Модель по умолчанию — самая дешёвая из текущего поколения Claude. 23.12.2026
+# счёт Anthropic опустел: посты, реплики, решения о картинках и автономный
+# разработчик шли через самую дорогую модель с рассуждениями effort=high и
+# потолком ответа 64000 токенов. Дешёвая модель стоит в десятки раз меньше
+# (0,10 / 0,50 $ за миллион токенов против 4 / 20 $), а для постов и реплик её
+# хватает. Владелец 27.12 попросил, чтобы кредитов хватало на всё. Вернуть
+# дорогую модель — ANTHROPIC_MODEL / ANTHROPIC_CHAT_MODEL в деплое.
+# Потолок ответа 8000: пост в Telegram — не больше 4096 символов, а запас
+# покрывает рассуждения; длинный ответ просит у complete_with_usage сам
+# вызывающий (автономный разработчик).
+_DEFAULT_MODEL = "claude-haiku-5-5"
 MODEL: str = os.getenv("ANTHROPIC_MODEL", _DEFAULT_MODEL)
-EFFORT: str = os.getenv("ANTHROPIC_EFFORT", "high")
+_env = os.getenv  # quality-gate: allow-env — модель и потолки Claude задаются в деплое
+EFFORT: str = _env("ANTHROPIC_EFFORT", "medium")
+_DEFAULT_MAX_TOKENS = 8000
 
 
 def _max_tokens() -> int:
     try:
-        return int(os.getenv("ANTHROPIC_MAX_TOKENS", "64000"))
+        return int(_env("ANTHROPIC_MAX_TOKENS", str(_DEFAULT_MAX_TOKENS)))
     except (TypeError, ValueError):
-        return 64000
+        return _DEFAULT_MAX_TOKENS
 
 
 def _explicit_credential() -> tuple[str | None, str | None]:

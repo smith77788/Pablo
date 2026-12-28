@@ -280,15 +280,15 @@ async function cbWizardCreateAuto() {
   if (w.busy) return;
   w.account = _cbVal('cbw-acc');
   const title = _cbVal('cbw-title').trim();
-  if (!await askConfirm('Создать супергруппу вашим аккаунтом и ввести бота администратором? '
-      + 'Это реальное создание группы в Telegram, его нельзя отменить. Сразу после — развёртывание.')) return;
   w.busy = true;
-  toast('🏛 Создаю группу — это займёт до пары минут…');
   try {
-    await api('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({
+    const r = await launchWithPreview('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({
       template_key: w.template, lang: w.lang || '',
       title: title, description: _cbVal('cbw-desc').trim() || null,
-      account_id: w.account || null})});
+      account_id: w.account || null})},
+      'Создать супергруппу вашим аккаунтом и ввести бота администратором? '
+      + 'Это реальное создание группы в Telegram, его нельзя отменить. Сразу после — развёртывание.');
+    if (!r) return;
     CB.wizard = null;
     toast('🚀 Запущено: создание группы и развёртывание. Прогресс — в списке операций.');
     await cbLoadOverview();
@@ -775,8 +775,10 @@ function cbSetWelcome(op, i, k, v) {
   op = op.slice(1);
   if (op === 'fields') { const w = i;
   const steps = w.steps || [], btns = w.buttons || [];
+  const acts = {profile: '👤 профиль', find: '🔎 поиск людей', offer: '📣 предложение', kb: '🧠 база знаний', help: '❓ команды'};
   const opts = (t) => '<option value="">— ссылка —</option>' + _cbSections().map(s =>
-    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('');
+    `<option value="section:${esc(s.key)}"${t === 'section:' + s.key ? ' selected' : ''}>${esc((s.emoji || '') + ' ' + s.title)}</option>`).join('') +
+    Object.keys(acts).map(k => `<option value="do:${k}"${t === 'do:' + k ? ' selected' : ''}>Подсказка: ${acts[k]}</option>`).join('');
   return '<div style="margin-top:8px;font-weight:600">📋 Требования к новичку — выделяются в приветствии</div>' +
     `Заголовок<input class="inp" maxlength="120" value="${esc(w.steps_title || 'Обязательно для новых участников')}" oninput="cbSetWelcome('steps_title', this.value)">` +
     steps.map((t, i) => `<div style="display:flex;gap:6px;align-items:center"><span>${i + 1}.</span>` +
@@ -787,12 +789,12 @@ function cbSetWelcome(op, i, k, v) {
     `<textarea class="inp" rows="2" oninput="cbSetWelcome('footer', this.value)">${esc(w.footer || '')}</textarea>` +
     '<div style="margin-top:8px;font-weight:600">Кнопки под приветствием</div>' +
     btns.map((b, i) => {
-      const sec = String(b.target || '').startsWith('section:');
+      const sec = /^(section|do):/.test(String(b.target || ''));
       return `<div style="border-top:1px solid var(--hint);padding-top:6px;margin-top:6px">Текст<input class="inp" maxlength="40" value="${esc(b.text || '')}" oninput="cbSetWelcome('@btn', ${i}, 'text', this.value)">` +
         `Ведёт в раздел<select class="inp" onchange="cbSetWelcome('@btn', ${i}, 'target', this.value || 'https://')">${opts(b.target)}</select>` +
         (sec ? '' : `Ссылка<input class="inp" value="${esc(b.target || '')}" placeholder="https://…" oninput="cbSetWelcome('@btn', ${i}, 'target', this.value)">`) +
         _cbBtn('🗑 Убрать кнопку', `cbSetWelcome('@btn-', ${i})`, 'sec') + '</div>';
-    }).join('') + (btns.length < 4 ? _cbBtn('➕ Добавить кнопку', "cbSetWelcome('@btn+')", 'sec') : '');
+    }).join('') + (btns.length < 8 ? _cbBtn('➕ Добавить кнопку', "cbSetWelcome('@btn+')", 'sec') : '');
   }
   if (op === 'prev') { const w = i;
   const lines = String(w.text || '').split('\n');
@@ -907,7 +909,7 @@ async function cbDesign() {
   const out = document.getElementById('cb-design-out');
   const text = (ta && ta.value || '').trim();
   if (text.length < 20) { toast('Опишите сообщество подробнее — хотя бы пару предложений'); return; }
-  out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' + _cbHint('ИИ проектирует структуру — это занимает до двух минут.');
+  out.innerHTML = _spinnerHtml + _cbHint('ИИ проектирует структуру — это занимает до двух минут.');
   try {
     const r = await api('/api/miniapp/cb/design', {method: 'POST', body: JSON.stringify({text, lang: _cbVal('cb-design-lang') || 'ru'})});
     CB.designed = r.config;
@@ -1579,8 +1581,12 @@ async function cbClubMembers(id) {
   } catch (e) { el.innerHTML = _cbErr(e); }
 }
 async function cbClubInvite(id) {
-  if (!await askConfirm('Создать персональные одноразовые ссылки всем, кто проходит правило, и отправить их в личные сообщения (дойдёт тем, кто запускал бота)?')) return;
-  try { await api(_cbPath('/club/' + Number(id) + '/invite'), {method: 'POST', body: '{}'}); toast('🔐 Приглашения рассылаются — ход в «Развёртывании»'); }
+  try {
+    const r = await launchWithPreview(_cbPath('/club/' + Number(id) + '/invite'), {method: 'POST', body: '{}'},
+      'Создать персональные одноразовые ссылки всем, кто проходит правило, и отправить их в личные сообщения (дойдёт тем, кто запускал бота)?');
+    if (!r) return;
+    toast('🔐 Приглашения рассылаются — ход в «Развёртывании»');
+  }
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 
@@ -1778,7 +1784,7 @@ async function cbGraphRebuild() {
 async function cbGraphOpen(id) {
   const el = document.getElementById('cb-graph-card');
   if (!el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   let e;
   try { e = (await api(_cbPath('/graph/entity/' + Number(id)))).entity; } catch (err) { el.innerHTML = errHtml(errRu(err, 'Не удалось загрузить узел'), 'cbGraphOpen(' + Number(id) + ')'); return; }
   CB.graphOpen = e;
@@ -1825,7 +1831,7 @@ async function cbGraphArchive() {
 async function cbGraphTeam() {
   const e = CB.graphOpen, el = document.getElementById('cb-graph-team');
   if (!e || !el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const t = await api(_cbPath('/graph/entity/' + Number(e.id) + '/team'));
     if (!t.roles) { el.innerHTML = _cbHint('У проекта не указаны роли. Добавьте проект заново с перечнем ролей.'); return; }
@@ -2181,7 +2187,7 @@ async function cbBrainAsk() {
   const el = document.getElementById('cb-brain-out');
   if (!el) return;
   if (q.length < 5) { toast('Напишите вопрос подробнее'); return; }
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const r = await api(_cbPath('/brain/ask'), {method: 'POST', body: JSON.stringify({q})});
     if (!r.found) { el.innerHTML = _cbHint('В базе знаний и сохранённых обсуждениях ответа нет.'); return; }

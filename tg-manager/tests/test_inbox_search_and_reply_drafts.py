@@ -24,9 +24,16 @@ def _fn(name):
 def _node(body):
     if not shutil.which("node"):
         pytest.skip("нет node")
+    # Поиск теперь спрашивает сервер (_ibSearchSoon), а загруженные строки
+    # прячет сразу: в узле сервера нет, поэтому чтение заглушено, а
+    # мгновенная реакция проверяется как раньше.
     js = ("let _ibQuery = '', _ibPeer = null; const drafts = {};\n"
           "function saveDraft(k, v) { if (v) drafts[k] = v; else delete drafts[k]; }\n"
-          + _fn("_ibDraftKey") + _fn("_ibKeepDraft") + _fn("inboxFilter") + body)
+          "function _ibSearchSoon() {}\n"
+          "function num(v) { return String(v); }\n"
+          "let _ibShownTotal = 3;\n"
+          + _fn("_ibDraftKey") + _fn("_ibKeepDraft") + _fn("_ibShowFound")
+          + _fn("inboxFilter") + body)
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
     return json.loads(out)
 

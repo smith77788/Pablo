@@ -120,3 +120,146 @@ def test_экран_говорит_когда_сравнивать_не_с_че�
     assert "ch.known" in body
     src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
     assert "before_known" in src and "timedelta(days=1)" in src
+
+
+def test_вердикты_по_источникам_видно_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/sources" in body
+    assert "growthSources" in body
+    # Нечего судить — так и сказано, а не пустой список.
+    assert "судить не о чем" in body
+    # Нет ответа — отправляем туда, где тот же отчёт точно есть.
+    assert "/verdict" in body
+    # Оговорки «рано» и «данных мало» не прячутся.
+    assert "сужу через сутки" in body and "людей мало для вывода" in body
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthSources"' in index, "блоку нужно место в разметке экрана"
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/sources" in snapshot
+
+
+def test_подписи_вердиктов_берутся_из_общего_словаря():
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    # Свой список подписей разошёлся бы с ботом на первой же правке.
+    assert "source_verdict._LABEL.get" in src
+    assert "source_verdict.MIN_PEOPLE" in src
+    assert "_get_uid(request)" in src and "Требуется вход" in src
+
+
+def test_карта_потерь_по_часам_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/hours" in body
+    # Мерила нет — так и сказано, а не «ноль потерь».
+    assert "сравнивать не с чем" in body
+    assert "недобор около" in body, "это оценка недобора, а не факт убытка"
+    assert "errHtml(errRu(e), 'growthHours()')" in body, "из ошибки нужен выход"
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthHours"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/hours" in snapshot
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    # Расчёт и пороги — из общего модуля, своих чисел здесь нет.
+    assert "hour_map.report" in src and "hour_map.MIN_DIALOGS" in src
+    assert "hour_map.DOW" in src and "hour_map.shift_hint" in src
+    assert 'data.get("best") is not None' in src
+
+
+def test_цена_живого_покупателя_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/buyers" in body
+    # Нет расхода или нет покупателей — так и сказано, а не ноль за покупателя.
+    assert "расход не внесён" in body and "покупателей ещё нет" in body
+    # Доля оставшихся — только по тем, кому уже есть неделя.
+    assert "неделя ещё не прошла" in body
+    assert "errHtml(errRu(e), 'growthBuyers()')" in body
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthBuyers"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/buyers" in snapshot
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    assert "live_buyer.report" in src and "live_buyer.SETTLE_DAYS" in src
+    # per_buyer пробрасывается как есть: None здесь — не ноль.
+    assert 'row.get("per_buyer")' in src and 'row.get("share")' in src
+
+
+def test_тяжёлые_отчёты_грузятся_по_нажатию():
+    body = SCREEN.read_text(encoding="utf-8")
+    # Открытие экрана не тянет три недельных отчёта разом.
+    assert "growthFold('growthSources')" in body
+    assert "growthFold('growthHours')" in body
+    assert "growthFold('growthBuyers')" in body
+    opener = body.split("function openSalesGrowth()", 1)[1]
+    for fn in ("growthSources();", "growthHours();", "growthBuyers();"):
+        assert fn not in opener, "отчёт не должен грузиться при открытии экрана"
+    # Кнопка говорит, что под ней, а не «подробнее».
+    assert "Показать вердикты по источникам" in body
+    assert "Показать, где теряются часы" in body
+    assert "Показать цену покупателя" in body
+    # Повторное нажатие не шлёт второй запрос.
+    assert "box.dataset.loaded" in body
+
+
+def test_разделы_экрана_не_падают_в_первое_открытие():
+    """Имя функции в ключе объекта оставляет её в странице целиком.
+
+    Разрезатель ленивых кусков считает такой ключ ссылкой-значением и
+    отказывается уносить функцию в кусок. Так три отчёта этого экрана
+    однажды уже попали в первое открытие приложения у всех владельцев.
+    """
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from services import miniapp_lazy
+
+    src = SCREEN.read_text(encoding="utf-8")
+    script = miniapp_lazy.Script(label="screens/sales_growth.js", src=src, strict=False)
+    script.toks = miniapp_lazy.tokenize(src)
+    script.funcs = miniapp_lazy.top_level_functions(script.toks)
+    lazy, why = miniapp_lazy._safe_refs([script], [])
+    stuck = {f.name: why.get(f.name, "?") for f in script.funcs if f.name not in lazy}
+    assert not stuck, f"эти функции остаются в первом открытии: {stuck}"
+
+
+def test_что_принесли_авторы_видно_в_приложении():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/authors" in body
+    # Без ставки выплаты не считаются, и это сказано словом.
+    assert "выплаты не считаю: ставка не задана" in body
+    # Ставка в другой валюте по курсу не пересчитывается.
+    assert "ставка в другой валюте" in body
+    assert "errHtml(errRu(e), 'growthAuthors()')" in body
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthAuthors"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/sales_growth/authors" in snapshot
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    assert "author_payouts.payout_of" in src and "author_payouts.rate_text" in src
+    assert "author_payouts.SHOW" in src
+
+
+def test_список_не_зовёт_в_бота_за_тем_что_уже_здесь():
+    body = SCREEN.read_text(encoding="utf-8")
+    # Четыре инструмента считаются на этом же экране.
+    for tool in ("'verdict'", "'hours'", "'buyer'", "'authors'"):
+        assert tool + ": 'growth" in body, f"{tool} должен вести в свой раздел экрана"
+    assert "growthJump(" in body and "scrollIntoView" in body
+    assert "'ниже'" in body or "ниже</div>" in body
+    # Остальные по-прежнему открываются в боте, и это честно.
+    assert "growthOpen('" in body or "growthOpen(\\'" in body
+
+
+def test_утренний_голос_включается_из_приложения():
+    body = SCREEN.read_text(encoding="utf-8")
+    assert "/api/miniapp/sales_growth/morning" in body
+    assert "growthMorningSet(" in body
+    # Рисуем ответ сервера, а не нажатие: иначе экран показывал бы несделанное.
+    assert "growthMorningRow(!!d.on)" in body
+    src = (ROOT / "services" / "mini_app_sales_growth.py").read_text(encoding="utf-8")
+    # Ключ и функция общие с ботом: состояния не разойдутся.
+    assert "owner_voice.switch" in src and "owner_voice.enabled" in src
+    assert "_get_uid(request)" in src
+    index = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="growthMorning"' in index
+    snapshot = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "POST /api/miniapp/sales_growth/morning" in snapshot
+    assert "GET /api/miniapp/sales_growth/morning" in snapshot

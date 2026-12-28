@@ -42,7 +42,9 @@ async def connect(pool, owner_id: int, chat_id: int, title: str, username: str) 
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "INSERT INTO va_bot_channels(owner_id, channel_id) VALUES($1,$2) "
-            "ON CONFLICT (owner_id, channel_id) DO UPDATE SET can_post=TRUE, updated_at=now()",
+            "ON CONFLICT (owner_id, channel_id) DO UPDATE SET can_post=TRUE, updated_at=now(), "
+            # Бота сняли и добавили снова — о канале снова есть что рассказать.
+            "announced_at=CASE WHEN va_bot_channels.can_post THEN va_bot_channels.announced_at END",
             int(owner_id), channel_id)
         # acc_id=0 — «аккаунта нет»: операции аккаунтов такой канал не берут, а
         # импорт из аккаунта позже допишет настоящий.
@@ -52,6 +54,27 @@ async def connect(pool, owner_id: int, chat_id: int, title: str, username: str) 
             "SET title=EXCLUDED.title, username=EXCLUDED.username",
             int(owner_id), channel_id, title or "", username or "")
     return channel_id
+
+
+async def mark_announced(pool, owner_id: int, channel_id: int) -> None:
+    """Сообщение «бот добавлен в канал» дошло до владельца."""
+    await pool.execute(
+        "UPDATE va_bot_channels SET announced_at=now() WHERE owner_id=$1 AND channel_id=$2",
+        int(owner_id), int(channel_id))
+
+
+async def unannounced(pool, owner_id: int, limit: int = 3) -> list[dict]:
+    """Каналы, где бот уже может публиковать, а владелец об этом не узнал.
+
+    Так бывает, когда бота добавили в канал до первого /start: Telegram не даёт
+    боту написать первым. /start показывает их кнопки «Веди канал сам»."""
+    rows = await pool.fetch(
+        "SELECT b.channel_id, COALESCE(m.title, '') AS title, COALESCE(m.username, '') AS username "
+        "FROM va_bot_channels b "
+        "LEFT JOIN managed_channels m ON m.owner_id=b.owner_id AND m.channel_id=b.channel_id "
+        "WHERE b.owner_id=$1 AND b.can_post AND b.announced_at IS NULL "
+        "ORDER BY b.updated_at DESC LIMIT $2", int(owner_id), int(limit))
+    return [dict(r) for r in rows]
 
 
 async def disconnect(pool, chat_id: int) -> None:
@@ -68,6 +91,21 @@ async def ready(pool, owner_id: int, channel_id: int) -> bool:
         int(owner_id), int(channel_id)) is True
 
 
+def own_topic_settings(current: Optional[dict]) -> dict:
+    """Что дописать в настройки канала, чтобы он вёлся по своей теме. ЧИСТАЯ.
+
+    «Веди канал сам» — просьба продолжать именно этот канал: его тему, тон и
+    формат. Общая стратегия сети несёт чужой бизнес, ресурс и посты соседей, и
+    канал с другой тематикой начинал писать о них (жалоба владельца 27.12.2026:
+    добавил канал другой тематики — пошли посты про трафик и арбитраж). Поэтому
+    канал без выбранной роли ведётся отдельно; роль, которую владелец выбрал
+    сам, не трогаем — включить канал в сеть можно в его настройках.
+    """
+    from services import channel_admin as ca
+
+    return ca.with_own_topic({}, current)
+
+
 async def lead(pool, owner_id: int, channel_id: int) -> None:
     """Поставить администратора на канал. Уже настроенный только включается."""
     from services import channel_admin as ca
@@ -76,10 +114,18 @@ async def lead(pool, owner_id: int, channel_id: int) -> None:
     if await ready(pool, owner_id, channel_id):
         await trial.maybe_grant(pool, owner_id, channel_id=channel_id)
     current = await ca.get_admin(pool, owner_id, channel_id)
+    own = own_topic_settings(current)
     if not current:
-        await ca.install(pool, owner_id, int(channel_id))
-    elif not current["enabled"]:
-        await ca.save_settings(pool, owner_id, int(channel_id), {"enabled": True})
+        await ca.install(pool, owner_id, int(channel_id), own)
+        return
+    changes = dict(own)
+    if not current["enabled"]:
+        changes["enabled"] = True
+    if changes:
+        await ca.save_settings(pool, owner_id, int(channel_id), changes)
+    if own:
+        # План мог уже держать взаимопиар соседей по сети: собираем его заново.
+        await ca.skip_planned(pool, owner_id, int(channel_id))
 
 
 # ── Чтение канала ──────────────────────────────────────────────────────────

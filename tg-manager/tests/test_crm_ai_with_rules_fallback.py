@@ -1,8 +1,7 @@
-"""Переписка идёт модели (решение владельца 26.12.2026), а при её сбое — правилам.
-
-Запрет от 24.12.2026 на передачу переписки внешнему ИИ владелец снял карточкой:
-«Публичное и переписка, постоянно». Здесь проверяется, что каждая функция
-действительно обращается к модели и не остаётся без ответа, когда та молчит."""
+"""Регрессии ИИ и локального разбора: поведение отдельных путей при отказе.
+Sales QC и память частных диалогов используют локальную границу; остальные
+тесты здесь проверяют существующее поведение других модулей отдельно.
+"""
 from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
@@ -41,8 +40,10 @@ def test_inbox_asks_model_then_uses_rules(monkeypatch):
     assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
 
 
-def test_next_step_asks_model_then_uses_rules(monkeypatch):
+def test_next_step_stays_private_and_uses_rules(monkeypatch):
     calls = no_providers(monkeypatch)
+    # Локальный контур (решение владельца можно вернуть одной точкой).
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)
     from services import crm_step_templates
     async def no_template(*a, **k):
         return None
@@ -50,7 +51,25 @@ def test_next_step_asks_model_then_uses_rules(monkeypatch):
     monkeypatch.setattr(ns, '_cache', {})
     ctx = {'name': SENTINEL, 'crm': {'stage': 'contact'}, 'transcript': SENTINEL}
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
-    assert calls and result['by'] == 'rules' and 'по правилам' in result['note']
+    assert not calls and result['by'] == 'rules' and 'по правилам' in result['note']
+    assert result['privacy_blocked'] is True
+
+
+def test_next_step_asks_the_model_when_the_owner_allows(monkeypatch):
+    """Решение владельца 27.12 «Пускать ИИ снова»: модель спрашивают, а не
+    отказывают ей молча. Не ответила — подсказка по правилам с причиной."""
+    calls = no_providers(monkeypatch)
+    from services import crm_step_templates
+    async def no_template(*a, **k):
+        return None
+    monkeypatch.setattr(crm_step_templates, 'find', no_template)
+    monkeypatch.setattr(ns, '_cache', {})
+    assert ai_gateway.DIALOG_AI_EXTERNAL is True
+    ctx = {'name': 'Тим', 'crm': {'stage': 'contact'}, 'transcript': 'Кл: Сколько стоит?'}
+    result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
+    assert calls, 'модель не спросили'
+    assert result['by'] == 'rules' and not result.get('privacy_blocked')
+    assert 'Локальная модель' not in result['note'] and 'по правилам' in result['note']
 
 
 def test_promises_ask_model_then_use_rules(monkeypatch):
@@ -102,22 +121,26 @@ def test_background_promises_do_not_mark_privacy_blocked_as_processed(monkeypatc
     assert asyncio.run(cp.scan_recent(Pool())) == 0 and not writes
 
 
-def test_sales_review_and_memory_ask_model(monkeypatch):
+def test_sales_review_and_memory_stay_local(monkeypatch):
     from services import sales_qc, semantic_memory
     calls = no_providers(monkeypatch)
+    # Локальный контур (решение владельца 28.12 можно вернуть одной точкой).
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)
     class Pool:
         async def fetch(self, *a):
             return [{'role': 'user', 'text': SENTINEL}]
         async def execute(self, *a):
             raise AssertionError('unprocessed private facts must not be committed')
     assert asyncio.run(sales_qc.review(None, 12, {'signals':['test'], 'history':[{'role':'user','content':SENTINEL}]})) is None
+    assert not calls  # private quality review stays local
     assert asyncio.run(semantic_memory.extract_facts_via_gateway(Pool(), 1, 2, 12)) == 0
-    assert calls
+    assert not calls
 
 
-def test_voice_judge_asks_model_then_ranks_locally(monkeypatch):
+def test_voice_judge_keeps_private_context_from_providers(monkeypatch):
     from services import persona_voice
     calls = no_providers(monkeypatch)
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)  # закрытый контур
     result, info = asyncio.run(persona_voice.pick_best(['Первый вариант.', 'Второй вариант.'], None, context=SENTINEL, owner_id=12, use_judge=True))
     assert result in {'Первый вариант.', 'Второй вариант.'}
-    assert info['by'] == 'rules' and calls
+    assert info['by'] == 'rules' and not calls
