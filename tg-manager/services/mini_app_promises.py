@@ -17,9 +17,13 @@
 * имя клиента показывается тем же способом, что и в напоминаниях бота, а
   текст обещания — это слова человека, то есть данные, и экран их экранирует.
 """
+import logging
+
 from aiohttp import web
 
 from services import crm_promises
+
+log = logging.getLogger(__name__)
 
 SHOW = 50          # столько строк отдаём экрану за раз
 RECENT_DAYS = 30   # закрытые за столько дней — чтобы видеть, что уже сделано
@@ -92,6 +96,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 f" LIMIT {SHOW + 1}",
                 *args)
         except Exception:
+            # Молчаливая пятисотка — поломка, о которой не узнает никто.
+            log.exception("promises_list uid=%s", uid)
             return _err("Не удалось прочитать обещания.", 500)
         more = len(rows) > SHOW
         items = []
