@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
-# Canonical default; configured overrides remain separate from this trusted identity.
+# Canonical route for catalogue and strict admission; the existing manual
+# configuration default remains unchanged and is checked for equality in tests.
 OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 # Переопределения ключей из БД (platform_settings) имеют приоритет над env.
@@ -242,7 +243,7 @@ def configured_providers() -> list[AiProvider]:
         provider = _provider(
             name="openrouter",
             api_key=openrouter_key,
-            base_url=os.getenv("OPENROUTER_BASE_URL", OPENROUTER_DEFAULT_BASE_URL),
+            base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
             models=openrouter_models(),
         )
         if provider:
