@@ -106,17 +106,18 @@ async def _check_low_trust(pool: asyncpg.Pool, bot: Bot) -> None:
             bot,
             owner_id,
             "restriction",
-            f"🔴 <b>Критически низкий trust_score</b>\n\n"
+            f"🔴 <b>Низкое доверие у аккаунтов</b>\n\n"
             f"Аккаунты: <b>{', '.join(names[:5])}</b>\n"
-            f"Доверие ниже {_LOW_TRUST_THRESHOLD:.1f} — высокий риск бана.\n\n"
-            f"Рекомендации:\n"
-            f"• Не запускайте операции через эти аккаунты 48ч\n"
-            f"• Откройте «❤️ Здоровье акк.» → 💡 Рекомендации\n"
-            f"• Проверьте аккаунты вручную в Telegram",
+            f"Доверие ниже {_LOW_TRUST_THRESHOLD:.1f}. Ротация сама ставит их "
+            f"на отдых и вернёт в работу, когда доверие восстановится.",
             # Свой ключ: тип "restriction" у владельца общий с деактивацией
             # аккаунта и с предупреждениями теневого бана — без ключа доходило
             # бы только одно из них.
             dedup_key="low_trust",
+            # Только лента: отдых ставит trust_engine сам, делать владельцу
+            # нечего. Раньше это была срочная тревога с советом «проверьте
+            # вручную» — работа, которую система уже сделала.
+            miniapp_feed_only=True,
         )
         # Mark as alerted (best-effort)
         try:
@@ -142,6 +143,7 @@ async def _check_low_trust(pool: asyncpg.Pool, bot: Bot) -> None:
 # заново каждые несколько минут (жалоба на назойливые уведомления). 24ч на
 # аккаунт: совет в самом алерте — пауза 24–48ч, поэтому чаще раза в сутки незачем.
 _BAN_RISK_ALERT_COOLDOWN = 86400  # 24h между алертами по одному аккаунту
+_BAN_RISK_REST_HOURS = 24  # отдых аккаунта с критическим риском бана; снимается сам
 
 
 async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
@@ -183,6 +185,18 @@ async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
             continue
         label = acc["username"] or acc["first_name"] or acc["phone"] or str(acc["id"])
         reasons = "; ".join(pred.get("reasons", [])[:3]) or "аномальная активность"
+        # Пауза вместо совета: раньше тревога просила владельца «остановить
+        # операции на 24–48ч и проверить вручную». Ставим отдых сами — аккаунт
+        # не берётся в операции сутки и возвращается без участия человека
+        # (account_monitor._heal_expired_cooldowns).
+        try:
+            await pool.execute(
+                "UPDATE tg_accounts SET cooldown_until = GREATEST("
+                "COALESCE(cooldown_until, now()), now() + $3 * INTERVAL '1 hour') "
+                "WHERE id=$1 AND owner_id=$2",
+                acc["id"], acc["owner_id"], _BAN_RISK_REST_HOURS)
+        except Exception:
+            log_exc_swallow(log, "ban_risk_check: отдых не записан")
         delivered = await db.notify_if_enabled(
             pool,
             bot,
@@ -192,10 +206,10 @@ async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
             f"Аккаунт: <b>{label}</b>\n"
             f"Балл риска: <b>{pred.get('risk_score', 0)}/100</b>\n"
             f"Причины: {reasons}\n\n"
-            f"Остановите операции через этот аккаунт на 24–48ч и проверьте его вручную.\n\n"
-            f"<i>Отключить эти уведомления: Настройки → Уведомления → «⚠️ Критические "
-            f"ошибки (флуд/ограничения)».</i>",
+            f"Аккаунт отдыхает {_BAN_RISK_REST_HOURS} ч и вернётся в работу сам.",
             dedup_key=f"ban_risk:{acc['id']}",
+            # Только лента: отдых уже поставлен, от владельца ничего не нужно.
+            miniapp_feed_only=True,
             # Строка в ленте мини-аппа открывает сам аккаунт: без двери
             # владелец читал ник и шёл искать его в списке руками.
             link={"fn": "openAccount", "arg": int(acc["id"])},
@@ -608,30 +622,165 @@ async def _check_dead_sessions(pool: asyncpg.Pool, bot: Bot) -> None:
         await asyncio.sleep(2)  # small pause between account checks
 
 
-async def check_owner_now(pool: asyncpg.Pool, bot: Bot, owner_id: int) -> None:
-    """Immediate check for a specific owner — call after deactivating an account."""
-    row = await pool.fetchrow(
-        "SELECT COUNT(*) AS cnt FROM tg_accounts WHERE owner_id=$1 AND is_active=true",
+async def account_dropped_out(
+    pool: asyncpg.Pool, owner_id: int, *, bot: "Bot | None" = None,
+    account_id: int | None = None, label: str | None = None, reason: str = "",
+) -> bool:
+    """Владелец узнаёт, что аккаунт ВЫБЫЛ из флота. Единственная дверь этого факта.
+
+    ПОЧЕМУ ОНА ЕСТЬ. Аккаунт деактивируют два фоновых пути — проверка здоровья
+    (`account_health`: бан, мёртвая сессия, явный auth_error от Telegram) и
+    strike-прогон (`strike_engine`: PEER_FLOOD/бан посреди волны). Оба писали
+    РОВНО строку в лог. Владельцу об этом не говорил никто: флот молча
+    уменьшался, операции начинали обрабатывать меньше целей, и причину
+    приходилось искать по экрану аккаунтов самому.
+
+    Вторая половина разрыва — порог. `check_owner_now` сообщала только когда
+    активных осталось МЕНЬШЕ ДВУХ, то есть владелец с флотом в пятьдесят
+    аккаунтов терял их по одному в полной тишине, пока не оставалось два.
+    «Аккаунт выбыл» и «аккаунтов почти не осталось» — разные факты, и теперь
+    первый приходит всегда, а второй добавляется строкой к нему.
+
+    Отправлять можно БЕЗ бота: фоновые службы его не держат. С ботом — обычное
+    уведомление, без него событие ложится в ленту мини-аппа и в очередь
+    доставки (`notify_outbox`), которую разбирает тот, у кого бот есть.
+    Ключ анти-повтора — на АККАУНТ: сводный ключ склеивал несколько выбывших
+    в один слот, и о втором и третьем владелец не узнавал вовсе.
+    """
+    cnt = await pool.fetchval(
+        "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true",
         owner_id,
     )
-    cnt = row["cnt"] if row else 0
+    cnt = int(cnt or 0)
+    who = (label or "").strip() or (f"#{account_id}" if account_id else "Один из аккаунтов")
+    why = (reason or "").strip() or "бан или мёртвая сессия"
+    text = (
+        f"⚠️ <b>Аккаунт выбыл из флота</b>\n\n"
+        f"<b>{who}</b> отключён автоматически: {why}.\n"
+        f"Активных аккаунтов осталось: <b>{cnt}</b>."
+    )
     if cnt < _MIN_ACCOUNTS:
-        await db.notify_if_enabled(
-            pool,
-            bot,
-            owner_id,
-            "restriction",
-            f"⚠️ <b>Аккаунт деактивирован</b>\n\n"
-            f"Один из ваших TG-аккаунтов был автоматически деактивирован "
-            f"(получен PeerFlood или бан).\n"
-            f"Активных аккаунтов осталось: <b>{cnt}</b>.\n\n"
-            f"Добавьте новые аккаунты в разделе <b>Аккаунты</b>.",
-            # Эту проверку зовут сразу ПОСЛЕ деактивации аккаунта, то есть
-            # подряд по нескольким аккаунтам. Без ключа сообщение делило слот с
-            # низким trust и предупреждениями теневого бана, и владелец узнавал
-            # о выбывшем аккаунте не всегда.
-            dedup_key="account_deactivated",
+        text += ("\n\n❗️ Это меньше рабочего минимума — массовые операции "
+                 "почти некому выполнять. Добавьте аккаунты в разделе «Аккаунты».")
+    dedup = f"account_dropped:{account_id or owner_id}"
+    # Дедуп ПЕРСИСТЕНТНЫЙ: in-memory окно сбрасывается рестартом, а деплой
+    # случается чаще, чем сутки, — тогда об одном выбывшем аккаунте приходило
+    # бы по сообщению на каждый перезапуск. Сбой самой отметки уведомление не
+    # отменяет: потерять его хуже, чем прислать дважды.
+    try:
+        if not await db.notify_dedup_ok(pool, owner_id, dedup, _ALERT_COOLDOWN):
+            return True
+    except Exception:
+        log_exc_swallow(log, "account_dropped_out: дедуп owner=%s", owner_id)
+    sent = await db.notify_if_enabled(
+        pool, bot, owner_id, "restriction", text, dedup_key=dedup,
+        link=({"fn": "openAccount", "arg": int(account_id)} if account_id else None))
+    if sent is False:
+        # Временный сбой доставки — отметку возвращаем, иначе владелец сутки
+        # будет думать, что флот цел.
+        try:
+            await db.notify_dedup_forget(pool, owner_id, dedup)
+        except Exception:
+            log_exc_swallow(log, "account_dropped_out: возврат отметки owner=%s", owner_id)
+    if bot is not None:
+        return bool(sent)
+    # Без бота `notify_if_enabled` только записывает событие в ленту. Чтобы
+    # сообщение всё же дошло, кладём его в очередь доставки — но лишь когда
+    # владелец этот тип уведомлений не выключил, иначе очередь обошла бы его
+    # настройку.
+    try:
+        settings = await db.get_notification_settings(pool, owner_id)
+    except Exception:
+        log_exc_swallow(log, "account_dropped_out: настройки owner=%s", owner_id)
+        settings = {}
+    if not settings.get("restriction", True):
+        return bool(sent)
+    from services import notify_outbox
+    return bool(await notify_outbox.enqueue(pool, owner_id, "restriction", text))
+
+
+async def announce_dropouts(pool: asyncpg.Pool, bot: "Bot | None" = None,
+                            *, limit: int = 50) -> int:
+    """Объявляет владельцам аккаунты, выбывшие из флота. Возвращает число сказанных.
+
+    Заявки на объявление ставит ТРИГГЕР (`schema_v427`) на переходе
+    `is_active` TRUE -> FALSE, поэтому страховка покрывает все четырнадцать
+    мест деактивации и любое следующее: перечисление путей руками этот класс
+    не закрывает — следующий путь в список не попадёт.
+
+    Отметка `notified_at` ставится ДО отправки: необратимое действие
+    отмечается до него, а потерянное уведомление дешевле второго. На
+    ВРЕМЕННОМ сбое доставки отметка снимается, и следующий круг попробует
+    снова.
+    """
+    try:
+        rows = await pool.fetch(
+            """UPDATE account_dropouts SET notified_at = now()
+                WHERE id IN (SELECT id FROM account_dropouts
+                              WHERE notified_at IS NULL
+                              ORDER BY detected_at DESC LIMIT $1)
+             RETURNING id, account_id, owner_id, acc_status, status_reason""",
+            int(limit),
         )
+    except Exception:
+        # Таблицы может ещё не быть (миграция не применена) — это не причина
+        # ронять часовой цикл монитора.
+        log_exc_swallow(log, "account_monitor: заявки на объявление не прочитаны")
+        return 0
+    said = 0
+    for r in rows:
+        owner_id = r["owner_id"]
+        if not owner_id:
+            continue
+        try:
+            label, reason = await _dropout_label_and_reason(pool, r)
+            ok = await account_dropped_out(
+                pool, int(owner_id), bot=bot, account_id=int(r["account_id"]),
+                label=label, reason=reason)
+        except Exception:
+            ok = False
+            log_exc_swallow(log, "account_monitor: объявление о выбывшем acc=%s",
+                            r["account_id"])
+        if ok:
+            said += 1
+        else:
+            try:
+                await pool.execute(
+                    "UPDATE account_dropouts SET notified_at=NULL WHERE id=$1", r["id"])
+            except Exception:
+                log_exc_swallow(log, "account_monitor: возврат заявки id=%s", r["id"])
+    return said
+
+
+async def _dropout_label_and_reason(pool, row) -> tuple[str, str]:
+    """Имя аккаунта и русская причина выбытия для текста владельцу."""
+    acc = await pool.fetchrow(
+        "SELECT first_name, username, phone FROM tg_accounts WHERE id=$1",
+        int(row["account_id"]))
+    d = dict(acc) if acc else {}
+    username = (d.get("username") or "").strip()
+    label = (f"@{username}" if username
+             else (d.get("first_name") or d.get("phone")
+                   or f"Аккаунт #{row['account_id']}"))
+    reason = DROPOUT_REASON_RU.get(
+        (row["acc_status"] or "").strip(), "") or (row["status_reason"] or "").strip()
+    return label, reason
+
+
+# Причина выбытия — по-русски: владелец читает её в уведомлении, не в логе.
+DROPOUT_REASON_RU = {
+    "banned": "аккаунт заблокирован Telegram",
+    "deactivated": "аккаунт удалён или отключён в Telegram",
+    "deleted": "аккаунт удалён в Telegram — восстановить его нечем",
+    "session_expired": "сессия больше не действует — нужна повторная авторизация",
+    "frozen": "аккаунт заморожен Telegram",
+    "spamblock": "спам-блок от Telegram",
+}
+
+
+async def check_owner_now(pool: asyncpg.Pool, bot: Bot, owner_id: int) -> None:
+    """Immediate check for a specific owner — call after deactivating an account."""
+    await account_dropped_out(pool, owner_id, bot=bot)
 
 
 async def run(pool: asyncpg.Pool, bot: Bot) -> None:
@@ -640,6 +789,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     cycle = 0
     while True:
         try:
+            # Выбывшие аккаунты — ПЕРВЫМ делом и каждый круг: это худшая из
+            # тихих потерь, и ждать её объявления нечего.
+            await announce_dropouts(pool, bot)
             await _check_and_alert(pool, bot)
             await _check_low_trust(pool, bot)
             await _check_ban_risk(pool, bot)

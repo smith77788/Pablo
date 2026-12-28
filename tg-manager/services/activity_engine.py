@@ -350,10 +350,21 @@ async def _act_view_profile(client, ref: str) -> bool:
         return False
 
 
-async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> dict:
+async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
+                                       journal=None, *, deadline: float | None = None,
+                                       start_at: int = 0) -> dict:
     """
     Выполняет один день активности в ресурсах для всех аккаунтов сессии.
     Возвращает {'actions_done', 'actions_ok', 'actions_fail', 'completed'}.
+
+    `journal(acc_id, action, ref, success, error)` — запись действия в журнал
+    операции, когда день идёт через очередь (S1, services/activity_turn.py).
+
+    `deadline` (time.monotonic) — срок операции дня в очереди: к сроку новый
+    аккаунт не начинается, начатый останавливается после текущего действия, и
+    итог несёт `next_acc` — с какого аккаунта продолжить следующей операцией.
+    День при этом не засчитывается (current_day и last_run_at не меняются).
+    `start_at` — с какого аккаунта начать (продолжение дня).
     """
     from services import account_manager
 
@@ -390,8 +401,17 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
     actions_per_acc = max(1, daily // len(acc_ids))
     total_ok = 0
     total_fail = 0
+    next_acc: int | None = None
 
-    for acc_id in acc_ids:
+    def _late() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    for idx, acc_id in enumerate(acc_ids):
+        if idx < start_at:
+            continue
+        if _late():
+            next_acc = idx
+            break
         # Атомарный захват: одна сессия не должна коннектиться активити-циклом И
         # операцией одновременно = AUTH_KEY_DUPLICATED. Захватываем ДО коннекта,
         # освобождаем в finally; занятый операцией аккаунт пропускаем.
@@ -429,6 +449,9 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
             await asyncio.wait_for(client.connect(), timeout=15)
 
             for i in range(actions_per_acc):
+                if i and _late():
+                    next_acc = idx + 1
+                    break
                 action = _pick_action(profile)
                 resource = resources[i % len(resources)]
                 ref = resource["ref"]
@@ -510,6 +533,8 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
                     )
                 except Exception as e:
                     log_exc_swallow(log, "run_resource_activity_session: update operation")
+                if journal is not None:
+                    await journal(int(acc_id), action, ref, success, error_str)
 
                 # Действие в суточный бюджет аккаунта (аудит 22.12.2026): оживление
                 # шло мимо operation_audit, и filter_within_budget его не видел.
@@ -566,7 +591,16 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
                 except Exception:
                     log_exc_swallow(log, "run_resource_activity_session: release")
 
-        await asyncio.sleep(random.uniform(20, 60))
+        if next_acc is not None:
+            break
+        if idx < len(acc_ids) - 1 and not _late():
+            await asyncio.sleep(random.uniform(20, 60))
+
+    if next_acc is not None and next_acc < len(acc_ids):
+        log.info("activity_session %d: срок операции дня, продолжение с аккаунта %d/%d",
+                 sess_id, next_acc + 1, len(acc_ids))
+        return {"actions_done": total_ok + total_fail, "actions_ok": total_ok,
+                "actions_fail": total_fail, "completed": False, "next_acc": next_acc}
 
     new_day = current_d + 1
     completed = new_day >= target_d
@@ -608,6 +642,34 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
     }
 
 
+def via_queue() -> bool:
+    """День активности ставится в очередь операций (S1)? Рубильник
+    ACTIVITY_VIA_QUEUE, по умолчанию включён (23.12: операция дня кончается за
+    35 минут, чистые дни список операций прячет); «0», «false», «no» или «off»
+    возвращают старый цикл."""
+    from config import env_text
+    return env_text("ACTIVITY_VIA_QUEUE", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+async def enqueue_day(pool: asyncpg.Pool, session: dict) -> int | None:
+    """Поставить день активности сессии в очередь операций: одна живая на
+    сессию, плановая (без уведомлений владельцу, как такт фермы)."""
+    from services import op_status, operation_bus
+    sid, owner_id = int(session["id"]), int(session["owner_id"])
+    if await pool.fetchval(
+            "SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='resource_activity' "
+            "AND status = ANY($2::text[]) AND params->>'session_id' = $3 LIMIT 1",
+            owner_id, sorted(op_status.IN_FLIGHT), str(sid)):
+        return None
+    try:
+        return await operation_bus.submit(
+            pool, owner_id, "resource_activity", {"session_id": sid, "scheduled": True},
+            label=f"Активность в своих ресурсах: день {int(session.get('current_day') or 0) + 1}")
+    except Exception as e:
+        log.warning("activity: день сессии %s не поставлен в очередь: %s", sid, e)
+        return None
+
+
 async def run_activity_loop(pool: asyncpg.Pool, interval_hours: int = 1) -> None:
     """Фоновый цикл: запускает активные сессии раз в сутки."""
     while True:
@@ -621,6 +683,9 @@ async def run_activity_loop(pool: asyncpg.Pool, interval_hours: int = 1) -> None
             if rows:
                 log.info("activity loop: found %d sessions to run", len(rows))
             for row in rows:
+                if via_queue():
+                    await enqueue_day(pool, dict(row))
+                    continue
                 await run_resource_activity_session(pool, dict(row))
                 await asyncio.sleep(30)
         except asyncio.CancelledError:

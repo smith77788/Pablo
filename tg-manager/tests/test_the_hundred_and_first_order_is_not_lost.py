@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
 import re
 from urllib.parse import urlencode
 
@@ -43,6 +44,18 @@ class _Pool:
     async def fetch(self, q, *a):
         self.queries.append((q, a))
         if "bot_sales_orders" not in q:
+            return []
+        # По той же таблице ходит и запрос сумм по валютам (`order_totals`) —
+        # у него нет ни LIMIT, ни OFFSET. Заглушка, принимавшая КАЖДЫЙ запрос к
+        # таблице за страницу, падала на нём IndexError.
+        # Счётчики чипов (`order_status_counts`) тоже группируют по этой
+        # таблице, но отдают состояния, а не валюты.
+        if "SELECT status" in q and "GROUP BY" in q:
+            return [{"status": "new", "n": self.total}]
+        if "GROUP BY" in q:
+            return [{"currency": "USD", "orders": self.total,
+                     "cents": 100 * self.total}]
+        if "LIMIT" not in q:
             return []
         lim = int(a[-2]); off = int(a[-1])
         n = max(0, min(lim, self.total - off))
@@ -235,16 +248,26 @@ def test_the_cloud_file_past_the_two_hundredth_is_reachable():
 
 
 def test_the_cloud_screen_pages_and_counts():
-    js = source_of("cloudRefreshList")
-    # Каталог облака листает страницы смещением (cloud_catalog.js: prev/next),
-    # а cloudRefreshList — вход на экран. Проверяем смещение в живом модуле.
-    catalog = (MINI_APP / "cloud_catalog.js").read_text(encoding="utf-8")
-    assert "offset=" in catalog and "offset +" in catalog, "экран облака не просит смещение"
-    assert "moreBtn(" in js or "Следующая" in catalog or "has_more" in catalog, (
-        "у списка файлов нет «Показать ещё» / листания")
-    assert "data.total" in catalog, (
-        "кнопка «Показать ещё» не получает честный итог: её подпись «N из M» "
-        "и есть то единственное место, где владелец читает число файлов")
+    """Каталог облака переехал из монолита в `mini_app/cloud_catalog.js`.
+
+    Мерка искала здесь `CLD_OFFSET`/`moreBtn` в `cloudRefreshList` — а та
+    осталась однострочной обёрткой над модулем, то есть сторож смотрел на
+    пустое место и краснел на ЗДОРОВОМ коде. Правится мерка, а не код: листание
+    в каталоге есть, только другой формы — страницами «Предыдущая/Следующая»
+    и подписью «N–M из всего», а не кнопкой «Показать ещё».
+    """
+    js = (pathlib.Path(__file__).resolve().parent.parent
+          / "mini_app" / "cloud_catalog.js").read_text(encoding="utf-8")
+    assert "'&offset=' + offset" in js, "экран облака не просит смещение"
+    assert "offset += size" in js and "offset -= size" in js, (
+        "у списка файлов нет перехода по страницам")
+    assert "data.page?.has_more" in js, (
+        "«Следующая» показывается не по ответу сервера, а на глаз")
+    assert "${offset + 1}–${offset + rows.length} из ${data.total}" in js, (
+        "подпись страницы не называет честный итог: это единственное место, "
+        "где владелец читает число файлов")
+    # Пробник: обёртка в монолите всё ещё ведёт в этот модуль.
+    assert "cloudView?.refresh?.()" in source_of("cloudRefreshList")
 
 
 def test_the_rehab_screen_pages_and_counts():

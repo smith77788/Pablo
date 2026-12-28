@@ -101,7 +101,7 @@ export function mount(before, url) {
   if (!box) {
     box = el('details', null, 'card');
     box.id = 'opsHealth';
-    box.style.margin = '8px 0';
+    box.style.margin = '6px 16px';
     const summary = el('summary', 'Сбои операций');
     summary.style.cssText = 'min-height:44px;align-content:center;cursor:pointer;font-weight:600';
     const pick = el('select', null, 'inp');

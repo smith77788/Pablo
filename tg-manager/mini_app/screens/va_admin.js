@@ -585,6 +585,12 @@ function _vaInstallHtml(ch, s) {
         '<div class="field-note">Этот контакт администратор будет указывать в продающих постах.</div></div>' +
       '<div class="field"><label>Постов в день</label><select id="vaPpd">' +
         [1, 2, 3, 4, 5, 6].map(function (n) { return _vaOpt(n, s.posts_per_day || 2, n); }).join('') + '</select></div>' +
+      // Канал другой тематики не должен молча брать бизнес и ссылку общей сети:
+      // включение в сеть — выбор владельца, по умолчанию канал ведётся по своей теме.
+      '<div class="field"><label>Общая стратегия сети</label><select id="vaRole">' +
+        _vaOpt('independent', 'independent', 'Вести по теме этого канала') +
+        _vaOpt('discovery', 'independent', 'Подключить к общей стратегии сети') +
+      '</select><div class="field-note">Действует, только если общая стратегия сети включена. Роль можно сменить позже в настройках канала.</div></div>' +
       '<div class="field-err" id="vaErr"></div>' +
       '<button class="btn btn-p" id="vaInstallBtn" style="width:100%" onclick="vaInstall()">🚀 Поставить администратора</button>' +
     '</div>';
@@ -967,6 +973,9 @@ function _vaChannelHtml(d) {
           '<div class="field-note">Одна на строку, доля 1–10. Администратор сам подстраивает доли по просмотрам.</div></div>' +
         '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);margin:4px 0 12px">' +
           '<input type="checkbox" id="vaTune"' + (s.auto_tune ? ' checked' : '') + '> Подстраивать рубрики по статистике</label>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);margin:4px 0 4px">' +
+          '<input type="checkbox" id="vaCross"' + (s.cross_promote ? ' checked' : '') + '> Советовать другие мои каналы</label>' +
+        '<div class="field-note" style="margin:0 0 12px">Примерно раз в 12 постов администратор рекомендует другой ваш канал, который он тоже ведёт.</div>' +
       '</div>' +
     '</details>' +
     '<div class="field-err" id="vaErr"></div>' +
@@ -1049,6 +1058,7 @@ async function vaInstall() {
         project_info: _vaVal('vaProject') || '',
         lead_contact: _vaVal('vaContact') || '',
         posts_per_day: Number(_vaVal('vaPpd') || 2),
+        business: {network_role: _vaVal('vaRole') || 'independent'},
       }),
     }, {button:'vaInstallBtn', submitted, success:'Администратор поставлен: изучает канал'});
 }
@@ -1065,6 +1075,7 @@ async function vaSave() {
         posts_per_day: Number(_vaVal('vaPpd')), tz_offset: Number(_vaVal('vaTz')),
         window_start: Number(_vaVal('vaWs')), window_end: Number(_vaVal('vaWe')),
         publish_mode: _vaVal('vaMode'), auto_tune: !!document.getElementById('vaTune').checked,
+        cross_promote: !!document.getElementById('vaCross').checked,
         lang: _vaVal('vaLang') || '',
       }),
     }, {button:'vaSaveBtn', submitted, success:'Настройки сохранены'});
@@ -1128,7 +1139,7 @@ function _vaStrategyHtml(s) {
     'Переходы ведут в выбранный ресурс. Стратегия применяется к следующим планам и новым текстам; готовые черновики проверяйте отдельно.</span></div>' +
     '<div class="lst" style="padding:14px"><label style="display:flex;align-items:center;gap:10px">' +
     '<input type="checkbox" id="vaNetEnabled"' + (s.enabled ? ' checked' : '') + '> Единая стратегия включена</label>' +
-    '<div class="field-note">Для всех установленных администраторов, кроме каналов с ролью «Работать отдельно». Сохранение само по себе не запускает публикации.</div></div>' +
+    '<div class="field-note">Для всех установленных администраторов, кроме каналов с ролью «Работать отдельно». Канал, который вы передали кнопкой «Веди канал сам», ведётся по своей теме отдельно; включить его в сеть можно ролью в настройках канала. Сохранение само по себе не запускает публикации.</div></div>' +
     '<details class="acc-actions" open><summary style="padding:14px;cursor:pointer;font-weight:600">1. Куда ведём аудиторию</summary><div class="lst" style="padding:14px">' +
     _vaArea('vaNetName', 'Название стратегии', s.name, 100, 'Например: сеть каналов школы') +
     '<div class="field"><label>Единый целевой ресурс</label><input id="vaNetTarget" maxlength="500" value="' + esc(s.destination || '') + '" placeholder="@профиль или https://ваш-сайт"></div>' +

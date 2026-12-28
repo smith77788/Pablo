@@ -48,7 +48,10 @@ def _exported_names(tree: ast.Module) -> tuple[set[str], bool]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(node.name)
         elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+            # `HOT, WARM, COLD = ...` объявляет три имени, а не ни одного.
+            for target in node.targets:
+                names.update(t.id for t in ast.walk(target)
+                             if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store))
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
         elif isinstance(node, ast.Import):

@@ -201,11 +201,11 @@ async function openSalesManager(botId) {
     body.outerHTML = body.outerHTML.replace(
       'id="s-sales-body"', 'id="s-sales-body" class="sb-pass"');
   }
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const [pers, bots] = await Promise.all([
       api('/api/miniapp/sales/personas'),
-      api('/api/miniapp/bots').catch(() => ({ bots: [] })),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
     ]);
     _spBots = bots.bots || [];
     _spAccounts = pers.accounts || [];
@@ -263,7 +263,7 @@ async function openPurchaseForecast() {
   _spScreen('s-forecast', '🔮 Прогноз покупок', ()=>openPurchaseForecast());
   push('s-forecast');
   const body = document.getElementById('s-forecast-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/ai/forecast');
     const segs = d.segments || [];
@@ -332,7 +332,7 @@ async function openPersonaEditor(id) {
   _spScreen('s-salesedit', id ? '✏️ Настройка менеджера' : '➕ Новый менеджер', '');
   push('s-salesedit');
   const body = document.getElementById('s-salesedit-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     let persona = {}, products = [], faqs = [], examples = [];
     if (_spAccounts === null) {
@@ -343,6 +343,7 @@ async function openPersonaEditor(id) {
     if (id) {
       const d = await api('/api/miniapp/sales/persona/' + id);
       persona = d.persona || {}; products = d.products || [];
+      persona._targets = d.targets;
       faqs = d.faqs || []; examples = d.examples || [];
       _spCurrent = persona;
       _spCurrent._delivery = d.delivery || [];
@@ -360,8 +361,7 @@ async function openPersonaEditor(id) {
     if (persona.id) spLoadReadiness(persona.id);
     // предвыбор бота при создании из карточки бота
     if (!persona.id && _spPreselectBot) {
-      const bs = document.getElementById('f_bot_id');
-      if (bs) bs.value = _spPreselectBot;
+      _spCheck('spBot', [_spPreselectBot]); spAccountToggle();
       _spPreselectBot = null;
     }
   } catch (e) {
@@ -375,19 +375,21 @@ function _spField(f) {
   const id = 'f_' + f.k;
   // Человеческий ввод вместо форматов: часы — выбором времени, дни — кнопками,
   // часовой пояс — городом. В базу уходит тот же формат, что и раньше.
-  if (f.k === 'work_start' || f.k === 'work_end') {
-    return '<div class="field"><label>' + (f.k === 'work_start' ? 'Начало работы' : 'Конец работы') +
-      '</label><input type="time" id="' + id + '"><div class="field-note">Пусто — круглосуточно</div></div>';
+  // Начало и конец — одна строка: два поля по полэкрана и одна подпись.
+  if (f.k === 'work_end') return '';
+  if (f.k === 'work_start') {
+    return '<div class="field"><div style="display:flex;gap:8px">' +
+      '<input type="time" id="f_work_start" aria-label="Начало работы" style="flex:1;min-width:0">' +
+      '<input type="time" id="f_work_end" aria-label="Конец работы" style="flex:1;min-width:0"></div>' +
+      '<div class="field-note">С какого по какое время. Пусто — круглосуточно</div></div>';
   }
-  if (f.k === 'work_days') {
-    return '<div class="field"><label>Рабочие дни</label><input type="hidden" id="' + id + '">' +
-      '<div style="display:flex;gap:4px">' + ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((d, i) =>
-        '<label class="chk-row" style="flex:1;flex-direction:column;align-items:center;gap:2px;margin:0">' +
-        '<input type="checkbox" class="sp-wd" value="' + (i + 1) + '" onchange="document.getElementById(\'' +
-        id + '\').value=[].slice.call(document.querySelectorAll(\'.sp-wd:checked\')).map(function(e){' +
-        'return e.value}).join(\',\')">' + d + '</label>').join('') +
-      '</div><div class="field-note">Ничего не выбрано — каждый день</div></div>';
-  }
+  if (f.k === 'work_days') return _spChips(id, 'sp-wd', 'Рабочие дни', ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+    .map((d, i) => [i + 1, d]), 'Ничего не выбрано — каждый день');
+  // Темы как в services/sales_topics.TOPICS (тест сверяет списки).
+  if (f.k === 'handoff_topics') return _spChips(id, 'sp-tp', 'Эти темы решаю я сам', [['discount', 'Скидки и торг'],
+    ['returns', 'Возврат и обмен'], ['complaint', 'Жалобы и брак'], ['wholesale', 'Опт и большие заказы'],
+    ['custom', 'Заказ под клиента'], ['payment', 'Проблемы с оплатой']],
+    'По отмеченной теме бот сразу передаёт клиента вам и не тратит ИИ');
   if (f.k === 'tz_offset') {
     const city = { '-8': 'Лос-Анджелес', '-5': 'Нью-Йорк', '0': 'Лондон, Лиссабон', '1': 'Варшава, Берлин, Прага',
       '2': 'Киев, Кишинёв, Рига', '3': 'Москва, Стамбул, Минск', '4': 'Дубай, Баку, Тбилиси',
@@ -410,8 +412,8 @@ function _spField(f) {
   } else if (f.type === 'bool') {
     // Подпись не была связана с галочкой (ни обёртки, ни for): тап по тексту
     // не делал ничего, а цель сводилась к самому квадратику 13×13.
-    return '<div class="field" style="display:flex;align-items:center;gap:10px;justify-content:space-between">' +
-      '<label class="chk-row" for="' + id + '" style="margin:0;flex:1;justify-content:space-between;cursor:pointer">' +
+    return '<div class="field">' +
+      '<label class="chk-row" for="' + id + '" style="margin:0;display:flex;justify-content:space-between;cursor:pointer">' +
       esc(f.label) + '<input type="checkbox" id="' + id + '"></label></div>';
   } else if (f.type === 'secret') {
     // Секрет не возвращается с сервера: поле всегда пустое, пустое при
@@ -425,18 +427,32 @@ function _spField(f) {
   } else {
     inner = '<input type="text" id="' + id + '"' + ph + '>';
   }
-  return '<div class="field"><label>' + esc(f.label) + '</label>' + inner + '</div>';
+  // Короткие соседние поля — парой в строку, а не по одному на экран.
+  const half = ' gender tone emoji_level humor_level '.includes(' ' + f.k + ' ') ? ' sp-half sp-hl'
+    : ' age formality msg_length language '.includes(' ' + f.k + ' ') ? ' sp-half sp-hr' : '';
+  return '<div class="field' + half + '"><label>' + esc(f.label) + '</label>' + inner + '</div>';
+}
+
+// Кнопки-галочки, которые пишут выбранные значения через запятую в скрытое поле.
+function _spChips(id, cls, label, items, note) {
+  const wrap = cls === 'sp-wd' ? 'display:flex;gap:4px' : 'display:flex;flex-wrap:wrap;gap:4px';
+  return '<div class="field"><label>' + label + '</label><input type="hidden" id="' + id + '">' +
+    '<div style="' + wrap + '">' + items.map(([v, t]) =>
+      '<label class="chk-row" style="' + (cls === 'sp-wd' ? 'flex:1;flex-direction:column;align-items:center;gap:2px;' : '') +
+      'margin:0"><input type="checkbox" class="' + cls + '" value="' + v + '" onchange="document.getElementById(\'' +
+      id + '\').value=[].slice.call(document.querySelectorAll(\'.' + cls + ':checked\')).map(function(e){' +
+      'return e.value}).join(\',\')">' + t + '</label>').join('') +
+    '</div><div class="field-note">' + note + '</div></div>';
 }
 
 function _spRenderForm(persona, products) {
   // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
   // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
-  // Печать цен вставляется здесь, а не в SP_FORM: массив уходит в первое
+  // Поля вставляются здесь, а не в SP_FORM: массив уходит в первое
   // открытие мини-аппа, а эта функция — в ленивый кусок.
-  if (!SP_FORM.some(f => f.k === 'price_seal')) {
-    const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
-    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'price_seal', type: 'bool',
-      label: 'Печать «✓ Цена сверена с прайсом» под ответами с ценой'});
+  if (!SP_FORM.some(f => f.k === 'handoff_topics')) {
+    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'handoff_triggers') + 1 || SP_FORM.length, 0,
+      {k: 'handoff_topics', type: 'text', label: 'Эти темы решаю я сам'});
   }
   // Вкладки вместо одной ленты из 70 полей: владелец видит одну тему за раз,
   // техническое (модель ИИ, лимиты, chat ID) — в «Дополнительно».
@@ -451,9 +467,10 @@ function _spRenderForm(persona, products) {
     h += '<div class="sec">🚀 Запуск точки</div><div id="spReady">' +
       '<div class="spin-wrap"><div class="spin"></div></div></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px">' +
-      '<button class="btn btn-s" style="flex:1" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spPrice(0)">📋 Прайс списком</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spCopy(0)">📑 Копия точки</button></div>';
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spPrice(0)">📋 Прайс списком</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spCopy(0)">📑 Копия точки</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spNetwork(_spCurrent)">🌐 Сеть магазинов</button></div>';
   }
   // Пресеты — быстрый старт: заполняют поля под типовой бизнес.
   h += '<div class="sec">🎨 Быстрый старт (пресет)</div>';
@@ -476,7 +493,7 @@ function _spRenderForm(persona, products) {
     h += '<div style="display:flex;gap:8px;margin:6px 0 4px">' +
       '<input type="text" id="np_name" placeholder="Товар" class="inp" style="flex:2">' +
       '<input type="number" id="np_price" placeholder="Цена" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddProduct()">➕</button></div>';
+      '<button class="btn btn-s" id="np_save" onclick="spAddProduct()">➕</button></div>';
     h += '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="number" id="np_min_qty" placeholder="Мин. заказ" class="inp" style="flex:1" min="1" value="1">' +
       '<input type="text" id="np_unit" placeholder="Ед. (шт, г, кг)" class="inp" style="flex:1" value="шт">' +
@@ -485,9 +502,23 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_related" placeholder="С этим берут (через запятую)" class="inp" style="flex:1">' +
       '</div>' +
+      // Артикул и описание сервер принимал и хранил всегда, а формы для них не
+      // было: «с этим берут» ссылалось на артикулы, которых завести было негде,
+      // а описание товара менеджер-бот брать было неоткуда.
+      '<div style="display:flex;gap:8px;margin:0 0 4px">' +
+      '<input type="text" id="np_sku" placeholder="Артикул" class="inp" style="flex:1">' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;margin:0 0 4px">' +
+      '<textarea id="np_desc" rows="2" placeholder="Описание товара (его пересказывает менеджер)" class="inp" style="flex:1;resize:none"></textarea>' +
+      '</div>' +
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_variants" placeholder="Варианты: S:5.00, M:6.00" class="inp" style="flex:1">' +
       '</div>' +
+      // Фото товара — в той же форме, где название и цена: его видит покупатель
+      // в магазине, и менеджер присылает его клиенту, когда тот спрашивает о товаре.
+      '<div class="field" style="margin:0 0 4px"><label for="np_photo">📷 Фото товара (JPEG, PNG или WebP, до 5 МБ)</label>' +
+      '<input type="file" id="np_photo" accept="' + SP_PHOTO_ACCEPT + '" onchange="spPhotoPicked(this)">' +
+      '<div id="np_photo_st" style="font-size:var(--fs-xs);color:var(--hint)">Покупатель увидит его в карточке товара</div></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Мин. заказ — минимум для заказа (напр. доставка от 2 г). Остаток пусто = ' +
       'неограниченно. Варианты — «название:цена» через запятую.</div>';
@@ -505,7 +536,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="nf_kw" placeholder="Ключевые слова (через запятую)" class="inp" style="flex:2">' +
       '<input type="number" id="nf_prio" placeholder="Приоритет" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddFaq()">➕</button></div>' +
+      '<button class="btn btn-s" id="nf_save" onclick="spAddFaq()">➕</button></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Менеджер отвечает по базе знаний с приоритетом над догадками — меньше выдумывает.</div>';
 
@@ -528,7 +559,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="nd_eta" placeholder="Срок (1-2 дня)" class="inp" style="flex:1">' +
       '<input type="text" id="nd_zones" placeholder="Зоны (Москва, МО)" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddDelivery()">➕</button></div>' +
+      '<button class="btn btn-s" id="nd_save" onclick="spAddDelivery()">➕</button></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Менеджер называет только эти способы и цены — не выдумывает.</div>';
 
@@ -539,19 +570,18 @@ function _spRenderForm(persona, products) {
       '<input type="text" id="np_code" placeholder="Код (SALE10)" class="inp" style="flex:2">' +
       '<input type="number" min="1" max="100" id="np_percent" placeholder="%" class="inp" style="flex:1">' +
       '<input type="number" step="0.01" min="0" id="np_mintotal" placeholder="От суммы" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddPromo()">➕</button></div>' +
+      '<button class="btn btn-s" id="np2_save" onclick="spAddPromo()">➕</button></div>' +
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Скидку по коду система применяет к заказу автоматически при совпадении.</div>';
   }
   T.orders = h + T.orders; h = '';
   // Привязка к боту
   h += '<div class="sec">🤖 Бот</div>';
-  const botOpts = ['<option value="">— не назначен —</option>'].concat(
-    _spBots.map(b => '<option value="' + b.bot_id + '">@' +
-      esc(b.username || b.bot_id) + '</option>')).join('');
-  h += '<div class="field"><label>Назначить менеджера боту</label>' +
-    '<select id="f_bot_id">' + botOpts + '</select>' +
-    '<div class="field-note">Один активный менеджер на бота. Он будет отвечать в личке этого бота.</div></div>';
+  h += '<div class="field"><label>Боты менеджера</label>' +
+    (_spBots.length ? _spPick('spBot', _spBots.map(b => _spChk('spBot', b.bot_id, '@' + esc(b.username || b.bot_id))))
+      : '<div class="field-note">Ботов пока нет.</div>') +
+    '<div class="field-note">Отметьте один или несколько: менеджер отвечает в личке каждого. ' +
+    'Бот, который был у другого менеджера, перейдёт к этому.</div></div>';
   h += _spAccountSection();
   // Активность
   h += _spField({ k: 'is_active', label: 'Менеджер включён', type: 'bool' });
@@ -581,16 +611,18 @@ function _spRenderForm(persona, products) {
     ".forEach(function(e){e.classList.toggle('on',e.dataset.t===t)});" +
     "document.querySelectorAll('#s-salesedit-body .sp-pane').forEach(function(e){" +
     "e.style.display=e.dataset.t===t?'':'none'});window.scrollTo(0,0)";
-  return '<div class="ui-seg" style="display:flex;flex-wrap:wrap;width:100%;box-sizing:border-box;' +
+  return '<div class="ui-seg" style="display:flex;overflow-x:auto;scrollbar-width:none;margin:0 12px 6px;box-sizing:border-box;' +
     'position:sticky;top:0;z-index:5">' + names.map((n, i) => '<button type="button" class="ui-seg-btn sp-tab' +
       (i ? '' : ' on') + '" data-t="' + n[0] + '" onclick="' + pick + '">' + n[1] + '</button>').join('') +
-    '</div>' + names.map((n, i) => '<div class="sp-pane" data-t="' + n[0] + '"' +
+    '</div>' + names.map((n, i) => '<div class="sp-pane sb-pass" data-t="' + n[0] + '"' +
       (i ? ' style="display:none"' : '') + '>' + T[n[0]] + '</div>').join('') +
     '<div style="position:sticky;bottom:0;padding:10px 0;background:var(--bg);z-index:5">' +
     '<button class="btn btn-p" style="width:100%" onclick="spSave()">💾 Сохранить</button></div>';
 }
 
+let _spProds = [];
 function _spRenderProducts(products) {
+  _spProds = products || [];
   if (!products || !products.length) {
     return '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 2px">Товаров пока нет</div>';
   }
@@ -606,11 +638,78 @@ function _spRenderProducts(products) {
     let vs = pr.variants;
     if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
     const vNote = (Array.isArray(vs) && vs.length) ? ' · вариантов: ' + vs.length : '';
-    return '<div class="row"><div class="row-body"><div class="row-name">' + esc(pr.name) +
+    const skuNote = pr.sku ? ' · арт. ' + esc(String(pr.sku)) : '';
+    // Фото товара видно прямо в прайсе: миниатюра, если оно есть, и кнопка 📷,
+    // если нет. Раньше фото ставилось только в карточке, куда попадали
+    // нажатием на название, и владелец не находил, где его добавить.
+    const ph = _spPhotoOf(pr);
+    const thumb = pr.photo_url
+      ? '<img src="' + esc(pr.photo_url) + '" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:8px;flex:none;margin-right:8px">'
+      : '';
+    const phBtn = '<button class="btn btn-s" style="padding:5px 10px" aria-label="' +
+      (ph ? 'Заменить фото товара' : 'Добавить фото товара') + '" title="' +
+      (ph ? 'Заменить фото' : 'Добавить фото') + '" onclick="spRowPhoto(' + pr.id + ', this)">' +
+      (ph ? '🔄📷' : '📷+') + '</button>';
+    return '<div class="row">' + thumb + '<div class="row-body" onclick="spProduct(' + pr.id + ')"><div class="row-name">' + esc(pr.name) +
       '</div><div class="row-val">' + price + (pr.in_stock ? '' : ' · нет в наличии') +
-      minNote + stockNote + vNote + '</div></div><button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
+      minNote + stockNote + vNote + skuNote + (ph ? ' · 📷 есть фото' : ' · без фото') + '</div></div>' + phBtn +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить товар" ' +
+      'onclick="spEditProduct(' + pr.id + ')">✏️</button>' +
+      '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelProduct(' + pr.id + ')">✕</button></div>';
   }).join('');
+}
+
+// Фото товара из attributes.photo: ссылка https, 'upload' (файл на сервере) или ''.
+function _spPhotoOf(pr) {
+  let at = pr && pr.attributes;
+  if (typeof at === 'string') { try { at = JSON.parse(at); } catch (_) { at = {}; } }
+  return (at && at.photo) || '';
+}
+
+const SP_PHOTO_MAX = 5 * 1024 * 1024;
+const SP_PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp';
+
+// Загрузить фото товара с устройства. Возвращает ответ сервера (photo_url).
+async function _spUploadPhoto(prid, file) {
+  if (file.size > SP_PHOTO_MAX) throw new Error('Фото больше 5 МБ');
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'photo.jpg');
+  return api('/api/miniapp/sales/product/' + prid + '/photo', { method: 'POST', body: fd, timeoutMs: 120000 });
+}
+
+async function _spRefreshProducts() {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) return;
+  const d = await api('/api/miniapp/sales/persona/' + pid);
+  if (_spCurrent) _spCurrent._products = d.products || [];
+  const el = document.getElementById('spProducts');
+  if (el) el.innerHTML = _spRenderProducts(d.products || []);
+}
+
+// Кнопка 📷 в строке прайса: сразу выбрать фото с устройства и поставить товару.
+function spRowPhoto(prid, btn) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = SP_PHOTO_ACCEPT;
+  picker.style.display = 'none';
+  picker.onchange = async () => {
+    const file = picker.files && picker.files[0];
+    picker.remove();
+    if (!file) return;
+    const label = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+    try {
+      await _spUploadPhoto(prid, file);
+      await _spRefreshProducts();
+      toast('📷 Фото товара сохранено');
+    } catch (e) {
+      toast('⚠️ ' + errRu(e, 'Фото не загрузилось'));
+      if (btn) { btn.disabled = false; btn.textContent = label; }
+    }
+  };
+  document.body.appendChild(picker);
+  picker.click();
 }
 
 function _spRenderFaqs(faqs) {
@@ -622,6 +721,8 @@ function _spRenderFaqs(faqs) {
     const a = esc((f.answer || '').slice(0, 120));
     return '<div class="row"><div class="row-body"><div class="row-name">' + (q || '—') +
       '</div><div class="row-val" style="white-space:normal">' + a + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditFaq(' + f.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelFaq(' + f.id + ')">✕</button></div>';
   }).join('');
@@ -649,15 +750,20 @@ async function spAddFaq() {
   const kw = (document.getElementById('nf_kw').value || '').trim();
   const prio = parseInt((document.getElementById('nf_prio') || {}).value || '0', 10) || 0;
   if (!q && !a) { toast('Заполните вопрос или ответ'); return; }
+  const body = { question: q, answer: a, keywords: kw, priority: prio };
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/faq',
-      { method: 'POST', body: JSON.stringify({ question: q, answer: a, keywords: kw, priority: prio }) });
+    if (_SP_EDIT_FID !== null) {
+      await api('/api/miniapp/sales/faq/' + _SP_EDIT_FID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/faq',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._faqs = d.faqs || [];
     document.getElementById('spFaqs').innerHTML = _spRenderFaqs(_spCurrent._faqs);
-    ['nf_q', 'nf_a', 'nf_kw', 'nf_prio'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_FID !== null ? '💾 Вопрос изменён' : '➕ Вопрос добавлен');
+    _spEditResetFaq();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
@@ -666,6 +772,7 @@ async function spDelFaq(fid) {
   // Вопрос и ответ человек писал руками, а 🗑 стоит в строке списка: промах
   // пальцем стирал их без вопроса и без отмены.
   if (!await askConfirm('Удалить этот вопрос и ответ?')) return;
+  if (_SP_EDIT_FID !== null && Number(_SP_EDIT_FID) === Number(fid)) _spEditResetFaq();
   try {
     await api('/api/miniapp/sales/faq/' + fid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -712,6 +819,8 @@ function _spRenderDelivery(items) {
     const extra = [d.eta, d.zones].filter(Boolean).map(esc).join(' · ');
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(d.name) +
       '</div><div class="row-val">' + price + (extra ? ' · ' + extra : '') + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditDelivery(' + d.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelDelivery(' + d.id + ')">✕</button></div>';
   }).join('');
@@ -725,6 +834,8 @@ function _spRenderPromos(items) {
     const mt = p.min_total_cents ? (' · от ' + (p.min_total_cents / 100).toFixed(2)) : '';
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(p.code) +
       '</div><div class="row-val">−' + parseInt(p.percent, 10) + '%' + mt + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditPromo(' + p.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelPromo(' + p.id + ')">✕</button></div>';
   }).join('');
@@ -738,21 +849,27 @@ async function spAddDelivery() {
   const eta = (document.getElementById('nd_eta').value || '').trim();
   const zones = (document.getElementById('nd_zones').value || '').trim();
   if (!name) { toast('Название способа'); return; }
+  const body = { name: name, price: price || '0', eta: eta, zones: zones };
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/delivery',
-      { method: 'POST', body: JSON.stringify({ name: name, price: price || '0', eta: eta, zones: zones }) });
+    if (_SP_EDIT_DID !== null) {
+      await api('/api/miniapp/sales/delivery/' + _SP_EDIT_DID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/delivery',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._delivery = d.delivery || [];
     document.getElementById('spDelivery').innerHTML = _spRenderDelivery(_spCurrent._delivery);
-    ['nd_name', 'nd_price', 'nd_eta', 'nd_zones'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_DID !== null ? '💾 Способ изменён' : '➕ Способ добавлен');
+    _spEditResetDelivery();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spDelDelivery(did) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить способ доставки?')) return;
+  if (_SP_EDIT_DID !== null && Number(_SP_EDIT_DID) === Number(did)) _spEditResetDelivery();
   try {
     await api('/api/miniapp/sales/delivery/' + did, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -770,20 +887,27 @@ async function spAddPromo() {
   if (!code) { toast('Код промокода'); return; }
   if (percent < 1 || percent > 100) { toast('Процент 1–100'); return; }
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/promo',
-      { method: 'POST', body: JSON.stringify({ code: code, percent: percent, min_total: minTotal || '0' }) });
+    if (_SP_EDIT_PROMO !== null) {
+      // Код не трогаем: по нему клиенты уже могли получить скидку, а смена
+      // кода правкой выглядит как «тот же промокод», которым он не является.
+      await api('/api/miniapp/sales/promo/' + _SP_EDIT_PROMO,
+        { method: 'PATCH', body: JSON.stringify({ percent: percent, min_total: minTotal || '0' }) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/promo',
+        { method: 'POST', body: JSON.stringify({ code: code, percent: percent, min_total: minTotal || '0' }) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._promos = d.promos || [];
     document.getElementById('spPromos').innerHTML = _spRenderPromos(_spCurrent._promos);
-    ['np_code', 'np_percent', 'np_mintotal'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_PROMO !== null ? '💾 Промокод изменён' : '➕ Промокод добавлен');
+    _spEditResetPromo();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spDelPromo(prid) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить промокод? Он перестанет действовать сразу.')) return;
+  if (_SP_EDIT_PROMO !== null && Number(_SP_EDIT_PROMO) === Number(prid)) _spEditResetPromo();
   try {
     await api('/api/miniapp/sales/promo/' + prid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -831,14 +955,18 @@ function _spFillForm(p) {
     });
     document.querySelectorAll('.sp-wd').forEach(e => { e.checked = days.has(+e.value); });
   }
+  const tp = document.getElementById('f_handoff_topics');
+  if (tp) {
+    const on = (tp.value || '').split(',');
+    document.querySelectorAll('.sp-tp').forEach(e => { e.checked = on.includes(e.value); });
+  }
   ['work_start', 'work_end'].forEach(k => {
     const el = document.getElementById('f_' + k), m = /^(\d{1,2}):(\d{2})/.exec(p[k] || '');
     if (el && m) el.value = m[1].padStart(2, '0') + ':' + m[2];
   });
   const tz = document.getElementById('f_tz_offset');
   if (tz && tz.value === '' ) tz.value = '2';
-  const bot = document.getElementById('f_bot_id');
-  if (bot && p.bot_id) bot.value = String(p.bot_id);
+  _spCheck('spBot', (p._targets || {}).bot_ids || (p.bot_id ? [p.bot_id] : []));
   _spFillAccount(p);
 }
 
@@ -853,13 +981,12 @@ function _spAccountSection() {
       'с рабочей сессией. Подключите аккаунт в разделе «Аккаунты» — и менеджер сможет ' +
       'отвечать с него.</div>';
   }
-  const opts = ['<option value="">— не назначен —</option>'].concat(
-    accs.map(a => '<option value="' + esc(String(a.id)) + '">' + esc(a.label) + '</option>')).join('');
-  h += '<div class="field"><label>Назначить менеджера аккаунту</label>' +
-    '<select id="f_account_id" onchange="spAccountToggle()">' + opts + '</select>' +
-    '<div class="field-note">Один активный менеджер на аккаунт. Он отвечает тем, кто написал ' +
-    'первым, сам первым не пишет. Если вы ответите клиенту с этого аккаунта сами, ' +
-    'менеджер замолчит в этом чате.</div></div>';
+  h += '<div class="field"><label>Аккаунты менеджера</label>' +
+    _spPick('spAcc', accs.map(a => _spChk('spAcc', a.id, esc(a.label)))) +
+    '<div class="field-note">Можно отметить несколько. Менеджер отвечает тем, кто написал ' +
+    'первым, сам первым не пишет. Ответите клиенту сами — менеджер замолчит в этом чате. ' +
+    'Настройки ниже общие для всех отмеченных аккаунтов.</div>' +
+    '<div id="spAccState" class="field-note"></div></div>';
   h += '<div id="spAccScope">' +
     _spField({ k: 'account_all_dms', label: 'Отвечать во всех личных сообщениях', type: 'bool' }) +
     _spField({ k: 'account_skip_contacts', label: 'Не отвечать людям из контактов аккаунта', type: 'bool' }) +
@@ -871,10 +998,41 @@ function _spAccountSection() {
   return h;
 }
 
+// Строка-галочка бота или аккаунта; отмеченные собирает _spChecked.
+function _spChk(cls, id, label) {
+  return '<label class="chk-row"><input type="checkbox" class="' + cls + '" value="' +
+    esc(String(id)) + '" onchange="spAccountToggle()"><span>' + label + '</span></label>';
+}
+// Свёрнутый список галочек: в строке — кто отмечен, по нажатию — список с поиском.
+function _spPick(cls, rows) {
+  return '<details class="inp" style="height:auto;padding:0 10px"><summary id="' + cls + 'Sum" ' +
+    'style="padding:9px 0;cursor:pointer">не выбраны</summary>' + (rows.length > 6
+    ? '<input class="inp" placeholder="Найти" style="margin:4px 0" oninput="spPickFind(this)">' : '') +
+    '<div style="max-height:260px;overflow:auto">' + rows.join('') + '</div></details>';
+}
+function spPickFind(inp) {
+  const q = inp.value.trim().toLowerCase();
+  inp.parentNode.querySelectorAll('label.chk-row').forEach(l => {
+    l.style.display = l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+}
+function _spPickSum(cls) {
+  const el = document.getElementById(cls + 'Sum');
+  if (!el) return;
+  const names = [...document.querySelectorAll('.' + cls + ':checked')].map(c => c.nextSibling.textContent);
+  el.textContent = !names.length ? 'не выбраны' : names.slice(0, 2).join(', ') +
+    (names.length > 2 ? ' и ещё ' + (names.length - 2) : '');
+}
+function _spChecked(cls) {
+  return [...document.querySelectorAll('.' + cls + ':checked')].map(c => parseInt(c.value, 10));
+}
+function _spCheck(cls, ids) {
+  const on = new Set((ids || []).map(String));
+  document.querySelectorAll('.' + cls).forEach(c => { c.checked = on.has(c.value); });
+}
+
 function _spFillAccount(p) {
-  const sel = document.getElementById('f_account_id');
-  if (!sel) return;
-  if (p.account_id) sel.value = String(p.account_id);
+  const t = p._targets || {};
+  _spCheck('spAcc', t.account_ids || (p.account_id ? [p.account_id] : []));
   const dms = document.getElementById('f_account_all_dms');
   if (dms) dms.checked = (p.account_all_dms === undefined || p.account_all_dms === null) ? true : !!p.account_all_dms;
   const sk = document.getElementById('f_account_skip_contacts');
@@ -887,19 +1045,28 @@ function _spFillAccount(p) {
 }
 
 function spAccountToggle() {
-  const sel = document.getElementById('f_account_id');
+  _spPickSum('spBot'); _spPickSum('spAcc');
+  const ids = _spChecked('spAcc');
   const box = document.getElementById('spAccScope');
-  if (sel && box) box.style.display = sel.value ? '' : 'none';
+  if (box) box.style.display = ids.length ? '' : 'none';
+  // Как до менеджера доходят сообщения аккаунта — строки пишет сервер
+  // (account_sales.status_lines): бизнес-бот и подключение аккаунта.
+  const st = document.getElementById('spAccState');
+  if (!st) return;
+  st.innerHTML = (_spAccounts || []).filter(a => ids.includes(a.id)).map(a =>
+    (ids.length > 1 ? '<b>' + esc(a.label) + '</b><br>' : '') +
+    (a.status_lines || []).map(esc).join('<br>')).join('<br>');
 }
 
+// Списка нет (аккаунты не загрузились) — аккаунты не трогаем, а не снимаем.
 function _spAccountPayload() {
-  const sel = document.getElementById('f_account_id');
-  if (!sel || !sel.value) return null;
+  if (!document.querySelector('.spAcc')) return {};
+  const ids = _spChecked('spAcc');
   const dms = document.getElementById('f_account_all_dms');
   const sk = document.getElementById('f_account_skip_contacts');
   const ta = document.getElementById('f_account_chats');
   const chats = ((ta && ta.value) || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
-  return { account_id: parseInt(sel.value, 10), account_all_dms: dms ? dms.checked : true,
+  return { account_ids: ids, account_all_dms: dms ? dms.checked : true,
            account_skip_contacts: sk ? sk.checked : true, account_chats: chats };
 }
 
@@ -944,10 +1111,8 @@ function _spCollect() {
 async function spSave() {
   const data = _spCollect();
   if (!data.name) { toast('Укажите имя менеджера'); return; }
-  const botSel = document.getElementById('f_bot_id');
-  const botId = botSel ? botSel.value : '';
   const accPayload = _spAccountPayload();
-  if (accPayload && !accPayload.account_all_dms && !accPayload.account_chats.length) {
+  if ((accPayload.account_ids || []).length && !accPayload.account_all_dms && !accPayload.account_chats.length) {
     toast('Включите «все личные сообщения» или впишите хотя бы один чат'); return;
   }
   try {
@@ -958,28 +1123,138 @@ async function spSave() {
       const r = await api('/api/miniapp/sales/persona', { method: 'POST', body: JSON.stringify(data) });
       pid = r.persona && r.persona.id;
     }
-    // привязка/отвязка бота
+    // боты и аккаунты менеджера — ровно отмеченные (services/persona_targets)
     if (pid) {
-      if (botId) {
-        await api('/api/miniapp/sales/persona/' + pid + '/assign',
-          { method: 'POST', body: JSON.stringify({ bot_id: parseInt(botId, 10) }) });
-      } else if (_spCurrent && _spCurrent.bot_id) {
-        await api('/api/miniapp/sales/persona/' + pid + '/unassign', { method: 'POST', body: '{}' });
-      }
-      // привязка/отвязка аккаунта
-      if (accPayload) {
-        await api('/api/miniapp/sales/persona/' + pid + '/assign',
-          { method: 'POST', body: JSON.stringify(accPayload) });
-      } else if (_spCurrent && _spCurrent.account_id) {
-        await api('/api/miniapp/sales/persona/' + pid + '/unassign',
-          { method: 'POST', body: JSON.stringify({ target: 'account' }) });
-      }
+      await api('/api/miniapp/sales/persona/' + pid + '/targets', { method: 'POST',
+        body: JSON.stringify(Object.assign(document.querySelector('.spBot')
+          ? { bot_ids: _spChecked('spBot') } : {}, accPayload)) });
     }
     toast('Сохранено ✅');
     openPersonaEditor(pid);
   } catch (e) {
     toast(errRu(e, 'Ошибка сохранения'));
   }
+}
+
+// Какой товар правим прямо сейчас (null — заводим новый). Правка жила только
+// на сервере: ручка PATCH была, а в приложении товар можно было лишь завести и
+// удалить, то есть опечатка в цене стоила артикула, вариантов и описания.
+let _SP_EDIT_PRID = null;
+// Правка вопроса, способа доставки и промокода. Раньше их можно было только
+// удалить и завести заново: ошибся в ответе — набирай вопрос, ответ, ключевые
+// слова и приоритет снова, а удаление промокода гасит его СРАЗУ, то есть
+// «удалить и завести» ради смены процента — это окно, в котором живой код
+// получает отказ. Движок правку умел (update_faq/update_delivery/
+// update_promo), двери к ней не было — механизм исправен и не выполняется ни
+// разу. Форма та же, что у добавления: второй формы правки не заводим.
+let _SP_EDIT_FID = null, _SP_EDIT_DID = null, _SP_EDIT_PROMO = null;
+
+function _spEditResetFaq() {
+  _SP_EDIT_FID = null;
+  ['nf_q', 'nf_a', 'nf_kw', 'nf_prio'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('nf_save'); if (b) b.textContent = '➕';
+}
+function _spEditResetDelivery() {
+  _SP_EDIT_DID = null;
+  ['nd_name', 'nd_price', 'nd_eta', 'nd_zones'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('nd_save'); if (b) b.textContent = '➕';
+}
+function _spEditResetPromo() {
+  _SP_EDIT_PROMO = null;
+  ['np_code', 'np_percent', 'np_mintotal'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('np2_save'); if (b) b.textContent = '➕';
+}
+
+function spEditFaq(fid) {
+  const f = ((_spCurrent && _spCurrent._faqs) || []).find(x => Number(x.id) === Number(fid));
+  if (!f) { toast('Вопрос не найден — обновите экран'); return; }
+  _SP_EDIT_FID = Number(fid);
+  _spVal('nf_q', f.question); _spVal('nf_a', f.answer);
+  _spVal('nf_kw', f.keywords); _spVal('nf_prio', f.priority || 0);
+  const b = document.getElementById('nf_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('nf_q'); if (el) el.focus();
+  toast('Правим вопрос. Сохранит 💾');
+}
+function spEditDelivery(did) {
+  const d = ((_spCurrent && _spCurrent._delivery) || []).find(x => Number(x.id) === Number(did));
+  if (!d) { toast('Способ не найден — обновите экран'); return; }
+  _SP_EDIT_DID = Number(did);
+  _spVal('nd_name', d.name);
+  _spVal('nd_price', ((d.price_cents || 0) / 100).toFixed(2));
+  _spVal('nd_eta', d.eta); _spVal('nd_zones', d.zones);
+  const b = document.getElementById('nd_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('nd_name'); if (el) el.focus();
+  toast('Правим способ доставки. Сохранит 💾');
+}
+function spEditPromo(prid) {
+  const p = ((_spCurrent && _spCurrent._promos) || []).find(x => Number(x.id) === Number(prid));
+  if (!p) { toast('Промокод не найден — обновите экран'); return; }
+  _SP_EDIT_PROMO = Number(prid);
+  _spVal('np_code', p.code);
+  _spVal('np_percent', parseInt(p.percent, 10) || 0);
+  _spVal('np_mintotal', ((p.min_total_cents || 0) / 100).toFixed(2));
+  const b = document.getElementById('np2_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('np_percent'); if (el) el.focus();
+  toast('Правим промокод. Код остаётся прежним');
+}
+
+function _spVal(id, v) {
+  const el = document.getElementById(id);
+  if (el) el.value = v === null || v === undefined ? '' : String(v);
+}
+
+function _spEditReset() {
+  _SP_EDIT_PRID = null;
+  ['np_name', 'np_price', 'np_stock', 'np_related', 'np_variants', 'np_sku', 'np_desc']
+    .forEach(id => _spVal(id, ''));
+  _spVal('np_min_qty', '1');
+  _spVal('np_unit', 'шт');
+  _spPhotoFieldReset('');
+  const b = document.getElementById('np_save');
+  if (b) b.textContent = '➕';
+}
+
+function _spPhotoFieldReset(note) {
+  const f = document.getElementById('np_photo');
+  if (f) f.value = '';
+  const st = document.getElementById('np_photo_st');
+  if (st) st.innerHTML = note || 'Покупатель увидит его в карточке товара';
+}
+
+function spPhotoPicked(input) {
+  const file = input.files && input.files[0], st = document.getElementById('np_photo_st');
+  if (!file || !st) return;
+  if (file.size > SP_PHOTO_MAX) { toast('Фото больше 5 МБ'); input.value = ''; return; }
+  st.innerHTML = 'Сохранится вместе с товаром<br><img src="' + URL.createObjectURL(file) +
+    '" alt="" style="max-width:100%;max-height:140px;border-radius:8px">';
+}
+
+function spEditProduct(prid) {
+  const list = (_spCurrent && _spCurrent._products) || [];
+  const pr = list.find(x => Number(x.id) === Number(prid));
+  if (!pr) { toast('Товар не найден — обновите экран'); return; }
+  _SP_EDIT_PRID = Number(prid);
+  _spVal('np_name', pr.name);
+  _spVal('np_price', ((pr.price_cents || 0) / 100).toFixed(2));
+  _spVal('np_min_qty', pr.min_qty || 1);
+  _spVal('np_unit', pr.unit || 'шт');
+  _spVal('np_stock', pr.stock_qty);
+  _spVal('np_related', pr.related_skus);
+  _spVal('np_sku', pr.sku);
+  _spVal('np_desc', pr.description);
+  let vs = pr.variants;
+  if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
+  _spVal('np_variants', (Array.isArray(vs) ? vs : [])
+    .map(v => (v.name || '') + ':' + ((v.price_cents || 0) / 100).toFixed(2)).join(', '));
+  _spPhotoFieldReset(_spPhotoOf(pr)
+    ? '📷 У товара есть фото' + (pr.photo_url ? '<br><img src="' + esc(pr.photo_url) +
+      '" alt="" style="max-width:100%;max-height:140px;border-radius:8px">' : '') + '<br>Выберите файл, чтобы заменить'
+    : 'Фото пока нет — выберите файл');
+  const b = document.getElementById('np_save');
+  if (b) b.textContent = '💾';
+  const n = document.getElementById('np_name');
+  if (n) n.focus();
+  toast('Правим «' + (pr.name || 'товар') + '». Пустое поле очищает значение');
 }
 
 async function spAddProduct() {
@@ -1000,19 +1275,119 @@ async function spAddProduct() {
     const pc = Math.round(parseFloat((parts[1] || '0').trim()) * 100) || 0;
     return nm ? { name: nm, price_cents: pc } : null;
   }).filter(Boolean) : [];
+  const sku = ((document.getElementById('np_sku') || {}).value || '').trim();
+  const desc = ((document.getElementById('np_desc') || {}).value || '').trim();
   const body = { name: name, price: price || '0', min_qty: (minQ > 0 ? minQ : 1),
-    unit: unit, related_skus: related, variants: variants };
-  if (stockRaw !== '') body.stock_qty = parseInt(stockRaw, 10);
+    unit: unit, related_skus: related, variants: variants, sku: sku, description: desc };
+  // Пустой остаток означает «неограниченно», и при ПРАВКЕ его надо уметь
+  // вернуть в это состояние, а не только задать числом.
+  if (stockRaw !== '' || _SP_EDIT_PRID !== null) {
+    body.stock_qty = stockRaw === '' ? '' : parseInt(stockRaw, 10);
+  }
+  const photoEl = document.getElementById('np_photo');
+  const photo = photoEl && photoEl.files && photoEl.files[0];
+  if (photo && photo.size > SP_PHOTO_MAX) { toast('Фото больше 5 МБ'); return; }
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/product',
-      { method: 'POST', body: JSON.stringify(body) });
-    const d = await api('/api/miniapp/sales/persona/' + pid);
-    document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
-    ['np_name', 'np_price', 'np_stock', 'np_related', 'np_variants'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
-    if (document.getElementById('np_min_qty')) document.getElementById('np_min_qty').value = '1';
-    if (document.getElementById('np_unit')) document.getElementById('np_unit').value = 'шт';
+    let prid = _SP_EDIT_PRID;
+    if (_SP_EDIT_PRID !== null) {
+      await api('/api/miniapp/sales/product/' + _SP_EDIT_PRID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      const r = await api('/api/miniapp/sales/persona/' + pid + '/product',
+        { method: 'POST', body: JSON.stringify(body) });
+      prid = r && r.product && r.product.id;
+    }
+    // Товар уже сохранён; фото — вторым шагом. Если оно не загрузилось,
+    // товар не теряется, а владелец видит причину и ставит фото кнопкой 📷.
+    let photoErr = '';
+    if (photo && prid) {
+      try { await _spUploadPhoto(prid, photo); } catch (e) { photoErr = errRu(e, 'Фото не загрузилось'); }
+    }
+    await _spRefreshProducts();
+    const done = _SP_EDIT_PRID !== null ? '💾 Товар изменён' : '➕ Товар добавлен';
+    toast(photoErr ? done + ', но фото не загрузилось: ' + photoErr : done + (photo ? ' с фото' : ''));
+    _spEditReset();
+  } catch (e) { toast(errRu(e, 'Ошибка')); }
+}
+
+// Карточка товара в одном окне: цена, описание, остаток, варианты и «с этим берут».
+function spProduct(prid) {
+  const pr = _spProds.find(x => x.id === prid);
+  if (!pr) return;
+  let vs = pr.variants;
+  if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
+  const vtxt = (Array.isArray(vs) ? vs : []).map(v => v.name + ':' + ((v.price_cents || 0) / 100)).join(', ');
+  const rel = (pr.related_skus || '').split(',').map(x => x.trim()).filter(Boolean);
+  let at = pr.attributes;
+  if (typeof at === 'string') { try { at = JSON.parse(at); } catch (_) { at = {}; } }
+  const ph = (at && at.photo) || '';
+  _spPhInit = ph === 'upload' ? '' : ph;
+  const f = (id, label, val, type) => '<div class="field"><label>' + label + '</label><input class="inp" id="' + id +
+    '" type="' + (type || 'text') + '" value="' + esc(String(val == null ? '' : val)) + '"></div>';
+  const chips = _spProds.filter(x => x.id !== prid).map(x => '<label class="chk-row"><input type="checkbox" class="pc_rel" value="' +
+    esc(x.name) + '"' + (rel.includes(x.name) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('');
+  _spScreen('s-salesprod', '📦 ' + pr.name, '');
+  push('s-salesprod');
+  document.getElementById('s-salesprod-body').innerHTML =
+    f('pc_name', 'Название', pr.name) + f('pc_price', 'Цена', ((pr.price_cents || 0) / 100).toFixed(2), 'number') +
+    '<div class="field"><label>Описание</label><textarea class="inp" id="pc_desc" rows="3">' + esc(pr.description || '') + '</textarea></div>' +
+    f('pc_stock', 'Остаток (пусто — без учёта)', pr.stock_qty, 'number') +
+    f('pc_var', 'Варианты: название:цена через запятую', vtxt) +
+    '<div class="field"><label>Фото: клиент увидит его, когда спросит о товаре</label>' +
+    '<input type="file" id="pc_photo_file" aria-label="Фото товара с устройства" accept="' + SP_PHOTO_ACCEPT + '" onchange="spPhotoUp(' + prid + ',this)">' +
+    '<div id="pc_ph_st" style="font-size:var(--fs-xs);color:var(--hint)">' + (ph === 'upload' ? '📷 Фото загружено' +
+      (pr.photo_url ? '<br><img src="' + esc(pr.photo_url) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">' : '') : '') + '</div>' +
+    (ph ? '<button class="btn btn-s" id="pc_ph_del" style="margin-top:6px" onclick="spPhotoRemove(' + prid + ')">🗑 Убрать фото</button>' : '') +
+    '</div>' +
+    f('pc_photo', 'или ссылка https на фото', ph === 'upload' ? '' : ph) +
+    (ph && ph !== 'upload' ? '<img src="' + esc(ph) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">' : '') +
+    '<div class="field"><label class="chk-row"><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
+    (chips ? '<div class="sec">С этим берут</div>' + chips : '') +
+    '<button class="btn" style="width:100%;margin-top:10px" onclick="spSaveProduct(' + prid + ')">Сохранить</button>';
+}
+
+let _spPhInit = '';
+async function spPhotoUp(prid, input) {
+  const file = input.files && input.files[0], st = document.getElementById('pc_ph_st');
+  if (!file) return;
+  if (file.size > SP_PHOTO_MAX) { toast('Фото больше 5 МБ'); return; }
+  st.textContent = 'Загружаю…';
+  try {
+    await _spUploadPhoto(prid, file);
+    _spRefreshProducts().catch(() => {});
+    st.innerHTML = '📷 Фото загружено<br><img src="' + URL.createObjectURL(file) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">';
+  } catch (e) { st.textContent = '⚠️ ' + errRu(e, 'Фото не загрузилось'); }
+}
+
+async function spPhotoRemove(prid) {
+  if (!await askConfirm('Убрать фото у товара? Покупатели перестанут его видеть.')) return;
+  try {
+    await api('/api/miniapp/sales/product/' + prid, { method: 'PATCH', body: JSON.stringify({ photo: '' }) });
+    _spPhInit = '';
+    const st = document.getElementById('pc_ph_st'); if (st) st.textContent = 'Фото убрано';
+    const b = document.getElementById('pc_ph_del'); if (b) b.remove();
+    _spVal('pc_photo', '');
+    await _spRefreshProducts();
+    toast('Фото убрано');
+  } catch (e) { toast(errRu(e, 'Ошибка')); }
+}
+
+async function spSaveProduct(prid) {
+  const v = id => (document.getElementById(id).value || '').trim();
+  const variants = v('pc_var') ? v('pc_var').split(',').map(x => {
+    const [nm, pc] = x.split(':');
+    return (nm || '').trim() ? { name: nm.trim(), price_cents: Math.round(parseFloat(pc || '0') * 100) || 0 } : null;
+  }).filter(Boolean) : [];
+  const related = [...document.querySelectorAll('.pc_rel:checked')].map(x => x.value).join(', ');
+  try {
+    await api('/api/miniapp/sales/product/' + prid, { method: 'PATCH', body: JSON.stringify({
+      name: v('pc_name'), price: v('pc_price') || '0', description: v('pc_desc'), stock_qty: v('pc_stock'),
+      variants: variants, related_skus: related, ...(v('pc_photo') !== _spPhInit ? { photo: v('pc_photo') } : {}), in_stock: document.getElementById('pc_in').checked }) });
+    toast('Сохранено');
+    back();
+    const d = await api('/api/miniapp/sales/persona/' + _spCurrent.id);
+    const el = document.getElementById('spProducts');
+    if (el) el.innerHTML = _spRenderProducts(d.products || []);
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
@@ -1022,6 +1397,10 @@ async function spDelProduct(prid) {
   try {
     await api('/api/miniapp/sales/product/' + prid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
+    if (_spCurrent) _spCurrent._products = d.products || [];
+    // Удалили ровно тот товар, который правим, — форма обязана выйти из
+    // правки, иначе «Сохранить» ушло бы в несуществующий id.
+    if (_SP_EDIT_PRID !== null && Number(_SP_EDIT_PRID) === Number(prid)) _spEditReset();
     document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
@@ -1070,24 +1449,38 @@ let _spOrdersCache = [];
 // Экспорт шёл из того, что лежит на экране, — то есть из первой страницы.
 // В бухгалтерию уходили первые сто заказов, и файл не говорил, что он урезан.
 // Теперь экспорт сам доходит до конца списка, а если не дошёл — говорит.
+// Выгрузка идёт по ТОМУ ЖЕ срезу, что на экране. Раньше она начинала с
+// отфильтрованной страницы в кэше, а догружала БЕЗ состояния и поиска: в файле
+// оказывалась смесь отобранного с неотобранным, да ещё с повторами, и такой
+// файл уносили в бухгалтерию как «заказы по срезу».
+function _spOrdQuery() {
+  return (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
+    + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : '');
+}
+
 async function spExportOrdersCsv() {
   const out = document.getElementById('spCsvOut');
-  if (out) out.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">⏳ Собираю все заказы…</div>';
-  let all = (_spOrdersCache || []).slice(), total = SP_ORD_TOTAL || all.length, cut = false;
+  const slice = (SP_ORD_FILTER ? (SP_ORD_STATUSES[SP_ORD_FILTER] || SP_ORD_FILTER) : '')
+    + (SP_ORD_Q ? (SP_ORD_FILTER ? ', ' : '') + 'поиск «' + SP_ORD_Q + '»' : '');
+  if (out) out.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">⏳ Собираю заказы'
+    + (slice ? ' (' + esc(slice) + ')' : '') + '…</div>';
+  let all = [], total = SP_ORD_TOTAL || 0, cut = false;
   try {
     let guard = 0;
-    while (all.length < total && guard++ < 200) {
-      const d = await api('/api/miniapp/sales/orders?limit=500&offset=' + all.length);
+    do {
+      const d = await api('/api/miniapp/sales/orders?limit=500&offset=' + all.length
+        + _spOrdQuery());
       const page = listOf(d, 'orders');
+      total = totalOf(d, all.concat(page));
       if (!page.length) break;
       all = all.concat(page);
-      total = totalOf(d, all);
-    }
+    } while (all.length < total && guard++ < 200);
   } catch (e) {
     cut = true;
   }
   if (all.length < total) cut = true;
-  const rows = [['id', 'status', 'customer', 'phone', 'items', 'total', 'currency', 'promo']];
+  const rows = [['id', 'status', 'status_ru', 'customer', 'phone', 'items',
+                 'total', 'currency', 'promo', 'note']];
   all.forEach(o => {
     let contact = o.contact;
     if (typeof contact === 'string') { try { contact = JSON.parse(contact); } catch (_) { contact = {}; } }
@@ -1095,10 +1488,11 @@ async function spExportOrdersCsv() {
     if (typeof items === 'string') { try { items = JSON.parse(items); } catch (_) { items = []; } }
     const itemsStr = (Array.isArray(items) ? items : []).map(it =>
       (it.name || '') + (it.qty > 1 ? ' x' + it.qty : '')).join('; ');
-    rows.push([o.id, o.status || '',
+    rows.push([o.id, o.status || '', o.status_ru || '',
       o.customer_username ? '@' + o.customer_username : (o.customer_name || o.customer_chat_id),
       (contact && contact.phone) || '', itemsStr,
-      ((o.total_cents || 0) / 100).toFixed(2), o.currency || 'USD', o.promo_code || '']);
+      ((o.total_cents || 0) / 100).toFixed(2), o.currency || 'USD', o.promo_code || '',
+      o.note || '']);
   });
   const csv = rows.map(r => r.map(c => {
     const s = String(c == null ? '' : c);
@@ -1112,7 +1506,8 @@ async function spExportOrdersCsv() {
       : '';
     out.innerHTML = note +
       '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:4px">' +
-      'Скопируйте CSV · заказов: ' + num(all.length) +
+      'Скопируйте CSV · заказов: ' + num(all.length)
+      + (slice ? ' · срез: ' + esc(slice) : ' · весь список') +
       '</div><textarea class="inp" rows="6" style="width:100%;font-family:monospace;font-size:var(--fs-xs)" ' +
       'onclick="this.select()">' + esc(csv) + '</textarea>';
   }
@@ -1137,24 +1532,54 @@ async function spStats(pid) {
   try {
     const r = await api('/api/miniapp/sales/persona/' + pid + '/stats');
     const s = r.stats || {};
-    const rev = ((s.revenue_cents || 0) / 100).toFixed(2);
-    const avg = ((s.avg_order_cents || 0) / 100).toFixed(2);
     if (!out) return;
+    // Выручка приходит РАЗБИВКОЙ по валютам: у каждого заказа своя, и одно
+    // «итого» из рублей с долларами — красивое и неверное число. Одно число
+    // сервер даёт только когда валюта одна, и тогда оно идёт с её кодом:
+    // голая «Выручка: 1250.00» не говорила даже, в чём она.
+    const byCur = s.revenue_by_currency || [];
+    const money = c => (Number(c || 0) / 100).toFixed(2);
     const cell = (label, val) =>
       '<div style="flex:1;min-width:90px;padding:8px;background:var(--bg2);border-radius:8px">' +
       '<div style="font-size:18px;font-weight:600">' + esc(String(val)) + '</div>' +
       '<div style="font-size:var(--fs-xs);color:var(--hint)">' + esc(label) + '</div></div>';
+    let moneyCells = '';
+    if (byCur.length === 1) {
+      moneyCells = cell('Выручка, ' + byCur[0].currency, money(byCur[0].revenue_cents))
+        + cell('Средний чек, ' + byCur[0].currency, money(byCur[0].avg_order_cents));
+    } else if (byCur.length > 1) {
+      moneyCells = byCur.map(c => cell('Выручка, ' + c.currency, money(c.revenue_cents))).join('');
+    } else {
+      moneyCells = cell('Выручка', '—');
+    }
     out.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       cell('Диалогов', s.dialogs_total || 0) +
       cell('Заказов', s.orders_confirmed || 0) +
       cell('Конверсия', (s.conversion_pct || 0) + '%') +
-      cell('Выручка', rev) +
-      cell('Средний чек', avg) +
+      moneyCells +
       cell('К оператору', s.handoffs || 0) +
-      '</div>';
+      '</div>' + _spFunnel(r.funnel || {})
+      // Суммы сделок складываются ПО ВАЛЮТАМ: одной суммы у разных валют нет.
+      + (byCur.length > 1
+          ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">'
+            + 'Заказы в ' + byCur.length + ' валютах — одной суммы у них нет.</div>'
+          : '');
   } catch (e) {
     if (out) out.innerHTML = '<div style="color:var(--red)">' + esc(errRu(e)) + '</div>';
   }
+}
+
+// Воронка по дням (только дни с движением) и по людям команды (services/sales_funnel).
+function _spFunnel(f) {
+  const days = (f.days || []).filter(d => d.dialogs || d.orders || d.paid);
+  const ppl = f.people || [];
+  if (!days.length && !ppl.length) return '';
+  const row = c => '<tr>' + c.map(x => '<td style="padding:2px 6px">' + esc(String(x)) + '</td>').join('') + '</tr>';
+  let h = '<div class="sec">За 14 дней: диалоги → заказы → оплаты</div><table style="font-size:var(--fs-xs)">' +
+    row(['День', 'Диалоги', 'Заказы', 'Оплаты']) + days.map(d => row([d.day, d.dialogs, d.orders, d.paid])).join('') + '</table>';
+  if (ppl.length) h += '<div class="sec">Кто вёл клиентов</div><table style="font-size:var(--fs-xs)">' +
+    row(['Человек', 'Диалоги', 'Заказы']) + ppl.map(p => row([p.name, p.dialogs, p.orders])).join('') + '</table>';
+  return h;
 }
 
 let _spChatHistory = [];
@@ -1241,7 +1666,8 @@ function _spChatRender() {
     return '<div style="display:flex;flex-direction:column;align-items:' + (mine ? 'flex-end' : 'flex-start') + ';margin:4px 0">' +
       '<div style="max-width:80%;padding:7px 10px;border-radius:12px;white-space:pre-wrap;' +
       'background:' + (mine ? 'var(--btn-solid)' : 'var(--bg)') + ';color:' + (mine ? 'var(--btn-text)' : 'var(--fg)') + '">' +
-      esc(m.content) + '</div>' + save + '</div>';
+      esc(m.content) + '</div>' + ((m.why || []).length ? '<div style="max-width:80%;margin:2px 0 0 4px;' +
+      'font-size:var(--fs-xs);color:var(--hint)">' + m.why.map(esc).join('<br>') + '</div>' : '') + save + '</div>';
   }).join('');
   log.scrollTop = log.scrollHeight;
 }
@@ -1261,8 +1687,8 @@ async function spChatSend() {
   if (log) { log.appendChild(typing); log.scrollTop = log.scrollHeight; }
   try {
     const r = await api('/api/miniapp/sales/persona/' + _spChatPid + '/chat',
-      { method: 'POST', body: JSON.stringify({ text: text, history: _spChatHistory.slice(0, -1) }) });
-    _spChatHistory.push({ role: 'assistant', content: r.reply || '—' });
+      { method: 'POST', body: JSON.stringify({ text: text, history: _spChatHistory.slice(0, -1).map(m => ({ role: m.role, content: m.content })) }) });
+    _spChatHistory.push({ role: 'assistant', content: r.reply || '—', why: r.why || [] });
     _spChatRender();
   } catch (e) {
     if (typing) typing.remove();
@@ -1275,15 +1701,62 @@ async function spChatSend() {
 // Потолок стоял в значении по умолчанию движка (`list_orders(..., limit=100)`),
 // а не в тексте ручки, поэтому в запросе его было не видно.
 let SP_ORD_ROWS = [], SP_ORD_OFFSET = 0, SP_ORD_TOTAL = 0;
+// Подписи состояний приходят С СЕРВЕРА (bot_sales_persona.ORDER_STATUSES):
+// своя копия словаря печатала машинное слово всему, чего в ней не было.
+let SP_ORD_STATUSES = {}, SP_ORD_FILTER = '', SP_ORD_Q = '';
 
 async function spOrdersMore() {
   SP_ORD_OFFSET = SP_ORD_ROWS.length;
   await spOrders(null, true);
 }
 
-// Доска заказов. pid: статус для отбора ('new', 'confirmed', 'shipping', 'done',
-// 'cancelled'), пусто — все; 'set:<id>:<статус>' — сменить статус заказа
-// (клиент узнаёт о нём от бота). Отбор живёт в data-st тела экрана.
+// Срез по состоянию. Открытых заказов бывает десяток среди сотен выполненных,
+// и без него «что ещё не отгружено» приходилось искать прокруткой.
+async function spOrdFilter(st) {
+  SP_ORD_FILTER = st || '';
+  await spOrders(null);
+}
+
+// Найти заказ по покупателю, заметке или номеру. Номер — главный способ назвать
+// заказ: владелец видит «#128» в тосте и в переписке с клиентом.
+async function spOrdSearch() {
+  const el = document.getElementById('spOrdQ');
+  SP_ORD_Q = (el && el.value || '').trim();
+  await spOrders(null);
+  const again = document.getElementById('spOrdQ');
+  if (again) { again.value = SP_ORD_Q; again.focus(); }
+}
+
+// Перевести заказ в другое состояние. Список закрытый и приходит с сервера,
+// поэтому экран не может предложить то, чего база не примет.
+async function spOrdSetStatus(oid) {
+  const opts = Object.keys(SP_ORD_STATUSES).map(k => ({value: k, label: SP_ORD_STATUSES[k]}));
+  if (!opts.length) { toast('⚠️ Список состояний не загрузился — обновите экран'); return; }
+  const pick = await askChoice('Новое состояние заказа #' + oid, opts);
+  if (!pick) return;
+  try {
+    await api('/api/miniapp/sales/order/' + oid, {
+      method: 'PATCH', body: JSON.stringify({status: pick})});
+    toast('✅ ' + (SP_ORD_STATUSES[pick] || pick));
+    SP_ORD_OFFSET = 0;
+    await spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сменить состояние')); }
+}
+
+// Заметка владельца к заказу: куда везти, что обещали, чем закончился звонок.
+async function spOrdNote(oid) {
+  const cur = (SP_ORD_ROWS.find(o => String(o.id) === String(oid)) || {}).note || '';
+  const txtv = await askPrompt('Заметка к заказу #' + oid, cur);
+  if (txtv === null) return;
+  try {
+    await api('/api/miniapp/sales/order/' + oid, {
+      method: 'PATCH', body: JSON.stringify({note: txtv})});
+    toast('✅ Заметка сохранена');
+    SP_ORD_OFFSET = 0;
+    await spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сохранить заметку')); }
+}
+
 async function spOrders(pid, keep) {
   if (typeof pid === 'string' && pid.indexOf('set:') === 0) {
     const [, oid, to] = pid.split(':');
@@ -1304,32 +1777,54 @@ async function spOrders(pid, keep) {
   const body = document.getElementById('s-salesorders-body');
   if (typeof pid === 'string') body.dataset.st = pid;
   const flt = body.dataset.st || '';
-  if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!keep) body.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET +
-      (flt ? '&status=' + flt : ''));
+    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET
+      + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
+      + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : ''));
+    SP_ORD_STATUSES = (d && d.statuses) || SP_ORD_STATUSES;
+    const stCount = (d && d.status_counts) || {};
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
     SP_ORD_TOTAL = totalOf(d, SP_ORD_ROWS);
     const orders = SP_ORD_ROWS;
-    const chips = '<div class="ui-seg" style="display:flex;flex-wrap:wrap">' + [['', 'Все'], ['new', 'Новые'],
-      ['confirmed', 'Подтверждены'], ['shipping', 'В пути'], ['done', 'Выполнены'], ['cancelled', 'Отменены']]
-      .map(c => '<button type="button" class="ui-seg-btn' + (c[0] === flt ? ' on' : '') +
-        '" onclick="spOrders(\'' + c[0] + '\',1)">' + c[1] + '</button>').join('') + '</div>';
+    // Чипы состояний строятся ДО проверки на пустоту: пустой срез — это ответ
+    // «в этом состоянии заказов нет», и выйти из него должно быть чем.
+    const search = '<div style="display:flex;gap:6px;margin-bottom:8px">'
+      + '<input id="spOrdQ" class="inp" style="flex:1 1 auto;padding:8px;font-size:var(--fs-md)"'
+      + ' placeholder="Покупатель, заметка или #номер" value="' + escJs(SP_ORD_Q) + '"'
+      + ' onkeydown="if(event.key===\'Enter\')spOrdSearch()">'
+      + '<button class="btn btn-s" style="padding:8px 10px;font-size:var(--fs-md)" onclick="spOrdSearch()">🔍</button>'
+      + '</div>';
+    const chips = '<div class="seg" style="margin-bottom:8px">'
+      + ['', ...Object.keys(SP_ORD_STATUSES)].map(k =>
+          '<div class="seg-i' + (SP_ORD_FILTER === k ? ' on' : '') + '"'
+          + ' onclick="spOrdFilter(\'' + escJs(k) + '\')" role="button" tabindex="0">'
+          + esc(k ? SP_ORD_STATUSES[k] : 'Все')
+          + ((k ? stCount[k] : Object.keys(stCount).reduce((a, x) => a + (stCount[x] || 0), 0))
+              ? ' <b>' + num(k ? stCount[k]
+                  : Object.keys(stCount).reduce((a, x) => a + (stCount[x] || 0), 0)) + '</b>'
+              : '')
+          + '</div>').join('')
+      + '</div>';
     if (!orders.length) {
-      body.innerHTML = chips + '<div style="text-align:center;color:var(--hint);padding:30px">' +
-        (flt ? 'Таких заказов нет' : 'Заказов пока нет') + '</div>';
+      body.innerHTML = search + chips + '<div style="text-align:center;color:var(--hint);padding:30px">'
+        + (SP_ORD_Q ? 'По запросу «' + esc(SP_ORD_Q) + '» заказов нет'
+          : SP_ORD_FILTER ? 'В этом состоянии заказов нет' : 'Заказов пока нет') + '</div>';
       return;
     }
-    const st = { new: '🆕 собираем данные', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
-                 shipping: '🚚 в пути', cancelled: '❌ отменён', done: '📦 выполнен' };
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    const acts = { new: [['cancelled', 'Отменить']], confirmed: [['shipping', '🚚 В путь'], ['done', '✅ Выполнен'],
-      ['cancelled', 'Отменить']], shipping: [['done', '✅ Выполнен']] };
-    body.innerHTML = chips + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
-      + num(SP_ORD_TOTAL) + '</div>' +
+    // Сколько в этих заказах денег — по валютам среза. «Двенадцать заказов» не
+    // отвечает на вопрос, ради которого на экран и заходят.
+    const sums = (d && d.sums) || [];
+    const sumLine = sums.length
+      ? ' · ' + sums.map(c => (Number(c.cents || 0) / 100).toFixed(2) + ' ' + esc(c.currency)).join(' · ')
+      : '';
+    body.innerHTML = search + chips
+      + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
+      + num(SP_ORD_TOTAL) + sumLine + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
       '<div id="spCsvOut"></div>' + orders.map(o => {
@@ -1345,15 +1840,24 @@ async function spOrders(pid, keep) {
         ? '<div class="row-val">🛒 ' + esc(items.map(it =>
             (it.name || '') + (it.qty > 1 ? ' ×' + it.qty : '')).join(', ')) + '</div>'
         : '';
+      const noteLine = o.note
+        ? '<div class="row-val" style="white-space:normal;color:var(--hint)">📝 ' + esc(o.note) + '</div>'
+        : '';
       return '<div class="row"><div class="row-body">' +
         '<div class="row-name">#' + o.id + ' · ' + who + '</div>' +
-        '<div class="row-val">' + (st[o.status] || esc(o.status)) + ' · ' + total + phone + '</div>' +
-        itemsLine +
+        '<div class="row-val">' + esc(o.status_ru || o.status || '') + ' · ' + total + phone + '</div>' +
+        itemsLine + noteLine +
         ((contact && (contact.name || contact.address))
           ? '<div class="row-val">' + esc([contact.name, contact.address].filter(Boolean).join(' · ')) + '</div>'
-          : '') + ((acts[o.status] || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-          acts[o.status].map(a => '<button class="ui-btn" onclick="spOrders(\'set:' + o.id + ':' + a[0] +
-            '\')">' + a[1] + '</button>').join('') + '</div>' : '') +
+          : '') +
+        '<div style="display:flex;gap:6px;margin-top:6px">' +
+          '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:var(--fs-sm);min-width:0"'
+          + ' onclick="spOrdSetStatus(' + Number(o.id) + ')">🔄 Состояние</button>' +
+          '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:var(--fs-sm);min-width:0"'
+          + ' onclick="spOrdNote(' + Number(o.id) + ')">📝 Заметка</button>' +
+        '</div>' +
+        // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
+        '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -1382,7 +1886,7 @@ async function spAiJournal(only, keep) {
     SP_AI_ONLY = only || '';
   }
   const body = document.getElementById('s-salesai-body');
-  if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!keep) body.innerHTML = _spinnerHtml;
   try {
     const q = '/api/miniapp/sales/ai-journal?limit=30&offset=' + SP_AI_ROWS.length +
       (SP_AI_ONLY ? '&only=' + SP_AI_ONLY : '');
@@ -1468,7 +1972,7 @@ function _spAiRender() {
     return;
   }
   h += SP_AI_ROWS.map(r => {
-    const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '';
+    const when = r.created_at ? dt(r.created_at) : '';
     const guard = r.guard ? '<div class="row-val" style="color:var(--red)">' +
       esc(SP_AI_GUARD[r.guard] || r.guard) +
       (r.guard_detail && r.guard !== 'injection' ? ': ' + esc(r.guard_detail) : '') +
@@ -1527,7 +2031,7 @@ async function spPrice(step) {
     const out = document.getElementById('spPriceOut');
     const text = (document.getElementById('spPriceText').value || '').trim();
     if (!text) { toast('Вставьте прайс'); return; }
-    out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    out.innerHTML = _spinnerHtml;
     try {
       const d = await api('/api/miniapp/sales/persona/' + pid + '/price/preview',
         { method: 'POST', body: JSON.stringify({ text: text }) });
@@ -1594,11 +2098,12 @@ async function spAuto(step) {
     const pid = _spCurrent && _spCurrent.id;
     const out = document.getElementById('spAutoOut');
     const text = (document.getElementById('spAutoText').value || '').trim();
-    out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    out.innerHTML = _spinnerHtml;
     try {
       const d = await api('/api/miniapp/sales/persona/' + pid + '/autofill',
-        { method: 'POST', body: JSON.stringify({ text: text }) });
+        { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: text }) });
       _spCurrent._autofill = { fields: d.fields || {}, faq: d.faq || [] };
+      if (d.note) toast(d.note);
       const keys = Object.keys(_spCurrent._autofill.fields);
       if (!keys.length && !_spCurrent._autofill.faq.length) {
         out.innerHTML = '<div style="color:var(--hint)">ИИ ничего не нашёл в описании. Добавьте подробностей.</div>';
@@ -1672,6 +2177,13 @@ async function spCopy(step) {
   }
 }
 
+// ── Сеть магазинов по городам ────────────────────────────────────────────────────
+// ES-модуль mini_app/shop_network.js грузится по нажатию «🌐 Сеть магазинов».
+async function spNetwork(p) {
+  try { (await import('/miniapp/shop_network.js')).openNetwork(p && p.id ? p : null); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть экран')); }
+}
+
 // ── Главный экран продаж (services/sales_home.py) ──────────────────────────────
 // Что ждёт владельца сейчас, как идёт неделя, менеджеры и инструменты — одним
 // экраном. arg: пусто — открыть; 'go:<куда>' — переход по тревоге или плитке.
@@ -1679,11 +2191,15 @@ async function spHome(arg) {
   if (arg && arg.indexOf('go:') === 0) {
     const to = arg.slice(3);
     if (to === 'inbox') return openInbox(true);
+    // Диалоги, переданные человеку: взять, вернуть боту, ответить — ES-модуль sales_desk.js.
+    if (to === 'desk') return import('/miniapp/sales_desk.js').then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
     if (to === 'journal') return spAiJournal();
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
     if (to === 'market') return spMarket();
+    if (to === 'network') return spNetwork();
+    if (to === 'infragram') return import('/miniapp/sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
     if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
@@ -1694,11 +2210,11 @@ async function spHome(arg) {
   _spScreen('s-sales', '💰 Продажи', () => spHome());
   push('s-sales');
   const body = document.getElementById('s-sales-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const [d, bots] = await Promise.all([
       api('/api/miniapp/sales/home'),
-      api('/api/miniapp/bots').catch(() => ({ bots: [] })),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
     ]);
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
@@ -1751,7 +2267,12 @@ async function spHome(arg) {
         'и тем, кто ждёт, менеджер напишет сам один раз.</div>';
     }
     if ((d.steps || []).length) {
-      h += '<div class="sec">Что улучшить</div>' + d.steps.map((s, i) =>
+      // Совет приезжает строкой или объектом {text|title|label}: объект,
+      // склеенный со строкой, печатался на экране как «[object Object]».
+      const _advice = v => (v && typeof v === 'object')
+        ? oneOf(v.text, v.title, v.label, v.name) : oneOf(v);
+      h += '<div class="sec">Что улучшить</div>' + d.steps
+        .map(_advice).filter(Boolean).map((s, i) =>
         '<div class="row"><div class="row-ico">' + (i + 1) + '</div><div class="row-body">' +
         '<div class="row-val" style="white-space:normal">' + esc(s) + '</div></div></div>').join('');
     }
@@ -1777,7 +2298,8 @@ async function spHome(arg) {
       tool('👥', 'Команда', 'team') +
       tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
       tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
-      tool('🌍', 'Спрос города', 'market') + '</div>';
+      tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть магазинов', 'network') +
+      tool('🔎', 'Сеть Infragram', 'infragram') + '</div>';
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');
@@ -1790,6 +2312,10 @@ async function spHome(arg) {
 // сохраняет сразу: закрыли на середине — менеджер уже есть, продолжить можно
 // из его настроек. act: 'next' — сохранить текущий шаг и идти дальше.
 async function spWiz(step, act) {
+  // Шаг приводится к числу и зажимается в 0..5: мастер открывали и без
+  // номера (из меню, из возврата), и тогда на экране стояло «Шаг NaN из 6»,
+  // а полоса прогресса уезжала в никуда.
+  step = Math.min(5, Math.max(0, Number.isFinite(Number(step)) ? Number(step) : 0));
   const w = (_spCurrent && _spCurrent._wiz) || { pid: 0 };
   // Запуск из карты спроса: товар и цена, которые ищут в городе, — сразу в прайс.
   if (act && act.indexOf('seed:') === 0) {
@@ -1797,7 +2323,10 @@ async function spWiz(step, act) {
     w.seed = decodeURIComponent(ph) + (+pc ? ' — ' + Math.round(+pc / 100) : ' — ');
     w.pid = 0; _spCurrent = { _wiz: w }; act = '';
   }
-  const titles = ['Имя и бот', 'О бизнесе', 'Прайс', 'Доставка и оплата', 'Кто принимает заказы', 'Проверка'];
+  if (_spAccounts === null && step === 0 && act !== 'next') {
+    _spAccounts = (await api('/api/miniapp/sales/personas').catch(() => ({}))).accounts || [];
+  }
+  const titles = ['Имя, бот и аккаунт', 'О бизнесе', 'Прайс', 'Доставка и оплата', 'Кто принимает заказы', 'Проверка'];
   const val = id => ((document.getElementById(id) || {}).value || '').trim();
   if (act === 'next') {
     try {
@@ -1807,8 +2336,18 @@ async function spWiz(step, act) {
           name: val('wzName'), company_name: val('wzCompany'), currency: val('wzCur') || 'UAH',
           is_active: false }) });
         w.pid = r.persona && r.persona.id;
+        // Сценарий под нишу (services/sales_niche): как вести разговор и примеры для прайса.
+        if (val('wzNiche')) {
+          const n = await api('/api/miniapp/sales/persona/' + w.pid + '/niche',
+            { method: 'POST', body: JSON.stringify({ niche: val('wzNiche') }) });
+          w.px = n.price_example; w.dx = n.delivery_example;
+        }
         if (val('wzBot')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
           { method: 'POST', body: JSON.stringify({ bot_id: parseInt(val('wzBot'), 10) }) });
+        // Аккаунт (services/account_sales): отвечает в личных, знакомых из контактов не трогает.
+        if (val('wzAcc')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
+          { method: 'POST', body: JSON.stringify({ account_id: parseInt(val('wzAcc'), 10),
+            account_all_dms: true, account_skip_contacts: true, account_chats: [] }) });
       } else if (step === 1) {
         // Три источника, любой набор: описание, ссылка (своя или конкурента), файл.
         const base = '/api/miniapp/sales/persona/' + w.pid;
@@ -1820,15 +2359,19 @@ async function spWiz(step, act) {
         toast('Изучаю, это займёт до минуты…');
         let kb = 0;
         if (val('wzAbout')) {
-          const d = await api(base + '/autofill', { method: 'POST', body: JSON.stringify({ text: val('wzAbout') }) });
+          const d = await api(base + '/autofill', { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: val('wzAbout') }) });
           await put(d.fields, d.faq);
+          if (d.note) toast(d.note);
         }
         if (val('wzLink')) {
+          // Неразобранная ссылка не держит шаг: описание и файл уже учтены.
           const rival = document.getElementById('wzRival').checked;
-          const d = await api(base + '/learn', { method: 'POST',
-            body: JSON.stringify({ url: val('wzLink'), rival: rival }) });
-          kb += d.faq_added || 0;
-          if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+          try {
+            const d = await api(base + '/learn', { method: 'POST', timeoutMs: 120000,
+              body: JSON.stringify({ url: val('wzLink'), rival: rival }) });
+            kb += d.faq_added || 0;
+            if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+          } catch (e) { toast('Ссылка: ' + errRu(e, 'не разобрана')); }
         }
         if (file) {
           let content = await file.text();
@@ -1840,7 +2383,7 @@ async function spWiz(step, act) {
                 ({ type: m.type, from_id: m.from_id, text: m.text })) });
             }
           }
-          const d = await api(base + '/learn/file', { method: 'POST',
+          const d = await api(base + '/learn/file', { method: 'POST', timeoutMs: 120000,
             body: JSON.stringify({ name: file.name, content: content.slice(0, 900000) }) });
           kb += d.faq_added || 0;
           if (Object.keys(d.fields || {}).length) await put(d.fields, []);
@@ -1885,13 +2428,23 @@ async function spWiz(step, act) {
   if (step === 0) {
     const bots = _spBots.map(b => '<option value="' + b.bot_id + '">@' + esc(b.username || b.bot_id) +
       '</option>').join('');
+    const accs = (_spAccounts || []).map(a => '<option value="' + esc(String(a.id)) + '">' + esc(a.label) +
+      '</option>').join('');
     h += '<div class="field"><label>Имя менеджера</label><input id="wzName" class="inp" placeholder="Ника"></div>' +
       '<div class="field"><label>Название бизнеса</label><input id="wzCompany" class="inp" placeholder="Кофейня «Зерно»"></div>' +
+      '<div class="field"><label>Тип бизнеса</label><select id="wzNiche"><option value="">Другое</option>' +
+      [['coffee', '☕ Кофейня или кафе'], ['clothes', '👗 Магазин одежды'], ['services', '💇 Услуги по записи'],
+        ['food', '🍕 Доставка еды']].map(o => '<option value="' + o[0] + '">' + o[1] + '</option>').join('') +
+      '</select><div class="field-note">Менеджер сразу знает, что уточнять при заказе в этой нише.</div></div>' +
       '<div class="field"><label>Валюта цен</label><select id="wzCur"><option>UAH</option><option>USD</option>' +
       '<option>EUR</option><option>RUB</option><option>KZT</option></select></div>' +
       '<div class="field"><label>В каком боте отвечать</label><select id="wzBot">' +
       '<option value="">Выберу позже</option>' + bots + '</select></div>' +
-      (bots ? '' : hint('Ботов пока нет. Добавьте бота в разделе «Боты», а менеджера назначите потом.'));
+      (accs ? '<div class="field"><label>С какого аккаунта отвечать</label><select id="wzAcc">' +
+        '<option value="">Без аккаунта</option>' + accs + '</select><div class="field-note">Отвечает в ' +
+        'личных тем, кто написал первым. Чаты и контакты настроите во вкладке «Бизнес».</div></div>' : '') +
+      (bots || accs ? '' : hint('Ботов и аккаунтов пока нет. Добавьте их в разделах «Боты» или ' +
+        '«Аккаунты», а менеджера назначите потом.'));
   } else if (step === 1) {
     h += hint('Любой из трёх способов или все сразу. Найденные вопросы и ответы уйдут ' +
       'Куратору знаний на ваше одобрение.') +
@@ -1906,11 +2459,11 @@ async function spWiz(step, act) {
       hint('Выгрузка переписки с клиентом из Telegram (result.json) или текст о бизнесе.');
   } else if (step === 2) {
     h += hint('Вставьте прайс: по одному товару в строке, цена в конце. ' +
-      'Можно скопировать из таблицы или заметок.') + ta('wzPrice', 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
+      'Можно скопировать из таблицы или заметок.') + ta('wzPrice', w.px || 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
     if (w.seed) setTimeout(() => { const t = document.getElementById('wzPrice'); if (t && !t.value) t.value = w.seed; });
   } else if (step === 3) {
     h += hint('Способы доставки, по одному в строке: название, цена (0 — бесплатно), срок.') +
-      ta('wzDel', 'Самовывоз — 0\nКурьер — 50 — 30-60 минут\nНовая Почта — 70 — 1-2 дня', 4) +
+      ta('wzDel', w.dx || 'Самовывоз — 0\nКурьер — 50 — 30-60 минут\nНовая Почта — 70 — 1-2 дня', 4) +
       '<div class="field" style="margin-top:10px"><label>Как платить</label>' +
       ta('wzPay', 'Карта 0000 0000 0000 0000, получатель Иван. После оплаты пришлите скриншот.', 3) + '</div>';
   } else if (step === 4) {
@@ -1964,14 +2517,15 @@ async function spTeam(act, arg) {
     push('s-salesteam');
   }
   const body = document.getElementById('s-salesteam-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/team');
     const desc = { admin: 'настройки точек, одобрения, приглашает людей',
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
     let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
       'Заявки и просьбы позвать человека получают сотрудники на смене. ' +
-      'Если на смене никого нет, заявки приходят вам. Смену сотрудник включает сам командой /team в боте Infragram.</div>';
+      'Если на смене никого нет, заявки приходят вам.</div>' +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:10px" onclick="spHome(\'go:desk\')">🙋 Пульт: смена и диалоги</button>';
     h += (d.members || []).length ? d.members.map(m =>
       '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
       '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
@@ -2008,7 +2562,7 @@ async function spKb(act, id) {
     push('s-saleskb');
   }
   const body = document.getElementById('s-saleskb-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/knowledge');
     const items = d.items || [];
@@ -2041,15 +2595,28 @@ async function spCrash(pid) {
   _spScreen('s-salescrash', '🧪 Краш-тест', () => spCrash(pid));
   if (!document.getElementById('s-salescrash').classList.contains('show')) push('s-salescrash');
   const body = document.getElementById('s-salescrash-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' +
+  body.innerHTML = _spinnerHtml +
     '<div style="text-align:center;color:var(--hint)">Покупатели пишут менеджеру, это до минуты…</div>';
   try {
     const d = await api('/api/miniapp/sales/persona/' + pid + '/crash', { method: 'POST', body: '{}' });
-    const good = d.score >= 80;
+    // Оценка может не приехать (старый сервер, прерванный прогон): «Сдал
+    // undefined%» читается как поломка, прочерк — как «данных нет».
+    const _score = Number(d.score);
+    const known = Number.isFinite(_score);
+    const good = known && _score >= 80;
+    // Без оценки нельзя ни хвалить, ни ругать: красный прочерк и совет
+    // «поправьте отмеченное красным» обвиняли менеджера в провале там, где
+    // прогон просто не досчитался, а красного на экране не было вовсе.
+    const _tone = !known ? '' : (good ? 'ui-up' : 'ui-down');
+    const _sub = (d.passed == null && d.total == null)
+      ? 'покупатели не ответили'
+      : num(d.passed) + ' из ' + num(d.total) + ' покупателей';
     body.innerHTML = '<div class="ui-stats"><div class="ui-stat"><div class="ui-stat-lbl">Сдал</div>' +
-      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + d.score + '%</div>' +
-      '<div class="ui-stat-sub">' + d.passed + ' из ' + d.total + ' покупателей</div></div></div>' +
-      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (good
+      '<div class="ui-stat-val ' + _tone + '">' + num(d.score) + (known ? '%' : '') + '</div>' +
+      '<div class="ui-stat-sub">' + esc(_sub) + '</div></div></div>' +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (!known
+        ? 'Оценка не посчиталась: итог прогона не пришёл. Прогоните тест ещё раз — настройки менеджера при этом не менялись.'
+        : good
         ? 'Менеджер готов к клиентам. Запускайте тест после каждой правки настроек.'
         : 'Поправьте отмеченное красным и запустите тест ещё раз.') + '</div>' +
       (d.results || []).map(r => '<div class="ui-alert ' + (r.ok ? '' : 'is-high') + '"><div class="ui-alert-body">' +
@@ -2079,7 +2646,7 @@ async function spMarket(act) {
     if (act !== 're') push('s-salesmarket');
   }
   const body = document.getElementById('s-salesmarket-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales/market');
     const intro = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">Просьбы клиентов, ' +

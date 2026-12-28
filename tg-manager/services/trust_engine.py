@@ -269,6 +269,9 @@ async def _auto_rotate(pool: asyncpg.Pool, bot=None) -> dict:
                         # предупреждением «мало активных аккаунтов», и одно из
                         # двух владелец не увидит.
                         dedup_key="trust_rotation",
+                        # Только лента: ротация — автоматическая пауза, она
+                        # снимается сама, от владельца ничего не нужно.
+                        miniapp_feed_only=True,
                     )
                 except Exception:
                     log_exc_swallow(

@@ -1,9 +1,9 @@
 """Claude (Anthropic) — первоклассный путь генерации через официальный SDK.
 
 Длинные тексты по умолчанию пишет та же модель, что и живой разговор
-(CHAT_MODEL ниже), с adaptive thinking и effort=high. Вызов
+(CHAT_MODEL ниже), с adaptive thinking и effort=medium. Вызов
 идёт СТРИМИНГОМ (`messages.stream` + `get_final_message`): при большом
-`max_tokens` (64000) не-стриминговый запрос упирается в HTTP-таймаут SDK, поэтому
+`max_tokens` не-стриминговый запрос упирается в HTTP-таймаут SDK, поэтому
 стриминг обязателен, а не опция.
 
 Подключение — БЕЗ обязательного API-ключа: SDK сам резолвит креды окружения по
@@ -35,19 +35,28 @@ log = logging.getLogger(__name__)
 # что у живого разговора: две разные модели по умолчанию означали, что
 # старая оставалась в работе после смены поколения (так и было: тексты шли
 # через модель прошлого поколения, дороже и медленнее текущей).
-# effort=high, а не xhigh: на xhigh ответ с потолком в 64000 токенов не
-# укладывался в таймаут вызова (120 с), и текст уходил к запасному
-# провайдеру. Рассуждения включаем явно — так запрос одинаков на всех моделях.
-_DEFAULT_MODEL = "claude-opus-5-5"
+# Модель по умолчанию — самая дешёвая из текущего поколения Claude. 23.12.2026
+# счёт Anthropic опустел: посты, реплики, решения о картинках и автономный
+# разработчик шли через самую дорогую модель с рассуждениями effort=high и
+# потолком ответа 64000 токенов. Дешёвая модель стоит в десятки раз меньше
+# (0,10 / 0,50 $ за миллион токенов против 4 / 20 $), а для постов и реплик её
+# хватает. Владелец 27.12 попросил, чтобы кредитов хватало на всё. Вернуть
+# дорогую модель — ANTHROPIC_MODEL / ANTHROPIC_CHAT_MODEL в деплое.
+# Потолок ответа 8000: пост в Telegram — не больше 4096 символов, а запас
+# покрывает рассуждения; длинный ответ просит у complete_with_usage сам
+# вызывающий (автономный разработчик).
+_DEFAULT_MODEL = "claude-haiku-5-5"
 MODEL: str = os.getenv("ANTHROPIC_MODEL", _DEFAULT_MODEL)
-EFFORT: str = os.getenv("ANTHROPIC_EFFORT", "high")
+_env = os.getenv  # quality-gate: allow-env — модель и потолки Claude задаются в деплое
+EFFORT: str = _env("ANTHROPIC_EFFORT", "medium")
+_DEFAULT_MAX_TOKENS = 8000
 
 
 def _max_tokens() -> int:
     try:
-        return int(os.getenv("ANTHROPIC_MAX_TOKENS", "64000"))
+        return int(_env("ANTHROPIC_MAX_TOKENS", str(_DEFAULT_MAX_TOKENS)))
     except (TypeError, ValueError):
-        return 64000
+        return _DEFAULT_MAX_TOKENS
 
 
 def _explicit_credential() -> tuple[str | None, str | None]:
@@ -201,6 +210,33 @@ async def complete(system: str, user: str, *, timeout: float = 120.0) -> str:
     ) as stream:
         message = await stream.get_final_message()
     return _extract_text(message)
+
+
+async def complete_with_usage(system: str, user: str, *, max_tokens: int = 32000,
+                              timeout: float = 600.0) -> tuple[str, dict]:
+    """Как complete, но со своим потолком ответа и с расходом токенов:
+    (текст, {model, input_tokens, output_tokens}). Нужен тем, кто держит свой
+    бюджет на модель (автономный разработчик, services/autodev.py)."""
+    if not enabled():
+        raise RuntimeError("Anthropic не настроен")
+    client = _make_client(timeout, max_retries=1)
+    async with client.messages.stream(
+        model=MODEL,
+        max_tokens=max(2000, int(max_tokens or 0)),
+        thinking={"type": "adaptive"},
+        output_config={"effort": EFFORT},
+        system=system,
+        messages=[{"role": "user", "content": user}],
+    ) as stream:
+        message = await stream.get_final_message()
+    if getattr(message, "stop_reason", None) == "refusal":
+        raise RuntimeError("модель отказалась отвечать")
+    usage = getattr(message, "usage", None)
+    return _extract_text(message), {
+        "model": MODEL,
+        "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+        "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+    }
 
 
 # ── Живая проверка: принят ли ключ и доступна ли модель ─────────────────────

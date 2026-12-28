@@ -287,7 +287,9 @@ async function submitPhoneCheck() {
   const btn = document.getElementById('phoneCheckBtn');
   btn.disabled=true; btn.textContent='Отправляю…';
   try {
-    const r = await api('/api/miniapp/phone_check',{method:'POST',body:JSON.stringify({phones})});
+    const r = await launchWithPreview('/api/miniapp/phone_check',{method:'POST',body:JSON.stringify({phones})},
+      'Проверить номера через аккаунты флота? Номера попадут в их контакты на время проверки.');
+    if (!r) return;
     // Потолок партии и отброшенное считаем вслух: раньше из двух тысяч номеров
     // проверялись первые пятьсот, и тост сообщал только это число.
     const extra = [];
@@ -323,20 +325,45 @@ function refShare() {
   try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(REF_LINK, 'Ссылка скопирована'); }
 }
 
+// Первое действие: короткий выбор вместо одного инвайта — инвайту нужна
+// собранная аудитория и своя группа, у новичка их нет.
+function _onboardFirstList() {
+  return [
+    {value:'openWarmup',     label:'🔥 Прогреть аккаунт',    sub:'Безопасный старт: аккаунт ведёт себя как живой, первый день — сегодня'},
+    {value:'openParser',     label:'🎯 Собрать аудиторию',   sub:'Участники группы или канала конкурента — база для инвайта и рассылки'},
+    {value:'openMassInvite', label:'📨 Пригласить в группу', sub:'Если аудитория уже собрана'},
+  ];
+}
+
+// Магазин открывается в чате с ботом: туда проще прислать ссылку на канал или фото прайса.
+function openShopInBot() {
+  const u = (window._botUsername||'').replace(/^@/,'');
+  if (!u) { toast('Откройте чат с ботом и отправьте /shop'); return; }
+  const url = `https://t.me/${u}?start=sell`;
+  try { tg.openTelegramLink(url); } catch(_) { copyToClipboard(url, 'Ссылка скопирована'); }
+}
+
 function refRenderList() {
   // Три состояния, а показывали два: ждали 'paid', который сервер не отдавал
   // никогда, и оплативший реферал выглядел как просто зарегистрированный.
   const REF_ST = {paid:'✅ Оплатил', active:'🚀 Активен', pending:'📋 Зарегистрирован'};
   const chip = (k, lbl) => `<span class="lf-chip${REF_ST_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${REF_ST_FILTER===k}" onclick="refFilter('${k}')">${lbl}</span>`;
+  // У каждого чипа — своё число. Два из трёх срезов стояли без него, и было
+  // не понять, стоит ли туда заходить. Пустой срез не показываем вовсе, кроме
+  // того, что сейчас включён: иначе чипа, которым его снять, не осталось бы.
+  const _refChip = (k, lbl, n) => ((n > 0 || REF_ST_FILTER === k)
+    ? chip(k, lbl + ' ' + num(n || 0)) : '');
   txt('referralChips', REF_COUNTS.all > 0
-    ? chip('', 'Все ' + num(REF_COUNTS.all)) + chip('paid', '✅ Оплатили ' + num(REF_COUNTS.paid||0))
-      + chip('active', '🚀 Активны') + chip('pending', '📋 Без активности') : '');
+    ? chip('', 'Все ' + num(REF_COUNTS.all))
+      + _refChip('paid', '✅ Оплатили', REF_COUNTS.paid)
+      + _refChip('active', '🚀 Активны', REF_COUNTS.active)
+      + _refChip('pending', '📋 Без активности', REF_COUNTS.pending) : '');
   txt('referralList', REF_ROWS.length ? REF_ROWS.map(r=>`
       <div class="row">
         <div class="row-ico" style="background:var(--bg-green-16)">👤</div>
         <div class="row-body">
           <div class="row-name">@${esc(r.username||r.id)}</div>
-          <div class="row-val">${REF_ST[r.status]||'📋 Зарегистрирован'} · ${r.created_at?new Date(r.created_at).toLocaleDateString('ru-RU'):''}</div>
+          <div class="row-val">${REF_ST[r.status]||'📋 Зарегистрирован'} · ${r.created_at?dt(r.created_at,'d'):''}</div>
         </div>
       </div>
     `).join('') : empty('🔍','По этому срезу никого','Смените срез', {label:'Показать всех', fn:"refFilter('')"}));
@@ -420,7 +447,8 @@ async function openReferral() {
     loadRefPayouts();
     REF_ROWS = d.referrals||[];
     REF_SHOWN = d.shown_total != null ? d.shown_total : REF_ROWS.length;
-    REF_COUNTS = {all: d.referral_count||0, paid: d.paid_count||0};
+    REF_COUNTS = {all: d.referral_count||0, paid: d.paid_count||0,
+                  active: d.active_count||0, pending: d.pending_count||0};
     REF_ST_FILTER = '';
     const refs = REF_ROWS;
     if (!refs.length) {
@@ -441,7 +469,7 @@ async function openReferral() {
 // ── Выплата заработанной комиссии ───────────────────────────────
 function refPayoutRender() {
   const b = (REF_PAYOUT && REF_PAYOUT.balance) || {};
-  const reqs = (REF_PAYOUT && REF_PAYOUT.requests) || [];
+  const reqs = REF_PAY_ROWS;
   const usd = v => '$' + Number(v || 0).toFixed(2).replace('.', ',');
   const avail = Number(b.available || 0), minUsd = Number(b.min_usd || 10);
   const open = reqs.find(r => r.status === 'pending' || r.status === 'approved');
@@ -466,20 +494,27 @@ function refPayoutRender() {
   }
   const done = reqs.filter(r => r.status === 'paid' || r.status === 'rejected');
   if (done.length) {
-    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок</div><div class="lst">`
-      + done.slice(0, 10).map(r => `<div class="row"><div class="row-body">
+    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок · ${num(done.length)} из ${num(REF_PAY_TOTAL)}</div><div class="lst">`
+      + done.map(r => `<div class="row"><div class="row-body">
           <div class="row-name">${usd(r.amount_usd)} · ${esc(r.status_ru || '')}</div>
           <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')}${
             r.processed_at ? ' · ' + ago(r.processed_at) : ''}${
             r.admin_note ? ' · ' + esc(r.admin_note) : ''}</div></div></div>`).join('')
-      + `</div>`;
+      + `</div>`
+      + moreBtn(REF_PAY_ROWS.length, REF_PAY_TOTAL, 'loadRefPayouts(true)');
   }
   txt('referralPayout', h);
 }
 
-async function loadRefPayouts() {
+async function loadRefPayouts(more) {
+  // Долистывание идёт смещением, а не растущим limit: потолок ручки — 200,
+  // и «показать ещё» ростом предела молча упёрлось бы в него навсегда.
+  if (!more) { REF_PAY_ROWS = []; REF_PAY_TOTAL = 0; }
   try {
-    REF_PAYOUT = await api('/api/miniapp/referral/payouts');
+    const d = await api('/api/miniapp/referral/payouts?limit=20&offset=' + REF_PAY_ROWS.length);
+    REF_PAYOUT = d;
+    REF_PAY_ROWS = REF_PAY_ROWS.concat(listOf(d, 'requests'));
+    REF_PAY_TOTAL = Number(totalOf(d, REF_PAY_ROWS));
     refPayoutRender();
   } catch(e) { txt('referralPayout', errHtml(errRu(e), 'loadRefPayouts()')); }
 }
@@ -522,7 +557,7 @@ async function openAdminSecurity(more = false) {
         <div class="row-name">${who(r)} · ${esc(r.attempt_ru || r.attempt_type || '')}</div>
         <div class="row-val" style="white-space:normal">${det.section ? 'Раздел: ' + esc(String(det.section)) + ' · ' : ''}${
           det.path ? esc(String(det.path)) + ' · ' : ''}${r.ip_address ? esc(String(r.ip_address)) + ' · ' : ''}${
-          r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+          r.created_at ? dt(r.created_at) : ''}</div>
       </div></div>`;
     }).join('');
     const tops = (d.by_type || []).map(b =>
@@ -551,7 +586,7 @@ async function openAdminPayouts(more = false) {
     const rows = ADM_PO_ROWS.map(r => `<div class="row" style="align-items:flex-start"><div class="row-body">
         <div class="row-name">#${Number(r.id)} · ${who(r)} · ${usd(r.amount_usd)}</div>
         <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')} · ${esc(r.wallet || '')} · ${esc(r.status_ru || '')}${
-          r.created_at ? ' · ' + new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+          r.created_at ? ' · ' + dt(r.created_at) : ''}</div>
         ${r.admin_note ? '<div class="row-val" style="white-space:normal">📝 ' + esc(r.admin_note) + '</div>' : ''}
         ${r.status === 'pending' || r.status === 'approved' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
           ${r.status === 'pending' ? `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="admPoDecide(${Number(r.id)},'approve')">✅ Одобрить</button>
@@ -716,7 +751,9 @@ async function addCommunityChannel() {
   const name = await askPrompt('Название канала (топика):');
   if (!name) return;
   try {
-    const r = await api('/api/miniapp/community/node/'+_CUR_CNODE+'/channels',{method:'POST',body:JSON.stringify({name})});
+    const r = await launchWithPreview('/api/miniapp/community/node/'+_CUR_CNODE+'/channels',{method:'POST',body:JSON.stringify({name})},
+      'Создать канал «'+name+'» в сообществе?');
+    if (!r) return;
     toast('🖥 Канал создаётся'+(r.op_id?` · операция #${r.op_id}`:''));
     setTimeout(()=>openCommunityNode(_CUR_CNODE, document.getElementById('cnodeTitle').textContent.replace('🏛 ','')), 1500);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -753,7 +790,9 @@ async function livenCommunity(id) {
   const n = await askPrompt('Сколько аккаунтов флота ввести в сообщество?', {value:'5'});
   if (!n) return;
   try {
-    const r = await api('/api/miniapp/community/node/'+id+'/liven',{method:'POST',body:JSON.stringify({count:parseInt(n)||5})});
+    const r = await launchWithPreview('/api/miniapp/community/node/'+id+'/liven',{method:'POST',body:JSON.stringify({count:parseInt(n)||5})},
+      'Ввести аккаунты флота в сообщество? Они вступят в группу от своего имени.');
+    if (!r) return;
     toast('🏛 Оживление запущено'+(r.op_id?` · операция #${r.op_id}`:''));
   } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -996,11 +1035,13 @@ function giftsTransferStart() {
   gtLoadSaved();
 }
 
-async function gtLoadSaved() {
+async function gtLoadSaved(more) {
+  if (!more) { GIFT_RECIPS = []; GIFT_RECIPS_TOTAL = 0; }
   try {
-    const d = await api('/api/miniapp/gifts/recipients?limit=' + GIFT_RECIPS_LIMIT);
-    GIFT_RECIPS = listOf(d,'recipients');
-    const gtTotal = totalOf(d, GIFT_RECIPS);
+    const d = await api('/api/miniapp/gifts/recipients?limit=100&offset=' + GIFT_RECIPS.length);
+    GIFT_RECIPS = GIFT_RECIPS.concat(listOf(d,'recipients'));
+    GIFT_RECIPS_TOTAL = Number(totalOf(d, GIFT_RECIPS));
+    const gtTotal = GIFT_RECIPS_TOTAL;
     if (!GIFT_RECIPS.length) { txt('gtSaved',''); return; }
     // `moreBtn` сам печатает «показать ещё · N из M» — число владелец видит,
     // а не догадывается, что список кончился.
@@ -1039,8 +1080,7 @@ async function gtDelSaved(n, el) {
 function gtShowAllSaved() {
   // Передача подарка необратима: выбрать не того получателя из-за того, что
   // нужный не влез в страницу, дороже лишнего запроса.
-  GIFT_RECIPS_LIMIT = 500;
-  gtLoadSaved();
+  gtLoadSaved(true);
 }
 
 function gtPickSaved(n) {

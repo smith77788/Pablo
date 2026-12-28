@@ -184,3 +184,28 @@ async def test_late_old_version_does_not_evict_current_static_version(
         finally:
             release.set()
             await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_first_open_builds_run_at_most_two_threads_at_a_time():
+    """Прод 27.12.2026, 18:19: первое открытие после выкладки — ~80 скриптов
+    разом, каждый в своём потоке. Сборка держит GIL, и цикл событий ждал его в
+    очереди среди десятков потоков: ответы по 3–5,4 с, цикл стоял 2–3,4 с."""
+    from services import miniapp_static_flight as msf
+
+    flight = msf.StaticFlight()
+    lock = threading.Lock()
+    now = {"n": 0, "peak": 0}
+
+    def compute(i):
+        with lock:
+            now["n"] += 1
+            now["peak"] = max(now["peak"], now["n"])
+        time.sleep(0.02)
+        with lock:
+            now["n"] -= 1
+        return i
+
+    got = await asyncio.gather(*(flight.run(("asset", i, 1), compute, i) for i in range(12)))
+    assert got == list(range(12))
+    assert now["peak"] <= msf.MAX_PARALLEL == 2

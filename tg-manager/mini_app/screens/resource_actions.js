@@ -108,7 +108,7 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
   const management = [];
   const removal = [];
   if (kind !== 'bot' || item.is_owned !== false) {
-    management.push(['Добавить в проект', () => addCatalogResourceToProject(kind, id, label)]);
+    management.push(['Добавить в проект', () => addCatalogResourceToProject(kind, id, label, stillCurrent, trigger)]);
   }
   if (['channel', 'group', 'bot'].includes(kind) && /^-?[1-9]\d*$/.test(id)
       && (kind !== 'bot' || item.is_owned === true)) {
@@ -136,7 +136,8 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
     // Подтверждения и обновление карточки остаются в штатных обработчиках.
     if (item.acc_id && (item.role === 'owner' || item.role === 'admin')) {
       management.push(['Подготовить публикацию', () => openChPostModal(id)],
-        ['Изменить название или описание', () => openChanEdit(id)]);
+        ['Изменить название или описание', () => openChanEdit(id)],
+        ['Изменить приветствие', () => openChWelcome([id])]);
     }
     if (Number.isSafeInteger(Number(id)) && item.acc_id) {
       if (item.role === 'owner') {
@@ -151,9 +152,8 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
 }
 
 function openSelectedResourceActions(type, trigger) {
-  const selectors = {account: () => ACC_SEL, bot: () => BOT_SEL, channel: () => CH_SEL};
-  if (!Object.hasOwn(selectors, type)) return;
-  const current = selectors[type];
+  const current = type === 'account' ? () => ACC_SEL : type === 'bot' ? () => BOT_SEL : type === 'channel' ? () => CH_SEL : null;
+  if (!current) return;
   const ids = [...current()];
   const accountScope = type === 'account' ? JSON.stringify(_massSel()) : '';
   const all = type === 'account' && ACC_SEL_ALL_FILTERED;
@@ -185,13 +185,15 @@ function openSelectedResourceActions(type, trigger) {
         ['Поставить тег', guarded(() => runAccTag('add_tag'))],
         ['Снять тег', guarded(() => runAccTag('remove_tag'))], ['Добавить в пул', guarded(runAccPool)],
         ['Проставить пол', guarded(runAccGender)],
+        ['Режим «в сети» выбранным', guarded(() => runAccKeepOnline())],
+        ['Режим «в сети»: флот, пул, проект', guarded(() => pickFleetKeepOnline())],
         ['Перегенерировать отпечаток устройства', guarded(runAccRegenVersions)],
       ]],
       ['Подключение и удаление', [
         ['Снять прокси', guarded(() => runAccMass('detach_proxy'))],
         ['Выйти из всех чатов', guarded(() => runAccMass('leave_all')), danger],
         ['Удалить аккаунты из Infragram', guarded(() => runAccMass('delete')), danger],
-      ]],
+      ].slice(0, exact ? undefined : -1)],
     ];
   } else if (type === 'bot') {
     actions.groups = [['Управление ботами', [
@@ -205,6 +207,7 @@ function openSelectedResourceActions(type, trigger) {
       ['Публикации и настройки', [
         ['Изменить название', guarded(() => openChMass('title'))],
         ['Изменить описание', guarded(() => openChMass('about'))],
+        ['Изменить приветствие', guarded(() => openChWelcome(ids))],
         ...(ids.length === 1 ? [['Изменить @имя', guarded(() => openChMass('username'))]] : []),
         ['Назначить администраторов', guarded(() => runChMass('promote'))],
         ['Настроить автопостинг', guarded(() => openChAutopost(ids))],
@@ -231,6 +234,7 @@ function bindCatalogResourceActions(root, type, items) {
 function prepareResourceCardMenu(buttonId, type, id, stillCurrent = null) {
   const button = document.getElementById(buttonId);
   if (!button) return () => {};
+  button.projectPickerDismiss?.();
   button.hidden = true;
   button.onclick = null;
   const dialog = document.getElementById('resourceActions');
@@ -254,32 +258,12 @@ function prepareResourceCardMenu(buttonId, type, id, stillCurrent = null) {
   };
 }
 
-async function addCatalogResourceToProject(type, id, label) {
-  try {
-    const data = await api('/api/miniapp/networks');
-    const projects = data.networks || [];
-    if (!projects.length) { toast('Сначала создайте проект'); return; }
-    const projectId = await askChoice('Добавить ресурс в проект', projects.map(project => ({
-      value: project.id, label: project.name, sub: '#' + project.id,
-    })));
-    if (projectId == null) return;
-    const project = projects.find(item => item.id === projectId);
-    if (!project) return;
-    const result = await api('/api/miniapp/networks/' + project.id + '/nodes', {
-      method: 'POST', body: JSON.stringify({type, object_id: id, label: Array.from(label).slice(0, 200).join('')}),
-    });
-    toast(result.already_linked ? 'Ресурс уже в проекте' : 'Ресурс добавлен в проект');
-  } catch (error) {
-    toast(errRu(error, 'Не удалось добавить ресурс в проект'));
-  }
-}
-
 function showResourceActions(title, actions, trigger, stillCurrent) {
   const dialog = document.getElementById('resourceActions');
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
-  dialog.cardMenu = trigger?.id === 'acd-resource-menu' ? trigger.id : null;
+  dialog.cardMenu = ['acd-resource-menu', 'bd-resource-menu'].includes(trigger?.id) ? trigger.id : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -417,6 +401,9 @@ async function farmSaveProfile(id) {
       name: v('name'), preset: v('preset'), activity: v('act'),
       topic: v('topic'), ai_prompt: v('prompt'), ai_share: parseInt(v('share') || '50', 10),
       schedule_days: parseInt(v('sched') || '0', 10),
+      purpose: v('purpose') || null, language: v('lang') || 'ru',
+      backup_admin: document.getElementById('farm-p-backup')?.checked || null,
+      base_rev: FARM_PROFILE_EDIT?.id ? FARM_PROFILE_EDIT.rev : undefined,
       templates: v('tpl').split(/\n-{3,}\n/).map(s => s.trim()).filter(Boolean),
     });
   }
@@ -431,8 +418,13 @@ async function farmSaveProfile(id) {
     const opts={editorScope,editorActive,noAuthReplay:true};
     const unconfirmed='Результат не подтверждён. Проверьте профили.';
     if(remove){
-      if(!await askConfirm('Удалить профиль? Ресурсы перейдут на средний пресет без заготовок.')||!editorActive())return;
-      const d=await api('/api/miniapp/farm/profiles/'+id,{method:'DELETE',...opts});
+      const heir=row.querySelector('[data-heir]');
+      if(heir&&!heir.value){
+        heir.hidden=false; heir.focus();
+        return toast('Выберите, какой профиль получат ресурсы, и нажмите 🗑 ещё раз');
+      }
+      if(!await askConfirm(heir?'Удалить профиль? Его ресурсы перейдут на «'+heir.selectedOptions[0].text+'».':'Удалить профиль?')||!editorActive())return;
+      const d=await api('/api/miniapp/farm/profiles/'+id+(heir?'?move_to='+heir.value:''),{method:'DELETE',...opts});
       if(!editorActive())return;
       if(d?.ok!==true)throw Error(unconfirmed);
       row.remove();
@@ -449,12 +441,12 @@ async function farmSaveProfile(id) {
     if(!Number.isSafeInteger(saved)||saved<=0||(previous&&previous!==saved))throw Error(unconfirmed);
     if(body!==values()){
       // Keep new edits, but do not create another profile on the next save.
-      if(!previous) FARM_PROFILE_EDIT=r.profile;
+      FARM_PROFILE_EDIT=r.profile;
     }else{
       FARM_PROFILE_EDIT=null;
       farmRender();
     }
-    toast('Профиль сохранён');
+    toast(r.merged?'Профиль сохранён вместе с правками из другого окна':'Профиль сохранён');
     return r;
   } catch(e){if(editorActive())toast(errRu(e,'Изменение не подтверждено. Проверьте профили.'));}
   finally{delete name.dataset.writing;}

@@ -294,7 +294,7 @@ async def gather(pool, owner_id: int) -> dict:
     return out
 
 
-def _markup():
+def _markup(mentor_on: bool = False):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
     rows = []
     try:
@@ -305,6 +305,9 @@ def _markup():
             rows.append([InlineKeyboardButton(text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))])
     except Exception:
         log.debug("crm_weekly: кнопка CRM недоступна", exc_info=True)
+    if mentor_on:
+        # Совет ИИ-наставника (services/crm_mentor) — выключается здесь же.
+        rows.append([InlineKeyboardButton(text="Без советов ИИ", callback_data="crmplan:mentoroff")])
     rows.append([InlineKeyboardButton(text="Не присылать сводку", callback_data="crmplan:weekoff")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -322,7 +325,15 @@ async def send_due(pool) -> int:
             continue
         if not text:
             continue
-        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup()):
+        tip = None
+        try:
+            from services import crm_mentor
+            tip = await crm_mentor.advice(pool, owner, text)
+        except Exception:
+            log.debug("crm_weekly: совет наставника owner=%s", owner, exc_info=True)
+        if tip:
+            text = text + "\n\n" + tip
+        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup(bool(tip))):
             sent += 1
             continue
         try:

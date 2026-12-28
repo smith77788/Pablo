@@ -79,7 +79,14 @@ BASELINE = {
     'services/mini_app_api.py::a.id, a.session_str, a.first_name, a.phone, a.device_model, ',  # LEAVE: diag
     # МИГРИРОВАНО (шаг №1): _ACC_COLS (9 исполнителей op_worker) → select_all_active(include_ids).
     'services/op_worker.py::a.id, a.session_str, a.first_name, a.phone, a.username, a.de',  # LEAVE: health/scan (диагностика)
-    'services/op_worker.py::a.id, a.owner_id, a.health_state_revision, a.session_str, a.',  # LEAVE: health-check (диагностика; id уже выбраны дверью в params)
+    # Ключ держится ПРОЕКЦИЕЙ, обрезанной до 60 символов, поэтому добавление
+    # колонки в начало запроса переименовывает запись и выглядит как «новая
+    # утечка + мёртвая запись» — ровно это и случилось, когда проверка
+    # здоровья получила `a.owner_id, a.health_state_revision` (скоуп владельца
+    # и ревизия вердикта). Место то же самое, диагностическое; обе его формы
+    # (_HC_COLS и _HC_MIN) на первых 60 символах теперь совпадают, то есть
+    # дают один ключ.
+    'services/op_worker.py::a.id, a.owner_id, a.health_state_revision, a.session_str, a.',  # LEAVE: health-check (диагностика)
     # МИГРИРОВАНО (шаг №1): bulk-исполнители op_worker (9 ANY-мест) → select_all_active(include_ids).
     # МИГРИРОВАНО (шаг №1): strike_engine.mass_report → select_all_active.
 }

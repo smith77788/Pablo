@@ -49,6 +49,8 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
         pytest.fail("new Telegram effect or post attempt")
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[]))
     monkeypatch.setattr(ops, "_maintain", AsyncMock())
+    monkeypatch.setattr(ops.lifecycle, "run_requests", AsyncMock(
+        return_value={"verified": 0, "repaired": 0, "repair_failed": 0}))
     monkeypatch.setattr(ops, "_post_one", deny)
     monkeypatch.setattr(ops.tg, "bot_alive", deny)
     result = asyncio.run(ops.exec_tend(pool, None, 88, 5, {}))
@@ -94,7 +96,7 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     class Pool:
         async def fetch(self, sql, *args):
             assert args[0] == 5
-            if "FROM tg_accounts" in sql:
+            if "FROM tg_accounts" in sql or "FROM rl_revisions" in sql:
                 return []
             if "kind IN ('channel','group')" in sql:
                 return [{"id": 9, "creator_acc_id": 7, "profile_id": None,
@@ -129,6 +131,8 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     monkeypatch.setattr(op_worker, "_is_cancelled", AsyncMock(return_value=False))
     monkeypatch.setattr(op_worker, "cancellable_pause", AsyncMock())
     monkeypatch.setattr(ops, "_maintain", AsyncMock())
+    monkeypatch.setattr(ops.lifecycle, "run_requests", AsyncMock(
+        return_value={"verified": 0, "repaired": 0, "repair_failed": 0}))
     post = AsyncMock(return_value=reason)
     monkeypatch.setattr(ops, "_post_one", post)
     monkeypatch.setattr(ops.tg, "bot_alive", lambda *_: pytest.fail("no real bot action"))

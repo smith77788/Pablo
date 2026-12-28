@@ -9,8 +9,9 @@ from aiohttp import web
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
+        _err, _get_uid, _json_resp, bad_body_response, log,
         read_upload,
     )
     from services.mini_app_integrations import _public_base
@@ -47,7 +48,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if bad is not None:
                 return bad
             log.exception("media_upload uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Файл не загружен.")
         return upload_link(request, res)
 
     async def media_receipt(request: web.Request) -> web.Response:

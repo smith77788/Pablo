@@ -23,7 +23,7 @@ import pytest
 from datetime import datetime, timedelta, timezone
 
 from services import op_params_view as pv
-from tests.miniapp_source import api_function, js_function
+from tests.miniapp_source import api_function, js_function, shared_helpers_js
 
 # ── описание параметров (чистое) ──────────────────────────────────────────────
 
@@ -143,8 +143,16 @@ def test_history_export_speaks_russian():
 def test_card_screen_shows_what_was_launched():
     body = js_function("openOpDetail")
     assert "params_view" in body and "Параметры запуска" in body
-    assert "_opDetLiveHtml(o)" in body
-    # The card delegates both export buttons to the proof-scoped module.
+    # 13.12.2026: время карточка считает сама (отмена пишет finished_at до
+    # завершения исполнителя, и серверный duration_s такую операцию
+    # подписывал бы неверно) — счёт переехал в `_opSnapshotTiming`, а
+    # проверка искала его в теле openOpDetail и перестала видеть живой код.
+    assert "_opDetLiveHtml(o)" in body, "живая часть карточки больше не собирается"
+    assert "_opSnapshotTiming(" in js_function("_opDetLiveHtml"), (
+        "карточка больше не считает время")
+    timing = js_function("_opSnapshotTiming")
+    assert "started_at" in timing and "finished_at" in timing
+    # Обе кнопки выгрузки журнала делегированы модулю со скоупом доказательства.
     assert 'data-journal-csv="all"' in body and 'data-journal-csv="errors"' in body
     assert "_opJournalExports(panel, scope)" in body
     journal_export = js_function("_opJournalExports")
@@ -160,7 +168,8 @@ def test_finished_operation_shows_observed_attempt_window_not_cancel_time():
     names = ("_opSnapshotStamp", "_opSnapshotTiming", "_opDetTime", "_opDetActiveWait",
              "_opNowLine", "_opDuration", "_opClock", "_opLastEventHtml",
              "_opLogNum", "_opDetProgressStates", "_opDetLiveHtml")
-    script = "\n".join(js_function(name) for name in names) + r'''
+    # Время печатает общая дверь `dt` из index.html — берём её настоящий код.
+    script = shared_helpers_js() + "\n".join(js_function(name) for name in names) + r'''
 const assert=require('node:assert/strict');
 const esc=String,num=String;
 const a={id:5,lifecycle:'done',status:'done',
@@ -213,3 +222,29 @@ assert.equal(opSummaryHtml('<b onclick=alert(1)>', 'strike'),
 assert.equal(opSummaryHtml('<b>Данные</b>', 'mass_publish'), '&lt;b&gt;Данные&lt;/b&gt;');
 """
     subprocess.run(["node", "-"], input=js, text=True, check=True)
+
+
+def test_the_csv_and_the_screen_call_an_outcome_the_same():
+    """Выгрузка журнала и экран подписывают итог одними словами.
+
+    У выгрузки CSV был свой набор слов. Совпадал он со словарём журнала
+    действий (`infra_hub.RESULT_RU`) ровно до первой правки одного из двух:
+    владелец сверяет файл с экраном глазами, и «Ошибка» против «Сбой» в двух
+    местах — это вопрос «это одно и то же или разное?».
+    """
+    import re
+    from pathlib import Path
+
+    from services.infra_hub import RESULT_RU
+
+    src = (Path(__file__).resolve().parents[1] / "services"
+           / "mini_app_operations.py").read_text(encoding="utf-8")
+    assert "from services.infra_hub import RESULT_RU" in src, (
+        "выгрузка снова держит свой набор слов для итогов")
+    m = re.search(r"st_ru = \{(.*?)\}\n", src, re.S)
+    assert m, "сборка подписей итогов не найдена"
+    own = set(re.findall(r'"(\w+)":\s*"([^"]+)"', m.group(1)))
+    for code, word in own:
+        if code in RESULT_RU:
+            assert word == RESULT_RU[code], (
+                f"«{code}» подписан «{word}», а в словаре «{RESULT_RU[code]}»")

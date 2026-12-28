@@ -25,7 +25,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import BmCb, DmCb, SelfPromoCb
 from database import db
 from services import account_manager
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 from bot.utils.op_helpers import cancel_kb
 
 log = logging.getLogger(__name__)
@@ -705,7 +705,7 @@ async def cb_sp_history(
     type_map = {"channel_post": "📢", "dm_blast": "📨", "manual": "✍️"}
     lines = []
     for r in runs:
-        ts = r["created_at"].strftime("%d.%m %H:%M")
+        ts = when(r["created_at"])
         icon = type_map.get(r["run_type"], "•")
         name = (r["tpl_title"] or "?")[:22]
         stat = "⏳" if r["status"] == "running" else f"✅{r['sent']} ⚠️{r['failed']}"

@@ -140,3 +140,29 @@ def test_the_run_header_names_the_part_and_the_layout(monkeypatch):
         assert cf.pytest_report_header(None) is None, "без переменной шапки быть не должно"
     finally:
         cf._SHARD_FILES = saved
+
+
+# ── check.yml: части отобранных файлов ──────────────────────────────────────
+
+@pytest.mark.parametrize("count", [0, 1, 180, 181, 877, 5000])
+def test_the_check_parts_cover_the_selection_once(count):
+    files = [f"tests/test_x{i}.py" for i in range(count)]
+    parts = sharding.check_parts(files)
+    assert 1 <= len(parts) <= sharding.CHECK_MAX_PARTS
+    picked = [f for spec in parts for f in sharding.pick(files, spec)]
+    assert sorted(picked) == sorted(files)
+
+
+def test_a_small_change_does_not_take_extra_runners():
+    assert sharding.check_parts(["tests/test_a.py"]) == ["1/1"]
+
+
+def test_an_unfinished_part_is_not_a_green_check():
+    """Итог check обязан краснеть и от обрыва по времени: GitHub помечает
+    такую часть «cancelled», а пропущенная работа считается пройденной."""
+    wf = os.path.join(ROOT, "..", ".github", "workflows", "check.yml")
+    text = open(wf, encoding="utf-8").read()
+    assert "CHECK_PART: ${{ matrix.part }}" in text
+    final = text[text.index("needs: [plan, part]"):]
+    assert "if: always()" in final
+    assert '[ "$PLAN" = success ] && [ "$PARTS" = success ]' in final

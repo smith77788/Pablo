@@ -41,6 +41,7 @@ def test_at_most_two_rows_of_buttons_above_the_list():
 
 @pytest.mark.skipif(not NODE, reason="нужен node")
 @pytest.mark.parametrize("choice,expected", [
+    ("welcome", "openChWelcome"),
     ("imp_ch", "importAllResources:channels"),
     ("imp_gr", "importAllResources:groups"),
     ("refresh", "refreshChannelsMeta"),
@@ -65,6 +66,7 @@ function openRemovedChannels() {{ called.push('openRemovedChannels'); }}
 function chooseChannelCatalogImport() {{ called.push('chooseChannelCatalogImport'); }}
 function openChannelDescriptionPlan() {{ called.push('openChannelDescriptionPlan'); }}
 function exportMyChannels() {{ called.push('exportMyChannels'); }}
+function openChWelcome() {{ called.push('openChWelcome'); }}
 {js_function("chMoreActions")}
 (async () => {{ await chMoreActions(); console.log(JSON.stringify({{called, offered}})); }})();
 """
@@ -72,7 +74,7 @@ function exportMyChannels() {{ called.push('exportMyChannels'); }}
     assert out.returncode == 0, out.stderr
     res = json.loads(out.stdout.strip().splitlines()[-1])
     assert res["called"] == ([expected] if expected else []), res
-    assert res["offered"] == ["imp_ch", "imp_gr", "refresh", "mine", "problems",
+    assert res["offered"] == ["welcome", "imp_ch", "imp_gr", "refresh", "mine", "problems",
                               "removed", "cat_imp", "export", "plan"]
 
 
@@ -92,3 +94,16 @@ def test_direct_catalogue_actions_preserve_route_and_require_current_choice():
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert "# pass 2" in run.stdout, run.stdout
+
+
+def test_catalogue_503_retry_is_distinct_from_empty_on_mobile():
+    if not os.getenv("CI") and (not NODE or not os.getenv("CHROME_BIN")):
+        pytest.skip("нужен Chromium")
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        ["node", "--test", "--test-reporter=tap", "--test-name-pattern=catalogue (503|retry retires)",
+         "deploy/scripts/check_channel_catalog_race_dom.mjs"],
+        cwd=root, text=True, capture_output=True, check=False, timeout=50,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "# pass 4" in run.stdout, run.stdout

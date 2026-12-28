@@ -129,22 +129,28 @@ WHERE owner_id = $1
 GROUP BY currency
 """
 
+# Суммы сделок складываются ПО ВАЛЮТАМ. Один итог по всем валютам сразу —
+# это рубли, сложенные с долларами: красиво и неверно. Заказы строкой выше
+# всегда считались по валютам, а сделки — одним числом: в одном и том же
+# итоге жили две разные правды.
 _DEALS_SQL = """
-SELECT COUNT(*) AS n, COALESCE(SUM(value), 0) AS total
+SELECT COALESCE(NULLIF(currency, ''), 'RUB') AS currency,
+       COUNT(*) AS n, COALESCE(SUM(value), 0) AS total
 FROM crm_deals
 WHERE owner_id = $1 AND stage = 'won'
   AND updated_at >= now() - make_interval(days => $2)
+GROUP BY 1
 """
 
 
 async def _money(pool, uid: int, days: int) -> dict | None:
     out: dict = {"orders": 0, "by_currency": {}, "prev_by_currency": {},
-                 "deals_won": 0, "deals_value": 0.0}
+                 "deals_won": 0, "deals_by_currency": {}}
     ok = False
     # Заказы и сделки — два независимых запроса: разом, не подряд.
-    rows, row = await asyncio.gather(
+    rows, deal_rows = await asyncio.gather(
         pool.fetch(_ORDERS_SQL, uid, days),
-        pool.fetchrow(_DEALS_SQL, uid, days),
+        pool.fetch(_DEALS_SQL, uid, days),
         return_exceptions=True,
     )
     if isinstance(rows, BaseException):
@@ -156,13 +162,14 @@ async def _money(pool, uid: int, days: int) -> dict | None:
             out["by_currency"][cur] = int(r["cur"] or 0)
             out["prev_by_currency"][cur] = int(r["prev"] or 0)
             out["orders"] += int(r["n"] or 0)
-    if isinstance(row, BaseException):
-        log.warning("итоги: не удалось посчитать сделки", exc_info=row)
+    if isinstance(deal_rows, BaseException):
+        log.warning("итоги: не удалось посчитать сделки", exc_info=deal_rows)
     else:
         ok = True
-        if row:
-            out["deals_won"] = int(row["n"] or 0)
-            out["deals_value"] = float(row["total"] or 0)
+        for r in deal_rows or []:
+            cur = str(r["currency"] or "RUB").upper()
+            out["deals_by_currency"][cur] = float(r["total"] or 0)
+            out["deals_won"] += int(r["n"] or 0)
     return out if ok else None
 
 
@@ -269,7 +276,15 @@ def fmt_money(money: dict | None) -> str:
         val = fmt_num(round(cents / 100))
         parts.append(f"{val} {sign}" if len(sign) > 1 else f"{sign}{val}")
     if money.get("deals_won"):
-        parts.append(f"сделки: {fmt_num(money.get('deals_value') or 0)}")
+        # Каждая валюта сделок — своя строка: складывать их между собой нельзя.
+        won = [(cur, val) for cur, val in
+               sorted((money.get("deals_by_currency") or {}).items(), key=lambda kv: -kv[1])
+               if val]
+        if won:
+            parts.append("сделки: " + " · ".join(
+                f"{fmt_num(round(val))} {_CUR_SIGN.get(cur, cur)}" for cur, val in won))
+        else:
+            parts.append(f"сделки: {fmt_num(money['deals_won'])} выигранных")
     return " · ".join(parts) if parts else "0"
 
 

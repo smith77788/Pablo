@@ -57,8 +57,10 @@ def test_build_system_prompt_reflects_settings_and_real_prices():
     assert "https://t.me/x" in sp                    # каналы
     assert "Телефон" in sp                           # поля заказа
     assert "не обещай сроки" in sp                   # гардрейлы
-    # НЕ раскрывает, что это бот
-    assert "РЕАЛЬН" in sp.upper()
+    # Решение владельца 23.12.2026: себя за человека не выдаёт, на искренний
+    # вопрос «вы бот?» честно отвечает (tests/test_sales_speaks_like_a_person.py).
+    assert "ответь честно, что ты ИИ-помощник" in sp
+    assert "Не называй себя человеком" in sp
 
 
 def test_build_prompt_hides_prices_when_disabled():
@@ -444,8 +446,8 @@ def test_split_reply_and_typing_delay():
             "Второй абзац тоже с содержанием.\n\nТретий абзац.\n\nЧетвёртый абзац.")
     assert len(long) > 160
     assert len(bsp.split_reply(long, 2)) == 2
-    assert 0.8 <= bsp.typing_delay("x") <= 4.0
-    assert bsp.typing_delay("y" * 500) == 4.0
+    assert 0.5 <= bsp.typing_delay("x") <= 2.0
+    assert bsp.typing_delay("y" * 500) == 2.0
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
@@ -478,11 +480,17 @@ def test_order_items_and_handoff_silence_postgres():
                 items = json.loads(items)
             assert items and items[0]["name"] == "Эспрессо" and items[0]["qty"] == 2
             assert o["total_cents"] == 999 * 2 and o["status"] == "confirmed"
-            # хендофф → следующий ход бот молчит (оператор ведёт)
+            # хендофф → пока человек не ответил, менеджер говорит сам, а сообщение
+            # уходит и человеку; человек ответил → менеджер молчит
             r = await bsp.handle_incoming(pool, 556000, 800888, 71, "хочу возврат")
             assert r["handoff"] and not r.get("silent")
-            r2 = await bsp.handle_incoming(pool, 556000, 800888, 71, "ну и как?")
-            assert r2.get("silent") and r2.get("reply") is None
+            # «спасибо» отвечается шаблоном без ИИ (в тестах ИИ нет)
+            r2 = await bsp.handle_incoming(pool, 556000, 800888, 71, "спасибо")
+            assert not r2.get("silent") and r2.get("reply") and r2.get("forward_to_staff")
+            from services import sales_desk
+            await sales_desk.on_staff_reply(pool, 556000, 71, "Сейчас разберёмся", 800888)
+            r3 = await bsp.handle_incoming(pool, 556000, 800888, 71, "ну и как?")
+            assert r3.get("silent") and r3.get("reply") is None
             await _cl()
         finally:
             await pool.close()
@@ -527,10 +535,24 @@ def test_wave_a_settings_and_followup_postgres():
             async def _fake_gen(persona, products, dialog, text, faqs=None,
                                 examples=None, delivery=None, promos=None):
                 return "ок"
+            # Лимит считает сообщения клиента за минуту, а не время от нашего
+            # ответа: при 30 в минуту второе сообщение подряд отвечается.
+            bsp._client_msgs.clear()
             with patch.object(bsp, "generate_reply", _fake_gen):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT, "привет", name="П")
                 r2 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "ещё", name="П")
-            assert r2.get("throttled") is True and r2.get("silent") is True
+                assert not r2.get("throttled") and r2.get("reply") == "ок"
+                # Лимит 1 в минуту: третье сообщение за минуту — сверх, но не пропадает.
+                await bsp.update_persona(pool, pid, OWN, rate_limit_per_min=1)
+                bsp._client_msgs.clear()
+                await bsp.handle_incoming(pool, BOT, OWN, CHAT, "раз", name="П")
+                r3 = await bsp.handle_incoming(pool, BOT, OWN, CHAT, "два", name="П")
+            assert r3.get("throttled") is True and r3.get("silent") is True
+            hist = await pool.fetchval(
+                "SELECT history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+                BOT, CHAT)
+            hist = json.loads(hist) if isinstance(hist, str) else hist
+            assert hist[-1] == {"role": "user", "content": "два"}, "придержанное — в истории"
 
             # фоллоуап: диалог «замолчал» → попадает в выборку, один раз
             await pool.execute(
@@ -590,7 +612,8 @@ def test_faq_examples_postgres():
                 seen["faqs_n"] = len(faqs or [])
                 seen["ex_n"] = len(examples or [])
                 return "ок"
-            with patch.object(bsp, "generate_reply", _spy):
+            from services import ai_gateway
+            with patch.object(ai_gateway, "local_model_available", return_value=True), patch.object(bsp, "generate_reply", _spy):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT,
                                           "подскажите про доставку? и как оплатить?", name="П")
             assert "1-3 дня" in (seen.get("faq_hint") or "")
@@ -649,9 +672,9 @@ def test_delivery_promo_postgres():
                     pool, BOT, OWN, CHAT, "ул. Ленина, 5, кв. 3", name="П")
                 assert r.get("order_confirmed") and "Адрес: ул. Ленина, 5" in r["order_summary"]
             o = (await bsp.list_orders(pool, OWN, bot_id=BOT))[0]
-            # 2×1000 = 2000, скидка 10% = 200, итог 1800
+            # 2×1000 = 2000, скидка 10% = 200, доставка курьером 500 — итог 2300
             assert o["discount_cents"] == 200, o["discount_cents"]
-            assert o["total_cents"] == 1800 and o["promo_code"] == "SALE10"
+            assert o["total_cents"] == 2300 and o["promo_code"] == "SALE10"
             assert o["status"] == "confirmed"
             assert await bsp.delete_delivery(pool, dlv["id"], OWN) is True
             assert await bsp.delete_promo(pool, promo["id"], OWN) is True
@@ -698,6 +721,14 @@ def test_stats_and_sandbox_postgres():
             assert stats["revenue_cents"] == 2000
             assert stats["conversion_pct"] == 100.0
             assert stats["avg_order_cents"] == 2000
+            # Валюта заказа — валюта персоны, а она заводится в ОСНОВНОЙ валюте
+            # владельца (owner_currency.DEFAULT_MAIN), а не в USD: жёсткое
+            # «USD» в ожидании делало тест верным только на пустой настройке.
+            cur = (await bsp.get_persona(pool, pid))["currency"]
+            assert stats["revenue_by_currency"] == [
+                {"currency": cur, "orders": 1,
+                 "revenue_cents": 2000, "avg_order_cents": 2000}]
+            assert stats["revenue_currency"] == cur
 
             # песочница: тот же путь генерации, история с клиента, без записи в БД
             await bsp.add_faq(pool, pid, OWN, "Доставка?", "1-3 дня", keywords="доставка")
@@ -738,25 +769,57 @@ def test_auto_responder_human_delivery_and_silence():
 
 def test_diagnose_no_providers(monkeypatch):
     import asyncio
-    from services import ai_providers
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [])
-    r = asyncio.new_event_loop().run_until_complete(
-        bsp.diagnose_generation({"name": "A"}, []))
-    assert r["ok"] is False and r["providers"] == []
-    assert "провайдер" in r["error"].lower()
+    from services import ai_gateway, ai_providers
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+    def forbidden(*a, **k):
+        raise AssertionError("private diagnostic must not discover providers")
+    monkeypatch.setattr(ai_providers, "configured_providers", forbidden)
+    monkeypatch.setattr(ai_gateway, "chat", forbidden)
+    r = asyncio.run(bsp.diagnose_generation({"name": "A"}, []))
+    assert r["ok"] is False and r["providers"] == [] and r["privacy_blocked"]
+    assert "Локальная модель" in r["error"]
 
 
-def test_diagnose_reports_provider_error(monkeypatch):
+def test_diagnose_does_not_probe_configured_external_provider(monkeypatch):
     import asyncio
-    from services import ai_providers
-    fake = ai_providers.AiProvider(name="openai", api_key="k",
-                                   base_url="http://x", models=["m"])
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [fake])
-    r = asyncio.new_event_loop().run_until_complete(
-        bsp.diagnose_generation({"name": "A"}, []))
-    # openai не установлен в тест-среде ИЛИ вызов упадёт — в любом случае error непустой,
-    # провайдер виден в списке (на неудаче provider=None — успеха не было)
-    assert r["ok"] is False and "openai" in r["providers"] and r["error"]
+    from services import ai_gateway, ai_providers
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+    def forbidden(*a, **k):
+        raise AssertionError("private diagnostic must not call external gateway")
+    monkeypatch.setattr(ai_providers, "configured_providers", forbidden)
+    monkeypatch.setattr(ai_gateway, "chat", forbidden)
+    r = asyncio.run(bsp.diagnose_generation({"name": "Private fixture"}, [{"name": "secret"}]))
+    assert r["ok"] is False and r["providers"] == [] and r["privacy_blocked"]
+
+
+def test_seller_bot_asks_the_model_when_the_owner_allows(monkeypatch):
+    """Решение владельца 27.12 «Пускать ИИ снова»: бот-продавец снова зовёт
+    модель шлюза с перепиской, а не отвечает заготовкой без попытки."""
+    import asyncio
+    from services import ai_gateway
+    seen = {}
+
+    async def chat(messages, **kw):
+        seen.update(kw, messages=messages)
+        return ai_gateway.AiReply(text="Маргарита 450 ₽, привезём за час.", provider="groq",
+                                  model="m", providers=["groq"])
+    monkeypatch.setattr(ai_gateway, "chat", chat)
+    assert ai_gateway.dialog_ai_allowed() is True
+    r = asyncio.run(bsp.diagnose_generation({"name": "A"}, []))
+    assert r["ok"] is True and r["provider"] == "groq"
+    assert seen["local_only"] is False and seen["task"] == ai_gateway.TASK_CUSTOMER
+
+
+def test_seller_bot_without_keys_names_where_to_set_them(monkeypatch):
+    import asyncio
+    from services import ai_gateway
+
+    async def chat(messages, **kw):
+        return ai_gateway.AiReply(providers=[])
+    monkeypatch.setattr(ai_gateway, "chat", chat)
+    r = asyncio.run(bsp.diagnose_generation({"name": "A"}, []))
+    assert r["ok"] is False and not r.get("privacy_blocked")
+    assert "ИИ платформы" in r["error"]
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
@@ -776,6 +839,8 @@ def test_действия_модели_кладут_заказ_и_зовут_о�
     async def _fake(persona, messages):
         return next(replies), {"providers": ["x"], "provider": "x", "model": "m",
                                "errors": [], "latency_ms": 1}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _fake)
 
     async def go():
@@ -801,8 +866,9 @@ def test_действия_модели_кладут_заказ_и_зовут_о�
             r2 = await bsp.handle_incoming(pool, bot, own, 90, "дайте кого-нибудь постарше, бот не понимает")
             assert r2["handoff"] and r2["operator"]["username"] == "@op"
             assert r2.get("handoff_by") == "model", "словами клиента не ловится — позвала модель"
-            r3 = await bsp.handle_incoming(pool, bot, own, 90, "ау")
-            assert r3.get("silent")
+            r3 = await bsp.handle_incoming(pool, bot, own, 90, "спасибо")
+            assert not r3.get("silent") and r3.get("forward_to_staff"), \
+                "пока человек не ответил, менеджер не молчит, а сообщение идёт и человеку"
             await _cl()
         finally:
             await pool.close()

@@ -201,7 +201,7 @@ async function openVaultDialogInfo(cid) {
     const i = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info'));
     if (!current()) return;
     if (String(VAULT_CHAT) === String(cid)) VAULT_INFO = i;
-    const dt = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
+    const when = s => dt(s, '', '—');
     const cell = (v, l) => `<div class="vinfo-c"><div class="vinfo-v">${v}</div><div class="vinfo-l">${l}</div></div>`;
     const media = (i.media_by_type || []).map(m => `${esc(m.label)} ${m.count}`).join(' · ');
     const ct = i.contact;
@@ -225,9 +225,9 @@ async function openVaultDialogInfo(cid) {
         ${cell(num(i.last_7d), 'за 7 дней')}${cell(num(i.last_30d), 'за 30 дней')}
       </div>
       <div class="vinfo-rows">
-        <div><span>Начало диалога</span><b>${dt(i.first_date)}</b></div>
-        <div><span>Последнее сообщение</span><b>${dt(i.last_date)}</b></div>
-        <div><span>Последний ваш ответ</span><b>${dt(i.last_out)}</b></div>
+        <div><span>Начало диалога</span><b>${when(i.first_date)}</b></div>
+        <div><span>Последнее сообщение</span><b>${when(i.last_date)}</b></div>
+        <div><span>Последний ваш ответ</span><b>${when(i.last_out)}</b></div>
         ${i.deleted_by_peer ? `<div><span>Удалено собеседником</span><b>${i.deleted_by_peer}</b></div>` : ''}
         ${i.edited ? `<div><span>Изменено</span><b>${i.edited}</b></div>` : ''}
         ${media ? `<div><span>Вложения</span><b>${media}</b></div>` : ''}
@@ -245,7 +245,7 @@ async function openVaultDialogInfo(cid) {
       <textarea id="vaultNote" class="inp" rows="2" style="margin:0" placeholder="Что важно помнить про этого человека">${esc(i.note || '')}</textarea>
       <button class="btn btn-s" style="width:100%;margin-top:6px;font-size:var(--fs-sm)" onclick="saveVaultNote(${cid})">Сохранить заметку</button>`}
       ${i.peer_username ? `<a class="btn btn-s" style="display:block;width:100%;margin-top:10px;font-size:var(--fs-sm);text-align:center;text-decoration:none" href="https://t.me/${esc(i.peer_username)}" target="_blank">✈️ Открыть в Telegram</a>` : ''}
-      <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + dt(i.waiting_since) : 'Ответа не ждёт'}</div>`;
+      <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + when(i.waiting_since) : 'Ответа не ждёт'}</div>`;
     request.ready = true;
   } catch (e) { if (current()) box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
 }
@@ -487,6 +487,17 @@ async function openVaultChat(chatId) {
   await reloadVaultChat();
 }
 
+// Хвост запроса среза. Срезы «только медиа/удалённые/изменённые» —
+// булевы (`media_only=1`), а направление у сервера принимает ЗНАЧЕНИЕ
+// (`direction=in|out`): собранный одной формулой `f+'=1'` он дал бы
+// `in=1`, то есть параметр, которого ручка не знает, и срез молча
+// показывал бы всё подряд.
+function vaultFilterQS() {
+  if (VAULT_FILTER === 'all') return '';
+  if (VAULT_FILTER === 'in' || VAULT_FILTER === 'out') return 'direction=' + VAULT_FILTER;
+  return VAULT_FILTER + '=1';
+}
+
 function setVaultFilter(f) {
   VAULT_FILTER = f;
   document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === f));
@@ -507,7 +518,7 @@ async function reloadVaultChat() {
   const body = document.getElementById('vchatBody');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const qs = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1') : '';
+    const qs = vaultFilterQS() ? ('?' + vaultFilterQS()) : '';
     const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+qs));
     if (request !== _vaultHistory || !vaultViewCurrent(view)) return;
     const msgs = d.messages || [];
@@ -539,7 +550,7 @@ async function loadOlderVaultMessages() {
   const request = _vaultOlder = {};
   more.innerHTML = 'Загружаю…';
   try {
-    const base = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1&') : '?';
+    const base = vaultFilterQS() ? ('?' + vaultFilterQS() + '&') : '?';
     const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+base+'offset='+VAULT_CHAT_OFFSET));
     if (history !== _vaultHistory || !vaultViewCurrent(view)) return;
     const msgs = d.messages || [];

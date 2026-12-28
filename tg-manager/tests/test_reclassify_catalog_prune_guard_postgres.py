@@ -50,6 +50,11 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                     INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type,access_hash,is_admin,is_creator,members_count)
                     VALUES($1,$2,$3,'fixture card','channel',1,$4,$4,12)
                 """,uid,account,entity,has_rights)
+            # Общая база части прогона: другие тесты оставляют свои ожидающие операции
+            # (например, business_bot_connect нового аккаунта). При slot_cap=1 воркер
+            # взял бы их вместо нашей — гасим чужие хвосты до запуска.
+            await pool.execute(
+                "UPDATE operation_queue SET status='cancelled' WHERE status='pending'")
             op_id = await pool.fetchval("""
                 INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,done_items)
                 VALUES($1,'reclassify_channels','pending',$2::jsonb,2,0) RETURNING id

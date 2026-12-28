@@ -26,8 +26,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты Telegram-облака на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _cloud_safe_name, _content_disposition, _err,
+        _BAD_BODY, _cloud_safe_name, _content_disposition, _err,
         _get_uid, _is_admin, _json_resp, _list_limit, _list_offset, log,
         read_upload, read_upload_text, bad_body_response,
     )
@@ -60,9 +61,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 # файла, иначе пользователь ждёт загрузку ради отказа в конце.
                 'max_upload_bytes': tg_cloud.MAX_FILE_BYTES,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_status")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние облака.")
 
     async def cloud_list(request: web.Request) -> web.Response:
         """Список файлов владельца (манифест + здоровье избыточности, без содержимого)."""
@@ -102,9 +104,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                'target_replicas': tg_cloud.REPLICAS,
                                'page': {'limit': lim, 'offset': off,
                                         'has_more': off + len(files) < total}})
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_list")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список файлов.")
 
     async def cloud_heal(request: web.Request) -> web.Response:
         """Восстановить избыточность файла (долить реплики на уцелевших хранителях)
@@ -121,9 +124,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("файл не найден", 404)
             res = await tg_cloud.heal_file(pool, uid, fid)
             return _json_resp(res)
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_heal")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось починить хранилище.")
 
     async def cloud_upload(request: web.Request) -> web.Response:
         """Загрузить файл в облако.
@@ -211,7 +215,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("cloud_upload")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Файл не загружен.")
 
     async def cloud_download(request: web.Request) -> web.Response:
         """Скачать файл: собираем куски, расшифровываем, отдаём как поток байт."""
@@ -244,9 +248,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 })
         except FileNotFoundError:
             return _err("файл не найден", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_download")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Файл не скачан.")
 
     async def cloud_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -259,9 +264,10 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import tg_cloud
             ok = await tg_cloud.delete_file(pool, uid, fid)
             return _json_resp({'deleted': bool(ok)})
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Файл не удалён.")
 
     async def cloud_set_paid(request: web.Request) -> web.Response:
         """Выдать/снять платный доступ к облаку другому пользователю. Только
@@ -280,9 +286,10 @@ def setup_routes(app: web.Application, pool) -> None:
             q = await tg_cloud.set_paid(pool, target, bool(d.get('paid', True)),
                                         limit_bytes=(int(lim) if lim else None))
             return _json_resp({'quota': q})
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_set_paid")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось изменить тариф.")
 
     app.router.add_get("/api/miniapp/cloud/status", cloud_status)
     app.router.add_get("/api/miniapp/cloud/files", cloud_list)

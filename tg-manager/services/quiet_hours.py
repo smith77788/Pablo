@@ -84,7 +84,7 @@ def tz_or_default(name: Optional[str]) -> ZoneInfo:
 
 def valid_tz(name: Optional[str]) -> Optional[str]:
     """Имя пояса, если такой есть, иначе None (чужое значение не пишем)."""
-    name = (name or "").strip()
+    name = name.strip() if isinstance(name, str) else ""
     if not name or len(name) > 64:
         return None
     try:
@@ -119,10 +119,33 @@ async def save(pool, uid: int, enabled: bool, start: int, end: int,
         raise ValueError("quiet hours must be 0..23")
     await pool.execute(
         "INSERT INTO notification_settings(user_id, quiet_enabled, quiet_start, "
-        "quiet_end, tz) VALUES($1,$2,$3,$4,COALESCE($5,'Europe/Moscow')) "
+        "quiet_end, tz, tz_auto) VALUES($1,$2,$3,$4,COALESCE($5,'Europe/Moscow'),$5 IS NULL) "
         "ON CONFLICT(user_id) DO UPDATE SET quiet_enabled=$2, quiet_start=$3, "
-        "quiet_end=$4, tz=COALESCE($5, notification_settings.tz), updated_at=now()",
+        "quiet_end=$4, tz=COALESCE($5, notification_settings.tz), "
+        # Пояс из Настроек — выбор человека: пояс устройства его больше не
+        # перезапишет (note_device_zone ниже).
+        "tz_auto=CASE WHEN $5 IS NULL THEN notification_settings.tz_auto ELSE FALSE END, "
+        "updated_at=now()",
         uid, bool(enabled), int(start), int(end), valid_tz(tz))
+
+
+async def note_device_zone(pool, uid: int, name: Optional[str]) -> bool:
+    """Пояс устройства из мини-аппа — пояс владельца, пока он не выбрал свой.
+
+    Без этого пояс оставался московским у всех, кто не нажимал «Сохранить» в
+    Настройках: тихие часы, сводки и время в боте шли на час-три мимо. Выбор
+    в Настройках (save выше) снимает tz_auto, и устройство его не трогает.
+    → True, если пояс записан.
+    """
+    tz = valid_tz(name)
+    if not tz:
+        return False
+    row = await pool.fetchrow(
+        "INSERT INTO notification_settings(user_id, tz) VALUES($1, $2) "
+        "ON CONFLICT(user_id) DO UPDATE SET tz=EXCLUDED.tz, updated_at=now() "
+        "WHERE notification_settings.tz_auto AND notification_settings.tz <> EXCLUDED.tz "
+        "RETURNING tz", int(uid), tz)
+    return row is not None
 
 
 async def _settings(pool, uid: int):
@@ -302,8 +325,7 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
         window = window_label(o["quiet_start"] if o["quiet_start"] is not None else 23,
                               o["quiet_end"] if o["quiet_end"] is not None else 8)
         try:
-            await bot.send_message(uid, build_digest(rows, window, daily=daily),
-                                   parse_mode="HTML")
+            await _send_digest(pool, bot, uid, rows, window, daily=daily)
         except Exception as exc:
             from database.db import _notify_failure_is_permanent
             if not _notify_failure_is_permanent(exc):
@@ -317,6 +339,43 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
                 uid, now_utc)
         sent += 1
     return sent
+
+
+def split_by_topic(rows: list, chosen=None) -> list[tuple[str, list]]:
+    """Сводку — по темам уведомлений: (вид, строки) в порядке тем. ЧИСТАЯ.
+
+    Вид, который владелец оставил в общей ленте (`chosen` без него), остаётся
+    одной общей частью с ключом "" — она уходит в личку, как раньше."""
+    from services import notify_topics as T
+    parts: dict[str, list] = {}
+    for r in rows:
+        cat = T.category_for(r["pref"])
+        if chosen is not None and cat not in chosen:
+            cat = ""
+        parts.setdefault(cat, []).append(r)
+    order = [""] + list(T.CATEGORIES)
+    return [(k, parts[k]) for k in order if k in parts]
+
+
+async def _send_digest(pool, bot, uid: int, rows: list, window: str, *, daily: bool) -> None:
+    """Темы выключены — одна сводка, как раньше. Включены — своя сводка в каждую тему:
+    ночные лиды ждут в «Торговле», ночные сбои — в «Сбоях».
+
+    Сбой на одной из частей поднимается: пачка не отмечается, следующий обход
+    повторит всю сводку (уже доставленные части придут второй раз — дешевле,
+    чем потерять ночные уведомления)."""
+    from services import notify_topics as T
+    settings = await T.load_settings(pool, uid)
+    if not settings:
+        await T.send(pool, bot, uid, "digest", build_digest(rows, window, daily=daily),
+                     parse_mode="HTML")
+        return
+    for cat, part in split_by_topic(rows, settings.get("categories")):
+        # Часть "" — виды, оставленные в общей ленте: в личку без темы.
+        target = (T.Target(chat_id=int(uid)) if not cat else
+                  await T.target_for(pool, bot, uid, "digest", topic=cat, settings=settings))
+        await T.send(pool, bot, uid, "digest", build_digest(part, window, daily=daily),
+                     parse_mode="HTML", target=target)
 
 
 async def _morning_report_carries(pool, uid: int, now_utc: dt.datetime) -> bool:

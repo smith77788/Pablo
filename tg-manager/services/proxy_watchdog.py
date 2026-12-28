@@ -256,6 +256,8 @@ async def _notify(pool, bot, owner_id: int, proxy_id: int, text: str) -> bool:
         await _db.notify_if_enabled(
             pool, bot, owner_id, "op_complete", text,
             dedup_key=f"proxy_dead:{proxy_id}",
+            # Тумблер — «Операции», но мёртвый прокси — сбой: тема «Сбои и защита».
+            topic="alerts",
         )
         return True
     except Exception:

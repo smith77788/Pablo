@@ -28,7 +28,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import AdIntelCb, BmCb
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when_y
 
 log = logging.getLogger(__name__)
 from bot.utils.owner_error import owner_error  # noqa: E402
@@ -376,7 +376,7 @@ async def cb_adi_placement_detail(
     qs = r["quality_score"]
     niches_str = ", ".join(r["niches"]) if r["niches"] else "не определены"
     last_ad = r["last_ad_seen_at"].strftime("%d.%m.%Y") if r["last_ad_seen_at"] else "нет данных"
-    scanned = r["last_scanned_at"].strftime("%d.%m.%Y %H:%M") if r["last_scanned_at"] else "?"
+    scanned = when_y(r["last_scanned_at"]) if r["last_scanned_at"] else "?"
 
     text = (
         f"📺 <b>{html.escape(r['channel_title'] or r['channel_username'])}</b>\n"

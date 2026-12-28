@@ -115,6 +115,10 @@ function tplInsertVariants() {
 
 // ── Чат архива: быстрые ответы над полем ответа ─────────────────────────────
 let _vqTpl = null, _vqToken = null, _vqRequest = null;
+// Сколько шаблонов у владельца ВСЕГО: запрос берёт первые 100, и подпись
+// «Все · 100» на 240 шаблонах было бы неправдой — часть выбрать нельзя,
+// и экран об этом молчал.
+let _vqTotal = 0;
 
 async function vaultQuickReplies() {
   const box = document.getElementById('vchatQuick');
@@ -127,8 +131,23 @@ async function vaultQuickReplies() {
   if (!_vqTpl) {
     const request = _vqRequest = {};
     let templates;
-    try { templates = (await api('/api/miniapp/templates?limit=100')).templates || []; }
-    catch (_) { templates = []; }
+    try {
+      const r = await api('/api/miniapp/templates?limit=100');
+      templates = (r && r.templates) || [];
+      _vqTotal = Number(r && r.total);
+      if (!Number.isFinite(_vqTotal)) _vqTotal = templates.length;
+    }
+    catch (e) {
+      // Пустой список при сбое читается как «шаблонов нет», и владелец заводит
+      // их заново (тот же разбор, что в crm_inbox.js). Набор НЕ кэшируем —
+      // следующее открытие чата попробует снова.
+      if (!vaultDraftKey(view) || request !== _vqRequest ||
+          box !== document.getElementById('vchatQuick')) return;
+      box.innerHTML = '<p class="hint" role="status">⚠️ Быстрые ответы не загрузились: '
+        + esc(errRu(e, 'ответ не пришёл'))
+        + ' <button class="btn btn-s" onclick="vaultQuickReplies()">Повторить</button></p>';
+      return;
+    }
     if (!vaultDraftKey(view) || request !== _vqRequest) return;
     _vqTpl = templates;
   }
@@ -138,7 +157,7 @@ async function vaultQuickReplies() {
     return '<span class="preset-chip" role="button" tabindex="0" onclick="vaultUseTpl(' + k + ')">⚡ ' +
       esc(t.name || 'Шаблон') + '</span>';
   }).join('') +
-    (all.length > head.length ? '<span class="preset-chip" role="button" tabindex="0" onclick="vaultPickTpl()">📝 Все · ' + all.length + '</span>' : '') +
+    (all.length > head.length ? '<span class="preset-chip" role="button" tabindex="0" onclick="vaultPickTpl()">📝 Все · ' + tplCapLabel(all.length, _vqTotal) + '</span>' : '') +
     '<span class="preset-chip" role="button" tabindex="0" onclick="vaultSaveTpl()">💾 В шаблоны</span>';
 }
 
@@ -171,7 +190,7 @@ async function vaultUseTpl(k) {
 }
 async function vaultPickTpl() {
   const view = _vaultChatView, list = _vqTpl;
-  const k = await tplPickFrom(list);
+  const k = await tplPickFrom(list, _vqTotal);
   if (k >= 0 && _vqTpl === list && vaultDraftKey(view)) vaultUseTpl(k);
 }
 async function vaultSaveTpl() {
@@ -185,8 +204,20 @@ async function vaultSaveTpl() {
 
 // Общие для «Входящих» и чата архива: выбрать шаблон из всего списка (индекс
 // или -1) и сохранить написанный ответ как шаблон (true — сохранён).
-async function tplPickFrom(list) {
-  const id = await askChoice('⚡ Быстрый ответ', (list || []).map(function (t) {
+// Подпись «сколько из скольких»: ровное число, пока всё поместилось.
+function tplCapLabel(shown, total) {
+  const n = Number(total);
+  return (Number.isFinite(n) && n > shown) ? (shown + ' из ' + n) : String(shown);
+}
+async function tplPickFrom(list, total) {
+  const rows = list || [];
+  const n = Number(total);
+  // Заголовок честно говорит, что список обрезан: иначе владелец ищет в нём
+  // шаблон, которого в ответе не было, и заводит дубликат.
+  const head = (Number.isFinite(n) && n > rows.length)
+    ? '⚡ Быстрый ответ · первые ' + rows.length + ' из ' + n
+    : '⚡ Быстрый ответ';
+  const id = await askChoice(head, (list || []).map(function (t) {
     return {value: t.id, label: t.name || 'Шаблон', sub: String((t.template && t.template.text) || '').slice(0, 80)};
   }));
   return (list || []).findIndex(function (t) { return t.id === id; });

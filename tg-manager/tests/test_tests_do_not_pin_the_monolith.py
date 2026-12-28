@@ -37,7 +37,12 @@ TESTS = ROOT / "tests"
 # переведён на `api_source()` и `api_function("proxies")`.
 # 13.12.2026: `test_bot_start_rhythm` переведён на api_source/miniapp_html
 # (больше не пинит монолит); их осталось 13 — CEILING не менялся.
-CEILING = 13
+# 14.12.2026, слияние круга 28 с канонной веткой: 13 -> 12. Круг 28 перевёл
+# `test_server_errors_are_russian` на `api_source()` (прежняя форма искала
+# `_INTERNAL_ERROR` прямо в `services/mini_app_api.py` и ослепла бы при первом
+# же выносе ручки), и долг уменьшился сам — потолок опускается тем же
+# коммитом, иначе он перестанет сторожить рост.
+CEILING = 12
 
 # Имя файла КАК ЛИТЕРАЛ — в любом виде, которым его собирают в путь:
 # `"services/mini_app_api.py"`, `ROOT / "services" / "mini_app_api.py"`,

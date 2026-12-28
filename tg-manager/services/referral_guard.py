@@ -16,7 +16,8 @@
 БОНУС, а не доступ к продукту.
 
 Порог — env `REFERRAL_MIN_ACCOUNT_AGE_DAYS` (по умолчанию 30). 0 — проверка
-выключена (вернуть прежнее поведение). Функции чистые: тестируются напрямую.
+выключена (вернуть прежнее поведение). Функции чистые: тестируются напрямую
+(кроме accept, которая записывает приглашение).
 """
 from __future__ import annotations
 
@@ -79,3 +80,20 @@ def bonus_allowed(user_id: int, now: datetime | None = None,
                   min_days: int | None = None) -> bool:
     """Можно ли выдать реферальный бонус/зачёт этому аккаунту. ЧИСТАЯ."""
     return not is_fresh_account(user_id, now, min_days)
+
+
+async def accept(pool, referrer_id: int | None, uid: int, bot) -> None:
+    """Записать приглашение нового человека и выдать ему приветственный бонус.
+
+    Свежему аккаунту бонус (дни подписки) не выдаём — это главный сигнал фермы,
+    набивающей бонусы с пачки новых аккаунтов. Обычный триал при этом не трогаем.
+    """
+    from database import db
+
+    if not referrer_id or referrer_id == uid:
+        return
+    recorded = await db.record_platform_referral(pool, referrer_id, uid)
+    if recorded and bonus_allowed(uid):
+        await db.give_welcome_bonus(pool, uid, bot)
+    elif recorded:
+        log.info("referral: приветственный бонус пропущен — свежий аккаунт uid=%s", uid)

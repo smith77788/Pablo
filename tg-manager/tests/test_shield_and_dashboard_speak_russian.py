@@ -86,7 +86,8 @@ def test_unknown_interval_is_kept_in_the_list():
 
 
 def test_choice_is_remembered_and_used():
-    assert "_shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval()))" in SHIELD
+    assert ("_shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval(), "
+            "_SH_MON_DEFAULT))") in SHIELD
     assert "saveFormPrefs('shield_monitor', { interval_min: interval })" in _fn(SHIELD, "shMonToggle")
 
 

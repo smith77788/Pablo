@@ -36,6 +36,11 @@ class GeoDestinationBusy(RuntimeError):
 
 
 async def lock_geo_launch_destination(conn, owner_id, plan_id, confirmed=None):
+    # Отмену плана могла записать другая вкладка уже после проверки статуса
+    # в ручке запуска: здесь, под общим замком, она видна наверняка.
+    if await conn.fetchval("SELECT status='cancelled' FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
+                           int(plan_id), owner_id):
+        raise GeoDestinationUnavailable("План отменён. Соберите и подтвердите новый.")
     destination = await geo_destination(conn, owner_id, int(plan_id))
     active = destination["active_id"] if destination else None
     if confirmed is not None and confirmed != (str(active) if active is not None else ""):

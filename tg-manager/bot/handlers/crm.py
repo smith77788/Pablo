@@ -28,6 +28,7 @@ from bot.utils.op_helpers import safe_answer, terminal_kb
 
 from bot.utils.fmt import num_ru  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -626,29 +627,6 @@ async def cb_act_deal(
 
 
 @router.callback_query(
-    AutoCb.filter(F.action == "act_webhook"), AddAutoRule.choosing_action
-)
-async def cb_act_webhook(
-    callback: CallbackQuery, callback_data: AutoCb, state: FSMContext
-) -> None:
-    """Action: send webhook POST. action_value = URL."""
-    await safe_answer(callback)
-    await state.update_data(action_type="webhook")
-    await state.set_state(AddAutoRule.waiting_action_value)
-    data = await state.get_data()
-    bot_id = data.get("bot_id", callback_data.bot_id)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="❌ Отмена", callback_data=AutoCb(action="menu", bot_id=bot_id))
-    await callback.message.edit_text(
-        f"⚙️ Действие: <b>{ACTION_LABELS['webhook']}</b>\n\n"
-        "<b>Шаг 3/3</b> — Введите URL для POST-запроса\n"
-        "(например: https://example.com/webhook):",
-        parse_mode="HTML",
-        reply_markup=kb.as_markup(),
-    )
-
-
-@router.callback_query(
     AutoCb.filter(F.action == "act_funnel"), AddAutoRule.choosing_action
 )
 async def cb_act_funnel(
@@ -1021,7 +999,7 @@ async def cb_deal_view(
     if activities:
         lines.append("\n<b>Активность:</b>")
         for act in activities:
-            ts = act["created_at"].strftime("%d.%m %H:%M")
+            ts = _at(act["created_at"])
             lines.append(f"  [{ts}] {html.escape((act['note'] or '')[:80])}")
 
     await callback.message.edit_text(
@@ -1071,7 +1049,7 @@ async def cb_deal_move(
     if activities:
         lines.append("\n<b>Активность:</b>")
         for act in activities:
-            ts = act["created_at"].strftime("%d.%m %H:%M")
+            ts = _at(act["created_at"])
             lines.append(f"  [{ts}] {html.escape((act['note'] or '')[:80])}")
 
     await callback.message.edit_text(

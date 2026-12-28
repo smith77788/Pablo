@@ -8,8 +8,8 @@
 случайные шаблоны реакций).
 
 Композиция существующих модулей:
-  • spintax_ai.complete — генерация реплики по контексту с каскадом провайдеров:
-    Claude Opus (ключ/ambient) → бесплатный fallback Groq/OpenRouter/Gemini;
+  • generate_reply_detailed — приватная генерация закрыта до подтверждения
+    безопасного локального пути; автоматические ходы не выполняются;
   • account_manager (_make_client / send / join) — чтение и отправка флотом;
   • op_worker.try_claim_account — атомарный захват сессии (без AUTH_KEY_DUPLICATED);
   • fleet_governor / geo_tempo — человеческий темп, тишина под давлением;
@@ -17,7 +17,7 @@
   • persona_engine (опц.) — характер аккаунта для устойчивого стиля.
 
 Слои: ЧИСТОЕ ядро (plan_turn / build_dialogue_prompt / sanitize_reply) —
-юнит-тестируемо; generate_reply — LLM; фоновый loop run() — как ghost_engine.
+юнит-тестируемо; generate_reply — закрытая граница; фоновый loop run().
 
 Режимы (mode):
   • seed   — флот общается ТОЛЬКО между собой по темам (оживить тихий чат);
@@ -27,11 +27,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import random
 import re
 from services import account_status as _acc_status
+from services import outcome_codes as _oc
 from services.ai_providers import normalize_models
 
 log = logging.getLogger(__name__)
@@ -354,16 +356,15 @@ def sanitize_reply(text: str, max_len: int = MAX_REPLY_LEN) -> str:
 
 # ── LLM-генерация реплики ────────────────────────────────────────────────────
 
+def private_generation_block_reason() -> str:
+    """No verified local-only, authorized automatic dialogue generator is registered."""
+    return ("Локальная модель для автоматической переписки не подтверждена; "
+            "внешняя передача запрещена. Автоматические ходы недоступны.")
+
+
 async def generate_reply(persona_desc: str, recent: list[dict], target: dict | None,
                          topics: str, mode: str) -> str | None:
-    """Сгенерировать осмысленную реплику по контексту. None — если LLM недоступен
-    или ответ пустой/не прошёл очистку (лучше пропустить ход, чем слать мусор:
-    осмысленность важнее активности).
-
-    Каскад: сначала Claude (ключ/ambient), затем ФИКСИРОВАННАЯ Groq-модель
-    действующую текстовую модель Groq, затем прочие
-    OpenAI-совместимые провайдеры (OpenRouter/Gemini) через spintax_ai. Так
-    разогрев работает даже без ключа Anthropic — достаточно бесплатного Groq."""
+    """Приватная автоматическая переписка недоступна без безопасного локального пути."""
     text, _ = await generate_reply_detailed(persona_desc, recent, target, topics, mode)
     return text
 
@@ -373,94 +374,16 @@ async def generate_reply_detailed(persona_desc: str, recent: list[dict],
                                   mode: str, *, lang: str | None = None,
                                   reply_len: str | None = None,
                                   engine: dict | None = None) -> tuple[str | None, str]:
-    """То же самое, но вместе с ПРИЧИНОЙ, если реплики нет.
+    """Mixed dialogue and persona memory must never be routed to external models.
 
-    `engine` — «мотор» персоны: {provider, model, temperature, owner_id}. Если
-    владелец выбрал персоне модель, она идёт ПЕРВОЙ через единый шлюз (учёт
-    расхода на владельца, паузы лимитов), а общий каскад — в запас.
-
-    Зачем отдельная функция. Каскад провайдеров глотал ошибки каждого: ключ
-    неверный, квота кончилась, провайдер не отвечает — снаружи всё это
-    выглядело одинаково («реплики нет»), и разогрев молчал без объяснений. А
-    действия у владельца разные: неверный ключ надо менять, перегрузку —
-    переждать. Возвращаем (текст|None, причина по-русски); причина пустая,
-    когда текст есть.
-
-    Контракт `generate_reply` не меняется: она тонкая обёртка над этой.
+    No verified local automatic dialogue path exists. Do not build a prompt,
+    discover providers, use an external fallback, or invent a substitute reply.
     """
-    errors: list[str] = []
-    try:
-        from services import ai_claude, spintax_ai
-        from services.ai_providers import configured_providers
-        # Нет ни Claude, ни настроенных провайдеров → писать нечем.
-        if not (ai_claude.enabled() or configured_providers()):
-            return None, _no_text_reason()
-        system, user = build_dialogue_prompt(persona_desc, recent, target, topics, mode,
-                                             lang=lang, reply_len=reply_len)
-        raw = None
-        eng = engine or {}
-        # 0) Модель, выбранная персоне владельцем.
-        if eng.get("provider"):
-            from services import ai_gateway
-            r = await ai_gateway.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                task=ai_gateway.TASK_CUSTOMER, owner_id=eng.get("owner_id"),
-                max_tokens=300, temperature=float(eng.get("temperature") or 0.9),
-                prefer_provider=str(eng["provider"]), prefer_model=str(eng.get("model") or ""))
-            raw = r.text
-            if not raw and r.errors:
-                errors.append("Модель персоны: " + "; ".join(r.errors)[:160])
-        # 1) Claude Opus — предпочтительный путь.
-        if not (raw and raw.strip()) and ai_claude.enabled():
-            try:
-                raw = await ai_claude.complete(system, user, timeout=60.0)
-            except Exception as e:
-                raw = None
-                errors.append(f"Claude: {e}")
-        # 2) Groq на зафиксированной llama-3.3-70b.
-        if not (raw and raw.strip()):
-            raw, _err = await _groq_complete_detailed(system, user)
-            if _err:
-                errors.append(f"Groq: {_err}")
-        # 3) Остальные провайдеры (OpenRouter/Gemini) — общий каскад spintax_ai.
-        if not (raw and raw.strip()):
-            try:
-                raw = await spintax_ai.complete(system, user)
-            except Exception as e:
-                raw = None
-                errors.append(f"Остальные провайдеры: {e}")
-        clean = sanitize_reply(raw or "", REPLY_LEN_MAX.get(
-            (reply_len or "short").lower(), MAX_REPLY_LEN)) or None
-        if clean:
-            return clean, ""
-        if errors:
-            return None, "Провайдеры ответили ошибкой — " + "; ".join(errors)[:200]
-        if raw and raw.strip():
-            # Текст был, но очистка его забраковала: самораскрытие ИИ или мусор.
-            return None, "Ответ модели не прошёл очистку — ход пропущен"
-        return None, _no_text_reason()
-    except Exception as e:
-        log.debug("chat_warmup.generate_reply failed: %s", e)
-        return None, f"Генерация сорвалась: {e}"
+    return None, private_generation_block_reason()
 
 
 def _no_text_reason() -> str:
-    """Почему реплики нет: совсем нечем писать или модель не ответила сейчас."""
-    try:
-        from services import ai_claude
-        from services.ai_providers import configured_providers
-
-        if ai_claude.enabled() or configured_providers():
-            return ("Модель не вернула текст — ход пропущен "
-                    "(обычно временно: перегрузка или таймаут провайдера)")
-    except Exception:
-        return "Текст не сгенерирован: генератор ответов недоступен"
-    # Запись журнала читают и владелец, и администратор платформы, а роль в
-    # момент записи неизвестна. Поэтому текст честен для обоих: ЧЬЯ это
-    # настройка и где она лежит. «Задайте ключ в админ-меню» было тупиком для
-    # владельца — такого меню у него нет.
-    return ("Не задан ни один ключ ИИ — флот вступил в чат, но писать ему нечем. "
-            "Ключи ИИ задаёт администратор платформы: в боте /admin → «🤖 AI-ключи»")
+    return private_generation_block_reason()
 
 
 async def _groq_complete(system: str, user: str, timeout: float = 45.0) -> str | None:
@@ -703,6 +626,47 @@ async def _touch(pool, sid: int, speaker: int, last_seen_msg: int, sent: bool) -
 _LOG_TEXT_MAX = 500
 
 
+#: Записи хода, пока его играет `play_turn`; вне него — None, и `_log` пишет
+#: только свой журнал, как раньше.
+_TURN: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "chat_warmup_turn", default=None)
+
+
+def _default_code(status: str, reason: str) -> str:
+    """Код хода без явной метки: удача — ok, сбой — по тексту ошибки Telegram."""
+    if status == "ok":
+        return _oc.OK
+    if status == "error":
+        return _oc.classify_message(reason)
+    return _oc.NOTHING_TO_SAY
+
+
+def turn_summary(entries: list[dict]) -> dict:
+    """Итог хода по его записям: удача, если хоть что-то ушло в чат; иначе
+    последний сбой; иначе последний пропуск. Статус — слово журнала операций
+    (ok / skip / error), код — из outcome_codes."""
+    if not entries:
+        return {"status": "skip", "code": _oc.NOTHING_TO_SAY, "reason": "",
+                "account_id": None, "kind": "turn"}
+    oks = [e for e in entries if e["status"] == "ok"]
+    errs = [e for e in entries if e["status"] == "error"]
+    pick = (oks or errs or entries)[-1]
+    status = {"ok": "ok", "error": "error"}.get(pick["status"], "skip")
+    return {"status": status, "code": pick["code"], "reason": pick["reason"],
+            "account_id": pick["account_id"], "kind": pick["kind"]}
+
+
+async def play_turn(pool, session: dict) -> dict:
+    """Сыграть один ход сессии и вернуть его итог (status, code, reason,
+    account_id, kind). Журнал сессии пишется как раньше."""
+    token = _TURN.set([])
+    try:
+        await _process_session(pool, session)
+        return turn_summary(_TURN.get() or [])
+    finally:
+        _TURN.reset(token)
+
+
 def _excerpt(sender, text) -> str:
     """«Кому отвечали» одной строкой: имя и начало сообщения."""
     # .strip() ДО подстановки: имя из одних пробелов давало в журнале
@@ -714,14 +678,23 @@ def _excerpt(sender, text) -> str:
 
 async def _log(pool, session: dict, status: str, reason: str = "", *,
                account_id: int | None = None, kind: str = "turn",
-               text: str = "", reply_to: str = "", actions: int = 1) -> None:
+               text: str = "", reply_to: str = "", actions: int = 1,
+               code: str | None = None) -> None:
     """Записать ход в журнал. Никогда не бросает: журнал не имеет права сорвать ход.
+
+    `code` — код итога хода из services/outcome_codes (S1). Ход, сыгранный через
+    `play_turn`, отдаёт его наверх: очередь операций пишет его в operation_log.
 
     Подряд идущие пропуски с одной причиной не плодят строки — у последней
     растёт `repeats` и обновляется `created_at`. Сессия, которая сутки не может
     войти в чат, иначе написала бы тысячи одинаковых строк, а владельцу нужно
     одно: что мешает прямо сейчас и давно ли.
     """
+    _turn = _TURN.get()
+    if _turn is not None:
+        _turn.append({"status": status, "reason": (reason or "")[:300],
+                      "account_id": int(account_id) if account_id else None,
+                      "kind": kind, "code": code or _default_code(status, reason)})
     try:
         sid = int(session["id"])
         owner_id = int(session["owner_id"])
@@ -1073,7 +1046,7 @@ async def diagnose(pool, owner_id: int, session: dict) -> dict:
     Владельцу, у которого разогрев «активен, а флот молчит», ответ нужен в ту
     секунду, когда он открыл экран, — и все данные для него уже лежат в базе:
     статус аккаунта, пауза Telegram, карантин по здоровью, захват под операцию,
-    наличие ключа ИИ. Проверяем ровно те условия, по которым ход отказывается
+    доступность приватной генерации. Проверяем условия, по которым ход отказывается
     говорить, и в том же порядке.
 
     Возвращает {"ready": N, "accounts": [{label, ok, reason}], "global": [причины]}.
@@ -1115,16 +1088,8 @@ async def diagnose(pool, owner_id: int, session: dict) -> dict:
             if not out["ready"]:
                 out["global"].append(
                     "Ни один аккаунт сессии сейчас не может сделать ход")
-        try:
-            from services import ai_claude
-            from services.ai_providers import configured_providers
-
-            if not (ai_claude.enabled() or configured_providers()):
-                out["global"].append(
-                    "Не задан ни один ключ ИИ: разогрев пишет только тексты, "
-                    "которые сочиняет модель")
-        except Exception:
-            log.debug("chat_warmup.diagnose: статус ИИ недоступен", exc_info=True)
+        if session.get("status", "active") == "active":
+            out["global"].append(private_generation_block_reason())
     except Exception as exc:
         log.debug("chat_warmup.diagnose: %s", exc)
     return out
@@ -1165,7 +1130,7 @@ async def _note_write_forbidden(pool, session: dict, account_id, exc) -> None:
         pool, session, "error",
         f"Чат не даёт этому аккаунту писать — выведен из разогрева "
         f"на {_NO_WRITE_HOURS} ч ({str(exc)[:120]})",
-        account_id=account_id, kind=_NO_WRITE_KIND)
+        account_id=account_id, kind=_NO_WRITE_KIND, code=_oc.WRITE_FORBIDDEN)
 
 
 async def _skip(pool, session: dict, reason: str, *, status: str = "skipped",
@@ -1466,15 +1431,21 @@ async def _persona_desc(pool, account_id: int) -> str:
         return _fallback_persona(account_id)
 
 
-async def _process_session(pool, session: dict) -> None:
-    from services import account_manager
+async def preflight(pool, session: dict) -> tuple[bool, set[int]]:
+    """Проверки хода без Telegram: есть ли флот, автостоп, часы работы, суточные
+    лимиты. Ход, которому не время, не открывает сессию Telegram и не берёт
+    аккаунт в аренду; пропуск пишется в журнал сессии и откладывает её.
+
+    Возвращает (можно ли делать ход, аккаунты, исчерпавшие свой суточный
+    лимит). Её же зовёт диспетчер очереди, чтобы не ставить пустых операций.
+    """
     sid = int(session["id"])
     owner_id = int(session["owner_id"])
     account_ids = [int(a) for a in (session.get("account_ids") or [])]
-    mode = valid_mode(session.get("mode"))
     if not account_ids:
-        await _skip(pool, session, "В сессии не выбрано ни одного аккаунта флота")
-        return
+        await _skip(pool, session, "В сессии не выбрано ни одного аккаунта флота",
+                    code=_oc.NO_SPEAKER)
+        return False, set()
     # НАСТРОЙКИ ВЛАДЕЛЬЦА — ДО любого обращения к флоту: автостоп, часы работы,
     # лимиты на сутки. Ход, которому не время, не должен открывать сессию
     # Telegram и брать аккаунт в аренду.
@@ -1485,14 +1456,15 @@ async def _process_session(pool, session: dict) -> None:
         await pool.execute(
             "UPDATE chat_warmup_sessions SET status='stopped', updated_at=NOW() "
             "WHERE id=$1 AND status='active'", sid)
-        await _skip(pool, session, _stop)
-        return
+        await _skip(pool, session, _stop, code=_oc.SESSION_STOPPED)
+        return False, set()
     if session.get("active_from") is not None and session.get("active_to") is not None:
         if not in_work_hours(session, _now, await _owner_tz(pool, owner_id)):
             await _skip(pool, session,
                         f"Вне часов работы ({int(session['active_from']):02d}:00–"
-                        f"{int(session['active_to']):02d}:00 по вашему поясу) — ждём")
-            return
+                        f"{int(session['active_to']):02d}:00 по вашему поясу) — ждём",
+                        code=_oc.NOT_DUE)
+            return False, set()
     _daily = int(session.get("daily_limit") or 0)
     _per_acc = int(session.get("per_account_daily") or 0)
     _capped: set[int] = set()
@@ -1501,15 +1473,35 @@ async def _process_session(pool, session: dict) -> None:
         if _daily and _total >= _daily:
             await _skip(pool, session,
                         f"Лимит на сутки исчерпан: {_total} из {_daily} реплик — "
-                        "продолжим, когда сутки сдвинутся")
-            return
+                        "продолжим, когда сутки сдвинутся", code=_oc.NOT_DUE)
+            return False, set()
         if _per_acc:
             _capped = {a for a, n in _by_acc.items() if n >= _per_acc}
             if all(int(a) in _capped for a in account_ids):
                 await _skip(pool, session,
                             f"Каждый аккаунт сессии уже написал {_per_acc} реплик за сутки "
-                            "(лимит на аккаунт) — ждём")
-                return
+                            "(лимит на аккаунт) — ждём", code=_oc.NOT_DUE)
+                return False, set()
+    # Все режимы этой сессии допускают ИИ-реплики и не имеют отдельной
+    # разрешённой безмодельной задачи. Не подменяем заблокированный ход реакцией.
+    reason = private_generation_block_reason()
+    if reason:
+        await _skip(pool, session, reason, code=_oc.NOTHING_TO_SAY)
+        return False, set()
+    return True, _capped
+
+
+async def _process_session(pool, session: dict) -> None:
+    from services import account_manager
+    sid = int(session["id"])
+    owner_id = int(session["owner_id"])
+    account_ids = [int(a) for a in (session.get("account_ids") or [])]
+    mode = valid_mode(session.get("mode"))
+    _ready, _capped = await preflight(pool, session)
+    if not _ready:
+        return
+    from datetime import datetime as _dt, timezone as _tz
+    _now = _dt.now(_tz.utc)
     # ГОТОВНОСТЬ ФЛОТА — ОДНИМ ЗАПРОСОМ, ДО ВЫБОРА ГОВОРЯЩЕГО. Бюджет попыток
     # короткий (_MAX_SPEAKER_TRIES), а флот у владельца бывает в полсотни
     # аккаунтов, почти все из которых заняты операциями. Случайные шесть
@@ -1546,7 +1538,7 @@ async def _process_session(pool, session: dict) -> None:
             if not _queue:
                 await _skip(pool, session,
                             f"Все персоны сессии сейчас спят по своему времени "
-                            f"({len(_sleeping)}) — ждём утра")
+                            f"({len(_sleeping)}) — ждём утра", code=_oc.NOT_DUE)
                 return
     if not _queue:
         # Причина у каждого своя, и действия у владельца разные: «перезалейте
@@ -1559,7 +1551,7 @@ async def _process_session(pool, session: dict) -> None:
                           for k, v in sorted(_groups.items(), key=lambda kv: -kv[1]))
         await _skip(pool, session,
                     f"Ни один из {len(account_ids)} аккаунтов сессии говорить "
-                    f"не может ({_list})")
+                    f"не может ({_list})", code=_oc.NO_SPEAKER)
         return
 
     # ПЕРЕБОР, А НЕ ОДИН ШАНС. Раньше ход брал РОВНО ОДИН аккаунт, и если тот
@@ -1607,7 +1599,7 @@ async def _process_session(pool, session: dict) -> None:
                     __import__("datetime").datetime.now(__import__("datetime").timezone.utc)):
                 await _skip(pool, session,
                             "Темп снижен: губернатор флота или ночь в регионе аккаунта",
-                            account_id=_cand)
+                            account_id=_cand, code=_oc.NOT_DUE)
                 return
 
         # Атомарный захват — одна сессия не коннектится диалогом И операцией/прогревом.
@@ -1631,7 +1623,8 @@ async def _process_session(pool, session: dict) -> None:
             _counts[w] = _counts.get(w, 0) + 1
         _detail = ", ".join(f"{k}: {v}" for k, v in sorted(_counts.items())) or "нет кандидатов"
         await _skip(pool, session,
-                    f"Ни один из {_tried} аккаунтов не может сделать ход ({_detail})")
+                    f"Ни один из {_tried} аккаунтов не может сделать ход ({_detail})",
+                    code=_oc.NO_SPEAKER)
         return
     op_worker = op_worker_mod
 
@@ -1655,7 +1648,7 @@ async def _process_session(pool, session: dict) -> None:
             await _skip(pool, session,
                         "Не удалось войти в чат: проверьте ссылку и доступ "
                         "(закрытый чат, бан аккаунта, неверный адрес)",
-                        status="error", account_id=speaker)
+                        status="error", account_id=speaker, code=_oc.CHAT_UNREACHABLE)
             return
         raw = await asyncio.wait_for(client.get_messages(entity, limit=CONTEXT_WINDOW), timeout=_TG_TIMEOUT)
         recent = [_msg_to_dict(m, own_tg) for m in reversed(list(raw))]  # старые → новые
@@ -1671,7 +1664,7 @@ async def _process_session(pool, session: dict) -> None:
         if not plan:
             await _skip(pool, session,
                         "Новых сообщений в чате нет — ждём участников",
-                        account_id=speaker)
+                        account_id=speaker, code=_oc.NOTHING_TO_SAY)
             return
 
         # К кому обратился человек. Ответ другого аккаунта на вопрос, заданный
@@ -1689,7 +1682,7 @@ async def _process_session(pool, session: dict) -> None:
                 await _set_addressed(pool, sid, _addr)
                 await _skip(pool, session,
                             f"Человек ответил аккаунту #{_addr} — ход отдан ему",
-                            account_id=speaker)
+                            account_id=speaker, code=_oc.NOT_DUE)
                 return
             _to_you = bool(_addr) and _addr == speaker
             if _prev:
@@ -1848,7 +1841,7 @@ async def _process_session(pool, session: dict) -> None:
         if _flood_s > 0:
             await _log(pool, session, "error",
                        f"Telegram попросил паузу: {max(1, _flood_s // 60)} мин",
-                       account_id=speaker)
+                       account_id=speaker, code=_oc.FLOOD_WAIT)
         elif _is_write_forbidden(e):
             await _note_write_forbidden(pool, session, speaker, e)
         else:
@@ -1878,6 +1871,52 @@ def _due(session: dict, now) -> bool:
     return gap >= random.uniform(lo, hi)
 
 
+def via_queue() -> bool:
+    """Ходы ставятся в очередь операций (S1)? Рубильник CHAT_WARMUP_VIA_QUEUE,
+    по умолчанию включён (23.12: список прячет плановые ходы, сводная строка
+    прогрева показывает их по сессиям); «0», «false», «no» или «off»
+    возвращают старый цикл."""
+    from config import env_text
+    return env_text("CHAT_WARMUP_VIA_QUEUE", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+async def _live_turn(pool, owner_id: int, sid: int) -> bool:
+    """Есть ли у сессии ход в очереди или в работе — второй не ставим."""
+    from services import op_status
+    return bool(await pool.fetchval(
+        "SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='chat_warmup' "
+        "AND status = ANY($2::text[]) AND params->>'session_id' = $3 LIMIT 1",
+        int(owner_id), sorted(op_status.IN_FLIGHT), str(int(sid))))
+
+
+async def enqueue_turn(pool, session: dict) -> int | None:
+    """Поставить ход созревшей сессии в очередь операций.
+
+    Проверки без Telegram (`preflight`) — здесь, до постановки: ход, которому
+    не время, пишет пропуск в журнал сессии и операции не заводит (жалоба на
+    ферму: «пустые операции, которые ничего не делают»). Ход плановый
+    (`scheduled`): владельцу о нём не пишут, как о такте фермы.
+    """
+    from services import operation_bus
+    sid, owner_id = int(session["id"]), int(session["owner_id"])
+    if await _live_turn(pool, owner_id, sid):
+        return None
+    ready, _capped = await preflight(pool, session)
+    if not ready:
+        return None
+    try:
+        op_id = await operation_bus.submit(
+            pool, owner_id, "chat_warmup", {"session_id": sid, "scheduled": True},
+            label=f"Прогрев в чате: {str(session.get('chat_ref') or sid)[:80]}")
+    except Exception as e:
+        log.warning("chat_warmup: ход сессии %s не поставлен в очередь: %s", sid, e)
+        return None
+    # Следующая постановка — по интенсивности, а не на следующем такте цикла:
+    # ход ещё ждёт исполнителя, а живая операция и так не даст поставить второй.
+    await _defer(pool, sid)
+    return op_id
+
+
 async def run(pool, bot=None) -> None:
     """Фоновый цикл разогрева чатов. Регистрируется в main как ghost_engine.run.
 
@@ -1897,7 +1936,10 @@ async def run(pool, bot=None) -> None:
                 if not _due(s, now):
                     continue
                 try:
-                    await _process_session(pool, s)
+                    if via_queue():
+                        await enqueue_turn(pool, s)
+                        continue
+                    await play_turn(pool, s)
                 except Exception as e:
                     log.debug("chat_warmup session %s error: %s", s.get("id"), e)
                 await asyncio.sleep(random.uniform(1.5, 4.0))  # разнос ходов между сессиями

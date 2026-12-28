@@ -37,13 +37,14 @@ def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты прокси на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        PROXY_IMPORT_BATCH, _INTERNAL_ERROR, _apply_proxy_moves,
+        PROXY_IMPORT_BATCH, _apply_proxy_moves,
         _check_all_proxies_core, _collect_valid_proxies, _csv_resp, _err,
         _get_uid, _json_resp, _owner_ru, _proxy_display_host,
         _explicit_scheme_urls, _reject_proxy_reason,
         _list_limit, _list_offset, _page_meta,
-        _safe_count, _safe_fetch, _safe_fetchrow, _safe_fetchval, log,
+        _safe_count, _safe_fetch, _safe_fetchrow, log,
         normalize_proxy_input, parse_proxy_type, proxy_input_has_scheme,
     )
     from services.security import validate_integer, validate_string
@@ -66,9 +67,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Единая реализация ротации (эффект+транзакция) — общая с ботом.
             result = await proxy_rotation.apply_rotation(pool, uid, acc_ids, pool_ids_in)
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
             log.exception("rotate_proxies uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxies(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -91,6 +92,30 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import list_sort
         _order = list_sort.order_by("proxies", request.query.get("sort"),
                                     request.query.get("dir"))
+        # Срез — на СЕРВЕРЕ. Экран пула резал загруженную страницу у себя, и
+        # у владельца с парком больше страницы вкладка «🔴 Мёртвые» показывала
+        # мёртвых только среди загруженных: остальные оставались невидимыми,
+        # пока вручную не догрузишь весь парк. Полоска «Мёртвые» в командном
+        # центре ведёт сюда же и обещает именно срез.
+        _STATE_SQL = {
+            "alive": " AND is_alive IS TRUE",
+            "dead": " AND is_alive IS FALSE",
+            "unchecked": " AND is_alive IS NULL",
+            "backup": " AND COALESCE(is_backup, FALSE) IS TRUE",
+        }
+        state = (request.query.get("state") or "").strip().lower()
+        if state not in _STATE_SQL:
+            state = ""
+        # В самих запросах стоит «WHERE owner_id=$1{...}», а переменная несёт
+        # ТОЛЬКО условие среза: сужение по владельцу обязано быть видно в
+        # тексте запроса — и человеку, и храповику
+        # tests/test_proxy_selection_is_owner_scoped.py, который читает
+        # постоянные части f-строки и за именем переменной сужения не видит.
+        _state = _STATE_SQL.get(state, "")
+        # Запасной запрос идёт без колонки is_backup (лаг миграции) — там
+        # срез по резерву невозможен, и честнее отдать парк целиком, чем
+        # выдать пустоту за «резервных нет».
+        _state_nb = "" if state == "backup" else _STATE_SQL.get(state, "")
         # is_backup может ещё не примениться (лаг миграции) — тогда селект с колонкой
         # упадёт; фолбэк без неё, чтобы список прокси НИКОГДА не ломался.
         # acc_count — сколько аккаунтов сидит на прокси. Без него мёртвый прокси
@@ -107,13 +132,13 @@ def setup_routes(app: web.Application, pool) -> None:
                           latency_avg_ms AS latency_ms,
                           (SELECT COUNT(*) FROM tg_accounts a
                             WHERE a.owner_id=$1 AND a.proxy_id=user_proxies.id) AS acc_count
-                   FROM user_proxies WHERE owner_id=$1
+                   FROM user_proxies WHERE owner_id=$1{_state}
                    ORDER BY {_order}, id LIMIT $2 OFFSET $3""", uid, limit, offset)
         except Exception:
             rows = await _safe_fetch(pool,
-                """SELECT id, label, proxy_url, proxy_type, is_active, is_alive, last_check, created_at
-                   FROM user_proxies WHERE owner_id=$1
-                   ORDER BY created_at DESC, id LIMIT $2 OFFSET $3""", uid, limit, offset)
+                f"""SELECT id, label, proxy_url, proxy_type, is_active, is_alive, last_check, created_at
+                    FROM user_proxies WHERE owner_id=$1{_state_nb}
+                    ORDER BY created_at DESC, id LIMIT $2 OFFSET $3""", uid, limit, offset)
             rows = [dict(r, is_backup=False, acc_count=0, latency_ms=None) for r in rows]
         # proxy_url хранится зашифрованным. Расшифровываем для показа — но
         # МАСКИРУЕМ логин и пароль: экран печатает только хост (везде стоит
@@ -190,8 +215,13 @@ def setup_routes(app: web.Application, pool) -> None:
         # Счётчики — по ВСЕМУ парку, а не по странице: иначе плитки на экране
         # пула утверждали бы то, чего не проверяли.
         total = await _safe_count(
+            pool, f"SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1{_state}", uid)
+        # Плитки экрана считают ВЕСЬ парк и при срезе тоже: «живых 3 из 500»
+        # — это ответ, а «живых 3 из 3» — тавтология. Поэтому counts.total
+        # остаётся числом всего парка, а total — числом в текущем срезе.
+        park_total = total if not state else await _safe_count(
             pool, "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid)
-        counts = {"total": total}
+        counts = {"total": park_total}
         try:
             agg = await pool.fetchrow(
                 """SELECT COUNT(*) FILTER (WHERE is_alive IS TRUE)  AS alive,
@@ -212,9 +242,56 @@ def setup_routes(app: web.Application, pool) -> None:
             # Колонок могло не быть (лаг миграции) — тогда отдаём только total,
             # а фронт честно подпишет плитки «Показано», а не «Всего».
             log.warning("proxies uid=%d: агрегат недоступен: %s", uid, exc)
+        # Масштаб массовых действий экрана — отдельным запросом, потому что
+        # он считает НЕ прокси, а то, над чем операция реально работает.
+        # Раньше кнопка «Переселить с мёртвых» носила число МЁРТВЫХ ПРОКСИ, а
+        # переселяет она АККАУНТЫ, и только те, что сидят на прокси с
+        # подтверждённым стриком отказов: при одном мёртвом прокси с десятью
+        # аккаунтами кнопка обещала «1», при десяти мёртвых запасных без
+        # единого аккаунта — «10» и не делала ничего. Чистка мёртвых точно так
+        # же не трогает назначенные, а подпись называла всех мёртвых.
+        try:
+            from services.resource_selector import PROXY_DEAD_STREAK
+
+            scale = await pool.fetchrow(
+                """SELECT
+                     (SELECT COUNT(*) FROM user_proxies up
+                       WHERE up.owner_id=$1 AND up.is_alive IS FALSE
+                         AND NOT EXISTS (SELECT 1 FROM tg_accounts a
+                                         WHERE a.owner_id=$1 AND a.proxy_id=up.id)
+                     ) AS dead_free,
+                     (SELECT COUNT(*) FROM user_proxies up
+                       WHERE up.owner_id=$1 AND up.is_alive IS FALSE
+                         AND EXISTS (SELECT 1 FROM tg_accounts a
+                                     WHERE a.owner_id=$1 AND a.proxy_id=up.id)
+                     ) AS dead_assigned,
+                     (SELECT COUNT(*) FROM tg_accounts a
+                        JOIN user_proxies p ON p.id = a.proxy_id
+                       WHERE a.owner_id=$1 AND a.is_active
+                         AND p.is_alive IS FALSE
+                         AND COALESCE(p.consecutive_failures,0) >= $2
+                     ) AS evacuable,
+                     (SELECT COUNT(*) FROM tg_accounts a
+                       WHERE a.owner_id=$1 AND a.is_active
+                         AND NOT COALESCE(a.in_operation, FALSE)
+                     ) AS rotatable,
+                     (SELECT COUNT(*) FROM user_proxies up
+                       WHERE up.owner_id=$1 AND up.is_active
+                         AND up.is_alive IS NOT FALSE
+                     ) AS pool_live
+                """, uid, PROXY_DEAD_STREAK)
+            if scale:
+                counts.update({k: int(scale[k] or 0) for k in (
+                    "dead_free", "dead_assigned", "evacuable",
+                    "rotatable", "pool_live")})
+        except Exception as exc:
+            # Фронт без этих чисел падает на прежние подписи без числа —
+            # операция не блокируется отсутствием предпросмотра.
+            log.warning("proxies uid=%d: масштаб действий недоступен: %s", uid, exc)
         return _json_resp({
             "proxies": out,
             "total": total,
+            "state": state or "all",
             "counts": counts,
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(out) < total},
@@ -339,9 +416,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 code = 409 if res.get("reason") == "assigned" else 404
                 return _err(proxy_hygiene.delete_refusal_text(res), code)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_proxy uid=%s proxy_id=%s", uid, proxy_id)
-            return _err("Не удалось удалить прокси", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить прокси")
 
     async def proxy_cleanup_dead(request: web.Request) -> web.Response:
         """Массово удалить подтверждённо-мёртвые (is_alive IS FALSE) НЕназначенные
@@ -350,33 +427,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            # Кандидаты: мёртвые пробой И не назначенные ни одному аккаунту.
-            removed = await pool.fetch(
-                """DELETE FROM user_proxies up
-                   WHERE up.owner_id=$1 AND up.is_alive IS FALSE
-                     AND NOT EXISTS (
-                         SELECT 1 FROM tg_accounts a
-                         WHERE a.owner_id=$1 AND a.proxy_id=up.id)
-                   RETURNING id""", uid)
-            # Пропущенные мёртвые (назначены) — для честного отчёта оператору.
-            skipped = await _safe_fetchval(pool,
-                """SELECT COUNT(*) FROM user_proxies up
-                   WHERE up.owner_id=$1 AND up.is_alive IS FALSE
-                     AND EXISTS (SELECT 1 FROM tg_accounts a
-                                 WHERE a.owner_id=$1 AND a.proxy_id=up.id)""", uid) or 0
-            # Прокси — секретоносный ресурс (proxy_url зашифрован), и одиночное
-            # удаление журнал уже пишет. Массовое шло мимо него.
-            if removed:
-                from database.db import record_manual_action
-
-                await record_manual_action(
-                    pool, uid, "proxy_cleanup_dead",
-                    target=",".join(str(r["id"]) for r in removed[:50]))
+            from services.proxy_hygiene import cleanup_dead_unassigned
+            removed, skipped = await cleanup_dead_unassigned(pool, uid)
             return _json_resp({"ok": True, "removed": len(removed),
                                "skipped_assigned": int(skipped)})
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_cleanup_dead uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxies_bulk(request: web.Request) -> web.Response:
         """Массовое действие над выбранными прокси.
@@ -428,9 +485,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     label or None, uid, ids)
                 return _json_resp({"ok": True, "count": int(str(res).rsplit(" ", 1)[-1] or 0)})
             return _err("Неизвестное действие", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("proxies_bulk uid=%d op=%s", uid, op)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxy_export(request: web.Request) -> web.Response:
         """Выгрузить список прокси (CSV/JSON) для аудита. Креды замаскированы —
@@ -475,9 +532,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 it["last_check"], "да" if it["backup"] else "нет", it["assigned"],
             ] for it in items]
             return _csv_resp("proxies.csv", header, data)
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_export uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxy_history(request: web.Request) -> web.Response:
         """История проверок ОДНОГО прокси: когда падал и насколько медленный.
@@ -625,9 +682,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, **res})
         except asyncio.TimeoutError:
             return _err("Проверка прокси заняла слишком долго — повторите", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_failover uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxy_evacuate(request: web.Request) -> web.Response:
         """Переселить аккаунты с мёртвых прокси на живые.
@@ -672,9 +729,9 @@ def setup_routes(app: web.Application, pool) -> None:
         plan = plan_evacuation(acc_ids, loads)
         try:
             moved = await _apply_proxy_moves(pool, uid, plan["moves"])
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_evacuate: пакетный переезд не удался uid=%s", uid)
-            return _err("Не удалось переселить аккаунты", 500)
+            return _owner_reason.response(exc, fallback="Не удалось переселить аккаунты")
         iso = isolation_summary([p for _a, p in plan["moves"]], prior)
         return _json_resp({
             "ok": True, "moved": moved,
@@ -695,9 +752,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.proxy_selector import audit_proxy_isolation
             return _json_resp(await audit_proxy_isolation(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("proxies_isolation_check uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def check_all_proxies(request: web.Request) -> web.Response:
         """Проверить все прокси владельца (ограниченная конкурентность)."""
@@ -845,9 +902,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     **s,
                 })
             return _json_resp({"proxies": stats})
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_stats uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def budget_radar(request: web.Request) -> web.Response:
         """Куда уходят деньги флота: прокси, которые не окупаются.
@@ -871,9 +928,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import budget_radar as _br
             report = await _br.scan(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("budget_radar uid=%d", uid)
-            return _err("Не удалось посчитать экономику флота", 500)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать экономику флота")
         leaks = list(report.get("leaks") or [])
         total = len(leaks)
         page = leaks[offset:offset + limit]

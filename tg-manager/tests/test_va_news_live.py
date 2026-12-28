@@ -123,6 +123,7 @@ async def test_scheduled_news_slot_waits_for_event_instead_of_writing_filler(mon
     monkeypatch.setattr(ca, "channel_row", AsyncMock(return_value={"title": "Свежие Новости Украина"}))
     write = AsyncMock()
     monkeypatch.setattr(ca, "write_post", write)
+    monkeypatch.setattr(ca, "_has_news_sources", AsyncMock(return_value=True))
     admin = {"owner_id": 7, "channel_id": 8, "publish_mode": "auto", "posts_per_day": 2,
              "window_start": 9, "window_end": 21, "tz_offset": 3, "fail_streak": 0}
 
@@ -184,7 +185,7 @@ async def test_news_scan_processes_bounded_batch_and_enqueues_events(monkeypatch
     result = await runner._scan_live_news(pool, None)
 
     assert result == {"scanned": 2, "drafts": 1}
-    assert "LIKE ANY" in pool.query and f"LIMIT {runner._NEWS_SCAN_BATCH}" in pool.query
+    assert "LIKE ANY" in pool.query and f"LIMIT {runner._NEWS_CANDIDATES}" in pool.query
     assert refresh.await_count == 2
     assert all(call.kwargs == {"force": True, "enqueue_events": True}
                for call in refresh.await_args_list)

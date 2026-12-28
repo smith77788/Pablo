@@ -106,6 +106,27 @@ const esc = String, escJs = String;
 const listOf = (payload, key) => payload[key];
 const totalOf = (payload, rows) => payload.total ?? rows.length;
 const moreBtn = () => '';
+// Название канала собирает общая дверь `chanName` (одно правило на весь
+// мини-апп вместо семи копий «заголовок, иначе @ник, иначе «Канал #id»»).
+// Без неё стенд падал в `catch` функции и проверял текст ошибки вместо
+// разметки — молчаливо, потому что в стенде не было и errHtml (14.12.2026).
+const oneOf = (...vals) => {
+  for (const v of vals) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    const t = String(v).trim();
+    if (!t || t === 'undefined' || t === 'null' || t === 'NaN') continue;
+    return t;
+  }
+  return '';
+};
+const atName = u => { const v = oneOf(u); return v ? '@' + v : ''; };
+const chanName = (c, id) => oneOf(c && c.title, atName(c && c.username),
+  'Канал #' + (id != null ? id : (c && c.channel_id) || ''));
+// Ошибка в стенде обязана быть СЛЫШНОЙ: иначе проверка свелась бы к тому,
+// что функция что-то написала в ящик.
+const errHtml = () => { throw new Error('стенд ушёл в ветку ошибки'); };
+const errRu = e => String((e && e.message) || e);
 const api = path => new Promise(resolve => pending.push({path, resolve}));
 (async () => {
   const first = openRemovedChannels();
@@ -563,8 +584,14 @@ function askConfirm(question) {
   assert.match(question, /#9007199254740993/);
   return confirm;
 }
-async function api(path) { requests.push(path); return {op_id: 44}; }
+// Предпросмотр (launchWithPreview): тот же адрес с ?preview=1 ничего не
+// ставит, а отвечает планом; ставит только второй запрос — после «Да».
+async function api(path) {
+  requests.push(path);
+  return path.endsWith('?preview=1') ? {preview: true, lines: ['Целей: 1']} : {op_id: 44};
+}
 function toast() {}
+function errRu(e, fallback) { return fallback; }
 function pollOpResult(id) { results.push(id); }
 const tg = null;
 (async () => {
@@ -572,15 +599,17 @@ const tg = null;
   await pinLastPost(Number(id));
   await pinLastPost('../other');
   await pinLastPost(id);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(requests, ['/api/miniapp/channel/9007199254740993/pin?preview=1']);
   confirm = true;
+  requests.length = 0;
   await pinLastPost(id);
-  assert.deepEqual(requests, ['/api/miniapp/channel/9007199254740993/pin']);
+  assert.deepEqual(requests, ['/api/miniapp/channel/9007199254740993/pin?preview=1',
+                              '/api/miniapp/channel/9007199254740993/pin']);
   assert.deepEqual(results, [44]);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    subprocess.run([node, "-"], input=js_function("pinLastPost") + "\n" + script,
-                   text=True, check=True)
+    subprocess.run([node, "-"], input=js_function("launchWithPreview") + "\n" + js_function("pinLastPost")
+                   + "\n" + script, text=True, check=True)
 
 
 def test_saved_cleanup_result_reopens_without_resubmitting_confirmation():

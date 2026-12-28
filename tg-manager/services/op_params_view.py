@@ -320,3 +320,196 @@ def clone_params(op_type: str | None, params: Any, changes: Any) -> dict:
         else:
             out[key] = bool(val is True or str(val).lower() in ("1", "true", "yes"))
     return out
+
+
+# ── Параметры DM-кампании ──────────────────────────────────────────────────
+#
+# Операция рассылки в ЛС несёт в params только campaign_id: текст, аудитория,
+# лимиты и отправители живут в строке dm_campaigns. Поэтому карточка такой
+# операции показывала «Параметров для показа нет», хотя владелец запускал
+# вполне определённый текст по определённому списку. Хендлер читает строку
+# кампании (со скоупом владельца) и отдаёт её сюда.
+
+_DM_TARGET_RU = {
+    "all_bots": "все подписчики ботов", "bot_users": "подписчики бота",
+    "cohort": "когорта по активности", "contacts": "все контакты",
+    "segment": "сегмент контактов", "parsed_audience": "аудитория парсера",
+    "import_list": "свой список", "crm": "CRM-контакты (устар.)",
+}
+_DM_PACE_RU = {"slow": "медленно", "normal": "обычно", "fast": "быстро",
+               "max": "максимально быстро", "auto": "автоматически по состоянию флота"}
+_DM_COHORT_RU = {"hot": "горячие (активны за сутки)", "warm": "тёплые (за неделю)",
+                 "cold": "холодные (за месяц)", "lost": "ушедшие (больше месяца)"}
+_DM_GENDER_RU = {"m": "мужчины", "f": "женщины"}
+
+
+def _dm_recipient(item: Any) -> str | None:
+    if isinstance(item, dict):
+        uname = str(item.get("username") or "").strip().lstrip("@")
+        if uname:
+            return "@" + uname
+        uid = _as_int(item.get("user_id"))
+        return str(uid) if uid and uid > 0 else None
+    s = str(item or "").strip()
+    return s or None
+
+
+def describe_dm_campaign(campaign: Any, account_names: dict | None = None,
+                         daily_cap_default: int | None = None) -> list[dict]:
+    """[{label, value}] параметров DM-кампании для карточки её операции.
+
+    campaign — строка dm_campaigns (name, text_template, target_type,
+    total_targets, params). Секреты и служебные отметки не показываются.
+    """
+    if not isinstance(campaign, dict):
+        return []
+    params = campaign.get("params") or {}
+    if isinstance(params, str):
+        import json as _json
+        try:
+            params = _json.loads(params)
+        except (TypeError, ValueError):
+            params = {}
+    if not isinstance(params, dict):
+        params = {}
+    out: list[dict] = []
+
+    def add(label: str, value: str | None) -> None:
+        if value:
+            out.append({"label": label, "value": value})
+
+    add("Кампания", _short(campaign.get("name") or "", 80) or None)
+    add("Текст", _fmt("text", campaign.get("text_template")))
+    if params.get("media_url"):
+        add("Медиа", "приложено к сообщению")
+    ttype = str(campaign.get("target_type") or "")
+    add("Аудитория", _DM_TARGET_RU.get(ttype) or (ttype or None))
+    if ttype == "cohort":
+        add("Когорта", _DM_COHORT_RU.get(str(params.get("cohort_type") or "warm")))
+    if params.get("gender_filter") in _DM_GENDER_RU:
+        add("Пол", _DM_GENDER_RU[params["gender_filter"]])
+    items = params.get("import_list")
+    if ttype == "import_list" and isinstance(items, list):
+        add("Список", _fmt("list", [x for x in map(_dm_recipient, items) if x]))
+    total = _as_int(campaign.get("total_targets"))
+    if total and total > 0:
+        add("Получателей", str(total))
+    cap = _as_int(params.get("per_account_daily"))
+    if cap and cap > 0:
+        add("Лимит ЛС в день на аккаунт", str(cap))
+    else:
+        add("Лимит ЛС в день на аккаунт",
+            "подбирается системой для каждого аккаунта"
+            + (f", новым — не больше {daily_cap_default}" if daily_cap_default else ""))
+    add("Темп", _DM_PACE_RU.get(str(params.get("pace") or "normal")))
+    add("Ночью", "не пишем (по часовому поясу прокси аккаунта)"
+        if params.get("quiet_hours", True) is not False else "пишем и ночью")
+    add("Имя, если неизвестно", _fmt("text", params.get("name_fallback")))
+    acc = _fmt("account_list", params.get("account_ids"), account_names)
+    add("Отправители", acc or "весь живой флот")
+    return out
+
+
+# ── Операции, которые хранят только ссылку на свой объект ──────────────────
+#
+# Прогрев в чате, активность в своих ресурсах, сетка контента, скан ниши и
+# передача подарков ставятся с params вида {"session_id": 7}: всё, что
+# владелец настроил, живёт в строке сессии, сетки, кампании или плана.
+# Карточка такой операции писала «Параметров для показа нет». Хендлер читает
+# строку объекта (только перечисленные колонки, со скоупом владельца) и
+# отдаёт её сюда. Платёжные поля плана подарков сюда не входят никогда.
+
+# op_type → (ключ params со ссылкой, таблица, ((колонка, подпись, вид), ...))
+REF_VIEWS: dict[str, tuple[str, str, tuple[tuple[str, str, str], ...]]] = {
+    "chat_warmup": ("session_id", "chat_warmup_sessions", (
+        ("chat_ref", "Чат", "text"),
+        ("mode", "Режим", "text"),
+        ("intensity", "Интенсивность", "text"),
+        ("account_ids", "Аккаунты", "account_list"),
+        ("messages_sent", "Сообщений за всё время", "count"),
+    )),
+    "resource_activity": ("session_id", "resource_activity_sessions", (
+        ("name", "Название", "text"),
+        ("resource_refs", "Ресурсы", "list"),
+        ("account_ids", "Аккаунты", "account_list"),
+        ("current_day", "Пройдено дней", "count"),
+        ("target_days", "Всего дней", "count"),
+        ("daily_actions", "Действий в день", "count"),
+    )),
+    "content_mesh": ("mesh_id", "content_meshes", (
+        ("name", "Название", "text"),
+        ("source_channel", "Канал-источник", "text"),
+        ("source_account_id", "Аккаунт", "account"),
+        ("delay_minutes", "Задержка, мин", "count"),
+        ("append_text", "Добавляемый текст", "text"),
+    )),
+    "niche_scan": ("campaign_id", "niche_campaigns", (
+        ("title", "Название", "text"),
+        ("niche", "Ниша", "text"),
+        ("geo", "Гео", "text"),
+        ("keywords", "Ключевые слова", "list"),
+        ("min_members", "Минимум участников", "count"),
+    )),
+    "gift_transfer": ("plan_id", "gift_transfer_plans", (
+        ("name", "План", "text"),
+        ("recipient_username", "Получатель", "username"),
+        ("recipient_name", "Имя получателя", "text"),
+        ("total_gifts", "Подарков", "count"),
+    )),
+}
+
+
+def ref_lookup(op_type: str | None, params: Any) -> tuple[str, str, tuple[str, ...], int] | None:
+    """(таблица, колонки, ...) для чтения объекта операции, или None.
+
+    Возвращает (table, columns, id): хендлер читает
+    `SELECT <columns> FROM <table> WHERE id=$1 AND owner_id=$2`. Таблицы и
+    колонки — только из REF_VIEWS, не из params.
+    """
+    spec = REF_VIEWS.get(str(op_type or ""))
+    if not spec or not isinstance(params, dict):
+        return None
+    key, table, fields = spec
+    ref = _as_int(params.get(key))
+    if not ref or ref <= 0:
+        return None
+    return table, tuple(f[0] for f in fields), ref
+
+
+def ref_account_ids(op_type: str | None, row: Any) -> set[int]:
+    """id аккаунтов из строки объекта — чтобы показать имена, а не номера."""
+    spec = REF_VIEWS.get(str(op_type or ""))
+    out: set[int] = set()
+    if not spec or not isinstance(row, dict):
+        return out
+    for col, _label, kind in spec[2]:
+        v = row.get(col)
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        if kind in ("account", "account_list"):
+            for x in vals:
+                i = _as_int(x)
+                if i and i > 0:
+                    out.add(i)
+    return out
+
+
+def describe_ref(op_type: str | None, row: Any,
+                 account_names: dict | None = None) -> list[dict]:
+    """[{label, value}] из строки объекта операции. Пусто — показывать нечего."""
+    spec = REF_VIEWS.get(str(op_type or ""))
+    if not spec or not isinstance(row, dict):
+        return []
+    out: list[dict] = []
+    for col, label, kind in spec[2]:
+        v = row.get(col)
+        if kind == "count":
+            n = _as_int(v)
+            val = str(n) if n is not None and n >= 0 else None
+        elif kind == "username":
+            u = str(v or "").strip().lstrip("@")
+            val = ("@" + u) if u else None
+        else:
+            val = _fmt(kind, v, account_names)
+        if val:
+            out.append({"label": label, "value": val})
+    return out

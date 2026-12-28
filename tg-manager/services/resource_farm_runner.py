@@ -11,6 +11,9 @@
      подтверждённые, из которых создателю пора выйти;
   5. раз в сутки — сводка владельцу.
 
+Каждый проход продолжает ОДНУ постоянную операцию (на владельца, задание или
+заказ), а не заводит новую строку: services/farm_standing_op.py.
+
 Сам цикл в Telegram не ходит: всё, что касается аккаунтов, исполняет очередь
 (аренда, «Стоп», сторож застоя — общие). Сбой одного владельца не роняет такт.
 """
@@ -21,6 +24,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from services import farm_standing_op
 from services import resource_farm as rf
 
 log = logging.getLogger(__name__)
@@ -86,7 +90,10 @@ async def _has_tend_work(pool, owner_id: int) -> bool:
                         AND status IN ('warming','ready','reserved')
                         AND creator_acc_id > 0 AND tg_id <> 0
                         AND (alive_checked_at IS NULL
-                             OR alive_checked_at < now() - interval '24 hours'))""",
+                             OR alive_checked_at < now() - interval '24 hours'))
+          OR EXISTS (SELECT 1 FROM rl_requests
+                      WHERE owner_id=$1 AND (status='pending' AND not_before <= now()
+                         OR status='running' AND started_at < now() - interval '30 minutes'))""",
         owner_id))
 
 
@@ -115,7 +122,7 @@ async def run_once(pool, bot=None) -> dict:
 
     for j in await pool.fetch("SELECT id, owner_id FROM farm_create_jobs WHERE status='active'"):
         try:
-            if not await _live_op(pool, j["owner_id"], "farm_create", "job_id", j["id"]):
+            if not await farm_standing_op.busy(pool, j["owner_id"], "farm_create", j["id"]):
                 if await _submit(pool, j["owner_id"], "farm_create", {"job_id": int(j["id"]), "scheduled": True},
                                  f"Ферма: создание (задание #{j['id']})"):
                     stats["create"] += 1
@@ -126,19 +133,18 @@ async def run_once(pool, bot=None) -> dict:
         """SELECT DISTINCT owner_id FROM farm_resources
             WHERE status IN ('warming','ready','reserved')
               AND (next_post_at <= now() + interval '10 minutes'
-                   OR alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')""")
+                   OR alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')
+           UNION SELECT owner_id FROM rl_requests WHERE status IN ('pending','running')""")
     for o in owners:
         oid = int(o["owner_id"])
         try:
-            if await _live_op(pool, oid, "farm_tend") or await _recent_op(pool, oid, "farm_tend", _TEND_EVERY_S):
+            if await farm_standing_op.busy(pool, oid, "farm_tend") or await _recent_op(pool, oid, "farm_tend", _TEND_EVERY_S):
                 continue
             # Не заводим операцию, если конкретной работы нет: пустая «отлёжка»
             # каждые 15 минут засоряла список операций владельца.
             if not await _has_tend_work(pool, oid):
                 continue
-            if await _submit(pool, oid, "farm_tend", {"tick": datetime.now(timezone.utc).strftime("%Y%m%d%H%M"),
-                                                       "scheduled": True},
-                             "Ферма: отлёжка"):
+            if await _submit(pool, oid, "farm_tend", {"scheduled": True}, "Ферма: отлёжка"):
                 stats["tend"] += 1
         except Exception:
             log.exception("resource_farm_runner: отлёжка owner=%s", oid)
@@ -155,7 +161,7 @@ async def run_once(pool, bot=None) -> dict:
                        OR i.status='transferring'
                        OR (i.status='confirmed' AND NOT r.creator_left AND r.kind <> 'bot'))
                     LIMIT 1""", ordid)
-            if due and not await _live_op(pool, oid, "farm_transfer", "order_id", ordid):
+            if due and not await farm_standing_op.busy(pool, oid, "farm_transfer", ordid):
                 if await _submit(pool, oid, "farm_transfer", {"order_id": ordid, "scheduled": True},
                                  f"Ферма: выдача (заказ #{ordid})"):
                     stats["transfer"] += 1

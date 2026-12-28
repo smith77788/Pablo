@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime
 
@@ -35,7 +36,6 @@ from services import content_safety
 from services.cache import TTLCache
 from services.logger import log_exc_swallow
 from services.security import (
-    check_sql_suspicious,
     escape_html,
     validate_string,
     validate_bot_token,
@@ -124,6 +124,29 @@ _CATEGORY_LABELS = {
     "flood": "лимит Telegram",
     "other": "другое",
 }
+# Категория недоставки → код итога строки журнала операции (outcome_codes).
+_CATEGORY_OUTCOMES = {
+    "blocked": "bot_blocked",
+    "deactivated": "user_deactivated",
+    "not_started": "bot_not_started",
+    "flood": "flood_wait",
+}
+
+
+def journal_row(op_id: int, step: int, uid: int, delivered: bool,
+                category: str = "") -> tuple:
+    """Строка журнала операции по одному подписчику. ЧИСТАЯ.
+
+    (op_id, step_num, target, status, message, outcome) для INSERT в
+    operation_log: карточка операции и отчёт о сбоях видят исход каждого
+    подписчика и его причину, а не только сводку рассылки."""
+    if delivered:
+        return (op_id, step, str(uid), "ok", "доставлено", "ok")
+    cat = category or "other"
+    return (op_id, step, str(uid), "error", _CATEGORY_LABELS.get(cat, _CATEGORY_LABELS["other"]),
+            _CATEGORY_OUTCOMES.get(cat, "error"))
+
+
 NOTE_TOKEN_REVOKED = "Токен бота отозван — подключите бота заново"
 NOTE_TELEGRAM_DOWN = ("Telegram не ответил на проверке бота — рассылка продолжится "
                       "автоматически")
@@ -157,6 +180,10 @@ async def _set_note(pool, broadcast_id: int, note: str | None) -> None:
         logger.debug("Broadcast %d: причина не записана", broadcast_id, exc_info=True)
 
 
+# Остаток вида {{ЧТО_ТО}} после всех подстановок.
+_LEFTOVER_PLACEHOLDER = re.compile(r"\{\{\w+\}\}")
+
+
 def _render_for_user(text: str, user_info: dict, bot_name: str = "") -> str:
     """Render {{PLACEHOLDER}} tokens for a specific user."""
     if not text or "{{" not in text:
@@ -168,19 +195,34 @@ def _render_for_user(text: str, user_info: dict, bot_name: str = "") -> str:
     from services import recipient_time
     now = recipient_time.now_for(user_info.get("fields") if isinstance(
         user_info.get("fields"), dict) else None, user_info.get("language_code"))
-    return replace_placeholders(
-        text,
-        {
-            "USERNAME": f"@{username}" if username else first_name,
-            "FIRST_NAME": first_name,
-            "LAST_NAME": last_name,
-            "FULL_NAME": f"{first_name} {last_name}".strip(),
-            "BOT_NAME": bot_name,
-            "DATE": now.strftime("%d.%m.%Y"),
-            "DATE_SHORT": now.strftime("%d.%m"),
-            "TIME": now.strftime("%H:%M"),
-        },
-    )
+    values = {
+        "USERNAME": f"@{username}" if username else first_name,
+        "FIRST_NAME": first_name,
+        "LAST_NAME": last_name,
+        "FULL_NAME": f"{first_name} {last_name}".strip(),
+        "BOT_NAME": bot_name,
+        "DATE": now.strftime("%d.%m.%Y"),
+        "DATE_SHORT": now.strftime("%d.%m"),
+        "TIME": now.strftime("%H:%M"),
+    }
+    # Поля самого подписчика (`bot_users.fields`) — их пишет автоматизация
+    # (город, источник, что угодно по сценарию), и подстановка их НЕ ЗНАЛА:
+    # `{{CITY}}` уходил живому человеку буквально, двумя фигурными скобками.
+    # Свои поля не перебивают системные имена выше: иначе поле «FIRST_NAME»
+    # из сценария молча заменило бы настоящее имя получателя.
+    own = user_info.get("fields")
+    if isinstance(own, dict):
+        for k, v in own.items():
+            key = str(k).strip().upper()
+            if not key or key in values or not re.fullmatch(r"\w+", key, re.ASCII):
+                continue
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+                values[key] = str(v)[:200]
+    text = replace_placeholders(text, values)
+    # Что не подставилось — УБИРАЕМ. Оставлять «{{CITY}}» в сообщении живому
+    # человеку хуже пустого места: это выглядит как сломанный бот, а
+    # предупреждение об этом экран показывает ещё до отправки.
+    return _LEFTOVER_PLACEHOLDER.sub("", text)
 
 
 async def _load_user_map(pool, bot_id: int, user_ids) -> dict[int, dict]:
@@ -235,6 +277,7 @@ async def run(
     silent: bool = False,
     *,
     schedule_creator_id: int | None = None,
+    op_id: int | None = None,
 ) -> None:
     async def _update_progress(sent: int, failed: int, status: str) -> bool:
         if schedule_creator_id is None:
@@ -279,13 +322,6 @@ async def run(
         logger.warning("Broadcast %d: empty text, aborting", broadcast_id)
         try:
             await _update_progress(0, 0, "failed")
-        except Exception:
-            pass
-        return
-    if check_sql_suspicious(text):
-        logger.warning("Broadcast %d: suspicious text detected, aborting", broadcast_id)
-        try:
-            await _update_progress(0, 0, "blocked")
         except Exception:
             pass
         return
@@ -656,6 +692,29 @@ async def run(
             _reliability_metric("infragram_journal_write_failures_total",
                                 len(batch), where="broadcast")
 
+    # Журнал операции по подписчикам (op_id — операция run_broadcast, которая
+    # ведёт эту рассылку). Без него карточка операции видела «обработаны без
+    # записи по цели», а причины недоставки жили только в status_note.
+    # Сбой записи не останавливает рассылку: это отчёт, а не дверь от дублей
+    # (дверь — broadcast_delivery_log).
+    _journal_step = 0
+
+    async def _journal(uid: int, delivered: bool, category: str = "") -> None:
+        nonlocal _journal_step
+        if not op_id:
+            return
+        _journal_step += 1
+        try:
+            await pool.execute(
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                *journal_row(int(op_id), _journal_step, uid, delivered, category))
+        except asyncio.CancelledError:
+            raise
+        except Exception as _je:
+            logger.warning("Broadcast %d: строка журнала операции %s не записалась: %s",
+                           broadcast_id, op_id, _je)
+
     # Причины недоставки: по ним видно, что «829 ошибок» — это заблокировавшие
     # бота, а не поломка.
     _err_cats: dict[str, int] = {}
@@ -670,6 +729,7 @@ async def run(
     # выходила из строя разом, молча и без возможности понять почему.
     async def _drop_if_gone(uid: int, category: str) -> None:
         _err_cats[category or "other"] = _err_cats.get(category or "other", 0) + 1
+        await _journal(uid, False, category)
         if bot_api.recipient_is_gone(category):
             # Сбой этой записи не повод бросать рассылку: раньше исключение
             # отсюда выходило из цикла, и ВСЕ оставшиеся получатели не
@@ -791,6 +851,7 @@ async def run(
                 _reached.add(uid)
                 _since_last_flush += 1
                 _delivery_buffer.append(uid)
+                await _journal(uid, True)
                 # Периодический батч-сброс доставок + прогресса в БД
                 if len(_delivery_buffer) >= _DELIVERY_FLUSH_INTERVAL:
                     await _flush_delivery_buffer()
@@ -817,6 +878,7 @@ async def run(
                     # В разбивку причин тоже: иначе «не доставлено 40» без
                     # единой причины в пояснении владельцу.
                     _err_cats["flood"] = _err_cats.get("flood", 0) + 1
+                    await _journal(uid, False, "flood")
                     logger.info(
                         "Broadcast %d: получатель %s пропущен — лимит дольше предела",
                         broadcast_id, uid,
@@ -837,6 +899,7 @@ async def run(
                         failed -= 1
                         _since_last_flush += 1
                         _delivery_buffer.append(uid)
+                        await _journal(uid, True)
                         if len(_delivery_buffer) >= _DELIVERY_FLUSH_INTERVAL:
                             await _flush_delivery_buffer()
                     else:
@@ -950,6 +1013,7 @@ def start(
     silent: bool = False,
     *,
     schedule_creator_id: int | None = None,
+    op_id: int | None = None,
 ) -> None:
     task = asyncio.create_task(
         run(
@@ -965,6 +1029,7 @@ def start(
             start_delay,
             silent,
             schedule_creator_id=schedule_creator_id,
+            op_id=op_id,
         ),
         name=f"broadcast-{broadcast_id}",
     )
@@ -1110,8 +1175,6 @@ async def mass_broadcast_with_scheduling(
         # (`mini_app_broadcast`: `_err(result.get("error"), 400)`), а
         # владелец читает по-русски.
         return {"ok": False, "error": "Текст сообщения пустой"}
-    if check_sql_suspicious(text):
-        return {"ok": False, "error": "Недопустимые символы в тексте сообщения"}
 
     bot_row = await pool.fetchrow(
         "SELECT bot_id, token, username FROM managed_bots "
@@ -1124,7 +1187,7 @@ async def mass_broadcast_with_scheduling(
     segment = (schedule.get("segment") or "all")
     # Общий список условий, а не своя копия: иначе «Спящие» в расписании и
     # «Спящие» в отправке — две разные аудитории.
-    _seg_sql = BROADCAST_SEGMENTS.get(segment, "")
+    _seg_sql, _seg_args = segment_clause(segment)
 
     # safe_count: сегментный фильтр по last_seen может ссылаться на колонку,
     # которой ещё нет при миграционном лаге — тогда COUNT падает UndefinedColumn.
@@ -1133,7 +1196,7 @@ async def mass_broadcast_with_scheduling(
         pool,
         "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
         "AND suspect=false AND is_blocked=false" + _seg_sql,
-        bot_id,
+        bot_id, *_seg_args,
     )
 
     buttons = []
@@ -1144,9 +1207,6 @@ async def mass_broadcast_with_scheduling(
         except Exception:
             continue
         if bt and bu.lower().startswith(("http://", "https://")):
-            if check_sql_suspicious(bu):
-                logger.warning("mass_broadcast: suspicious button URL blocked")
-                continue
             buttons.append({"text": escape_html(bt), "url": bu})
 
     schedule_minutes = max(0, min(int(schedule.get("schedule_minutes") or 0), 60 * 24 * 30))
@@ -1346,12 +1406,61 @@ BROADCAST_SEGMENTS = {
 }
 
 
+# Сегмент по ТЕГУ подписчика. Теги у бота есть давно (их пишет автоматизация,
+# по ним работает срез списка и выгрузка), а рассылке они были недоступны: ни
+# одна аудитория продукта не умела «только те, у кого стоит #опт». Тег — это
+# текст владельца, поэтому он идёт ПАРАМЕТРОМ, а не склейкой в запрос, и
+# условие собирает одна дверь на счётчик, предпросмотр и отправку.
+SEGMENT_TAG_PREFIX = "tag:"
+SEGMENT_TAG_MAX = 64
+
+
+def segment_tag(segment) -> str:
+    """Тег сегмента «tag:опт» → «опт». Не тег-сегмент → пустая строка."""
+    s = str(segment or "")
+    if not s.startswith(SEGMENT_TAG_PREFIX):
+        return ""
+    return s[len(SEGMENT_TAG_PREFIX):].strip().lstrip("#").strip()[:SEGMENT_TAG_MAX]
+
+
+def segment_clause(segment, next_ph: int = 2) -> tuple[str, list]:
+    """Условие сегмента и его параметры ПОСЛЕ bot_id ($1).
+
+    Запрос обязан брать таблицу `bot_users` под её именем (без псевдонима) —
+    условие ссылается на её колонки напрямую.
+    """
+    raw = str(segment or "")
+    tag = segment_tag(segment)
+    if raw.startswith(SEGMENT_TAG_PREFIX) and not tag:
+        # Сломанный тег-сегмент фейлится ЗАКРЫТО: пустое условие означало бы
+        # «вся аудитория», то есть сообщение всем подписчикам вместо среза.
+        return " AND FALSE", []
+    if tag:
+        return (" AND EXISTS (SELECT 1 FROM user_tags ut"
+                "             WHERE ut.bot_id=bot_users.bot_id"
+                f"               AND ut.user_id=bot_users.user_id AND ut.tag=${next_ph})",
+                [tag])
+    return BROADCAST_SEGMENTS.get(str(segment or "all"), ""), []
+
+
+def is_known_segment(segment) -> bool:
+    """«all», известное временное окно или непустой тег."""
+    s = str(segment or "all")
+    return s == "all" or s in BROADCAST_SEGMENTS or bool(segment_tag(s))
+
+
+def is_subset_segment(segment) -> bool:
+    """Сегмент сужает аудиторию (а значит, рассылка идёт по подмножеству)."""
+    s = str(segment or "all")
+    return bool(BROADCAST_SEGMENTS.get(s)) or bool(segment_tag(s))
+
+
 async def broadcast_audience_ids(pool, bot_id: int, segment: str | None = None) -> list[int]:
     """Активные подписчики бота, суженные сегментом. Пустой/незнакомый — все."""
-    cond = BROADCAST_SEGMENTS.get(str(segment or "all"), "")
+    cond, args = segment_clause(segment)
     rows = await pool.fetch(
         "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE "
-        "AND is_blocked=FALSE AND suspect=FALSE" + cond, int(bot_id))
+        "AND is_blocked=FALSE AND suspect=FALSE" + cond, int(bot_id), *args)
     return [int(r["user_id"]) for r in (rows or [])]
 
 
@@ -1414,8 +1523,6 @@ async def ab_test_broadcast(
     for idx, (v, chunk) in enumerate(zip(variants, chunks)):
         text = (v.get("text") or "").strip()
         if not text or not chunk:
-            continue
-        if check_sql_suspicious(text):
             continue
         text = validate_string(text, max_len=4096) or ""
         if not text:

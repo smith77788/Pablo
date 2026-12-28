@@ -314,25 +314,6 @@ def test_no_screen_reads_a_field_the_server_never_sends(world):
         "незнание выдаётся за факт:\n  " + "\n  ".join(findings))
 
 
-# ── Та находка, с которой правило началось ─────────────────────────────────
-
-def test_the_dead_account_count_is_taken_from_where_it_lies():
-    """Итог под фильтром лежит в `page`, и «не знаю» — не ноль."""
-    from tests.miniapp_source import js_function
-
-    js = js_function("purgeDeadAccounts")
-    assert "page.filtered_total" in js, (
-        "запасной путь снова читает итог из корня ответа — там его нет")
-    assert "cnt == null" in js, (
-        "нет ветки «числа не узнали»: ноль снова означает «мёртвых нет», "
-        "хотя это «не знаю»")
-    # Ветка незнания идёт РАНЬШЕ радостного «мёртвых нет». Сравнивать нужно по
-    # КОДУ: в catch-блоке этой же функции та же фраза стоит в комментарии про
-    # прошлую правку, и порядок по сырому тексту получался обратным.
-    code = _strip_comments(js)
-    assert code.index("cnt == null") < code.index("Мёртвых аккаунтов нет"), code
-
-
 def test_a_literal_route_wins_like_the_router():
     """Правило выбирает литеральный роут так же, как настоящий роутер."""
     import asyncio

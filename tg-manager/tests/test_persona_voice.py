@@ -334,3 +334,20 @@ def test_typing_status_is_shown_and_its_failure_is_harmless():
         def action(self, entity, kind):
             raise RuntimeError("нет статуса")
     _run(cw._typing(_Broken(), object(), 0.01))   # не кидает
+
+
+def test_consolidation_never_advances_or_prunes_without_model_answer(monkeypatch):
+    from services import ai_gateway
+    async def get(*args):
+        return _persona(self_facts="old facts", owner_id=5)
+    async def said(*args, **kwargs):
+        return ["synthetic private memory"]
+    async def denied(*args, **kwargs):
+        assert not kwargs.get('local_only')
+        return ai_gateway.AiReply(errors=['нет ключа'])
+    monkeypatch.setattr(pe, "get_persona_by_id", get)
+    monkeypatch.setattr(pv, "recent_statements", said)
+    monkeypatch.setattr(ai_gateway, "chat", denied)
+    pool = _Pool()
+    assert _run(pv.consolidate(pool, 7)) is None
+    assert not pool.executed

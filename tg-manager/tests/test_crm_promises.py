@@ -122,7 +122,7 @@ def test_list_endpoints_read_the_promises_slice():
 
 def test_card_api_and_routes():
     s = _read("services/mini_app_uch.py")
-    assert "out['promises'] = await list_for_contact(pool, uid, cid)" in s
+    assert 'out["promises"] = await list_for_contact(pool, uid, cid)' in _read("services/crm_card.py")
     for route in ('"/api/miniapp/uch/contacts/{contact_id}/crm/promises"',
                   '"/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan"',
                   '"/api/miniapp/uch/crm/promises/{promise_id}"'):

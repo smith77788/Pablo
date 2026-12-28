@@ -276,8 +276,27 @@ async def persona_for_account(pool, account_id: int, *, fresh: bool = False) -> 
     if not fresh and hit and now - hit[0] < SCOPE_TTL_S:
         return hit[1]
     p = await bsp.get_persona_for_account(pool, aid)
+    if p is not None:
+        p["_business"] = await business_route(pool, aid)
     _scope_cache[aid] = (now, p)
     return p
+
+
+async def business_route(pool, account_id: int) -> dict | None:
+    """Подключён ли бот Infragram бизнес-ботом аккаунта с правом отвечать
+    (services/account_business_bot). Тогда личные сообщения аккаунта приходят
+    боту (business_message), и менеджер отвечает через Bot API — без
+    постоянного подключения сессии. Сбой чтения — None (путь слушателя)."""
+    from services.logger import log_exc_swallow
+    try:
+        row = await pool.fetchrow(
+            "SELECT connection_id FROM account_business_bot WHERE account_id=$1 "
+            "AND status='connected' AND can_reply AND connection_id IS NOT NULL",
+            int(account_id))
+    except Exception:
+        log_exc_swallow(log, f"account_sales: бизнес-подключение acc={account_id}")
+        return None
+    return {"connection_id": str(row["connection_id"])} if row else None
 
 
 def forget_account(account_id: int) -> None:
@@ -288,16 +307,53 @@ def forget_account(account_id: int) -> None:
 async def accounts_for_owner(pool, owner_id: int) -> list[dict]:
     """Аккаунты владельца, которым можно назначить менеджера: активные, с сессией."""
     rows = await pool.fetch(
-        "SELECT id, phone, username, first_name, listener_enabled, listener_state, "
-        "listener_reason, listener_state_at, listener_connected_at FROM tg_accounts "
-        "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
-        "AND btrim(session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '' "
-        "AND COALESCE(acc_status, 'active')='active' ORDER BY id LIMIT 200",
+        "SELECT a.id, a.phone, a.username, a.first_name, a.listener_enabled, "
+        "a.listener_state, a.listener_reason, a.listener_state_at, a.listener_connected_at, "
+        "bb.status AS business_status, bb.can_reply AS business_can_reply, "
+        "bb.reason AS business_reason, (bb.connection_id IS NOT NULL) AS business_linked "
+        "FROM tg_accounts a LEFT JOIN account_business_bot bb ON bb.account_id = a.id "
+        "WHERE a.owner_id=$1 AND a.is_active AND a.session_str IS NOT NULL "
+        "AND btrim(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '' "
+        "AND COALESCE(a.acc_status, 'active')='active' ORDER BY a.id LIMIT 200",
         int(owner_id))
     from services.lead_desk import account_label
-    return [{"id": int(r["id"]), "label": account_label(dict(r)),
-             "listening": bool(r["listener_enabled"]), **_reception(dict(r))}
-            for r in rows or ()]
+    out = []
+    for r in rows or ():
+        d = dict(r)
+        item = {"id": int(d["id"]), "label": account_label(d),
+                "listening": bool(d.get("listener_enabled")), **_reception(d)}
+        item["status_lines"] = status_lines(d)
+        out.append(item)
+    return out
+
+
+def status_lines(row: dict) -> list[str]:
+    """Как сейчас до менеджера доходят сообщения аккаунта — словами для экрана.
+    ЧИСТАЯ. Два пути: бизнес-бот Infragram (личные чаты, без сессии) и
+    постоянное подключение слушателя (личные и выбранные группы)."""
+    lines: list[str] = []
+    bs = row.get("business_status")
+    if bs == "connected" and row.get("business_can_reply") and row.get("business_linked"):
+        lines.append("✅ Личные сообщения: отвечает через бизнес-бота Infragram")
+    elif bs == "connected" and not row.get("business_can_reply"):
+        lines.append("⚠️ Бизнес-бот подключён без права отвечать — включите право "
+                     "в настройках Telegram для бизнеса")
+    elif bs:
+        from services import account_business_bot as bb
+        reason = (row.get("business_reason") or "").strip()
+        lines.append("ℹ️ Бизнес-бот Infragram: " + bb.TITLES.get(bs, bs)
+                     + (f". {reason[:160]}" if reason else ""))
+    st = row.get("listener_state")
+    why = (row.get("listener_reason") or "").strip()
+    if st == "connected":
+        lines.append("✅ Приём сообщений через подключение аккаунта работает")
+    elif st == "waiting":
+        lines.append("⏳ Приём сообщений ждёт: " + (why or "аккаунт занят другой работой"))
+    elif st == "failed":
+        lines.append("⚠️ Приём сообщений не подключился: " + (why or "ошибка подключения"))
+    elif row.get("listener_enabled"):
+        lines.append("⏳ Приём сообщений ещё не подключался — проверьте через минуту")
+    return lines
 
 
 def _reception(row: dict) -> dict:
@@ -323,10 +379,12 @@ async def _mark_human_took_over(pool, owner_id: int, account_id: int,
     key = account_key(account_id)
     await pool.execute(
         "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-        "  handed_off, handed_off_at, stage) "
-        "VALUES ($1, $2, $3, (SELECT id FROM bot_sales_personas WHERE account_id=$4 "
-        "  AND owner_id=$3 AND is_active LIMIT 1), TRUE, now(), 'handoff') "
+        "  handed_off, handed_off_at, stage, assigned_user_id) "
+        "VALUES ($1, $2, $3, COALESCE((SELECT id FROM bot_sales_personas WHERE account_id=$4 "
+        "  AND owner_id=$3 AND is_active LIMIT 1), (SELECT persona_id FROM sales_persona_extra "
+        "  WHERE kind='account' AND target_id=$4 AND owner_id=$3)), TRUE, now(), 'handoff', $3) "
         "ON CONFLICT (bot_id, customer_chat_id) DO UPDATE SET handed_off=TRUE, "
+        "  assigned_user_id=COALESCE(bot_sales_dialogs.assigned_user_id, $3), "
         "  handed_off_at=COALESCE(CASE WHEN bot_sales_dialogs.handed_off "
         "    THEN bot_sales_dialogs.handed_off_at END, now()), "
         "  stage='handoff', last_at=now() "
@@ -359,6 +417,10 @@ async def on_incoming(pool, bot, owner_id: int, account_id: int, event) -> bool:
             return False
         is_private = bool(getattr(event, "is_private", False))
         is_group = bool(getattr(event, "is_group", False))
+        if is_private and persona.get("_business"):
+            # Личку этого аккаунта ведёт бизнес-бот (on_business_message):
+            # второй ответ тем же клиентам отсюда был бы дублем.
+            return False
         try:
             sender = await event.get_sender()
         except Exception:
@@ -410,6 +472,10 @@ async def on_outgoing(pool, owner_id: int, account_id: int, event) -> bool:
             return False
         if int(chat_id) in SERVICE_USER_IDS:
             return False
+        if persona.get("_business"):
+            # Ответы бизнес-бота слушатель видит исходящими с аккаунта; кто
+            # написал на деле, знает только апдейт бота (sender_business_bot).
+            return False
         await _mark_human_took_over(pool, owner_id, account_id, int(chat_id))
         return True
     except Exception:
@@ -422,6 +488,25 @@ def _display_name(sender) -> str:
                                 getattr(sender, "last_name", None)) if x) or ""
 
 
+async def note_outcome(pool, owner_id: int, account_id: int, status: str, code: str,
+                       reason: str = "") -> None:
+    """Итог хода менеджера на аккаунте в account_sales_outcomes (S1, A3):
+    счётчик по дню, статусу и коду. Его читает отчёт о сбоях: «клиенту не
+    ответили» больше не остаётся только в логе процесса. Сбой записи ответ
+    не роняет."""
+    from services.logger import log_exc_swallow
+    try:
+        await pool.execute(
+            "INSERT INTO account_sales_outcomes(owner_id, account_id, status, code, last_reason) "
+            "VALUES($1, $2, $3, $4, NULLIF($5, '')) "
+            "ON CONFLICT (owner_id, account_id, day, status, code) DO UPDATE "
+            "SET n = account_sales_outcomes.n + 1, updated_at = now(), "
+            "last_reason = COALESCE(EXCLUDED.last_reason, account_sales_outcomes.last_reason)",
+            int(owner_id), int(account_id), status, code, (reason or "")[:300])
+    except Exception:
+        log_exc_swallow(log, f"account_sales: итог хода acc={account_id}")
+
+
 async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text: str,
                  *, is_private: bool) -> dict | None:
     """Ход менеджера и доставка ответа клиентом слушателя. Возвращает итог хода
@@ -431,6 +516,7 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
     customer = int(getattr(event, "sender_id", None) or getattr(sender, "id", 0) or 0)
     if not chat_id or not customer:
         return None
+    from services import outcome_codes as oc
     lock = _locks.setdefault((int(account_id), chat_id), asyncio.Lock())
     async with lock:
         try:
@@ -441,14 +527,20 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
                 # клиента слушателя не отвечаем вовсе.
                 log.warning("account_sales: acc=%s — нет живого подключения слушателя, "
                             "клиенту %s не ответили", account_id, customer)
+                await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
+                                   "Аккаунт не подключён к приёму сообщений — клиенту не ответили")
                 return None
             if paused_for(account_id) > 0:
                 log.info("account_sales: acc=%s на паузе Telegram ещё %ss — менеджер молчит",
                          account_id, int(paused_for(account_id)))
+                await note_outcome(pool, owner_id, account_id, "error", oc.FLOOD_WAIT,
+                                   "Пауза Telegram у аккаунта — клиенту не ответили")
                 return None
             from services import infra_memory
             if await infra_memory.is_account_quarantined(pool, int(account_id)):
                 log.info("account_sales: acc=%s в карантине — менеджер молчит", account_id)
+                await note_outcome(pool, owner_id, account_id, "error", oc.DEFERRED,
+                                   "Аккаунт отдыхает после ограничения — клиенту не ответили")
                 return None
             # Назначение могли снять, пока сообщение ждало очереди: перечитать.
             persona = await persona_for_account(pool, account_id, fresh=True)
@@ -457,6 +549,8 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
             if hourly_left(account_id) <= 0:
                 log.warning("account_sales: acc=%s — потолок %s ответов в час, клиент %s "
                             "подождёт", account_id, REPLIES_PER_HOUR, customer)
+                await note_outcome(pool, owner_id, account_id, "error", oc.DEFERRED,
+                                   f"Потолок {REPLIES_PER_HOUR} ответов в час — клиенту не ответили")
                 return None
             from services import bot_sales_persona as bsp
             res = await bsp.handle_incoming(
@@ -467,19 +561,35 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
                 return res
             reply = res.get("reply") or ""
             if reply:
-                await _deliver(pool, client, event, account_id, chat_id, reply,
-                               reply_to=None if is_private else getattr(
-                                   getattr(event, "message", None), "id", None))
+                failed: list[str] = []
+                sent = await _deliver(pool, client, event, account_id, chat_id, reply,
+                                      reply_to=None if is_private else getattr(
+                                          getattr(event, "message", None), "id", None),
+                                      failed=failed)
+                if sent:
+                    await note_outcome(pool, owner_id, account_id, "ok", oc.OK)
+                else:
+                    why = failed[0] if failed else "пауза или потолок ответов"
+                    await note_outcome(pool, owner_id, account_id, "error",
+                                       oc.classify_message(why),
+                                       f"Ответ клиенту не ушёл: {why}")
             await _after_turn(pool, bot, res, owner_id=owner_id, account_id=account_id,
                               customer=customer, sender=sender, text=text)
             return res
-        except Exception:
+        except Exception as exc:
             log_exc_swallow(log, f"account_sales: ответ acc={account_id} chat={chat_id}")
+            await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
+                               f"Ход менеджера сорвался: {type(exc).__name__}")
+
+            async def _send(line: str) -> int:
+                return await _deliver(pool, client, event, account_id, chat_id, line)
+            await _rescue(pool, bot, owner_id=owner_id, account_id=account_id,
+                          customer=customer, sender=sender, text=text, send=_send)
             return None
 
 
 async def _deliver(pool, client, event, account_id: int, chat_id: int, reply: str,
-                   *, reply_to=None) -> int:
+                   *, reply_to=None, failed: list | None = None) -> int:
     """«Прочитал» → «печатает…» → короткие реплики. Возвращает, сколько ушло."""
     from services import bot_sales_persona as bsp
     from services import flood_engine
@@ -509,6 +619,8 @@ async def _deliver(pool, client, event, account_id: int, chat_id: int, reply: st
                 timeout=SEND_TIMEOUT_S)
         except Exception as exc:
             name = type(exc).__name__
+            if failed is not None:
+                failed.append(f"{name}: {exc}"[:200])
             if "PeerFlood" in name or "PEER_FLOOD" in str(exc):
                 _pause(account_id, PEER_FLOOD_PAUSE_S)
                 log.warning("account_sales: acc=%s PeerFlood — менеджер молчит час", account_id)
@@ -531,13 +643,39 @@ def _account_label_html(acc: dict | None, account_id: int) -> str:
     return html.escape(account_label(dict(acc or {"id": account_id})))
 
 
+RESCUE_LINE = "Секунду, передаю специалисту, он ответит здесь же."
+
+
+async def _rescue(pool, bot, *, owner_id: int, account_id: int, customer: int, sender,
+                  text: str, send) -> None:
+    """Ход менеджера сорвался: клиент не должен остаться без ответа. Диалог —
+    человеку (менеджер в нём замолкает), клиенту — одна строка, владельцу —
+    карточка с сообщением клиента. Живая проверка 24.12.2026: после сбоя
+    клиент писал в пустоту, а владелец ничего не знал."""
+    from services.logger import log_exc_swallow
+    try:
+        await _mark_human_took_over(pool, owner_id, account_id, int(customer))
+    except Exception:
+        log_exc_swallow(log, f"account_sales: передача после сбоя acc={account_id}")
+        return
+    try:
+        _mark_sending(account_id, int(customer))
+        await send(RESCUE_LINE)
+    except Exception:
+        log_exc_swallow(log, f"account_sales: строка клиенту после сбоя acc={account_id}")
+    await _after_turn(pool, bot, {"handoff": True, "rescued": True}, owner_id=owner_id,
+                      account_id=account_id, customer=customer, sender=sender, text=text)
+
+
 async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
                       customer: int, sender, text: str) -> None:
     """Владельцу — о передаче человеку и о подтверждённом заказе; заказ — в CRM.
     Отвечать клиенту владелец будет прямо с аккаунта, кнопки «ответить ботом»
     здесь не нужны."""
     from services.logger import log_exc_swallow
-    if not (res.get("handoff") or (res.get("order_confirmed") and res.get("order_id"))):
+    from services.sales_desk import KIND_HEAD, order_event
+    event_kind = order_event(res)
+    if not (res.get("handoff") or event_kind):
         return
     try:
         from database import db
@@ -548,20 +686,298 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
         who = ("@" + uname) if uname else (_display_name(sender) or f"ID {customer}")
         head = f"{_account_label_html(acc, account_id)} | 👤 {html.escape(who)}"
         if res.get("handoff"):
-            from services.sales_desk import AUTO_RETURN_HOURS
-            msg = ("🙋 <b>Клиент просит живого человека</b>\n" + head +
+            from bot.callbacks import SalesDeskCb
+            from services import sales_desk, sales_orders
+            AUTO_RETURN_HOURS = sales_desk.AUTO_RETURN_HOURS
+            # Что клиент уже выбрал, и ответ прямо из бота, если аккаунт подключён
+            # бизнес-ботом (services/sales_desk.deliver_staff_text).
+            order_line = await sales_orders.open_order_summary(
+                pool, None, int(owner_id), account_key(account_id), int(customer))
+            route = await sales_desk.account_reply_route(pool, int(owner_id), int(account_id))
+            how = ("Напишите ответ здесь, в этой теме, или нажмите кнопку ниже: он уйдёт "
+                   "клиенту от имени аккаунта." if route else
+                   "Ответьте ему сами с этого аккаунта: бизнес-бот на нём не подключён.")
+            title = ("⚠️ <b>Менеджер не смог ответить, клиент ждёт вас</b>"
+                     if res.get("rescued") else "🙋 <b>Клиент просит живого человека</b>")
+            msg = (title + "\n" + head +
                    f"\n<i>ID: {customer}</i>\n\n" + html.escape(text[:700]) +
-                   "\n\n<i>Ответьте ему сами с этого аккаунта. Менеджер молчит в этом "
-                   f"чате, пока вы ведёте разговор, и вернётся через {AUTO_RETURN_HOURS} ч "
-                   "тишины.</i>")
+                   ("\n\n" + html.escape(order_line) if order_line else "") +
+                   f"\n\n<i>{how} Менеджер молчит в этом чате, пока вы ведёте разговор, "
+                   f"и вернётся через {AUTO_RETURN_HOURS} ч тишины.</i>")
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+            row = [InlineKeyboardButton(
+                text="↩️ Вернуть менеджеру",
+                callback_data=SalesDeskCb(action="ret", b=account_key(account_id),
+                                          u=int(customer)).pack())]
+            if route:
+                row.insert(0, InlineKeyboardButton(
+                    text="✍️ Ответить клиенту",
+                    callback_data=SalesDeskCb(action="to", b=account_key(account_id),
+                                              u=int(customer)).pack()))
+            kb = InlineKeyboardMarkup(inline_keyboard=[row])
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
-                                       dedup_key=f"acc_sales_handoff:{account_id}:{customer}")
-        if res.get("order_confirmed") and res.get("order_id"):
-            msg = ("🛒 <b>Новый заказ</b>\n" + head + f"\n<i>ID: {customer}</i>\n\n" +
+                                       reply_markup=kb,
+                                       dedup_key=f"acc_sales_handoff:{account_id}:{customer}",
+                                       project=sales_desk.deal_project(
+                                           account_key(account_id), int(customer),
+                                           f"{who} · аккаунт"))
+        if event_kind:
+            msg = (f"<b>{KIND_HEAD[event_kind]}</b>\n" + head + f"\n<i>ID: {customer}</i>\n\n" +
                    html.escape((res.get("order_summary") or "")[:1500]))
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
-                                       dedup_key=f"acc_sales_order:{int(res['order_id'])}")
-            from services import sales_desk
-            await sales_desk.order_to_crm(pool, int(owner_id), int(res["order_id"]))
+                                       dedup_key=f"acc_sales_order:{int(res['order_id'])}" + (
+                                           f":{event_kind}:{time.time_ns()}"
+                                           if event_kind != "order" else ""),
+                                       project=sales_desk.deal_project(
+                                           account_key(account_id), int(customer),
+                                           f"{who} · аккаунт"))
+            if event_kind != "cancelled":
+                await sales_desk.order_to_crm(pool, int(owner_id), int(res["order_id"]))
     except Exception:
         log_exc_swallow(log, f"account_sales: уведомление владельцу acc={account_id}")
+
+
+# ── Путь через бизнес-бота (Telegram Business, services/account_business_bot) ─
+#
+# Бот Infragram подключён к аккаунту флота как «чат-бот» Telegram Business:
+# личные сообщения аккаунта приходят главному боту апдейтом business_message,
+# а ответ уходит sendMessage с business_connection_id — клиент видит его от
+# имени аккаунта. Сессия аккаунта при этом не нужна вовсе: ни постоянного
+# подключения, ни аренды у арбитра. Раньше такие апдейты (подключение флота)
+# Хранилище отбрасывало, и до менеджера они не доходили (22–23.12.2026).
+#
+# Чего путь не умеет: группы (бизнес-бот видит только личные чаты — их ведёт
+# слушатель) и «в контактах ли человек» (Bot API этого не сообщает) — это
+# берём из синхронизации книги контактов аккаунта (contact_sources).
+
+async def business_account(pool, connection_id: str | None) -> dict | None:
+    """Аккаунт флота по business_connection_id. None — это не подключение флота."""
+    if not connection_id:
+        return None
+    row = await pool.fetchrow(
+        "SELECT ab.account_id, ab.status, ab.can_reply, a.owner_id, a.tg_user_id "
+        "FROM account_business_bot ab JOIN tg_accounts a ON a.id = ab.account_id "
+        "WHERE ab.connection_id=$1 ORDER BY ab.updated_at DESC LIMIT 1",
+        str(connection_id))
+    return dict(row) if row else None
+
+
+async def is_account_contact(pool, account_id: int, user_id: int) -> bool:
+    """Человек — в книге контактов аккаунта (по последней синхронизации)."""
+    return bool(await pool.fetchval(
+        "SELECT 1 FROM contact_sources cs JOIN unified_contacts uc ON uc.id = cs.contact_id "
+        "WHERE cs.account_id=$1 AND uc.telegram_user_id=$2 "
+        "AND COALESCE(cs.status, 'active')='active' LIMIT 1",
+        int(account_id), int(user_id)))
+
+
+async def on_business_message(pool, bot, message) -> bool:
+    """business_message главному боту. True — подключение принадлежит аккаунту
+    флота (Хранилищу его не отдавать), ответ, если нужен, поставлен задачей."""
+    from services.logger import log_exc_swallow
+    conn_id = getattr(message, "business_connection_id", None)
+    try:
+        acc = await business_account(pool, conn_id)
+        if not acc and conn_id:
+            # Апдейт business_connection бот мог пропустить: спросить подключение
+            # у Telegram (для известного Хранилищу — один запрос к базе), и если
+            # это аккаунт флота, note_connection запишет его здесь же.
+            from services import vault_service
+            if await vault_service.recover_connection(pool, bot, conn_id) is False:
+                acc = await business_account(pool, conn_id)
+    except Exception:
+        log_exc_swallow(log, "account_sales: бизнес-подключение не прочитано")
+        return False
+    if not acc:
+        return False
+    try:
+        account_id, owner_id = int(acc["account_id"]), int(acc["owner_id"])
+        chat = getattr(message, "chat", None)
+        chat_id = int(getattr(chat, "id", 0) or 0)
+        sender = getattr(message, "from_user", None)
+        sender_id = int(getattr(sender, "id", 0) or 0)
+        if not chat_id or not sender_id or acc.get("status") != "connected":
+            return True
+        if getattr(message, "sender_business_bot", None) is not None:
+            return True  # наш же ответ от имени аккаунта
+        persona = await persona_for_account(pool, account_id)
+        if not persona or int(persona.get("owner_id") or 0) != owner_id:
+            return True
+        if acc.get("tg_user_id") and sender_id == int(acc["tg_user_id"]):
+            # Написал сам аккаунт, не через бота: владелец ответил клиенту сам.
+            if not is_our_echo(account_id, chat_id) and chat_id not in SERVICE_USER_IDS:
+                await _mark_human_took_over(pool, owner_id, account_id, chat_id)
+            return True
+        text = (getattr(message, "text", None) or "").strip()
+        if not text:
+            return True
+        contact = (bool(persona.get("account_skip_contacts", True))
+                   and await is_account_contact(pool, account_id, sender_id))
+        ok, why = should_answer(
+            persona, is_private=getattr(chat, "type", "private") == "private",
+            is_group=False, chat_id=chat_id, chat_username=None, sender_id=sender_id,
+            sender_username=getattr(sender, "username", None),
+            sender_is_bot=bool(getattr(sender, "is_bot", False)),
+            sender_is_contact=contact, sender_is_self=False, mentioned=False)
+        if not ok:
+            log.info("account_sales: acc=%s (бизнес-бот) молчит: %s", account_id, why)
+            return True
+        if not acc.get("can_reply"):
+            log.warning("account_sales: acc=%s — у бизнес-бота нет права отвечать", account_id)
+            from services import outcome_codes as oc
+            await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
+                               "Бизнес-боту не дано право отвечать — клиенту не ответили")
+            return True
+        _spawn(answer_business(pool, bot, owner_id, account_id, str(conn_id), chat_id,
+                               sender, text))
+        return True
+    except Exception:
+        log_exc_swallow(log, f"account_sales: бизнес-сообщение conn={conn_id}")
+        return True
+
+
+async def _forward_to_deal_topic(pool, bot, owner_id: int, account_id: int, customer: int,
+                                 sender, text: str) -> None:
+    """Сообщение клиента, пока диалог у человека, — в тему его сделки. Fail-soft."""
+    from database import db
+    from services import sales_desk
+    try:
+        uname = getattr(sender, "username", None)
+        who = ("@" + uname) if uname else (_display_name(sender) or f"ID {customer}")
+        msg = (f"💬 <b>Клиент пишет</b>\n👤 {html.escape(who)}\n\n" + html.escape(text[:700]) +
+               "\n\n<i>Напишите ответ в этой теме: он уйдёт клиенту от имени аккаунта.</i>")
+        # Ключ на каждое сообщение: без него второе сообщение клиента за минуту
+        # съела бы защита уведомлений от повторов.
+        await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
+                                   dedup_key=f"acc_sales_msg:{account_id}:{customer}:{time.time_ns()}",
+                                   project=sales_desk.deal_project(
+                                       account_key(account_id), int(customer),
+                                       f"{who} · аккаунт"))
+    except Exception:
+        log.warning("account_sales: сообщение клиента в тему не ушло acc=%s", account_id,
+                    exc_info=True)
+
+
+async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: str,
+                          chat_id: int, sender, text: str) -> dict | None:
+    """Ход менеджера и ответ через бизнес-бота от имени аккаунта."""
+    from services import outcome_codes as oc
+    from services.logger import log_exc_swallow
+    customer = int(getattr(sender, "id", 0) or chat_id)
+    lock = _locks.setdefault((int(account_id), int(chat_id)), asyncio.Lock())
+    async with lock:
+        try:
+            if paused_for(account_id) > 0:
+                await note_outcome(pool, owner_id, account_id, "error", oc.FLOOD_WAIT,
+                                   "Пауза Telegram у аккаунта — клиенту не ответили")
+                return None
+            from services import infra_memory
+            if await infra_memory.is_account_quarantined(pool, int(account_id)):
+                log.info("account_sales: acc=%s в карантине — менеджер молчит", account_id)
+                await note_outcome(pool, owner_id, account_id, "error", oc.DEFERRED,
+                                   "Аккаунт отдыхает после ограничения — клиенту не ответили")
+                return None
+            persona = await persona_for_account(pool, account_id, fresh=True)
+            if not persona or int(persona.get("owner_id") or 0) != int(owner_id):
+                return None
+            if hourly_left(account_id) <= 0:
+                log.warning("account_sales: acc=%s — потолок %s ответов в час", account_id,
+                            REPLIES_PER_HOUR)
+                await note_outcome(pool, owner_id, account_id, "error", oc.DEFERRED,
+                                   f"Потолок {REPLIES_PER_HOUR} ответов в час — клиенту не ответили")
+                return None
+            from services import bot_sales_persona as bsp
+            res = await bsp.handle_incoming(
+                pool, account_key(account_id), int(owner_id), customer, text,
+                username=(getattr(sender, "username", None) or ""),
+                name=_display_name(sender), persona=persona)
+            if res and res.get("forward_to_staff"):
+                # Диалог у человека: сообщение клиента — в тему его сделки, ответ
+                # оттуда уйдёт клиенту от имени аккаунта (services/sales_desk).
+                await _forward_to_deal_topic(pool, bot, owner_id, account_id, customer,
+                                             sender, text)
+            if not res or res.get("silent"):
+                return res
+            reply = res.get("reply") or ""
+            if reply:
+                failed: list[str] = []
+                sent = await _deliver_business(bot, account_id, conn_id, chat_id, reply,
+                                               failed=failed)
+                if sent:
+                    await _business_photos(pool, bot, owner_id, account_id, conn_id, chat_id,
+                                           res.get("photos"))
+                    await note_outcome(pool, owner_id, account_id, "ok", oc.OK)
+                else:
+                    why = failed[0] if failed else "пауза или потолок ответов"
+                    await note_outcome(pool, owner_id, account_id, "error",
+                                       oc.classify_message(why),
+                                       f"Ответ клиенту не ушёл: {why}")
+            await _after_turn(pool, bot, res, owner_id=owner_id, account_id=account_id,
+                              customer=customer, sender=sender, text=text)
+            return res
+        except Exception as exc:
+            log_exc_swallow(log, f"account_sales: бизнес-ответ acc={account_id} chat={chat_id}")
+            await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
+                               f"Ход менеджера сорвался: {type(exc).__name__}")
+
+            async def _send(line: str) -> int:
+                return await _deliver_business(bot, account_id, conn_id, chat_id, line)
+            await _rescue(pool, bot, owner_id=owner_id, account_id=account_id,
+                          customer=customer, sender=sender, text=text, send=_send)
+            return None
+
+
+async def _business_photos(pool, bot, owner_id: int, account_id: int, conn_id: str, chat_id: int,
+                           photos) -> None:
+    """Фото товаров после ответа через бизнес-бота (services/sales_photos). Fail-soft."""
+    from services import sales_photos
+    for ph in (photos or [])[:2]:
+        try:
+            photo = ph.get("url")
+            if ph.get("product_id"):
+                got = await sales_photos.load_upload(pool, ph["product_id"], owner_id)
+                if not got:
+                    continue
+                from aiogram.types import BufferedInputFile
+                photo = BufferedInputFile(got[1], filename="photo." + got[0].split("/")[-1])
+            await asyncio.wait_for(bot.send_photo(
+                chat_id=chat_id, photo=photo, business_connection_id=conn_id,
+                caption=html.escape((ph.get("caption") or "")[:900])), timeout=SEND_TIMEOUT_S)
+        except Exception:
+            log.info("account_sales: фото товара не ушло acc=%s", account_id)
+
+
+async def _deliver_business(bot, account_id: int, conn_id: str, chat_id: int, reply: str,
+                            *, failed: list | None = None) -> int:
+    """«Печатает…» → короткие реплики через бизнес-бота. Сколько ушло."""
+    from services import bot_sales_persona as bsp
+    sent = 0
+    for chunk in bsp.split_reply(reply):
+        if paused_for(account_id) > 0 or hourly_left(account_id) <= 0:
+            break
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action="typing",
+                                       business_connection_id=conn_id)
+        except Exception:
+            log.debug("account_sales: «печатает» не ушло acc=%s", account_id)
+        await asyncio.sleep(bsp.typing_delay(chunk))
+        _mark_sending(account_id, chat_id)
+        try:
+            await asyncio.wait_for(
+                bot.send_message(chat_id=chat_id, text=bsp.to_telegram_html(chunk),
+                                 business_connection_id=conn_id),
+                timeout=SEND_TIMEOUT_S)
+        except Exception as exc:
+            name = type(exc).__name__
+            if failed is not None:
+                failed.append(f"{name}: {exc}"[:200])
+            retry = getattr(exc, "retry_after", None)
+            if retry:
+                _pause(account_id, float(retry))
+                log.warning("account_sales: acc=%s бизнес-бот: пауза %ss", account_id, retry)
+            else:
+                log.info("account_sales: бизнес-ответ не ушёл acc=%s: %s", account_id, name)
+            break
+        _note_sent(account_id, chat_id)
+        sent += 1
+    return sent

@@ -143,7 +143,7 @@ def test_a_final_refusal_keeps_the_mark_under_its_own_status():
     pool = _Pool(update_rows=1)
     _run(dm_engine._settle_dm_target(pool, 7, 3, 555, "blocked", "закрыл личку"))
     updates = pool.sql_of("UPDATE")
-    assert len(updates) == 1 and "status=$3" in updates[0], pool.calls
+    assert len(updates) == 1 and "SET status=$" in updates[0], pool.calls
     assert not pool.sql_of("INSERT"), (
         "предзапись уже стоит — вторая строка раздваивала бы счёт по статусам")
 

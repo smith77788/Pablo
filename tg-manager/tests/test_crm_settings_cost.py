@@ -51,4 +51,4 @@ def test_screen_keeps_the_button_count():
     assert "if (!e || !e.losing) return '';" in js
     s = (ROOT / "services/mini_app_uch.py").read_text(encoding="utf-8")
     assert '"/api/miniapp/uch/crm/settings", uch_crm_settings' in s
-    assert "if eco and eco.get('losing'):" in s
+    assert 'eco and eco.get("losing")' in (ROOT / "services/crm_card.py").read_text(encoding="utf-8")

@@ -189,7 +189,9 @@ async def _exec_contacts_push(
     lines: list[str] = []
     total_sent = total_imp = total_left = 0
     failed = 0
-    for acc_id in acc_ids:
+    from services.op_drivers.profile import _journal_account_outcome as _jacc
+
+    for step, acc_id in enumerate(acc_ids, 1):
         # «Остановить» здесь не слышали вовсе: выгрузка идёт по аккаунтам, у
         # каждого push_contacts плюс обратное чтение книги (до 600с), и на
         # флоте это часы. Владелец останавливал операцию, а она продолжала
@@ -202,12 +204,18 @@ async def _exec_contacts_push(
                     "summary": summary}
         acc = await _db.get_account_for_telethon(pool, acc_id, owner_id)
         label = (acc or {}).get("phone") or f"#{acc_id}"
+        # Журнал по аккаунту: аккаунт — цель и исполнитель выгрузки.
+        _jrow = {"id": acc_id, "first_name": (acc or {}).get("first_name"),
+                 "phone": (acc or {}).get("phone")}
         if not acc or not acc.get("session_str"):
             failed += 1
             lines.append(f"• {label}: сессия недоступна")
+            await _jacc(pool, op_id, step, _jrow, ok=False, message="сессия недоступна")
             continue
         if await _w._infra_mem.is_account_quarantined(pool, acc_id):
             lines.append(f"• {label}: аккаунт в карантине — синхронизация отложена")
+            await _jacc(pool, op_id, step, _jrow, ok=False, skipped=True,
+                        message="аккаунт в карантине — синхронизация отложена")
             continue
         if not await _w.try_claim_account(acc_id):
             return {"status": "requeue",
@@ -225,6 +233,8 @@ async def _exec_contacts_push(
         if r.get("error"):
             failed += 1
             lines.append(f"• {label}: не удалось — {r['error'][:80]}")
+            await _jacc(pool, op_id, step, _jrow, ok=False,
+                        message=f"не удалось — {r['error'][:200]}")
             continue
         total_sent += r["sent"]
         total_imp += r["imported"]
@@ -234,6 +244,7 @@ async def _exec_contacts_push(
             f"уже было {r['already']})"
             + (f", не дошла очередь {r['left']}" if r["left"] else "")
             + (" — Telegram попросил паузу" if r.get("flood_wait") else ""))
+        await _jacc(pool, op_id, step, _jrow, ok=True, message=lines[-1].lstrip("• "))
         try:
             await asyncio.wait_for(sync_account(pool, owner_id, acc_id), timeout=600)
         except Exception:
@@ -247,6 +258,18 @@ async def _exec_contacts_push(
                     "синхронизации")
     return {"status": "done" if not failed or failed < len(acc_ids) else "failed",
             "ok": total_imp, "failed": failed, "summary": summary}
+
+
+def _sync_acc(d: dict) -> dict:
+    """Аккаунт из детали синхронизации: имя без «#id»-заглушки."""
+    lbl = str(d.get("account") or "")
+    return {"id": d.get("account_id"), "first_name": None if lbl.startswith("#") else lbl}
+
+
+def _sync_message(d: dict) -> str:
+    if d.get("ok"):
+        return f"контактов собрано: {int(d.get('synced') or 0)}"
+    return f"не синхронизирован: {str(d.get('reason') or 'причина неизвестна')[:200]}"
 
 
 async def _exec_contacts_sync(
@@ -284,6 +307,18 @@ async def _exec_contacts_sync(
         return {"status": "partial", "ok": 0, "failed": 0,
                 "summary": "⏳ Синхронизация прервана по таймауту (20 мин) — часть "
                            "контактов сохранена. Запустите ещё раз, чтобы дособрать."}
+    # Журнал целей: строка на аккаунт — кто сколько контактов отдал и почему нет.
+    # Пачкой и после сбора: работа уже сделана, здесь только её запись.
+    _details = list(res.get("details") or [])
+    if _details:
+        await _w._journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6,$7)",
+            [_w.account_outcome_row(op_id, _step, _sync_acc(d), bool(d.get("ok")),
+                                    _sync_message(d))
+             for _step, d in enumerate(_details, 1)],
+            log_ctx=f"[contacts_sync op={op_id}]", where="contacts_sync")
     synced = int(res.get("total_synced", 0) or 0)
     created = int(res.get("total_created", 0) or 0)
     found = int(res.get("accounts_found", 0) or 0)

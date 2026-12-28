@@ -13,6 +13,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import BmCb, ComplianceCb
 from services import compliance_engine
 from bot.utils.op_helpers import safe_answer
+from services.owner_time import when as _at
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -97,7 +98,7 @@ async def cb_compliance_history(
             # только исходы, которых продукт не пишет, и каждая запись
             # получала нейтральную точку.
             ru  = e.get("outcome_ru") or compliance_engine.outcome_ru(e["outcome"])
-            ts  = e["created_at"].strftime("%d.%m %H:%M")
+            ts  = _at(e["created_at"])
             op  = f" · операция №{e['op_id']}" if e.get("op_id") else ""
             lines.append(f"<code>{ts}</code> {e['op_type']} — {ru}{op}")
         text = "\n".join(lines)

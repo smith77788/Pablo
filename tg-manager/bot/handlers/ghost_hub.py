@@ -14,7 +14,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import GhostCb, BmCb
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.states import GhostConfigFSM
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 from services import account_status as _acc_status
 from bot.utils.op_helpers import cancel_kb
 
@@ -242,7 +242,7 @@ async def _show_profile(
         ts = last_row["executed_at"]
         if ts and ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
-        last_txt = f"{ico} {lbl}" + (f" ({ts.strftime('%H:%M')})" if ts else "")
+        last_txt = f"{ico} {lbl}" + (f" ({when(ts, '%H:%M')})" if ts else "")
 
     text = (
         f"👻 <b>Призрак — {acc_name}</b>\n\n"
@@ -507,7 +507,7 @@ async def cb_ghost_logs(
             ts = r["executed_at"]
             if ts and ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)
-            t = ts.strftime("%d.%m %H:%M") if ts else "?"
+            t = when(ts) if ts else "?"
             lbl = _ACTION_LABELS.get(r["action_type"], r["action_type"])
             ico = _result_icon(r["result"])
             tgt = f" → {html.escape(r['target'])}" if r["target"] else ""

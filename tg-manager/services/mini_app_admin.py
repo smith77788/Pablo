@@ -99,12 +99,13 @@ def _admin_action_ru(action: str | None) -> str:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать админские маршруты мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _admin_broadcast_core, _err, _get_uid, _is_admin,
+        _admin_broadcast_core, _err, _get_uid, _is_admin,
         _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
         _safe_fetch, bad_body_response, log,
     )
-
+    from services.mini_app_find import like_or_all
 
     def _plan_ru(plan) -> str:
         """Название тарифа по-русски: владелец платформы не читает по-английски.
@@ -139,25 +140,25 @@ def setup_routes(app: web.Application, pool) -> None:
                 """SELECT user_id, username, first_name, current_plan, plan_expires_at,
                           registered_at AS created_at, last_seen AS last_active_at
                    FROM platform_users
-                    WHERE ($3 = '' OR username ILIKE '%' || $3 || '%'
-                                   OR first_name ILIKE '%' || $3 || '%'
-                                   OR user_id::text = $3)
+                    WHERE ($3 = '' OR username ILIKE $3 ESCAPE '\\'
+                                   OR first_name ILIKE $3 ESCAPE '\\'
+                                   OR user_id::text = $4)
                     ORDER BY registered_at DESC, user_id
-                    LIMIT $1 OFFSET $2""", limit, offset, q)
+                    LIMIT $1 OFFSET $2""", limit, offset, like_or_all(q), q)
             total = await _safe_count(
                 pool,
                 "SELECT COUNT(*) FROM platform_users "
-                " WHERE ($1 = '' OR username ILIKE '%' || $1 || '%'"
-                "                OR first_name ILIKE '%' || $1 || '%'"
-                "                OR user_id::text = $1)", q)
+                " WHERE ($1 = '' OR username ILIKE $1 ESCAPE '\\'"
+                "                OR first_name ILIKE $1 ESCAPE '\\'"
+                "                OR user_id::text = $2)", like_or_all(q), q)
             return _json_resp({
                 "users": [{**dict(r), "plan_ru": _plan_ru(r["current_plan"])}
                           for r in rows],
                 "total": total, "q": q,
                 "page": _page_meta(offset, limit, len(rows), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_users uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_stats(request: web.Request) -> web.Response:
         """Системная статистика (только для админов)."""
@@ -194,11 +195,32 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("admin_stats: onboarding report failed", exc_info=True)
                 stats["onboarding"] = None
+            # Указатель «функция переехала»: помогает ли он людям на деле.
+            try:
+                from services import door_move_outcomes as _dmo
+                stats["door_moves"] = await _dmo.report(pool)
+            except Exception:
+                log.warning("admin_stats: door moves report failed", exc_info=True)
+                stats["door_moves"] = None
+            # Слова, которыми люди ищут функции и которых поиск не знал.
+            try:
+                from services import discovery_words as _dw
+                stats["discovery_words"] = await _dw.report(pool, limit=20)
+            except Exception:
+                log.warning("admin_stats: discovery words report failed", exc_info=True)
+                stats["discovery_words"] = None
+            # Какие функции почти никто не открывает: кандидаты на дверь заметнее.
+            try:
+                from services import feature_opens as _fo
+                stats["feature_opens"] = await _fo.report(pool, limit=15)
+            except Exception:
+                log.warning("admin_stats: feature opens report failed", exc_info=True)
+                stats["feature_opens"] = None
             _ADMIN_STATS_CACHE["stats"] = (_time.monotonic(), stats)
             return _json_resp(stats)
-        except Exception:
+        except Exception as exc:
             log.exception("admin_stats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_detail(request: web.Request) -> web.Response:
         """Детали пользователя (только для админов)."""
@@ -227,9 +249,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "channels": int(channels),
                 "accounts": int(accounts),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_detail uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _phone_masked(phone: str) -> str:
         """Телефон чужого аккаунта — только хвост.
@@ -323,9 +345,87 @@ def setup_routes(app: web.Application, pool) -> None:
                               "last_used": _iso(a["last_used"]),
                               "added_at": _iso(a["added_at"])} for a in accounts],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_assets uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+
+    async def door_move_outcome(request: web.Request) -> web.Response:
+        """Исход указателя «функция переехала» у этого владельца: один раз на исход."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос")
+        from services import door_move_outcomes as _dmo
+        bad = _dmo.validate(body.get("move_id"), body.get("outcome"))
+        if bad:
+            return _err(bad, 400)
+        try:
+            first = await _dmo.record(pool, uid, body["move_id"], body["outcome"])
+            return _json_resp({"ok": True, "first": first})
+        except Exception as exc:
+            log.exception("door_move_outcome uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    async def discovery_word(request: web.Request) -> web.Response:
+        """Поиск ничего не нашёл, человек открыл плитку сам: запомнить слово."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос")
+        from services import discovery_words as _dw
+        got = _dw.validate(body.get("q"), body.get("entry"))
+        if isinstance(got, str):
+            return _err(got, 400)
+        try:
+            first = await _dw.record(pool, uid, *got)
+            return _json_resp({"ok": True, "first": first})
+        except Exception as exc:
+            log.exception("discovery_word uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    async def feature_open(request: web.Request) -> web.Response:
+        """Плитки «Разделов» и главной, которые человек открыл: пачкой, раз в сутки на плитку."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос")
+        from services import feature_opens as _fo
+        raw = body.get("entries") if isinstance(body, dict) else None
+        if not isinstance(raw, list) or not raw or len(raw) > 50:
+            return _err("Нужен список плиток, не больше 50", 400)
+        entries = [e for e in (_fo.validate(x) for x in raw) if e]
+        try:
+            for entry in dict.fromkeys(entries):
+                await _fo.record(pool, uid, entry)
+            return _json_resp({"ok": True, "recorded": len(set(entries))})
+        except Exception as exc:
+            log.exception("feature_open uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    async def discovery_words(request: web.Request) -> web.Response:
+        """Выученные слова поиска: свои и общие, по вызову плитки."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import discovery_words as _dw
+        try:
+            return _json_resp({"learned": await _dw.words_for(pool, uid)})
+        except Exception as exc:
+            log.exception("discovery_words uid=%d", uid)
+            return _owner_reason.response(exc)
 
     async def admin_broadcast(request: web.Request) -> web.Response:
         """Рассылка всем пользователям (только для админов)."""
@@ -341,9 +441,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нужен текст")
         try:
             return _json_resp(await _admin_broadcast_core(pool, uid, text))
-        except Exception:
+        except Exception as exc:
             log.exception("admin_broadcast uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_broadcast_recent(request: web.Request) -> web.Response:
         """Последние рассылки всем пользователям: что, скольким, доехало ли.
@@ -387,9 +487,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "finished": bool(d.get("finished")),
                 })
             return _json_resp({"broadcasts": out, "total": int(total or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_broadcast_recent uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _admin_target(request: web.Request):
         """Общая проверка админ-действия: (uid, target_id) или (None, error-resp)."""
@@ -424,9 +524,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.grant_plan_to_user(pool, target_id, uid, "paid", months)
             return _json_resp({"ok": True, "months": months})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_grant uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_revoke(request: web.Request) -> web.Response:
         """Отозвать подписку пользователя."""
@@ -441,9 +541,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.revoke_plan_from_user(pool, target_id, uid)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_revoke uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_ban(request: web.Request) -> web.Response:
         """Забанить пользователя (нельзя банить админов и себя)."""
@@ -460,9 +560,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.ban_user(pool, target_id, uid, "Забанен из mini app")
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_ban uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_unban(request: web.Request) -> web.Response:
         """Разбанить пользователя."""
@@ -477,9 +577,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.unban_user(pool, target_id, uid)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_unban uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_audit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -576,9 +676,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                        if r["avg_duration_s"] is not None else None),
                 })
             return _json_resp({"stats": out, "days": days})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_ops_stats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_actions(request: web.Request) -> web.Response:
         """Журнал действий админов (admin_audit_log): кто, что, над кем, когда.
@@ -620,9 +720,9 @@ def setup_routes(app: web.Application, pool) -> None:
                  "created_at": r["created_at"].isoformat() if r["created_at"] else None}
                 for r in rows], "total": int(total or 0),
                 "has_more": offset + len(rows) < int(total or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_actions uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     from services import tiers as _tiers
 
@@ -664,9 +764,9 @@ def setup_routes(app: web.Application, pool) -> None:
                           COALESCE(SUM(amount_usd), 0) AS usd_all,
                           COUNT(DISTINCT user_id) AS payers
                    FROM payments WHERE status = 'confirmed'""")
-        except Exception:
+        except Exception as exc:
             log.exception("admin_payments uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         total = int(total or 0)
         return _json_resp({
             "payments": [{
@@ -724,9 +824,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT COUNT(*) FROM error_reports er WHERE ($1 = '' OR er.status = $1)", status)
             by_status = await pool.fetch(
                 "SELECT status, COUNT(*) AS n FROM error_reports GROUP BY status")
-        except Exception:
+        except Exception as exc:
             log.exception("admin_reports uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         total = int(total or 0)
         return _json_resp({
             "reports": [{
@@ -766,9 +866,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Отчёт не найден", 404)
             # Журнал админов пишет общий слой (admin_audit_middleware) — для
             # каждого изменяющего запроса к /admin/*; вторая запись была бы дублем.
-        except Exception:
+        except Exception as exc:
             log.exception("admin_report_status uid=%d report=%d", uid, report_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "status": new_status,
                            "status_ru": REPORT_STATUS_RU[new_status]})
 
@@ -803,9 +903,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import llm_gate as _lg
             usage = await _lg.usage_today()
             pauses = await _lg.active_pauses()
-        except Exception:
+        except Exception as exc:
             log.exception("admin_llm_quota uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         calls = sum(int(r.get("calls") or 0) for r in usage)
         limited = sum(int(r.get("limited") or 0) for r in usage)
         # Доля упоров в лимит — по ВСЕМ провайдерам за сутки, а не по
@@ -821,6 +921,10 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_get("/api/miniapp/admin/stats", admin_stats)
+    app.router.add_post("/api/miniapp/door_moves/outcome", door_move_outcome)
+    app.router.add_post("/api/miniapp/discovery/word", discovery_word)
+    app.router.add_get("/api/miniapp/discovery/words", discovery_words)
+    app.router.add_post("/api/miniapp/discovery/opened", feature_open)
     app.router.add_get("/api/miniapp/admin/llm_quota", admin_llm_quota)
     app.router.add_get("/api/miniapp/admin/user/{user_id}", admin_user_detail)
     app.router.add_get("/api/miniapp/admin/user/{user_id}/assets", admin_user_assets)

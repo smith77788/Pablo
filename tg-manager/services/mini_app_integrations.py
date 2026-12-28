@@ -39,7 +39,8 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import crm_connectors as _crm
     from services import google_sheets as _gs
     from services import webhooks as _wh
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
 
     async def _body(request) -> dict:
         try:
@@ -86,9 +87,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 if ep["kind"] in _crm.CRM_KINDS:
                     crms.append(await _crm.describe(pool, uid, ep["id"],
                                                     public_base=_public_base(request)))
-        except Exception:
+        except Exception as exc:
             log.exception("integrations_overview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({
             "api_base": _api_base(request),
             "keys": [_key_public(k) for k in keys],
@@ -113,9 +114,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             keys = await _keys.list_keys(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("api_keys_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"keys": [_key_public(k) for k in keys]})
 
     async def create_api_key(request):
@@ -128,9 +129,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                        d.get("scopes"))
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("create_api_key uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **k})
 
     async def revoke_api_key(request):
@@ -143,9 +144,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if not await _keys.revoke_key(pool, uid, key_id):
                 return _err("Не найдено", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("revoke_api_key uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True})
 
     # ── Вебхуки ──────────────────────────────────────────────────────────────
@@ -164,9 +165,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 sheet_name=_str(d.get("sheet_name"), 100), events=events)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         secret = ep.pop("secret", None)
         return _json_resp({"ok": True, "endpoint": ep, "signing_secret": secret})
 
@@ -184,9 +185,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             ep = await _wh.update_endpoint(pool, uid, wh_id, is_active=active,
                                            events=events, name=name)
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_update uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ep:
             return _err("Получатель не найден", 404)
         return _json_resp({"ok": True, "endpoint": ep})
@@ -209,9 +210,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 gone = await _wh.delete_endpoint(pool, uid, wh_id)
             if not gone:
                 return _err("Получатель не найден", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_delete uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True})
 
     async def webhook_test(request):
@@ -225,9 +226,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             async with aiohttp.ClientSession(trust_env=True) as http:
                 res = await _wh.send_test(pool, http, uid, wh_id)
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_test uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if res.get("error") == "Получатель не найден":
             return _err(res["error"], 404)
         return _json_resp(res)
@@ -241,9 +242,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор получателя", 400)
         try:
             secret = await _wh.rotate_secret(pool, uid, wh_id)
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_rotate uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not secret:
             return _err("Получатель не найден", 404)
         return _json_resp({"ok": True, "signing_secret": secret})
@@ -266,9 +267,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     items = await _wh.list_deliveries(
                         conn, uid, wh_id, limit=_DELIVERY_PAGE, failed_only=failed_only
                     )
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_deliveries uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"endpoint": ep, "deliveries": items, "total": total,
                            "failed": failed, "limit": _DELIVERY_PAGE})
 
@@ -282,9 +283,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if not await _wh.redeliver(pool, uid, delivery_id):
                 return _err("Доставка не найдена или уже в очереди", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("webhook_redeliver uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True})
 
     # ── Google Sheets ────────────────────────────────────────────────────────
@@ -301,9 +302,9 @@ def setup_routes(app: web.Application, pool) -> None:
             conn = await _gs.save_connection(pool, uid, raw)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sheets_connect uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "sheets": conn})
 
     async def sheets_disconnect(request):
@@ -312,9 +313,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             await _gs.delete_connection(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("sheets_disconnect uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True})
 
     async def sheets_check(request):
@@ -326,9 +327,9 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await _gs.check_access(pool, uid, _str(d.get("spreadsheet")))
         except (ValueError, _gs.SheetsError) as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sheets_check uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(res)
 
     async def sheets_export(request):
@@ -341,9 +342,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                            _str(d.get("dataset"), 32))
         except (ValueError, _gs.SheetsError) as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sheets_export uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
 
@@ -363,9 +364,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     public_base=_public_base(request))
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_connect uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "crm": res})
 
     async def crm_get(request):
@@ -386,9 +387,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     pipelines = await _crm.list_pipelines(pool, http, uid, wh_id)
             except ValueError as e:
                 perr = str(e)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_get uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"crm": info, "pipelines": pipelines, "pipelines_error": perr,
                            "stage_labels": _stage_labels()})
 
@@ -413,9 +414,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 404)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_configure uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "crm": res})
 
     async def crm_backfill(request):
@@ -429,9 +430,9 @@ def setup_routes(app: web.Application, pool) -> None:
             n = await _crm.backfill(pool, uid, wh_id)
         except LookupError as e:
             return _err(str(e), 404)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_backfill uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "queued": n, "limit": _crm.BACKFILL_LIMIT})
 
     async def crm_inbound(request):

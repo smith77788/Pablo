@@ -586,6 +586,19 @@ async def _exec_community_club_invites(
         await sess.close()
 
 
+async def _exec_community_core(
+    pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Ядро сообщества: метки, исключение не продливших, приглашение бывших."""
+    from services import community_core
+    sess, tg = await _w._community_tg()
+    try:
+        return await community_core.run_action(pool, tg, owner_id=owner_id, params=params,
+                                               hooks=_w._community_hooks(pool, op_id))
+    finally:
+        await sess.close()
+
+
 async def _node_members_already(pool, node_id: int) -> list[int]:
     """Кто в ноде УЖЕ состоит. Дверь идемпотентности оживления ноды.
 
@@ -674,6 +687,9 @@ async def _exec_community_liven(
         # пропускаем, а не открываем на нём вторую сессию (AUTH_KEY_DUPLICATED).
         if not await _w.try_claim_account(int(acc["id"])):
             busy += 1
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=False, skipped=True,
+                message="занят другой операцией")
             continue
         _claimed_acc = int(acc["id"])
         try:
@@ -681,6 +697,9 @@ async def _exec_community_liven(
                 acc["session_str"], invite_link, _acc=dict(acc))
         except Exception as e:
             _w.log.debug("_exec_community_liven join op=%d acc=%s: %s", op_id, acc["id"], e)
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=False,
+                message=f"не вступил: {str(e)[:200] or type(e).__name__}")
             continue
         finally:
             # join_channel закрывает сессию сам — держать аккаунт дольше незачем.
@@ -689,7 +708,15 @@ async def _exec_community_liven(
             # «Уже в чате» — тоже член сообщества: засчитываем, не теряем аккаунт.
             await nodes_engine.add_node_member(pool, node_id, int(acc["id"]), "member")
             joined += 1
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=True,
+                message=("уже в ноде" if res.get("already_member") else "вступил в ноду"))
             await _w._governed_sleep(pool, owner_id, random.uniform(20, 45))
+        else:
+            _err = res.get("error") if isinstance(res, dict) else None
+            await _w._journal_account_outcome(
+                pool, op_id, _done_n, dict(acc), ok=False,
+                message=f"не вступил: {str(_err or 'нет ответа')[:200]}")
     await _w._mark_progress(pool, op_id, _done_n)
     # Просили N аккаунтов, а свободных нашлось меньше — операция закончится с
     # полосой ниже ста процентов, и владелец должен прочитать почему, а не
@@ -773,6 +800,9 @@ async def _exec_community_set_staff(
             uid_tg = target["tg_user_id"] if target else None
             if not uid_tg:
                 failed_n += 1
+                await _w._journal_account_outcome(
+                    pool, op_id, _done_n, {"id": aid}, ok=False,
+                    message="у аккаунта нет Telegram id — не найден у владельца")
                 continue
             try:
                 ok = await account_manager.promote_to_admin(
@@ -782,11 +812,20 @@ async def _exec_community_set_staff(
                 if ok:
                     await nodes_engine.add_node_member(pool, node_id, aid, role)
                     promoted += 1
+                    await _w._journal_account_outcome(
+                        pool, op_id, _done_n, {"id": aid}, ok=True,
+                        message=f"назначен: {role}")
                     await _w._governed_sleep(pool, owner_id, random.uniform(10, 25))
                 else:
                     failed_n += 1
+                    await _w._journal_account_outcome(
+                        pool, op_id, _done_n, {"id": aid}, ok=False,
+                        message="промоут не прошёл: у промоутера нет прав или он ограничен")
             except Exception as e:
                 failed_n += 1
+                await _w._journal_account_outcome(
+                    pool, op_id, _done_n, {"id": aid}, ok=False,
+                    message=f"промоут не прошёл: {str(e)[:200] or type(e).__name__}")
                 # Не debug: отказ промоута — это либо нет прав у промоутера,
                 # либо ограничение на аккаунте, и оба случая нужно видеть.
                 _w.log.warning("_exec_community_set_staff op=%d acc=%s: %s", op_id, aid, e)
@@ -797,6 +836,25 @@ async def _exec_community_set_staff(
                 "summary": f"🛡 Роли ноды: назначено {promoted} ({role}){_tail}"}
     finally:
         await _w.release_accounts([_claimed_acc])
+
+
+def crosspost_target(link) -> str:
+    """Подпись связки кросспостинга в журнале: «канал A → канал B»."""
+    return f"{link['source_channel_id']} → {link['target_channel_id']}"
+
+
+async def _journal_crosspost(pool, op_id: int, step: int, link, status: str,
+                             message: str, acc_id=None) -> None:
+    """Строка журнала по связке кросспостинга (вкладки «Цели» и «Исполнители»)."""
+    outcome = {"ok": _outcomes.OK, "skip": _outcomes.DEFERRED}.get(
+        status) or _outcomes.classify_message(message)
+    await _w._journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1,$2,$3,$4,$5,$6,$7)",
+        int(op_id), int(step), crosspost_target(link), status, message[:300],
+        (int(acc_id) if acc_id else None), outcome,
+        log_ctx=f"[crosspost_journal op={op_id}]", where="crosspost_run")
 
 
 async def _exec_crosspost_run(
@@ -841,12 +899,16 @@ async def _exec_crosspost_run(
             from services import resource_selector as _rsel
             acc = await _rsel.select_account(pool, owner_id, min_trust_score=0.0)
         if not acc:
+            await _journal_crosspost(pool, op_id, _done_n, lk, "skip",
+                                     "нет доступного аккаунта-форвардера")
             continue
         # Захват на КАЖДУЮ связку: аккаунт здесь свой у каждой ссылки, поэтому
         # держим его ровно на время пересылки, а не на весь прогон.
         if not await _w.try_claim_account(int(acc["id"])):
             _w.log.info("_exec_crosspost_run: аккаунт %s занят — связка %s пропущена",
                      acc["id"], lk.get("id"))
+            await _journal_crosspost(pool, op_id, _done_n, lk, "skip",
+                                     "аккаунт занят другой операцией", acc_id=acc["id"])
             continue
         _claimed_acc = int(acc["id"])
 
@@ -880,6 +942,9 @@ async def _exec_crosspost_run(
                 on_forwarded=_advance_cursor)
         except Exception as e:
             _w.log.debug("_exec_crosspost_run link=%s: %s", lk.get("id"), e)
+            await _journal_crosspost(pool, op_id, _done_n, lk, "error",
+                                     f"пересылка не прошла: {str(e)[:200] or type(e).__name__}",
+                                     acc_id=_claimed_acc)
             continue
         finally:
             # forward_new_posts закрывает сессию сам — держать аккаунт дольше незачем.
@@ -887,6 +952,9 @@ async def _exec_crosspost_run(
         fwd = int(res.get("forwarded") or 0)
         total_fwd += fwd
         runs += 1
+        await _journal_crosspost(pool, op_id, _done_n, lk, "ok",
+                                 f"переслано постов: {fwd}" if fwd else "новых постов нет",
+                                 acc_id=_claimed_acc)
         # Счётчик пересланного и курсор уже подняты колбэком, поэтому здесь
         # только отметка прогона и подстраховка курсора для ветки «связка
         # новая»: там пересылки не было, но курсор надо поставить на «сейчас».

@@ -26,6 +26,17 @@ function openLinks() {
   lnkLoad();
 }
 
+// Находка поиска по своему: своего экрана у одной ссылки нет, поэтому ведём
+// в раздел ссылок с ТЕМ ЖЕ запросом в строке поиска — в список найденного, а
+// не в строку, которую владельцу пришлось бы искать там заново (тот же приём,
+// что у рассылок: openBroadcastSearch).
+function openLinkSearch(q) {
+  openLinks();
+  const el = document.getElementById('lnkSearch');
+  if (el) el.value = q == null ? '' : String(q);
+  lnkLoad();
+}
+
 function lnkToggleAdv() {
   const a=document.getElementById('lnkAdv'), c=document.getElementById('lnkAdvChev');
   if(!a) return;
@@ -137,7 +148,7 @@ function lnkRenderList(items) {
     if(it.last_click_at||it.expires_at) html+='<div style="font-size:var(--fs-xs);opacity:.55;margin-top:2px">'
       +(it.last_click_at?'Последний переход: '+_lnkEsc(ago(it.last_click_at)):'')
       +(it.last_click_at&&it.expires_at?' · ':'')
-      +(it.expires_at?'Действует до '+_lnkEsc(new Date(it.expires_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):'')+'</div>';
+      +(it.expires_at?'Действует до '+_lnkEsc(dt(it.expires_at, {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):'')+'</div>';
     const c=_lnkEsc(it.code).replace(/'/g,"\\'");
     html+='<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">';
     html+='<button class="btn btn-s" onclick="lnkCopy(\''+_lnkEsc(su).replace(/'/g,"\\'")+'\')" title="Копировать">📋</button>';
@@ -249,6 +260,7 @@ function openMassPub(projectId, channelId) {
   { const _s=document.getElementById('mpSchedule'); if(_s) _s.value=''; }
   { const _md=document.getElementById('mpMedia'); if(_md) _md.value=''; }
   { const _ip=document.getElementById('mpImagePrompt'); if(_ip) _ip.value=''; }
+  { const _w=document.getElementById('mpImageWrap'); if(_w){ _w.dataset.aiAvailable='no'; _w.style.display='none'; } }
   { const _ir=document.getElementById('mpImageRequired'); if(_ir) _ir.checked=false; }
   if (typeof renderMpImageNote === 'function') renderMpImageNote();
   { const _n=document.getElementById('mpCanaryNote'); if(_n) _n.style.display='none'; }
@@ -278,6 +290,36 @@ async function massTargets(op, accId) {
     const d = await api(u);
     return {total: Number(d.total||0), sample: d.sample||[], cap: (d.cap!=null ? Number(d.cap) : null)};
   } catch(e) { return null; }
+}
+
+// Предпросмотр и подтверждение перед массовой операцией (замысел, пункт 8).
+// Сервер проходит ТОТ ЖЕ обработчик запуска с ?preview=1 до постановки в
+// очередь и вместо постановки отвечает, что встанет: действие, число целей и
+// аккаунтов флота, когда старт (services/op_preview.py). Числа в подтверждении
+// берутся из того же кода, что потом поставит операцию, — разойтись им негде.
+// Возвращает ответ запуска или null, если человек передумал или предпросмотр
+// не удался (тогда ничего не запущено и тост уже показан).
+async function launchWithPreview(path, opts, question) {
+  const u = path + (path.includes('?') ? '&' : '?') + 'preview=1';
+  let p;
+  try { p = await api(u, opts); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось подготовить запуск')); return null; }
+  if (!p || p.preview !== true) {
+    // Обработчик ответил, не дойдя до постановки: операция уже идёт.
+    if (p && p.op_id) { toast('⏳ Это уже выполняется · операция #' + p.op_id); return null; }
+    toast('⚠️ Не удалось показать, что будет сделано. Ничего не запущено.');
+    return null;
+  }
+  if (p.blocked) { toast('⏸ ' + p.blocked); return null; }
+  const lines = (p.lines || []).slice();
+  if (p.scheduled_for) {
+    const at = new Date(p.scheduled_for);
+    if (!isNaN(at) && at - Date.now() > 60000)
+      lines.push('Старт: позже, ' + at.toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) + ' — флот сейчас загружен');
+  }
+  const text = (question || 'Запустить?') + (lines.length ? '\n\n' + lines.join('\n') : '');
+  if (!await askConfirm(text)) return null;
+  return api(path, opts);
 }
 
 // Строка «— их N» или честное «число узнать не удалось».
@@ -315,6 +357,7 @@ function _mpChList(list, cap) {
 
 async function loadMpTargets() {
   MP_TOTAL = null; MP_SAMPLE = [];
+  { const _w = document.getElementById('mpImageWrap'); if (_w) _w.dataset.aiAvailable='no'; }
   txt('mpTargets', '<span style="opacity:.7">Считаю, сколько каналов получат пост…</span>');
   renderMpBtn();
   const projectId = MP_PROJECT_ID;
@@ -326,7 +369,12 @@ async function loadMpTargets() {
     if (projectId !== MP_PROJECT_ID || channelId !== MP_PROJECT_CHANNEL_ID) return;
     MP_TOTAL = Number(d.total || 0);
     MP_SAMPLE = d.sample || [];
-    { const _w = document.getElementById('mpImageWrap'); if (_w) _w.style.display = d.ai_image ? '' : 'none'; }
+    { const _w = document.getElementById('mpImageWrap');
+      if (_w) {
+        _w.dataset.aiAvailable = d.ai_image === true ? 'yes' : 'no';
+        _w.style.display = d.ai_image === true || (document.getElementById('mpImagePrompt')?.value || '').trim() ? '' : 'none';
+      }
+    }
     if (!MP_TOTAL) {
       txt('mpTargets', projectId ? (channelId === null ? 'В проекте нет доступных каналов' : 'Канал больше не доступен в проекте') : empty('📡','Публиковать некуда','Ни одного канала, принадлежащего вам, не найдено',
           {label:'📡 Фабрика каналов', fn:'openChannelFactory()'}));
@@ -449,7 +497,7 @@ async function loadMpOps() {
         <div style="display:flex;align-items:center;gap:10px">
           <div class="ava ava-purple">📡</div>
           <div class="li-body">
-            <div class="li-name">Массовая публикация${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?' <span class="badge b-or">⏰ '+new Date(o.scheduled_for).toLocaleString('ru-RU')+'</span>':''}</div>
+            <div class="li-name">Массовая публикация${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?' <span class="badge b-or">⏰ '+dt(o.scheduled_for)+'</span>':''}</div>
             <div class="li-sub">${progFrac(o)} каналов · ${ago(o.created_at)}${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?' · <a href="#" onclick="event.stopPropagation();cancelOp('+o.id+');return false" style="color:var(--red)">отменить</a>':''}</div>
           </div>
           <span class="badge ${bc}">${bl}</span>
@@ -505,7 +553,7 @@ function mpChanPickNone() {
 async function loadMpChannelPicker(force) {
   const box = document.getElementById('mpChannels');
   if (!box || (!force && box.dataset.loaded === '1')) return;
-  if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (force) box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_PAGE
                         + '&offset=' + MP_CHAN_OFFSET
@@ -605,8 +653,13 @@ async function sendMassPublish() {
       ? (e.options[e.selectedIndex].textContent || '').trim().toLowerCase() : '';
   })();
   const _repCount = _repMin > 0 ? (parseInt(document.getElementById('mpRepeatCount')?.value || '0') || 0) : 0;
-  const _imgPrompt = ((document.getElementById('mpImageWrap')?.style.display !== 'none')
-    && (document.getElementById('mpImagePrompt')?.value || '').trim()) || '';
+  const _imgPrompt = (document.getElementById('mpImagePrompt')?.value || '').trim();
+  const _imgWrap = document.getElementById('mpImageWrap');
+  if (_imgPrompt && _imgWrap?.dataset.aiAvailable !== 'yes') {
+    if (_imgWrap) _imgWrap.style.display = '';
+    errEl.textContent = 'Генерация картинок не подключена. Очистите описание, если хотите продолжить без ИИ-картинки.';
+    errEl.style.display = 'block'; return;
+  }
   // Своё медиа (фото/видео/файл) — по одной ссылке на строку; несколько = альбом.
   // Сервер проверяет ссылки SSRF-гардом, здесь — только явные ошибки ввода, чтобы
   // не ставить операцию, которая всё равно отобьётся.
@@ -657,7 +710,7 @@ async function sendMassPublish() {
   // человек подтверждал, не зная, три их или триста.
   let channel_ids = null;
   if (projectId) {
-    const when = scheduled_for ? '\nЗапуск: '+new Date(scheduled_for).toLocaleString('ru-RU') : '';
+    const when = scheduled_for ? '\nЗапуск: '+dt(scheduled_for) : '';
     if (!(await askConfirm(edNote+'Опубликовать в '+num(projectTargets.length)+' '+plural(projectTargets.length,'канале','каналах','каналах')+' проекта?\n\n'
         + _mpChList(projectTargets, 12) + when + _repNote))) return;
     channel_ids = projectTargets.map(channel => channel.channel_id_text ?? channel.channel_id);
@@ -665,7 +718,7 @@ async function sendMassPublish() {
     // Ручной выбор каналов (поглощённый «Быстрый пост»): публикуем ровно в
     // отмеченные. Канарейка тут не нужна — набор и так ограничен вручную.
     const when = scheduled_for
-      ? '\n\nЗапуск: '+new Date(scheduled_for).toLocaleString('ru-RU')+'. До этого операцию можно отменить в «Очереди операций».'
+      ? '\n\nЗапуск: '+dt(scheduled_for)+'. До этого операцию можно отменить в «Очереди операций».'
       : '\n\nПосле старта публикацию нельзя отменить.';
     if (!(await askConfirm(edNote+'Опубликовать в '+num(pickedIds.length)+' '+plural(pickedIds.length,'выбранный канал','выбранных канала','выбранных каналов')+'?'+when+_repNote))) return;
     channel_ids = pickedIds;
@@ -699,7 +752,7 @@ async function sendMassPublish() {
       ? 'во все ваши каналы — их '+num(MP_TOTAL)+' '+plural(MP_TOTAL,'канал','канала','каналов')
       : 'во ВСЕ ваши каналы (узнать их число не удалось)';
     const when = scheduled_for
-      ? '\n\nЗапуск: '+new Date(scheduled_for).toLocaleString('ru-RU')+'. До этого момента операцию можно отменить в «Очереди операций».'
+      ? '\n\nЗапуск: '+dt(scheduled_for)+'. До этого момента операцию можно отменить в «Очереди операций».'
       : '\n\nПосле старта публикацию нельзя отменить. Совет: сначала протестируйте на нескольких.';
     // Отложенная публикация раньше уходила вообще без подтверждения: достаточно
     // было заполнить дату — и пост уезжал во все каналы с одного нажатия.
@@ -734,7 +787,7 @@ async function sendMassPublish() {
     renderMpImageNote();
     { const _e=document.getElementById('mpEditorial'); if(_e) _e.innerHTML=''; }
     tg.HapticFeedback?.notificationOccurred('success');
-    const _when = scheduled_for ? (' на '+new Date(scheduled_for).toLocaleString('ru-RU')) : '';
+    const _when = scheduled_for ? (' на '+dt(scheduled_for)) : '';
     const _repToast = _repMin > 0 ? ' · 🔁 ' + _repLbl : '';
     toast((scheduled_for?'📅 Запланировано'+_when+' · ':(canary>0?'🐤 Тест-публикация · ':'✅ Публикация запущена · '))+d.total+' '+plural(d.total,'канал','канала','каналов')+' · операция #'+d.op_id+_repToast);
     { const _c=document.getElementById('mpCanary'); if(_c) _c.value='0'; }
@@ -749,7 +802,7 @@ async function sendMassPublish() {
 // ── Proxies ─────────────────────────────────────────────────────
 function openProxies() {
   push('s-proxies');
-  txt('proxyList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyList', _spinnerHtml);
   loadProxies();
 }
 
@@ -879,6 +932,7 @@ async function loadProxies() {
     // агрегат недоступен (лаг миграции — сервер тогда отдаёт только total),
     // честно падаем на страницу.
     const _pc = (d && d.counts) || {};
+    PROXY_SCALE = _pc;
     const backupCount = _pc.backup != null ? Number(_pc.backup)
       : items.filter(p=>p.is_backup).length;
     // Переселение показываем, только когда есть куда и откуда: failover умеет
@@ -890,7 +944,7 @@ async function loadProxies() {
       : items.filter(p=>p.is_alive!==false).length;
     const failoverBar = `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="btn btn-p" style="flex:1 1 45%" onclick="runProxyFailover()">🛟 Failover (резерв: ${backupCount})</button>
-        ${(deadCount&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${deadCount})</button>`:''}
+        ${((_pc.evacuable!=null?_pc.evacuable:(deadCount&&liveCount?1:0))&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${num(_pc.evacuable!=null?_pc.evacuable:deadCount)} ${_pc.evacuable!=null?plural(_pc.evacuable,'аккаунт','аккаунта','аккаунтов'):'прокси'})</button>`:''}
       </div>`;
     txt('proxyList', failoverBar + items.map(p=>{
       const alive = p.is_alive===true?'🟢':p.is_alive===false?'🔴':'⚪';
@@ -945,7 +999,14 @@ async function toggleProxyBackup(id){
 }
 
 async function runProxyFailover(){
-  if(!await askConfirm('Проверить все прокси и перевести аккаунты с мёртвым прокси на резервные?')) return;
+  // Failover умеет только прокси, помеченные резервными: без единого резерва
+  // он проверит парк и не переведёт никого. Отказ до тапа честнее отчёта «0».
+  const _fbk = Number(PROXY_SCALE.backup||0);
+  if (!_fbk) { toast('🛟 Нет резервных прокси — переводить не на что. Пометьте прокси резервным (🛟 в строке).'); return; }
+  const _fstr = Number(PROXY_SCALE.evacuable||0);
+  if(!await askConfirm(`Проверить все прокси (${num(PROXY_SCALE.total||0)}) и перевести аккаунты с мёртвым прокси на резервные?\n\nРезервных прокси: ${num(_fbk)}.`
+    + (_fstr?`\nСейчас на мёртвых прокси: ${num(_fstr)} ${plural(_fstr,'аккаунт','аккаунта','аккаунтов')}.`
+            :'\nСейчас аккаунтов на мёртвых прокси нет — проверка может их найти.'))) return;
   toast('🛟 Проверяю прокси…');
   try{
     const r=await api('/api/miniapp/proxy/failover',{method:'POST'});
@@ -960,7 +1021,14 @@ async function runProxyFailover(){
 }
 
 async function evacuateDeadProxies(){
-  if(!await askConfirm('Перевести аккаунты с мёртвых прокси на живые?\nАккаунт на мёртвом прокси не работает вообще, поэтому переезд лучше простоя — но если живых прокси мало, изоляция по IP станет неполной.')) return;
+  // Переселяются АККАУНТЫ, а не прокси, и только те, чей прокси сторож
+  // подтвердил мёртвым стриком отказов. Называем это число до запуска.
+  const _ev = PROXY_SCALE.evacuable;
+  if (_ev === 0) { toast('🚚 Аккаунтов на подтверждённо мёртвых прокси нет — переселять некого.'); return; }
+  if(!await askConfirm((_ev!=null?`Переселить ${num(_ev)} ${plural(_ev,'аккаунт','аккаунта','аккаунтов')} с мёртвых прокси на живые?`
+                                 :'Перевести аккаунты с мёртвых прокси на живые?')
+    + (_ev!=null?`\nЖивых прокси в пуле: ${num(PROXY_SCALE.pool_live||0)}.`:'')
+    + '\n\nАккаунт на мёртвом прокси не работает вообще, поэтому переезд лучше простоя — но если живых прокси мало, изоляция по IP станет неполной.')) return;
   toast('🚚 Переселяю…');
   try{
     const r=await api('/api/miniapp/proxy/evacuate',{method:'POST'});
@@ -1189,7 +1257,19 @@ async function exportProxies() {
 }
 
 async function cleanupDeadProxies() {
-  if (!await askConfirm('Удалить подтверждённо мёртвые прокси? Назначенные аккаунтам и непроверенные НЕ трогаются. Сначала стоит «Проверить все».')) return;
+  // Удаляются только мёртвые И НЕ назначенные: подпись называла всех мёртвых,
+  // а у владельца, чьи мёртвые прокси все заняты аккаунтами, операция ничего
+  // не делала и объясняла это уже постфактум.
+  const _df = PROXY_SCALE.dead_free, _da = Number(PROXY_SCALE.dead_assigned||0);
+  if (_df === 0) {
+    toast(_da ? `🧹 Все мёртвые прокси (${num(_da)}) назначены аккаунтам — удалять нечего. Сначала «Переселить с мёртвых».`
+              : '🧹 Подтверждённо мёртвых прокси нет. Сначала стоит «Проверить все».');
+    return;
+  }
+  if (!await askConfirm((_df!=null?`Удалить ${num(_df)} подтверждённо ${plural(_df,'мёртвый прокси','мёртвых прокси','мёртвых прокси')}?`
+                                 :'Удалить подтверждённо мёртвые прокси?')
+    + (_da?`\nЕщё ${num(_da)} мёртвых назначены аккаунтам и НЕ трогаются.`:'\nНазначенные аккаунтам и непроверенные НЕ трогаются.')
+    + '\nСначала стоит «Проверить все».')) return;
   try {
     const r = await api('/api/miniapp/proxy/cleanup_dead', {method:'POST'});
     let msg = `🧹 Удалено: ${r.removed||0}`;
@@ -1203,7 +1283,7 @@ async function toggleProxyStats() {
   const box = document.getElementById('proxyStatsBox');
   if (box.style.display !== 'none') { box.style.display='none'; return; }
   box.style.display='block';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/proxy_stats');
     const list = r.proxies||[];
@@ -1225,7 +1305,17 @@ async function toggleProxyStats() {
 }
 
 async function rotateProxies() {
-  if (!await askConfirm('Перемешать назначения прокси по всем активным аккаунтам?\n\nИзоляция (1 аккаунт = 1 прокси) сохраняется; занятые операцией аккаунты пропускаются, а прокси, которые не отвечают, в пул не берутся.')) return;
+  // Ротация имеет смысл только когда в пуле есть куда перемешивать: на одном
+  // живом прокси она честно вернёт «Ротировано: 0», и понять почему нельзя.
+  const _rn = PROXY_SCALE.rotatable, _rp = Number(PROXY_SCALE.pool_live||0);
+  if (_rn === 0) { toast('🔁 Свободных активных аккаунтов нет — все заняты операциями или выключены.'); return; }
+  if (PROXY_SCALE.pool_live != null && _rp < 2) {
+    toast('🔁 В пуле '+(_rp?'один живой прокси':'нет живых прокси')+' — перемешивать не между чем. Добавьте прокси или проверьте парк.');
+    return;
+  }
+  if (!await askConfirm((_rn!=null?`Перемешать назначения прокси у ${num(_rn)} ${plural(_rn,'аккаунта','аккаунтов','аккаунтов')} по ${num(_rp)} ${plural(_rp,'живому прокси','живым прокси','живым прокси')}?`
+                                 :'Перемешать назначения прокси по всем активным аккаунтам?')
+    + '\n\nИзоляция (1 аккаунт = 1 прокси) сохраняется; занятые операцией аккаунты пропускаются, а прокси, которые не отвечают, в пул не берутся.')) return;
   try {
     const r = await api('/api/miniapp/proxy/rotate', {method:'POST', body: JSON.stringify({})});
     let msg = `🔁 Ротировано: ${r.rotated}`;
@@ -1396,7 +1486,7 @@ function toggleProxyImport() {
 async function checkProxyIsolation() {
   const box = document.getElementById('proxyIsolationBox');
   box.style.display='block';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/proxies/isolation_check');
     let h = '';
@@ -1470,7 +1560,7 @@ async function submitProxyImport() {
 // «Прокси», и открывается он тапом по счётчику («Живых», «Мёртвых», …).
 function openProxyPool(filter) {
   push('s-proxy-pool');
-  txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyPoolList',_spinnerHtml);
   const inp = document.getElementById('ppSearch'); if (inp) inp.value = '';
   PP_SEARCH = '';
   const want = ['all','alive','dead','backup'].includes(filter) ? filter : 'all';
@@ -1480,9 +1570,20 @@ function openProxyPool(filter) {
   loadProxyPool();
 }
 
+// Срез уходит на сервер: «🔴 Мёртвые» показывает ВСЕХ мёртвых парка, а не
+// мёртвых среди загруженной страницы. Поиск остаётся на клиенте — адрес
+// прокси лежит в базе зашифрованным, искать по нему запросом нечем.
+function _ppStateQS() {
+  return (PP_FILTER && PP_FILTER !== 'all') ? '&state=' + encodeURIComponent(PP_FILTER) : '';
+}
+
 function _ppApplyCounts(d) {
   const c = (d.counts && d.counts.total != null) ? d.counts : null;
   PP_TOTAL = (d.total != null) ? d.total : _proxyPoolData.length;
+  // В плитке «Всего» — весь парк и при срезе: «живых 3 из 500» это ответ,
+  // «живых 3 из 3» — тавтология. PP_TOTAL же считает текущий срез, потому
+  // что по нему идёт догрузка.
+  const parkTotal = (c && c.total != null) ? c.total : PP_TOTAL;
   const page = _proxyPoolData;
   const known = c && c.alive != null;
   // Без серверного агрегата считать можно только по загруженному. Пока парк не
@@ -1497,7 +1598,7 @@ function _ppApplyCounts(d) {
     const l = page.filter(p=>p.latency_ms).map(p=>p.latency_ms);
     avgLat = l.length ? Math.round(l.reduce((a,b)=>a+b,0)/l.length) : null;
   }
-  txt('pp-total', num(PP_TOTAL));
+  txt('pp-total', num(parkTotal));
   txt('pp-alive', partial ? '—' : num(alive));
   txt('pp-dead', partial ? '—' : num(dead));
   txt('pp-avg-latency', (partial || avgLat == null) ? '—' : avgLat+'мс');
@@ -1512,7 +1613,7 @@ async function loadProxyPool() {
     // список обратно до одной страницы.
     const want = Math.min(Math.max(PP_PAGE, _proxyPoolData.length), 1000);
     fleetToolsInit('proxies');
-    const d = await api('/api/miniapp/proxies?limit='+want+'&offset=0'+fleetSortQS('proxies'));
+    const d = await api('/api/miniapp/proxies?limit='+want+'&offset=0'+_ppStateQS()+fleetSortQS('proxies'));
     _proxyPoolData = d.proxies||[];
     _ppApplyCounts(d);
     renderProxyPoolBars(_proxyPoolData);
@@ -1528,9 +1629,9 @@ async function loadMoreProxies() {
   if (PP_LOADING) return;
   PP_LOADING = true;
   const box = document.getElementById('ppLoadMore');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/proxies?limit='+PP_PAGE+'&offset='+_proxyPoolData.length+fleetSortQS('proxies'));
+    const d = await api('/api/miniapp/proxies?limit='+PP_PAGE+'&offset='+_proxyPoolData.length+_ppStateQS()+fleetSortQS('proxies'));
     const known = new Set(_proxyPoolData.map(p=>String(p.id)));
     (d.proxies||[]).forEach(p => { if (!known.has(String(p.id))) _proxyPoolData.push(p); });
     _ppApplyCounts(d);
@@ -1573,9 +1674,11 @@ function renderPpLoadMore() {
   if (!box) return;
   const loaded = _proxyPoolData.length;
   if (loaded >= PP_TOTAL || !PP_TOTAL) { box.innerHTML=''; return; }
-  const narrowed = (PP_FILTER !== 'all') || !!PP_SEARCH.trim();
+  // Срез теперь считает сервер, поэтому оговорка осталась только у поиска:
+  // по адресу прокси запросом не поищешь — он лежит зашифрованным.
+  const narrowed = !!PP_SEARCH.trim();
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreProxies()))">Загрузить ещё · показано ${num(loaded)} из ${num(PP_TOTAL)}</button>`
-    + (narrowed ? `<div class="lst-more-note">Поиск и фильтр идут по загруженным ${num(loaded)} из ${num(PP_TOTAL)} — догрузите остальные, если нужного нет.</div>` : '');
+    + (narrowed ? `<div class="lst-more-note">Поиск идёт по загруженным ${num(loaded)} из ${num(PP_TOTAL)} — догрузите остальные, если нужного нет.</div>` : '');
 }
 
 function renderProxyPoolBars(items) {
@@ -1653,7 +1756,14 @@ function resetPpFilters() {
   const seg = document.querySelectorAll('#proxyPoolSeg .seg-opt');
   seg.forEach(o=>o.classList.remove('on'));
   if (seg.length) seg[0].classList.add('on');
-  PP_FILTER = 'all';
+  if (PP_FILTER !== 'all') {
+    PP_FILTER = 'all';
+    _proxyPoolData = [];
+    txt('proxyPoolList',_spinnerHtml);
+    txt('ppLoadMore','');
+    loadProxyPool();
+    return;
+  }
   renderProxyPoolList(_ppFiltered());
   renderPpLoadMore();
 }
@@ -1661,9 +1771,14 @@ function resetPpFilters() {
 function proxyPoolFilter(filter, el) {
   document.querySelectorAll('#proxyPoolSeg .seg-opt').forEach(o=>o.classList.remove('on'));
   if(el) el.classList.add('on');
+  if (PP_FILTER === filter) return;
   PP_FILTER = filter;
-  renderProxyPoolList(_ppFiltered());
-  renderPpLoadMore();
+  // Перезагружаем с сервера: иначе срез резал бы только загруженное.
+  // Накопленную страницу сбрасываем, чтобы «показано N из M» считало срез.
+  _proxyPoolData = [];
+  txt('proxyPoolList',_spinnerHtml);
+  txt('ppLoadMore','');
+  loadProxyPool();
 }
 
 async function proxyPoolCheckAll() {
@@ -1685,8 +1800,8 @@ async function proxyPoolCleanDead() {
 // ── Broadcast Schedule (Mass Messaging Pro) ─────────────────────
 async function openBroadcastSchedule() {
   push('s-broadcast-schedule');
-  txt('bcSchedList','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('bcAbList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('bcSchedList',_spinnerHtml);
+  txt('bcAbList',_spinnerHtml);
   txt('bcAnalyticsBars','');
   txt('bcAnalyticsList','');
   loadBroadcastSchedule();
@@ -1737,7 +1852,7 @@ function renderBcScheduleList(items) {
   if (!items.length) { el.innerHTML=empty('📅','Нет запланированных','Создайте через + ', {label:'📅 Запланировать', fn:'openBcScheduleModal()'}); return; }
   el.innerHTML = items.map(b=>{
     const [bc,bl]=stb(b.status);
-    const time = b.scheduled_at ? new Date(b.scheduled_at).toLocaleString('ru-RU') : '—';
+    const time = b.scheduled_at ? dt(b.scheduled_at) : '—';
     const bot = b.bot_username?'@'+b.bot_username:'#'+b.bot_id;
     return `<div class="li">
       <div class="ava ava-blue">📅</div>
@@ -1881,7 +1996,7 @@ async function submitBcSchedule() {
 // ── Авторегистрация ─────────────────────────────────────────────
 async function openAutoreg() {
   push('s-autoreg');
-  txt('autoregProList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('autoregProList',_spinnerHtml);
   txt('autoregProMore','');
   loadAutoregPro();
 }
@@ -1952,7 +2067,7 @@ function renderAutoregProList(items) {
     const sc = status==='active'?'b-gr':status==='banned'?'b-rd':status==='pending'?'b-or':'b-gy';
     const phone = a.phone||'—';
     const name = a.first_name||a.username||phone;
-    const date = (a.added_at||a.created_at) ? new Date(a.added_at||a.created_at).toLocaleDateString('ru-RU') : '';
+    const date = (a.added_at||a.created_at) ? dt(a.added_at||a.created_at,'d') : '';
     return `<div class="li">
       <div class="ava ava-green">📱</div>
       <div class="li-body">

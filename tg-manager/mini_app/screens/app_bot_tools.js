@@ -346,7 +346,13 @@ async function engAutotag(btn) {
   try {
     const d = await api('/api/miniapp/bot/'+bot+'/engagement/autotag', {method:'POST', body:'{}'});
     if (bot !== ENG_BOT_ID || !box.isConnected) return;
-    if (d.locked) { box.innerHTML = '<div style="font-size:var(--fs-md)">🔒 Теги по активности доступны с тарифа Enterprise.</div>'; return; }
+    if (d.locked) {
+      // Текст про тариф без кнопки — тупик: читать некуда нажать.
+      box.innerHTML = UI.alert({severity:'medium', title:'🔒 Теги по активности — с тарифа Enterprise',
+        detail:'Данные по активности копятся и сейчас, откроются после смены тарифа.',
+        buttonHtml: UI.button('Тарифы и оплата', 'openBilling')});
+      return;
+    }
     box.innerHTML = '<div style="font-size:var(--fs-md);font-weight:600">✅ Теги расставлены</div>'
       + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">'
       + ENG_SEGS.map(s => s.ico+' activity:'+s.key+' — '+num(d[s.key]||0)).join('<br>') + '</div>';
@@ -374,32 +380,49 @@ function startCampaignFromCohort(key) {
 
 // ── Bot Commands ────────────────────────────────────────────────
 function openCmdModal() {
-  document.getElementById('cmdName').value='';
-  document.getElementById('cmdDesc').value='';
-  document.getElementById('cmdErr').textContent='';
-  document.getElementById('cmdMbg').classList.add('show');
+  const read = _cmdReady();
+  if (!read) return;
+  closeCmdModal();
+  const modal = document.getElementById('cmdMbg');
+  modal.commandRead = read;
+  modal.classList.add('show');
 }
 
-function closeCmdModal() { document.getElementById('cmdMbg').classList.remove('show'); }
+function closeCmdModal() {
+  const modal = document.getElementById('cmdMbg');
+  modal.commandRead = null;
+  modal.classList.remove('show');
+  for (const id of ['cmdName','cmdDesc']) document.getElementById(id).value='';
+  document.getElementById('cmdErr').textContent='';
+  const btn = document.getElementById('cmdSaveBtn');
+  btn.disabled=false; btn.textContent='➕ Добавить';
+}
 
 async function saveCmd() {
+  const modal = document.getElementById('cmdMbg'), read = modal.commandRead;
+  const active = () => _cmdCurrent(read) && modal.commandRead === read && modal.classList.contains('show');
+  if (!active() || !read.commands || read.mutating) return;
   const cmd = document.getElementById('cmdName').value.trim();
   const desc = document.getElementById('cmdDesc').value.trim();
   const errEl = document.getElementById('cmdErr');
   errEl.textContent='';
   if (!cmd) { errEl.textContent='Введите команду'; return; }
   if (!desc) { errEl.textContent='Введите описание'; return; }
-  const merged = CMD_LIST.filter(c=>c.command!==cmd);
+  const merged = read.commands.filter(c=>c.command!==cmd);
   merged.push({command:cmd, description:desc});
   const btn = document.getElementById('cmdSaveBtn');
+  read.mutating=true; _botCommandControls(false);
   btn.disabled=true; btn.textContent='Сохраняю…';
   try {
-    await api('/api/miniapp/bot/'+CMD_BOT_ID+'/commands', {method:'PUT', body:JSON.stringify({commands:merged})});
+    await _cmdWrite(read, merged, active);
+    if (!active()) throw Error('Результат не подтверждён');
     closeCmdModal();
     toast('✅ Команда добавлена');
     loadBotCommands();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='➕ Добавить'; }
+  } catch(e) {
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
+  }
+  finally { read.mutating=false; }
 }
 
 // ── Bot Stats (detailed) ────────────────────────────────────────
@@ -653,7 +676,40 @@ async function openComplaints(seed = '', category = '') {
   _loadComplaintHistory();
 }
 
-async function _loadComplaintHistory() {
+// Короткие русские слова для разбивки журнала по состояниям. Длинные
+// подписи строк приходят с сервера (status_label), здесь нужны именно
+// короткие — и ни одного машинного слова на экране.
+function _cmpStatusRu(code) {
+  // Словарь внутри функции: код вне функций в ленивом куске исполнился бы
+  // при загрузке модуля (храповик tests/test_miniapp_app_modules_load_order).
+  const words = {
+    submitted: 'отправлено',
+    sent: 'отправлено',
+    send_failed: 'не ушло',
+    no_mailbox: 'нет ящика',
+    needs_review: 'нужна проверка',
+    draft: 'черновик',
+    '?': 'без состояния',
+  };
+  return words[code] || String(code || 'без состояния');
+}
+
+// Журнал дел: страница и настоящая догрузка. Раньше бралась одна страница в
+// тридцать записей и под ней стояло «остальные не поместились» — тридцать
+// первое дело нельзя было открыть ни поиском по срезу, ни кнопкой.
+function _cmpHist() {
+  // Состояние живёт на объекте, а не в переменной модуля: код вне функций в
+  // ленивом куске исполнился бы при загрузке, а объявлять его в index.html —
+  // значит платить байтами первого открытия.
+  if (!window._cmpHistState) window._cmpHistState = {rows: [], total: 0};
+  return window._cmpHistState;
+}
+
+async function loadMoreComplaintHistory() {
+  await _loadComplaintHistory(true);
+}
+
+async function _loadComplaintHistory(more) {
   const box = document.getElementById('cmpHistory');
   const q = (document.getElementById('cmpHistQ')?.value || '').trim();
   const st = document.getElementById('cmpHistStatus')?.value || '';
@@ -661,19 +717,32 @@ async function _loadComplaintHistory() {
     const qs = new URLSearchParams();
     if (q) qs.set('q', q);
     if (st) qs.set('status', st);
+    const H = _cmpHist();
+    if (more) qs.set('offset', String(H.rows.length));
     const suffix = qs.toString() ? ('?' + qs.toString()) : '';
     const d = await api('/api/miniapp/complaint/history' + suffix) || {};
-    let rows = Array.isArray(d.email) ? d.email : [];
-    const note = (d.has_more && d.total > rows.length)
-      ? `<div class="field-note" style="padding:6px 2px">Показаны ${rows.length} из ${num(d.total)} — остальные не поместились.</div>` : '';
+    const page = Array.isArray(d.email) ? d.email : [];
+    if (more) {
+      const known = new Set(H.rows.map(r => String(r.ref_id)));
+      H.rows = H.rows.concat(page.filter(r => !known.has(String(r.ref_id))));
+    } else {
+      H.rows = page;
+    }
+    H.total = Number(d.total || H.rows.length);
+    let rows = H.rows;
+    const note = UI.more({shown: rows.length, total: H.total,
+      fn: 'loadMoreComplaintHistory', allLabel: 'Показаны все дела'});
     const bySt = {};
     rows.forEach(r => {
       const s = r.status === 'sent' ? 'submitted' : (r.status || '?');
       bySt[s] = (bySt[s] || 0) + 1;
     });
+    // Разбивка считается по тому, что ЗАГРУЖЕНО, и подписана по-русски:
+    // раньше владельцу показывали «12× submitted · 3× send_failed».
     const counts = Object.keys(bySt).length
       ? `<div class="field-note" style="padding:6px 2px">${Object.entries(bySt)
-          .map(([k, n]) => `${n}× ${k}`).join(' · ')}</div>` : '';
+          .map(([k, n]) => `${n}× ${_cmpStatusRu(k)}`).join(' · ')}
+          <span class="dim">— по показанным</span></div>` : '';
     txt('cmpHistory', rows.length
       ? note + counts + rows.map(r=>{
           const stx = r.status_label
@@ -1215,14 +1284,15 @@ async function runDiag() {
         <div class="li-body"><div class="li-name">${name}</div>${sub?`<div class="li-sub wrap">${sub}</div>`:''}</div>
         <div class="li-right">${val}</div></div>`;
 
-    // Главный вывод первой строкой: дальше идут подробности, но решение
-    // «работает / не работает» владелец должен прочитать сразу.
-    const ready = lt.ok && (acc.with_session||0) > 0 && env.api_configured;
-    let html = `<div class="card" style="margin-bottom:10px;background:${ready?'var(--bg-green-16)':'var(--bg-red-16)'}">
-      <div style="font-size:var(--fs-lg);font-weight:600">${ready?'✅ Операции пойдут':'⚠️ Операции не пойдут'}</div>
-      <div style="font-size:var(--fs-md);color:var(--hint);margin-top:4px">${ready
-        ? 'Доступы на месте, живое подключение проходит. Ниже — подробности проверки.'
-        : 'Ниже отмечено красным, что мешает. Каждая строка ведёт туда, где это чинится.'}</div>
+    const checked = lt.outcome === 'confirmed' && lt.ok === true;
+    const deferred = lt.outcome === 'deferred';
+    const summary = checked ? 'Подключение проверено' : deferred ? 'Проверка подключения отложена' : 'Подключение не подтверждено';
+    let html = `<div class="card" style="margin-bottom:10px;background:${checked?'var(--bg-green-16)':'var(--bg-2)'}">
+      <div style="font-size:var(--fs-lg);font-weight:600">${summary}</div>
+      <div style="font-size:var(--fs-md);color:var(--hint);margin-top:4px">${checked
+        ? 'Ответил один аккаунт. Ограничения Telegram и готовность операций не проверялись.'
+        : deferred ? 'Эта проверка не открывала соединение. Можно проверить ещё раз позже.'
+          : 'Результат проверки одного аккаунта не определяет готовность всего флота.'}</div>
     </div>`;
 
     html += `<div class="sec">Доступы и связь</div><div class="lst">
@@ -1241,7 +1311,7 @@ async function runDiag() {
            "goTab('accounts')",
            (acc.with_session||0) ? '' : 'Без сессии аккаунт в операциях не участвует.')}
       ${go('Со своим прокси', num(acc.with_proxy||0), 'openProxies()',
-           `Без прокси работают ${num(Math.max(0,(acc.total||0)-(acc.with_proxy||0)))} — они ходят с общего адреса.`)}
+           `Без отдельного прокси аккаунта: ${num(Math.max(0,(acc.total||0)-(acc.with_proxy||0)))}.`)}
     </div>`;
 
     html += `<div class="sec">Очередь операций</div><div class="lst">
@@ -1254,20 +1324,17 @@ async function runDiag() {
            (q.failed_24h||0) ? 'Откройте, чтобы увидеть, какие именно и почему.' : '')}
     </div>`;
 
-    html += `<div class="sec">Живая проверка подключения</div><div class="lst">
-      <div class="li"><div class="row-ico" style="background:${lt.ok?'var(--bg-green-16)':'var(--bg-red-16)'}">${lt.ok?'✅':'⚠️'}</div>
-        <div class="li-body"><div class="li-name" style="color:${lt.ok?'var(--green)':'var(--red)'}">${lt.ok?'Подключение работает':'Подключение не работает'}</div>
-        <div class="li-sub wrap">${lt.account?('Проверяли аккаунт '+esc(lt.account)):'Аккаунт для проверки не нашёлся'}${lt.status?(' · '+esc(accRu(lt.status))):''}${lt.latency_ms!=null?(' · ответ за '+num(lt.latency_ms)+' мс'):''}${lt.via_proxy!=null?(lt.via_proxy?' · через прокси':' · без прокси'):''}</div>
-        ${lt.reason?`<div class="li-sub wrap" style="color:var(--red)">${esc(lt.reason)}</div>`:''}
+    html += `<div class="sec">Живая проверка подключения</div><div class="lst" data-diag-connection>
+      <div class="li"><div class="row-ico" style="background:${checked?'var(--bg-green-16)':'var(--bg-2)'}">${checked?'✅':'ℹ️'}</div>
+        <div class="li-body"><div class="li-name">${summary}</div>
+        <div class="li-sub wrap">${lt.account?((deferred?'Выбран аккаунт ':'Аккаунт: ')+esc(lt.account)):''}${(checked||lt.outcome==='unconfirmed')&&lt.status&&lt.status!=='unknown'?(' · '+esc(accRu(lt.status))):''}${checked&&lt.latency_ms!=null?(' · проверка за '+num(lt.latency_ms)+' мс'):''}${checked&&lt.via_proxy!=null?(lt.via_proxy?' · настроен прокси аккаунта':' · без отдельного прокси аккаунта'):''}</div>
+        ${lt.reason?`<div class="li-sub wrap">${esc(lt.reason)}</div>`:''}
         </div></div>
     </div>`;
-    if (!lt.ok) {
-      html += `<div class="card" style="margin-top:8px;background:var(--bg-red-16)">
-        <div style="font-size:var(--fs-md);color:var(--hint)">Операции исполняются только через аккаунты: пока живая проверка не проходит, любая запущенная операция вернётся ни с чем. Чаще всего помогает заново войти в аккаунт или дать ему рабочий прокси.</div>
-        <div style="display:flex;gap:8px;margin-top:8px">
-          <button class="btn btn-p" style="flex:1" onclick="goTab('accounts')">К аккаунтам</button>
-          <button class="btn btn-s" style="flex:1" onclick="openProxies()">К прокси</button>
-        </div>
+    if (!checked && !deferred) {
+      html += `<div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn btn-p" style="flex:1" onclick="goTab('accounts')">К аккаунтам</button>
+        <button class="btn btn-s" style="flex:1" onclick="openProxies()">К прокси</button>
       </div>`;
     }
     txt('diagResult', html);
@@ -1472,7 +1539,11 @@ async function submitGrowth(dryRun) {
   btn.disabled=true; btn.textContent=dryRun?'Ищу группы…':'Запускаю…';
   try {
     const r=await api('/api/miniapp/growth',{method:'POST',body:JSON.stringify(body)});
-    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})`);
+    // Оценку после запуска берём С СЕРВЕРА (eta_min/eta_max): она посчитана по
+    // тем же паузам, которыми операция реально живёт, и это последнее число,
+    // которое владелец видит перед тем, как закрыть экран.
+    const eta = (r.eta_max ? ' · займёт ~' + num(r.eta_min||0) + '–' + num(r.eta_max) + ' мин' : '');
+    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})${eta}`);
     growthTab('history');
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent=label; }
@@ -1544,6 +1615,7 @@ async function openAbResults() {
     if (champ) {
       h += `<div style="margin-top:12px;padding:10px;background:var(--bg2);border-radius:10px">
         <div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.5;margin-bottom:8px">Дослать текст «<b>${esc(champ)}</b>» получателям проигравших вариантов (они получили худшую копию). Победителей не трогаем.</div>
+        <label class="chk-row" style="font-size:var(--fs-sm);color:var(--hint);cursor:pointer;display:block;margin-bottom:8px"><input type="checkbox" id="abFollowupStrict" ${d.winner?'':'checked'} style="vertical-align:middle"> Только при статзначимом победителе</label>
         <button class="btn btn-p" id="abFollowupBtn" onclick="runAbFollowup(${d.batch})" style="width:100%">📨 Дослать победителем${d.winner?'':' (по лидеру)'}</button>
         <div id="abFollowupMsg" style="font-size:var(--fs-sm);margin-top:8px"></div>
       </div>`;
@@ -1567,7 +1639,14 @@ async function runAbFollowup(batch){
   if(btn){ btn.disabled=true; btn.textContent='⏳ Запускаю…'; }
   if(msg) msg.textContent='';
   try{
-    const r=await api('/api/miniapp/ab/followup',{method:'POST',body:JSON.stringify({batch})});
+    // Строгость — ОСОЗНАННЫЙ выбор владельца, а не умолчание сервера. Дослать
+    // «победителя» на двадцати отправках значит разослать живым людям текст,
+    // выигравший случайно: follow-up идёт тем же bulk_dm_adhoc, то есть это
+    // массовая ЛС. Без этой галочки ручка всегда работала по лидеру, хотя
+    // умеет требовать статзначимость (require_confident).
+    const strict = !!document.getElementById('abFollowupStrict')?.checked;
+    const r=await api('/api/miniapp/ab/followup',{method:'POST',
+      body:JSON.stringify({batch, require_confident: strict})});
     if(r&&r.ok){
       tg.HapticFeedback?.notificationOccurred?.('success');
       if(msg){ msg.style.color='var(--green)';
@@ -1654,10 +1733,28 @@ async function applySeo(chanId, btn) {
 
 // Массовое применение SEO по всей сетке (в очередь — результат в боте/операциях)
 async function applySeoAll() {
-  if (!await askConfirm('Обновить SEO-описания всех каналов с готовыми предложениями? Названия и username не изменятся.')) return;
+  // «Всех каналов» без числа читается как «всей сетки»: предложений может быть
+  // три из двухсот каналов. И ноль предложений — это не повод подтверждать
+  // операцию, которая ничего не сделает.
+  if (!SEO_APPLY_N) {
+    toast(SEO_SUG_N
+      ? 'Предложения есть, но ни у одного канала нет управляющего аккаунта'
+      : 'Готовых SEO-предложений нет — запустите SEO-анализ в боте');
+    return;
+  }
+  if (!await askConfirm('Обновить описания у ' + num(SEO_APPLY_N) + ' '
+      + plural(SEO_APPLY_N, 'канала', 'каналов', 'каналов')
+      + ' с готовыми предложениями? Названия и username не изменятся.')) return;
   try {
     const r = await api('/api/miniapp/seo/apply_all', {method:'POST'});
-    toast(`✅ Поставлено в очередь: ${r.count||0} каналов. Результат — в операциях/боте.`);
+    const n = Number(r.count || 0);
+    // Если сервер взял другое число каналов, чем обещало подтверждение, это
+    // надо СКАЗАТЬ: иначе владелец запомнит своё число, а операция пойдёт по
+    // другому, и расхождение всплывёт только в журнале.
+    toast('✅ Поставлено в очередь: ' + num(n) + ' '
+      + plural(n, 'канал', 'канала', 'каналов')
+      + (n !== SEO_APPLY_N ? ' (не ' + num(SEO_APPLY_N) + ' — список изменился)' : '')
+      + '. Результат — в операциях/боте.');
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   }
@@ -1722,4 +1819,93 @@ function _boostApply(snap) {
   });
   if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
   if (snap.type === 'reactions') boostRenderEmoji();
+}
+
+async function botCatalogGo(b) {
+  const s=_botListSession(),n=STACK_REV,e='Не загрузился поиск. Повторите.',
+    ok=()=>s&&s===_botListSession()&&n===STACK_REV&&b.closest('.screen.show');
+  if(!ok())return;
+  b.disabled=true;
+  try{const c=await import('/miniapp/bot_catalog_search.js'+(b.dataset.retry||''));
+    if(ok()){if(_toastLast.msg===e)hideToast();c.openBotCatalog(BOT_SEARCH);}}
+  catch{if(ok()){b.dataset.retry='?retry='+Date.now();toast(e);}}
+  finally{b.disabled=false;}
+}
+
+// Теги подписчиков как АУДИТОРИЯ рассылки. Теги у бота были давно (их пишет
+// автоматизация, по ним работает срез списка и выгрузка), а рассылке они были
+// недоступны: «только тем, у кого стоит #опт» продукт не умел нигде. Условие
+// собирает общая дверь сервера (broadcaster.segment_clause), поэтому счётчик
+// получателей, предпросмотр и отправка берут ОДНУ аудиторию.
+async function loadBcastTagOptions() {
+  const sel = document.getElementById('bcastSegment');
+  const bot = document.getElementById('bcastBot');
+  if (!sel || !bot || !bot.value) return;
+  // Прошлые теги убираем: они от прошлого бота, а тег чужого бота — пустая
+  // аудитория, и рассылка «никому» выглядела бы как поломка.
+  sel.querySelectorAll('option[data-tagopt]').forEach(o => o.remove());
+  try {
+    const d = await api('/api/miniapp/bot/'+encodeURIComponent(bot.value)+'/tags');
+    for (const t of (d.tags || [])) {
+      // Пустой тег — пустая аудитория, а подпись «С тегом #undefined» ещё и
+      // предлагает её выбрать. Строка без имени тега пропускается целиком:
+      // выбирать в ней нечего (14.12.2026, найдено обходом экранов).
+      const _tag = oneOf(t.tag);
+      if (!_tag) continue;
+      const o = document.createElement('option');
+      o.value = 'tag:' + _tag;
+      o.textContent = 'С тегом #' + _tag + ' (' + num(t.count) + ')';
+      o.setAttribute('data-tagopt', '1');
+      sel.appendChild(o);
+    }
+  } catch(_) { /* теги — уточнение выбора, а не условие его работы */ }
+}
+
+// Управление тегом целиком: переименовать у всех или снять у всех.
+// Переименования не было нигде — ни в мини-аппе, ни в боте (там только
+// удаление), поэтому опечатка в теге, который уже раздала автоматизация,
+// лечилась снятием у всех и расстановкой заново, то есть никак.
+async function botTagMenu(botId, tag, cnt) {
+  const act = await askChoice('Тег #' + tag + ' · ' + num(cnt) + ' '
+    + plural(cnt, 'человек', 'человека', 'человек'), [
+      {value:'rename', label:'✏️ Переименовать у всех'},
+      {value:'delete', label:'🗑 Снять у всех'}]);
+  if (!act) return;
+  try {
+    if (act === 'rename') {
+      const raw = await askPrompt('Новое имя тега', {value: tag, placeholder:'например: опт'});
+      if (raw === null) return;
+      const next = String(raw).trim().replace(/^#/, '').slice(0, 64);
+      if (!next || next === tag) { toast('Имя не изменилось'); return; }
+      const r = await api('/api/miniapp/bot/'+botId+'/tag',
+        {method:'PATCH', body: JSON.stringify({tag: tag, new_tag: next})});
+      // Говорим и «было», и «перенесено»: у кого новый тег уже стоял, второй
+      // строки не появилось, и числа законно расходятся.
+      toast('✅ #' + tag + ' → #' + next + ': ' + num(Number(r.moved||0)) + ' из '
+        + num(Number(r.had||0)));
+    } else {
+      if (!await askConfirm('Снять тег #' + tag + ' у ' + num(cnt) + ' '
+          + plural(cnt, 'подписчика', 'подписчиков', 'подписчиков')
+          + '? Срезы и рассылки по этому тегу перестанут кого-либо находить.')) return;
+      const r = await api('/api/miniapp/bot/'+botId+'/tag?tag='+encodeURIComponent(tag),
+        {method:'DELETE'});
+      toast('✅ Тег снят у ' + num(Number(r.removed||0)));
+    }
+    // Перерисовываем ТОТ экран, на котором стоит список тегов (аудитория
+    // бота), а не статистику: перерисовка чужого экрана оставила бы старые
+    // числа под новым тостом.
+    if (typeof loadAudience === 'function') {
+      loadAudience(botId, typeof AUD_NAME !== 'undefined' ? AUD_NAME : '');
+    }
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить тег')); }
+}
+
+// Подпись одна на оба места: и у списка, и у переключателя галочки. Когда
+// страница короче флота, она прямо называет оба числа — иначе «из 500»
+// читалось как «это все аккаунты».
+function _setterPickedLine() {
+  const shown = SETTER_ACCS.length;
+  const total = Math.max(Number(SETTER_TOTAL || 0), shown);
+  return 'Выбрано: ' + num(SETTER_PICKED.size) + ' из ' + num(shown)
+    + (total > shown ? ' · показаны первые ' + num(shown) + ' из ' + num(total) : '');
 }

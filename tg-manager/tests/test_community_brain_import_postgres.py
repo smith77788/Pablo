@@ -368,7 +368,7 @@ def test_curator_self_starts_and_drains_continuously(pool, community, monkeypatc
     assert _run(cag.tick(pool))["ran"] >= 1
     row = _run(pool.fetchrow("SELECT enabled, autonomy FROM cb_agents WHERE community_id=$1 "
                              "AND agent_key='knowledge_curator'", cid))
-    assert row and row["enabled"] and row["autonomy"] == "review"   # только предлагает
+    assert row and row["enabled"] and row["autonomy"] == "auto"   # решает сам
 
     # Модель была недоступна — нити остались неразобранными, разбор продолжается.
     pend = _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_imported i JOIN cb_brain_sources s "

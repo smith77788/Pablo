@@ -58,8 +58,11 @@ function igComposerTemplateChanged(){
   igInvalidatePreview();
   const template=igGetTemplatesState().rows.find(t=>String(t.id)===igValue('igCampaignTemplate'));
   const text=igEl('igCampaignText');
+  // Экран кампании мог уже смениться (владелец ушёл, пока менялся шаблон):
+  // запись в несуществующий узел роняла обработчик целиком.
+  if(!text)return;
   text.disabled=!!template;
-  text.value=template?template.text:'';
+  text.value=template?oneOf(template.text):'';
 }
 function igCampaignPayload(){
   const body={thread_ids:Array.from(igGetState().selected).sort((a,b)=>a-b),text:igValue('igCampaignText')};
@@ -166,8 +169,21 @@ async function openInstagramCampaignReport(opId){
     if(version!==igGetCampaignsState().report)return;
     const campaign=data.campaign||{};
     igEl('s-instagram-report-body').innerHTML=UI.block('Рассылка №'+Number(opId),UI.alert({title:campaign.status_label||'Состояние неизвестно',detail:igCampaignCounts(data.counts)+' · Осталось: '+Number(campaign.remaining||0)+(campaign.scheduled_for?' · Отправка: '+igWhen(campaign.scheduled_for):''),buttonHtml:UI.button('Скачать CSV','igExportCampaignReport',Number(opId))+' '+igCampaignControls(campaign,'report')})+'<div id="igReportExportStatus" role="status"></div>')+
-      UI.block('Результат каждого получателя',(data.targets||[]).map(row=>UI.alert({title:(row.thread_id?'Контакт #'+row.thread_id:'Получатель без номера переписки')+' · '+(igLabels('outcomes')[row.status]||'Результат неизвестен'),detail:(row.message||'')+' · '+igWhen(row.created_at),buttonHtml:UI.button('Открыть переписку','igOpenThread',Number(row.thread_id))})).join('')||UI.empty('Результатов пока нет: задача ещё не дошла до получателей.'));
+      // Получателя называем по имени и нику (сервер отдаёт их в `peer_label`),
+      // номер переписки остаётся последним опознавательным знаком, а кнопка
+      // «Открыть переписку» появляется только когда есть что открывать.
+      // Соседняя ветка закрывала здесь же «Контакт #undefined» — та же находка.
+      UI.block('Результат каждого получателя',(data.targets||[]).map(row=>UI.alert({title:igTargetWho(row)+' · '+(igLabels('outcomes')[row.status]||'Результат неизвестен'),detail:(row.message||'')+' · '+igWhen(row.created_at),buttonHtml:Number(row.thread_id)?UI.button('Открыть переписку','igOpenThread',Number(row.thread_id)):''})).join('')||UI.empty('Результатов пока нет: задача ещё не дошла до получателей.'));
   }catch(error){if(version===igGetCampaignsState().report)igError('s-instagram-report-body',error);}
+}
+// Кто получатель. Отчёт называл человека внутренним номером диалога
+// («Контакт #412»), а когда номера не было — словом «Контакт #undefined»
+// (поймано обходом экранов 14.12.2026). Имя и ник теперь приходят с сервера
+// (`peer_label`), номер остаётся только как последний опознавательный знак.
+function igTargetWho(row) {
+  const who = oneOf(row.peer_label, row.peer_name, row.peer_username ? '@' + row.peer_username : '');
+  if (who) return who;
+  return Number(row.thread_id) ? 'Контакт #' + Number(row.thread_id) : 'Получатель без имени';
 }
 function igRefreshCampaignReport(){if(igGetCampaignsState().op)return openInstagramCampaignReport(igGetCampaignsState().op);}
 async function igExportCampaignReport(opId){

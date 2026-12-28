@@ -289,7 +289,8 @@ def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application
 
         for admin_id in admin_ids:
             try:
-                await bot.send_message(admin_id, text, parse_mode="HTML")
+                from services import notify_topics
+                await notify_topics.send(pool, bot, admin_id, "deploy", text)
             except Exception:
                 log_exc_swallow(
                     log, "Сбой отправки deploy-уведомления админу", admin_id=admin_id

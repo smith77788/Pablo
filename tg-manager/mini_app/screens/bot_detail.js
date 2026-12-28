@@ -9,7 +9,17 @@
 // ПОСЛЕ основного блока, поэтому объявления глобальных переменных экрана
 // остаются в index.html.
 
-let _botCardSequence = 0;
+let _botCardSequence = 0, _botCardProofWatch;
+function retireBotDetailProof(scope) {
+  if (!CUR_BOT?.scope || CUR_BOT.scope === scope) return;
+  _botCardProofWatch?.abort();
+  _botCardProofWatch = null;
+  ++_botCardSequence;
+  CUR_BOT = null;
+  prepareResourceCardMenu('bd-resource-menu', 'bot', '');
+  txt('bd-name', 'Бот');
+  txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
 const _botScreenReads = new Map();
 function _botStartRead(screen, botId) {
   const read = {botId, token: TK};
@@ -23,13 +33,16 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
-  const seq = ++_botCardSequence, session = _editorAuth();
+  const session = _editorAuth(), seq = ++_botCardSequence;
+  const verifiedProof = !!session.proof && !!session.token && session.proof === _deviceProof;
+  _botCardProofWatch?.abort();
+  _botCardProofWatch = null;
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
-  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
-  const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
+  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected, () => active());
+  const b = valid && verifiedProof && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name, scope:session} : null;
+  CUR_BOT = valid && verifiedProof ? {id:botId, name, scope:session} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
@@ -37,10 +50,19 @@ async function openBot(botId) {
   const visible = () => seq === _botCardSequence && STACK.length === depth &&
     STACK.at(-1) === 's-botdetail' && document.getElementById('s-botdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
+  if (!verifiedProof) {
+    txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+    return;
+  }
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
   }
+  const watch = _botCardProofWatch = new AbortController();
+  const checkProof = () => retireBotDetailProof(_editorAuth());
+  const opts = {signal:watch.signal};
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, checkProof, opts);
+  document.addEventListener('visibilitychange', checkProof, opts);
   try {
     const d = await api('/api/miniapp/bot/'+expected, {editorScope:session, editorActive:active});
     if (!visible()) return;
@@ -69,10 +91,7 @@ async function openBot(botId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      CUR_BOT = null;
-      txt('bd-name', 'Бот');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retireBotDetailProof(_editorAuth());
       return;
     }
     txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
@@ -543,6 +562,14 @@ async function openBotSubs(botId, botName, tag = '') {
   BS_NAME = botName || '';
   txt('bs-name', esc(BS_TAG ? '#'+BS_TAG+' · '+botName : 'Подписчики · '+botName));
   txt('bs-cnt', '');
+  BS_Q = '';
+  { const si = document.getElementById('bsSearch'); if (si) si.value = ''; }
+  // Срез по состоянию — у каждого бота свой: чип, оставшийся от прошлого бота,
+  // показал бы часть аудитории как всю.
+  BS_ACTIVE = '';
+  document.querySelectorAll('#s-botsubs [data-bsact]').forEach(el => {
+    el.classList.toggle('on', !el.getAttribute('data-bsact'));
+  });
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const more = document.getElementById('bs-more');
   more.style.display='none';
@@ -553,6 +580,140 @@ async function openBotSubs(botId, botName, tag = '') {
   await loadBotSubs(false);
 }
 
+// Поиск по подписчикам. У бота бывают десятки тысяч подписчиков, и найти
+// одного человека можно было только прокруткой: срез по тегу был, поиска нет.
+// Отбор делает СЕРВЕР (иначе искали бы по загруженной странице, то есть среди
+// первых пятидесяти), поэтому ввод с паузой — чтобы не слать запрос на букву.
+var BS_Q = '', _bsSearchTimer = null;
+function bsSearchChanged() {
+  clearTimeout(_bsSearchTimer);
+  _bsSearchTimer = setTimeout(() => {
+    const el = document.getElementById('bsSearch');
+    const next = ((el && el.value) || '').trim().slice(0, 64);
+    if (next === BS_Q) return;
+    BS_Q = next;
+    BS_OFFSET = 0;
+    loadBotSubs(false);
+  }, 350);
+}
+
+// Срез подписчиков (тег и поиск) собирается ОДНОЙ дверью: просмотр и выгрузка
+// обязаны спрашивать одно и то же, иначе владелец сузит список и скачает всю
+// аудиторию, а заметит это только в Excel.
+function bsSliceQS(tag, needle) {
+  return (tag ? '&tag='+encodeURIComponent(tag) : '')
+       + (needle ? '&q='+encodeURIComponent(needle) : '')
+       + (BS_ACTIVE ? '&active='+encodeURIComponent(BS_ACTIVE) : '');
+}
+
+// Активные и заблокировавшие бота — разные аудитории. Отбор делает СЕРВЕР:
+// по загруженной странице он нашёл бы активных только среди первых пятидесяти,
+// а счётчик «из N» отвечал бы на другой вопрос, чем список под ним.
+var BS_ACTIVE = '';
+// Загруженные строки подписчиков: меню тегов должно знать, что уже стоит.
+var BS_ROWS = [];
+
+// Дойдёт ли до человека рассылка. У рассылки это ТРИ колонки (is_active,
+// is_blocked, suspect — так считают broadcaster, авто-воронка, кампания
+// согласий и ЛС), а список знал только первую: заблокировавший бота стоял
+// «Активен» и в число получателей не попадал, то есть два честных числа
+// продукта расходились без объяснения.
+function bsWillGet(u) {
+  return !!u.is_active && !u.is_blocked && !u.suspect;
+}
+function bsReach(u) {
+  if (!u.is_active) return '🔴 Неактивен';
+  if (u.is_blocked) return '🚫 Заблокировал бота';
+  if (u.suspect) return '⚠️ Помечен подозрительным';
+  return '🟢 Получит рассылку';
+}
+function setBsActive(v) {
+  BS_ACTIVE = (v === 'yes' || v === 'no') ? v : '';
+  document.querySelectorAll('#s-botsubs [data-bsact]').forEach(el => {
+    el.classList.toggle('on', (el.getAttribute('data-bsact') || '') === BS_ACTIVE);
+  });
+  BS_OFFSET = 0;
+  loadBotSubs(false);
+}
+
+// Теги подписчика РУКАМИ. Писала их только автоматизация, а владелец мог лишь
+// смотреть: завести сегмент «эти пятеро спрашивали про опт» было нечем, хотя
+// срез по тегу на экране уже работает. Снять тег можно там же, где поставить.
+async function bsTagMenu(userId) {
+  const read = _botScreenReads.get('s-botsubs');
+  if (!read || !read.botId) { toast('⚠️ Бот не выбран'); return; }
+  const row = (BS_ROWS || []).find(r => Number(r.user_id) === Number(userId));
+  const have = (row && row.tags) ? row.tags.slice() : [];
+  const opts = [{value:'__add', label:'➕ Поставить тег'}].concat(
+    have.map(t => ({value:t, label:'➖ Снять тег #' + t})));
+  const pick = await askChoice('Теги подписчика', opts);
+  if (!pick) return;
+  let tag = pick, action = 'remove';
+  if (pick === '__add') {
+    action = 'add';
+    const raw = await askPrompt('Какой тег поставить?',
+      {placeholder:'например: опт'});
+    if (raw === null) return;
+    tag = String(raw).trim().replace(/^#/, '').slice(0, 64);
+    if (!tag) { toast('⚠️ Тег не указан'); return; }
+  }
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/subscriber/'+userId+'/tag',
+      {method:'POST', body: JSON.stringify({tag: tag, action: action})});
+    if (row) row.tags = (r && r.tags) || [];
+    toast(action === 'add' ? '✅ Тег #'+tag+' поставлен' : '✅ Тег #'+tag+' снят');
+    BS_OFFSET = 0;
+    loadBotSubs(false);
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить теги')); }
+}
+
+// Массовая пометка ТЕКУЩЕГО среза. Помечать тысячу человек по одному — не
+// работа, а срез уже есть: фильтр → тег → рассылка по тегу. Подтверждение
+// называет число из счётчика сервера, а не длину загруженной страницы.
+async function bsTagAll() {
+  const read = _botScreenReads.get('s-botsubs');
+  if (!read || !read.botId) { toast('⚠️ Бот не выбран'); return; }
+  if (!BS_TOTAL) { toast('⚠️ В этом срезе никого нет'); return; }
+  const act = await askChoice('Тег всему срезу: ' + num(BS_TOTAL) + ' '
+    + plural(BS_TOTAL, 'подписчик', 'подписчика', 'подписчиков'), [
+      {value:'add', label:'➕ Поставить тег всем в срезе'},
+      {value:'remove', label:'➖ Снять тег у всех в срезе'}]);
+  if (!act) return;
+  const raw = await askPrompt(act === 'add' ? 'Какой тег поставить?' : 'Какой тег снять?',
+    {placeholder:'например: опт'});
+  if (raw === null) return;
+  const tag = String(raw).trim().replace(/^#/, '').slice(0, 64);
+  if (!tag) { toast('⚠️ Тег не указан'); return; }
+  if (!await askConfirm((act === 'add' ? 'Поставить тег #' : 'Снять тег #') + tag
+      + (act === 'add' ? ' у ' : ' у ') + num(BS_TOTAL) + ' '
+      + plural(BS_TOTAL, 'подписчика', 'подписчиков', 'подписчиков')
+      + ' в текущем срезе?')) return;
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/subscribers/tag_all',
+      {method:'POST', body: JSON.stringify({
+        tag: tag, action: act,
+        slice_tag: BS_TAG || '', q: BS_Q || '', active: BS_ACTIVE || ''})});
+    // Честное число: сколько строк РЕАЛЬНО изменилось. Повтор даёт ноль, и это
+    // правда, а не поломка, — поэтому так и пишем.
+    const n = Number(r.changed || 0);
+    toast(n
+      ? '✅ ' + (act === 'add' ? 'Тег поставлен: ' : 'Тег снят: ') + num(n) + ' из '
+        + num(Number(r.in_slice || 0))
+      : (act === 'add' ? 'Тег уже стоял у всех в срезе' : 'Этого тега в срезе не было'));
+    BS_OFFSET = 0;
+    loadBotSubs(false);
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить теги среза')); }
+}
+
+// Выгрузка подписчиков тем же срезом, что на экране.
+async function exportBotSubs() {
+  const read = _botScreenReads.get('s-botsubs');
+  if (!read || !read.botId) { toast('⚠️ Бот не выбран'); return; }
+  if (!BS_TOTAL) { toast('⚠️ В этом срезе некого выгружать'); return; }
+  await exportCSV('/api/miniapp/bot/'+read.botId+'/subscribers/export?'
+                  + bsSliceQS(BS_TAG, BS_Q).slice(1));
+}
+
 async function loadBotSubs(append) {
   const screen = 's-botsubs', read = _botScreenReads.get(screen);
   const host=document.getElementById('bsList'), scope=read?.scope;
@@ -560,18 +721,34 @@ async function loadBotSubs(append) {
   const active=()=>attached()&&document.getElementById(screen)?.classList.contains('show');
   if (!active() || read.loading) return;
   const moreBtn = document.querySelector('#bs-more button');
-  const id = read.botId, offset = BS_OFFSET, tag = BS_TAG;
+  const id = read.botId, offset = BS_OFFSET, tag = BS_TAG, needle = BS_Q;
   read.loading = true;
   if (moreBtn) moreBtn.disabled = true;
   try {
     const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
-                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''),{editorScope:scope,editorActive:active});
+                       + bsSliceQS(tag, needle),{editorScope:scope,editorActive:active});
     if (!active()) return;
     const subs = d.subscribers||[];
+    BS_ROWS = append ? BS_ROWS.concat(subs) : subs.slice();
     BS_TOTAL = d.total||0;
-    txt('bs-cnt', num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
+    // «Найдено» — при ЛЮБОМ срезе: «40 000 подписчиков» над списком активных
+    // было бы верным числом на неверный вопрос.
+    txt('bs-cnt', ((needle || BS_ACTIVE) ? 'найдено ' : '')
+        + num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
     if (!subs.length && !append) {
-      txt('bsList', BS_TAG
+      // Причина пустого ответа у поиска, тега и пустой базы разная: «нет
+      // подписчиков» на опечатке в поиске — неверная причина, а она хуже
+      // отсутствия причины.
+      txt('bsList', needle
+        ? empty('🔍','Никого не нашлось','По запросу «'+esc(needle)+'» среди подписчиков совпадений нет',
+                {label:'Показать всех', fn:'bsSearchClear()'})
+        : BS_ACTIVE
+        ? empty('👥', BS_ACTIVE==='yes'?'Получателей нет':'Все получат рассылку',
+                BS_ACTIVE==='yes'
+                  ? 'Рассылка сейчас никого не застанет: все неактивны, заблокировали бота или помечены подозрительными'
+                  : 'Никто не выпал из аудитории рассылки',
+                {label:'Все подписчики', fn:"setBsActive('')"})
+        : BS_TAG
         ? empty('🏷','Никого с этим тегом','Тег #'+esc(BS_TAG)+' сейчас ни на кого не стоит',
                 {label:'Все подписчики',
                  fn:`openBotSubs(${BS_BOT_ID}, '${escJs(BS_NAME)}')`})
@@ -587,9 +764,12 @@ async function loadBotSubs(append) {
         <div class="ava ava-teal">👤</div>
         <div class="li-body">
           <div class="li-name">${esc(name)}${u.username?' <span style="color:var(--hint)">@'+esc(u.username)+'</span>':''}</div>
-          <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}</div>
+          <div class="li-sub">${bsReach(u)} · ${ago(u.last_seen)}${
+            (u.tags&&u.tags.length)?' · '+u.tags.map(t=>'#'+esc(t)).join(' '):''}</div>
         </div>
-        <span class="badge ${u.is_active?'b-gr':'b-gy'}">#${u.user_id}</span>
+        <span class="badge ${bsWillGet(u)?'b-gr':'b-gy'}">#${u.user_id}</span>
+        <span class="icon-btn" role="button" tabindex="0" title="Теги подписчика"
+          onclick="event.stopPropagation();bsTagMenu(${u.user_id})">🏷</span>
       </div>`;
     }).join('');
     if (append) {
@@ -778,10 +958,43 @@ async function saveBotNote() {
   }
 }
 
+let _cmdScope, _cmdLife;
+const _cmdWrites = new Set();
+const _cmdPending = id => [..._cmdWrites].some(r=>r.botId === id);
+function _cmdRetire(scope) {
+  if (!_cmdScope || _cmdScope === scope && scope.proof === _deviceProof) return;
+  _cmdLife?.abort();
+  _cmdScope = CMD_BOT_ID = null;
+  CMD_LIST = [];
+  _botScreenReads.delete('s-botcommands');
+  window.closeCmdModal?.();
+  _botCommandControls(false);
+  txt('cmdList', errHtml('Сеанс изменился. Откройте заново.', null));
+}
+function _cmdCurrent(read) {
+  const scope = _editorAuth();
+  _cmdRetire(scope);
+  return !!read && _botScreenReads.get('s-botcommands') === read && read.scope === scope &&
+    scope === _cmdScope && scope.token && scope.proof === _deviceProof &&
+    read.rev === STACK_REV && read.botId === CMD_BOT_ID &&
+    document.getElementById('s-botcommands')?.classList.contains('show');
+}
+function _cmdReady() {
+  const read = _botScreenReads.get('s-botcommands');
+  return _cmdCurrent(read) && read.commands && !read.mutating ? read : null;
+}
 async function openBotCommands(botId) {
-  CMD_BOT_ID = botId;
-  if (typeof closeCmdModal === 'function') closeCmdModal();
+  const scope = _editorAuth();
+  if (!scope.proof || !scope.token || scope.proof !== _deviceProof) return;
+  _cmdLife?.abort();
+  _cmdScope = scope;
+  CMD_BOT_ID = String(botId);
+  window.closeCmdModal?.();
   push('s-botcommands');
+  const opts = {signal:(_cmdLife = new AbortController()).signal};
+  const sync = () => _cmdRetire(_editorAuth());
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync, opts);
+  document.addEventListener('visibilitychange', sync, opts);
   loadBotCommands();
 }
 
@@ -796,15 +1009,27 @@ function _botCommandControls(ready) {
 
 async function loadBotCommands() {
   const screen = 's-botcommands';
-  if (!document.getElementById(screen)?.classList.contains('show')) return;
+  const scope = _editorAuth();
+  if (scope !== _cmdScope || !scope.token || scope.proof !== _deviceProof ||
+      !document.getElementById(screen)?.classList.contains('show')) return;
+  if (_cmdPending(CMD_BOT_ID)) {
+    CMD_LIST = [];
+    _botCommandControls(false);
+    txt('cmdList', errHtml('Список временно недоступен. Повторите позже.', retryCall('loadBotCommands')));
+    return;
+  }
   const read = _botStartRead(screen, CMD_BOT_ID);
+  read.scope = scope; read.rev = STACK_REV;
+  window.closeCmdModal?.();
   CMD_LIST = [];
   _botCommandControls(false);
   txt('cmdList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/bot/'+read.botId+'/commands');
-    if (!_botShowsRead(screen, read)) return;
-    if (!Array.isArray(d.commands)) throw Error('Сервер не вернул список команд');
+    const d = await api('/api/miniapp/bot/'+read.botId+'/commands',
+      {editorScope:scope, editorActive:()=>_cmdCurrent(read)});
+    if (!_cmdCurrent(read)) return;
+    if (!Array.isArray(d.commands) || !d.commands.every(c=>typeof c?.command === 'string' && typeof c.description === 'string'))
+      throw Error('Сервер не вернул список команд');
     read.commands = CMD_LIST = d.commands;
     txt('cmdList', d.commands.length ? d.commands.map((c,i)=>`
       <div class="row">
@@ -817,7 +1042,7 @@ async function loadBotCommands() {
     `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
     _botCommandControls(true);
   } catch(e) {
-    if (_botShowsRead(screen, read)) txt('cmdList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadBotCommands')}));
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   }
 }
 
@@ -825,10 +1050,26 @@ async function clearBotCommands() {
   await confirmBotCommandRemoval(null);
 }
 
+function _cmdFailure(read) {
+  if (!_cmdCurrent(read)) return;
+  read.commands = null; CMD_LIST = [];
+  window.closeCmdModal?.();
+  _botCommandControls(false);
+  return true;
+}
+async function _cmdWrite(read, commands, active) {
+  if (_cmdPending(read.botId)) throw Error('Список временно недоступен');
+  _cmdWrites.add(read);
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/commands', {method:'PUT', body:JSON.stringify({commands}),
+      editorScope:read.scope, editorActive:active, noAuthReplay:true});
+    if (r?.ok !== true) throw Error('Результат не подтверждён');
+  } finally { _cmdWrites.delete(read); }
+}
 async function confirmBotCommandRemoval(index) {
-  const screen = 's-botcommands', read = _botScreenReads.get(screen);
-  if (!_botShowsRead(screen, read) || !read.commands || read.mutating) return;
-  const {commands,botId} = read, n = commands.length;
+  const read = _cmdReady();
+  if (!read) return;
+  const {commands} = read, n = commands.length;
   const clear = index === null, cmd = clear ? null : commands[index];
   if (!n || (!clear && !cmd)) return;
   const message = clear
@@ -837,23 +1078,26 @@ async function confirmBotCommandRemoval(index) {
   read.mutating = true;
   _botCommandControls(false);
   try {
-    if (!await askConfirm(message) || !_botShowsRead(screen, read)) return;
+    if (!await askConfirm(message) || !_cmdCurrent(read)) return;
     const remaining = clear ? [] : commands.filter((_,i) => i !== index);
-    await api('/api/miniapp/bot/'+botId+'/commands', {method:'PUT', body:JSON.stringify({commands:remaining})});
-    if (!_botShowsRead(screen, read)) return;
+    await _cmdWrite(read, remaining, ()=>_cmdCurrent(read));
+    if (!_cmdCurrent(read)) return;
     toast(clear ? '🗑 Все команды удалены' : '🗑 Команда /'+cmd.command+' удалена');
     await loadBotCommands();
   } catch(e) {
-    if (_botShowsRead(screen, read)) toast('⚠️ '+errRu(e,'Не удалось удалить команды'));
+    if (_cmdFailure(read)) txt('cmdList', errHtml(errRu(e), retryCall('loadBotCommands')));
   } finally {
     read.mutating = false;
-    if (_botOwnsRead(screen, read)) _botCommandControls(true);
+    if (_cmdCurrent(read)) _botCommandControls(!!read.commands);
   }
 }
 
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  _cmdRetire(scope);
+  retireBotDetailProof(scope);
   globalThis.checkBotSubscriberProof?.(scope);
+  globalThis.botCatalogScopeChanged?.(scope);
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
   botStatsCloseView(true);
@@ -1001,4 +1245,14 @@ async function applyBotSeo(botId, btn) {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Применить'; }
   }
+}
+
+
+// Снять поиск по подписчикам одним нажатием из пустого состояния.
+function bsSearchClear() {
+  const el = document.getElementById('bsSearch');
+  if (el) el.value = '';
+  BS_Q = '';
+  BS_OFFSET = 0;
+  loadBotSubs(false);
 }

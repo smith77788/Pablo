@@ -25,6 +25,7 @@ from services import operation_bus
 from bot.utils.op_helpers import safe_answer, terminal_kb
 from services import account_status as _acc_status
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -354,7 +355,7 @@ async def cb_growth_history(
         niche = html.escape(r["niche"] or "—")
         posted = r["done_items"] or 0
         total = r["total_items"] or 0
-        date = r["created_at"].strftime("%d.%m %H:%M") if r["created_at"] else "—"
+        date = _at(r["created_at"]) if r["created_at"] else "—"
         lines.append(f"{icon} #{r['id']} | {niche}")
         lines.append(f"   {posted}/{total} групп | {date}")
         if r["status"] == "failed" and r["error_msg"]:

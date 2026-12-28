@@ -182,8 +182,17 @@ def _utc(at) -> Optional[datetime]:
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
-def season_text(rows: list[dict], now_local: datetime) -> Optional[str]:
+_STOCK_SQL = ("SELECT name, stock_qty FROM bot_sales_products "
+              "WHERE owner_id = $1 AND is_active AND stock_qty IS NOT NULL LIMIT 2000")
+
+
+def season_text(rows: list[dict], now_local: datetime,
+                stock: Optional[dict[str, int]] = None) -> Optional[str]:
     """Сезонная подсказка по заказам прошлого года или None. ЧИСТАЯ.
+
+    stock — остатки каталога {название в нижнем регистре: штук}. Если хит
+    прошлого сезона на складе сейчас меньше, чем его продали год назад,
+    подсказка называет цифры вместо «проверить остатки» (план CRM, Р5).
 
     rows — {created_at, items, status}; items — список {name, qty, price_cents}
     или его JSON-строка. Месяцы считаются в поясе now_local."""
@@ -215,8 +224,11 @@ def season_text(rows: list[dict], now_local: datetime) -> Optional[str]:
     m1 = _MONTHS_IN[start.month - 1]
     m2 = _MONTHS_IN[(start.month % 12)]
     listed = ", ".join(f"{html.escape(names[k])} ({n})" for k, n in top)
-    return (f"📅 Сезон: год назад в {m1} и {m2} лучше всего брали: {listed}. "
-            "Стоит заранее проверить остатки")
+    short = [f"{html.escape(names[k])} — {stock[k]} из {n}" for k, n in top
+             if stock and k in stock and stock[k] < n]
+    tail = ("На складе меньше, чем продали тогда: " + ", ".join(short)) if short \
+        else "Стоит заранее проверить остатки"
+    return f"📅 Сезон: год назад в {m1} и {m2} лучше всего брали: {listed}. {tail}"
 
 
 async def radar(pool, owner_id: int) -> Optional[str]:
@@ -238,7 +250,14 @@ async def season(pool, owner_id: int, now: Optional[datetime] = None) -> Optiona
     rows = await pool.fetch(_SEASON_SQL, int(owner_id),
                             start.astimezone(timezone.utc) - timedelta(days=1),
                             end.astimezone(timezone.utc) + timedelta(days=1))
-    return season_text([dict(r) for r in rows], now_local)
+    stock = None
+    try:
+        stock = {" ".join(str(r["name"] or "").split()).lower(): int(r["stock_qty"])
+                 for r in await pool.fetch(_STOCK_SQL, int(owner_id))
+                 if r.get("name") and r.get("stock_qty") is not None}
+    except Exception:
+        log.debug("crm_radar: остатки owner=%s", owner_id, exc_info=True)
+    return season_text([dict(r) for r in rows], now_local, stock)
 
 
 async def line(pool, owner_id: int) -> Optional[str]:

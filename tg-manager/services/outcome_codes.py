@@ -29,6 +29,9 @@ class Outcome(NamedTuple):
 
 OK = "ok"
 ALREADY_MEMBER = "already_member"
+# Вступление в закрытый чат по заявке: заявка подана и ждёт администратора.
+# Это не сбой, и повторять нельзя — каждая попытка ещё одна заявка.
+JOIN_REQUESTED = "join_requested"
 NOT_FOUND = "not_found"
 PRIVACY_RESTRICTED = "privacy_restricted"
 TARGET_BANNED = "target_banned"
@@ -36,11 +39,33 @@ PEER_FLOOD = "peer_flood"
 FLOOD_WAIT = "flood_wait"
 SKIPPED_DEDUP = "skipped_dedup"
 SKIPPED_OPT_OUT = "skipped_opt_out"
+# Инвайт: цель помечена перед отправкой, а прогон оборвался до ответа Telegram.
+# Звать её снова нельзя (могла быть приглашена), и «уже приглашён» — неправда.
+OUTCOME_UNKNOWN = "outcome_unknown"
+# Рассылка ботом: подписчик ушёл. Повтор не поможет — бот ему не напишет.
+BOT_BLOCKED = "bot_blocked"
+USER_DEACTIVATED = "user_deactivated"
+BOT_NOT_STARTED = "bot_not_started"
+# Прогрев в чатах (S1): итог одного хода сессии. Ход — не цель из списка, а
+# попытка сказать слово в чате; пропуск называет, почему слова не было.
+# В повтор не ставятся: следующий ход сделает сам диспетчер прогрева.
+NOT_DUE = "not_due"
+NO_SPEAKER = "no_speaker"
+SESSION_STOPPED = "session_stopped"
+CHAT_UNREACHABLE = "chat_unreachable"
+NOTHING_TO_SAY = "nothing_to_say"
+WRITE_FORBIDDEN = "write_forbidden"
+# Сетка контента (S1): доставка отложена (аккаунт занят, в карантине) или
+# сетка/цель выключены владельцем. В повтор не ставятся: отложенную доставку
+# цикл возьмёт сам, а выключенную включает владелец.
+DEFERRED = "deferred"
+DISABLED = "disabled"
 ERROR = "error"
 
 CATALOGUE: tuple[Outcome, ...] = (
     Outcome(OK, "Готово", False),
     Outcome(ALREADY_MEMBER, "Уже в чате", False),
+    Outcome(JOIN_REQUESTED, "Заявка подана, ждёт одобрения администратора", False),
     Outcome(NOT_FOUND, "Не найден", False),
     Outcome(PRIVACY_RESTRICTED, "Закрыл приглашения в настройках", False),
     Outcome(TARGET_BANNED, "Заблокирован в чате", False),
@@ -48,6 +73,18 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(FLOOD_WAIT, "Пауза Telegram (FloodWait)", True),
     Outcome(SKIPPED_DEDUP, "Пропущен: уже обрабатывали", False),
     Outcome(SKIPPED_OPT_OUT, "Пропущен: отписался", False),
+    Outcome(OUTCOME_UNKNOWN, "Исход неизвестен: прогон оборвался, повторно не зовём", False),
+    Outcome(BOT_BLOCKED, "Заблокировал бота", False),
+    Outcome(USER_DEACTIVATED, "Удалил аккаунт", False),
+    Outcome(BOT_NOT_STARTED, "Не запускал бота", False),
+    Outcome(NOT_DUE, "Пропуск: не время (часы работы, суточный лимит, сон персон, темп)", False),
+    Outcome(NO_SPEAKER, "Пропуск: ни один аккаунт не может говорить", False),
+    Outcome(SESSION_STOPPED, "Сессия остановлена автостопом", False),
+    Outcome(CHAT_UNREACHABLE, "Не удалось войти в чат", False),
+    Outcome(NOTHING_TO_SAY, "Пропуск: отвечать не на что или ответ не сложился", False),
+    Outcome(WRITE_FORBIDDEN, "Чат не даёт аккаунту писать", False),
+    Outcome(DEFERRED, "Отложено: аккаунт занят или отдыхает", False),
+    Outcome(DISABLED, "Выключено владельцем", False),
     Outcome(ERROR, "Ошибка", True),
 )
 
@@ -66,6 +103,7 @@ RETRYABLE: tuple[str, ...] = tuple(o.code for o in CATALOGUE if o.retryable)
 # не нужен, а подклассы с другими именами ловит проход по MRO.
 _ERROR_NAMES: dict[str, str] = {
     "UserAlreadyParticipantError": ALREADY_MEMBER,
+    "InviteRequestSentError": JOIN_REQUESTED,
     "UsernameNotOccupiedError": NOT_FOUND,
     "UsernameInvalidError": NOT_FOUND,
     "PeerIdInvalidError": NOT_FOUND,
@@ -92,6 +130,7 @@ _ERROR_NAMES: dict[str, str] = {
 # регулярных выражений Python и Postgres (без \d, \b и флагов).
 _MESSAGE_PATTERNS: tuple[tuple[str, str], ...] = (
     ("USER_ALREADY_PARTICIPANT|UserAlreadyParticipant|already a participant", ALREADY_MEMBER),
+    ("INVITE_REQUEST_SENT|InviteRequestSent", JOIN_REQUESTED),
     # «peer flood», «flood wait 30s», «privacy restricted», «not mutual
     # contact», «missing_invitee» — метки самого инвайтера
     # (mass_inviter_engine), а не догадки по тексту: без них отказы массового

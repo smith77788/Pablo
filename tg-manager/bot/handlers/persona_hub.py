@@ -14,7 +14,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import PersonaCb, BmCb
 from bot.states import PersonaCreateFSM
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when_y
 from services import account_status as _acc_status
 
 log = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ def _ts(dt: datetime | None) -> str:
         return "—"
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.strftime("%d.%m.%Y %H:%M")
+    return when_y(dt)
 
 
 # ── Menu ──────────────────────────────────────────────────────────────────────

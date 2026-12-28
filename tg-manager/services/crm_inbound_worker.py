@@ -134,8 +134,12 @@ class CrmInboundWorker:
             self._busy = False
 
 
-def owner_transport(bot) -> Transport:
-    """Only the configured main bot to the exact owner private chat."""
+def owner_transport(bot, pool=None) -> Transport:
+    """Only the configured main bot to the exact owner private chat.
+
+    With `pool`, the owner's private-chat topics (services/notify_topics) are
+    honoured: the count lands in «Торговля и лиды». A topics group is never
+    used for it — the counter stays in the owner's private chat."""
     from aiogram.exceptions import TelegramRetryAfter
     from aiogram.types import InlineKeyboardMarkup
     from bot.handlers.inline_workspace import app_button
@@ -146,7 +150,13 @@ def owner_transport(bot) -> Transport:
         button = app_button("Открыть входящие", "inbox")
         markup = InlineKeyboardMarkup(inline_keyboard=[[button]]) if button is not None else None
         try:
-            message = await bot.send_message(owner_id, text, reply_markup=markup)
+            if pool is None:
+                message = await bot.send_message(owner_id, text, reply_markup=markup)
+            else:
+                from services import notify_topics
+                message = await notify_topics.send(pool, bot, owner_id, "crm_inbox", text,
+                                                   parse_mode=None, reply_markup=markup,
+                                                   private_only=True)
         except TelegramRetryAfter as exc:
             # Retry later only if the worker's own five-minute gap is sufficient.
             return TransportReceipt.REFUSED if 0 < exc.retry_after < 300 else TransportReceipt.UNKNOWN
@@ -161,7 +171,7 @@ def owner_transport(bot) -> Transport:
 
 async def run_owner_alerts(pool, bot) -> None:
     """One attempt every two seconds globally; each owner must opt in."""
-    worker = CrmInboundWorker(pool=pool, transport=owner_transport(bot), enabled=True)
+    worker = CrmInboundWorker(pool=pool, transport=owner_transport(bot, pool), enabled=True)
     while True:
         result = await worker.tick()
         await asyncio.sleep(10.0 if result in {TickResult.UNAVAILABLE, TickResult.BUSY} else 2.0)

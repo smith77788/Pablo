@@ -22,7 +22,7 @@ function _udRequest() {
 }
 // Последний ответ аналитики — чтобы «Скопировать сводку» собрала текст из тех
 // же чисел, что на экране, без повторного запроса.
-let _UD_ANALYTICS = null;
+let _UD_ANALYTICS = null, _udCopyScope = null;
 
 function _udEnsureScreen() {
   let el = document.getElementById('s-uni-dash');
@@ -112,6 +112,7 @@ function _udRangeRow(cur) {
 async function _udLoad() {
   const body = document.getElementById('udBody');
   if (!body) return;
+  _UD_ANALYTICS = _udCopyScope = null;
   if (_udTabCur === 'live' && typeof _flLoad === 'function') return _flLoad();
   const current = _udRequest();
   if (_udTabCur === 'more') { body.innerHTML = _udRenderMore(); return; }
@@ -127,14 +128,21 @@ async function _udLoad() {
         ? _ccRender(d)
         : '<div style="color:var(--hint);padding:20px">Модуль инфраструктуры не загружен</div>';
     } else if (_udTabCur === 'analytics') {
-      const rng = _udRange();
+      const rng = _udRange(), scope = _editorAuth();
       const d = await api('/api/miniapp/dashboard_realtime?range=' + rng);
       if (!current()) return;
-      _UD_ANALYTICS = d;
+      if (scope !== _editorAuth() || !TK || !scope.proof || scope.proof !== _deviceProof)
+        throw new Error('Сеанс изменился — обновите аналитику');
+      if (d?.range !== rng || !['total_subscribers','total_channels','total_posts','total_accounts','growth_7d'].every(k => Number.isFinite(d[k])) ||
+          !['subs_history','views_history','engagement_history'].every(k => Array.isArray(d[k]) && d[k].length === _udDays(rng) && d[k].every(p => p && Number.isFinite(p.value))) ||
+          !['top_channels','recent_activity'].every(k => Array.isArray(d[k]) && d[k].every(p=>p && typeof p==='object')))
+        throw new Error('Данные аналитики не подтверждены');
       body.innerHTML = _udRangeRow(rng) + _udRenderAnalytics(d, rng);
+      _UD_ANALYTICS = d;
+      _udCopyScope = scope;
     }
   } catch (e) {
-    if (current()) body.innerHTML = errHtml(errRu(e), '_udReload()');
+    if (current()) { _UD_ANALYTICS = _udCopyScope = null; body.innerHTML = errHtml(errRu(e), '_udReload()'); }
   }
 }
 
@@ -147,11 +155,35 @@ async function _udLoad() {
 // Переходы на экраны — по явному списку, а не по имени функции из ответа
 // сервера: иначе переименование экрана превращает кнопку в мёртвую, а бэкенд
 // начинает знать про устройство фронта.
-const _UD_SCREENS = {
-  health:   () => (typeof openHealth === 'function') && openHealth(),
-  bots:     () => { push('s-bots'); if (typeof loadBots === 'function') loadBots(); },
-  channels: () => (typeof openChannels === 'function') && openChannels(),
-};
+// Карта открывашек держится в ФУНКЦИИ, а не объектом верхнего уровня:
+// объект попадает в первое открытие мини-аппа у каждого владельца, а функция
+// уезжает в ленивый кусок экрана (services/miniapp_lazy). Зовут её только
+// вызовом: голая ссылка на имя вернула бы карту обратно в страницу.
+function _udScreens() {
+  return {
+    health:   () => (typeof openHealth === 'function') && openHealth(),
+    bots:     () => { push('s-bots'); if (typeof loadBots === 'function') loadBots(); },
+    channels: () => (typeof openChannels === 'function') && openChannels(),
+    // Ждущие ответа: открываем сразу отбор ждущих, а не весь ящик — иначе
+    // владелец ищет тех же людей руками.
+    deals: () => (typeof openDeals === 'function') && openDeals(),
+    // Забытые сделки: открываем доску сразу с отбором «⏳ Без движения», а не
+    // всю доску — иначе владелец ищет те же сделки руками.
+    deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
+    contacts: () => (typeof openContacts === 'function') && openContacts(),
+    growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
+    promises: () => (typeof openPromises === 'function') && openPromises(),
+    // Просят то, чего нет: открываем вкладку желаний, а с ждущими — сразу
+    // их отбор. Раньше карточка вела в «Клиентов», и владелец искал тех же
+    // людей руками по всему списку.
+    // Срок сегодня: открываем обещания сразу с отбором «📅 Сегодня».
+    promises_today: () => (typeof openPromises === 'function') && openPromises('today'),
+    wishes: () => (typeof openPromises === 'function') && openPromises('wishes'),
+    wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
+    inbox_waiting: () => (typeof openInboxWaiting === 'function')
+      ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
+  };
+}
 
 const _UD_SEV = {
   high:   { color: 'var(--red,#ef4444)',    ico: '🔴' },
@@ -166,7 +198,7 @@ async function _udAct(idx) {
   if (!it || !it.action) return;
   const a = it.action;
   // Неизвестный экран — сказать, а не молчать: немая кнопка выглядит сломанной.
-  if (a.screen) { const go = _UD_SCREENS[a.screen]; if (go) go(); else toast('⚠️ Раздел недоступен'); return; }
+  if (a.screen) { const go = _udScreens()[a.screen]; if (go) go(); else toast('⚠️ Раздел недоступен'); return; }
   if (!a.endpoint) return;
   const btn = document.getElementById('udBtn' + idx);
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
@@ -191,13 +223,37 @@ function _udRenderAttention(d) {
       '<div style="font-size:40px">✅</div>' +
       '<div style="font-weight:700;margin-top:10px">Всё в порядке</div>' +
       '<div style="color:var(--hint);font-size:var(--fs-md);margin-top:6px">' +
-      'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
+      'Никто не ждёт ответа дольше суток, сделки не стоят, упавших операций, ' +
+      'мёртвых прокси и молчащих ботов нет.</div></div>';
   }
   const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
-    (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
+    (_UD_ITEMS.some(it => it.kind === 'promises_unavailable') ? 'Часть данных не подтверждена'
+      : d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
-  return head + _UD_ITEMS.map((it, i) => {
+  // Деньги и техника — разные беды, и смотрят на них по-разному. Пока карточки
+  // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
+  // аккаунта. Внутри групп порядок прежний — по важности.
+  const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
+    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable', 'wishes_waiting']);
+  const parts = [[], []];
+  _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
+  // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы
+  // _udCard в первом открытии приложения у всех.
+  const group = (title, idx) => idx.length
+    ? '<div class="sec" style="margin:4px 0 8px">' + title + '</div>' + idx.map(function (i) { return _udCard(i); }).join('')
+    : '';
+  // Одна группа — заголовки не нужны: они бы делали вид, что есть вторая.
+  if (!parts[0].length || !parts[1].length) return head + _UD_ITEMS.map((_, i) => _udCard(i)).join('');
+  return head + group('💰 Деньги и клиенты', parts[0]) + group('🔧 Техника', parts[1]);
+}
+
+// Одна карточка по её номеру в _UD_ITEMS: номер нужен кнопке, потому что
+// _udAct ищет действие по тому же номеру.
+function _udCard(i) {
+  const it = _UD_ITEMS[i];
+  if (!it) return '';
+  {
     const sev = _UD_SEV[it.severity] || _UD_SEV.info;
     const a = it.action;
     const btn = a
@@ -212,12 +268,12 @@ function _udRenderAttention(d) {
       `<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:var(--fs-base)">${esc(it.title)}</div>` +
       `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
-  }).join('');
+  }
 }
 
 // ── Вкладка «Аналитика» ─────────────────────────────────────────────────────
 function _udNum(v) {
-  return (typeof num === 'function') ? num(v || 0) : String(v || 0);
+  return Number.isFinite(v) ? (typeof num === 'function' ? num(v) : String(v)) : '—';
 }
 function _udChip(ico, val, lbl, color) {
   return '<div style="flex:0 0 auto;min-width:88px;background:var(--card,var(--bg-input));' +
@@ -244,15 +300,15 @@ function _udLine(series, color) {
 function _udRenderAnalytics(d, rng) {
   d = d || {};
   const days = _udDays(rng || '7d');
-  const g = d.growth_7d || 0;
+  const g = d.growth_7d;
   const gcol = g > 0 ? 'var(--green,#3bb6a6)' : g < 0 ? 'var(--red,#ef4444)' : 'var(--fg)';
   const chips = '<div style="display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;' +
     '-ms-overflow-style:none;scrollbar-width:none">' +
-    _udChip('👥', _udNum(d.total_subscribers), 'Подписчики', 'var(--blue,#38bdf8)') +
+    _udChip('👥', _udNum(d.total_subscribers), 'Аудитория ботов', 'var(--blue,#38bdf8)') +
     _udChip('📡', _udNum(d.total_channels), 'Каналы', 'var(--purple,#a78bfa)') +
-    _udChip('📝', _udNum(d.total_posts), 'Посты', 'var(--green,#3bb6a6)') +
+    _udChip('📝', _udNum(d.total_posts), 'Записи постинга', 'var(--green,#3bb6a6)') +
     _udChip('📱', _udNum(d.total_accounts), 'Аккаунты', 'var(--orange,#f59e0b)') +
-    _udChip('📈', (g > 0 ? '+' : '') + _udNum(g), 'Рост 7д', gcol) +
+    _udChip('📈', (g > 0 ? '+' : '') + _udNum(g), 'Новая аудитория 7д', gcol) +
     '</div>';
 
   const card = (title, inner) => (typeof _ccCard === 'function')
@@ -261,23 +317,23 @@ function _udRenderAnalytics(d, rng) {
       `<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
 
   const charts = card('📈 Динамика (' + days + ' дней)',
-    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:2px">Подписчики</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:2px">Новые записи аудитории ботов</div>' +
     _udLine(d.subs_history, 'var(--blue,#38bdf8)') +
-    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Просмотры</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Записи операций</div>' +
     _udLine(d.views_history, 'var(--orange,#f59e0b)') +
-    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Вовлечённость</div>' +
-    _udLine(d.engagement_history, 'var(--green,#3bb6a6)'));
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Успешность операций, %</div>' +
+    _udLine(d.engagement_history, 'var(--green,#3bb6a6)') + '<div class="li-sub">Дни без записей журнала показаны нулём.</div>');
 
   const tc = d.top_channels || [];
-  const topCard = card('🏆 Топ каналов', tc.length
+  const topCard = card('🏆 Топ каналов по записям журнала', tc.length
     ? tc.slice(0, 5).map((c, i) =>
         '<div style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md);margin:5px 0">' +
         `<span style="color:var(--hint);width:16px">${i + 1}</span>` +
         `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` +
         `${esc(c.name || c.username || c.title || '—')}</span>` +
-        `<span style="font-weight:700">${_udNum(c.subscribers || c.value || 0)}</span></div>`).join('')
-    : '<div class="empty-inline">Каналов пока нет. ' +
-      ((typeof openChannels === 'function') ? '<span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openChannels()">Подключить канал ›</span>' : '') +
+        `<span style="font-weight:700">${_udNum(c.subscribers ?? c.value)}</span></div>`).join('')
+    : '<div class="empty-inline">' + (d.total_channels === 0 ? 'Каналов пока нет. ' : 'Рейтинг не подтверждён журналом. ') +
+      ((d.total_channels === 0 && typeof openChannels === 'function') ? '<span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openChannels()">Подключить канал ›</span>' : '') +
       '</div>');
 
   const acts = d.recent_activity || [];
@@ -332,15 +388,15 @@ function _udRenderAnalytics(d, rng) {
 function udAnalyticsText(d, rng) {
   d = d || {};
   const days = _udDays(rng || '7d');
-  const g = d.growth_7d || 0;
+  const g = d.growth_7d;
   const lines = [
     '📈 Аналитика · ' + days + ' дней',
     '',
-    '👥 Подписчики: ' + _udNum(d.total_subscribers),
+    '👥 Аудитория ботов: ' + _udNum(d.total_subscribers),
     '📡 Каналы: ' + _udNum(d.total_channels),
-    '📝 Посты: ' + _udNum(d.total_posts),
+    '📝 Записи постинга: ' + _udNum(d.total_posts),
     '📱 Аккаунты: ' + _udNum(d.total_accounts),
-    '📈 Рост 7д: ' + (g > 0 ? '+' : '') + _udNum(g),
+    '📈 Новая аудитория 7д: ' + (g > 0 ? '+' : '') + _udNum(g),
   ];
   const h = d.account_health || {};
   if ((h.healthy || 0) + (h.at_risk || 0) + (h.quarantine || 0) > 0) {
@@ -348,16 +404,19 @@ function udAnalyticsText(d, rng) {
   }
   const tc = d.top_channels || [];
   if (tc.length) {
-    lines.push('', '🏆 Топ каналов:');
+    lines.push('', '🏆 Топ каналов по записям журнала:');
     tc.slice(0, 5).forEach(function (c, i) {
-      lines.push((i + 1) + '. ' + (c.name || c.username || c.title || '—') + ' — ' + _udNum(c.subscribers || c.value || 0));
+      lines.push((i + 1) + '. ' + (c.name || c.username || c.title || '—') + ' — ' + _udNum(c.subscribers ?? c.value));
     });
   }
   return lines.join('\n');
 }
 
 function udCopyAnalytics() {
-  if (!_UD_ANALYTICS) { toast('⚠️ Сводка ещё не загружена'); return; }
+  if (!_UD_ANALYTICS || _udTabCur !== 'analytics' || STACK.at(-1) !== 's-uni-dash' ||
+      !_udCopyScope || _udCopyScope !== _editorAuth() || !TK || _udCopyScope.proof !== _deviceProof) {
+    toast('⚠️ Сводка ещё не загружена'); return;
+  }
   copyToClipboard(udAnalyticsText(_UD_ANALYTICS, _udRange()), '📋 Сводка аналитики скопирована');
 }
 

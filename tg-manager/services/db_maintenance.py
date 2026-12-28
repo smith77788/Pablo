@@ -73,6 +73,8 @@ _RETENTION: list[tuple[str, str, str]] = [
     ("va_admin_events", "created_at", "60 days"),
     ("va_admin_plan", "created_at", "60 days"),
     ("va_admin_drafts", "created_at", "90 days"),
+    # Разборы каналов: по ссылке «поделиться» их открывают ещё несколько недель.
+    ("channel_checkups", "created_at", "90 days"),
     # Учёт запросов к ИИ по дням и истёкшие паузы моделей (schema_v239).
     ("llm_usage", "day", "90 days"),
     ("llm_cooldowns", "until", "7 days"),
@@ -213,6 +215,13 @@ async def _prune_broadcast_delivery_log(pool: asyncpg.Pool) -> tuple[int, Except
     )
 
 
+def _retry_ancestor_sql(alias: str) -> str:
+    # operation_queue.id is INTEGER. Match at most ten significant digits
+    # before casting; a decimal string outside bigint otherwise aborts the
+    # whole maintenance pass. Keep the historical leading-zero matches.
+    return f"substring({alias}.params->>'retry_of_op' FROM '^0*([0-9]{{1,10}})$')::bigint"
+
+
 async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | None]:
     """Журнал целей операций: чистим, но так, чтобы повтор не сделал всё заново.
 
@@ -266,15 +275,13 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
         ids = [r["id"] for r in await pool.fetch(
             f"""WITH RECURSIVE live_chain AS (
                     SELECT q.id,
-                           CASE WHEN q.params->>'retry_of_op' ~ '^[0-9]+$'
-                                THEN (q.params->>'retry_of_op')::bigint END AS ancestor,
+                           {_retry_ancestor_sql('q')} AS ancestor,
                            1 AS depth
                       FROM operation_queue q
                      WHERE q.status NOT IN {op_status.sql_terminal_list()}
                     UNION ALL
                     SELECT p.id,
-                           CASE WHEN p.params->>'retry_of_op' ~ '^[0-9]+$'
-                                THEN (p.params->>'retry_of_op')::bigint END,
+                           {_retry_ancestor_sql('p')},
                            lc.depth + 1
                       FROM live_chain lc
                       JOIN operation_queue p ON p.id = lc.ancestor

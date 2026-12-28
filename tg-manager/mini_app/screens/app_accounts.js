@@ -560,8 +560,26 @@ async function massCheckAccounts() {
 }
 
 // ── Поднять флот: снять залипшие блокировки с переподключённого флота ───
+// ── Поднять флот: снять залипшие блокировки с переподключённого флота ──────
 async function reviveFleet() {
-  if (!await askConfirm('Поднять флот? Снимет залипшие блокировки (зависший «в работе», кулдаун, обнулённое доверие) со всех аккаунтов, у которых есть сессия — недавно переподключённый флот сразу заработает. Реально мёртвые сессии монитор пометит заново.')) return;
+  // Скольких поднимет — С СЕРВЕРА и тем же условием, которым работает сам
+  // подъём: текст перечислял, ЧТО снимется, но на флоте с одним залипшим и на
+  // флоте, где залипли все двести, он был одинаковым.
+  let _rv = null;
+  try { _rv = await api('/api/miniapp/accounts/revive/preview'); } catch(e) { _rv = null; }
+  if (_rv && !_rv.stuck) {
+    toast(_rv.busy_skipped
+      ? `🚀 Залипших нет · ${num(_rv.busy_skipped)} заняты операцией`
+      : '🚀 Залипших блокировок нет — флот и так свободен');
+    return;
+  }
+  const _rn = _rv ? Number(_rv.stuck||0) : null;
+  if (!await askConfirm((_rn!=null
+      ? `Поднять флот: снять залипшие блокировки с ${num(_rn)} ${plural(_rn,'аккаунта','аккаунтов','аккаунтов')}?`
+      : 'Поднять флот?')
+    + '\n\nСнимется зависший «в работе», кулдаун, обнулённое доверие — недавно переподключённый флот сразу заработает.'
+    + (_rv && _rv.busy_skipped ? `\nЗаняты операцией и не тронуты: ${num(_rv.busy_skipped)}.` : '')
+    + '\nРеально мёртвые сессии монитор пометит заново.')) return;
   try {
     const r = await api('/api/miniapp/accounts/revive', {method:'POST'});
     const _busy = r.busy_skipped || 0;
@@ -676,7 +694,7 @@ function cooldownLeft(iso) {
     if (min < 60) return `— продолжит через ~${min} мин`;
     const h = Math.round(min / 60);
     if (h < 24) return `— продолжит через ~${h} ч`;
-    return `до ${new Date(iso).toLocaleDateString('ru-RU')}`;
+    return `до ${dt(iso,'d')}`;
   } catch(_) { return ''; }
 }
 
@@ -755,8 +773,7 @@ function updateAccKpi(list, stats) {
   const spam   = (stats && stats.spamblock!=null)? stats.spamblock: list.filter(a=>a.acc_status==='spamblock').length;
   const banned = (stats && stats.banned!=null)   ? stats.banned   : list.filter(a=>a.acc_status==='banned').length;
   // ВНИМАНИЕ: это НЕ набор мёртвых статусов (ACC_DEAD_STATUSES), а более узкий
-  // набор «невоскрешаемых»: счётчик ведёт на массовое УДАЛЕНИЕ, и спам-блок
-  // сюда не входит — его снимает реабилитация, а не удаление аккаунта.
+  // набор статусов для отдельной проверки; спам-блок сюда не входит.
   const dead   = (stats && stats.dead!=null)     ? stats.dead     : list.filter(a=>['banned','deactivated','session_expired'].includes(a.acc_status)).length;
   // Простаивают из-за прокси. Запасной подсчёт по загруженной странице —
   // строго proxy_alive === false: непроверенный прокси мёртвым не считаем.
@@ -777,8 +794,6 @@ function updateAccKpi(list, stats) {
   // занимает место в и без того плотной строке.
   const pdc = document.querySelector('[data-filter="proxy_down"]');
   if (pdc) pdc.style.display = pdown > 0 ? '' : 'none';
-  const pb = document.getElementById('purgeDeadBtn');
-  if (pb) { pb.style.display = dead>0 ? 'block' : 'none'; el('purgeDeadN', dead); }
   // Кнопка массового сброса кулдауна. Видна только когда остывающие есть:
   // набор на сервере шире счётчика (там же риск-карантин), поэтому число в
   // подписи — нижняя граница, а точное «сброшено N из M» печатает сервер.
@@ -859,6 +874,7 @@ function _massSelCount() {
 }
 
 async function runAccMass(op) {
+  if (op==='delete'&&ACC_SEL_ALL_FILTERED) return toast('Отметьте аккаунты: срез не удаляется');
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
@@ -1188,7 +1204,7 @@ async function checkAccPublicChannelCapacity(accId, button) {
     const text = {available:'Доступно', limit_reached:'Достигнут лимит'}[data.status]
       || {busy:'Аккаунт занят. Повторите позже.', flood_wait:'Telegram отложил проверку.'}[data.reason]
       || 'Не удалось проверить';
-    const checked = data.checked_at ? ' · ' + new Date(data.checked_at).toLocaleString('ru-RU') : '';
+    const checked = data.checked_at ? ' · ' + dt(data.checked_at) : '';
     const wait = data.reason === 'flood_wait' && Number(data.retry_after) > 0
       ? ' Повторите через ' + humanDur(Number(data.retry_after)) + '.' : '';
     result.textContent = text + wait + checked;
@@ -1214,6 +1230,15 @@ function accClearanceHtml(c) {
     ${why?`<span style="opacity:.8">${why}</span><br>`:''}
     <span style="opacity:.8">${esc(c.note||'')}</span>
   </div>`;
+}
+
+// Чат консоли аккаунта: жив ли открытый композер и путь к его диалогу. Нужны
+// только этому модулю, поэтому живут здесь, а не в монолите index.html.
+function accountChatActive(target) {
+  return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
+}
+function accountChatPath(target) {
+  return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
 }
 
 function buildAccDetail(d) {
@@ -1290,7 +1315,7 @@ function buildAccDetail(d) {
     const rows = [];
     // Сигналы атаки — первыми: они требуют действия сейчас.
     if (sec.reset_until)
-      rows.push(['🚨','var(--red)','Кто-то сбрасывает пароль 2FA',`Сброс сработает ${new Date(sec.reset_until).toLocaleString('ru-RU')}. Нажмите, чтобы отменить`, `accSecAction(${a.id},'decline_reset')`]);
+      rows.push(['🚨','var(--red)','Кто-то сбрасывает пароль 2FA',`Сброс сработает ${dt(sec.reset_until)}. Нажмите, чтобы отменить`, `accSecAction(${a.id},'decline_reset')`]);
     if (sec.password_changed)
       rows.push(['🚨','var(--red)','Пароль 2FA сменили не через Infragram','Сохранённый пароль больше не подходит. Нажмите, чтобы закрыть чужие сеансы, пока наш сеанс жив', `accSecAction(${a.id},'close_foreign')`]);
     // 2FA
@@ -1435,6 +1460,7 @@ function buildAccDetail(d) {
     </div>
     ${healthBanner}
     ${accClearanceHtml(d.clearance)}
+    ${accBusinessBotHtml(d.business_bot, a.id)}
     ${transportRow}
 
     <div class="ui-resource-actions" role="group" aria-label="Основные действия аккаунта">
@@ -1460,10 +1486,12 @@ function buildAccDetail(d) {
         <button class="btn btn-s" onclick="appealSpamblock(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🛡 Снять спамблок</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'read_all','Пометить все диалоги прочитанными?')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📖 Прочитать всё</button>
         <button class="btn btn-s" onclick="postStory(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📸 История</button>
+        <button class="btn btn-s" onclick="accExtras('openAccountStories',${a.id})">📖 Сторис</button>
         <button class="btn btn-s" onclick="openAccProxy(${a.id}, ${a.proxy_id||'null'})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🌐 Прокси</button>
         <button class="btn btn-s" onclick="unbindAccProxy(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🔌 Снять прокси</button>
         <button class="btn btn-s" onclick="openAccNote(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📝 Заметка</button>
         <button class="btn btn-s" onclick="openAccMeta(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🏷 Кластер/метка</button>
+        <button class="btn btn-s" onclick="accExtras('openAccountMarks',${a.id})">⚠️ Пометки</button>
         <button class="btn btn-s" onclick="setAccProject(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📁 Проект</button>
         <button type="button" class="btn btn-s" onclick="toggleAccount(${a.id})">${a.is_active?'⏸ Выключить':'▶ Включить'}</button>
       </div>`)}
@@ -1491,7 +1519,7 @@ function buildAccDetail(d) {
                <div class="trust-bar"><div class="trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>`}
         </div>
       </div>
-      ${a.added_at?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">📅</div><div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(a.added_at).toLocaleDateString('ru-RU')}</div></div></div>`:''}
+      ${a.added_at?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">📅</div><div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${dt(a.added_at,'d')}</div></div></div>`:''}
       ${a.last_used?`<div class="row"><div class="row-ico" style="background:var(--bg-purple-16)">🕐</div><div class="row-body"><div class="row-name">Последнее использование</div><div class="row-val">${ago(a.last_used)}</div></div></div>`:''}
     </div>
 
@@ -1507,6 +1535,68 @@ function buildAccDetail(d) {
     ${UI.resourceFold('Активность аккаунта', 'Последние операции и статус прогрева', `
       ${warmupHtml}${recentOpsHtml}`)}
     <div style="height:16px"></div>`;
+}
+
+// Бот Infragram — бизнес-бот аккаунта (services/account_business_bot): через
+// него менеджер продаж ведёт переписку с клиентами. Статус и причина отказа
+// (отказ Telegram, у бота не включён бизнес-режим, пауза) — с сервера.
+function accBusinessBotHtml(b, id) {
+  if (!b) return '';
+  const color = b.connected ? 'var(--green)' : 'var(--orange)';
+  const n = Number(id);
+  const scopes = (b.scopes||[]).map(x=>`<button type="button" class="btn btn-s${x.key===b.scope?' btn-p':''}" style="margin:6px 6px 0 0" onclick="setAccBizScope(${n},'${escJs(x.key)}',this)">${esc(x.title)}</button>`).join('');
+  return `<div class="acc-clearance acc-bizbot" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
+    <b>🤖 Бизнес-бот Infragram</b> · <span style="color:${color}">${esc(b.title||'')}</span>
+    ${b.reason?`<br>${esc(b.reason)}`:''}
+    ${(b.rights||[]).length?`<br>Может: ${esc(b.rights.join(', '))}`:''}
+    ${(b.extra_rights||[]).length?`<br><span style="color:var(--orange)">Лишние права: ${esc(b.extra_rights.join(', '))}. Менеджеру продаж они не нужны, их можно снять в настройках Telegram для бизнеса на аккаунте.</span>`:''}
+    ${b.connected&&scopes?`<br>Кого видит бот:<br>${scopes}`:''}
+    ${b.can_retry?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="retryAccBusinessBot(${n},this)">🔁 ${b.status==='off'||b.status==='disabled'?'Подключить снова':'Подключить ещё раз'}</button>`:''}
+    ${b.can_disconnect?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="offAccBusinessBot(${n},this)">⏸ Отключить на аккаунте</button>`:''}
+  </div>`;
+}
+
+async function retryAccBusinessBot(id, button) {
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot`, {method:'POST'});
+    toast(`🤖 Подключение поставлено в очередь (#${r.op_id}).`);
+    if (r.op_id) pollOpResult(r.op_id, 'Подключение бизнес-бота');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось поставить подключение'));
+    button.disabled = false;
+  }
+}
+
+function redrawAccBizBot(button, b, id) {
+  const box = button.closest('.acc-bizbot');
+  if (box && b) box.outerHTML = accBusinessBotHtml(b, id);
+}
+
+async function setAccBizScope(id, scope, button) {
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot/scope`, {method:'POST', body:JSON.stringify({scope})});
+    toast(r.op_id ? '🤖 Telegram применит выбор через минуту-другую.' : '🤖 Выбор сохранён.');
+    if (r.op_id) pollOpResult(r.op_id, 'Бизнес-бот: кого видит');
+    redrawAccBizBot(button, r.business_bot, id);
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось сохранить выбор'));
+    button.disabled = false;
+  }
+}
+
+async function offAccBusinessBot(id, button) {
+  if (!await askConfirm('Отключить бизнес-бота на этом аккаунте? Менеджер продаж перестанет отвечать его клиентам. Вернуть можно кнопкой «Подключить снова».')) return;
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot/off`, {method:'POST'});
+    toast(`⏸ Отключение поставлено в очередь (#${r.op_id}).`);
+    if (r.op_id) pollOpResult(r.op_id, 'Отключение бизнес-бота');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось отключить'));
+    button.disabled = false;
+  }
 }
 
 function closeAccProxy() {
@@ -1580,7 +1670,7 @@ async function reloadAccountChat() {
       const out = m.out;
       const media = m.media ? `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${esc(m.media)}</div>` : '';
       const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word">${esc(m.text)}</div>` : '';
-      const time = m.date ? new Date(m.date).toLocaleString('ru-RU') : '';
+      const time = m.date ? dt(m.date) : '';
       return `<div style="display:flex;${out?'justify-content:flex-end':''};margin-bottom:8px">
         <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
           ${media}${text}<div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${time}</div>

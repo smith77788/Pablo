@@ -647,6 +647,17 @@ async def _retry_spambot_later(pool: asyncpg.Pool, acc_id: int) -> None:
         log_exc_swallow(log, "account_health: retry mark acc=%d", acc_id)
 
 
+def _account_label(acc) -> str:
+    """Имя аккаунта так, как его узнаёт владелец."""
+    d = dict(acc)
+    name = (d.get("first_name") or "").strip()
+    username = (d.get("username") or "").strip()
+    phone = (d.get("phone") or "").strip()
+    if username:
+        return f"@{username}"
+    return name or phone or f"Аккаунт #{d.get('id')}"
+
+
 async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full) -> None:
     """Проверка одного аккаунта через @SpamBot (тело прежнего цикла)."""
     # Атомарный захват у арбитра op_worker ПЕРЕД коннектом: check_account_
@@ -730,6 +741,26 @@ async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full)
                 acc["id"],
                 status,
             )
+            # Владельцу об этом говорит ОДНА дверь. Прежде здесь была только
+            # строка в логе: флот молча уменьшался, операции начинали брать
+            # меньше целей, а причину владелец искал сам. Уведомление
+            # fail-soft — потерять его хуже, чем не деактивировать, но ронять
+            # проверку здоровья из-за него нельзя.
+            try:
+                from services import account_monitor as _amon
+
+                _owner_id = dict(acc).get("owner_id")
+                if _owner_id:
+                    await _amon.account_dropped_out(
+                        pool, int(_owner_id), account_id=int(acc["id"]),
+                        label=_account_label(acc),
+                        # Причина одна на продукт: словарь живёт в той же
+                        # двери, что и текст (DROPOUT_REASON_RU).
+                        reason=_amon.DROPOUT_REASON_RU.get(
+                            status, "бан или мёртвая сессия"))
+            except Exception:
+                log_exc_swallow(log, "account_health: уведомление о выбывшем acc=%d",
+                                acc["id"])
     except asyncio.TimeoutError:
         log.debug("account_health: spambot check timeout acc=%d", acc["id"])
         await _retry_spambot_later(pool, acc["id"])

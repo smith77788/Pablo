@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 import asyncpg
 
-from services import op_status
+from services import farm_standing_op, op_status
 from services.factory_launch_receipts import FactoryLaunch, find_factory_receipt, lock_factory_launch
 
 log = logging.getLogger(__name__)
@@ -151,11 +151,29 @@ def _dedup_identity_params(stored: dict[str, Any],
 # Знание об этом уже жило в одном месте (`_dm_invite_followup` в op_worker,
 # и даже там без 'link_fallback'); остальные пять читателей журнала считали
 # служебные строки целями. Правда одна — здесь.
-SERVICE_TARGETS: tuple[str, ...] = ("promote", "promote_trick", "link_fallback")
+#
+# Ещё три строки о работе, а не о людях (22.12): сверка админов флота
+# ('reconcile'), переход в канал резерва ('overflow') и отказ АККАУНТУ — флуд,
+# PeerFlood, нет прав приглашать ('account_error'). Последнюю раньше писали
+# с целью «account error», и карточка считала флуд аккаунта второй упавшей
+# целью, а повтор пробовал пригласить пользователя с таким именем.
+SERVICE_TARGETS: tuple[str, ...] = (
+    "promote", "promote_trick", "link_fallback", "reconcile", "overflow", "account_error")
+# Подписи служебных строк для владельца: в журнале операции он видит не
+# внутреннее имя («account_error»), а что это за строка.
+SERVICE_TARGET_LABELS: dict[str, str] = {
+    "promote": "Повышение до администратора",
+    "promote_trick": "Повышение до администратора (обходной путь)",
+    "link_fallback": "Приглашение ссылкой",
+    "reconcile": "Сверка администраторов",
+    "overflow": "Переход в резервный канал",
+    "account_error": "Отказ аккаунту",
+}
+assert set(SERVICE_TARGET_LABELS) == set(SERVICE_TARGETS)
 # Готовый фрагмент для SQL: без параметров, чтобы вставлять в любой запрос, не
 # перенумеровывая $1..$N у вызывающего.
 REAL_TARGET_SQL = (
-    " AND target NOT IN ('promote', 'promote_trick', 'link_fallback') ")
+    " AND target NOT IN (" + ", ".join(f"'{t}'" for t in SERVICE_TARGETS) + ") ")
 
 
 class PlanRequiredError(PermissionError):
@@ -431,6 +449,38 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🎁",
         "timeout_sec": 2 * 3600,
     },
+    # Активность в своих ресурсах (S1, services/activity_turn.py): один день
+    # сессии; ставит фоновый цикл активности, повтора нет.
+    "resource_activity": {
+        "description": "Активность в своих ресурсах: день",
+        # Сессии активности тарифом не ограничены; плановый день не должен
+        # тратить месячную квоту бесплатного тарифа.
+        "min_plan": "free",
+        "max_retries": 0,
+        "icon": "🌱",
+        "timeout_sec": 6 * 3600,
+    },
+    # Сетка контента (S1, services/content_mesh_turn.py): созревшие доставки
+    # одной сетки; ставит цикл сетки, повтора нет — недоставленное уйдёт в
+    # следующей операции.
+    "content_mesh": {
+        "description": "Сетка контента: доставки",
+        "min_plan": "free",
+        "max_retries": 0,
+        "icon": "🕸",
+        "timeout_sec": 2 * 3600,
+    },
+    # Прогрев в чатах (S1, services/chat_warmup_turn.py): один ход сессии.
+    # Ставит диспетчер прогрева; повтора нет — следующий ход поставит он же.
+    "chat_warmup": {
+        "description": "Прогрев в чате: ход",
+        # Сессии прогрева тарифом не ограничены; плановый ход не должен
+        # тратить месячную квоту бесплатного тарифа.
+        "min_plan": "free",
+        "max_retries": 0,
+        "icon": "💬",
+        "timeout_sec": 15 * 60,
+    },
     # Автопостинг отложенными публикациями Telegram (services/scheduled_fill):
     # один вход в сессию на канал ставит посты на весь срок. Повтор не плодит
     # дублей: слоты операции заняты в channel_scheduled_posts до отправки.
@@ -477,6 +527,15 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "pro",
         "max_retries": 2,
         "icon": "🌍",
+    },
+    # Проект Гео-сети (services/geo_os/sync.py): правки созданных каналов и
+    # групп и проверка в Telegram. Повтор безопасен: меняется только то, что
+    # ещё отличается от подтверждённого.
+    "geo_sync": {
+        "description": "Проект сети: правки и проверка",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🧭",
     },
     "gp_bulk_apply": {
         "description": "Проект — пакетное применение оформления",
@@ -725,6 +784,13 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 1,
         "icon": "📲",
     },
+    "business_bot_connect": {
+        # Бот Infragram в «Чат-боты» Telegram Business аккаунта — ставится сам
+        # при подключении аккаунта (services/account_business_bot).
+        "description": "Подключение бота Infragram как бизнес-бота",
+        "max_retries": 1,
+        "icon": "🤖",
+    },
     "contacts_sync": {
         # Синхронизация контактов флота в единый хаб. Фоновая, т.к. 20+ аккаунтов
         # инлайн в HTTP-запросе не укладываются в таймаут и обрываются на середине.
@@ -746,6 +812,16 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "pro",
         "max_retries": 2,
         "icon": "📨",
+    },
+    # Контракты и журнал событий (services/direct_invite). Повтор не нужен:
+    # следующий запуск сам решает по журналу, сверять или отправлять.
+    "direct_invite": {
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+        "description": "Прямые приглашения",
+        "min_plan": "pro",
+        "max_retries": 0,
+        "icon": "🤝",
+        "timeout_sec": 2 * 3600,
     },
     "create_chatlist_folder": {
         "description": "Сборка общей папки и экспорт chatlist-ссылки",
@@ -1042,6 +1118,14 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🔐",
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
     },
+    "community_core": {
+        "description": "Ядро сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏅",
+        # Повтор после таймаута исключил бы людей вторым прогоном подряд.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "community_liven": {
         "description": "Оживление ноды флотом",
         "min_plan": "starter",
@@ -1131,6 +1215,30 @@ PROJECT_PUBLISH_REVIEW_MESSAGE = "Заново откройте предпрос
 CATALOG_PUBLICATION_TYPES = frozenset({"mass_publish", "quick_post", "bulk_post_chans"})
 CATALOG_PUBLISH_REVIEW_MESSAGE = "Заново откройте публикацию и подтвердите актуальный список каналов."
 
+# Причина отказа «нужна сверка» бывает РАЗНОЙ, и подменять её одной фразой
+# значит называть владельцу неверную причину. `ProjectPublishReviewRequired`
+# несёт текст той проверки, которая отказала: список каналов изменился, работа
+# восстановлена из резервной копии, копия уже идёт. Обработчики повтора и копии
+# раньше отвечали ОДНОЙ константой «по типу, а не по тексту» — осторожность
+# была верной (вычисленный текст однажды окажется англоязычным сообщением
+# библиотеки), а цена — неверная причина на экране: человек шёл в предпросмотр
+# публикации проекта, которого у операции нет вовсе. Поэтому текст берётся
+# свой, но только из ЗАКРЫТОГО списка русских констант движка
+# (14.12.2026, найдено сверкой /editable и /clone: одна ручка называла причину
+# честно, вторая — нет).
+def review_refusal_message(exc: BaseException) -> str:
+    """Русская причина отказа «нужна сверка» — своя, если она известна."""
+    from services import op_status as _ost
+
+    known = {
+        PROJECT_PUBLISH_REVIEW_MESSAGE,
+        CATALOG_PUBLISH_REVIEW_MESSAGE,
+        _ost.RESTORE_REVIEW_MESSAGE,
+        "Копия или повтор этой операции уже идёт. Дождитесь итога.",
+    }
+    text = str(exc)
+    return text if text in known else PROJECT_PUBLISH_REVIEW_MESSAGE
+
 
 DEAD_LETTER_RECEIPT_PENDING_MESSAGE = (
     "Операция остановлена, но её итог ещё не сохранён. Дождитесь результата."
@@ -1150,6 +1258,18 @@ DEAD_LETTER_SOURCE_BUSY_MESSAGE = (
 class DeadLetterSourceBusy(RuntimeError):
     def __init__(self) -> None:
         super().__init__(DEAD_LETTER_SOURCE_BUSY_MESSAGE)
+
+
+# Одна дверь на всех, кто ловит оба отказа сразу. Текст берётся по ТИПУ
+# исключения, а не из `str(exc)`: через текст исключения однажды придёт
+# английская фраза библиотеки с `<…>`, и Telegram отвергнет HTML целиком
+# (храповик tests/test_no_raw_exception_text_in_bot_replies.py). Раньше выбор
+# из двух констант повторялся в каждом месте — и расходился при правке.
+def dead_letter_message(exc: BaseException) -> str:
+    """Русская причина отказа мёртвого письма по типу исключения."""
+    return (DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+            if isinstance(exc, DeadLetterReceiptPending)
+            else DEAD_LETTER_SOURCE_BUSY_MESSAGE)
 
 
 # Only consulted after observing an exact owner's pending receipt. Walking
@@ -1234,6 +1354,11 @@ async def _guard_observed_retry_holds(
     except Exception as exc:
         log.warning("operation bus: retry receipt preflight unavailable (%s)", type(exc).__name__)
         raise DeadLetterSourceBusy() from None
+
+
+COMMUNITY_PUBLICATION_REVIEW_MESSAGE = (
+    "Итог публикации не подтверждён. Сверьте публикацию в сообществе перед новым запуском."
+)
 
 
 class ProjectPublishReviewRequired(PermissionError):
@@ -1412,6 +1537,27 @@ async def _lock_community_draft(conn, owner_id, params, sched) -> int | None:
     return None
 
 
+async def _reopen_farm_operation(conn, op_id: int, params_json: str, label: str) -> None:
+    """Новый проход фермы в её постоянной операции. Строку запер farm_standing_op.admit.
+
+    created_at — начало текущего прохода: по нему очередь справедлива к другим
+    операциям владельца, а список показывает строку на своём месте. Незакрытую
+    или отменённую строку не трогаем: отказ откатывает всю постановку.
+    """
+    reopened = await conn.execute(
+        """UPDATE operation_queue
+              SET status='pending', params=$2::jsonb, label=$3, result=NULL,
+                  created_at=now(), started_at=NULL, finished_at=NULL, scheduled_for=NULL,
+                  done_items=0, error_msg=NULL, last_error=NULL, retry_count=0,
+                  revive_count=0, revive_mark=0, revive_total=0, acct_wait_since=NULL,
+                  notified_at=NULL, claimed_by=NULL, journal_pruned=FALSE,
+                  requires_approval=FALSE, pause_requested=FALSE
+            WHERE id=$1 AND status IN ('done','partial','failed')""",
+        op_id, params_json, label)
+    if reopened != "UPDATE 1":
+        raise RuntimeError("farm standing operation was not reopened")
+
+
 async def submit(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -1478,6 +1624,14 @@ async def submit(
     ):
         raise ValueError("Неверные параметры публикации черновика")
 
+    # Предпросмотр (services/op_preview.py): обработчик дошёл до постановки с
+    # готовыми параметрами — отдаём, что встало бы, и ничего не ставим.
+    from services import op_preview as _op_preview
+    if _op_preview.active():
+        raise _op_preview.OperationPreview(await _op_preview.summarize(
+            pool, owner_id, op_type, params, total_items=total_items,
+            label=label, scheduled_for=scheduled_for))
+
     # A user already waiting for stored evidence should not consume a quota
     # unit just to learn that their next submission cannot be admitted. The
     # database guard remains authoritative for exact direct references only.
@@ -1514,6 +1668,24 @@ async def submit(
             if not retry_sources:
                 raise DeadLetterReceiptPending()
             await _guard_observed_retry_holds(pool, owner_id, lineage, retry_sources)
+
+    if lineage and op_type == "community_publish":
+        # Do not let a generic retry or clone treat unconfirmed publication as
+        # missing work. A deliberate new publication still uses its normal path.
+        try:
+            async with asyncio.timeout(_PENDING_RECEIPT_LOOKUP_S):
+                held = await pool.fetchval(
+                    """SELECT EXISTS (
+                         SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+                           AND op_type='community_publish'
+                           AND result->'community_publication_unconfirmed'='true'::jsonb
+                       )""", owner_id, lineage,
+                )
+        except Exception as exc:
+            log.warning("operation bus: community receipt lookup unavailable (%s)", type(exc).__name__)
+            raise DeadLetterSourceBusy() from None
+        if held:
+            raise ProjectPublishReviewRequired(COMMUNITY_PUBLICATION_REVIEW_MESSAGE)
 
     if lineage and await pool.fetchval(
         """SELECT EXISTS (
@@ -1641,6 +1813,14 @@ async def submit(
              (params.keys() == {"job_id", "scheduled"} and params["scheduled"] is True))
     )
     farm_reused = False
+    # Проход фермы продолжает свою постоянную операцию, а не заводит новую
+    # (services/farm_standing_op.py). Отложенные, шаблонные и повторные
+    # постановки идут обычным путём.
+    farm_scope = None
+    farm_reopened = False
+    if (op_type in farm_standing_op.KEYS and sched is None and template_id is None
+            and max_retries is None and receipt_source_op_id is None):
+        farm_scope = farm_standing_op.scope(op_type, params)
 
     # Идемпотентность постановки. Двойной тап кнопки или retry клиента после
     # таймаута НЕ должны плодить дубль-операцию: 82 вызова submit() идут через
@@ -1767,7 +1947,15 @@ async def submit(
                     )
                     if active is not None:
                         op_id, reused, farm_reused = int(active), True, True
-                if not reused and not community_draft and dedup_window_sec and dedup_window_sec > 0:
+                if farm_scope is not None and not reused:
+                    admitted = await farm_standing_op.admit(conn, owner_id, op_type, farm_scope)
+                    if admitted is not None:
+                        op_id, farm_reopened = admitted
+                        reused = farm_reused = not farm_reopened
+                        if farm_reopened:
+                            await _reopen_farm_operation(conn, op_id, params_json, op_label)
+                if (not reused and not farm_reopened and not community_draft
+                        and dedup_window_sec and dedup_window_sec > 0):
                     dedup_identity = sensitive_params_fp or dedup_params_json
                     _dedup_statuses = _dedup_status_sql()
                     await conn.execute(
@@ -1801,7 +1989,7 @@ async def submit(
                     if existing is not None:
                         op_id = int(existing)
                         reused = True
-                if not reused:
+                if not reused and not farm_reopened:
                     # Some legacy retry surfaces deliberately insert no lineage
                     # into params. Honor their explicit source without changing
                     # dedup keys, worker target logic or journal inheritance.
@@ -1886,7 +2074,7 @@ async def submit(
         log.info(
             "operation_bus: дедуп повторного сабмита op_type=%s owner=%d "
             "(%s) → переиспользую op_id=%d",
-            op_type, owner_id, "активное задание Фермы" if farm_reused else f"окно {dedup_window_sec}с", op_id,
+            op_type, owner_id, "активная операция Фермы" if farm_reused else f"окно {dedup_window_sec}с", op_id,
         )
         # СЧЁТЧИК, А НЕ ТОЛЬКО ЛОГ. Дедуп, который не срабатывает ни разу,
         # снаружи выглядит ровно как работающий: защита на месте, тесты
@@ -1912,7 +2100,8 @@ async def submit(
             # It is already committed; the next regular scan still sees it.
             log.debug("operation_bus: optional Factory hint unavailable", exc_info=True)
     log.info(
-        "operation_bus: submitted op_id=%d op_type=%s owner=%d total_items=%d",
+        "operation_bus: " + ("reopened" if farm_reopened else "submitted")
+        + " op_id=%d op_type=%s owner=%d total_items=%d",
         op_id,
         op_type,
         owner_id,
@@ -3060,24 +3249,49 @@ async def _retry_total_items(pool: asyncpg.Pool, op_id: int, src_total) -> int:
 
 
 async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bool:
-    return bool(await pool.fetchval(
-        """SELECT EXISTS (
-            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
-              AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
-              AND created_at > now() - ($2 * INTERVAL '1 hour')
-        )""", owner_id, hours,
-    ))
+    """Есть ли у владельца сорвавшаяся операция, чей разбор ещё не пришёл.
+
+    Фейлится ЗАКРЫТО (False) намеренно: это подсказка к ответу «повторять
+    нечего», а не замок перед необратимым действием. Блип базы здесь ронял весь
+    `resubmit_unfinished` уже ПОСЛЕ того, как повторять было нечего, — и
+    владелец получал «не удалось повторить» там, где верный ответ «нечего
+    повторять». Наоборот — объявить разбор ожидающимся на сбое — хуже: это
+    запрещает повтор, которого никто не запрещал.
+    """
+    try:
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+                  AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
+                  AND created_at > now() - ($2 * INTERVAL '1 hour')
+            )""", owner_id, hours,
+        ))
+    except Exception as exc:
+        log.warning("has_pending_dead_letter_receipt owner=%s: %s", owner_id, exc)
+        return False
 
 
 async def has_restore_review_hold(pool, owner_id: int, hours: int) -> bool:
-    """Explain an existing hold without making the restored work eligible."""
-    return bool(await pool.fetchval(
-        """SELECT EXISTS (
-            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
-              AND created_at > now() - ($2 * INTERVAL '1 hour')
-              AND starts_with(COALESCE(error_msg, ''), $3::text)
-        )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
-    ))
+    """Объяснить уже стоящий замок, не делая восстановленное пригодным.
+
+    Фейлится ЗАКРЫТО (False) ровно по той же причине, что соседняя подсказка
+    `has_pending_dead_letter_receipt`: её спрашивают, когда повторять УЖЕ
+    нечего, и блип базы здесь ронял весь `resubmit_unfinished` — владелец
+    получал «не удалось повторить» там, где верный ответ «нечего повторять».
+    Наоборот (объявить замок на сбое) хуже: это запрещает повтор, которого
+    никто не запрещал.
+    """
+    try:
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+                  AND created_at > now() - ($2 * INTERVAL '1 hour')
+                  AND starts_with(COALESCE(error_msg, ''), $3::text)
+            )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
+        ))
+    except Exception as exc:
+        log.warning("has_restore_review_hold owner=%s: %s", owner_id, exc)
+        return False
 
 
 async def resubmit_unfinished(
@@ -3107,6 +3321,8 @@ async def resubmit_unfinished(
     rows = await pool.fetch(
         f"""SELECT id, op_type, params, label, total_items FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
+             AND NOT (op_type='community_publish' AND
+               result->'community_publication_unconfirmed' IS NOT DISTINCT FROM 'true'::jsonb)
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
              AND NOT starts_with(COALESCE(error_msg, ''), $3::text)
@@ -3212,6 +3428,8 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
             "Исходная операция ещё не завершена или её итог не подтверждён. "
             "Дождитесь результата перед повтором."
         )}
+    if evidence.get("op_type") == "community_publish" and evidence.get("publication_hold") is True:
+        return {"reason": COMMUNITY_PUBLICATION_REVIEW_MESSAGE}
     if evidence.get("review_required"):
         return {"reason": PROJECT_PUBLISH_REVIEW_MESSAGE}
     if operation["op_type"] == "deploy_network":
@@ -3327,6 +3545,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+        "       (result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold, "
         "       (SELECT COUNT(*) FROM operation_log ol "
         "          WHERE ol.op_id = operation_queue.id AND ol.status='error'"
         + REAL_TARGET_SQL + ") AS err_cnt "

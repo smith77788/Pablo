@@ -93,3 +93,8 @@ async def test_zip_of_pairs_lands_with_the_sellers_device_and_2fa(monkeypatch, t
             assert s["has_2fa"] and not got["Pixel 7"]["has_2fa"]
         finally:
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
+            # Подключение аккаунта само ставит синхронизацию контактов и бизнес-бота
+            # (services/account_connected): не оставлять их исполнителю чужого теста.
+            await pool.execute(
+                "DELETE FROM operation_queue WHERE owner_id=$1 AND op_type = ANY($2::text[])",
+                OWNER, ["contacts_push", "business_bot_connect"])

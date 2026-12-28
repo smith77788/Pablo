@@ -497,6 +497,13 @@ class VaCb(CallbackData, prefix="va"):
     r: str = ""  # why: код причины отказа (channel_admin.REJECT_REASONS)
 
 
+class CheckupCb(CallbackData, prefix="ckp"):
+    """Разбор канала по @имени (services/channel_checkup.py)."""
+    action: str  # ask — спросить имя канала; admin — «веди канал сам» по разбору;
+    # lead — вести канал, куда добавили бота; scan — разбор этого канала
+    id: int = 0  # channel_checkups.id; у lead и scan — id канала
+
+
 class QuickPostCb(CallbackData, prefix="qp"):
     action: str  # start, cancel, toggle, page, sel_all, desel_all, chans_done,
     # back_to_text, back_to_chans, back_to_timing, timing, publish, save_template
@@ -814,9 +821,18 @@ class ContactsHubCb(CallbackData, prefix="chub"):
 class GuardCb(CallbackData, prefix="guard"):
     """Модератор чатов — авто-чистка системных сообщений + модерация."""
 
-    action: str          # menu|how|list|view|toggle|welcome_clear
+    action: str          # menu|how|list|view|toggle|welcome_clear|wset|wpanel|wrights|wpre (пост
+    #                      активации) | nrights (заметка о правах) | pset|ppre (пульт в личке) |
+    #                      pfine|pcyc|pwel|pwedit|pwdef|pwoff|pstop|pstadd|pstclr|pstclry|plink|
+    #                      pwarn|pwrst (экраны пульта, chat_guard_remote)
     chat_id: int = 0     # id охраняемого чата (для view/toggle)
     key: str = ""        # ключ настройки (для toggle)
+
+
+class JoinCheckCb(CallbackData, prefix="jchk"):
+    """Заявитель жмёт «Я не бот» в личке — заявка в chat_id одобряется."""
+
+    chat_id: int = 0
 
 
 class JoinReqCb(CallbackData, prefix="jreq"):
@@ -885,8 +901,9 @@ class SalesOrderCb(CallbackData, prefix="sord"):
 class SalesDeskCb(CallbackData, prefix="sdsk"):
     """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
 
-    action: str      # ret — вернуть диалог боту; take — забрать диалог себе
-    b: int = 0       # bot_id точки
+    action: str      # ret — вернуть диалог боту; take — забрать диалог себе;
+    #                  to — ответить клиенту из главного бота
+    b: int = 0       # bot_id точки; у менеджера на аккаунте — минус id аккаунта
     u: int = 0       # Telegram-id клиента
 
 
@@ -940,3 +957,34 @@ class AgentAddrCb(CallbackData, prefix="agad"):
 
     action: str
     item: int = 0
+
+
+class KeepOnlineCb(CallbackData, prefix="kon"):
+    """«Держать в сети» (services/keep_online, bot/handlers/keep_online).
+
+    action: card — экран аккаунта; tog — переключить режим mode у аккаунта;
+    off — выключить у аккаунта; fleet — экран флота; pick — выбрать пул или
+    проект (scope); sel — флажки режимов для выбора (mask — выбранные режимы
+    битами, gi — номер пула/проекта в списке); apply — применить.
+    """
+
+    action: str
+    acc_id: int = 0
+    mode: str = ""
+    scope: str = ""
+    gi: int = 0
+    mask: int = 0
+
+
+class SellerCb(CallbackData, prefix="slc"):
+    """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
+
+    action: str      # again | pub | unpub | search | unsearch | join | unjoin
+    #                  evening | unevening | voice | unvoice
+
+
+class ErrandCb(CallbackData, prefix="err"):
+    """Поручение покупателя: снять поручение, оставить ещё одно."""
+
+    action: str      # drop | again | list
+    eid: int = 0

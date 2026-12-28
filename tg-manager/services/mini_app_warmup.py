@@ -23,17 +23,22 @@ from __future__ import annotations
 
 from aiohttp import web
 
+# Сколько аккаунтов можно передать одним запросом на заведение планов.
+_WARMUP_MANY_MAX = 5000
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты прогрева на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         _obus, _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _warmup_bulk_core, alive_accounts, bad_body_response, log,
     )
+    from services.mini_app_find import like_or_all
     from services import account_status as _acc_status
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     # Сколько аккаунтов максимум греют один чат: выше этого числа разогрев
@@ -115,9 +120,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "plans": out,
                 "page": _page_meta(offset, limit, len(out), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_plan_log(request: web.Request) -> web.Response:
         """Журнал действий прогрева по плану.
@@ -234,8 +239,11 @@ def setup_routes(app: web.Application, pool) -> None:
             raw_ids = [body.get("account_id")]
         if not isinstance(raw_ids, list) or not raw_ids:
             return _err("Выберите аккаунт", 400)
-        if len(raw_ids) > 200:
-            return _err("За раз — не больше 200 аккаунтов", 400)
+        # Заведение плана — запись в базе, не действие в Telegram: выбранные
+        # аккаунты берутся все (раньше — не больше 200, остальное руками).
+        # Потолок — только от мусорного запроса.
+        if len(raw_ids) > _WARMUP_MANY_MAX:
+            return _err(f"За раз — не больше {_WARMUP_MANY_MAX} аккаунтов", 400)
         account_ids: list[int] = []
         for x in raw_ids:
             # Нечисловой id уезжал параметром в запрос и давал DataError → 500.
@@ -318,9 +326,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_create_plan uid=%d acc=%s", uid, account_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _warmup_settings(body: dict):
         """Настройки плана из тела запроса: (profile, niche, channels, daily, days)
@@ -422,9 +430,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 profile_type=profile_type, niche=niche, custom_channels=channels)
         except _aw.WarmupNotAllowed as exc:
             return _err(str(exc), exc.status)
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_update_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "daily_actions": row["daily_actions"],
                            "target_days": row["target_days"], "status": row["status"],
                            "current_day": row["current_day"]})
@@ -452,9 +460,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_bulk_start uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_delete_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -469,9 +477,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM account_warmup_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_delete_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_pause_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -495,9 +503,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not row:
                 return _err("Активный план не найден", 404)
             return _json_resp({"ok": True, "status": "paused"})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_pause_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_resume_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -545,9 +553,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("warmup_resume_plan: acc_status update failed plan=%d", plan_id)
             return _json_resp({"ok": True, "status": "active"})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_resume_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_cancel_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -575,9 +583,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("warmup_cancel_plan: acc_status reset failed plan=%d", plan_id)
             return _json_resp({"ok": True, "status": "cancelled"})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_cancel_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatwarmup_sessions(request: web.Request) -> web.Response:
         """Список сессий разогрева чатов владельца."""
@@ -587,9 +595,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import chat_warmup
             return _json_resp({"ok": True, "sessions": await chat_warmup.list_sessions(pool, uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("chatwarmup_sessions uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatwarmup_create(request: web.Request) -> web.Response:
         """Создать сессию разогрева: {chat_ref, account_ids[], mode, topics, intensity}.
@@ -604,8 +612,6 @@ def setup_routes(app: web.Application, pool) -> None:
         chat_ref = validate_string(body.get("chat_ref"), max_len=256)
         if not chat_ref:
             return _err("Укажите чат (@username, ссылка или ID)", 400)
-        if check_sql_suspicious(chat_ref):
-            return _err("Недопустимые символы в ссылке на чат", 400)
         ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
         acc_ids = await _alive_accounts(uid, ids or None)
         if not acc_ids:
@@ -651,9 +657,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "requested": requested_accs,
                                "omitted": requested_accs - len(acc_ids),
                                "omitted_detail": omitted_detail})
-        except Exception:
+        except Exception as exc:
             log.exception("chatwarmup_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatwarmup_status(request: web.Request) -> web.Response:
         """Сменить статус сессии: {status: active|paused|stopped}."""
@@ -718,9 +724,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Ни один из выбранных аккаунтов не годится для разогрева", 400)
                 settings["account_ids"] = [int(a) for a in acc_ids]
             sess = await chat_warmup.update_settings(pool, uid, sid, settings)
-        except Exception:
+        except Exception as exc:
             log.exception("chatwarmup_settings uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not sess:
             return _err("Сессия не найдена", 404)
         return _json_resp({"ok": True, "accounts": len(sess.get("account_ids") or [])})
@@ -784,22 +790,11 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 return None
 
-        # Подсказка на случай пустого журнала: сразу после обновления записей
-        # ещё нет, а вопрос «почему флот молчит» уже есть. Самая частая причина
-        # отвечается без единого хода — писать нечем, ключа ИИ нет.
-        hint = ""
-        if not any(r["status"] == "ok" for r in rows):
-            try:
-                from services import ai_claude
-                from services.ai_providers import configured_providers
-
-                if not (ai_claude.enabled() or configured_providers()):
-                    from services.ai_providers import ai_missing_hint
-                    from services.mini_app_api import _is_admin
-                    hint = ai_missing_hint("флот вступает в чат, но писать ему нечем",
-                                           admin=_is_admin(uid))
-            except Exception:
-                log.debug("chatwarmup_detail: статус ИИ недоступен", exc_info=True)
+        # Прошлые успешные ходы не доказывают доступность приватной генерации сейчас.
+        from services.ai_providers import ai_missing_hint
+        hint = (ai_missing_hint(chat_warmup.private_generation_block_reason(),
+                                admin=_is_admin(uid), local_only=True)
+                if sess.get("status") == "active" else "")
 
         # Живая проверка тех же гейтов, что отказывают ходу: ответ нужен в ту
         # секунду, когда владелец открыл экран, а не после следующего хода.
@@ -873,11 +868,11 @@ def setup_routes(app: web.Application, pool) -> None:
             SELECT id, phone, first_name, username FROM tg_accounts
              WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL
                AND {_acc_status.sql_not_dead()}
-               AND ($4 = '' OR first_name ILIKE '%' || $4 || '%'
-                            OR username ILIKE '%' || $4 || '%'
-                            OR phone ILIKE '%' || $4 || '%')
+               AND ($4 = '' OR first_name ILIKE $4 ESCAPE '\\'
+                            OR username ILIKE $4 ESCAPE '\\'
+                            OR phone ILIKE $4 ESCAPE '\\')
              ORDER BY trust_score DESC NULLS LAST, added_at, id
-             LIMIT $2 OFFSET $3""", uid, limit, offset, q)
+             LIMIT $2 OFFSET $3""", uid, limit, offset, like_or_all(q))
         rows = rows or []
         # Итог считается ПОД ТЕМ ЖЕ запросом: иначе «найдено 3 из 412»
         # отвечало бы на другой вопрос, чем список под ним.
@@ -885,9 +880,9 @@ def setup_routes(app: web.Application, pool) -> None:
             "SELECT COUNT(*) FROM tg_accounts "
             "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
             "AND " + _acc_status.sql_not_dead() + " "
-            "AND ($2 = '' OR first_name ILIKE '%' || $2 || '%' "
-            "             OR username ILIKE '%' || $2 || '%' "
-            "             OR phone ILIKE '%' || $2 || '%')", uid, q)
+            "AND ($2 = '' OR first_name ILIKE $2 ESCAPE '\\' "
+            "             OR username ILIKE $2 ESCAPE '\\' "
+            "             OR phone ILIKE $2 ESCAPE '\\')", uid, like_or_all(q))
         total = max(int(total or 0), offset + len(rows))
         from services import chat_warmup
         avail = await chat_warmup.fleet_availability(

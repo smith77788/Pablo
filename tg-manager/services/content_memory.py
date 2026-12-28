@@ -18,6 +18,7 @@ Owner-scoped и fail-soft в стиле проекта:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 log = logging.getLogger(__name__)
 
@@ -37,12 +38,18 @@ async def record_published(
     op_id: int | None = None,
     pillar: str | None = None,
     msg_id: int | None = None,
+    published_at: datetime | None = None,
 ) -> None:
     """Записать тело опубликованного поста в историю канала. Fail-soft: сбой не рушит публикацию.
 
     msg_id — id сообщения в канале: по нему виртуальный администратор потом
     спрашивает у Telegram просмотры поста (schema_v228). Если миграция ещё не
     доехала и колонки нет, пишем историю без него, а не теряем запись целиком.
+
+    published_at — настоящая дата поста, когда в память переносится история
+    канала. Без неё двадцать старых постов считались вышедшими сегодня: дневной
+    предел сразу исчерпывался, и канал молчал первые сутки, а отчёт и пиковые
+    часы считались по времени установки.
     """
     args = (
         int(owner_id),
@@ -52,6 +59,12 @@ async def record_published(
         str(body or "")[:_MAX_BODY],
     )
     try:
+        if published_at is not None:
+            await pool.execute(
+                "INSERT INTO va_channel_posts(owner_id, channel_key, op_id, pillar, body, msg_id, "
+                "published_at) VALUES($1,$2,$3,$4,$5,$6,$7)",
+                *args, int(msg_id) if msg_id else None, published_at)
+            return
         if msg_id:
             try:
                 await pool.execute(

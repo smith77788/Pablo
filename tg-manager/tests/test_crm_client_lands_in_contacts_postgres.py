@@ -217,9 +217,18 @@ def _call(pool, method, path, body=None):
 
 
 def test_clients_tab_shows_contacts_and_deletes_from_both(pool):
-    """Шаг 3: вкладка «Клиенты» — это «Контакты». Человек, заведённый в
-    «Контактах», виден во вкладке; клиент, добавленный во вкладке, виден в
-    «Контактах»; удаление убирает его из обеих таблиц."""
+    """Шаг 3: вкладка «Клиенты» и справочник «Контакты» — одна таблица.
+
+    Обещание уточнено 25.12.2026 («CRM: в «Клиентах» только люди, пришедшие к
+    бизнесу»): во вкладке — те, кто в воронке, заведён прямо во вкладке или
+    сам писал бизнесу. Запись из адресной книги аккаунта, которая бизнесу не
+    писала, остаётся в «Контактах», но клиентом не считается — иначе в список
+    снова попадали боты и чаты.
+
+    Проверяется здесь: клиент, добавленный во вкладке, в ней и виден; запись
+    из справочника без признаков клиента во вкладку не идёт; удаление убирает
+    клиента из обеих таблиц.
+    """
     _run(pool.execute("DELETE FROM crm_contacts WHERE owner_id=$1", OWNER))
     _run(pool.execute("DELETE FROM unified_contacts WHERE owner_id=$1", OWNER))
     _run(pool.execute(
@@ -231,8 +240,9 @@ def test_clients_tab_shows_contacts_and_deletes_from_both(pool):
     st, d = _call(pool, "GET", "/api/miniapp/crm/contacts")
     assert st == 200, d
     names = {c["first_name"] for c in d["contacts"]}
-    assert names == {"Из контактов", "Из вкладки"} and d["total"] == 2
-    assert set(d["all_tags"]) == {"hub", "crm"}
+    assert names == {"Из вкладки"} and d["total"] == 1, (
+        "во вкладке «Клиенты» снова весь справочник или, наоборот, пусто")
+    assert "crm" in set(d["all_tags"]), "метки клиента пропали"
     mine = next(c for c in d["contacts"] if c["first_name"] == "Из вкладки")
     assert mine["phone"] == "+75550001122" and mine["source"] == "CRM"
     st, d2 = _call(pool, "GET", "/api/miniapp/crm/contacts?q=" + "вкладки")
@@ -245,7 +255,13 @@ def test_clients_tab_shows_contacts_and_deletes_from_both(pool):
         "SELECT COUNT(*) FROM crm_contacts WHERE owner_id=$1", OWNER)) == 0, (
         "в старой таблице остался удалённый — старые читатели напишут ему")
     st, d = _call(pool, "GET", "/api/miniapp/crm/contacts")
-    assert [c["first_name"] for c in d["contacts"]] == ["Из контактов"]
+    assert [c["first_name"] for c in d["contacts"]] == [], (
+        "после удаления во вкладке остался кто-то: запись из справочника без "
+        "признаков клиента клиентом не считается")
+    # Сам справочник при этом не трогали: запись из адресной книги на месте.
+    assert _run(pool.fetchval(
+        "SELECT COUNT(*) FROM unified_contacts WHERE owner_id=$1", OWNER)) == 1, (
+        "удаление клиента снесло запись справочника")
     st, _ = _call(pool, "DELETE", "/api/miniapp/crm/contact/not-a-uuid")
     assert st == 400
 

@@ -32,7 +32,7 @@ SELECT items, currency, created_at FROM bot_sales_orders
 
 _OPEN_SQL = """
 SELECT 1 FROM bot_sales_orders
- WHERE bot_id = $1 AND customer_chat_id = $2 AND status IN ('new', 'confirmed')
+ WHERE bot_id = $1 AND customer_chat_id = $2 AND status IN ('new', 'confirmed') AND paid_at IS NULL
    AND jsonb_typeof(items) = 'array' AND jsonb_array_length(items) > 0
  LIMIT 1
 """
@@ -45,13 +45,14 @@ def wants_repeat(text: Optional[str]) -> bool:
 
 def rebuild(last_items: list, products: list[dict]) -> tuple[list[dict], list[str]]:
     """(позиции по сегодняшнему каталогу, чего нет). ЧИСТАЯ."""
+    from services import sales_cart
     by_name = {str(p.get("name") or "").strip().lower(): p for p in products}
     items, missing = [], []
     for it in last_items or []:
         if not isinstance(it, dict) or not str(it.get("name") or "").strip():
             continue
         name = str(it["name"]).strip()
-        p = by_name.get(name.lower())
+        p = by_name.get(str(it.get("product") or name).strip().lower())
         try:
             qty = max(1, min(99, int(it.get("qty") or 1)))
         except (TypeError, ValueError):
@@ -59,6 +60,15 @@ def rebuild(last_items: list, products: list[dict]) -> tuple[list[dict], list[st
         stock = p.get("stock_qty") if p else None
         if not p or not p.get("in_stock", True) or (stock is not None and int(stock) < qty):
             missing.append(name)
+            continue
+        if it.get("product"):
+            # Прошлый раз брали вариант («Пицца (40 см)») — его и повторяем.
+            v = sales_cart.pick_variant(p, name[len(str(it["product"])):])
+            if not v:
+                missing.append(name)
+                continue
+            items.append({"name": name, "qty": qty, "product": p["name"],
+                          "price_cents": int(v.get("price_cents") or p.get("price_cents") or 0)})
             continue
         items.append({"name": p["name"], "qty": qty, "price_cents": int(p.get("price_cents") or 0)})
     return items, missing

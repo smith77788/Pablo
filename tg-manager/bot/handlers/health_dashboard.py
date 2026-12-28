@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 from bot.utils.fmt import num_ru, plural  # noqa: E402
 from bot.utils.op_helpers import no_accounts_kb
 from bot.utils.op_helpers import show_no_accounts
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -362,7 +363,7 @@ async def cb_health_menu(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
             sev_icon = _sev_icons.get(sev, "🔔")
             etype = html.escape(re_row.get("event_type") or "event")
             dt_str = (
-                re_row["created_at"].strftime("%d.%m %H:%M")
+                _at(re_row["created_at"])
                 if re_row.get("created_at")
                 else ""
             )
@@ -896,7 +897,7 @@ async def cb_flood_log(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         lines.append("Нет flood-событий за последнее время.")
     else:
         for row in rows:
-            dt = row["created_at"].strftime("%m-%d %H:%M") if row["created_at"] else "—"
+            dt = _at(row["created_at"], "%m-%d %H:%M") if row["created_at"] else "—"
             phone = row["phone"] or "—"
             op = row["operation"] or "—"
             secs = row["flood_seconds"] or 0
@@ -1294,7 +1295,7 @@ async def cb_health_recommendations(
             critical_count += 1
             health_tips.add("relog")
         elif in_cooldown:
-            until = acc["cooldown_until"].strftime("%H:%M %d.%m")
+            until = _at(acc["cooldown_until"], "%H:%M %d.%m")
             remaining = acc["cooldown_until"].replace(tzinfo=timezone.utc) - now
             hours_left = max(0, remaining.total_seconds() / 3600)
             recs.append(
@@ -1867,8 +1868,7 @@ async def cb_set_cooldown_confirm(
         callback,
         f"✅ <b>Кулдаун установлен</b>\n\n"
         f"Аккаунт <b>{html.escape(name)}</b>\n"
-        f"Кулдаун до: <b>{cd_until.strftime('%d.%m.%Y %H:%M')} UTC</b>\n"
-        f"(через 24 часа)\n\n"
+        "Кулдаун: <b>на 24 часа</b>\n\n"
         "<i>Аккаунт не будет использоваться в операциях до снятия кулдауна.</i>",
         reply_markup=kb.as_markup(),
     )

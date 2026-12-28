@@ -410,3 +410,30 @@ async def test_only_authored_private_context_can_dispatch_owner_callback(monkeyp
         render.assert_not_awaited()
         bot.edit_message_text.assert_not_awaited()
         assert cb.answer.await_args.kwargs.get("show_alert") is True
+
+
+@pytest.mark.asyncio
+async def test_run_now_requires_confirmation_before_touching_the_scheduled_time(monkeypatch):
+    pool = FakePool(op=_op(status="pending", scheduled_for="synthetic-future"))
+    execute = AsyncMock(return_value=(True, "Расписание снято."))
+    monkeypatch.setitem(controls.ACTIONS, "run_now", execute)
+    c = panel._Ctx(panel.owner_tag(1), True)
+    text, markup, note = await panel.render(pool, 1, c, "a", "run_now.77.0;all")
+    execute.assert_not_awaited()
+    assert "Запустить сейчас" in text and not note
+    yes = panel.PanelCb.unpack(_buttons(markup)[0].callback_data)
+    assert (yes.v, yes.k) == ("a", "run_now.77.1;all")
+    _, _, note = await panel.render(pool, 1, c, yes.v, yes.k)
+    execute.assert_awaited_once_with(pool, 77, 1)
+    assert note == "Расписание снято."
+
+
+@pytest.mark.asyncio
+async def test_run_now_rechecks_before_using_old_confirmation(monkeypatch):
+    pool = FakePool(op=_op(status="pending", scheduled_for=None))
+    execute = AsyncMock()
+    monkeypatch.setitem(controls.ACTIONS, "run_now", execute)
+    c = panel._Ctx(panel.owner_tag(1), True)
+    _, _, note = await panel.render(pool, 1, c, "a", "run_now.77.1;all")
+    execute.assert_not_awaited()
+    assert "недоступно" in note

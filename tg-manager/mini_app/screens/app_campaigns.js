@@ -74,7 +74,7 @@ function ucChatSearch() {
 async function _ucLoadChats() {
   const box = document.getElementById('ucChats');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   const q = (document.getElementById('ucChatQ').value || '').trim();
   try {
     const d = await api(`/api/miniapp/campaign/chats?q=${encodeURIComponent(q)}`);
@@ -120,7 +120,7 @@ function _ucPickedChats() {
 async function _ucLoadChannels() {
   const box = document.getElementById('ucChannels');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/channels');
     const chs = d.channels || [];
@@ -146,9 +146,9 @@ async function _ucLoadChannels() {
 async function _ucLoadBots() {
   const box = document.getElementById('ucBots');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
@@ -301,7 +301,7 @@ async function computeCampaignPlan() {
   const method = document.getElementById('cpMethod').value || 'direct';
   const el = document.getElementById('cpResult');
   if (goal < 1) { el.innerHTML = '<div style="color:var(--red);font-size:var(--fs-md)">Укажите цель (+N участников)</div>'; return; }
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const p = await api('/api/miniapp/campaign/plan', {method:'POST', body:JSON.stringify({goal_count:goal, deadline_days:deadline, method})});
     CAMPAIGN_PLAN = p;
@@ -394,7 +394,7 @@ async function joinAllToGroup() {
     const jaRest = jaAll > jaTaken
       ? ` Взято ${num(jaTaken)} самых доверенных из ${num(jaAll)} — остальные можно добавить вторым запуском.`
       : '';
-    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest} Прогресс — в разделе «Операции».</div>`;
+    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest}${esc(r.note?' '+r.note:'')} Прогресс — в разделе «Операции».</div>`;
     toast('✅ Вступление запущено (операция #'+r.op_id+')');
   } catch(e) { if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(errRu(e,'Ошибка'))+'</span>'; }
 }
@@ -413,7 +413,7 @@ async function openStarsMore() {
 
 async function openStars() {
   push('s-stars');
-  txt('starsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('starsStats',_spinnerHtml);
   txt('starsExps','');
   try {
     const d = await api('/api/miniapp/stars');
@@ -460,7 +460,7 @@ function _starsExpsRender() {
 // и кнопку паузы — понять, можно ли уже менять цену, было нельзя.
 async function openStarsExp(expId) {
   push('s-starsexp');
-  txt('sxBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('sxBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/stars/experiment/${expId}`);
     const e = d.experiment||{};
@@ -574,7 +574,7 @@ async function openStarsExpModal(prefill) {
   document.getElementById('se-err').textContent = '';
   showModal('mo-starsexp');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = d.bots || d || [];
     el.innerHTML = bots.length
       ? bots.map(b=>`<option value="${b.bot_id}">@${esc(b.username||b.first_name)}</option>`).join('')
@@ -635,7 +635,7 @@ async function toggleStarsExp(id) {
 // ── Ghost Engine ────────────────────────────────────────────────
 async function openGhost() {
   push('s-ghost');
-  txt('ghostList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghostList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/ghost');
     const profiles = d.profiles||[];
@@ -668,7 +668,7 @@ async function openGhost() {
 async function openGhostDetail(id) {
   push('s-ghostdetail');
   _GHOST_CUR = id;
-  txt('ghdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghdBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/ghost/${id}`);
     // Без профиля экран рисовался из пустоты и писал «Окно активности
@@ -773,6 +773,7 @@ async function deleteGhost(id, _el) {
 function _ghostBulkRender(profiles) {
   const box = document.getElementById('ghostBulk'); if (!box) return;
   const on = profiles.filter(p=>p.enabled).length, off = profiles.length - on;
+  GHOST_BULK_ON = on;
   if (profiles.length < 2) { box.style.display = 'none'; return; }
   box.style.display = 'flex';
   txt('ghostBulk', (on ? `<button class="btn btn-s" style="flex:1;font-size:var(--fs-md)" onclick="ghostBulkToggle(false)">⏸ Выключить всех (${on})</button>` : '')
@@ -780,7 +781,13 @@ function _ghostBulkRender(profiles) {
 }
 
 async function ghostBulkToggle(enabled) {
-  if (!enabled && !await askConfirm('Выключить призрака на всех аккаунтах? Настройки сохранятся, включить можно так же одной кнопкой.')) return;
+  // Число стоит на кнопке, а подтверждение говорило «на всех аккаунтах»: на
+  // флоте, где призрак включён у двух из сорока, это читается как «у сорока».
+  const _gn = Number(GHOST_BULK_ON || 0);
+  if (!enabled && !await askConfirm((_gn
+      ? `Выключить призрака на ${num(_gn)} ${plural(_gn,'аккаунте','аккаунтах','аккаунтах')}?`
+      : 'Выключить призрака на всех аккаунтах?')
+    + ' Настройки сохранятся, включить можно так же одной кнопкой.')) return;
   try {
     const r = await api('/api/miniapp/ghost/bulk_toggle', {method:'PUT', body:JSON.stringify({enabled})});
     toast((enabled ? '▶️ Включено: ' : '⏸ Выключено: ') + num(r.changed||0));
@@ -938,6 +945,11 @@ function openRegCheckMore() {
   return _loadRegCheckHistory(history, true);
 }
 
+async function regFollows() {
+  try { (await import('/miniapp/entity_follows.js')).openFollows(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openRegCheck() {
   push('s-regcheck');
   const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
@@ -947,7 +959,7 @@ async function openRegCheck() {
   // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
   const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
   const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
-  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckList',_spinnerHtml);
   txt('regCheckPager','');
   return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
 }
@@ -981,7 +993,7 @@ async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
       : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
-    txt('regCheckList', rendered);
+    txt('regCheckList', '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="regFollows()">📌 За кем слежу</button>' + rendered);
     txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;
@@ -1020,7 +1032,7 @@ function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
   const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
   const date = Number.isFinite(dateValue)
-    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
+    ? (c.lower_bound_only ? 'не раньше ' : '') + dt(dateValue,'d')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
@@ -1047,6 +1059,15 @@ function _regCheckRow(c) {
     + range
     + (extra.length ? '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">'
         + extra.join(' · ') + '</div>' : '')
+    // Дверь к наблюдению: id и тип объекта в строке уже есть, поэтому
+    // наблюдение ставится без повторного разбора ссылки. В боте такая кнопка
+    // была с самого начала, в мини-аппе — нет, и список наблюдения тоже.
+    + '<div style="display:flex;gap:6px;margin-top:8px">'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:var(--fs-sm)" onclick="fwFollow('
+    + Number(c.entity_id) + ", '" + escJs(String(c.entity_name || c.username || c.entity_id))
+    + '\')">📌 Следить</button>'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:var(--fs-sm)" onclick="openFollows()">👀 Наблюдение</button>'
+    + '</div>'
     + '</div>';
 }
 
@@ -1054,7 +1075,7 @@ function _regCheckRow(c) {
 async function openDmCampaigns(more) {
   if (!more) {
     push('s-dmcampaigns');
-    txt('dmStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('dmStats',_spinnerHtml);
     txt('dmList','');
     CUR_DM_CAMPAIGNS = []; DM_CMP_TOTAL = 0;
   }
@@ -1174,7 +1195,7 @@ function dmrGoReason(i) {
 async function openDmReport(id) {
   push('s-dmreport');
   _DMR_ID = id;
-  txt('dmrBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/dm_campaign/'+id+'/report');
     const c = d.campaign||{};
@@ -1197,6 +1218,11 @@ async function openDmReport(id) {
       <div class="kpi-card"><div class="kpi-val" style="color:${left?'var(--orange)':'var(--hint)'}">${
         tot ? num(left) : '—'}</div><div class="kpi-lbl">Осталось</div></div>
     </div>`;
+    // Кампания, начатая до исправления журнала: часть получателей без id
+    // записана без имени — сервер объясняет это словами.
+    if (d.legacy_note) {
+      h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
+    }
     if (!_DMR_STATUSES.length) {
       h += empty('📭','Отправок ещё не было','Отчёт заполнится, как только кампания начнёт отправлять');
     } else {
@@ -1260,7 +1286,7 @@ async function openDmLog(q) {
   _DMRL_OFFSET = 0; _DMRL_TOTAL = 0; _DMR_LOG = [];
   push('s-dmrlog');
   txt('dmrl-title', _DMRL_Q.title);
-  txt('dmrlBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrlBody',_spinnerHtml);
   loadDmLogPage();
 }
 
@@ -1537,6 +1563,13 @@ async function submitWarmup() {
   }
   const ids = [...document.getElementById('warmupAccSel').selectedOptions].map(o=>parseInt(o.value)).filter(Boolean);
   if (!ids.length) { errEl.textContent='Выберите аккаунт'; return; }
+  // Сервер (`_WARMUP_MANY_MAX`) отбивает ВЕСЬ запрос, если выбрано больше:
+  // без этой проверки владелец узнавал о пределе уже после отбора.
+  if (ids.length > WARMUP_MANY_MAX) {
+    errEl.textContent = 'За раз — не больше ' + num(WARMUP_MANY_MAX)
+      + ' аккаунтов. Сейчас их ' + num(ids.length) + '.';
+    return;
+  }
   const payload = ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
   Object.assign(payload, {plan_type, profile_type, niche});
   if (custom_channels) payload.custom_channels = custom_channels;
@@ -1585,7 +1618,7 @@ async function openWarmup(more) {
   if (more) { openWarmupPage(true); return; }
   push('s-warmup');
   _WU_PLANS = []; _WU_PAGE = null;
-  txt('warmupStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('warmupStats',_spinnerHtml);
   txt('warmupList','');
   const warnBox = document.getElementById('warmupWarn');
   if (warnBox) { warnBox.style.display='none'; warnBox.innerHTML=''; }
@@ -1688,11 +1721,18 @@ async function wuSessions(kind, id) {
     const d = await api(base);
     if (!here()) return;
     const rows = d.sessions || [];
-    box.innerHTML = !rows.length ? '' : '<div class="sec">Сессии прогрева из бота</div>' + rows.map(s =>
+    // Строка без номера сессии не рисуется вовсе: её кнопки звали бы
+    // /warmup_sessions/NaN, а её журнал получал бы id `wuSessLogundefined` —
+    // живой обход находил по два таких узла с одним id. И каждое число идёт
+    // через num(), а подпись через oneOf(): поле, которого в ответе нет,
+    // печаталось на экране словом «undefined», и владелец читал его как
+    // НАЗВАНИЕ, а не как «данных нет».
+    const _wuRows = rows.filter(s => Number.isFinite(Number(s && s.id)));
+    box.innerHTML = !_wuRows.length ? '' : '<div class="sec">Сессии прогрева из бота</div>' + _wuRows.map(s =>
       '<div class="li" style="cursor:default;align-items:flex-start"><div class="li-body">' +
-      '<div class="li-name">Сессия #' + s.id + ' · ' + esc(s.plan_label) + '</div>' +
-      '<div class="li-sub">' + esc(s.status_label) + ' · день ' + s.current_day + ' из ' + s.target_days + ' · ' +
-      s.accounts + ' акк. → ' + s.targets + ' целей · до ' + s.daily_actions + ' действий в день</div>' +
+      '<div class="li-name">Сессия #' + Number(s.id) + ' · ' + esc(oneOf(s.plan_label, 'план без названия')) + '</div>' +
+      '<div class="li-sub">' + esc(oneOf(s.status_label, 'состояние неизвестно')) + ' · день ' + num(s.current_day) + ' из ' + num(s.target_days) + ' · ' +
+      num(s.accounts) + ' акк. → ' + num(s.targets) + ' целей · до ' + num(s.daily_actions) + ' действий в день</div>' +
       '<div id="wuSessLog' + s.id + '"></div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
       '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'log\',' + s.id + ')">Журнал</button>' +
       '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'' + (s.status === 'active' ? 'paused' : 'active') + '\',' + s.id + ')">' +

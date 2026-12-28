@@ -16,6 +16,7 @@ from bot.keyboards import (
 from bot.states import ScheduleBroadcast
 from bot.utils.subscription import require_plan, locked_text
 from database import db
+from services import owner_time
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.utils.op_helpers import safe_answer
 
@@ -28,11 +29,15 @@ def _sch_cancel_kb(bot_id: int) -> object:
     return kb.as_markup()
 
 
-_DT_HINT = (
-    "Введите дату и время в формате:\n"
-    "<code>25.12.2025 15:30</code> или <code>25.12 15:30</code>\n\n"
-    "Время серверное (UTC)."
-)
+def _dt_hint(zone) -> str:
+    # Время — по поясу владельца из настроек, как в мини-аппе. Раньше бот
+    # просил «серверное (UTC)», и та же рассылка уходила на час-три позже,
+    # чем человек вписал, а мини-апп показывал её на другом времени.
+    return (
+        "Введите дату и время в формате:\n"
+        "<code>25.12.2025 15:30</code> или <code>25.12 15:30</code>\n\n"
+        f"Время {owner_time.zone_hint(zone)}."
+    )
 
 
 @router.callback_query(ScheduleCb.filter(F.action == "menu"))
@@ -58,15 +63,16 @@ async def cb_schedule_menu(
     safe_label = label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     status_emoji = {"pending": "⏳", "done": "✅", "cancelled": "❌", "missed": "⚠️"}
+    zone = await owner_time.owner_zone(pool, callback.from_user.id)
     lines = []
     for s in schedules:
         emoji = status_emoji.get(s["status"], "❓")
-        dt = s["execute_at"].strftime("%d.%m.%Y %H:%M")
+        dt = owner_time.fmt_local(s["execute_at"], zone)
         preview = s["message_text"][:35].replace("\n", " ")
         safe_preview = (
             preview.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         )
-        lines.append(f"{emoji} {dt} UTC — {safe_preview}…")
+        lines.append(f"{emoji} {dt} — {safe_preview}…")
 
     body = "\n".join(lines) if lines else "Запланированных рассылок пока нет."
     await callback.message.edit_text(
@@ -98,7 +104,7 @@ async def cb_schedule_create(
 
 
 @router.message(ScheduleBroadcast.waiting_message)
-async def msg_schedule_message(message: Message, state: FSMContext) -> None:
+async def msg_schedule_message(message: Message, state: FSMContext, pool: asyncpg.Pool) -> None:
     text = message.text or message.caption or ""
     if not text or not text.strip():
         data = await state.get_data()
@@ -110,8 +116,9 @@ async def msg_schedule_message(message: Message, state: FSMContext) -> None:
     await state.update_data(text=text)
     await state.set_state(ScheduleBroadcast.waiting_datetime)
     data = await state.get_data()
+    zone = await owner_time.owner_zone(pool, message.from_user.id)
     await message.answer(
-        f"⏰ <b>Шаг 2/2: Дата и время запуска</b>\n\n{_DT_HINT}",
+        f"⏰ <b>Шаг 2/2: Дата и время запуска</b>\n\n{_dt_hint(zone)}",
         parse_mode="HTML",
         reply_markup=_sch_cancel_kb(data.get("bot_id", 0)),
     )
@@ -133,26 +140,18 @@ async def msg_schedule_datetime(
     bot_id = data["bot_id"]
     raw = message.text.strip() if message.text else ""
 
-    execute_at: datetime | None = None
-    for fmt in ("%d.%m.%Y %H:%M", "%d.%m %H:%M"):
-        try:
-            dt = datetime.strptime(raw, fmt)
-            if fmt == "%d.%m %H:%M":
-                dt = dt.replace(year=datetime.now(timezone.utc).year)
-            execute_at = dt
-            break
-        except ValueError:
-            continue
+    zone = await owner_time.owner_zone(pool, message.from_user.id)
+    execute_at = owner_time.parse_local(raw, zone)
 
     if not execute_at:
         await message.answer(
-            f"❌ Неверный формат даты.\n\n{_DT_HINT}",
+            f"❌ Неверный формат даты.\n\n{_dt_hint(zone)}",
             parse_mode="HTML",
             reply_markup=_sch_cancel_kb(bot_id),
         )
         return
 
-    if execute_at <= datetime.now(timezone.utc).replace(tzinfo=None):
+    if execute_at <= datetime.now(timezone.utc):
         await message.answer(
             "❌ Время запуска должно быть в будущем. Введите снова:",
             reply_markup=_sch_cancel_kb(bot_id),
@@ -172,7 +171,7 @@ async def msg_schedule_datetime(
     kb.adjust(1, 2, 2, 1)
     await message.answer(
         f"🔁 <b>Повторять рассылку?</b>\n\n"
-        f"🕐 Первый запуск: <b>{execute_at.strftime('%d.%m.%Y %H:%M')} UTC</b>\n\n"
+        f"🕐 Первый запуск: <b>{owner_time.fmt_local(execute_at, zone)}</b>\n\n"
         "Выберите периодичность:",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
@@ -222,6 +221,10 @@ async def cb_schedule_repeat(
         )
         return
 
+    if execute_at.tzinfo is None:
+        # Состояние, начатое до обновления, хранило наивное UTC.
+        execute_at = execute_at.replace(tzinfo=timezone.utc)
+    zone = await owner_time.owner_zone(pool, callback.from_user.id)
     interval = _REPEAT_INTERVALS.get(callback_data.action, 0)
     schedule_id = await db.create_scheduled(
         pool, bot_id, text, execute_at, callback.from_user.id,
@@ -233,7 +236,7 @@ async def cb_schedule_repeat(
     )
     await callback.message.edit_text(
         f"✅ Рассылка запланирована!\n\n"
-        f"🕐 Время: <b>{execute_at.strftime('%d.%m.%Y %H:%M')} UTC</b>\n"
+        f"🕐 Время: <b>{owner_time.fmt_local(execute_at, zone)}</b>\n"
         f"{repeat_line}"
         f"ID: <code>#{schedule_id}</code>",
         parse_mode="HTML",

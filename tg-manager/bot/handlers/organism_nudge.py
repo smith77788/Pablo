@@ -25,13 +25,14 @@ from bot.utils.op_helpers import terminal_kb
 log = logging.getLogger(__name__)
 router = Router()
 
-# Часовой пояс для человекочитаемого «до …». Мини-апп и бот показывают МСК.
+# Пояс по умолчанию для «до …», если пояс владельца не передан (МСК — пояс
+# продукта). Обработчик передаёт пояс из настроек владельца (services/owner_time).
 _TZ = timezone(timedelta(hours=3))
 
 
-def format_until(until_ts: float) -> str:
-    """Unix-время → «до 26.08 в 14:30» (МСК). Чистая функция — тестируется без БД."""
-    dt = datetime.fromtimestamp(float(until_ts), _TZ)
+def format_until(until_ts: float, zone=None) -> str:
+    """Unix-время → «до 26.08 в 14:30» в поясе владельца. Чистая функция."""
+    dt = datetime.fromtimestamp(float(until_ts), zone or _TZ)
     return f"до {dt.strftime('%d.%m')} в {dt.strftime('%H:%M')}"
 
 
@@ -50,7 +51,9 @@ async def cb_snooze_mute(
         return
 
     label = brain.snooze_label(callback_data.code)
-    note = f"\n\n🔕 Заглушено на {label} — {format_until(until)}."
+    from services import owner_time
+    zone = await owner_time.owner_zone(pool, uid)
+    note = f"\n\n🔕 Заглушено на {label} — {format_until(until, zone)}."
     try:
         await callback.message.edit_text(
             (callback.message.html_text or callback.message.text or "") + note,

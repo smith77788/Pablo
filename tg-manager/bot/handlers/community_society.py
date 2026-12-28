@@ -32,6 +32,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.utils.owner_error import owner_error
 from services import community_builder as cb
 from services import community_society as soc
+from services.community_live import explicit_reply as _reply
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -159,7 +160,7 @@ class CommunityActivityMiddleware(BaseMiddleware):
             await community_brain.capture(
                 pool, cid, thread_id=thread, message_id=m.message_id, author_tg=u.id, author_name=_name(u),
                 text=m.text or m.caption or "",
-                reply_to=m.reply_to_message.message_id if m.reply_to_message else None)
+                reply_to=getattr(_reply(m), "message_id", None))
 
 
 # ── Команды ──────────────────────────────────────────────────────────────────
@@ -293,7 +294,7 @@ async def cmd_top(message: Message, pool: asyncpg.Pool) -> None:
 @router.message(Command("rep"), F.chat.type.in_(_GROUP))
 async def cmd_rep(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
     com = await _need(message, pool)
-    target = message.reply_to_message.from_user if message.reply_to_message else None
+    target = getattr(_reply(message), "from_user", None)
     if not target or target.is_bot or not message.from_user:
         await message.reply("Ответьте командой /rep на сообщение участника, которого хотите поблагодарить.")
         return
@@ -320,13 +321,8 @@ async def cmd_ask(message: Message, command: CommandObject, pool: asyncpg.Pool) 
         await message.reply("В базе знаний и обсуждениях ответа пока нет. Задайте вопрос в профильном разделе — "
                             "удачный ответ куратор сохранит в базу.")
         return
-    lines = []
-    for i, s in enumerate(res["sources"][:6], 1):
-        title = html.escape(s["title"][:80])
-        lines.append(f"[{i}] " + (f'<a href="{html.escape(s["link"])}">{title}</a>' if s.get("link") else title))
-    body = html.escape(res["answer"]) if res.get("answer") else "Нашлось по теме:"
-    await message.reply(f"🧠 {body}\n\n<b>Источники</b>\n" + "\n".join(lines),
-                        link_preview_options=LinkPreviewOptions(is_disabled=True))
+    for part in community_brain.ask_messages(res):
+        await message.reply(part, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
 @router.message(Command("match"), F.chat.type.in_(_GROUP))
@@ -359,7 +355,7 @@ async def cmd_match(message: Message, pool: asyncpg.Pool) -> None:
 @router.message(Command("intro"), F.chat.type.in_(_GROUP))
 async def cmd_intro(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
     com = await _need(message, pool)
-    target = message.reply_to_message.from_user if message.reply_to_message else None
+    target = getattr(_reply(message), "from_user", None)
     if not target or target.is_bot or not message.from_user:
         await message.reply("Ответьте командой /intro на сообщение участника и коротко напишите причину.")
         return
@@ -391,15 +387,13 @@ async def cmd_kb(message: Message, command: CommandObject, pool: asyncpg.Pool) -
     if not q:
         await message.reply("Напишите, что найти: <code>/kb лимиты</code>")
         return
-    arts = [a for a in await soc.kb_list(pool, com["id"], q=q) if a["status"] == "active"][:4]
+    arts = [a for a in await soc.kb_list(pool, com["id"], q=q) if a["status"] == "active"]
     if not arts:
         await message.reply(f"В базе знаний по «{html.escape(q[:60])}» ничего нет. Предложите материал администрации.")
         return
-    parts = []
-    for a in arts:
-        body = a["body"][:350] + ("…" if len(a["body"]) > 350 else "")
-        parts.append(f"🧠 <b>{html.escape(a['title'])}</b>\n{html.escape(body)}")
-    await message.reply("\n\n".join(parts))
+    from services.community_brain import kb_messages
+    for part in kb_messages(arts, q):
+        await message.reply(part)
 
 
 _LISTING_CMDS = {"offer": "offer", "request": "request", "job": "job", "cv": "job",
@@ -545,7 +539,7 @@ async def cmd_order(message: Message, command: CommandObject, bot: Bot, pool: as
     from services import community_exchange as ex
     com = await _need(message, pool)
     u = message.from_user
-    reply = message.reply_to_message
+    reply = _reply(message)
     if not u or not reply:
         await message.reply("Ответьте командой /order на опубликованное предложение (или на сообщение "
                             "участника) и коротко опишите задачу.")
@@ -623,7 +617,7 @@ async def cmd_review(message: Message, command: CommandObject, pool: asyncpg.Poo
 async def cmd_trust(message: Message, pool: asyncpg.Pool) -> None:
     from services import community_trust as trust
     com = await _need(message, pool)
-    target = message.reply_to_message.from_user if message.reply_to_message else message.from_user
+    target = getattr(_reply(message), "from_user", None) or message.from_user
     if not target or target.is_bot:
         await message.reply("Ответьте /trust на сообщение участника или наберите без ответа — для себя.")
         return

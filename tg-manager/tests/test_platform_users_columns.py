@@ -46,18 +46,34 @@ def test_team_members_aliases_platform_users_columns():
     )
 
 
-def test_admin_fallback_owner_query_uses_real_column():
+def test_admin_py_never_reads_a_column_platform_users_lacks():
+    """Главная половина проверки: ни один запрос к platform_users в admin.py
+    не сортирует и не фильтрует по `created_at` — такой колонки нет, и запрос
+    падает целиком (`column "created_at" does not exist`), то есть админ не
+    определяется вовсе."""
     src = inspect.getsource(admin_mod)
-    # ни один запрос к platform_users в admin.py не должен сортировать/фильтровать
-    # по несуществующей created_at
     for m in re.finditer(r"FROM platform_users[^\"]*", src):
         assert "created_at" not in m.group(0), (
             "platform_users не имеет created_at — используйте registered_at"
         )
-    # конкретно fallback-поиск владельца (current_plan IS NOT NULL) должен
-    # сортироваться по реальной registered_at
-    fb = re.search(r"platform_users WHERE current_plan IS NOT NULL[\s\S]{0,120}", src)
-    assert fb, "fallback-запрос владельца не найден"
-    assert "registered_at" in fb.group(0), (
-        "fallback-запрос владельца должен сортироваться по registered_at"
-    )
+
+
+def test_the_admin_fallback_is_gone_or_uses_the_real_column():
+    """Вторая половина была прибита к КОНКРЕТНОМУ запросу, которого в коде
+    больше нет: fallback-поиск владельца (`platform_users WHERE current_plan
+    IS NOT NULL`) из admin.py убран, админ определяется только по ADMIN_IDS и
+    сессионным админам. Измеритель всё это время краснел на отсутствии
+    искомого, то есть проверял своё прошлое, а не нынешний код.
+
+    Теперь проверка двусторонняя: если запрос вернётся — он обязан
+    сортироваться по настоящей колонке; если его нет — обязан остаться живым
+    тот путь, который его заменил.
+    """
+    src = inspect.getsource(admin_mod)
+    fb = re.search(r"platform_users WHERE current_plan IS NOT NULL[\s\S]{0,160}", src)
+    if fb:
+        assert "registered_at" in fb.group(0), (
+            "fallback-запрос владельца должен сортироваться по registered_at")
+        return
+    assert 'os.getenv("ADMIN_IDS"' in src, (
+        "fallback-запрос убран, а замены ему нет: админ не определяется ничем")

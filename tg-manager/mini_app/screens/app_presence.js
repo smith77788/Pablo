@@ -21,7 +21,7 @@ async function openPpDetail(packId, packName) {
   try {
     const [pack, botsD, chD] = await Promise.all([
       api(`/api/miniapp/presence_pack/${packId}`),
-      api('/api/miniapp/bots'),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT),
       api('/api/miniapp/channels'),
     ]);
     PP_BOT_SEL = pack.bot_id || null;
@@ -86,7 +86,9 @@ async function seedPresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'},
+      'Засеять посты в каналы пакета? Публикации появятся в Telegram.');
+    if (!r) return;
     toast(`⏳ Посев поставлен в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -95,7 +97,9 @@ async function promotePresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'},
+      'Назначить бота пакета администратором во всех его каналах и группах?');
+    if (!r) return;
     toast(`⏳ Назначение бота поставлено в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -499,9 +503,25 @@ async function gpRetryVa(planId) {
 async function gpBulkApply(planId, action) {
   const label = GP_BULK_LABELS[action] || action;
   if (!await askConfirm(`Применить ${label} ко всем созданным объектам проекта?`)) return;
+  // Свой шаблон описания. Ручка принимала `about_template` с самого начала
+  // (исполнитель раскрывает в нём {{CITY_NAME}} и прочие плейсхолдеры по
+  // каждому объекту), но спросить его было негде: «📝 Описания» всегда
+  // ставили АВТОМАТИЧЕСКОЕ описание, и переписать сеть своими словами
+  // владелец не мог вовсе. Пустой ответ = прежнее поведение.
+  let about = '';
+  if (action === 'about' || action === 'both') {
+    const raw = await askPrompt('Своё описание (необязательно)', {
+      multiline: true,
+      placeholder: 'Например: Новости {{CITY_NAME}} — главное за день. Пусто — описание соберётся автоматически.',
+    });
+    if (raw === null) return;
+    about = String(raw).trim().slice(0, 500);
+  }
   try {
+    const body = {action};
+    if (about) body.about_template = about;
     const r = await api(`/api/miniapp/global_presence/${planId}/bulk_apply`,
-                        {method:'POST', body: JSON.stringify({action})});
+                        {method:'POST', body: JSON.stringify(body)});
     toast(`🧰 Операция #${r.op_id}: ${label} для ${r.targets} объектов`);
     openGpDetail(planId);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -717,7 +737,7 @@ async function submitMassReport() {
       target, reason, report_text: reportText, account_ids: accIds, mode,
       msg_ids: mode === 'msg' ? msgIds : [],
     })});
-    toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`);
+    toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, 'Массовая жалоба');
     document.getElementById('mrTarget').value = '';
     openMassOps();
@@ -824,6 +844,7 @@ async function chooseChannelCatalogImport() {
 
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
+    {value: 'welcome', label: '👋 Изменить приветствие', sub: 'Приветствие новым подписчикам в одном или нескольких каналах'},
     {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
     {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
     {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
@@ -834,6 +855,7 @@ async function chMoreActions() {
     {value: 'export', label: '📤 Экспорт своих каналов', sub: 'Файл или список ссылок на каналы, где вы владелец или админ'},
     {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
+  if (v === 'welcome') return openChWelcome();
   if (v === 'imp_ch') return importAllResources('channels');
   if (v === 'imp_gr') return importAllResources('groups');
   if (v === 'refresh') return refreshChannelsMeta();
@@ -928,7 +950,7 @@ async function submitMassMembership(kind) {
       method:'POST',
       body: JSON.stringify({ targets, account_ids: accIds, delay_mode: delay }),
     });
-    toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`);
+    toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, isJoin ? 'Массовое вступление' : 'Массовый выход');
     document.getElementById('mjTargets').value = '';
     openMassOps();
@@ -1136,6 +1158,24 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
+      <!-- Авто-управление: opt-in флаг, который читает фоновый цикл
+           ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
+           то есть из приложения нельзя было ни включить его, ни узнать, включён
+           ли он. Подпись честно называет, что именно цикл делает. -->
+      <div class="lst" style="margin:8px 16px 0"><div class="row"><div class="row-body">
+        <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-base)">
+          <input type="checkbox" id="ecoAutoManage" ${d.auto_manage ? 'checked' : ''}
+                 onchange="ecoSetAutoManage(this)"> Вести экосистему самостоятельно
+        </label>
+        <div class="row-val" style="white-space:normal;line-height:1.4;color:var(--hint)">
+          Раз в шесть часов система сама добавит сюда ваши новые каналы и уберёт те,
+          что перестали публиковать. Ничего не публикует и операций не создаёт.
+        </div>
+      </div></div></div>
+      <div class="lst" style="margin:12px 16px 0"><div class="row"><div class="row-body">
+        <div class="row-name">🤖 Авто-управление: ${d.auto_manage?'включено':'выключено'}</div>
+        <div class="row-val">Раз в 6 часов добавляет ваши новые каналы и убирает из экосистемы те, что не постят больше 30 дней (сами каналы не удаляются)</div></div>
+        <button class="btn btn-s" onclick="ecoAutoManage(${!d.auto_manage})">${d.auto_manage?'Выключить':'Включить'}</button></div></div>
       <div class="sec" style="margin-top:8px">Участники${total?' ('+num(total)+')':''}</div>
       <div class="lst" style="margin:0 16px">`;
     if (!members.length) {
@@ -1215,6 +1255,15 @@ async function openEcoDetail(ecoId, ecoName, more) {
 // мини-аппе показывала именно те числа, которые они обновляют: здоровье
 // старело до того дня, когда владелец зайдёт в бота, и карточка уверенно
 // показывала здоровье экосистемы, половина аккаунтов которой уже забанена.
+async function ecoAutoManage(on) {
+  if (!CUR_ECO_ID) return;
+  try {
+    await api('/api/miniapp/ecosystem/' + CUR_ECO_ID + '/auto_manage', {method: 'POST', body: JSON.stringify({enabled: on})});
+    toast(on ? '🤖 Авто-управление включено' : 'Авто-управление выключено');
+    await openEcoDetail(CUR_ECO_ID);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить')); }
+}
+
 async function ecoResync(mode) {
   if (!CUR_ECO_ID) return;
   if (mode === 'members' && !await askConfirm('Сверить состав экосистемы?\n\nОбъекты, которых в базе больше нет, выпадут из экосистемы. Сами аккаунты, каналы и прокси не удаляются — только их связь с этой экосистемой.')) return;
@@ -1462,8 +1511,12 @@ async function loadChannelRanks(offset=0,focus=false) {
     if(offset && !rows.length) return loadChannelRanks();
     txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
     const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
-    const crTotal=Number.isFinite(Number(p.total))?num(Number(p.total)):null;
-    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`+(crTotal?` из ${crTotal}`:'')
+    // «из ${p.total}» печатало «из undefined»: общий конверт страницы
+    // (`_page_meta`) НАМЕРЕННО не кладёт total, когда счёт по всей выборке
+    // дорог, и это законная форма ответа. Неизвестный итог не выдумываем и
+    // не превращаем в ноль — просто не обещаем его. Найдено рендером.
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`
+      +(p && p.total!=null ? ` из ${num(p.total)}` : '')
       +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
     if(focus) document.getElementById('crPage').focus();
   } catch(e) {
@@ -1477,7 +1530,7 @@ function channelRankRow(k) {
   const move=found && k.prev_position ? k.prev_position-k.position : 0;
   return `<div class="row"><div class="row-body">
     <div class="row-name">${esc(k.title)}</div><div class="row-val">${esc(k.keyword)}</div>
-    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+new Date(k.checked_at).toLocaleString('ru-RU'):''}</p></div>
+    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+dt(k.checked_at):''}</p></div>
     <button class="btn btn-s" onclick="removeChannelKeyword(${Number(k.id)},this)" aria-label="Удалить ключ">✕</button></div>`;
 }
 
@@ -1516,4 +1569,22 @@ async function checkChannelRanks() {
     toast('🔄 Замер запущен · операция #'+(r.op_id||''));
     if (r.op_id) pollOpResult(r.op_id, 'Замер позиций');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Включить/выключить авто-ведение экосистемы. Флажок возвращаем на место при
+// отказе: иначе экран показывал бы включённым то, что сервер не принял.
+async function ecoSetAutoManage(box) {
+  if (!box || CUR_ECO_ID == null) return;
+  const want = !!box.checked;
+  box.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/auto_manage`,
+      {method:'POST', body:JSON.stringify({enabled: want})});
+    box.checked = !!(r && r.auto_manage);
+    toast(box.checked ? '✅ Система будет вести экосистему сама'
+                      : '⏹ Сама вести не буду');
+  } catch(e) {
+    box.checked = !want;
+    toast('⚠️ ' + errRu(e, 'Ошибка'));
+  } finally { box.disabled = false; }
 }

@@ -20,7 +20,7 @@ from bot.states import Broadcast
 from services import bot_api as _bot_api
 from database import db
 from services import broadcaster
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 
 from bot.utils.op_names import run_status as _run_status  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
@@ -439,7 +439,7 @@ async def cb_detail(
         round(bc["sent_count"] / bc["total_users"] * 100) if bc["total_users"] else 0
     )
     finished = (
-        bc["finished_at"].strftime("%d.%m.%Y %H:%M") if bc.get("finished_at") else "—"
+        when(bc["finished_at"], "%d.%m.%Y %H:%M") if bc.get("finished_at") else "—"
     )
     progress_bar = ""
     if bc["status"] == "running" and bc["total_users"]:
@@ -454,7 +454,7 @@ async def cb_detail(
     text = (
         f"📋 <b>Рассылка #{bc['id']}</b>\n\n"
         f"Статус: {emoji} {_run_status(bc['status'])}{progress_bar}\n"
-        f"Создана: {bc['created_at'].strftime('%d.%m.%Y %H:%M')}\n"
+        f"Создана: {when(bc['created_at'], '%d.%m.%Y %H:%M')}\n"
         f"Завершена: {finished}\n\n"
         f"Отправлено: <b>{bc['sent_count']}</b> / {bc['total_users']} ({success_rate}%)\n"
         f"Ошибок: {bc['failed_count']}\n\n"
@@ -525,7 +525,7 @@ async def cb_bc_summary(
     total_users = 0
     for bc in history:
         emoji = status_emoji.get(bc["status"], "❓")
-        date_str = bc["created_at"].strftime("%d.%m.%Y %H:%M")
+        date_str = when(bc["created_at"], "%d.%m.%Y %H:%M")
         sent = bc["sent_count"] or 0
         total = bc["total_users"] or 0
         delivery_pct = round(sent / total * 100) if total else 0
@@ -574,10 +574,10 @@ async def cb_bc_stat(
     await safe_answer(callback)
 
     started = (
-        bc["created_at"].strftime("%d.%m.%Y %H:%M") if bc.get("created_at") else "—"
+        when(bc["created_at"], "%d.%m.%Y %H:%M") if bc.get("created_at") else "—"
     )
     finished = (
-        bc["finished_at"].strftime("%d.%m.%Y %H:%M") if bc.get("finished_at") else "—"
+        when(bc["finished_at"], "%d.%m.%Y %H:%M") if bc.get("finished_at") else "—"
     )
     sent = bc["sent_count"] or 0
     failed = bc["failed_count"] or 0

@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import html
 import logging
 
@@ -39,7 +41,7 @@ def _webapp(screen: str):
         from config import MINI_APP_URL
 
         url = _valid_mini_app_url(MINI_APP_URL)
-        return WebAppInfo(url=f"{url}#{screen}") if url else None
+        return WebAppInfo(url=app_route(url, screen)) if url else None
     except Exception:
         return None
 

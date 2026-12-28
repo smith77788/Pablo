@@ -464,9 +464,6 @@ async def msg_inactivity_days(message: Message, state: FSMContext) -> None:
         callback_data=AutoCb(action="ext_act_send", bot_id=bot_id),
     )
     kb.button(
-        text="🔗 Вебхук", callback_data=AutoCb(action="ext_act_webhook", bot_id=bot_id)
-    )
-    kb.button(
         text="◀️ Назад", callback_data=AutoCb(action="trig_inactivity", bot_id=bot_id)
     )
     kb.button(text="❌ Отмена", callback_data=AutoCb(action="menu", bot_id=bot_id))
@@ -475,24 +472,6 @@ async def msg_inactivity_days(message: Message, state: FSMContext) -> None:
         f"⏳ Неактивность: <b>{days} дн.</b>\n\n<b>Шаг 2/3</b> — Выберите действие:",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
-    )
-
-
-@router.callback_query(
-    AutoCb.filter(F.action == "ext_act_webhook"), AddAutoRuleExt.waiting_action_value
-)
-async def cb_ext_act_webhook(
-    callback: CallbackQuery, callback_data: AutoCb, state: FSMContext
-) -> None:
-    """Action: webhook (from inactivity flow) — ask for URL."""
-    await safe_answer(callback)
-    await state.update_data(action_type="webhook")
-    await callback.message.edit_text(
-        "🔗 <b>Действие: Webhook</b>\n\n"
-        "Введите URL для POST-запроса:\n"
-        "Пример: <code>https://your-service.com/webhook</code>",
-        parse_mode="HTML",
-        reply_markup=_ar_back_cancel_kb(callback_data.bot_id, "trig_inactivity"),
     )
 
 

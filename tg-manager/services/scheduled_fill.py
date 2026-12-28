@@ -167,9 +167,46 @@ async def _account(pool, owner_id: int, acc_id: int) -> dict | None:
     return dict(rows[0]) if rows else None
 
 
+async def _journal_channel(pool, op_id: int, step: int, title: str, acc_id, status: str,
+                           code: str, reason: str) -> None:
+    """Строка журнала операции на канал (S1): цель, аккаунт, статус, код итога.
+
+    Слоты постов и их судьба — в channel_scheduled_posts, как раньше; журнал
+    операции говорит, чем кончилось с каналом, чтобы экран операции и отчёт о
+    сбоях видели итог по целям."""
+    from services.op_worker import _journal_write
+    await _journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1, $2, $3, CASE $4::text WHEN 'ok' THEN 'ok' WHEN 'error' THEN 'error' "
+        "ELSE 'skip' END, $5, $6, $7)",
+        int(op_id), int(step), str(title), status, (reason or "")[:300],
+        int(acc_id) if acc_id else None, code,
+        log_ctx=f"[scheduled_fill op={op_id}]", where="scheduled_fill")
+
+
+def channel_outcome(out: dict, before: dict, after: dict, issue: str, *,
+                    clear: bool) -> tuple[str, str, str]:
+    """Итог канала по ответу Telegram и сдвигу счётчиков: (status, код, причина)."""
+    from services import outcome_codes as oc
+    if clear:
+        return "ok", oc.OK, f"Снято отложенных: {after['cleared'] - before['cleared']}"
+    put = after["scheduled"] - before["scheduled"]
+    lost = after["failed"] - before["failed"]
+    kind = (out or {}).get("outcome") or "ok"
+    if kind == "flood":
+        return "error", oc.FLOOD_WAIT, issue or f"Пауза Telegram, поставлено {put}"
+    if kind != "ok":
+        return "error", oc.classify_message(issue), issue or "Telegram не принял посты"
+    if lost:
+        return "error", oc.ERROR, issue or f"Поставлено {put}, не поставлено {lost}"
+    return "ok", oc.OK, f"Поставлено в отложенные: {put}"
+
+
 async def exec_scheduled_fill(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     from services.op_worker import (_is_cancelled, _note_flood_penalty, cancellable_pause,
                                     release_accounts, try_claim_account)
+    from services import outcome_codes as _oc
     rng = random.Random()
     clear = params.get("action") == "clear"
     ids = [int(x) for x in params.get("channel_ids") or []]
@@ -188,15 +225,22 @@ async def exec_scheduled_fill(pool, bot, op_id: int, owner_id: int, params: dict
         title = (ch or {}).get("title") or str(ch_id)
         if not ch or not ch.get("acc_id"):
             issues.append(f"«{title}»: у канала нет аккаунта-публикатора")
+            await _journal_channel(pool, op_id, n + 1, title, None, "skip", _oc.NO_SPEAKER,
+                                   "У канала нет аккаунта-публикатора")
             continue
         acc = await _account(pool, owner_id, int(ch["acc_id"]))
         if not acc:
             issues.append(f"«{title}»: аккаунт канала сейчас не годится для публикаций "
                           "(пауза, ограничение или нет сессии)")
+            await _journal_channel(pool, op_id, n + 1, title, ch["acc_id"], "skip", _oc.NO_SPEAKER,
+                                   "Аккаунт канала сейчас не годится для публикаций")
             continue
         if not await try_claim_account(int(acc["id"])):
             issues.append(f"«{title}»: аккаунт занят другой операцией — повторите позже")
+            await _journal_channel(pool, op_id, n + 1, title, acc["id"], "skip", _oc.DEFERRED,
+                                   "Аккаунт занят другой операцией")
             continue
+        before, seen, out = dict(c), len(issues), {"outcome": "ok"}
         try:
             if clear:
                 await _clear_channel(pool, owner_id, op_id, acc, ch, c, issues)
@@ -207,6 +251,8 @@ async def exec_scheduled_fill(pool, bot, op_id: int, owner_id: int, params: dict
                                               "scheduled_post", op_id)
         finally:
             await release_accounts([int(acc["id"])])
+        await _journal_channel(pool, op_id, n + 1, title, acc["id"], *channel_outcome(
+            out, before, c, " ".join(issues[seen:]), clear=clear))
         await pool.execute(
             "UPDATE operation_queue SET done_items=$2 WHERE id=$1",
             op_id, (c["cleared"] if clear else c["scheduled"]))

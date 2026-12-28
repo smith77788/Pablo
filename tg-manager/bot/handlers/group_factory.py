@@ -183,9 +183,9 @@ async def cb_group_create_acc_chosen(
 
 @router.message(CreateGroupFSM.waiting_title)
 async def fsm_group_title(message: Message, state: FSMContext) -> None:
-    title = (message.text or "").strip()
-    if not title or len(title) > 128:
-        await message.answer("⚠️ Название от 1 до 128 символов. Попробуйте ещё раз:", reply_markup=cancel_kb())
+    title = (message.text or "").strip()[:128]  # длиннее Telegram не примет
+    if not title:
+        await message.answer("⚠️ Пришлите название текстом:", reply_markup=cancel_kb())
         return
     await state.update_data(title=title)
     await state.set_state(CreateGroupFSM.waiting_about)

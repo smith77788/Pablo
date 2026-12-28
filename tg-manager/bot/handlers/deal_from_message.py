@@ -19,6 +19,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import logging
 
 import asyncpg
@@ -60,7 +62,7 @@ def stage_markup(bot_id: int, chat_id: int, current: str) -> InlineKeyboardMarku
     url = _valid_mini_app_url(MINI_APP_URL)
     if url:
         from aiogram.types import WebAppInfo
-        kb.button(text="🗂 Открыть канбан", web_app=WebAppInfo(url=f"{url}#deals"))
+        kb.button(text="🗂 Открыть канбан", web_app=WebAppInfo(url=app_route(url, "deals")))
         rows.append(1)
     kb.adjust(*rows)
     return kb.as_markup()

@@ -32,8 +32,13 @@ def test_recipients_uses_segment_sql_and_owner_check():
     # 29.11.2026 условия были списаны в четыре места, и тест сверял тексты
     # копий; после сведения в одно место копии в обработчике нет, и проверять
     # надо, что он зовёт общий список, а сам список держит нужные сегменты.
-    assert "_BROADCAST_SEGMENTS.get(segment" in body, (
+    # 13.12.2026 дверь стала функцией: сегмент по ТЕГУ требует параметра, а
+    # таблица окон его держать не может. Проверяется то же самое — что
+    # обработчик зовёт общую дверь, а не списывает условие себе.
+    assert "_segment_clause(segment)" in body, (
         "предпросмотр снова считает сегмент своим условием")
+    assert "*_seg_args" in body, (
+        "условие с параметром ушло бы в запрос без параметра")
     from services.broadcaster import BROADCAST_SEGMENTS
     assert "interval '7 days'" in BROADCAST_SEGMENTS["active_7d"]
     assert "interval '30 days'" in BROADCAST_SEGMENTS["active_30d"]

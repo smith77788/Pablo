@@ -104,8 +104,8 @@ def _clean(pool, monkeypatch):
             row["id"]
             for row in await pool.fetch(
                 "SELECT id FROM operation_queue "
-                "WHERE owner_id=ANY($1::bigint[]) AND op_type='contacts_push'",
-                [OWNER, OTHER],
+                "WHERE owner_id=ANY($1::bigint[]) AND op_type = ANY($2::text[])",
+                [OWNER, OTHER], _FOLLOW_UP_OPS,
             )
         ]
 
@@ -120,9 +120,14 @@ def _clean(pool, monkeypatch):
         if new:
             _run(pool.execute(
                 "DELETE FROM operation_queue WHERE id=ANY($1::bigint[]) "
-                "AND owner_id=ANY($2::bigint[]) AND op_type='contacts_push'",
-                new, [OWNER, OTHER],
+                "AND owner_id=ANY($2::bigint[]) AND op_type = ANY($3::text[])",
+                new, [OWNER, OTHER], _FOLLOW_UP_OPS,
             ))
+
+
+# Что подключение аккаунта ставит в очередь само (services/account_connected):
+# синхронизация контактов и бот Infragram бизнес-ботом.
+_FOLLOW_UP_OPS = ["contacts_push", "business_bot_connect"]
 
 
 def _acc(pool, owner=OWNER, status="active", active=True, session="sess", phone=None):
@@ -278,17 +283,22 @@ def test_bulk_keeps_running_plans_and_skips_spamblock(pool):
     assert _run(aw.count_warmup_candidates(pool, OWNER)) == 0
 
 
-def test_bulk_over_the_ceiling_says_how_many_are_left(pool):
-    """Пакет упёрся в потолок — ответ говорит, сколько осталось без плана,
-    а повторное нажатие заводит остаток."""
+def test_bulk_over_the_ceiling_takes_the_rest_itself(pool):
+    """Пакет упёрся в потолок — следующий пакет заводится сам, без повторного
+    нажатия (решение владельца 23.12.2026). Один пакет по-прежнему честно
+    говорит, сколько осталось без плана."""
     from services import account_warmer as aw
 
     for _ in range(3):
         _acc(pool)
-    res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
-    assert res["started"] == 2 and res["left"] == 1, res
+    one = _run(aw._create_warmup_plans_batch(pool, OWNER, limit=2))
+    assert one["started"] == 2 and one["left"] == 1, one
     res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
     assert res["started"] == 1 and res["left"] == 0, res
+    for _ in range(3):
+        _acc(pool)
+    res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
+    assert res["started"] == 3 and res["left"] == 0, res
 
 
 def test_bot_create_all_goes_through_the_shared_bulk():
@@ -545,3 +555,51 @@ def test_mass_stage_moves_only_the_selected_owner_slice(pool, monkeypatch):
         return {row["id"]: row["stage"] for row in rows}
 
     assert _run(move()) == {selected: "resting", other_stage: None, other_owner: "ready"}
+
+
+def test_filtered_removal_preserves_later_matching_accounts_and_explicit_removal(pool, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from services import mini_app_accounts, mini_app_api
+    from services.mini_app_auth import make_token
+
+    seen = _acc(pool, status="session_expired")
+    later = _acc(pool, status="active")
+    foreign = _acc(pool, owner=OTHER, status="session_expired")
+    token_key = "fixture-signing-key-filtered-account-delete"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: token_key)
+    app = web.Application()
+    mini_app_accounts.setup_routes(app, pool)
+    path = "/api/miniapp/accounts/mass"
+    handler = next(route.handler for route in app.router.routes()
+                   if route.resource.canonical == path)
+
+    async def post(payload, *, signed=True):
+        headers = {"Authorization": "Bearer " + make_token(OWNER, token_key)} if signed else {}
+        req = make_mocked_request("POST", path, headers=headers)
+
+        async def body():
+            return payload
+
+        req.json = body
+        return await handler(req)
+
+    async def accounts():
+        rows = await pool.fetch("SELECT id FROM tg_accounts WHERE id=ANY($1::bigint[])",
+                                [seen, later, foreign])
+        return {row["id"] for row in rows}
+
+    async def scenario():
+        # The reviewed count was 1, but another row entered the same status.
+        await pool.execute("UPDATE tg_accounts SET acc_status='session_expired' WHERE id=$1", later)
+        request = {"op": "delete", "select_all_filtered": True, "filter": "dead"}
+        assert (await post(request, signed=False)).status == 401
+        denied = await post(request)
+        assert denied.status == 409, denied.text
+        assert await accounts() == {seen, later, foreign}
+        explicit = await post({"op": "delete", "account_ids": [seen, foreign]})
+        assert explicit.status == 200, explicit.text
+        assert await accounts() == {later, foreign}
+
+    _run(scenario())

@@ -30,6 +30,12 @@ import asyncpg
 from aiohttp import web
 
 
+# Сколько найденных ботов подключается за ОДИН запуск. Кнопка говорила
+# «Подключить найденных ботов?» и подключала эту пачку, а не всех: число должно
+# быть одно и называться владельцу до запуска.
+_CONNECT_DISCOVERED_CAP = 20
+
+
 def auto_reply_hours(body: dict) -> tuple[int | None, int | None]:
     """Рабочее окно правила из тела запроса: (с, по) в часах 0–23 или (None, None).
 
@@ -100,12 +106,14 @@ async def _telegram_thumbnail_file(session, token: str, file_id: str) -> bytes |
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты ботов на приложении мини-аппа."""
     from services import operation_bus as _obus
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BOTS_VISIBLE_SQL, _INTERNAL_ERROR, _cached_user, _err, _get_uid,
-        _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
-        _safe_fetch, _safe_fetchrow, _str_list, _text, _user_can_use_bot, log,
-        schedule_repeat_minutes,
+        _BOTS_VISIBLE_SQL, _cached_user, _csv_resp, _err,
+        _get_uid, _json_resp, _list_limit, _list_offset, _page_meta,
+        _safe_count, _safe_fetch, _safe_fetchrow, _str_list, _text,
+        _user_can_use_bot, log, schedule_repeat_minutes,
     )
+    from services.mini_app_find import like_or_all
     from services.security import (
         escape_html, resolve_url_is_public, selection_ids, tg_id, validate_bot_token,
         validate_integer, validate_start_param, validate_string,
@@ -166,25 +174,41 @@ def setup_routes(app: web.Application, pool) -> None:
                        SELECT mb.bot_id FROM managed_bots mb WHERE ({visible})))
                    GROUP BY bu.bot_id
                ) subs ON subs.bot_id=mb.bot_id
-               WHERE ({visible})
+               WHERE ({visible}){needle}
                GROUP BY mb.bot_id, mb.username, mb.first_name, mb.is_active{group}
                ORDER BY {order}, mb.bot_id LIMIT $2 OFFSET $3"""
+        # Поиск по ботам шёл ТОЛЬКО по загруженным строкам: у владельца с
+        # большим парком «ничего не найдено» означало «нет среди загруженных»,
+        # и докопаться до остальных можно было лишь кнопкой «загрузить ещё».
+        # Сам докстринг выше называл серверный поиск отдельной задачей — вот
+        # она. Срез НЕ сужает общий набор `BOTS` на клиенте: найденные боты
+        # ДОГРУЖАЮТСЯ в него, поэтому выбор бота в других экранах и рассылка
+        # по сети по-прежнему видят всех.
+        needle = (q.get("q") or "").strip()[:64]
+        bare = needle.lstrip("@").strip()
+        _NEEDLE_SQL = (
+            " AND ($4 = '' OR mb.username ILIKE $4 ESCAPE '\\'"
+            "               OR mb.first_name ILIKE $4 ESCAPE '\\'"
+            "               OR mb.bot_id::text = $5)"
+        )
         from services import list_sort
         order = list_sort.order_by("bots", q.get("sort"), q.get("dir"))
         try:
             rows = await pool.fetch(
                 _BOTS_SQL.format(health=_BOT_HEALTH_COLS, visible=_BOTS_VISIBLE_SQL,
+                                 needle=_NEEDLE_SQL,
                                  group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
                                        " mb.tg_blocked_at, mb.tg_block_reason",
                                  order=order),
-                uid, limit, offset)
+                uid, limit, offset, like_or_all(bare), bare)
         except Exception:
             log.warning("bots uid=%d: нет колонок здоровья, показываем список без них", uid)
             # Без колонок здоровья сортировать по сбоям нечем — порядок по умолчанию.
             rows = await _safe_fetch(
                 pool, _BOTS_SQL.format(health="", visible=_BOTS_VISIBLE_SQL, group="",
+                                       needle=_NEEDLE_SQL,
                                        order=list_sort.order_by("bots", None)),
-                uid, limit, offset)
+                uid, limit, offset, like_or_all(bare), bare)
         # Честное состояние каждого бота. Раньше бот с отозванным токеном
         # выглядел здесь ровно как рабочий: подписчики ему писали, ответа не
         # было, и об этом знал только серверный лог.
@@ -197,12 +221,48 @@ def setup_routes(app: web.Application, pool) -> None:
         # Считаем то же поле, что отдаёт список (DISTINCT mb.bot_id): один бот
         # лежит отдельной строкой у каждого владельца, и счёт по строкам обещал
         # бы страницы, которых нет.
+        # Общее число — ПО ТОМУ ЖЕ срезу, что список: иначе «показано 3 из 412»
+        # стояло бы под тремя найденными и читалось как обрыв загрузки.
         total = await _safe_count(pool,
             f"""SELECT COUNT(DISTINCT mb.bot_id) FROM managed_bots mb
-                WHERE ({_BOTS_VISIBLE_SQL})""", uid)
+                WHERE ({_BOTS_VISIBLE_SQL})"""
+            + _NEEDLE_SQL.replace("$4", "$2").replace("$5", "$3"),
+            uid, like_or_all(bare), bare)
         rows = [{**dict(row), "bot_id_text": str(row["bot_id"])} for row in (rows or [])]
+        # Чипы срезов («⚠️ Проблема 3», «🟢 Работают 12») считались по
+        # ЗАГРУЖЕННОЙ странице, а она приезжает по 500 штук. У владельца с
+        # парком больше страницы чип врал числом, а чип с нулём среди
+        # загруженных вообще не показывался — то есть боты с отозванным
+        # токеном за границей страницы оставались и непосчитанными, и
+        # недостижимыми. Считаем по ВСЕМУ парку, одним лёгким запросом без
+        # присоединения подписчиков, и тем же `bot_health.describe`, что
+        # отдаёт состояние строкам списка: второго источника правды о
+        # здоровье бота здесь не появляется.
+        counts = None
+        try:
+            from services import bot_health as _bh
+
+            light = await pool.fetch(
+                f"""SELECT DISTINCT mb.bot_id, mb.is_active, mb.last_error,
+                           mb.fail_streak, mb.tg_blocked_at, mb.tg_block_reason
+                    FROM managed_bots mb WHERE ({_BOTS_VISIBLE_SQL})""", uid)
+            counts = {"total": len(light), "ok": 0, "off": 0,
+                      "problem": 0, "attention": 0}
+            for r in light:
+                h = _bh.describe(dict(r))
+                st = h.get("state")
+                counts["ok" if st == "ok" else "off" if st == "off"
+                       else "problem"] += 1
+                if h.get("attention"):
+                    counts["attention"] += 1
+        except Exception:
+            # Без агрегата экран честно падает на счёт по загруженному —
+            # список ботов из-за счётчиков не ломается.
+            log.debug("bots: срезы по парку недоступны uid=%s", uid, exc_info=True)
+            counts = None
         return _json_resp({"bots": rows, "total": int(total or 0),
-                           "resource_menu": True,
+                           "counts": counts,
+                           "resource_menu": True, "q": needle,
                            "offset": offset, "limit": limit})
 
     async def bot_detail(request: web.Request) -> web.Response:
@@ -396,7 +456,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "id": row["id"]})
         except Exception as e:
             log.warning("create_auto_reply bot=%d: %s", bot_id, e)
-            return _err("Не удалось создать автоответ", 500)
+            return _owner_reason.response(e, fallback="Не удалось создать автоответ")
 
     async def update_auto_reply(request: web.Request) -> web.Response:
         """Правка правила автоответа. Раньше правила можно было только создать,
@@ -433,7 +493,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f["active_from_hour"], f["active_to_hour"])
         except Exception as e:
             log.warning("update_auto_reply id=%d: %s", reply_id, e)
-            return _err("Не удалось сохранить автоответ", 500)
+            return _owner_reason.response(e, fallback="Не удалось сохранить автоответ")
         if not row:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True, "id": row["id"]})
@@ -460,6 +520,47 @@ def setup_routes(app: web.Application, pool) -> None:
                GROUP BY f.id ORDER BY f.created_at DESC""", bot_id)
         return _json_resp({"funnels": rows})
 
+    # Срез подписчиков: тег и поиск. ОДНА дверь на просмотр, счётчик и
+    # выгрузку — иначе экран показывает одно, а CSV отдаёт другое, и заметить
+    # это можно только по факту (разбор того же класса — у аудитории парсера).
+    # `%` и `_` в запросе — БУКВЫ, а не джокеры: без экранирования «_» находил
+    # бы любого подписчика, а «100%» — «100» и что угодно после. Шаблон собирает
+    # общая дверь (`mini_app_find.like_or_all`), пустой запрос остаётся пустой
+    # строкой — ею условие и выключается.
+    _SUBS_SLICE = (
+        " AND ($TAG = '' OR EXISTS (SELECT 1 FROM user_tags ut"
+        "        WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$TAG))"
+        " AND ($PAT = '' OR bu.username ILIKE $PAT ESCAPE '\\'"
+        "                OR bu.first_name ILIKE $PAT ESCAPE '\\'"
+        "                OR bu.user_id::text = $BARE)"
+        # «Активен» на экране обязан значить ровно то же, что у рассылки:
+        # достижимость там считается по ТРЁМ колонкам (is_active, is_blocked,
+        # suspect — broadcaster, auto_funnel, consent_campaign, dm_engine), а
+        # список знал только первую. Поэтому человек, заблокировавший бота,
+        # стоял в списке «Активен», а в число получателей не попадал, и два
+        # честных числа продукта расходились без объяснения.
+        " AND ($ACT = '' OR ($ACT = 'yes') = (COALESCE(bu.is_active, TRUE)"
+        "                                     AND NOT COALESCE(bu.is_blocked, FALSE)"
+        "                                     AND NOT COALESCE(bu.suspect, FALSE)))"
+    )
+
+    def _subs_slice(tag_ph: int, pat_ph: int, bare_ph: int, act_ph: int) -> str:
+        return (_SUBS_SLICE.replace("$TAG", f"${tag_ph}")
+                .replace("$PAT", f"${pat_ph}").replace("$BARE", f"${bare_ph}")
+                .replace("$ACT", f"${act_ph}"))
+
+    def _subs_active_value(raw) -> str:
+        """Срез по состоянию: 'yes' (активные), 'no' (заблокировали), '' (все)."""
+        s = str(raw or "").strip().lower()
+        return s if s in ("yes", "no") else ""
+
+    def _subs_active(request: web.Request) -> str:
+        return _subs_active_value(request.query.get("active"))
+
+    # Потолок массовой пометки за одно нажатие: больше — честный отказ с
+    # числом, а не молчаливая пометка первых.
+    _TAG_ALL_CAP = 50000
+
     async def bot_subscribers(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -483,6 +584,13 @@ def setup_routes(app: web.Application, pool) -> None:
         # запрос, и «показать ещё» у бота с тысячами подписчиков означало
         # двадцать нажатий.
         limit = _list_limit(request, 50, 500)
+        # Поиск по имени / @нику / числовому id. У бота бывают десятки тысяч
+        # подписчиков, и найти одного человека можно было только прокруткой:
+        # срез по тегу есть, а поиска не было вовсе. Условие — ОДНО и то же в
+        # выборке и в счётчике, иначе «найдено N» разойдётся со списком.
+        needle = (request.query.get("q") or "").strip()[:64]
+        bare = needle.lstrip("@").strip()
+        active = _subs_active(request)
         # Срез — условием в ОДНОМ запросе, а не вторым запросом с JOIN: во-первых
         # тег может стоять на человеке дважды и строка бы удвоилась, во-вторых
         # ручку с двумя выборками на один ключ перестаёт разбирать сторож
@@ -492,23 +600,331 @@ def setup_routes(app: web.Application, pool) -> None:
         # элемента из текста выборки, а собранную по частям строку он не
         # читает, и ключ выпадает из сверки молча.
         rows = await _safe_fetch(pool,
-            """SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,
-                      bu.is_active, bu.first_seen
-               FROM bot_users bu
-               WHERE bu.bot_id=$1
-                 AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut
-                                          WHERE ut.bot_id=bu.bot_id
-                                            AND ut.user_id=bu.user_id AND ut.tag=$2))
-               ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id
-               LIMIT $4 OFFSET $3""", bot_id, tag, offset, limit)
+            "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
+            "       bu.is_active, bu.is_blocked, bu.suspect, bu.first_seen,"
+            # Теги строкой списком: без них снять тег с человека было бы не с
+            # чего — экран не знает, что на нём стоит.
+            "       COALESCE((SELECT array_agg(ut2.tag ORDER BY ut2.tag)"
+            "                   FROM user_tags ut2"
+            "                  WHERE ut2.bot_id=bu.bot_id AND ut2.user_id=bu.user_id),"
+            "                '{}')::text[] AS tags"
+            " FROM bot_users bu"
+            " WHERE bu.bot_id=$1" + _subs_slice(2, 5, 6, 7) +
+            " ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id"
+            " LIMIT $4 OFFSET $3", bot_id, tag, offset, limit,
+            like_or_all(bare), bare, active)
         total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1 "
-            "AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut "
-            "WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$2))",
-            bot_id, tag)
+            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1"
+            + _subs_slice(2, 3, 4, 5), bot_id, tag, like_or_all(bare), bare, active)
         return _json_resp({"subscribers": rows, "total": total, "offset": offset,
-                           "tag": tag,
+                           "tag": tag, "q": needle, "active": active,
                            "page": _page_meta(offset, limit, len(rows or []), total)})
+
+    async def bot_subscribers_tag_all(request: web.Request) -> web.Response:
+        """Поставить или снять тег ВСЕМУ текущему срезу подписчиков.
+
+        Срез (тег, поиск, состояние) уже есть на экране, выгрузка его уважает,
+        рассылка умеет ходить по тегу — не хватало только способа пометить
+        найденных: помечать тысячу человек по одному не работа. Срез берётся
+        ТОЙ ЖЕ дверью (`_subs_slice`), что список и счётчик, иначе пометится
+        не то, что владелец видел.
+
+        Операция массовая, но работает только с базой: живых действий в
+        Telegram нет, поэтому канарейка тут не нужна. Нужны потолок, честный
+        счётчик и идемпотентность — UNIQUE (bot_id, user_id, tag) делает
+        повтор пустой операцией, а ответ называет, сколько строк РЕАЛЬНО
+        изменилось, а не сколько человек в срезе.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        tag = validate_string(body.get("tag"), max_len=64) or ""
+        tag = tag.strip().lstrip("#").strip()
+        if not tag:
+            return _err("Тег не указан", 400)
+        action = str(body.get("action") or "add").lower()
+        if action not in ("add", "remove"):
+            return _err("Неизвестное действие с тегом", 400)
+        slice_tag = (body.get("slice_tag") or "").strip()[:64]
+        needle = (body.get("q") or "").strip()[:64]
+        bare = needle.lstrip("@").strip()
+        active = _subs_active_value(body.get("active"))
+        # Потолок — чтобы одно нажатие не переписывало миллион строк одной
+        # транзакцией. Срез больше потолка — честный отказ с числом, а не
+        # молчаливая пометка первых пятидесяти тысяч.
+        in_slice = await _safe_count(pool,
+            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1"
+            + _subs_slice(2, 3, 4, 5),
+            bot_id, slice_tag, like_or_all(bare), bare, active)
+        if int(in_slice or 0) > _TAG_ALL_CAP:
+            return _err(
+                f"В срезе {int(in_slice)} подписчиков — это больше потолка "
+                f"{_TAG_ALL_CAP} за одно нажатие. Сузьте срез поиском или "
+                f"состоянием.", 400)
+        if not in_slice:
+            return _err("В этом срезе никого нет", 400)
+        try:
+            if action == "add":
+                res = await pool.execute(
+                    "INSERT INTO user_tags (bot_id, user_id, tag)"
+                    " SELECT bu.bot_id, bu.user_id, $6 FROM bot_users bu"
+                    " WHERE bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) +
+                    " ON CONFLICT (bot_id, user_id, tag) DO NOTHING",
+                    bot_id, slice_tag, like_or_all(bare), bare, active, tag)
+            else:
+                res = await pool.execute(
+                    "DELETE FROM user_tags ut WHERE ut.bot_id=$1 AND ut.tag=$6"
+                    " AND EXISTS (SELECT 1 FROM bot_users bu"
+                    "             WHERE bu.bot_id=ut.bot_id AND bu.user_id=ut.user_id"
+                    "               AND bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) + ")",
+                    bot_id, slice_tag, like_or_all(bare), bare, active, tag)
+        except Exception as exc:
+            log.exception("bot_subscribers_tag_all uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc, fallback="Не удалось проставить тег срезу подписчиков")
+        # Честный счётчик: сколько строк изменилось, а не сколько человек в
+        # срезе. Повторное нажатие даёт ноль — и это правда, а не поломка.
+        try:
+            changed = int(str(res).rsplit(" ", 1)[-1])
+        except (TypeError, ValueError):
+            changed = 0
+        return _json_resp({"ok": True, "action": action, "tag": tag,
+                           "in_slice": int(in_slice or 0), "changed": changed})
+
+    async def bot_tags(request: web.Request) -> web.Response:
+        """Теги подписчиков бота с числом людей — для срезов и рассылки по тегу.
+
+        Статистика бота отдаёт десять самых частых, и этого хватает картинке,
+        но не выбору: тег, которым помечены пятеро, в десятку не попадёт, а
+        рассылать по нему надо.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        rows = await _safe_fetch(pool,
+            "SELECT tag, COUNT(*) AS cnt FROM user_tags WHERE bot_id=$1"
+            " GROUP BY tag ORDER BY cnt DESC, tag LIMIT 200", bot_id)
+        # Двести тегов — потолок без признака обрезки: у бота, где их больше,
+        # экран показал бы кусок за целое, а тег двести первый не выбрать и
+        # не разослать по нему. Отдаём общее число и признак обрезки.
+        total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM (SELECT tag FROM user_tags WHERE bot_id=$1"
+            " GROUP BY tag) t", bot_id)
+        tags = [{"tag": r["tag"], "count": int(r["cnt"])} for r in (rows or [])]
+        return _json_resp({"tags": tags, "total": int(total or len(tags)),
+                           "has_more": int(total or 0) > len(tags)})
+
+    async def bot_tag_rename(request: web.Request) -> web.Response:
+        """Переименовать тег у ВСЕХ подписчиков бота.
+
+        Переименования не было нигде: ни в мини-аппе, ни в боте (там есть
+        только удаление тега у всех). Опечатка в теге, который уже раздала
+        автоматизация, лечилась снятием у всех и расстановкой заново — то
+        есть никак.
+
+        Перенос идёт в два шага, потому что у тега есть UNIQUE
+        (bot_id, user_id, tag): у кого новый тег уже стоял, строка не
+        задваивается, а старая снимается. Счётчик честный — сколько человек
+        РЕАЛЬНО получили новый тег.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        old = (validate_string(body.get("tag"), max_len=64) or "").strip().lstrip("#").strip()
+        new = (validate_string(body.get("new_tag"), max_len=64) or "").strip().lstrip("#").strip()
+        if not old or not new:
+            return _err("Нужны старый и новый тег", 400)
+        if old == new:
+            return _err("Теги совпадают — нечего менять", 400)
+        had = await _safe_count(pool,
+            "SELECT COUNT(*) FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, old)
+        if not had:
+            return _err(f"Тег #{old} сейчас ни на ком не стоит", 404)
+        try:
+            res = await pool.execute(
+                "INSERT INTO user_tags (bot_id, user_id, tag)"
+                " SELECT bot_id, user_id, $3 FROM user_tags"
+                " WHERE bot_id=$1 AND tag=$2"
+                " ON CONFLICT (bot_id, user_id, tag) DO NOTHING",
+                bot_id, old, new)
+            await pool.execute(
+                "DELETE FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, old)
+        except Exception as exc:
+            log.exception("bot_tag_rename uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc, fallback="Не удалось переименовать тег")
+        try:
+            moved = int(str(res).rsplit(" ", 1)[-1])
+        except (TypeError, ValueError):
+            moved = 0
+        return _json_resp({"ok": True, "tag": new, "old_tag": old,
+                           "had": int(had or 0), "moved": moved})
+
+    async def bot_tag_delete(request: web.Request) -> web.Response:
+        """Снять тег со ВСЕХ подписчиков бота. В боте это умеет CRM, в
+        мини-аппе не умел никто, хотя срез и рассылка по тегу живут здесь."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        tag = (request.query.get("tag") or "").strip().lstrip("#").strip()[:64]
+        if not tag:
+            return _err("Тег не указан", 400)
+        try:
+            res = await pool.execute(
+                "DELETE FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, tag)
+        except Exception as exc:
+            log.exception("bot_tag_delete uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc, fallback="Не удалось снять тег")
+        try:
+            removed = int(str(res).rsplit(" ", 1)[-1])
+        except (TypeError, ValueError):
+            removed = 0
+        return _json_resp({"ok": True, "tag": tag, "removed": removed})
+
+    async def bot_subscriber_tag(request: web.Request) -> web.Response:
+        """Поставить или снять тег подписчику бота — руками.
+
+        Теги подписчиков писала только автоматизация (`workflow_runtime`), а
+        владелец мог их лишь СМОТРЕТЬ: в боте есть удаление тега у всех сразу,
+        и больше ничего. Сегмент «эти пятеро спрашивали про опт» завести было
+        нечем, хотя срез по тегу на экране подписчиков уже работает.
+
+        Идемпотентно по построению: UNIQUE (bot_id, user_id, tag) — повторное
+        нажатие не плодит строку, снятие несуществующего тега не ошибка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+            user_id = int(request.match_info["user_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        tag = validate_string(body.get("tag"), max_len=64) or ""
+        tag = tag.strip().lstrip("#").strip()
+        if not tag:
+            return _err("Тег не указан", 400)
+        action = str(body.get("action") or "add").lower()
+        if action not in ("add", "remove"):
+            return _err("Неизвестное действие с тегом", 400)
+        # Подписчик обязан быть у ЭТОГО бота: user_id приходит из адреса, а
+        # user_tags своего владельца не имеет — скоуп держит только бот.
+        known = await _safe_count(pool,
+            "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND user_id=$2",
+            bot_id, user_id)
+        if not known:
+            return _err("Подписчик не найден у этого бота", 404)
+        try:
+            if action == "add":
+                await pool.execute(
+                    "INSERT INTO user_tags (bot_id, user_id, tag) VALUES ($1,$2,$3)"
+                    " ON CONFLICT (bot_id, user_id, tag) DO NOTHING",
+                    bot_id, user_id, tag)
+            else:
+                await pool.execute(
+                    "DELETE FROM user_tags WHERE bot_id=$1 AND user_id=$2 AND tag=$3",
+                    bot_id, user_id, tag)
+        except Exception as exc:
+            log.exception("bot_subscriber_tag uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc, fallback="Не удалось изменить теги подписчика")
+        rows = await _safe_fetch(pool,
+            "SELECT tag FROM user_tags WHERE bot_id=$1 AND user_id=$2 ORDER BY tag",
+            bot_id, user_id)
+        return _json_resp({"ok": True, "action": action, "tag": tag,
+                           "tags": [r["tag"] for r in (rows or [])]})
+
+    async def bot_subscribers_export(request: web.Request) -> web.Response:
+        """Выгрузка подписчиков бота в CSV — ТЕМ ЖЕ срезом, что на экране.
+
+        Выгрузка, которая не повторяет фильтр, хуже отсутствия выгрузки:
+        владелец сузил список тегом и поиском, нажал «Скачать» и получил всю
+        аудиторию, а узнал бы об этом только в Excel.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        tag = (request.query.get("tag") or "").strip()[:64]
+        bare = (request.query.get("q") or "").strip()[:64].lstrip("@").strip()
+        active = _subs_active(request)
+        rows = await _safe_fetch(pool,
+            "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
+            "       bu.is_active, bu.is_blocked, bu.suspect, bu.first_seen"
+            " FROM bot_users bu"
+            " WHERE bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) +
+            " ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id"
+            " LIMIT 50000", bot_id, tag, like_or_all(bare), bare, active)
+        # Пятьдесят тысяч — защита от выгрузки, которая не влезет в память, а
+        # не правда о числе: у бота с бо́льшей аудиторией файл молча уносил
+        # кусок. Считаем срез целиком и говорим об обрезке ПЕРВОЙ строкой
+        # файла, иначе про неё узнают, пересчитав строки в Excel.
+        total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1"
+            + _subs_slice(2, 3, 4, 5),
+            bot_id, tag, like_or_all(bare), bare, active)
+        has_more = int(total or 0) > len(rows or [])
+        def _reach(r) -> str:
+            if not r.get("is_active"):
+                return "нет: неактивен"
+            if r.get("is_blocked"):
+                return "нет: заблокировал бота"
+            if r.get("suspect"):
+                return "нет: помечен подозрительным"
+            return "да"
+
+        data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
+                 r.get("last_seen"), r.get("first_seen"), _reach(r)]
+                for r in (rows or [])]
+        # Колонка называется «получит рассылку», а не «активен»: активность —
+        # одна из трёх причин, и выгрузку несут наружу как ответ на вопрос
+        # «кому дойдёт».
+        if has_more:
+            data.insert(0, [f"ВЫГРУЖЕНЫ ПЕРВЫЕ {len(rows or [])} ИЗ {int(total or 0)}",
+                            "", "", "", "", "сузьте отбор тегом или поиском"])
+        return _csv_resp(f"subscribers_{bot_id}.csv",
+                         ["user_id", "username", "first_name", "last_seen",
+                          "first_seen", "will_receive"], data)
 
     async def bot_deeplinks(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -593,9 +1009,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Бот не найден", 404)
                 return _err("Такой start_param у бота уже есть")
             return _json_resp({"ok": True, "id": row["id"]})
-        except Exception:
+        except Exception as exc:
             log.exception("create_deeplink bot=%d uid=%d", bot_id, uid)
-            return _err("Не удалось создать ссылку", 500)
+            return _owner_reason.response(exc, fallback="Не удалось создать ссылку")
 
     async def bot_engagement(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -667,9 +1083,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT note FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
                 bot_id, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("bot_note uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         return _json_resp({"note": row["note"] or ""})
@@ -692,9 +1108,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "UPDATE managed_bots SET note=$3 WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
                 bot_id, uid, note or None,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("save_bot_note uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if res == "UPDATE 0":
             return _err("Не найдено", 404)
         return _json_resp({"ok": True})
@@ -718,9 +1134,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import managed_bots as _mb
         try:
             res = await _mb.set_extra_username(pool, uid, bot_id, (raw or "")[:64])
-        except Exception:
+        except Exception as exc:
             log.exception("set_bot_extra_username uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not res.get("ok"):
             return _err(res.get("error") or "Ошибка", res.get("status") or 400)
         return _json_resp(res)
@@ -738,9 +1154,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
                 bot_id, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("bot_commands uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         from services import bot_api
@@ -755,9 +1171,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # исключение здесь ожидаемое, стек ничего не добавит.
             log.warning("bot_commands telegram unavailable uid=%d bot=%d", uid, bot_id)
             return _err("Не удалось получить команды из Telegram. Повторите попытку.", 503)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_commands get_my_commands uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"commands": cmds})
 
     async def set_bot_commands(request: web.Request) -> web.Response:
@@ -785,9 +1201,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
                 bot_id, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("set_bot_commands uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         try:
@@ -798,9 +1214,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     ok = await bot_api.set_my_commands(sess, row["token"], commands)
                 else:
                     ok = await bot_api.delete_my_commands(sess, row["token"])
-        except Exception:
+        except Exception as exc:
             log.exception("set_bot_commands tg_api uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if ok:
             return _json_resp({"ok": True, "count": len(commands)})
         return _err("Telegram отклонил запрос", 500)
@@ -853,9 +1269,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     except Exception:
                         results[key] = False
                         results[key + "_error"] = "Не удалось получить ответ Telegram"
-        except Exception:
+        except Exception as exc:
             log.exception("bot_profile uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         ok_any = any(v is True for k, v in results.items() if not k.endswith("_error"))
         return _json_resp({"ok": ok_any, "results": results})
 
@@ -935,9 +1351,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 if ok:
                     avatar_cache.pop((uid, bot_id), None)
                 return _json_resp({"ok": bool(ok)})
-            except Exception:
+            except Exception as exc:
                 log.exception("bot_avatar delete uid=%d bot=%d", uid, bot_id)
-                return _err("Ошибка удаления аватара", 500)
+                return _owner_reason.response(exc, fallback="Ошибка удаления аватара")
 
         try:
             body = await request.json()
@@ -972,9 +1388,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 avatar_cache.pop((uid, bot_id), None)
                 return _json_resp({"ok": True})
             return _err("Telegram отклонил картинку (формат/размер)", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_avatar set uid=%d bot=%d", uid, bot_id)
-            return _err("Ошибка установки аватара", 500)
+            return _owner_reason.response(exc, fallback="Ошибка установки аватара")
 
     async def bot_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -988,18 +1404,18 @@ def setup_routes(app: web.Application, pool) -> None:
             owned = await pool.fetchval(
                 "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL", bot_id, uid
             )
-        except Exception:
+        except Exception as exc:
             log.exception("bot_stats uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not owned:
             return _err("Не найдено", 404)
         from database import db as _db
         try:
             stats = await _db.get_bot_stats(pool, bot_id)
             daily = await _db.get_audience_daily_growth(pool, bot_id, days=7)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_stats bot=%d uid=%d", bot_id, uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         daily_list = [{"date": str(r["d"]), "count": int(r["cnt"])} for r in daily]
         return _json_resp({**stats, "daily_growth": daily_list})
 
@@ -1063,9 +1479,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "ok": True, "already_exists": False,
                 "bot_id": bot_id, "username": username, "first_name": first_name,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("bot_add uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def bot_remove(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1084,9 +1500,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not await _db.delete_bot(pool, bot_id, uid):
                 return _err("Бот не найден", 404)
             return _json_resp({"ok": True, "deleted": True})
-        except Exception:
+        except Exception as exc:
             log.exception("bot_remove uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def bot_webhook_info(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1101,9 +1517,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT id, token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
                 bot_id, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("bot_webhook_info uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Бот не найден", 404)
         try:
@@ -1144,9 +1560,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "allowed_updates": info.get("allowed_updates", []),
                 "bot_username": current["username"],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("bot_webhook_info uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def bot_webhook_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1160,9 +1576,9 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await pool.fetchrow(
                 "SELECT token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active", bot_id, uid
             )
-        except Exception:
+        except Exception as exc:
             log.exception("bot_webhook_delete uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Бот не найден", 404)
         try:
@@ -1173,9 +1589,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not isinstance(result, dict) or result.get("ok") is not True or result.get("result") is not True:
                 return _err("Telegram не подтвердил отключение вебхука", 503)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("bot_webhook_delete uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def bots_scan_fleet(request: web.Request) -> web.Response:
         """Запустить скан флота на ботов (@BotFather /mybots по каждому аккаунту).
@@ -1191,6 +1607,16 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             body = {}
         acc_ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+        # Пустой флот означал операцию, которая уходит в очередь только ради
+        # ответа «⚠️ Нет аккаунтов с сессией для скана»: владелец видел «Скан
+        # запущен», ждал и получал отказ. Отказ дешевле и честнее здесь.
+        if not acc_ids:
+            ready = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL", uid)
+            if not ready:
+                return _err("Сканировать нечем: ни одного активного аккаунта с сессией. "
+                            "Добавьте аккаунт в разделе «Аккаунты».", 409)
         try:
             op_id = await _obus.submit(
                 pool, uid, "scan_owned_bots", {"account_ids": acc_ids},
@@ -1214,9 +1640,9 @@ def setup_routes(app: web.Application, pool) -> None:
             body = {}
         names = [u.lstrip("@") for u in _str_list(body.get("usernames"))]
         try:
-            limit = max(1, min(50, int(body.get("limit") or 20)))
+            limit = max(1, min(50, int(body.get("limit") or _CONNECT_DISCOVERED_CAP)))
         except (TypeError, ValueError):
-            limit = 20
+            limit = _CONNECT_DISCOVERED_CAP
         pending = await _safe_count(pool,
             "SELECT COUNT(*) FROM discovered_bots "
             "WHERE owner_id=$1 AND linked_bot_id IS NULL AND acc_id IS NOT NULL", uid)
@@ -1360,9 +1786,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if res == "UPDATE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("set_bot_role_api uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def relay_sessions_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1376,9 +1802,9 @@ def setup_routes(app: web.Application, pool) -> None:
             owned = await pool.fetchval(
                 "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL", bot_id, uid
             )
-        except Exception:
+        except Exception as exc:
             log.exception("relay_sessions_list ownership uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not owned:
             return _err("Не найдено", 404)
         limit = _list_limit(request, 50, 500)
@@ -1391,9 +1817,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    LIMIT $2 OFFSET $3""",
                 bot_id, limit, offset,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("relay_sessions uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Итог по всем диалогам бота, а не по показанной странице: у бота с
         # тысячей написавших список обрывался на пятидесятом молча, и диалог
         # старше пятидесятого был недостижим вовсе.
@@ -1432,9 +1858,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if res == "UPDATE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True, "relay_enabled": enabled})
-        except Exception:
+        except Exception as exc:
             log.exception("relay_toggle uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Языки бота (модуль «Гео-сеть») ──────────────────────────────────────
     # Общая основа — services/bot_localization: один список языков, запись с
@@ -1456,7 +1882,7 @@ def setup_routes(app: web.Application, pool) -> None:
             )
         except Exception as e:
             log.warning("multigeo db error: %s", e)
-            return None, _err("Ошибка базы данных", 500)
+            return None, _owner_reason.response(e)
         if not row:
             return None, _err("Бот не найден", 404)
         return (uid, bot_id, row["token"]), None
@@ -1475,9 +1901,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 # Параллельно: последовательно это по три запроса на язык подряд.
                 result = await _bapi.get_localized_profiles(
                     session, token, langs, concurrency=12)
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_get")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         for p in result:
             p["label"] = _bl.lang_label(p.get("lang") or "")
         return _json_resp({"profiles": result, **_bl.catalog()})
@@ -1512,9 +1938,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             async with _aiohttp.ClientSession() as session:
                 res = await _bl.apply_profile(session, token, lang, fields)
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_set")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not res["ok"]:
             # errors — список ключей (прежний контракт экрана), reasons — почему.
             return _json_resp({"ok": False, "errors": list(res["errors"]),
@@ -1539,9 +1965,9 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _aiohttp.ClientSession() as session:
                 res = await _bl.apply_profile(
                     session, token, lang, {f: "" for f in _bl.FIELDS})
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_reset")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": res["ok"], "reasons": res["errors"]})
 
     async def multigeo_translate(request: web.Request) -> web.Response:
@@ -1575,9 +2001,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             async with _aiohttp.ClientSession() as session:
                 prof = await _bapi.get_localized_profiles(session, token, [src_lang])
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_translate read")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         source = prof[0] if prof else {}
         if not any((source.get(f) or "").strip() for f in _bl.FIELDS):
             return _err(f"У языка «{_bl.lang_label(src_lang)}» пустой профиль — переводить нечего", 400)
@@ -1585,9 +2011,9 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await _bl.translate_profile(
                 source, targets, owner_id=uid,
                 translate_name=body.get("translate_name") is True)
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_translate uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not res["drafts"]:
             return _err("ИИ не ответил — проверьте подключение ИИ в настройках или повторите позже", 409)
         return _json_resp({"ok": True, "source": {f: source.get(f) or "" for f in _bl.FIELDS},
@@ -1634,9 +2060,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     r = await _bl.apply_profile(session, token, lang, fields)
                     results.append({"lang": lang or "default",
                                     "label": _bl.lang_label(lang), **r})
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_apply")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         ok_n = sum(1 for r in results if r["ok"])
         return _json_resp({"ok": ok_n == len(results), "saved": ok_n,
                            "total": len(results), "results": results})
@@ -1678,9 +2104,9 @@ def setup_routes(app: web.Application, pool) -> None:
             _rows = await pool.fetch(
                 "SELECT DISTINCT bot_id FROM managed_bots WHERE added_by=$1 "
                 "AND is_active AND bot_id = ANY($2::bigint[])", uid, bot_ids)
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_copy: выбор ботов uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         live = {int(r["bot_id"]) for r in _rows}
         bot_ids = [b for b in bot_ids if b in live]
         if not bot_ids:
@@ -1690,9 +2116,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             async with _aiohttp.ClientSession() as session:
                 profs = await _bapi.get_localized_profiles(session, token, langs)
-        except Exception:
+        except Exception as exc:
             log.exception("multigeo_copy read")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         by_lang = {("" if p["lang"] == "default" else p["lang"]): p for p in profs}
         ops: list[dict] = []
         skipped: list[str] = []
@@ -1711,9 +2137,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except PermissionError as exc:
                 return _err(f"Перенос профилей доступен на тарифе "
                             f"«{getattr(exc, 'required_plan', '')}» и выше — продлите подписку", 403)
-            except Exception:
+            except Exception as exc:
                 log.exception("multigeo_copy submit uid=%d", uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
             if op_id:
                 ops.append({"lang": lang or "default", "label": _bl.lang_label(lang),
                             "op_id": op_id})
@@ -1753,9 +2179,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not row:
                 return _err("Бот не найден", 404)
             return _json_resp({"ok": True, "is_active": row["is_active"]})
-        except Exception:
+        except Exception as exc:
             log.exception("toggle_bot")
-            return _err("Не удалось переключить бота", 500)
+            return _owner_reason.response(exc, fallback="Не удалось переключить бота")
 
     async def create_funnel(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1797,9 +2223,9 @@ def setup_routes(app: web.Application, pool) -> None:
                         "INSERT INTO funnel_steps(funnel_id, step_order, message_text, delay_minutes) VALUES($1,1,$2,0)",
                         funnel_id, first_message)
             return _json_resp({"ok": True, "funnel_id": funnel_id})
-        except Exception:
+        except Exception as exc:
             log.exception("create_funnel bot=%d uid=%d", bot_id, uid)
-            return _err("Не удалось создать воронку", 500)
+            return _owner_reason.response(exc, fallback="Не удалось создать воронку")
 
     async def bot_audience(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1911,9 +2337,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not row:
                 return _err("Бот не найден", 404)
             return _json_resp({"ok": True, "id": row["id"], "repeat_min": repeat_min})
-        except Exception:
+        except Exception as exc:
             log.exception("create_schedule bot=%d uid=%d", bot_id, uid)
-            return _err("Не удалось создать расписание", 500)
+            return _owner_reason.response(exc, fallback="Не удалось создать расписание")
 
     async def bots_check_all(request: web.Request) -> web.Response:
         """Проверить живость всех ботов владельца: getMe по каждому токену.
@@ -1937,9 +2363,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             async with _aio.ClientSession() as sess:
                 statuses = await bot_api.batch_check_alive(sess, tokens)
-        except Exception:
+        except Exception as exc:
             log.exception("bots_check_all uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         out = []
         counts = {bot_api.BOT_ALIVE: 0, bot_api.BOT_DEAD: 0, bot_api.BOT_UNKNOWN: 0}
         for r, st in zip(rows, statuses):
@@ -1998,9 +2424,50 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, uid, "bots_bulk_delete",
                     target=",".join(str(bot_id) for bot_id in removed[:50]))
             return _json_resp({"ok": True, "deleted": len(removed), "requested": len(bot_ids)})
-        except Exception:
+        except Exception as exc:
             log.exception("bots_bulk_delete uid=%d n=%d", uid, len(bot_ids))
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+
+    async def bots_mass_preview(request: web.Request) -> web.Response:
+        """Сколько тронет каждое массовое действие вкладки «Боты» — ДО запуска.
+
+        Три кнопки обещали работу и молчали о её объёме: «Спросить @BotFather на
+        каждом аккаунте флота» не называла число аккаунтов и запускалась на
+        пустом флоте (операция уходила в очередь, чтобы вернуть «нет аккаунтов с
+        сессией»); «Подключить найденных ботов?» обещала всех, а подключает
+        пачку не больше `connect_cap` за раз; «Проверить ботов» молчала и о
+        числе ботов, и о том, что боты на паузе проверки не проверяются вовсе.
+        Один снимок на все три: экран один, и лишние запросы ему ни к чему.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            scan_accounts = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL", uid)
+            scan_busy = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
+                "AND COALESCE(in_operation, FALSE)", uid)
+            connect_pending = await _safe_count(pool,
+                "SELECT COUNT(*) FROM discovered_bots "
+                "WHERE owner_id=$1 AND linked_bot_id IS NULL AND acc_id IS NOT NULL", uid)
+            cleanup_checked = await _safe_count(pool,
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL AND NOT cleanup_paused", uid)
+            cleanup_paused = await _safe_count(pool,
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL AND cleanup_paused", uid)
+            return _json_resp({
+                "scan_accounts": int(scan_accounts or 0), "scan_busy": int(scan_busy or 0),
+                "connect_pending": int(connect_pending or 0), "connect_cap": _CONNECT_DISCOVERED_CAP,
+                "cleanup_checked": int(cleanup_checked or 0),
+                "cleanup_paused": int(cleanup_paused or 0),
+            })
+        except Exception as exc:
+            log.exception("bots_mass_preview uid=%d", uid)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать, скольких затронет действие")
 
     async def bots_cleanup_dead(request: web.Request) -> web.Response:
         """Скрыть ботов с подтверждённо отозванным токеном, сохранив данные."""
@@ -2039,7 +2506,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             # Сетевое исключение может содержать URL с токеном.
             log.warning("bots_cleanup_dead uid=%d error=%s", uid, type(exc).__name__)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def bots_bulk_profile(request: web.Request) -> web.Response:
         """Массово изменить профиль выбранных (или ВСЕХ) ботов владельца:
@@ -2082,9 +2549,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "AND is_active AND bot_id = ANY($2::bigint[])", uid, bot_ids)
                 _live = {int(r["bot_id"]) for r in _rows}
                 bot_ids = [b for b in dict.fromkeys(bot_ids) if b in _live]
-            except Exception:
+            except Exception as exc:
                 log.exception("bots_bulk_profile: выбор ботов uid=%d", uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
             cnt = len(bot_ids)
             if not cnt:
                 return _err("Нет подходящих ботов", 400)
@@ -2109,9 +2576,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except PermissionError as exc:
             return _err(f"Массовое изменение профиля доступно на тарифе "
                         f"«{getattr(exc, 'required_plan', '')}» и выше — продлите подписку", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("bots_bulk_profile uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not op_id:
             return _err("Не удалось поставить операцию", 500)
         return _json_resp({"ok": True, "op_id": op_id, "count": int(cnt)})
@@ -2193,6 +2660,29 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"total": int(total), "shown": len(targets),
                            "after": after, "targets": list(targets)})
 
+    async def bots_bulk_profile_rollback_preview(request: web.Request) -> web.Response:
+        """Скольким ботам вернёт прежний профиль откат — ДО запуска.
+
+        Кнопка «Вернуть прежние имя/описание/приветствие у изменённых ботов?»
+        называла число ПОСЛЕ запуска, в тосте. До запуска владелец не знал,
+        тронет откат трёх ботов или триста, а откат профиля — действие по живым
+        ботам, видимое их подписчикам.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            src_op_id = int(request.query.get("op_id") or 0)
+        except (TypeError, ValueError):
+            return _err("Неверная операция", 400)
+        if not src_op_id:
+            return _err("Не указана операция для отката", 400)
+        cnt = await _safe_count(
+            pool, "SELECT COUNT(*) FROM bulk_edit_snapshots "
+            "WHERE owner_id=$1 AND op_id=$2 AND entity_type='bot' AND reverted_at IS NULL",
+            uid, src_op_id)
+        return _json_resp({"count": int(cnt or 0)})
+
     async def bots_bulk_profile_rollback(request: web.Request) -> web.Response:
         """Откатить массовое изменение профиля ботов (вернуть как было).
 
@@ -2224,9 +2714,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except PermissionError as exc:
             return _err(f"Откат доступен на тарифе "
                         f"«{getattr(exc, 'required_plan', '')}» и выше — продлите подписку", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("bots_bulk_profile_rollback uid=%d src=%d", uid, src_op_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not op_id:
             return _err("Не удалось поставить откат", 500)
         return _json_resp({"ok": True, "op_id": op_id, "count": int(cnt)})
@@ -2237,6 +2727,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/bots/bulk_profile", bots_bulk_profile)
     app.router.add_post("/api/miniapp/bots/profile_preview", bots_profile_preview)
     app.router.add_post("/api/miniapp/bots/bulk_profile_rollback", bots_bulk_profile_rollback)
+    app.router.add_get("/api/miniapp/bots/bulk_profile_rollback/preview",
+                       bots_bulk_profile_rollback_preview)
+    app.router.add_get("/api/miniapp/bots/mass/preview", bots_mass_preview)
     app.router.add_post("/api/miniapp/bots/cleanup_dead", bots_cleanup_dead)
     app.router.add_post("/api/miniapp/bot/add", bot_add)
     app.router.add_delete("/api/miniapp/bot/{bot_id}", bot_remove)
@@ -2246,6 +2739,12 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/auto_reply/{reply_id}", update_auto_reply)
     app.router.add_get("/api/miniapp/bot/{bot_id}/funnels", bot_funnels)
     app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers", bot_subscribers)
+    app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers/export", bot_subscribers_export)
+    app.router.add_post("/api/miniapp/bot/{bot_id}/subscriber/{user_id}/tag", bot_subscriber_tag)
+    app.router.add_get("/api/miniapp/bot/{bot_id}/tags", bot_tags)
+    app.router.add_patch("/api/miniapp/bot/{bot_id}/tag", bot_tag_rename)
+    app.router.add_delete("/api/miniapp/bot/{bot_id}/tag", bot_tag_delete)
+    app.router.add_post("/api/miniapp/bot/{bot_id}/subscribers/tag_all", bot_subscribers_tag_all)
     app.router.add_put("/api/miniapp/bot/{bot_id}/toggle", toggle_bot)
     app.router.add_post("/api/miniapp/bot/{bot_id}/funnel", create_funnel)
     app.router.add_get("/api/miniapp/bot/{bot_id}/audience", bot_audience)
@@ -2285,9 +2784,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     WHERE rs.id=$1 AND mb.bot_id=rs.bot_id AND mb.added_by=$2
                       AND mb.deleted_at IS NULL
                 RETURNING rs.id""", session_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("relay_session_close uid=%d sess=%d", uid, session_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not gone:
             return _err("Диалог не найден", 404)
         return _json_resp({"ok": True})
@@ -2366,9 +2865,9 @@ def setup_routes(app: web.Application, pool) -> None:
             page = await chat_guard.list_chats(pool, uid, limit=limit,
                                                offset=offset)
             total = await chat_guard.count_chats(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("guard_chats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         out = []
         for r in page:
             st = r.get("settings") or {}
@@ -2444,9 +2943,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 settings = await chat_guard.set_setting(pool, chat_id, key, value)
         except ValueError as exc:
             return _err(str(exc) or "Настройка не принята", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("guard_chat_setting uid=%d chat=%s key=%s", uid, chat_id, key)
-            return _err("Не удалось сохранить настройку", 500)
+            return _owner_reason.response(exc, fallback="Не удалось сохранить настройку")
         return _json_resp({"ok": True, "settings": settings,
                            "message": "Настройка охраны сохранена"})
 
@@ -2466,9 +2965,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rows = await chat_guard.list_warnings(pool, chat_id, limit, offset)
             total = await chat_guard.count_warnings(pool, chat_id)
-        except Exception:
+        except Exception as exc:
             log.exception("guard_warnings uid=%d chat=%s", uid, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({
             "warnings": [
                 {"user_id": r["user_id"], "warns": int(r["warns"] or 0),
@@ -2507,10 +3006,10 @@ def setup_routes(app: web.Application, pool) -> None:
             if not had:
                 return _err("У этого участника предупреждений нет", 404)
             await chat_guard.reset_warnings(pool, chat_id, user_id)
-        except Exception:
+        except Exception as exc:
             log.exception("guard_warnings_reset uid=%d chat=%s user=%s",
                           uid, chat_id, user_id)
-            return _err("Не удалось снять предупреждения", 500)
+            return _owner_reason.response(exc, fallback="Не удалось снять предупреждения")
         return _json_resp({"ok": True, "cleared": int(had),
                            "message": f"Снято предупреждений: {int(had)}"})
 

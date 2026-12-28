@@ -5,6 +5,10 @@
 при нынешнем темпе. Только SQL и арифметика; строка уходит в недельную
 сводку (services/crm_weekly). Выручка — заказы без отмены, как в книге
 продаж (services/crm_sales_book).
+
+Точность прогноза: с 14-го числа первая оценка месяца запоминается
+(crm_pace_snaps), а в первые 10 дней следующего месяца сводка говорит,
+насколько она сбылась. Так владелец видит, можно ли верить строке темпа.
 """
 from __future__ import annotations
 
@@ -16,6 +20,20 @@ log = logging.getLogger(__name__)
 
 # Первые дни месяца — слишком мало данных для темпа.
 MIN_DAY = 4
+# С какого числа запоминаем оценку на месяц и до какого показываем, сбылась ли она.
+SNAP_DAY = 14
+CHECK_TO_DAY = 10
+
+_SNAP_SQL = """
+INSERT INTO crm_pace_snaps (owner_id, month, currency, estimate, made_day)
+VALUES ($1, make_date($2, $3, 1), $4, $5, $6)
+ON CONFLICT (owner_id, month, currency) DO NOTHING
+"""
+
+_PREV_SNAP_SQL = """
+SELECT currency, estimate FROM crm_pace_snaps
+ WHERE owner_id = $1 AND month = (make_date($2, $3, 1) - INTERVAL '1 month')::date
+"""
 
 _SQL = """
 WITH b AS (
@@ -83,9 +101,41 @@ def line(p: Optional[dict]) -> Optional[str]:
     return text + "."
 
 
+def check_line(snaps: list[dict], rows: list[dict], day: int) -> Optional[str]:
+    """Сбылся ли прогноз на прошлый месяц (точность прогноза). ЧИСТАЯ.
+
+    snaps — оценки прошлого месяца по валютам, rows — строки _SQL с фактом
+    прошлого месяца (prev_full). Показываем в первые CHECK_TO_DAY дней."""
+    if not snaps or day > CHECK_TO_DAY:
+        return None
+    fact = {str(r.get("currency") or ""): int(r.get("prev_full") or 0) for r in rows or []}
+    best = max(snaps, key=lambda s: int(s.get("estimate") or 0))
+    cur = str(best.get("currency") or "")
+    est, got = int(best.get("estimate") or 0), fact.get(cur, 0)
+    if est <= 0 or got <= 0:
+        return None
+    acc = max(0, round(100 - abs(got - est) * 100 / got))
+    c = f" {cur}" if cur else ""
+    return (f"🎯 Прогноз на прошлый месяц был около {_money(est)}{c}, вышло {_money(got)}{c}: "
+            f"точность {acc}%.")
+
+
 async def weekly_line(pool, owner_id: int) -> Optional[str]:
     from services.crm_promises import owner_tz
 
     tz = await owner_tz(pool, owner_id)
     rows = [dict(r) for r in await pool.fetch(_SQL, int(owner_id), getattr(tz, "key", None) or str(tz))]
-    return line(pace(pick(rows) or {}))
+    top = pick(rows) or {}
+    p = pace(top)
+    out = [line(p)]
+    year, month, day = int(top.get("year") or 0), int(top.get("month") or 0), int(top.get("day") or 0)
+    if year and month:
+        try:
+            if p and day >= SNAP_DAY:
+                await pool.execute(_SNAP_SQL, int(owner_id), year, month, p["currency"], p["estimate"], day)
+            snaps = [dict(r) for r in await pool.fetch(_PREV_SNAP_SQL, int(owner_id), year, month)]
+            out.insert(0, check_line(snaps, rows, day))
+        except Exception:
+            log.debug("crm_pace: прогноз месяца не сохранён owner=%s", owner_id, exc_info=True)
+    text = "\n".join(x for x in out if x)
+    return text or None

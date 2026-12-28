@@ -34,7 +34,7 @@ def test_deleted_notification_carries_a_button():
 
 def test_button_deep_links_to_that_exact_chat():
     src = _handler_src("_open_chat_kb")
-    assert "#vault:{int(chat_id)}" in src, "ссылка обязана вести в КОНКРЕТНУЮ переписку"
+    assert 'app_route(url, f"vault:{int(chat_id)}")' in src, "ссылка обязана вести в КОНКРЕТНУЮ переписку"
 
 
 def test_button_is_optional_when_mini_app_url_is_not_configured():

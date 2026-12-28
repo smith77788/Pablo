@@ -45,6 +45,10 @@ class AudienceOverview:
 @dataclass
 class AudienceSegment:
     name: str
+    # Ключ сегмента (`leaders`, `dormant`, …) — тот же, что в
+    # SEGMENT_PREDICATES. Без него экран показывал «Спящие · 1 240» и не мог
+    # открыть этих людей: имя сегмента русское, а дверь к людям идёт по ключу.
+    key: str = ""
     user_count: int = 0
     percentage: float = 0.0
     avg_engagement: float = 0.0
@@ -300,6 +304,7 @@ async def segment_audience(
         avg = float(row[avg_key] or 0.0) if avg_key else 0.0
         return AudienceSegment(
             name=name,
+            key=count_key,
             user_count=count,
             percentage=round(count / total * 100, 1),
             avg_engagement=round(avg, 2),

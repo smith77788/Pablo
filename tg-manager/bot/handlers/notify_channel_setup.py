@@ -186,7 +186,7 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
     uid = callback.from_user.id
     parts = (callback.data or "").split(":")
     action = parts[1] if len(parts) > 1 else ""
-    expected = 3 if action in ("test", "pick", "page") else 2
+    expected = 3 if action in ("test", "pick", "page", "here") else 2
     origin = NOTIFY_SETTINGS_ORIGIN if len(parts) == expected + 1 and parts[-1] == "s" else 0
     if action == "crm":
         # The callback can only be followed in private chat. CRM reads use
@@ -219,6 +219,17 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
             "Вы тоже должны быть администратором этого канала.", reply_markup=_cancel_keyboard(origin))
         return
     try:
+        if action == "here":
+            # «Слать сюда уведомления» из лички о подключённом канале: канал
+            # уже известен, шаг «перешлите сообщение канала» пропускаем.
+            await state.clear()
+            chat_id, title = await verify_destination(callback.bot, int(parts[2]), uid)
+            await state.update_data(notify_chat_id=chat_id)
+            await state.set_state(NotifyChannelSetup.scope)
+            await callback.message.answer(
+                f"Канал: {html.escape(title)}\nВыберите, о каких ресурсах получать события:",
+                parse_mode="HTML", reply_markup=await _scope_keyboard(pool, uid, origin=origin))
+            return
         if action == "test":
             route_id = int(parts[2])
             items = await routes.list_routes(pool, uid)

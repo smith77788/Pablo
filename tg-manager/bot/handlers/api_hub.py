@@ -17,6 +17,7 @@ from bot.utils.picker_cap import cap_text as _cap_text, cap_text_append as _cap_
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.states import ApiKeyFSM
 from bot.utils.op_helpers import safe_answer, terminal_kb, cancel_kb
+from services.owner_time import when as _at
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -67,7 +68,7 @@ def _menu_text(keys: list[dict]) -> str:
         _shown_t = _cap_text(keys)
         for k in _shown_t:
             created = k["created_at"].strftime("%d.%m.%Y")
-            last    = k["last_used_at"].strftime("%d.%m %H:%M") if k.get("last_used_at") else "—"
+            last    = _at(k["last_used_at"]) if k.get("last_used_at") else "—"
             reqs    = int(k["requests_total"] or 0)
             lines.append(
                 f"\n• <code>{k['key_prefix']}…</code> «{k['name']}»\n"

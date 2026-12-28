@@ -97,4 +97,4 @@ def test_человек_есть_всегда():
     """Без «оператора» в настройках просьба позвать человека тонула."""
     from services import bot_sales_persona as bsp
     sp = bsp.build_system_prompt({"name": "X"}, [])
-    assert "подключаешь специалиста" in sp
+    assert "скажи «передаю специалисту»" in sp

@@ -537,12 +537,11 @@ async def upsert_tg_account(
     # CF-релей НЕ раздаём автоматически: транспорт — прокси (задаёт пользователь)
     # или прямой host-IP. CF/IPv6 — только по явному выбору пользователя. Авто-
     # раздача CF делала его «основой» и запирала аккаунты на нерабочих воркерах.
-    # Сразу после подключения — синхронизация контактов «как с устройства»:
-    # хранилище контактов уезжает в книгу этого аккаунта своей операцией в общей
-    # очереди (решение владельца 11.10.2026). Подключение её не ждёт, сбой
-    # постановки ему не мешает.
-    from services.contacts_hub.device_sync import schedule_for_new_account
-    await schedule_for_new_account(pool, owner_id, acc_id)
+    # Сразу после подключения — своими операциями в общей очереди: контакты «как
+    # с устройства» (11.10.2026) и новому аккаунту бот Infragram бизнес-ботом
+    # (22.12.2026). Подключение их не ждёт, сбой постановки ему не мешает.
+    from services.account_connected import schedule_for_new_account
+    await schedule_for_new_account(pool, owner_id, acc_id, row["created"])
     return acc_id, bool(row["created"]), row["proxy_id"]
 
 

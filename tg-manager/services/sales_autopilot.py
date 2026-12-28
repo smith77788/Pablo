@@ -29,8 +29,27 @@ SWITCHES = {
     "sealed": ("blind_price_sealed", "Цена с печатью, без торга",
                "Цена сделки выбрана и запечатана заранее, клиент называет максимум и платит "
                "запечатанную цену. Занижать незачем, после сделки клиент проверяет печать."),
+    "group": ("group_buy_enabled", "Вместе дешевле: клиенты зовут друзей",
+              "Клиент собирает компанию на товар, и с каждым новым человеком цена снижается для всех, "
+              "до вашей макс. скидки. Бот сам считает людей, напоминает и создаёт заказы."),
+    "wallet": ("wallet_enabled", "Клиенты продают друзьям",
+               "После покупки бот даёт клиенту личную ссылку. Друг по ней купил — клиенту доля на баланс, "
+               "он сам уменьшит его следующий заказ. Деньгами баланс не выводится."),
+    "agents": ("agent_deals_enabled", "Сделки с ИИ-помощниками клиентов",
+               "Помощник клиента берёт прайс и договаривается через посредника по цене с "
+               "печатью, без торга. Заказ приходит вам, только когда сам клиент подтвердит "
+               "сделку в боте."),
     "profile": ("client_profile_enabled", "Клиент хранит свои данные",
                 "После заказа клиент один раз сохраняет имя, телефон и адрес и сам открывает их вам."),
+}
+
+# Числа механики — рядом с её переключателем: (колонка, подпись, от, до).
+FIELDS = {
+    "group": [("group_buy_percent", "Скидка полной компании, % (0 = как макс. скидка)", 0, 90),
+              ("group_buy_size", "Человек в компании", 2, 50),
+              ("group_buy_hours", "Сколько часов собирается", 1, 168)],
+    "wallet": [("wallet_percent", "Клиенту с заказа друга, %", 0, 50),
+               ("wallet_max_percent", "Балансом можно закрыть, % заказа", 0, 100)],
 }
 
 # Статичные запросы на каждую колонку: имя колонки не собирается из ввода.
@@ -38,11 +57,16 @@ _SET_SQL = {
     "pacts": "UPDATE bot_sales_personas SET pact_autopropose_enabled = $2 WHERE owner_id = $1",
     "blind": "UPDATE bot_sales_personas SET blind_price_enabled = $2 WHERE owner_id = $1",
     "sealed": "UPDATE bot_sales_personas SET blind_price_sealed = $2 WHERE owner_id = $1",
+    "group": "UPDATE bot_sales_personas SET group_buy_enabled = $2 WHERE owner_id = $1",
+    "wallet": "UPDATE bot_sales_personas SET wallet_enabled = $2 WHERE owner_id = $1",
+    "agents": "UPDATE bot_sales_personas SET agent_deals_enabled = $2 WHERE owner_id = $1",
     "profile": "UPDATE bot_sales_personas SET client_profile_enabled = $2 WHERE owner_id = $1",
 }
 
 _STATE_SQL = ("SELECT id, discount_max_percent, pact_autopropose_enabled, blind_price_enabled, "
-              "blind_price_sealed, client_profile_enabled FROM bot_sales_personas WHERE owner_id = $1")
+              "blind_price_sealed, agent_deals_enabled, client_profile_enabled, bot_id, "
+              "group_buy_enabled, group_buy_percent, group_buy_size, group_buy_hours, "
+              "wallet_enabled, wallet_percent, wallet_max_percent FROM bot_sales_personas WHERE owner_id = $1")
 
 
 def platform_on(key: str) -> bool:
@@ -65,12 +89,25 @@ def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
         note = "Нужен бот-продавец."
     elif key == "sealed" and not all(p.get("blind_price_enabled") for p in personas):
         note = "Работает вместе с «Клиент называет свою цену»."
+    elif key == "agents" and not any(p.get("bot_id") for p in personas):
+        note = "Подключите бота к менеджеру продаж: через него клиент подтвердит сделку."
+    elif key == "group" and not any(p.get("bot_id") for p in personas):
+        note = "Подключите бота к менеджеру продаж: компании собираются в нём."
+    elif key == "group" and not any(int(p.get("group_buy_percent") or 0) or int(p.get("discount_max_percent") or 0)
+                                    for p in personas):
+        note = "Задайте скидку полной компании: ниже неё цена не упадёт."
+    elif key == "wallet" and not any(p.get("bot_id") for p in personas):
+        note = "Подключите бота к менеджеру продаж: ссылки клиентов ведут в него."
+    elif key == "wallet" and not any(int(p.get("wallet_percent") or 0) for p in personas):
+        note = "Задайте, сколько клиент получает с заказа друга."
     elif key in ("blind", "sealed") and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
         note = "Нужна макс. скидка в «Менеджере продаж»: от неё считается минимум."
     elif on and not platform:
         note = "Включено у вас, ждёт администратора Infragram."
     return {"key": key, "title": title, "hint": hint, "on": on, "note": note,
-            "works": on and platform and note is None}
+            "works": on and platform and note is None,
+            "fields": [{"k": k, "label": label, "min": lo, "max": hi, "value": int(personas[0].get(k) or 0)}
+                       for k, label, lo, hi in FIELDS.get(key, [])] if personas else []}
 
 
 async def state(pool, owner_id: int) -> dict:
@@ -80,6 +117,11 @@ async def state(pool, owner_id: int) -> dict:
     out = {"today": await crm_today.safe_for_owner(pool, int(owner_id)),
            "has_persona": bool(personas),
            "switches": [switch_view(k, personas, platform_on(k)) for k in SWITCHES]}
+    # Адрес посредника для ИИ-помощников клиентов — у включённого переключателя.
+    agents = await _agent_link(pool, personas, out["switches"])
+    for sw in out["switches"]:
+        sw["link"] = agents if sw["key"] == "agents" else None
+        sw["stat"] = await _growth_stat(pool, int(owner_id), sw["key"])
     try:
         out["agreed"] = int(await pool.fetchval(
             "SELECT COUNT(*) FROM deal_pacts WHERE owner_id = $1 AND status = 'agreed'", int(owner_id)) or 0)
@@ -100,6 +142,38 @@ async def state(pool, owner_id: int) -> dict:
         pool, int(owner_id), any(a.get("status") == "active" and a.get("link") for a in out["addresses"]),
         out["word_shown"])
     return out
+
+
+async def _growth_stat(pool, owner_id: int, key: str) -> Optional[str]:
+    """Что механика уже принесла — строкой под её переключателем."""
+    if key not in ("group", "wallet"):
+        return None
+    try:
+        from services import sales_group, sales_wallet
+        if key == "wallet":
+            return await sales_wallet.stats_line(pool, owner_id)
+        return sales_group.stats_line(await sales_group.stats(pool, owner_id))
+    except Exception:
+        log.warning("sales_autopilot: итог %s не посчитан", key, exc_info=True)
+        return None
+
+
+async def _agent_link(pool, personas: list[dict], switches: list[dict]) -> Optional[str]:
+    """Адрес посредника (services/deal_mediator_http), если переключатель включён:
+    его владелец даёт клиентам или ставит на сайт."""
+    sw = next((s for s in switches if s["key"] == "agents" and s["on"]), None)
+    bot = next((p.get("bot_id") for p in personas if p.get("bot_id")), None)
+    if not sw or not bot:
+        return None
+    try:
+        from services.integration_origin import configured_origin
+        name = await pool.fetchval("SELECT username FROM managed_bots WHERE bot_id=$1", int(bot))
+        origin = configured_origin()
+        if name and origin:
+            return f"{origin}/deal/{name}/offer"
+    except Exception:
+        log.warning("sales_autopilot: адрес посредника не собран", exc_info=True)
+    return None
 
 
 _STATUS = {"active": "работает", "paused": "на паузе",
@@ -163,13 +237,13 @@ def candidate_slugs(name: str, about: str = "") -> list[str]:
 
 async def _prices(pool, owner_id: int) -> list[dict]:
     """Цены для адреса — из прайса бота-продавца, чтобы не вводить второй раз."""
-    from services.bot_sales_persona import list_personas, list_products
+    from services.bot_sales_persona import catalog_currency, list_personas, list_products
     out: list[dict] = []
     for persona in (await list_personas(pool, int(owner_id)))[:1]:
         for p in await list_products(pool, int(persona["id"]), active_only=True):
             if int(p.get("price_cents") or 0) > 0:
                 out.append({"name": p.get("name") or "", "cents": int(p["price_cents"]),
-                            "currency": p.get("currency") or "USD"})
+                            "currency": catalog_currency(persona)})
     return out[:30]
 
 
@@ -209,4 +283,22 @@ async def set_switch(pool, owner_id: int, key: str, on: bool) -> Optional[dict]:
     if sql is None:
         raise ValueError("Неизвестный переключатель")
     await pool.execute(sql, int(owner_id), bool(on))
+    return await state(pool, owner_id)
+
+
+async def set_field(pool, owner_id: int, field: str, value) -> dict:
+    """Число механики — на всех персонах владельца сразу, как и переключатель."""
+    from services import bot_sales_persona as bsp
+    spec = next((f for fs in FIELDS.values() for f in fs if f[0] == field), None)
+    if spec is None:
+        raise ValueError("Неизвестная настройка")
+    _, label, lo, hi = spec
+    try:
+        v = int(str(value).strip())
+    except ValueError:
+        raise ValueError(f"{label}: нужно целое число") from None
+    if not lo <= v <= hi:
+        raise ValueError(f"{label}: от {lo} до {hi}")
+    for p in await bsp.list_personas(pool, int(owner_id)):
+        await bsp.update_persona(pool, p["id"], int(owner_id), **{field: v})
     return await state(pool, owner_id)

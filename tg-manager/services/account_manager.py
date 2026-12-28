@@ -275,6 +275,24 @@ class _HealthTransportHold:
         self.retry_at = 0.0
 
 
+async def _yield_soft_hold(key: str) -> bool:
+    """Попросить «держать в сети» отпустить сессию. True — сессия свободна.
+
+    Держатель присутствия держит общее подключение часами, а проверка здоровья
+    и переподключение без общего режима идут ОТДЕЛЬНЫМ подключением на
+    мьютексе сессии. Без уступки они навсегда получали бы «сессия занята».
+    Никогда не бросает: сбой здесь — это просто «занято», как раньше.
+    """
+    try:
+        from services import shared_sessions as _shared
+        return await _shared.yield_soft(key)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.debug("yield_soft failed", exc_info=True)
+        return False
+
+
 class SessionBusyError(ConnectionError):
     """Сессия уже держится другим подключением — временно недоступна.
 
@@ -1921,6 +1939,9 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
     # (0.4 МБ/с на весь процесс). Подмена на нативный — до первого соединения
     # и идемпотентно, чтобы её не обошёл ни один путь создания клиента.
     telethon_crypto.install()
+    # Голые ссылки и @ники — кликабельными, как у официального клиента.
+    from services import telethon_links
+    telethon_links.install()
 
     # Единственная точка потребления сессии → здесь же расшифровываем.
     # decrypt_token — passthrough для legacy-plaintext, поэтому старые строки
@@ -2246,7 +2267,14 @@ async def connect_client(session_string: str = "", device: dict | None = None,
     _skey = _session_key(session_string, device)
     _wait_budget = _SESSION_ACQUIRE_WAIT_S if retry_auth_dup else 0.0
     _waited = 0.0
+    _yield_asked = False
     while not _try_acquire_session(_skey):
+        if not _yield_asked:
+            # Сессию держит только «держать в сети» — он уступает отдельному
+            # подключению сразу, а не заставляет ждать (services/keep_online).
+            _yield_asked = True
+            if await _yield_soft_hold(_skey):
+                continue
         if _waited >= _wait_budget:
             raise SessionBusyError(
                 f"acc={(device or {}).get('id')}: сессия занята другим подключением "
@@ -2835,6 +2863,33 @@ async def import_from_session_file(
     return session_str, info
 
 
+def _pair_folder_twofa(pair, files: dict[str, bytes], texts: dict[str, bytes]) -> str | None:
+    """Пароль 2FA из текста рядом с `.session` этой пары или None.
+
+    `<имя>.txt` с тем же именем — всегда этого аккаунта. Остальные тексты
+    папки — только если в папке одна сессия: иначе не понять, чей пароль.
+    """
+    import os.path as _p
+
+    from services import twofa_hint
+    sess_paths = [p for p in files if p.lower().endswith(".session")
+                  and files[p] is pair.session]
+    if len(sess_paths) != 1:
+        return None
+    stem = _p.splitext(sess_paths[0])[0]
+    folder = _p.dirname(sess_paths[0])
+    own = {n: b for n, b in texts.items() if _p.splitext(n)[0] == stem}
+    got = twofa_hint.find_in_files(own) if own else None
+    if got:
+        return got
+    alone = sum(1 for p in files if p.lower().endswith(".session")
+                and _p.dirname(p) == folder) == 1
+    if not alone:
+        return None
+    near = {n: b for n, b in texts.items() if _p.dirname(n) == folder}
+    return twofa_hint.find_in_files(near) if near else None
+
+
 async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
     """ZIP с парами `<имя>.session` + `<имя>.json` → все аккаунты.
 
@@ -2860,10 +2915,16 @@ async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
         if sum(m.file_size for m in members) > _MAX_UNCOMPRESSED:
             raise ValueError("Архив слишком большой в распакованном виде (>200 МБ).")
         files: dict[str, bytes] = {}
+        texts: dict[str, bytes] = {}
         for m in members:
             name = m.filename.replace("\\", "/")
             if name.lower().endswith((".session", ".json")):
                 files[name] = zf.read(m)
+            elif (name.lower().endswith(".txt") or "." not in name.rsplit("/", 1)[-1]) \
+                    and m.file_size <= 64 * 1024:
+                # Текст рядом с сессией: владелец кладёт туда пароль 2FA
+                # строкой «2fa: …» (services/twofa_hint.py).
+                texts[name] = zf.read(m)
     pairs, orphans = sf.pair_session_files(files)
     if not pairs:
         raise ValueError("В архиве нет файлов .session.")
@@ -2873,12 +2934,17 @@ async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
     async def _one(pair):
         async with sem:
             try:
-                return await import_from_session_file(pair.session, pair.name,
-                                                      pair.companion)
+                session_str, info = await import_from_session_file(
+                    pair.session, pair.name, pair.companion)
             except Exception as exc:
                 why = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                 errors.append(f"{pair.name}: {why[:180]}")
                 return None
+            if not info.get("twofa_password"):
+                pw = _pair_folder_twofa(pair, files, texts)
+                if pw:
+                    info["twofa_password"] = pw
+            return session_str, info
 
     results = await asyncio.gather(*(_one(p) for p in pairs))
     return {"accounts": [r for r in results if r], "errors": errors,
@@ -3025,7 +3091,18 @@ def _extract_tdata_sessions_opentele(tdata_path: str) -> list[str] | None:
     return sessions or None
 
 
-async def import_from_tdata(tdata_path: str) -> tuple[str, dict]:
+async def import_from_tdata(tdata_path: str, extract_dir: str | None = None,
+                            ) -> tuple[str, dict]:
+    """tdata → (строка сессии, info). С `extract_dir` (корень распакованного
+    архива с одним аккаунтом) ещё и пароль 2FA из файла рядом — строка
+    «2fa: …» (_attach_folder_twofa)."""
+    session_str, info = await _import_from_tdata_core(tdata_path)
+    if extract_dir:
+        _attach_folder_twofa(info, tdata_path, extract_dir, [tdata_path])
+    return session_str, info
+
+
+async def _import_from_tdata_core(tdata_path: str) -> tuple[str, dict]:
     """Convert a TDesktop tdata directory to Telethon StringSession.
 
     Сначала opentele (оффлайн-извлечение authKey), затем нативный конвертер.
@@ -3184,6 +3261,25 @@ async def _verify_tdata_session(session_str: str) -> tuple[tuple[str, dict] | No
             log_exc_swallow(log, "verify tdata session disconnect")
 
 
+def _attach_folder_twofa(info: dict, root: str, extract_dir: str, roots: list[str]) -> None:
+    """Пароль 2FA из файла в папке ЭТОГО аккаунта → info["twofa_password"].
+
+    Владелец кладёт пароль строкой «2fa: …» рядом с tdata; без него автозащита
+    не заведёт запасной ключ (services/twofa_hint.py). Не бросает и пароль
+    никуда, кроме info, не пишет.
+    """
+    if not isinstance(info, dict) or info.get("twofa_password"):
+        return
+    try:
+        from services import twofa_hint
+        pw = twofa_hint.find_for_tdata(root, extract_dir, roots)
+    except Exception:
+        log_exc_swallow(log, "_attach_folder_twofa")
+        return
+    if pw:
+        info["twofa_password"] = pw
+
+
 async def import_tdata_accounts_from_zip_bytes(zip_bytes: bytes) -> dict:
     """ZIP с ОДНОЙ или МНОГИМИ папками tdata → ВСЕ найденные аккаунты.
 
@@ -3255,10 +3351,12 @@ async def import_tdata_accounts_from_zip_bytes(zip_bytes: bytes) -> dict:
             label = _os.path.basename(_os.path.dirname(root)) or _os.path.basename(root)
             async with sem:
                 try:
-                    return await import_from_tdata(root)
+                    session_str, info = await import_from_tdata(root)
                 except Exception as exc:
                     errors.append(f"{label}: {str(exc)[:180]}")
                     return None
+                _attach_folder_twofa(info, root, extract_dir, roots)
+                return session_str, info
 
         results = await asyncio.gather(*(_convert(root) for root in roots))
         accounts = [r for r in results if r]
@@ -4821,13 +4919,14 @@ def effective_account_status(
     return normalized
 
 
-async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
+async def authorizations_snapshot(client, *, strict: bool = False) -> tuple[list[dict], int] | None:
     """Чужие авторизации и время создания НАШЕЙ — одним запросом.
 
     Время нашей нужно автозащите: Telegram не даёт закрывать чужие сеансы из
     сеанса моложе суток (FRESH_RESET_AUTHORISATION_FORBIDDEN), и считать эти
     сутки от записи в базе нельзя — сеанс мог быть импортирован уже старым.
-    None — узнать не удалось.
+    None — узнать не удалось. strict=True требует полный снимок для карточки
+    устройств; прежний контракт остальных потребителей не меняется.
     """
     """Чужие авторизации аккаунта — все, кроме нашей. None — узнать не удалось.
 
@@ -4855,16 +4954,35 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
 
     out: list[dict] = []
     own_created = 0
+    current_count = 0
+    seen: set[int] = set()
     for a in auths:
-        if getattr(a, "current", False):
-            own_created = _ts(getattr(a, "date_created", 0))
+        current = getattr(a, "current", None)
+        if strict and current is not True and current is not False and current is not None:
+            return None
+        if current:
+            created = getattr(a, "date_created", 0)
+            own_created = _ts(created)
+            current_count += 1
+            if strict and (current_count != 1 or own_created <= 0 or
+                           not (type(created) is int or isinstance(created, datetime))):
+                return None
             continue
-        try:
-            h = int(getattr(a, "hash", 0) or 0)
-        except (TypeError, ValueError):
-            continue
-        if not h:
-            continue
+        if strict:
+            h = getattr(a, "hash", None)
+            if type(h) is not int or not -(1 << 63) <= h < (1 << 63) or not h or h in seen:
+                return None
+            official = getattr(a, "official_app", None)
+            if official is not True and official is not False and official is not None:
+                return None
+            seen.add(h)
+        else:
+            try:
+                h = int(getattr(a, "hash", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not h:
+                continue
         app = " ".join(str(x) for x in (getattr(a, "app_name", ""), getattr(a, "app_version", ""))
                        if x).strip()
         out.append({
@@ -4878,6 +4996,8 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
             "created": _ts(getattr(a, "date_created", 0)),
             "active": _ts(getattr(a, "date_active", 0)),
         })
+    if strict and current_count != 1:
+        return None
     return out, own_created
 
 
@@ -4889,6 +5009,16 @@ async def foreign_authorizations(client) -> list[dict] | None:
 
 class ReserveKeyError(RuntimeError):
     """Запасной ключ не завёлся; текст — по-русски, для владельца."""
+
+
+class ReserveKeyNeedsPasswordError(ReserveKeyError):
+    """На аккаунте облачный пароль 2FA, а сохранённого пароля нет.
+
+    Это не сбой: без пароля второй сеанс войти не может, и достать пароль
+    неоткуда — в tdata и в строке сессии лежит только ключ авторизации
+    (auth_key + номер DC), облачного пароля Telegram там нет. Автозащита
+    такой аккаунт молча пропускает.
+    """
 
 
 async def mint_reserve_session(main_client, acc: dict, password: str | None = None,
@@ -4934,7 +5064,8 @@ async def mint_reserve_session(main_client, acc: dict, password: str | None = No
             await asyncio.wait_for(qr.wait(timeout), timeout=timeout + 5)
         except SessionPasswordNeededError:
             if not password:
-                raise ReserveKeyError("на аккаунте пароль 2FA, а сохранённого пароля нет")
+                raise ReserveKeyNeedsPasswordError(
+                    "на аккаунте пароль 2FA, а сохранённого пароля нет")
             await asyncio.wait_for(client.sign_in(password=password), timeout=_OP_TIMEOUT)
         me = await asyncio.wait_for(client.get_me(), timeout=_OP_TIMEOUT)
         if me is None or getattr(me, "id", None) != getattr(me_main, "id", object()):
@@ -5019,7 +5150,8 @@ async def check_account_status_full(
     _skey = _session_key(session_string, _acc)
     readonly = not check_spambot and not check_sessions and on_alive is None
     health_hold = _HealthTransportHold() if readonly else None
-    if not _try_acquire_session(_skey, health_hold):
+    if not _try_acquire_session(_skey, health_hold) and not (
+            await _yield_soft_hold(_skey) and _try_acquire_session(_skey, health_hold)):
         cleanup_pending = readonly and _retry_health_transport_close(_skey)
         return {
             "status": "active",
@@ -5193,6 +5325,15 @@ async def check_account_status_full(
             "profile": profile,
         }
 
+    except OSError as exc:
+        # Local transport diagnostics can quote an RPC error without receiving one.
+        log.warning("check_account_status_full: transport unavailable (%s)", type(exc).__name__)
+        return {
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Связь с Telegram не подтверждена, состояние ограничений неизвестно.",
+            "display_name": "",
+        }
     except Exception as e:
         from telethon.errors import (
             AuthKeyUnregisteredError,
@@ -5235,6 +5376,7 @@ async def check_account_status_full(
                 "display_name": "",
                 "session_conflict": True,
             }
+        typed_auth_expiry = client is not None and isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError))
         if isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError)) or (
             "AUTH_KEY_UNREGISTERED" in err
             or "key is not registered" in err_low
@@ -5249,6 +5391,7 @@ async def check_account_status_full(
                 "reason": "Ключ сессии отозван Telegram — требуется переавторизация.",
                 "display_name": "",
                 "auth_error": True,
+                "typed_auth_expiry": typed_auth_expiry,
             }
         if isinstance(e, UserDeactivatedBanError) or "USER_DEACTIVATED_BAN" in err:
             log.warning("check_account_status_full: account banned — %s", e)
@@ -6955,7 +7098,7 @@ async def set_channel_photo(
         return ""
     except Exception as e:
         log.warning("set_channel_photo error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__  # у таймаута пустой текст: «» значило бы успех
     finally:
         try:
             await safe_disconnect(client)
@@ -6983,7 +7126,7 @@ async def set_channel_username(
         return ""
     except Exception as e:
         log.exception("set_channel_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__  # у таймаута пустой текст: «» значило бы успех
     finally:
         try:
             await safe_disconnect(client)
@@ -7556,8 +7699,9 @@ async def invite_users_to_channel(
     считал бы его спокойным). max_invites — сколько аккаунту ещё можно
     пригласить сегодня по умному суточному лимиту.
 
-    Возвращает {invited, invited_list, failed, untried, batches, error?,
-    limit_reached?}. `untried` — до кого не дошло: флуд, нет прав, исчерпан
+    Возвращает {invited, already_in, unproven, invited_list, failed, untried, unconfirmed,
+    batches, error?, limit_reached?}. already_in/unproven — см. services/invite_proof. `unconfirmed` — запрос ушёл, ответ потерян: человек
+    мог быть добавлен, поэтому второй раз его не зовут. `untried` — до кого не дошло: флуд, нет прав, исчерпан
     лимит. Их никто не отклонял, в ошибки они не входят — вызывающий отдаёт их
     другому аккаунту или следующему запуску (контракт тот же, что у движков
     services/mass_inviter_engine).
@@ -7573,7 +7717,9 @@ async def invite_users_to_channel(
         UserChannelsTooMuchError,
     )
     from services import flood_engine, session_simulator
+    from services.invite_proof import InviteProof
 
+    proof = InviteProof()
     batch_size = max(1, min(batch_size, 200))
     invited = 0
     # Кого именно пригласили — вызывающий пишет их в журнал приглашений
@@ -7581,6 +7727,7 @@ async def invite_users_to_channel(
     invited_list: list[str] = []
     failed: list[str] = []
     untried: list[str] = []
+    unconfirmed: list[str] = []
     batches_done = 0
     acc_id = (_acc or {}).get("id")
     cap = None if max_invites is None else max(0, int(max_invites))
@@ -7589,8 +7736,9 @@ async def invite_users_to_channel(
     pos = 0          # индекс следующей цели в usernames
 
     def _result(**extra) -> dict:
-        out = {"invited": invited, "invited_list": invited_list,
-               "failed": failed, "untried": untried, "batches": batches_done}
+        out = {"invited": invited, "already_in": 0, "unproven": invited, "invited_list": invited_list,
+               "failed": failed, "untried": untried, "unconfirmed": unconfirmed,
+               "batches": batches_done}
         out.update(extra)
         return out
 
@@ -7625,10 +7773,18 @@ async def invite_users_to_channel(
             flood_retried = False
             while True:
                 try:
+                    sent = False
                     user = await asyncio.wait_for(client.get_entity(uname), timeout=10.0)
-                    await client(InviteToChannelRequest(channel=channel_peer, users=[user]))
-                    invited += 1
-                    invited_list.append(uname)
+                    sent = True
+                    res = await client(InviteToChannelRequest(channel=channel_peer, users=[user]))
+                    if getattr(res, "missing_invitees", None):
+                        # Ответ без исключения ещё не успех: кого Telegram не
+                        # добавил (приватность, Premium), он называет в ответе.
+                        failed.append(f"{uname}: настройки конфиденциальности")
+                    else:
+                        invited += 1
+                        invited_list.append(uname)
+                        proof.accepted([(uname, user)], res)
                 except ChatAdminRequiredError:
                     _stop(pos)
                     return _result(error="Нет прав администратора. Назначьте аккаунт "
@@ -7670,6 +7826,13 @@ async def invite_users_to_channel(
                     failed.append(f"{uname}: слишком много каналов")
                 except asyncio.CancelledError:
                     raise
+                except OSError as e:
+                    # Связь, а не человек. Запрос ушёл, ответа нет — он мог быть
+                    # выполнен: ни «ошибка», ни «не пробовали» про него неправда.
+                    if sent:
+                        unconfirmed.append(uname)
+                    _stop(pos + 1 if sent else pos)
+                    return _result(error=f"Связь с Telegram оборвалась ({type(e).__name__})")
                 except Exception as e:
                     failed.append(f"{uname}: {str(e)[:60]}")
                     await asyncio.sleep(random.uniform(3, 8))
@@ -7691,7 +7854,8 @@ async def invite_users_to_channel(
                 await progress_cb(total, total, invited, len(failed))
             except Exception as e:
                 log.debug("invite_users_to_channel: final progress_cb error: %s", e)
-        return _result()
+        proven = await proof.settle(client, channel_peer, {"ok": invited})
+        return _result(invited=proven["ok"], already_in=proven["already_in"], unproven=proven["unproven"])
 
     except asyncio.CancelledError:
         raise
@@ -10676,7 +10840,7 @@ async def update_account_username(
         if isinstance(e, FloodWaitError):
             return f"FloodWait {e.seconds}с — подождите перед изменением username"
         log.exception("update_account_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__
     finally:
         try:
             await safe_disconnect(client)

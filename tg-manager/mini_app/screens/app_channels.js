@@ -466,7 +466,7 @@ function buildChDetail(d) {
         <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${esc(pinChannelId)}</div></div>
       </div>`:''}
       ${c.added_at?`<div class="row"><div class="row-ico" style="background:var(--bg-yellow-16)">📅</div>
-        <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(c.added_at).toLocaleDateString('ru-RU')}</div></div>
+        <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${dt(c.added_at,'d')}</div></div>
       </div>`:''}
     </div>
 
@@ -494,9 +494,10 @@ function buildChDetail(d) {
 async function pinLastPost(chId) {
   const exactId = typeof chId === 'string' ? chId : Number.isSafeInteger(chId) ? String(chId) : '';
   if (!/^-?[1-9]\d*$/.test(exactId)) return;
-  if (!await askConfirm(`Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`)) return;
   try {
-    const result = await api('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'});
+    const result = await launchWithPreview('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'},
+      `Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`);
+    if (!result) return;
     toast('📌 Закрепление поставлено в очередь');
     tg?.HapticFeedback?.impactOccurred('medium');
     if (result.op_id) pollOpResult(result.op_id, 'Закрепление поста');
@@ -667,6 +668,17 @@ function openBcastPick() {
   { const _tb=document.getElementById('bcastTextB'); if(_tb) _tb.value=''; }
   if (typeof updateBcastAb === 'function') updateBcastAb();
   { const _sg=document.getElementById('bcastSegment'); if(_sg) _sg.value='all'; }
+  // Теги — свои у каждого бота, поэтому пункты пересобираются и при СМЕНЕ
+  // бота, а не только при открытии окна. Обработчик вешается отсюда, а не
+  // при загрузке страницы: имя модульной функции в коде старта означало бы
+  // обращение к ней до загрузки модуля
+  // (tests/test_miniapp_app_modules_load_order.py).
+  const _bsel = document.getElementById('bcastBot');
+  if (_bsel && !_bsel.dataset.tagHook) {
+    _bsel.dataset.tagHook = '1';
+    _bsel.addEventListener('change', () => loadBcastTagOptions());
+  }
+  loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -820,15 +832,30 @@ async function sendBcast() {
   const silent = !!document.getElementById('bcastSilent')?.checked;
   const textB = (document.getElementById('bcastTextB')?.value || '').trim();
   const segment = document.getElementById('bcastSegment')?.value || 'all';
-  const segLabel = {all:'Всем', active_7d:'Активным 7д', active_30d:'Активным 30д'}[segment] || 'Всем';
+  // Подпись берётся из выбранного пункта, а не из своего словаря: словарь не
+  // знал ни «Спящих», ни тегов, и предпросмотр массовой отправки писал «Всем»
+  // над срезом — согласие давалось не на то.
+  const segEl = document.getElementById('bcastSegment');
+  const segLabel = (segEl && segEl.selectedOptions[0]
+    ? segEl.selectedOptions[0].textContent : 'Всем подписчикам').trim();
   const schedMin = parseInt(document.getElementById('bcastSchedule')?.value||'0')||0;
   const schedLabel = document.getElementById('bcastSchedule')?.selectedOptions[0]?.textContent || 'Сейчас';
   // Предпросмотр перед отправкой — защита от случайной рассылки
   const recip = document.getElementById('bcastRecip')?.textContent || '';
+  // Свои поля подписчика подставляются (их пишут сценарии), но у кого поля
+  // нет — место останется пустым, и это надо сказать ДО отправки: раньше
+  // неизвестная подстановка уходила живому человеку буквально, скобками.
+  const _ownTok = [...new Set((text.match(/\{\{(\w+)\}\}/g) || [])
+    .map(t => t.slice(2, -2).toUpperCase()))]
+    .filter(t => !['FIRST_NAME','LAST_NAME','FULL_NAME','USERNAME','BOT_NAME',
+                   'DATE','DATE_SHORT','TIME'].includes(t));
+  const _tokNote = _ownTok.length
+    ? `\n\n🔤 Из полей подписчика: ${_ownTok.map(t=>'{{'+t+'}}').join(', ')} — у кого поля нет, место будет пустым`
+    : '';
   const preview = `${schedMin>0?'Запланировать':'Отправить'} ${textB?'A/B-тест':'рассылку'}?\n\n🕐 ${schedLabel}\n👥 ${segLabel}\n📨 ${recip}\n\n«${text.slice(0,160)}${text.length>160?'…':''}»`
     + (textB?`\n\nВариант Б: «${textB.slice(0,160)}${textB.length>160?'…':''}»\n🧪 Аудитория делится пополам случайно`:'')
     + (buttons.length?`\n\n🔘 Кнопок: ${buttons.length}`:'')
-    + (silent?'\n🔕 Без звука':'');
+    + (silent?'\n🔕 Без звука':'') + _tokNote;
   if (!await askConfirm(preview)) return;
   const btn = document.getElementById('bcastBtn');
   btn.disabled=true; btn.textContent='⏳ Отправка...';
@@ -892,31 +919,15 @@ function renderChBlocks(b) {
 function renderChFilterChips() {
   const box = document.getElementById('chFilterChips');
   if (!box) return;
-  // Счётчики приходят с сервера по ВСЕМ видимым каналам. Пока их нет (первый
-  // кадр), показываем загруженное — но как только приедут, цифра становится
-  // настоящей, а не «сколько успело загрузиться».
-  let by;
-  if (CH_COUNTS) {
-    by = {all:CH_COUNTS.all||0, channel:CH_COUNTS.channel||0, group:CH_COUNTS.group||0,
-          mine:CH_COUNTS.mine||0, foreign:CH_COUNTS.foreign||0};
-  } else {
-    by = {all:CUR_CHANNELS.length, channel:0, group:0, mine:0, foreign:0};
-    CUR_CHANNELS.forEach(c => {
-      if (c.type==='supergroup'||c.type==='group'||c.type==='chat') by.group++; else by.channel++;
-      if (c.role==='owner') by.mine++;
-      else if (c.role==='member') by.foreign++;
-    });
-  }
-  const defs = [['all','Все',by.all], ['mine','👑 Мои',by.mine],
-                ['channel','📡 Каналы',by.channel], ['group','💬 Группы',by.group],
-                ['foreign','👤 Чужие',by.foreign]];
-  // Активный срез показываем всегда, даже если в нём ноль: иначе чип, которым
-  // его снять, исчезает с экрана, и пустой список выглядит как «каналов нет».
-  const vis = defs.filter(([k,,n]) => k==='all' || n>0 || k===CH_FILTER);
+  const by = CH_COUNTS;
+  const defs = [['all','Все'], ['mine','👑 Мои'], ['channel','📡 Каналы'],
+                ['group','💬 Группы'], ['foreign','👤 Чужие']];
+  // Без подтверждённых счётчиков оставляем фильтры доступными, но без цифр.
+  const vis = defs.filter(([k]) => !by || k==='all' || by[k]>0 || k===CH_FILTER);
   if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
   box.style.display='flex';
-  box.innerHTML = vis.map(([k,lbl,n]) =>
-    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
+  box.innerHTML = vis.map(([k,lbl]) =>
+    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl}${Number.isInteger(by?.[k]) && by[k]>=0?' '+by[k]:''}</span>`).join('');
 }
 
 function updateChSelBar() {

@@ -943,6 +943,12 @@ async def count_warmup_candidates(pool: asyncpg.Pool, owner_id: int) -> int:
     return int(n or 0)
 
 
+# Сколько пакетов по `limit` планов заводится за одно нажатие (40 × 500 =
+# 20 000 аккаунтов). Потолок только от бесконечного цикла: каждый пакет — одна
+# транзакция в базе, действий в Telegram здесь нет.
+_BULK_MAX_BATCHES = 40
+
+
 async def create_warmup_plans_bulk(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -951,7 +957,35 @@ async def create_warmup_plans_bulk(
     niche: str = "general",
     limit: int = 500,
 ) -> dict:
-    """Планы для ВСЕХ подходящих аккаунтов владельца разом.
+    """Планы для ВСЕХ подходящих аккаунтов владельца — пакетами по `limit`,
+    пока подходящие не кончатся.
+
+    Раньше за нажатие заводился один пакет, и экран просил «нажмите ещё раз»
+    на каждые следующие 500 аккаунтов. Создание плана — запись в базе, а не
+    действие в Telegram, так что делить работу на нажатия незачем: сам прогрев
+    идёт потом в своём темпе (run_warmup_loop).
+    """
+    total = 0
+    res: dict = {}
+    for _ in range(_BULK_MAX_BATCHES):
+        res = await _create_warmup_plans_batch(
+            pool, owner_id, plan_type=plan_type, profile_type=profile_type,
+            niche=niche, limit=limit)
+        total += int(res.get("started") or 0)
+        if not res.get("left") or not res.get("started"):
+            break
+    return {**res, "started": total}
+
+
+async def _create_warmup_plans_batch(
+    pool: asyncpg.Pool,
+    owner_id: int,
+    plan_type: str = "standard",
+    profile_type: str = "mixed",
+    niche: str = "general",
+    limit: int = 500,
+) -> dict:
+    """Один пакет планов для подходящих аккаунтов владельца.
 
     Подходящий — включён, с сессией, не мёртвый и не в спам-блоке
     (`sql_not_dead`) и ЕЩЁ БЕЗ активного плана. Последнее — главное: кнопка
@@ -964,8 +998,8 @@ async def create_warmup_plans_bulk(
     PermissionError (нет подписки / Ban Weather) до любой записи.
 
     За раз заводится не больше `limit` планов. Если подходящих больше, в ответе
-    `left` — сколько осталось без плана: экран говорит, что нажать ещё раз, а не
-    молча обрезает пакет.
+    `left` — сколько осталось без плана; следующий пакет заводит
+    create_warmup_plans_bulk сам.
     """
     from services import operation_bus
 
@@ -3426,6 +3460,63 @@ def _proxy_safe_batches(rows: list, batch_size: int) -> list[list]:
     return result
 
 
+# Сколько план стоит на паузе, прежде чем движок сам пробует продолжить.
+# FloodWait: пауза Telegram уже записана в cooldown_until аккаунта, здесь —
+# только нижняя граница. Ограничение: сутки и чистый риск-пульс (карантин,
+# QUARANTINE_DAYS) — реабилитация к этому времени либо сняла его, либо нет.
+_AUTO_RESUME_FLOOD_MIN_S = 30 * 60
+_AUTO_RESUME_RESTRICTED_MIN_S = 24 * 3600
+
+
+async def resume_auto_paused_plans(pool: asyncpg.Pool) -> int:
+    """Продолжить прогрев, который движок сам остановил из-за FloodWait или
+    ограничения, когда причины больше нет. → сколько планов продолжено.
+
+    Раньше такой план стоял, пока человек не откроет экран и не нажмёт
+    «Возобновить» — хотя ждать надо было ровно паузу Telegram или снятия
+    ограничения, а оба факта база знает сама. Пауза остаётся (защита
+    аккаунта), убирается только ручной шаг.
+
+    Условия те же, что у ручного «Возобновить» (warmup_status.can_resume):
+    аккаунт включён и в статусе active, его собственная пауза
+    (cooldown_until) истекла, и в риск-пульсе нет свежего ограничения — то же
+    окно, что у гейта карантина (infra_memory._QUARANTINE_WHERE). Бан и пауза
+    человека не трогаются.
+    """
+    try:
+        rows = await pool.fetch(
+            """UPDATE account_warmup_plans wp
+                  SET status='active', pause_reason=NULL, pause_detail=NULL,
+                      paused_at=NULL, pause_notified_at=NULL
+                 FROM tg_accounts a
+                WHERE a.id = wp.account_id
+                  AND wp.status = 'paused'
+                  AND a.is_active = TRUE
+                  AND COALESCE(a.acc_status, 'active') = 'active'
+                  AND (a.cooldown_until IS NULL OR a.cooldown_until < NOW())
+                  AND (
+                       (wp.pause_reason = 'flood'
+                        AND wp.paused_at < NOW() - make_interval(secs => $1))
+                    OR (wp.pause_reason = 'restricted'
+                        AND wp.paused_at < NOW() - make_interval(secs => $2))
+                  )
+                  AND NOT EXISTS (
+                       SELECT 1 FROM restriction_events re
+                        WHERE re.account_id = a.id AND """
+            + infra_memory._QUARANTINE_WHERE.replace("$2", "$3") + """
+                  )
+            RETURNING wp.id, wp.account_id, wp.pause_reason""",
+            float(_AUTO_RESUME_FLOOD_MIN_S), float(_AUTO_RESUME_RESTRICTED_MIN_S),
+            int(infra_memory.QUARANTINE_DAYS))
+    except Exception:
+        log.warning("warmup: автопродолжение планов не удалось", exc_info=True)
+        return 0
+    for r in rows:
+        log.info("warmup: план %s (acc=%s) продолжен сам после паузы «%s»",
+                 r["id"], r["account_id"], r["pause_reason"])
+    return len(rows)
+
+
 async def notify_paused_plans(pool: asyncpg.Pool, bot) -> int:
     """Сообщить владельцу о планах, которые движок остановил САМ.
 
@@ -3465,9 +3556,12 @@ async def notify_paused_plans(pool: asyncpg.Pool, bot) -> int:
         try:
             from database import db as _db
 
+            # FloodWait и ограничение снимаются сами (resume_auto_paused_plans)
+            # — только лента. Бан — в Telegram: нужен другой аккаунт.
             await _db.notify_if_enabled(
                 pool, bot, r["owner_id"], "restriction", text,
-                dedup_key=f"warmup_pause:{r['id']}")
+                dedup_key=f"warmup_pause:{r['id']}",
+                miniapp_feed_only=(r["pause_reason"] != "banned"))
             sent += 1
         except Exception:
             log.debug("warmup: уведомление о паузе не отправлено plan=%s", r["id"])
@@ -3518,7 +3612,13 @@ async def run_warmup_loop(pool: asyncpg.Pool, interval_hours: int = 1, bot=None)
     """
     while True:
         try:
-            # Сначала — рассказать о планах, которые движок остановил сам
+            # Сначала — продолжить планы, у которых пауза Telegram или
+            # ограничение уже прошли: возобновлять руками больше не нужно.
+            try:
+                await resume_auto_paused_plans(pool)
+            except Exception:
+                log.debug("warmup loop: автопродолжение планов не выполнено")
+            # Потом — рассказать о планах, которые движок остановил сам
             # (бан/спам-блок/длинный flood). Раньше это состояние было немым.
             if bot is not None:
                 try:

@@ -22,7 +22,7 @@ def test_api_middleware_catches_all_unhandled():
     assert "except Exception" in body                                # ловим ВСЁ остальное
     # Текст внутренней ошибки живёт в одной константе `_INTERNAL_ERROR`
     # (раньше здесь была дословная строка в каждом из 398 обработчиков).
-    assert "return _err(_INTERNAL_ERROR" in body                     # чистый JSON-500
+    assert "return _owner_reason.response(exc)" in body              # чистый JSON с причиной (A6)
     from services.mini_app_api import _INTERNAL_ERROR
     assert "Внутренняя ошибка сервера" in _INTERNAL_ERROR, (
         "ответ на 500 обязан быть по-русски: владелец английского не читает")

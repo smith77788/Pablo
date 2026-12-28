@@ -152,7 +152,7 @@ def test_step_edit_is_owner_scoped():
 
 def test_step_edit_validates_text():
     body = _update_step()
-    assert "validate_string" in body and "check_sql_suspicious" in body
+    assert "validate_string" in body and "check_sql_suspicious" not in body
     assert "Текст шага не может быть пустым" in body
 
 

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import datetime as _dt
 import json
 import logging
@@ -181,7 +182,7 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
             owner_id, contact_id,
             data.get('stage', 'lead'),
             data.get('deal_value', 0),
-            data.get('currency', 'USD'),
+            data.get('currency') or await _owner_currency(pool, owner_id),
             data.get('next_reminder_at'),
             data.get('next_reminder_text'),
             json.dumps(data.get('custom_fields', {})))
@@ -191,12 +192,16 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
 
 
 async def _owner_currency(pool, owner_id: int) -> str:
+    """Основная валюта владельца; если настройки не прочитались — основная
+    валюта продукта (рубли), а не «USD»: сумма сделки, записанная в сбой,
+    иначе читалась бы в долларах у владельца, который считает в рублях."""
+    from services import owner_currency
     try:
-        from services import owner_currency
-        return (await owner_currency.get_settings(pool, owner_id))['currency'] or 'USD'
+        return (await owner_currency.get_settings(pool, owner_id))['currency'] \
+            or owner_currency.DEFAULT_MAIN
     except Exception:
         log.debug("crm_engine: валюта владельца недоступна", exc_info=True)
-        return 'USD'
+        return owner_currency.DEFAULT_MAIN
 
 
 async def _signal_virtual_layer(pool, owner_id: int, contact_id: str,
@@ -417,13 +422,28 @@ async def pipeline(pool, owner_id: int) -> dict:
     Суммы разложены по валютам (`by_currency`). Складывать рубли с долларами в
     одно число нельзя: получилось бы красивое, но неверное «итого».
     """
-    rows = await pool.fetch(
-        '''SELECT stage, currency, COUNT(*) AS cnt,
-                  COALESCE(SUM(deal_value), 0) AS total_value
-           FROM contact_crm
-           WHERE owner_id = $1
-           GROUP BY stage, currency''',
-        owner_id)
+    # Семь независимых счётчиков читаются разом: по очереди сводка
+    # отвечала 6–13 с на большой базе (журнал медленных ответов прода).
+    (rows, overdue, overdue_now, cold_now, broken, by_bot,
+     wishes) = await asyncio.gather(
+        pool.fetch(
+            '''SELECT stage, currency, COUNT(*) AS cnt,
+                      COALESCE(SUM(deal_value), 0) AS total_value
+               FROM contact_crm
+               WHERE owner_id = $1
+               GROUP BY stage, currency''',
+            owner_id),
+        pool.fetchval(
+            "SELECT COUNT(*) FROM contact_crm "
+            "WHERE owner_id = $1 AND next_reminder_at IS NOT NULL "
+            "AND next_reminder_at <= NOW() + INTERVAL '7 days'",
+            owner_id),
+        count_crm_overdue(pool, owner_id),
+        count_crm_cold(pool, owner_id),
+        _count_promises_broken(pool, owner_id),
+        _won_by_bot(pool, owner_id),
+        _count_wishes(pool, owner_id),
+    )
     acc: dict[str, dict] = {
         key: {'stage': key, 'label': label, 'count': 0, 'by_currency': {}}
         for key, label in STAGE_LABELS.items()
@@ -444,27 +464,22 @@ async def pipeline(pool, owner_id: int) -> dict:
         val = float(r['total_value'] or 0)
         if val:
             item['by_currency'][cur] = item['by_currency'].get(cur, 0.0) + val
-    overdue = await pool.fetchval(
-        "SELECT COUNT(*) FROM contact_crm "
-        "WHERE owner_id = $1 AND next_reminder_at IS NOT NULL "
-        "AND next_reminder_at <= NOW() + INTERVAL '7 days'",
-        owner_id)
     stages = list(acc.values()) + list(unknown.values())
     return {
         'stages': stages,
         'total': sum(s['count'] for s in stages),
         'reminders_7d': int(overdue or 0),
         # Уже просрочено — число для чипа «Просрочено» у «Клиентов».
-        'overdue_now': await count_crm_overdue(pool, owner_id),
+        'overdue_now': overdue_now,
         # Остывают: в работе, без касаний неделю и без будущего напоминания.
-        'cold_now': await count_crm_cold(pool, owner_id),
+        'cold_now': cold_now,
         # Нарушенные обещания: клиентов, у кого срок обещания прошёл, а оно
         # ещё открыто (services/crm_promises). Сбой не роняет сводку.
-        'promises_broken': await _count_promises_broken(pool, owner_id),
+        'promises_broken': broken,
         # Что закрыл бот за 30 дней (services/crm_bot_attribution).
-        'won_by_bot_30d': await _won_by_bot(pool, owner_id),
+        'won_by_bot_30d': by_bot,
         # Ждут товар: просили то, чего нет, и сами попросили сообщить.
-        'wishes_waiting': await _count_wishes(pool, owner_id),
+        'wishes_waiting': wishes,
     }
 
 

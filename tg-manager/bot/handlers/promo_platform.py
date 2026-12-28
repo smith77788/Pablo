@@ -36,7 +36,7 @@ from bot.states import (
     PromoTopCheckFSM,
     PromoTransferFSM,
 )
-from bot.utils.op_helpers import safe_edit, terminal_kb, cancel_kb
+from bot.utils.op_helpers import safe_edit, terminal_kb, cancel_kb, when_y
 from bot.utils.subscription import require_plan
 from database import db
 from services import bot_api
@@ -82,7 +82,7 @@ def _fmt_dt(dt) -> str:
     if dt is None:
         return "—"
     if isinstance(dt, datetime):
-        return dt.strftime("%d.%m.%Y %H:%M")
+        return when_y(dt)
     return str(dt)
 
 

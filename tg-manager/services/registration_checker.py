@@ -834,6 +834,19 @@ async def cache_result(
         )
     except Exception as e:
         log.debug("reg_check_cache insert: %s", e)
+    # Своя строка владельца: `checked_by` в общем кэше перезаписывает последний
+    # проверявший, поэтому история «мои проверки» без этого журнала теряла ровно
+    # самые популярные объекты. Кэш общий, журнал — личный.
+    try:
+        await pool.execute(
+            """INSERT INTO reg_check_views (owner_id, entity_id, entity_type)
+               VALUES ($1, $2, $3)
+               ON CONFLICT (owner_id, entity_id, entity_type)
+               DO UPDATE SET checked_at = now()""",
+            owner_id, result["entity_id"], result["entity_type"],
+        )
+    except Exception as e:
+        log.debug("reg_check_views insert: %s", e)
 
 
 def parse_link(text: str) -> dict[str, str] | None:

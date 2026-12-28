@@ -317,6 +317,11 @@ def _mentioned(products: list[dict], text: str) -> list[dict]:
     return out
 
 
+def mentioned_products(products: list[dict], text: str) -> list[dict]:
+    """Позиции прайса, названные в тексте (для объяснений в тест-чате)."""
+    return _mentioned(products, text)
+
+
 def check_prices(reply: str, persona: dict, products: list[dict],
                  delivery: list[dict] | None = None, promos: list[dict] | None = None,
                  extra: list[int] | None = None, context: str = "") -> list[int]:

@@ -699,3 +699,15 @@ class KnowledgeFSM(StatesGroup):
     """
     waiting_answer = State()
     waiting_export = State()
+
+
+class SellerCheckFSM(StatesGroup):
+    """Проверка продавца пересылкой (bot/handlers/seller_check.py)."""
+
+    waiting = State()
+
+
+class BuyerErrandFSM(StatesGroup):
+    """Поручение покупателя: ждём, что человек ищет (bot/handlers/buyer_errand.py)."""
+
+    waiting = State()

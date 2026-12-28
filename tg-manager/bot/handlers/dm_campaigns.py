@@ -32,6 +32,7 @@ from bot.utils.owner_error import owner_error  # noqa: E402
 from bot.utils.fmt import num_ru  # noqa: E402
 from bot.utils.op_helpers import ask_to_confirm
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -490,7 +491,7 @@ async def cb_dm_target_parsed(
         callback_data=DmCb(action="target_parsed_pick", campaign_id=0),
     )
     for r in runs:
-        started = r["started_at"].strftime("%d.%m %H:%M") if r["started_at"] else "—"
+        started = _at(r["started_at"]) if r["started_at"] else "—"
         label = f"{r['source_ref'][:18]} [{r['parse_type']}] {num_ru(r['total_found'])} чел. {started}"
         kb.button(
             text=label,
@@ -1232,8 +1233,8 @@ async def cb_dm_detail(
     failed = c["fail_count"] or 0
     pct = int(sent * 100 / total) if total > 0 else 0
 
-    started = c["started_at"].strftime("%d.%m %H:%M") if c.get("started_at") else "—"
-    finished = c["finished_at"].strftime("%d.%m %H:%M") if c.get("finished_at") else "—"
+    started = _at(c["started_at"]) if c.get("started_at") else "—"
+    finished = _at(c["finished_at"]) if c.get("finished_at") else "—"
 
     lines = [
         f"<b>📨 {html.escape(c['name'])}</b>\n",
@@ -1368,15 +1369,9 @@ async def cb_dm_delete(
     pool: asyncpg.Pool,
     state: FSMContext,
 ) -> None:
-    await callback.answer("🗑️ Удалено")
-    try:
-        await pool.execute(
-            "DELETE FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
-            callback_data.campaign_id,
-            callback.from_user.id,
-        )
-    except Exception as e:
-        log.warning("cb_dm_delete campaign: %s", e)
+    from services.dm_campaign_delete import answer_text
+    text = await answer_text(pool, callback.from_user.id, callback_data.campaign_id)
+    await callback.answer(text, show_alert=not text.startswith("🗑"))
     await cb_dm_menu(callback, pool, state)
 
 
