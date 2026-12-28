@@ -37,7 +37,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_function, api_routes, miniapp_html  # noqa: E402
+from miniapp_source import api_function, api_routes, miniapp_html, js_function  # noqa: E402
 
 HTML = miniapp_html()
 OBSERVER = (ROOT / "services" / "search_observer.py").read_text(encoding="utf-8")
@@ -45,8 +45,7 @@ HANDLER = api_function("ranking_search_events")
 
 
 def _screen() -> str:
-    i = HTML.index("async function loadRankingSearchEvents(")
-    return HTML[i:HTML.index("function renderRankingChart(", i)]
+    return js_function("loadRankingSearchEvents")
 
 
 def test_the_door_exists():
@@ -79,7 +78,7 @@ def test_the_events_are_paged_with_a_tiebreaker():
     assert "ORDER BY e.confirmed_at DESC, e.id DESC" in HANDLER, (
         "у событий одного прогона confirmed_at совпадает — страницы "
         "перемешаются")
-    assert "moreBtn(RSE_ROWS.length, RSE_TOTAL" in HTML, "кнопки страниц нет"
+    assert "moreBtn(RSE_ROWS.length, RSE_TOTAL" in _screen(), "кнопки страниц нет"
 
 
 def test_the_labels_come_from_the_server():
@@ -107,7 +106,6 @@ def test_an_empty_section_is_an_answer_not_a_void():
 
 def test_the_section_is_on_the_screen_and_loads_with_it():
     assert 'id="rankingEvents"' in HTML, "раздела нет в разметке"
-    i = HTML.index("async function loadRanking() {")
-    body = HTML[i:i + 900]
+    body = js_function("loadRanking")
     assert "loadRankingSearchEvents()" in body, (
         "раздел не грузится при открытии экрана — он пуст всегда")

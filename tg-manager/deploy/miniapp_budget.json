@@ -1,6 +1,6 @@
 {
  "comment": "Бюджет размера мини-аппа по слоям, байты gzip (deploy/scripts/miniapp_layer_budget.py). index_html только уменьшается (--shrink-baseline). Рост модуля — правка его строки в том же коммите; новый модуль — --add, не больше new_module_max. total — потолок суммы слоёв: поднятие потолка модуля сверх него требует явно поднять и total. Первое открытие сторожит tests/test_miniapp_lazy.py отдельно.",
- "index_html": 249660,
+ "index_html": 247363,
  "module_headroom": 1024,
  "new_module_max": 49152,
  "modules": {
@@ -114,7 +114,7 @@
   "screens/proxy_history.js": 3674,
   "screens/quick_replies.js": 3541,
   "screens/quiet_notices.js": 1381,
-  "screens/ranking_history.js": 3053,
+  "screens/ranking_history.js": 5894,
   "screens/resource_actions.js": 6400,
   "screens/resource_activity.js": 4172,
   "screens/resource_farm.js": 11800,
