@@ -21,6 +21,7 @@ from services import bot_api as _bot_api
 from database import db
 from services import broadcaster
 from services import broadcast_segment as bs
+from bot.utils import broadcast_preview as bp
 from bot.utils.op_helpers import safe_answer, when
 
 from bot.utils.op_names import run_status as _run_status  # noqa: E402
@@ -69,8 +70,7 @@ async def cb_compose(
     callback: CallbackQuery, callback_data: BroadcastCb, state: FSMContext
 ) -> None:
     await safe_answer(callback)
-    await state.set_state(Broadcast.waiting_message)
-    await state.update_data(bot_id=callback_data.bot_id)
+    await bp.start_draft(state, Broadcast.waiting_message, {"bot_id": callback_data.bot_id})
     await callback.message.edit_text(
         "✍️ Напишите текст рассылки или отправьте фото с подписью.\n\n"
         "💡 <b>HTML-форматирование:</b>\n"
@@ -147,28 +147,16 @@ async def msg_broadcast_text(
         )
         return
 
-    await state.update_data(text=text, photo_file_id=photo_file_id)
-    await state.set_state(Broadcast.confirming)
-
-    if photo_file_id:
-        preview_header = "📸 <b>Фото + подпись:</b>\n\n"
-    else:
-        preview_header = "📢 <b>Предпросмотр:</b>\n\n"
-
-    segment_label = ""
-    if data.get("segment_lang"):
-        segment_label = f"🎯 Сегмент: <b>{data['segment_lang'].upper()}</b>\n"
-
-    # Escape user text in preview — the text itself may contain HTML special chars
-    # that would break parse_mode="HTML". The broadcast sends the raw text, only the
-    # preview wrapper uses HTML tags.
-    preview_text = html.escape(text)
+    # A delayed safety/count result must not merge old content or a nonce
+    # into a concurrently replaced recipient snapshot.
+    draft = {"text": text, "photo_file_id": photo_file_id}
+    preview_id = await bp.show_preview(state, data, draft, Broadcast.waiting_message)
+    if preview_id is None:
+        return
     await message.answer(
-        f"{preview_header}{preview_text}\n\n"
-        f"{segment_label}"
-        f"Получателей: <b>{count}</b> чел.\nЗапустить?",
+        bp.preview_caption({**data, **draft}, count),
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(data["bot_id"]),
+        reply_markup=broadcast_confirm(data["bot_id"], preview_id),
     )
 
 
@@ -180,7 +168,9 @@ async def cb_confirm(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
 ) -> None:
-    data = await state.get_data()
+    data = await bp.current_preview(callback, callback_data, state)
+    if data is None:
+        return
     text = data.get("text", "")
     photo_file_id = data.get("photo_file_id")
     if not text and not photo_file_id:
@@ -242,7 +232,9 @@ async def cb_test(
     http: aiohttp.ClientSession,
 ) -> None:
 
-    data = await state.get_data()
+    data = await bp.current_preview(callback, callback_data, state)
+    if data is None:
+        return
     text = data.get("text", "")
     photo_file_id = data.get("photo_file_id")
     buttons = data.get("buttons")
@@ -278,6 +270,8 @@ async def cb_test(
 async def cb_add_button(
     callback: CallbackQuery, callback_data: BroadcastCb, state: FSMContext
 ) -> None:
+    if await bp.current_preview(callback, callback_data, state) is None:
+        return
     await safe_answer(callback)
     await state.set_state(Broadcast.waiting_button_text)
     await callback.message.edit_text(
@@ -328,42 +322,25 @@ async def msg_button_url(
     if not ok:
         return await message.answer(bs.LOST)
     btn_text = data.get("pending_btn_text", "Открыть")
-    buttons = data.get("buttons") or []
-    buttons.append({"text": btn_text, "url": url})
-    await state.update_data(buttons=buttons, pending_btn_text=None)
-    await state.set_state(Broadcast.confirming)
-
-    text = data.get("text", "")
-    photo_file_id = data.get("photo_file_id")
-    segment_label = (
-        f"🎯 Сегмент: <b>{data['segment_lang'].upper()}</b>\n"
-        if data.get("segment_lang")
-        else ""
-    )
-    btn_list = "\n".join(f"  • {b['text']} → {b['url']}" for b in buttons)
+    buttons = [*(data.get("buttons") or []), {"text": btn_text, "url": url}]
     count = len(seg) if seg else await db.get_audience_count(pool, data["bot_id"])
-
-    preview_header = (
-        "📸 <b>Фото + подпись:</b>\n\n"
-        if photo_file_id
-        else "📢 <b>Предпросмотр:</b>\n\n"
-    )
-    # Escape user text so HTML special chars don't break parse_mode="HTML"
-    preview_text = html.escape(text)
+    preview_id = await bp.show_preview(
+        state, data, {"buttons": buttons, "pending_btn_text": None}, Broadcast.waiting_button_url)
+    if preview_id is None:
+        return
     await message.answer(
-        f"{preview_header}{preview_text}\n\n"
-        f"🔘 <b>Кнопки:</b>\n{btn_list}\n\n"
-        f"{segment_label}"
-        f"Получателей: <b>{count}</b> чел.\nЗапустить?",
+        bp.preview_caption(data, count, buttons),
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(data["bot_id"]),
+        reply_markup=broadcast_confirm(data["bot_id"], preview_id),
     )
 
 
 @router.callback_query(BroadcastCb.filter(F.action == "cancel"))
-async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_cancel(callback: CallbackQuery, callback_data: BroadcastCb, state: FSMContext) -> None:
+    data = await bp.current_preview(callback, callback_data, state)
+    if data is None:
+        return
     await safe_answer(callback)
-    data = await state.get_data()
     await state.clear()
     bot_id = data.get("bot_id", 0)
     await callback.message.edit_text(
@@ -649,8 +626,7 @@ async def cb_use_template(
         return
 
     await safe_answer(callback)
-    await state.set_state(Broadcast.confirming)
-    await state.update_data(bot_id=callback_data.bot_id, text=template["text"])
+    preview_id = await bp.fresh_preview(state, {"bot_id": callback_data.bot_id, "text": template["text"]})
 
     safe_name = (
         template["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -662,7 +638,7 @@ async def cb_use_template(
         f"👥 Получателей: <b>{total}</b>\n\n"
         "Отправить эту рассылку?",
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(callback_data.bot_id),
+        reply_markup=broadcast_confirm(callback_data.bot_id, preview_id),
     )
 
 
@@ -721,10 +697,9 @@ async def cb_segment_select(
         await callback.answer("Нет пользователей в этом сегменте.", show_alert=True)
         return
     await safe_answer(callback)
-    await state.set_state(Broadcast.waiting_message)
-    await state.update_data(
-        bot_id=callback_data.bot_id, segment_lang=lang, segment_user_ids=user_ids
-    )
+    await bp.start_draft(state, Broadcast.waiting_message, {
+        "bot_id": callback_data.bot_id, "segment_lang": lang, "segment_user_ids": user_ids,
+    })
     await callback.message.edit_text(
         f"🎯 Сегмент: <b>{segment_label}</b> ({len(user_ids)} польз.)\n\n"
         "Напишите сообщение или отправьте фото для этого сегмента:",

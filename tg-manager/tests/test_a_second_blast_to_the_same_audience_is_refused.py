@@ -98,13 +98,12 @@ class _Pool:
 @pytest.fixture
 def stand(monkeypatch):
     """Телеграма нет, рассылка не стартует — смотрим на решение исполнителя."""
-    from database import db
     from services import broadcaster, op_worker
 
     started: list[int] = []
     abandoned: list[int] = []
 
-    async def _create(pool, bot_id, text, total, owner_id, **kw):
+    async def _create(*_args):
         return 4242
 
     def _start(*a, **kw):
@@ -119,7 +118,7 @@ def stand(monkeypatch):
     async def _instant(_s):
         return None
 
-    monkeypatch.setattr(db, "create_broadcast", _create)
+    monkeypatch.setattr(op_worker, "_create_single_broadcast_receipt", _create)
     monkeypatch.setattr(broadcaster, "start", _start)
     monkeypatch.setattr(broadcaster, "abandon_unstarted", _abandon)
     monkeypatch.setattr(broadcaster, "is_running", lambda _i: False)
