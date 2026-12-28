@@ -82,9 +82,6 @@ def test_unresolved_placeholders_warning_lists_the_keys():
     assert "⚠️" in w
 
 
-# ── quick_post.py: оба пути ввода текста подставляют DATE, экран подтверждения предупреждает ──
-
-
 # ── mass_publish.py: оба tpl_prefill-пути + ручной ввод + экран предпросмотра ──
 
 def test_mass_publish_start_prefill_auto_fills_date():
