@@ -350,3 +350,38 @@ async def test_two_repeats_open_nothing(env):
     out = await autodev.run_once(None, None, gh=gh, ask=scripted(REPEAT, REPEAT))
     assert "повтор" in out["skipped"] and not gh.branches
     assert "повтор" in autodev.outcome_message(out)
+
+
+# ── главное требование владельца: изобретения, а не тесты «школьного уровня» ──
+
+INVENTIONS = """## Часть 2. 50 изобретений
+
+### Покупатель
+
+1. **Покупки из любого чата.** Бот показывает предложения продавцов. ⬜
+2. **Проверка продавца.** Вердикт по пересылке.
+   ✅ (`services/seller_check.py`)
+3. **Подарки за Stars.** Реклама в профилях. 💰
+4. **Модель-клиент.** Песочница правок. 🔨 (PR #1084)
+
+## Часть 3. Что дальше
+текст
+"""
+
+
+def test_only_unfinished_inventions_without_money_reach_the_planner():
+    got = autodev.open_inventions(INVENTIONS)
+    assert "Покупки из любого чата" in got and "Модель-клиент" in got
+    assert "Проверка продавца" not in got          # уже в проде
+    assert "Подарки за Stars" not in got           # деньги — решение владельца
+    assert "Часть 3" not in got
+
+
+async def test_planner_sees_owner_requirement_and_open_inventions(env):
+    gh = FakeGitHub(files={"tg-manager/docs/INVENTIONS_50.md": INVENTIONS,
+                           "tg-manager/docs/OWNER_REQUIREMENTS.md": "Главное требование: изобретения"})
+    ask = scripted(PLAN, CHANGE)
+    await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert "Главное требование: изобретения" in ask.calls[0]
+    assert "Покупки из любого чата" in ask.calls[0]
+    assert "изобретения, а не мелкие правки" in autodev.PLAN_SYSTEM

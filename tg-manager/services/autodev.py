@@ -35,6 +35,7 @@ import datetime as _dt
 import html
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -48,9 +49,12 @@ DEFAULT_BASE = "claude/telegram-bot-services-xfAh6"
 
 # Что агент читает о продукте (путь, сколько символов взять).
 _PRODUCT_DOCS = (
+    ("tg-manager/docs/OWNER_REQUIREMENTS.md", 3000),
     ("tg-manager/BACKLOG.md", 14000),
     ("tg-manager/TASK_QUEUE.md", 6000),
 )
+_INVENTIONS_DOC = "tg-manager/docs/INVENTIONS_50.md"
+_INVENTIONS_CHARS = 9000
 _RULES_DOC = ("tg-manager/CLAUDE.md", 9000)
 _MAP_DIRS = ("tg-manager/services/", "tg-manager/bot/handlers/", "tg-manager/mini_app/screens/")
 _MAP_CHARS = 40000
@@ -182,6 +186,27 @@ async def product_signals(pool) -> dict:
     return out
 
 
+_ENTRY_RE = re.compile(r"^\s{0,3}\d{1,2}\.\s+\*\*", re.MULTILINE)
+
+
+def open_inventions(text: str, limit: int = _INVENTIONS_CHARS) -> str:
+    """Изобретения из docs/INVENTIONS_50.md, которые ещё не в проде. ЧИСТАЯ.
+
+    Главное требование владельца (docs/OWNER_REQUIREMENTS.md) — изобретения,
+    а не мелкие правки; агент брал «тесты чистой логики», которые владелец
+    называет работой школьного уровня. Берутся пункты «не начато» и «в работе»;
+    пункты с 💰 ждут решения владельца о деньгах и агенту не отдаются.
+    """
+    starts = [m.start() for m in _ENTRY_RE.finditer(text or "")]
+    out: list[str] = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(text)
+        entry = text[start:end].split("\n## ")[0].split("\n### ")[0].strip()
+        if ("⬜" in entry or "🔨" in entry) and "💰" not in entry:
+            out.append(entry)
+    return "\n\n".join(out)[:limit]
+
+
 def code_map(paths: list[str]) -> str:
     """Карта файлов продукта для выбора задачи. ЧИСТАЯ."""
     chosen = sorted(p for p in paths
@@ -198,9 +223,12 @@ PLAN_SYSTEM = (
     "Ты автономный разработчик продукта Infragram (Telegram-бот, мини-апп и бэкенд на "
     "Python 3.12, aiogram, asyncpg). Ты сам решаешь, что улучшить дальше. Выбери ОДНО "
     "небольшое изменение, которое реально поможет пользователям и которое можно сделать "
-    "правкой до 400 строк с тестом без сети и без базы: сперва починка ошибок, на которые "
-    "жалуются пользователи или которые часто роняют операции, затем пункты из списка "
-    "отложенного, затем небольшие улучшения работающего кода. Не бери то, что уже "
+    "правкой до 400 строк с тестом без сети и без базы. Главное требование владельца — "
+    "изобретения, а не мелкие правки (в данных ниже его слова и список изобретений). "
+    "Порядок: починка ошибок, на которые жалуются пользователи или которые часто роняют "
+    "операции; затем следующий небольшой срез изобретения, которое ещё не в проде и не "
+    "делается в открытых PR; затем пункты из списка отложенного; затем улучшения "
+    "работающего кода. Не бери то, что уже "
     "делается в открытых PR, и то, что агент уже сделал или пробовал (списки ниже), даже "
     "другими словами. Правка точечная: не переписывай модуль целиком и не удаляй его "
     "защиты. Нельзя: проверки CI, хуки, деплой, схема базы, "
@@ -587,6 +615,8 @@ async def _new_task(pool, bot, gh, ask: Ask, cfg: dict, base_sha: str, prs: list
     docs = {}
     for path, limit in _PRODUCT_DOCS:
         docs[path] = (await gh.read_file(path, base_sha) or "")[:limit]
+    docs["Изобретения из списка владельца, которые ещё не в проде"] = open_inventions(
+        await gh.read_file(_INVENTIONS_DOC, base_sha) or "")
     plan = resume_plan(state, _dt.datetime.now(_dt.UTC))
     if plan is None:
         signals = await product_signals(pool)
