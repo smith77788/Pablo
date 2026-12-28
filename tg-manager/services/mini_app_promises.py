@@ -154,6 +154,21 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         broken = [i for i in items if i["broken"]]
         try:
+            # Как мы держим слово: своё обещание со сроком либо закрыто до
+            # срока, либо после. Считается по НАШИМ обещаниям за то же окно,
+            # что показывает список, и по всем строкам, а не по видимым.
+            kept = await pool.fetchrow(
+                "SELECT COUNT(*) FILTER (WHERE updated_at <= due_at) AS in_time, "
+                "       COUNT(*) FILTER (WHERE updated_at > due_at) AS late "
+                "  FROM crm_promises "
+                " WHERE owner_id = $1 AND who = 'us' AND status = 'done' "
+                "   AND due_at IS NOT NULL "
+                f"  AND updated_at > NOW() - INTERVAL '{RECENT_DAYS} days'",
+                int(uid))
+        except Exception:
+            log.exception("promises_list kept uid=%s", uid)
+            kept = None
+        try:
             # Число на кнопке «Сегодня» не зависит от того, сколько строк
             # влезло на экран: его считает база по всем обещаниям владельца.
             today_cnt = int(await pool.fetchval(
@@ -169,6 +184,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "broken_ours": sum(1 for i in broken if i["ours"]),
             "open": sum(1 for i in items if i["status"] in ("open", "check")),
             "today": today_cnt,
+            "kept_in_time": int(kept["in_time"]) if kept else 0,
+            "kept_late": int(kept["late"]) if kept else 0,
             "more": more,
             "show": SHOW,
             "offset": offset,
