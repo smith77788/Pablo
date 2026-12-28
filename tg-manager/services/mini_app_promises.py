@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 SHOW = 50          # столько строк отдаём экрану за раз
 RECENT_DAYS = 30   # закрытые за столько дней — чтобы видеть, что уже сделано
+DEMAND_SHOW = 500  # товаров в списке закупки; сверх того файл честно говорит, сколько ещё
 
 
 def who_is_ours(who: str) -> bool:
@@ -157,5 +158,107 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Обещание не найдено", 404)
         return _json_resp({"ok": True, "status": status})
 
+    async def wishes_list(request):
+        """Желания клиентов по всем клиентам: кто ждёт — первым.
+
+        «Ждёт» — это флаг notify: человек САМ просил сообщить, когда появится.
+        Остальные просто спрашивали, и догонять их нечем — но знать, что
+        спрашивали, владельцу всё равно нужно: это спрос.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        only_waiting = request.query.get("waiting") in ("1", "true", "yes")
+        where = " AND w.notify" if only_waiting else ""
+        try:
+            rows = await pool.fetch(
+                "SELECT w.id, w.item, w.kind, w.want_price, w.notify, w.quote, "
+                "       w.contact_id, c.display_name, c.first_name, c.last_name, c.username "
+                "  FROM crm_wishes w "
+                "  LEFT JOIN unified_contacts c "
+                "    ON c.id = w.contact_id AND c.owner_id = w.owner_id "
+                f" WHERE w.owner_id = $1 AND w.status = 'open'{where} "
+                "  ORDER BY w.notify DESC, w.updated_at DESC "
+                f" LIMIT {SHOW + 1}",
+                int(uid))
+            groups = await crm_promises.wish_groups(pool, int(uid), limit=5)
+        except Exception:
+            log.exception("wishes_list uid=%s", uid)
+            return _err("Не удалось прочитать желания.", 500)
+        items = []
+        for r in rows[:SHOW]:
+            items.append({
+                "id": int(r["id"]),
+                "item": r["item"],
+                "kind": r["kind"],
+                "kind_label": crm_promises.WISH_LABELS.get(r["kind"], "просил"),
+                "want_price": float(r["want_price"]) if r["want_price"] is not None else None,
+                "waiting": bool(r["notify"]),
+                "quote": r["quote"],
+                "contact_id": str(r["contact_id"]) if r["contact_id"] else None,
+                "name": name_of(dict(r)),
+            })
+        return _json_resp({
+            "items": items,
+            "waiting": sum(1 for i in items if i["waiting"]),
+            "groups": groups,
+            "more": len(rows) > SHOW,
+            "show": SHOW,
+        })
+
+    async def wishes_csv(request):
+        """Список закупки: что везти и скольким это обещано.
+
+        Экран показывает 50 строк и пять самых частых товаров — этого хватает
+        глазами, но не хватает, чтобы собрать заказ поставщику. Файл отдаёт
+        весь открытый спрос по товарам, крупный первым.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            rows = await crm_promises.demand_rows(pool, int(uid), limit=DEMAND_SHOW)
+            total = await crm_promises.demand_total(pool, int(uid))
+        except Exception:
+            log.exception("wishes_csv uid=%s", uid)
+            return _err("Не удалось собрать список закупки.", 500)
+        if not rows:
+            return _err("Спроса пока нет: собирать нечего", 404)
+        return web.Response(
+            body=crm_promises.demand_csv(rows, total), content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-demand.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    async def wish_status(request):
+        """Закрыть желание: привезли или больше не ждём. Решает владелец."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            wid = int(request.match_info.get("wish_id") or 0)
+        except (TypeError, ValueError):
+            wid = 0
+        if wid <= 0:
+            return _err("Неверное желание", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        status = str((body or {}).get("status") or "")
+        if status not in ("done", "dropped"):
+            return _err("Такого действия у желания нет", 400)
+        try:
+            ok = await crm_promises.set_wish_status(pool, int(uid), wid, status)
+        except Exception:
+            log.exception("wish_status uid=%s id=%s", uid, wid)
+            return _err("Не удалось изменить желание.", 500)
+        if not ok:
+            # Чужое и несуществующее отвечают одинаково.
+            return _err("Желание не найдено", 404)
+        return _json_resp({"ok": True, "status": status})
+
     app.router.add_get("/api/miniapp/promises", promises_list)
+    app.router.add_get("/api/miniapp/wishes", wishes_list)
+    app.router.add_get("/api/miniapp/wishes.csv", wishes_csv)
+    app.router.add_post("/api/miniapp/wishes/{wish_id}/status", wish_status)
     app.router.add_post("/api/miniapp/promises/{promise_id}/status", promise_status)

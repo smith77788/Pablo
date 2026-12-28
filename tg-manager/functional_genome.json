@@ -10450,7 +10450,8 @@
     "s-promises"
    ],
    "api": [
-    "/api/miniapp/promises"
+    "/api/miniapp/promises",
+    "/api/miniapp/wishes"
    ]
   },
   "tile:Облако": {

@@ -658,6 +658,8 @@ GET /api/miniapp/warmup/{plan_id}/log
 GET /api/miniapp/webhooks/{wh_id}/deliveries
 GET /api/miniapp/widgets
 GET /api/miniapp/widgets/templates
+GET /api/miniapp/wishes
+GET /api/miniapp/wishes.csv
 GET /api/miniapp/workflow/run/{run_id}/log
 GET /api/miniapp/workflow/{wf_id}/status
 GET /api/miniapp/workflows
@@ -1249,6 +1251,8 @@ HEAD /api/miniapp/warmup/{plan_id}/log
 HEAD /api/miniapp/webhooks/{wh_id}/deliveries
 HEAD /api/miniapp/widgets
 HEAD /api/miniapp/widgets/templates
+HEAD /api/miniapp/wishes
+HEAD /api/miniapp/wishes.csv
 HEAD /api/miniapp/workflow/run/{run_id}/log
 HEAD /api/miniapp/workflow/{wf_id}/status
 HEAD /api/miniapp/workflows
@@ -1955,6 +1959,7 @@ POST /api/miniapp/uch/contacts/{contact_id}/crm/pacts/{pact_id}
 POST /api/miniapp/uch/contacts/{contact_id}/crm/promises
 POST /api/miniapp/uch/contacts/{contact_id}/crm/promises/scan
 POST /api/miniapp/uch/contacts/{contact_id}/crm/reminder
+POST /api/miniapp/uch/contacts/{contact_id}/crm/wishes
 POST /api/miniapp/uch/contacts/{contact_id}/favorite
 POST /api/miniapp/uch/contacts/{contact_id}/invite
 POST /api/miniapp/uch/contacts/{contact_id}/media
@@ -2021,6 +2026,7 @@ POST /api/miniapp/widgets/send
 POST /api/miniapp/widgets/{wid}/broadcast
 POST /api/miniapp/widgets/{wid}/delete
 POST /api/miniapp/widgets/{wid}/edit
+POST /api/miniapp/wishes/{wish_id}/status
 POST /api/miniapp/workflow/run/{run_id}/cancel
 POST /api/miniapp/workflow/run/{run_id}/retry
 POST /api/miniapp/workflow/{wf_id}/execute

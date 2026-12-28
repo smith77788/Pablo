@@ -64,6 +64,14 @@ _COUNTERS: tuple[tuple[str, str], ...] = (
                       FROM network_instances WHERE owner_id=$1"""),
     ("growth", """SELECT COUNT(*) AS active FROM growth_goals
                    WHERE owner_id=$1 AND status='active'"""),
+    # Обещания: сколько просрочено и сколько всего ждёт. Просроченное важнее
+    # общего счёта: «12 обещаний» не говорит, горит ли что-нибудь сейчас.
+    # Условие «нарушено» — то же, что у реестра и у карточки «Итогов».
+    ("promises", """SELECT COUNT(*) FILTER (
+                               WHERE status='open' AND due_at IS NOT NULL AND due_at < NOW()
+                           ) AS broken,
+                           COUNT(*) FILTER (WHERE status IN ('open','check')) AS waiting
+                      FROM crm_promises WHERE owner_id=$1"""),
 )
 
 

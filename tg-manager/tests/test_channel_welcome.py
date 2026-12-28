@@ -285,8 +285,8 @@ def test_every_door_opens_the_editor():
 
 
 def test_migration_is_locked_in_the_manifest():
-    assert "schema_v691_channel_welcome.sql" in _read("schema_checksums.txt")
-    assert "CREATE TABLE IF NOT EXISTS channel_welcome" in _read("schema_v691_channel_welcome.sql")
+    assert "schema_v692_channel_welcome.sql" in _read("schema_checksums.txt")
+    assert "CREATE TABLE IF NOT EXISTS channel_welcome" in _read("schema_v692_channel_welcome.sql")
 
 
 def test_telethon_floor_has_the_welcome_methods():
@@ -303,7 +303,7 @@ def test_state_round_trip_on_postgres():
     async def check():
         p = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
         try:
-            for f in sorted(glob.glob(os.path.join(ROOT, "schema_v691_*.sql"))):
+            for f in sorted(glob.glob(os.path.join(ROOT, "schema_v692_*.sql"))):
                 await p.execute(open(f, encoding="utf-8").read())
             await p.execute("DELETE FROM channel_welcome WHERE owner_id=$1", OWNER)
             await cw.save_state(p, OWNER, 111, "Привет")
