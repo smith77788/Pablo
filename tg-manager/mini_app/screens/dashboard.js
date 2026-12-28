@@ -176,6 +176,8 @@ function _udScreens() {
     // Просят то, чего нет: открываем вкладку желаний, а с ждущими — сразу
     // их отбор. Раньше карточка вела в «Клиентов», и владелец искал тех же
     // людей руками по всему списку.
+    // Срок сегодня: открываем обещания сразу с отбором «📅 Сегодня».
+    promises_today: () => (typeof openPromises === 'function') && openPromises('today'),
     wishes: () => (typeof openPromises === 'function') && openPromises('wishes'),
     wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')

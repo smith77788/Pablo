@@ -730,6 +730,39 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: wishes_waiting", exc_info=True)
 
+    async def _blk15(add):
+        # ── Срок сегодня ─────────────────────────────────────────────────────
+        # Нарушенные обещания уже нарушены, до завтрашних есть целый день.
+        # Сегодняшний срок — единственный, на который владелец ещё влияет, и
+        # до сих пор «Итоги» о нём молчали: карточка появлялась ПОСЛЕ того,
+        # как обещание сгорело. День считается в поясе владельца, иначе
+        # вечернее обещание киевлянина попало бы во «вчера».
+        try:
+            import datetime as _dt_today
+
+            from services import crm_promises
+
+            tz = await crm_promises.owner_tz(pool, uid)
+            day_from, day_to = crm_promises.day_bounds(
+                _dt_today.datetime.now(_dt_today.timezone.utc), tz)
+            rows = await _safe_fetch(pool,
+                "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people "
+                "  FROM crm_promises p "
+                "  WHERE p.owner_id=$1 AND p.status='open' "
+                "    AND p.due_at >= $2 AND p.due_at < $3 "
+                "  GROUP BY 1", uid, day_from, day_to)
+            ours = next((r for r in rows or [] if str(r["who"]) == "us"), None)
+            if ours and int(ours["n"] or 0):
+                n, people = int(ours["n"] or 0), int(ours["people"] or 0)
+                add("promises_due_today", "medium",
+                    f"Обещано на сегодня: {n}",
+                    f"Ждёт людей: {people}. Срок ещё не прошёл — это те обещания, "
+                    "которые сегодня ещё можно сдержать.",
+                    n,
+                    {"label": "📅 Открыть сегодняшние", "screen": "promises_today"})
+        except Exception:
+            log.warning("attention: promises_due_today", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -742,7 +775,7 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9, _blk10, _blk11, _blk12, _blk13, _blk14)
+               _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
