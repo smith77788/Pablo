@@ -18,6 +18,25 @@ function _prWhoChip(key, label, on) {
     + 'onclick="promisesWho(\'' + key + '\')">' + label + '</span>';
 }
 
+// Написать клиенту руками: напомнить об обещании или сказать, что товар
+// появился, — это разговор в Telegram, а не действие CRM. Кнопка есть только
+// когда ник и правда есть: кнопка в никуда хуже её отсутствия.
+function _prWrite(nick) {
+  const u = String(nick || '').replace(/^@+/, '');
+  if (!/^[A-Za-z0-9_]{5,32}$/.test(u)) return '';
+  return ' <button class="btn btn-s" onclick="prWrite(\'' + escJs(u) + '\')">Написать</button>';
+}
+
+function prWrite(nick) {
+  const u = String(nick || '').replace(/^@+/, '');
+  if (!/^[A-Za-z0-9_]{5,32}$/.test(u)) { toast('⚠️ Нет ника в Telegram'); return; }
+  const url = 'https://t.me/' + u;
+  try {
+    if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; }
+  } catch (_) { /* старый клиент Telegram: откроем ссылкой */ }
+  window.open(url, '_blank', 'noopener');
+}
+
 function _prRow(p) {
   const days = Number(p.overdue_days);
   const late = p.broken
@@ -47,7 +66,7 @@ function _prRow(p) {
     + '<div class="row-name">' + (p.ours ? '🫱 Мы — ' : '🫲 Клиент — ') + esc(p.name) + '</div>'
     + '<div class="row-val" style="white-space:normal">' + esc(String(p.text || '').slice(0, 200)) + '</div>'
     + basis
-    + '<div class="row-val">' + late + open + acts + '</div>'
+    + '<div class="row-val">' + late + open + _prWrite(p.username) + acts + '</div>'
     + '</div></div>';
 }
 
@@ -156,6 +175,7 @@ function _wshRow(w) {
       + (w.waiting ? '<span style="color:var(--green)">просил сообщить</span>'
                    : '<span style="color:var(--hint)">сообщить не просил</span>')
       + open
+      + _prWrite(w.username)
       + (w.waiting ? ' <button class="btn btn-s" onclick="wishesTell(\'' + escJs(String(w.item || '')) + '\')">📣 Появилось</button>' : '')
       + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'done\')">Привезли</button>'
       + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'dropped\')">Не ждём</button>'
@@ -281,13 +301,22 @@ async function loadPromises() {
           : 'Обещания появляются сами: ИИ читает переписку и вылавливает «пришлём счёт до пятницы» или «оплачу в понедельник». Можно добавить и руками — в карточке клиента.');
       return;
     }
+    // Как мы держим слово. Мера честная ровно настолько, насколько честны
+    // отметки: «сделано» ставит владелец, и экран об этом прямо говорит.
+    const kept = Number(d.kept_in_time) + Number(d.kept_late);
+    const word = kept
+      ? '<div style="margin:0 16px 8px;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:var(--fs-sm)">'
+        + '🤞 Держим слово: ' + num(d.kept_in_time) + ' из ' + num(kept) + ' в срок'
+        + (Number(d.kept_late) ? ', ' + num(d.kept_late) + ' с опозданием' : '')
+        + ' за ' + num(d.recent_days) + ' дн. Считаем по вашим отметкам «Сделано».</div>'
+      : '';
     const head = d.broken
       ? '<div style="margin:0 16px 8px;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:var(--fs-sm)">'
         + '🔥 Просрочено: ' + num(d.broken) + (d.broken_ours ? ', из них наших ' + num(d.broken_ours) : '')
         + '. Клиенту отсюда ничего не уходит: напомнить или снять обещание можете только вы.</div>'
       : '';
     const tail = _prPager(d, 'promisesPage');
-    box.innerHTML = chips + head
+    box.innerHTML = chips + word + head
       + items.map(function (p) { return _prRow(p); }).join('')
       + tail;
   } catch (e) {
