@@ -143,7 +143,8 @@ async function loadDealsBoard() {
     // запроса, даже снятый: забытые сделки — самые старые, а колонка грузится
     // свежими сверху, и отбор по загруженным карточкам показывал бы пустоту
     // рядом с «забытых 7» на той же колонке.
-    _DK = await api('/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0'));
+    _DK = await api('/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0')
+      + '&q=' + encodeURIComponent(_DK_Q));
     _dkRender();
   } catch (e) {
     body.innerHTML = errHtml(errRu(e), 'loadDealsBoard()');
@@ -221,7 +222,17 @@ function _dkMatch(c, isDeal) {
   return hay.indexOf(q) !== -1;
 }
 
-function dkSetQuery(v) { _DK_Q = String(v || ''); _dkRender(); }
+// Поиск спрашивает СЕРВЕР по всей базе, но не на каждую букву: пауза в
+// 400 мс. Загруженные карточки отбираются сразу (_dkMatch) — глазу нужен
+// отклик, — а доску заменяет ответ сервера.
+let _dkQTimer = null;
+
+function dkSetQuery(v) {
+  _DK_Q = String(v || '');
+  _dkRender();
+  if (_dkQTimer) clearTimeout(_dkQTimer);
+  _dkQTimer = setTimeout(function () { _dkQTimer = null; loadDealsBoard(); }, 400);
+}
 
 function dkToggleDue() {
   _DK_DUE = !_DK_DUE;
@@ -280,15 +291,13 @@ function _dkRender() {
       ? '<div style="padding:0 16px 8px"><span class="chip' + (_DK_STALE ? ' on' : '') + '" id="dkStaleChip" ' +
         'role="button" tabindex="0" onclick="dkToggleStale()">⏳ Без движения · ' + num(_dkStaleTotal()) + '</span></div>'
       : '');
-  // Поиск по доске (_dkMatch) фильтрует только ЗАГРУЖЕННЫЕ карточки: при
-  // многих сделках нужный клиент может лежать за пределами первой страницы
-  // колонки, и доска молча покажет «Не подходит под отбор», будто его нет.
-  // Честно предупреждаем и зовём подгрузить глубже — как с «найдено среди
-  // загруженных» в других списках.
+  // Поиск идёт на СЕРВЕР и по всей базе; колонка при этом по-прежнему
+  // показывает первую страницу НАЙДЕННЫХ, поэтому строка зовёт догрузить
+  // остальных — но уже не оправдывается за поиск по загруженному.
   const anyMore = cols.some(function (c) { return c.has_more || c.deals_has_more; });
   const searchNote = (_dkFiltering() && anyMore)
     ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">' +
-      'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.' + '</div>'
+      'Показана первая страница каждой колонки. Поиск при этом идёт по всей базе — нажмите «Показать ещё», чтобы увидеть остальных найденных.' + '</div>'
     : '';
   // Под отбором доска говорит, что в ней сейчас лежит: иначе пропавшие
   // карточки воронки читались бы как «контактов в работе нет».
@@ -488,8 +497,11 @@ async function dkMore(stage) {
   const per = _DK.per_stage || 30;
   try {
     const [d, dd] = await Promise.all([
+      // Добор колонки идёт ПОД ТЕМ ЖЕ поиском: иначе «Показать ещё» выводило
+      // бы из-под отбора, и это читалось бы как «поиск сбился».
       col.has_more ? api('/api/miniapp/crm/board?stage=' + encodeURIComponent(stage) +
-        '&offset=' + col.cards.length + '&limit=' + per) : null,
+        '&offset=' + col.cards.length + '&limit=' + per
+        + '&q=' + encodeURIComponent(_DK_Q)) : null,
       col.deals_has_more ? api('/api/miniapp/crm/deals?stage=' + encodeURIComponent(stage) +
         '&offset=' + (col.deals || []).length + '&limit=' + per) : null,
     ]);

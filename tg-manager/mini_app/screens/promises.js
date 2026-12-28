@@ -102,6 +102,36 @@ function _prPager(d, fn) {
     + (d.more ? '' : ' — это конец списка') + '<div style="margin-top:6px">' + back + fwd + '</div></div>';
 }
 
+// Поиск по обещаниям и желаниям. Спрашивает СЕРВЕР по всем строкам
+// владельца: со страницами по пятьдесят отбор показанного означал бы «нет
+// среди пятидесяти», а владелец помнит «Соколов» или «счёт», а не страницу.
+// Пауза в 400 мс — чтобы на «Соколов» не ушло семь чтений.
+let _PR_Q = '';
+let _PR_QT = null;
+
+function _prQs() {
+  // Запрос всегда в одном и том же месте адреса, даже пустой: путь,
+  // склеенный по условию, нельзя сопоставить с ручкой.
+  return '&q=' + encodeURIComponent(_PR_Q);
+}
+
+function promisesSearch(v) {
+  _PR_Q = String(v || '');
+  _PR_OFF = 0;
+  _WSH_OFF = 0;
+  if (_PR_QT) clearTimeout(_PR_QT);
+  _PR_QT = setTimeout(function () {
+    _PR_QT = null;
+    (_PR_TAB === 'wishes' ? loadWishes() : loadPromises());
+  }, 400);
+}
+
+function _prSearchBox() {
+  return '<div style="padding:0 16px 8px"><input id="prSearch" class="inp" type="search" '
+    + 'placeholder="🔍 Имя, ник или слово из обещания" value="' + esc(_PR_Q) + '" '
+    + 'oninput="promisesSearch(this.value)" style="width:100%"></div>';
+}
+
 function promisesPage(off) {
   _PR_OFF = Math.max(0, Number(off) || 0);
   return loadPromises();
@@ -134,6 +164,7 @@ async function openPromises(tab) {
   _PR_DUE = (tab === 'today');
   _PR_OFF = 0;
   _WSH_OFF = 0;
+  _PR_Q = '';   // отбор живёт одно открытие, как и вкладка
   await (_PR_TAB === 'wishes' ? loadWishes() : loadPromises());
 }
 
@@ -153,6 +184,7 @@ function promisesTab(tab) {
   _PR_TAB = (tab === 'wishes') ? 'wishes' : 'promises';
   _PR_OFF = 0;
   _WSH_OFF = 0;
+  _PR_Q = '';   // другой список — чужой запрос в поле читался бы как отбор
   return (_PR_TAB === 'wishes') ? loadWishes() : loadPromises();
 }
 
@@ -230,9 +262,9 @@ async function loadWishes() {
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api('/api/miniapp/wishes?waiting=' + (_WSH_WAITING ? '1' : '0')
-      + '&offset=' + _WSH_OFF);
+      + '&offset=' + _WSH_OFF + _prQs());
     const items = d.items || [];
-    const chips = _prTabs() + '<div style="padding:0 16px 8px">'
+    const chips = _prTabs() + _prSearchBox() + '<div style="padding:0 16px 8px">'
       + '<span class="chip' + (_WSH_WAITING ? '' : ' on') + '" role="button" tabindex="0" '
       + 'onclick="wishesWaiting(false)">Все</span> '
       + '<span class="chip' + (_WSH_WAITING ? ' on' : '') + '" role="button" tabindex="0" '
@@ -245,6 +277,12 @@ async function loadWishes() {
         + '⬇️ Список закупки (CSV)</button></div>'
       : '';
     if (!items.length) {
+      if (_PR_Q) {
+        box.innerHTML = chips + empty('🔍', 'Ничего не нашлось',
+          'Искали по всем желаниям — ни такого товара, ни такого клиента. Попробуйте часть названия.',
+          {label: 'Очистить поиск', fn: "promisesSearch('')"});
+        return;
+      }
       box.innerHTML = chips + empty('🧾',
         _WSH_WAITING ? 'Сообщить никто не просил' : 'Желаний пока нет',
         _WSH_WAITING
@@ -286,9 +324,9 @@ async function loadPromises() {
     // ручка понимает как «без среза».
     const d = await api('/api/miniapp/promises?who=' + encodeURIComponent(_PR_WHO)
       + '&due=' + (_PR_DUE ? 'today' : 'all')
-      + '&offset=' + _PR_OFF);
+      + '&offset=' + _PR_OFF + _prQs());
     const items = d.items || [];
-    const chips = _prTabs() + '<div style="padding:0 16px 8px">'
+    const chips = _prTabs() + _prSearchBox() + '<div style="padding:0 16px 8px">'
       + _prWhoChip('us', '🫱 Наши', _PR_WHO === 'us') + ' '
       + _prWhoChip('client', '🫲 Клиентов', _PR_WHO === 'client') + ' '
       // Срок сегодня — единственные обещания, которые ещё можно сдержать:
@@ -299,6 +337,14 @@ async function loadPromises() {
     if (!items.length) {
       // Пусто под срезом и пусто вообще — разные вещи, и говорить об этом
       // надо разными словами: иначе «обещаний нет» прозвучит про всех.
+      // Пусто под поиском — не «обещаний нет»: они есть, просто не с этим
+      // словом. Искал сервер по всем строкам, и это надо сказать прямо.
+      if (_PR_Q) {
+        box.innerHTML = chips + empty('🔍', 'Ничего не нашлось',
+          'Искали по всем обещаниям — ни у клиента, ни в тексте этого слова нет. Попробуйте часть имени или ника.',
+          {label: 'Очистить поиск', fn: "promisesSearch('')"});
+        return;
+      }
       box.innerHTML = chips + empty('🤝',
         _PR_DUE ? 'На сегодня сроков нет'
           : (_PR_WHO ? 'В этом срезе обещаний нет' : 'Обещаний пока нет'),

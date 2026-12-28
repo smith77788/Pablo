@@ -151,6 +151,24 @@ async def owner_main_currency(pool, owner_id: int) -> str:
         return owner_currency.DEFAULT_MAIN
 
 
+QUERY_MAX = 64   # длиннее никто не ищет: это уже вставка текста, а не поиск
+
+
+def needle_of(raw: str | None) -> str:
+    """Запрос поиска: без пробелов по краям, без собаки, обрезанный. ЧИСТАЯ.
+
+    В запрос он уходит ПАРАМЕТРОМ: это слова человека, то есть данные.
+    """
+    return str(raw or "").strip().lstrip("@")[:QUERY_MAX]
+
+
+# Поиск по карточке воронки: как человек записан, имя, фамилия, ник, компания.
+# Один кусок на запрос карточек и на счёт по этапу.
+_FIND_CARDS = (" AND (uc.display_name ILIKE $3 OR uc.first_name ILIKE $3 "
+               "      OR uc.last_name ILIKE $3 OR uc.username ILIKE $3 "
+               "      OR uc.company ILIKE $3)")
+
+
 # Отбор «без движения» как кусок WHERE: один на счёт и на карточки, иначе
 # счёт говорил бы про одни сделки, а колонка показывала другие.
 STALE_WHERE = (f"d.stage NOT IN ('won', 'lost') "
@@ -158,7 +176,7 @@ STALE_WHERE = (f"d.stage NOT IN ('won', 'lost') "
 
 
 async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
-                     stale_only: bool = False) -> dict:
+                     stale_only: bool = False, needle: str = "") -> dict:
     """Простые сделки по этапам: счёт, суммы по валютам и первая страница.
 
     ``stale_only`` — отбор «без движения», и он ЧИТАЮЩИЙ. Экран отбирал
@@ -168,6 +186,18 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
     говорили разное. Теперь отбирает база, и забытые идут самыми старыми
     вперёд: спасать надо то, что стоит дольше всех.
     """
+    # Поиск — тоже отбор, и он идёт по ВСЕЙ базе: по названию сделки, по имени
+    # в ней и по заметке. Иначе «не найдено» значило бы «нет среди тридцати
+    # загруженных карточек колонки».
+    find = ""
+    extra: list = []
+    if needle:
+        extra.append(f"%{needle}%")
+        # В обоих запросах значение третье: (владелец, валюта|страница,
+        # запрос). Один и тот же кусок — чтобы счёт и карточки отбирали
+        # одинаково.
+        find = (" AND (d.title ILIKE $3 OR d.contact ILIKE $3 "
+                "      OR d.notes ILIKE $3)")
     sums = await pool.fetch(
         f"""SELECT d.stage, UPPER(COALESCE(d.currency, $2)) AS cur, COUNT(*) AS cnt,
                   COALESCE(SUM(d.value), 0) AS total,
@@ -178,9 +208,9 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
                       WHERE d.stage NOT IN ('won', 'lost')
                         AND d.updated_at < now() - INTERVAL '{STALE_DAYS} days'
                   ) AS stale_cnt
-           FROM crm_deals d WHERE d.owner_id = $1
+           FROM crm_deals d WHERE d.owner_id = $1{find}
            GROUP BY d.stage, UPPER(COALESCE(d.currency, $2))""",
-        owner_id, main_currency,
+        owner_id, main_currency, *extra,
     )
     rows = await pool.fetch(
         f"""SELECT * FROM (
@@ -188,9 +218,9 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
                        ROW_NUMBER() OVER (PARTITION BY d.stage
                                           ORDER BY d.updated_at {'ASC' if stale_only else 'DESC'}, d.id DESC) AS rn
                 FROM crm_deals d
-                WHERE d.owner_id = $1{' AND ' + STALE_WHERE if stale_only else ''}
+                WHERE d.owner_id = $1{' AND ' + STALE_WHERE if stale_only else ''}{find}
             ) t WHERE rn <= $2""",
-        owner_id, per_stage,
+        owner_id, per_stage, *extra,
     )
     out: dict[str, dict] = {}
     for r in sums:
@@ -209,7 +239,7 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
 
 
 async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "RUB",
-                     stale_only: bool = False) -> dict:
+                     stale_only: bool = False, needle: str = "") -> dict:
     """Доска целиком: все стадии и первая страница карточек в каждой.
 
     В колонке два вида карточек: контакт в воронке и простая сделка. Счёт и
@@ -221,21 +251,47 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     # Три независимых чтения идут разом: по очереди доска открывалась 3+ с.
     summary, deals, rows = await asyncio.gather(
         pipeline(pool, owner_id),
-        load_deals(pool, owner_id, per_stage, main_currency, stale_only),
+        load_deals(pool, owner_id, per_stage, main_currency, stale_only, needle),
         pool.fetch(
         f"""SELECT * FROM (
                 SELECT {_CARD_COLUMNS},
                        ROW_NUMBER() OVER (PARTITION BY COALESCE(cc.stage, 'lead')
                                           ORDER BY (cc.next_reminder_at IS NOT NULL AND cc.next_reminder_at <= NOW()) DESC,
                      COALESCE(cc.last_interaction_at, cc.updated_at) DESC NULLS LAST, cc.id DESC) AS rn
+                       , COUNT(*) OVER (PARTITION BY COALESCE(cc.stage, 'lead')) AS stage_total
                 FROM contact_crm cc
                 JOIN unified_contacts uc
                   ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id
-                WHERE cc.owner_id = $1
+                WHERE cc.owner_id = $1{_FIND_CARDS if needle else ''}
             ) t WHERE rn <= $2""",
-        owner_id, per_stage,
+        owner_id, per_stage, *([f"%{needle}%"] if needle else []),
     ))
     by_stage: dict[str, list] = {}
+    # Сколько контактов этапа подходит под поиск — считает БАЗА тем же
+    # запросом (окно по этапу), а не экран по загруженной странице.
+    found: dict[str, int] = {}
+    if needle:
+        for r in rows:
+            found[r["stage"]] = int(dict(r).get("stage_total") or 0)
+    # Деньги колонки под поиском — тоже по найденным: сумма воронки целиком
+    # над тремя найденными карточками была бы красивой и неверной. Валюты не
+    # складываются, суммы идут ПО ВАЛЮТАМ.
+    found_money: dict[str, dict[str, float]] = {}
+    if needle:
+        for r in await pool.fetch(
+            f"""SELECT COALESCE(cc.stage, 'lead') AS stage,
+                       UPPER(COALESCE(cc.currency, $2)) AS cur,
+                       COALESCE(SUM(cc.deal_value), 0) AS total
+                  FROM contact_crm cc
+                  JOIN unified_contacts uc
+                    ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id
+                 WHERE cc.owner_id = $1{_FIND_CARDS}
+                 GROUP BY 1, 2""",
+                owner_id, main_currency, f"%{needle}%"):
+            val = float(r["total"] or 0)
+            if val:
+                cur = found_money.setdefault(r["stage"], {})
+                cur[r["cur"]] = cur.get(r["cur"], 0.0) + val
     # Под отбором «без движения» карточек воронки нет вовсе: срок без движения
     # считается только у сделок, и показывать рядом контакты значило бы выдать
     # их за отобранные. Экран говорит об этом словами, а не прячет молча.
@@ -252,16 +308,19 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     for s in stages:
         cards = by_stage.get(s["stage"], [])
         d = deals.get(s["stage"]) or {"count": 0, "stale_count": 0, "by_currency": {}, "cards": []}
-        money = dict(s.get("by_currency") or {})
+        money = dict(found_money.get(s["stage"], {}) if needle
+                     else (s.get("by_currency") or {}))
         for cur, val in d["by_currency"].items():
             money[cur] = money.get(cur, 0.0) + val
         columns.append({
             "stage": s["stage"],
             "label": s["label"],
-            "count": 0 if stale_only else int(s["count"]),
+            "count": 0 if stale_only else (int(found.get(s["stage"], 0)) if needle
+                                           else int(s["count"])),
             "by_currency": money,
             "cards": cards,
-            "has_more": (not stale_only) and int(s["count"]) > len(cards),
+            "has_more": (not stale_only) and (int(found.get(s["stage"], 0)) if needle
+                                              else int(s["count"])) > len(cards),
             "deals": d["cards"],
             "deal_count": int(d.get("stale_count") or 0) if stale_only else int(d["count"]),
             "deals_has_more": (int(d.get("stale_count") or 0) if stale_only
@@ -271,8 +330,12 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
         })
     return {
         "columns": columns,
-        "total": 0 if stale_only else int(summary.get("total") or 0),
+        "total": 0 if stale_only else (sum(found.values()) if needle
+                                       else int(summary.get("total") or 0)),
         "stale_only": bool(stale_only),
+        # Экран должен знать, что искал СЕРВЕР: иначе он снова начал бы
+        # отбирать загруженные карточки и звать это поиском.
+        "query": needle,
         # Под отбором в шапке стоит число отобранных, а не всех: иначе
         # «сделок 120» над семью карточками выдавало бы отбор за всю доску.
         "deals_total": sum(int(d.get("stale_count") or 0) if stale_only else int(d["count"])
@@ -284,24 +347,34 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     }
 
 
-async def load_column(pool, owner_id: int, stage: str, limit: int, offset: int) -> dict:
-    """Следующая страница одной колонки."""
+async def load_column(pool, owner_id: int, stage: str, limit: int, offset: int,
+                      needle: str = "") -> dict:
+    """Следующая страница одной колонки. Под поиском — страница НАЙДЕННЫХ.
+
+    Без этого «Показать ещё» выводило бы из-под поиска: доска отобрана, а
+    добор приходит какой попало, и владелец читает это как «поиск сбился».
+    """
+    find = ("" if not needle else
+            " AND (uc.display_name ILIKE $5 OR uc.first_name ILIKE $5 "
+            "      OR uc.last_name ILIKE $5 OR uc.username ILIKE $5 "
+            "      OR uc.company ILIKE $5)")
+    extra = [f"%{needle}%"] if needle else []
     rows = await pool.fetch(
         f"""SELECT {_CARD_COLUMNS}
             FROM contact_crm cc
             JOIN unified_contacts uc
               ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id
-            WHERE cc.owner_id = $1 AND COALESCE(cc.stage, 'lead') = $2
+            WHERE cc.owner_id = $1 AND COALESCE(cc.stage, 'lead') = $2{find}
             ORDER BY (cc.next_reminder_at IS NOT NULL AND cc.next_reminder_at <= NOW()) DESC,
                      COALESCE(cc.last_interaction_at, cc.updated_at) DESC NULLS LAST, cc.id DESC
             LIMIT $3 OFFSET $4""",
-        owner_id, stage, limit, offset,
+        owner_id, stage, limit, offset, *extra,
     )
     total = await pool.fetchval(
         "SELECT COUNT(*) FROM contact_crm cc "
         "JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
-        "WHERE cc.owner_id = $1 AND COALESCE(cc.stage, 'lead') = $2",
-        owner_id, stage,
+        f"WHERE cc.owner_id = $1 AND COALESCE(cc.stage, 'lead') = $2{find.replace('$5', '$3')}",
+        owner_id, stage, *extra,
     )
     cards = [card_payload(r) for r in rows]
     return {
@@ -336,7 +409,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 # выглядела бы правдой («там никого»).
                 if stage not in STAGE_LABELS:
                     return _err("Неизвестная стадия сделки", 400)
-                col = await load_column(pool, uid, stage, limit, _list_offset(request))
+                col = await load_column(pool, uid, stage, limit, _list_offset(request),
+                                        needle_of(request.query.get("q")))
                 # Итог и признак продолжения называются здесь, в ответе ручки:
                 # колонка с потолком, которая молчит о нём, выглядела бы всей.
                 return _json_resp({"stage": col["stage"], "cards": col["cards"],
@@ -346,7 +420,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # страницу колонки. Значение приходит всегда и на одном месте.
             stale_only = (request.query.get("stale") or "").strip() in ("1", "true", "yes")
             b = await load_board(pool, uid, limit, await owner_main_currency(pool, uid),
-                                 stale_only)
+                                 stale_only, needle_of(request.query.get("q")))
             # У каждой колонки свой count и has_more (load_board), а у доски —
             # общий итог: контакты в воронке и простые сделки отдельно.
             return _json_resp({"columns": b["columns"], "total": b["total"],
@@ -354,6 +428,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                "reminders_7d": b["reminders_7d"],
                                "per_stage": b["per_stage"],
                                "stale_only": b["stale_only"],
+                               "query": b["query"],
                                "stale_total": b["stale_total"],
                                "currency": b["currency"]})
         except Exception as exc:

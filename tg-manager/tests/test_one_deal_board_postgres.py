@@ -274,3 +274,44 @@ def test_the_stale_filter_finds_deals_the_first_page_never_shows():
     # переставлял бы карточки, а не отбирал.
     s_q = next(c for c in stale["columns"] if c["stage"] == "qualified")
     assert s_q["deals"] == [] and s_q["deal_count"] == 0
+
+
+def test_the_board_search_finds_what_the_first_page_hides():
+    """Поиск по доске идёт по базе: находит и то, что не влезло в колонку.
+
+    Колонка показывает первую страницу. Поиск по ней отвечал «не подходит под
+    отбор» — то есть «такого клиента нет», хотя он есть.
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, contact, notes) "
+            "VALUES($1,'Поставка труб','lead',10,'RUB','Соколов','срочно'),"
+            "      ($1,'Ремонт кровли','lead',20,'RUB','Петров','')," 
+            "      ($2,'Чужие трубы','lead',30,'RUB','Соколов','')", ME, OTHER)
+        by_title = await B.load_board(pool, ME, per_stage=30, main_currency="RUB",
+                                      needle="поставка")
+        by_person = await B.load_board(pool, ME, per_stage=30, main_currency="RUB",
+                                       needle="соколов")
+        by_note = await B.load_board(pool, ME, per_stage=30, main_currency="RUB",
+                                     needle="срочно")
+        none = await B.load_board(pool, ME, per_stage=30, main_currency="RUB",
+                                  needle="таких нет")
+        return by_title, by_person, by_note, none
+
+    by_title, by_person, by_note, none = _run(_with_db(body))
+
+    def deals(board):
+        return sorted(d["title"] for c in board["columns"] for d in c["deals"])
+
+    assert deals(by_title) == ["Поставка труб"], "ищем по названию; чужая сделка в поиск не попадает"
+    assert deals(by_person) == ["Поставка труб"], "ищем и по имени в сделке"
+    assert deals(by_note) == ["Поставка труб"], "и по заметке"
+    assert deals(none) == [] and none["query"] == "таких нет"
+    # Суммы колонки под поиском — по НАЙДЕННОМУ, и по валютам: сумма всей
+    # воронки над тремя найденными карточками была бы красивой и неверной.
+    lead = next(c for c in by_title["columns"] if c["stage"] == "lead")
+    assert lead["by_currency"] == {"RUB": 10.0}
+    assert lead["deal_count"] == 1 and lead["count"] == 0

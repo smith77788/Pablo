@@ -93,10 +93,23 @@ def _offset(request) -> int:
     return max(0, min(value, MAX_OFFSET))
 
 
+QUERY_MAX = 64   # длиннее никто не ищет: это уже вставка текста, а не поиск
+
+
+def _needle(request) -> str:
+    """Запрос поиска из адреса: обрезанный, без пробелов по краям и собаки.
+
+    ЧИСТАЯ по сути. Подставляется он ПАРАМЕТРОМ, а не в текст запроса: это
+    слова человека, то есть данные.
+    """
+    return str(request.query.get("q") or "").strip().lstrip("@")[:QUERY_MAX]
+
+
 PROMISE_EXPORT = 1000  # строк в файле обещаний; сверх того файл говорит, сколько ещё
 
 
-def _filters(only: str | None, due: str | None, day_from, day_to) -> tuple[str, list]:
+def _filters(only: str | None, due: str | None, day_from, day_to,
+             needle: str = "") -> tuple[str, list]:
     """Отбор экрана как кусок WHERE и его значения. ЧИСТАЯ.
 
     Экран и файл обязаны отбирать ОДИНАКОВО: иначе владелец нажимает
@@ -112,6 +125,14 @@ def _filters(only: str | None, due: str | None, day_from, day_to) -> tuple[str, 
         extra.extend([day_from, day_to])
         where += (f" AND p.status = 'open' AND p.due_at >= ${len(extra)} "
                   f"AND p.due_at < ${len(extra) + 1}")
+    # Поиск по человеку и по словам обещания: владелец помнит «Соколов» или
+    # «счёт», а не строку списка. Ищет БАЗА по всем строкам владельца.
+    if needle:
+        extra.append(f"%{needle}%")
+        n = len(extra) + 1
+        where += (f" AND (c.display_name ILIKE ${n} OR c.first_name ILIKE ${n} "
+                  f"      OR c.last_name ILIKE ${n} OR c.username ILIKE ${n} "
+                  f"      OR p.text ILIKE ${n})")
     return where, extra
 
 
@@ -135,7 +156,8 @@ def setup_routes(app: web.Application, pool) -> None:
         offset = _offset(request)
         tz = await crm_promises.owner_tz(pool, int(uid))
         day_from, day_to = crm_promises.day_bounds(now, tz)
-        where, extra = _filters(only, request.query.get("due"), day_from, day_to)
+        needle = _needle(request)
+        where, extra = _filters(only, request.query.get("due"), day_from, day_to, needle)
         args: list = [int(uid), *extra]
         try:
             rows = await pool.fetch(
@@ -206,6 +228,9 @@ def setup_routes(app: web.Application, pool) -> None:
             "offset": offset,
             "next_offset": offset + SHOW if more else None,
             "recent_days": RECENT_DAYS,
+            # Экран должен знать, что искал СЕРВЕР: иначе он снова начал бы
+            # отбирать показанные строки и звать это поиском.
+            "q": needle,
         })
 
     async def promise_status(request):
@@ -257,6 +282,15 @@ def setup_routes(app: web.Application, pool) -> None:
         only_waiting = request.query.get("waiting") in ("1", "true", "yes")
         offset = _offset(request)
         where = " AND w.notify" if only_waiting else ""
+        args: list = [int(uid)]
+        needle = _needle(request)
+        if needle:
+            # Поиск по товару и по человеку: «ищут красные кружки» и «что
+            # просил Соколов» — один и тот же вопрос к одному списку.
+            args.append(f"%{needle}%")
+            where += (" AND (w.item ILIKE $2 OR c.display_name ILIKE $2 "
+                      "      OR c.first_name ILIKE $2 OR c.last_name ILIKE $2 "
+                      "      OR c.username ILIKE $2)")
         try:
             rows = await pool.fetch(
                 "SELECT w.id, w.item, w.kind, w.want_price, w.notify, w.quote, "
@@ -267,7 +301,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f" WHERE w.owner_id = $1 AND w.status = 'open'{where} "
                 "  ORDER BY w.notify DESC, w.updated_at DESC, w.id "
                 f" LIMIT {SHOW + 1} OFFSET {offset}",
-                int(uid))
+                *args)
             groups = await crm_promises.wish_groups(pool, int(uid), limit=5)
         except Exception:
             log.exception("wishes_list uid=%s", uid)
@@ -294,6 +328,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "show": SHOW,
             "offset": offset,
             "next_offset": offset + SHOW if len(rows) > SHOW else None,
+            "q": needle,
         })
 
     async def wishes_csv(request):
@@ -336,7 +371,8 @@ def setup_routes(app: web.Application, pool) -> None:
             tz = await crm_promises.owner_tz(pool, int(uid))
             day_from, day_to = crm_promises.day_bounds(now, tz)
             where, extra = _filters(
-                request.query.get("who"), request.query.get("due"), day_from, day_to)
+                request.query.get("who"), request.query.get("due"), day_from, day_to,
+                _needle(request))
             args: list = [int(uid), *extra]
             rows = await pool.fetch(
                 "SELECT p.id, p.who, p.text, p.due_at, p.status, p.source, "
@@ -352,7 +388,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 f" LIMIT {PROMISE_EXPORT}",
                 *args)
             total = int(await pool.fetchval(
+                # Соединение с контактами нужно и счёту: отбор ищет по имени
+                # клиента, и без соединения запрос просто не выполнится.
                 "SELECT COUNT(*) FROM crm_promises p "
+                "  LEFT JOIN unified_contacts c "
+                "    ON c.id = p.contact_id AND c.owner_id = p.owner_id "
                 f" WHERE p.owner_id = $1{where} "
                 "   AND (p.status IN ('open','check') "
                 f"        OR p.updated_at > NOW() - INTERVAL '{RECENT_DAYS} days')",

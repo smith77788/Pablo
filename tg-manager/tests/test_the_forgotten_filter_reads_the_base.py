@@ -31,8 +31,8 @@ def test_под_отбором_доска_не_подмешивает_ворон
     i = SRC.index("async def load_board(")
     body = SRC[i:SRC.index("async def load_column(")]
     assert "for r in ([] if stale_only else rows):" in body, "у контакта нет срока без движения"
-    assert '"count": 0 if stale_only else int(s["count"]),' in body
-    assert '"has_more": (not stale_only) and int(s["count"]) > len(cards),' in body
+    assert '"count": 0 if stale_only else (' in body
+    assert '"has_more": (not stale_only) and (' in body
     # В шапке под отбором стоит число отобранных, а не всех.
     assert 'int(d.get("stale_count") or 0) if stale_only else int(d["count"])' in body
     assert '"stale_only": bool(stale_only),' in body
