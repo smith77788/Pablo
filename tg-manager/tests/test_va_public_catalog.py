@@ -161,13 +161,53 @@ def test_strict_scene_and_local_selection(case):
 
 
 @pytest.mark.asyncio
-async def test_pg_runner_publish_worker_valid_stale_and_legacy(monkeypatch):
+async def test_render_receipt_throttled_and_logging_failure_is_nonfatal(monkeypatch,caplog):
+    raw=va_catalog.normalize(response())
+    async def load(_pool):return raw
+    monkeypatch.setattr(va_catalog,"_load",load)
+    # Fake only this module's clock, not global asyncio time.
+    tick=[10.0]
+    monkeypatch.setattr(va_catalog,"time",SimpleNamespace(monotonic=lambda:tick[0]),raising=False)
+    monkeypatch.setattr(va_catalog,"_render_receipt_at",None,raising=False)
+    caplog.set_level("INFO",logger=va_catalog.__name__)
+    event="va_public_catalog_rendered version=1 scene_count=1"
+    token=await va_catalog.token_for(None,"analytics")
+    assert await va_catalog.resolve_bytes(None,"v1:"+"a"*64+":analytics") is None
+    assert not caplog.messages.count(event)
+    assert await va_catalog.resolve_bytes(None,token)
+    assert await va_catalog.resolve_bytes(None,token)
+    assert caplog.messages.count(event)==1
+    tick[0]+=301
+    assert await va_catalog.resolve_bytes(None,token)
+    assert caplog.messages.count(event)==2
+    tick[0]+=301
+    def broken_log(*a,**kw):raise RuntimeError("synthetic log failure")
+    monkeypatch.setattr(va_catalog.log,"info",broken_log)
+    assert await va_catalog.resolve_bytes(None,token)
+
+
+@pytest.mark.asyncio
+async def test_commit_receipt_not_emitted_on_write_error(monkeypatch,caplog):
+    class Pool:
+        async def fetchval(self,*a,**kw):return True
+        async def execute(self,*a,**kw):raise RuntimeError("synthetic DB write failure")
+    async def valid():return response()
+    monkeypatch.setattr(va_image,"decide_illustration",valid)
+    caplog.set_level("INFO",logger=va_catalog.__name__)
+    assert not await va_catalog.refresh_due(Pool())
+    assert not any(m.startswith("va_public_catalog_refresh_committed") for m in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_pg_runner_publish_worker_valid_stale_and_legacy(monkeypatch, caplog):
     """Real SQL + actual VA run_once, publish and driver entrypoints; fake external worlds."""
     import asyncpg
     from services import channel_admin as ca, channel_admin_runner as runner
     from services import channel_checkup, operation_bus, va_bot_door, va_control, va_links, va_media, va_references
     from services import op_worker
     from services.op_drivers import broadcast, bot_channel
+    caplog.set_level("INFO", logger=va_catalog.__name__)
+    monkeypatch.setattr(va_catalog,"_render_receipt_at",None,raising=False)
     dsn=os.getenv("INFRAGRAM_TEST_DSN","")
     if not dsn:
         pytest.skip("isolated Postgres DSN required")
@@ -196,6 +236,9 @@ async def test_pg_runner_publish_worker_valid_stale_and_legacy(monkeypatch):
         # Multiple replicas/ticks: atomic claim creates exactly one public batch.
         await asyncio.gather(runner.run_once(pool,None),runner.run_once(pool,None))
         assert len(sent)==1
+        committed="va_public_catalog_refresh_committed version=1 scene_count=4"
+        rendered="va_public_catalog_rendered version=1 scene_count=1"
+        assert caplog.messages.count(committed)==1
         assert await va_catalog.token_for(pool,"analytics")
         captured=[]
         async def submit(pool,owner,kind,params,**kw):
@@ -224,6 +267,7 @@ async def test_pg_runner_publish_worker_valid_stale_and_legacy(monkeypatch):
         monkeypatch.setattr(va_image,"generate_image_bytes",raster)
         assert (await broadcast._exec_mass_publish(pool,None,555,7,captured[0]))["status"]=="done"
         with Image.open(io.BytesIO(delivered[-1][1])) as img:assert img.size==(960,540)
+        assert caplog.messages.count(rendered)==1
         assert len(sent)==1
         old=dict(captured[0]);old.pop("media_catalog_token");old["media_prompt"]=PRIVATE
         assert (await broadcast._exec_mass_publish(pool,None,556,7,old))["status"]=="done"
@@ -241,15 +285,31 @@ async def test_pg_runner_publish_worker_valid_stale_and_legacy(monkeypatch):
         invalid_calls=_fake_gateway(monkeypatch,raw="malformed")
         await runner.run_once(pool,None)
         assert len(invalid_calls)==1 and await va_catalog.token_for(pool,"analytics")==original_token
+        assert caplog.messages.count(committed)==1
+        # A valid response with a retired claim must not emit a success receipt.
+        await pool.execute("UPDATE platform_settings SET updated_at=now()-interval '25 hours' WHERE key=$1",
+                           va_catalog.CLAIM_KEY)
+        async def lost_claim():
+            await pool.execute("UPDATE platform_settings SET updated_at=clock_timestamp()+interval '1 second' WHERE key=$1",
+                               va_catalog.CLAIM_KEY)
+            return response()
+        with monkeypatch.context() as patch:
+            patch.setattr(va_image,"decide_illustration",lost_claim)
+            assert not await va_catalog.refresh_due(pool)
+        assert caplog.messages.count(committed)==1
+        assert await va_catalog.token_for(pool,"analytics")==original_token
         await pool.execute("UPDATE platform_settings SET updated_at=now()-interval '25 hours' WHERE key=$1",
                            va_catalog.CLAIM_KEY)
         quota_calls=_fake_gateway(monkeypatch,quota="quota")
         await runner.run_once(pool,None)
         assert not quota_calls and await va_catalog.token_for(pool,"analytics")
+        assert caplog.messages.count(committed)==1
         await pool.execute("UPDATE platform_settings SET updated_at=now()-interval '8 days' WHERE key=$1",
                            va_catalog.CACHE_KEY)
         assert (await broadcast._exec_mass_publish(pool,None,558,7,captured[0]))["status"]=="done"
         assert delivered[-1][1] is None
+        assert caplog.messages.count(rendered)==1
+        assert PRIVATE not in "\n".join(m for m in caplog.messages if m.startswith("va_public_catalog_"))
         # No cache/quota must not delay or prevent manual VA publication.
         await ca.publish(pool,7,8,POST,"аналитика")
         assert "media_catalog_token" not in captured[-1] and "media_prompt" not in captured[-1]

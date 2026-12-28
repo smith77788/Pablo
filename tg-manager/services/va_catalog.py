@@ -5,7 +5,9 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
 import re
+import time
 from dataclasses import dataclass
 
 W, H = 960, 540
@@ -155,6 +157,17 @@ def select_local(text, *, pillar="", approved_photo=False, approved_reference=Fa
 CLAIM_KEY = "va_public_illustrations_v1_attempt"
 CACHE_KEY = "va_public_illustrations_v1"
 TOKEN = re.compile(r"v1:([0-9a-f]{64}):([a-z]+)\Z")
+log = logging.getLogger(__name__)
+_RENDER_RECEIPT_INTERVAL_S = 300.0
+_render_receipt_at: float | None = None
+
+
+def _receipt(event: str, scene_count: int) -> None:
+    """A receipt cannot fail or change the already completed work."""
+    try:
+        log.info("%s version=1 scene_count=%d", event, scene_count)
+    except Exception:
+        return
 
 
 def normalize(raw):
@@ -196,7 +209,10 @@ async def refresh_due(pool):
             "(SELECT 1 FROM platform_settings WHERE key=$3 AND updated_at=$4) "
             "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
             CACHE_KEY, normalized, CLAIM_KEY, claim)
-        return result == "INSERT 0 1"
+        if result == "INSERT 0 1":
+            _receipt("va_public_catalog_refresh_committed", len(TOPICS))
+            return True
+        return False
     except (InvalidScene, RuntimeError, TimeoutError, OSError, ValueError):
         return False
 
@@ -222,4 +238,13 @@ async def resolve_bytes(pool, token):
     if raw is None or hashlib.sha256(raw.encode("utf-8")).hexdigest() != found[1]:
         return None
     scene = parse_batch(raw)[found[2]]
-    return await asyncio.to_thread(render_scene, scene)
+    data = await asyncio.to_thread(render_scene, scene)
+    if data:
+        # First successful render, then at most one aggregate per five minutes/process.
+        # This is a local render receipt, not delivery or publication.
+        global _render_receipt_at
+        now = time.monotonic()
+        if _render_receipt_at is None or now - _render_receipt_at >= _RENDER_RECEIPT_INTERVAL_S:
+            _render_receipt_at = now
+            _receipt("va_public_catalog_rendered", 1)
+    return data
