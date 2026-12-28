@@ -161,6 +161,16 @@ function alResetFilters() {
   AL_VERDICT=AL_QUERY=document.getElementById('alSearch').value='';
   loadActionLog();
 }
+// Журнал без выгрузки — не журнал: разобраться, почему вчера сорвалась
+// рассылка, листая по двести строк в телефоне, нельзя, а приложить это к
+// разбору с напарником — тем более. Отбор в файле ТОТ ЖЕ, что на экране, и
+// стоит всегда на одном месте запроса, даже пустой.
+function alCsv() {
+  return openTicketLink('/api/miniapp/audit.csv?q=' + encodeURIComponent(AL_QUERY)
+    + '&verdict=' + encodeURIComponent(AL_VERDICT),
+  '✅ Файл журнала открывается…');
+}
+
 function _alVerdictIcon(st) {
   const s = String(st || '');
   if (s === 'ok' || s === 'done' || s === 'success') return '✅';
@@ -198,7 +208,9 @@ function _alRender() {
       ${r.message ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px;white-space:pre-line">${esc(r.message)}</div>` : ''}
     </div>`;
   }).join(''));
-  txt('alMore', _alMoreHtml());
+  txt('alMore', _alMoreHtml()
+    + '<div style="margin:8px 0"><button type="button" class="btn btn-s" style="width:100%" '
+    + 'onclick="alCsv()">⬇️ Журнал файлом (CSV)</button></div>');
 }
 
 function _alMoreHtml() {
