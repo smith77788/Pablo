@@ -47,9 +47,20 @@ def test_ручка_принимает_отбор_и_отдаёт_счёт_за�
     assert '"stale_total": b["stale_total"],' in src
 
 
+def _js_function(name: str) -> str:
+    """Тело функции экрана целиком: от заголовка до закрывающей скобки.
+
+    Окно в N символов тут не годится: проверка «перерисовки больше нет»
+    смотрела бы на кусок, который завтра съедет, и замолчала бы сама (ровно
+    это и стережёт tests/test_no_silently_disabled_guards.py).
+    """
+    i = SCREEN.index("function " + name + "()")
+    j = SCREEN.index("\n}", i)
+    return SCREEN[i:j + 2]
+
+
 def test_экран_перечитывает_доску_а_не_перерисовывает():
-    i = SCREEN.index("function dkToggleStale()")
-    body = SCREEN[i:i + 300]
+    body = _js_function("dkToggleStale")
     assert "return loadDealsBoard();" in body
-    assert "_dkRender();" not in body
+    assert "_dkRender();" not in body, "перерисовка старого ответа — та самая ложь"
     assert "'/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0')" in SCREEN
