@@ -13,6 +13,9 @@ from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
+# Canonical default; configured overrides remain separate from this trusted identity.
+OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+
 # Переопределения ключей из БД (platform_settings) имеют приоритет над env.
 # Позволяет настраивать AI-ключи из UI (без доступа к переменным окружения) —
 # иначе narrative/growth/ai-assistant/SEO-AI не работают без правки env.
@@ -159,7 +162,7 @@ async def refresh_openrouter_models(*, force: bool = False, timeout: float = 10.
     if not force and (fresh or (_OR_LIVE["key"] == key and now - _OR_LIVE["tried"] < _OR_RETRY_S)):
         return list(_OR_LIVE["models"])
     _OR_LIVE["tried"], _OR_LIVE["key"] = now, key
-    base = _env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+    base = _env("OPENROUTER_BASE_URL", OPENROUTER_DEFAULT_BASE_URL).rstrip("/")
     try:
         import aiohttp
         async with aiohttp.ClientSession() as sess:
@@ -239,7 +242,7 @@ def configured_providers() -> list[AiProvider]:
         provider = _provider(
             name="openrouter",
             api_key=openrouter_key,
-            base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            base_url=os.getenv("OPENROUTER_BASE_URL", OPENROUTER_DEFAULT_BASE_URL),
             models=openrouter_models(),
         )
         if provider:

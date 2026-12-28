@@ -12,14 +12,19 @@ import logging
 import os
 
 from services import llm_gate
-from services.ai_providers import configured_providers, extra_params, normalize_models, rank_free_models
+from services.ai_providers import (
+    OPENROUTER_DEFAULT_BASE_URL,
+    configured_providers,
+    extra_params,
+    normalize_models,
+    rank_free_models,
+)
 from services.logger import log_exc_swallow
 from services.spintax_service import SpintaxServiceError
 
 log = logging.getLogger(__name__)
 
 _SPIN_TEMPERATURE = 0.35  # низкая: модель точнее следует тексту, меньше «творчества»
-_AUTO_FREE_BASE = "https://openrouter.ai/api/v1"
 _AUTO_FREE_UNAVAILABLE = (
     "Автоматический запрос не отправлен: нет модели :free на официальном маршруте OpenRouter. "
     "Стоимость других маршрутов не подтверждена."
@@ -145,7 +150,7 @@ async def _free_complete(system: str, user: str, providers: list, *,
             attempts.append((provider, None))
             continue
         if provider.name != "openrouter" or provider.base_url not in (
-            _AUTO_FREE_BASE, _AUTO_FREE_BASE + "/"
+            OPENROUTER_DEFAULT_BASE_URL, OPENROUTER_DEFAULT_BASE_URL + "/"
         ):
             continue
         admitted = _automatic_free_models(models_for(provider))
