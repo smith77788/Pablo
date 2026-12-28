@@ -70,7 +70,7 @@
    "kind": "ai_call",
    "title": "ask_model",
    "call": "chat",
-   "task": "ai_gateway.TASK_ASSISTANT",
+   "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": ""
   },
@@ -343,16 +343,16 @@
    "title": "review",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/sales_replay.py:customer": {
    "kind": "ai_call",
    "title": "customer",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/sales_setup.py:autofill": {
    "kind": "ai_call",
@@ -375,16 +375,16 @@
    "title": "extract_facts",
    "call": "complete",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/semantic_memory.py:extract_facts_via_gateway": {
    "kind": "ai_call",
    "title": "extract_facts_via_gateway",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/shelf_catalog.py:read_shelf": {
    "kind": "ai_call",
@@ -398,6 +398,14 @@
    "kind": "ai_call",
    "title": "_ai_classify_with_providers",
    "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/va_image.py:decide_illustration": {
+   "kind": "ai_call",
+   "title": "decide_illustration",
+   "call": "complete",
    "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": ""
@@ -10415,6 +10423,23 @@
     "/api/miniapp/notary"
    ]
   },
+  "tile:Обещания": {
+   "kind": "catalogue_tile",
+   "section": "sales",
+   "title": "Обещания",
+   "where": "Разделы → Продажи",
+   "purpose": "Кто что обещал и к какому сроку — по всем клиентам сразу: наши обещания и обещания клиентов, просроченные сверху",
+   "entry": "openPromises()",
+   "opener": "openPromises",
+   "depth": 0,
+   "screens": [
+    "s-promises"
+   ],
+   "api": [
+    "/api/miniapp/promises",
+    "/api/miniapp/wishes"
+   ]
+  },
   "tile:Облако": {
    "kind": "catalogue_tile",
    "section": "accounts",
@@ -11155,6 +11180,7 @@
   "openPresencePacks": 1,
   "openProfileSetter": 1,
   "openProfilesHub": 0,
+  "openPromises": 0,
   "openPromo": 1,
   "openProxies": 0,
   "openRanking": 1,

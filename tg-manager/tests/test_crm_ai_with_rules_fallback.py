@@ -124,6 +124,8 @@ def test_background_promises_do_not_mark_privacy_blocked_as_processed(monkeypatc
 def test_sales_review_and_memory_stay_local(monkeypatch):
     from services import sales_qc, semantic_memory
     calls = no_providers(monkeypatch)
+    # Локальный контур (решение владельца 28.12 можно вернуть одной точкой).
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)
     class Pool:
         async def fetch(self, *a):
             return [{'role': 'user', 'text': SENTINEL}]

@@ -172,6 +172,12 @@ function _udScreens() {
     deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
     contacts: () => (typeof openContacts === 'function') && openContacts(),
     growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
+    promises: () => (typeof openPromises === 'function') && openPromises(),
+    // Просят то, чего нет: открываем вкладку желаний, а с ждущими — сразу
+    // их отбор. Раньше карточка вела в «Клиентов», и владелец искал тех же
+    // людей руками по всему списку.
+    wishes: () => (typeof openPromises === 'function') && openPromises('wishes'),
+    wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')
       ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
   };
@@ -226,7 +232,7 @@ function _udRenderAttention(d) {
   // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
   // аккаунта. Внутри групп порядок прежний — по важности.
   const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
-    'promises_ours_overdue', 'promises_theirs_overdue']);
+    'promises_ours_overdue', 'promises_theirs_overdue', 'wishes_waiting']);
   const parts = [[], []];
   _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
   // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы

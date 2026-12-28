@@ -255,7 +255,8 @@ def test_anthropic_key_path_wired():
     assert "from services.ai_keys import PROVIDERS as _AI_PROVIDERS" in admin
     assert '("anthropic", "Anthropic (Claude)", "ai_anthropic_key", "ANTHROPIC_API_KEY")' in keys
     main = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
-    assert '("ANTHROPIC_API_KEY", "ai_anthropic_key")' in main
+    # main.py грузит ключи на старте по той же таблице ai_keys
+    assert "for _pid, _label, _skey, _env_name in _AI_KEY_PROVIDERS:" in main
 
 
 def test_ambient_keyless_flag(monkeypatch):

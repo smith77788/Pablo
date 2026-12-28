@@ -3,7 +3,7 @@
 
 Владелец: «если к посту по смыслу нужно изображение — добавляем, если нет —
 пропускаем». Поэтому:
-  1. decide_illustration() спрашивает текстовую модель (ai_claude.complete):
+  1. decide_illustration() спрашивает текстовую модель (ai_gateway.complete, фон):
      нужна ли посту картинка и какой у неё короткий промпт;
   2. generate_image_bytes() генерирует картинку через первый доступный
      image-способный провайдер (OpenAI Images, затем Gemini/Imagen).
@@ -61,12 +61,15 @@ async def decide_illustration(text: str, pillar: str = "") -> tuple[bool, str]:
     if len(text) < 20:
         return False, ""
     try:
-        from services import ai_claude
-        raw = await ai_claude.complete(
-            _DECIDE_SYS,
+        # Короткое решение «да/нет + промпт» — фоновая задача шлюза: сперва
+        # бесплатные модели, ответ до 300 токенов. Раньше на каждый пост
+        # канала шёл запрос к самой дорогой модели Claude с рассуждениями.
+        from services import ai_gateway
+        raw = await ai_gateway.complete(
             f"Рубрика: {pillar or '—'}\n\nПост:\n{text[:1500]}",
-            timeout=40.0,
-        )
+            system=_DECIDE_SYS, task=ai_gateway.TASK_BACKGROUND,
+            max_tokens=300, temperature=0.3, timeout=40.0,
+        ) or ""
     except Exception:
         log.debug("va_image.decide_illustration: модель недоступна", exc_info=True)
         return False, ""

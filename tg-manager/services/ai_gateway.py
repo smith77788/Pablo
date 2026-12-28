@@ -253,8 +253,21 @@ async def _record(owner_id: Optional[int], task: str, reply: AiReply) -> None:
         log.warning("ai_gateway: учёт расхода не записан (owner=%s): %s", owner_id, exc)
 
 
+async def _paid_background_refusal(task: str, share: str) -> Optional[str]:
+    """Можно ли фону (полосе share) сейчас платить за Claude; None — можно, и
+    запрос уже учтён в дневной доле. Ответ клиенту и помощник доли не имеют."""
+    if task != TASK_BACKGROUND:
+        return None
+    refused = await llm_share.refusal("anthropic", share)
+    if refused:
+        return refused
+    await llm_share.note("anthropic", share)
+    return None
+
+
 async def _try_claude(system: str, history: list[dict], max_tokens: int,
-                      reply: AiReply, timeout: float = 25.0) -> bool:
+                      reply: AiReply, timeout: float = 25.0, *,
+                      task: str = TASK_CUSTOMER, share: str = "") -> bool:
     from services import ai_claude
     if not ai_claude.enabled():
         return False
@@ -262,6 +275,13 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
     model = ai_claude.CHAT_MODEL
     if await llm_gate.blocked_until("anthropic", model):
         reply.errors.append(f"anthropic/{model}{_PAUSED}")
+        return False
+    # Фон в Claude идёт только в запас и в пределах своей дневной доли: до
+    # 27.12.2026 ферма и выжимки, исчерпав бесплатное, без счёта шли в
+    # платную модель и так опустошили счёт.
+    refused = await _paid_background_refusal(task, share)
+    if refused:
+        reply.errors.append(f"anthropic: {refused}")
         return False
     try:
         # Таймаут вызывающего доходит до Claude: раньше здесь всегда стояли
@@ -336,9 +356,10 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
                 client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
                                      timeout=timeout)
                 clients[prov.name] = client
+            extra = ai_providers.extra_params(prov.name, model)
             resp = await client.chat.completions.create(
                 model=model, messages=messages, max_tokens=max_tokens,
-                temperature=temperature)
+                temperature=temperature, **({"extra_body": extra} if extra else {}))
             choice = resp.choices[0]
             text = (choice.message.content or "").strip()
             if not text:
@@ -402,7 +423,8 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
                 messages, task, max_tokens, temperature, prefer_provider,
                 prefer_model, timeout, reply, share)
         if not done and not claude_first:
-            await _try_claude(system, history, max_tokens, reply, timeout)
+            await _try_claude(system, history, max_tokens, reply, timeout,
+                              task=task, share=share)
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
         reply.errors.append(f"шлюз: {type(exc).__name__}: {str(exc)[:140]}")
     reply.latency_ms = int((time.monotonic() - started) * 1000)
@@ -475,49 +497,59 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
     b64 = base64.b64encode(data).decode()
     ask = "Опиши картинку." + (f" Подпись к ней: {hint[:300]}" if hint else "")
     try:
-        from services import ai_claude
-        if ai_claude.enabled():
-            reply.providers.append("anthropic")
-            try:
-                text, usage = await ai_claude.describe_image(
-                    VISION_SYSTEM, b64, mt, ask, timeout=timeout)
-                reply.text, reply.provider, reply.model = text, "anthropic", usage.get("model", "")
-                reply.input_tokens = usage.get("input_tokens", 0)
-                reply.output_tokens = usage.get("output_tokens", 0)
-            except Exception as exc:  # noqa: BLE001 - failover
-                reply.errors.append(f"anthropic: {type(exc).__name__}: {str(exc)[:140]}")
-        if not reply.text:
-            from services import ai_providers
-            msgs = [{"role": "system", "content": VISION_SYSTEM},
-                    {"role": "user", "content": [
-                        {"type": "text", "text": ask},
-                        {"type": "image_url",
-                         "image_url": {"url": f"data:{mt};base64,{b64}"}}]}]
-            for prov in ai_providers.configured_providers():
-                models = [m for m in (prov.models or []) if vision_capable(m)]
-                if not models:
+        # Сперва бесплатные модели со зрением, Claude — в запас и в пределах
+        # дневной доли фона: картинки в чатах флота приходят сами, без
+        # человека, и раньше каждая шла сначала в платную модель.
+        from services import ai_providers
+        msgs = [{"role": "system", "content": VISION_SYSTEM},
+                {"role": "user", "content": [
+                    {"type": "text", "text": ask},
+                    {"type": "image_url",
+                     "image_url": {"url": f"data:{mt};base64,{b64}"}}]}]
+        for prov in ai_providers.configured_providers():
+            models = [m for m in (prov.models or []) if vision_capable(m)]
+            if not models:
+                continue
+            if prov.name not in reply.providers:
+                reply.providers.append(prov.name)
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
+                                 timeout=timeout)
+            for model in models[:2]:
+                if await llm_gate.blocked_until(prov.name, model):
+                    reply.errors.append(f"{prov.name}/{model}{_PAUSED}")
                     continue
-                if prov.name not in reply.providers:
-                    reply.providers.append(prov.name)
-                from openai import AsyncOpenAI
-                client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url,
-                                     timeout=timeout)
-                for model in models[:2]:
-                    try:
-                        resp = await client.chat.completions.create(
-                            model=model, messages=msgs, max_tokens=200, temperature=0.2)
-                        text = (resp.choices[0].message.content or "").strip()
-                    except Exception as exc:  # noqa: BLE001
-                        reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}")
-                        continue
-                    if text:
-                        usage = getattr(resp, "usage", None)
-                        reply.text, reply.provider, reply.model = text, prov.name, model
-                        reply.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-                        reply.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-                        break
-                if reply.text:
+                try:
+                    resp = await client.chat.completions.create(
+                        model=model, messages=msgs, max_tokens=200, temperature=0.2)
+                    text = (resp.choices[0].message.content or "").strip()
+                except Exception as exc:  # noqa: BLE001
+                    await llm_gate.note_limit(prov.name, model, exc)
+                    reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}")
+                    continue
+                if text:
+                    usage = getattr(resp, "usage", None)
+                    reply.text, reply.provider, reply.model = text, prov.name, model
+                    reply.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                    reply.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
                     break
+            if reply.text:
+                break
+        from services import ai_claude
+        if not reply.text and ai_claude.enabled():
+            reply.providers.append("anthropic")
+            refused = await _paid_background_refusal(TASK_BACKGROUND, "")
+            if refused:
+                reply.errors.append(f"anthropic: {refused}")
+            else:
+                try:
+                    text, usage = await ai_claude.describe_image(
+                        VISION_SYSTEM, b64, mt, ask, timeout=timeout)
+                    reply.text, reply.provider, reply.model = text, "anthropic", usage.get("model", "")
+                    reply.input_tokens = usage.get("input_tokens", 0)
+                    reply.output_tokens = usage.get("output_tokens", 0)
+                except Exception as exc:  # noqa: BLE001 - запасного нет
+                    reply.errors.append(f"anthropic: {type(exc).__name__}: {str(exc)[:140]}")
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
         reply.errors.append(f"зрение: {type(exc).__name__}: {str(exc)[:140]}")
     if reply.text:
@@ -542,7 +574,11 @@ def local_model_available() -> bool:
 # правила, и ИИ «перестал понимать диалоги». В тот же день владелец ответил
 # «Пускать ИИ снова»: в CRM («Что сделать дальше», «Перед разговором») и у
 # бота-продавца переписку читают внешние модели (OpenRouter, Groq, Claude).
-# False вернёт оба места в локальный контур (подсказки и ответы по правилам).
+# 28.12.2026 на вопрос о контроле качества продаж и памяти о людях владелец
+# ответил «Уже должны быть открыты»: разбор диалогов продавца (sales_qc,
+# переигровка правки sales_replay, тест-чат sales_why) и память о собеседнике
+# (semantic_memory) тоже читают переписку моделью шлюза.
+# False вернёт все эти места в локальный контур (правила на своём сервере).
 DIALOG_AI_EXTERNAL = True
 
 
