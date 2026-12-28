@@ -104,8 +104,8 @@ def test_loop_and_executor_wired():
     # ход диалога безопасен для сессий и осмыслен
     assert "try_claim_account" in src and "release_accounts" in src
     assert "content_safety" in src
-    # каскад провайдеров: Claude → бесплатный fallback Groq/OpenRouter/Gemini
-    assert "spintax_ai.complete" in src and "configured_providers" in src
+    # Приватная генерация закрыта до безопасного локального пути.
+    assert "private_generation_block_reason()" in src and "внешняя передача запрещена" in src
     assert "async def run(" in src
 
 
@@ -120,18 +120,20 @@ def test_generate_reply_none_without_any_ai(monkeypatch):
     assert out is None
 
 
-def test_generate_reply_uses_groq_fallback(monkeypatch):
-    """Claude выключен, но есть провайдер → генерируем через каскад (spintax_ai)."""
+def test_generate_reply_never_uses_external_fallback(monkeypatch):
+    """Configured external provider does not authorize processing a mixed prompt."""
     import asyncio
     from services import ai_claude, ai_providers, spintax_ai, chat_warmup as cwm
     monkeypatch.setattr(ai_claude, "enabled", lambda: False)
     monkeypatch.setattr(ai_providers, "configured_providers",
                         lambda: [object()])   # непустой, но не «groq» → идём в spintax
+    calls = []
     async def _fake_complete(system, user):
+        calls.append((system, user))
         return "  ага, звучит норм  "
     monkeypatch.setattr(spintax_ai, "complete", _fake_complete)
     out = asyncio.run(cwm.generate_reply("персона", [], None, "болтовня", "seed"))
-    assert out == "ага, звучит норм"   # сгенерировано провайдером + очищено
+    assert out is None and calls == []
 
 
 def test_groq_model_uses_current_production_default():
@@ -142,15 +144,18 @@ def test_groq_model_uses_current_production_default():
     assert 'normalize_models("groq", [GROQ_WARMUP_MODEL]' in src and "async def _groq_complete" in src
 
 
-def test_groq_path_preferred_over_spintax(monkeypatch):
-    """Когда Groq отвечает — используем его (фикс. llama-3.3-70b), spintax не нужен."""
+def test_mixed_path_blocks_groq_and_spintax_but_direct_helper_contract_unchanged(monkeypatch):
+    """No configured remote model is a verified local generator."""
     import asyncio
     from services import ai_claude, spintax_ai, chat_warmup as cwm
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)   # Claude «включён»…
+    calls = []
     async def _claude_fail(system, user, timeout=60.0):
+        calls.append("claude")
         raise RuntimeError("claude down")
     monkeypatch.setattr(ai_claude, "complete", _claude_fail)  # …но падает
     async def _groq_ok(system, user, timeout=45.0):
+        calls.append("groq")
         return "  норм тема, го  ", ""
     # Шов переехал на _groq_complete_detailed: каскаду теперь нужен не только
     # текст, но и ТЕКСТ ОШИБКИ провайдера — иначе «ключ неверный», «квота
@@ -163,9 +168,10 @@ def test_groq_path_preferred_over_spintax(monkeypatch):
         raise AssertionError("spintax не должен вызываться, когда ответил Groq")
     monkeypatch.setattr(spintax_ai, "complete", _spintax_boom)
     out = asyncio.run(cwm.generate_reply("персона", [], None, "темы", "seed"))
-    assert out == "норм тема, го"
+    assert out is None and calls == []
     # Старое имя — по-прежнему рабочая обёртка с прежним контрактом (str|None).
     assert asyncio.run(cwm._groq_complete("s", "u")).strip() == "норм тема, го"
+    assert calls == ["groq"]  # isolated helper only; unreachable from generate_reply
     # И подробная версия отдаёт причину, когда текста нет.
     assert isinstance(
         asyncio.run(cwm.generate_reply_detailed("персона", [], None, "темы", "seed")),
@@ -249,7 +255,8 @@ def test_anthropic_key_path_wired():
     assert "from services.ai_keys import PROVIDERS as _AI_PROVIDERS" in admin
     assert '("anthropic", "Anthropic (Claude)", "ai_anthropic_key", "ANTHROPIC_API_KEY")' in keys
     main = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
-    assert '("ANTHROPIC_API_KEY", "ai_anthropic_key")' in main
+    # main.py грузит ключи на старте по той же таблице ai_keys
+    assert "for _pid, _label, _skey, _env_name in _AI_KEY_PROVIDERS:" in main
 
 
 def test_ambient_keyless_flag(monkeypatch):

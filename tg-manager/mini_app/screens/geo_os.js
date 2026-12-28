@@ -103,16 +103,44 @@ async function goCreate() {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Проект не создан')); }
 }
 
+// Планы для импорта: страница и настоящая кнопка остатка. Раньше бралась одна
+// страница в сотню и печаталась строка «Показано 100 из 134» БЕЗ кнопки:
+// сто первый план нельзя было ни увидеть, ни снять с него модель.
+let GO_PLANS = [];
+let GO_PLANS_TOTAL = null;
+
+function _goPlanRows() {
+  return GO_PLANS.map(r => `<button type="button" class="go-row" onclick="${UI.call('goImportPlan', r.id)}">
+        <span class="go-row-main"><b>${UI.esc(r.name_pattern || 'План №' + r.id)}</b>
+        <span class="go-dim">Создано ${UI.num(r.done_targets || 0)} из ${UI.num(r.total_targets || 0)}</span></span><span class="chev">›</span></button>`).join('');
+}
+
+function _goPlansHtml() {
+  if (!GO_PLANS.length) return UI.empty('Планов Гео-сети пока нет.');
+  return `<p class="go-dim">Проект получит города, ресурсы и результаты плана. Сам план не изменится.</p>
+      <div class="go-list">${_goPlanRows()}</div>
+      ${UI.more({shown: GO_PLANS.length, total: GO_PLANS_TOTAL, fn: 'goImportMore',
+                 allLabel: 'Показаны все планы'})}`;
+}
+
+async function goImportMore() {
+  try {
+    const d = await api('/api/miniapp/global_presence?limit=100&offset=' + GO_PLANS.length);
+    const add = listOf(d, 'plans');
+    const known = new Set(GO_PLANS.map(r => String(r.id)));
+    GO_PLANS = GO_PLANS.concat(add.filter(r => !known.has(String(r.id))));
+    GO_PLANS_TOTAL = add.length ? totalOf(d, GO_PLANS) : GO_PLANS.length;
+    txt('goSheetBody', _goPlansHtml());
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить планы')); }
+}
+
 async function goImport() {
   goSheet('Снять модель с плана', goWait());
   try {
     const d = await api('/api/miniapp/global_presence?limit=100&offset=0');
-    const rows = listOf(d, 'plans'), total = totalOf(d, rows);
-    txt('goSheetBody', rows.length ? `<p class="go-dim">Проект получит города, ресурсы и результаты плана. Сам план не изменится.</p>
-      <div class="go-list">${rows.map(r => `<button type="button" class="go-row" onclick="${UI.call('goImportPlan', r.id)}">
-        <span class="go-row-main"><b>${UI.esc(r.name_pattern || 'План №' + r.id)}</b>
-        <span class="go-dim">Создано ${UI.num(r.done_targets || 0)} из ${UI.num(r.total_targets || 0)}</span></span><span class="chev">›</span></button>`).join('')}</div>
-      ${UI.more({shown: rows.length, total})}` : UI.empty('Планов Гео-сети пока нет.'));
+    GO_PLANS = listOf(d, 'plans');
+    GO_PLANS_TOTAL = totalOf(d, GO_PLANS);
+    txt('goSheetBody', _goPlansHtml());
   } catch (e) { txt('goSheetBody', errHtml(errRu(e, 'Планы не загрузились'), retryCall('goImport'))); }
 }
 

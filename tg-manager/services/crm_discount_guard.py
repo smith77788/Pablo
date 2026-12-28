@@ -14,6 +14,10 @@
 Действующие промокоды владельца — не нарушение. Потолок не задан — правило
 выключено, ничего не придумываем. Никакой автоматической скидки клиенту.
 Без ИИ: регулярка и SQL.
+
+Цена по загрузке (план CRM, М4, первая версия): когда новых сделок за неделю
+заметно больше обычного, скидка не нужна — менеджер видит это до отправки, а
+«Что сделать дальше» не предлагает скидку вовсе. Решает по-прежнему человек.
 """
 from __future__ import annotations
 
@@ -59,3 +63,38 @@ async def limits(pool, owner_id: int) -> tuple[Optional[int], list[int]]:
     ceiling = await pool.fetchval(_CEILING_SQL, int(owner_id))
     promos = [int(r["percent"]) for r in await pool.fetch(_PROMOS_SQL, int(owner_id))]
     return (int(ceiling) if ceiling else None), promos
+
+
+# ── Цена по загрузке ─────────────────────────────────────────────────────────
+# Новые сделки за 7 дней против средней недели за 8 недель до них.
+_LOAD_SQL = ("SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days') AS week, "
+             "COUNT(*) FILTER (WHERE created_at <= NOW() - INTERVAL '7 days') / 8.0 AS usual "
+             "FROM contact_crm WHERE owner_id = $1 AND created_at > NOW() - INTERVAL '63 days'")
+
+
+def busy(week: int, usual: float) -> bool:
+    """Загрузка выше обычной: в полтора раза больше средней недели и не меньше 5.
+    Без истории (меньше 2 сделок в среднюю неделю) правило молчит. ЧИСТАЯ."""
+    return usual >= 2 and week >= 5 and week >= 1.5 * usual
+
+
+def load_warning(text: str, week: int, usual: float, promos: list[int]) -> list[str]:
+    """Замечание менеджеру: скидка в ответе, а заявок и так больше обычного. ЧИСТАЯ."""
+    if not busy(week, usual):
+        return []
+    if not sales_guard.check_discount(text, {"discount_max_percent": 0}, [{"percent": p} for p in promos]):
+        return []
+    return [f"Сейчас заявок больше обычного: {week} за неделю, обычно около {round(usual)}. "
+            "Скидку можно не давать"]
+
+
+def load_prompt_line(week: int, usual: float) -> Optional[str]:
+    if not busy(week, usual):
+        return None
+    return "Заявок сейчас больше обычного: скидку не предлагать, держать цену."
+
+
+async def load(pool, owner_id: int) -> tuple[int, float]:
+    """(новых сделок за 7 дней, средняя неделя за 8 недель до них)."""
+    row = await pool.fetchrow(_LOAD_SQL, int(owner_id))
+    return (int(row["week"] or 0), float(row["usual"] or 0)) if row else (0, 0.0)

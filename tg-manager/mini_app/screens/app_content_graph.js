@@ -101,7 +101,7 @@ function openTgLink(url) {
 
 async function openVaPosts(more) {
   if (!more) { VAP_ROWS = []; push('s-va-posts'); txt('vaPostsCnt',''); }
-  if (!more) txt('vaPostsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!more) txt('vaPostsList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/va/posts?limit=50&offset='+VAP_ROWS.length);
     VAP_ROWS = VAP_ROWS.concat(listOf(d,'posts'));
@@ -154,8 +154,8 @@ async function openGraphOverlapsMore() {
 
 async function openGraph() {
   push('s-graph');
-  txt('graphStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('graphOverlaps','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('graphStats',_spinnerHtml);
+  txt('graphOverlaps',_spinnerHtml);
   try {
     const [st, ov] = await Promise.all([
       api('/api/miniapp/graph'),
@@ -213,8 +213,8 @@ async function openCompliance() {
   push('s-compliance');
   COMP_GROUP = ''; COMP_ROWS = []; COMP_TOTAL = 0;
   document.querySelectorAll('#comp-seg .seg-opt').forEach((o,n)=>o.classList.toggle('on', n===0));
-  txt('complianceStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceStats',_spinnerHtml);
+  txt('complianceList',_spinnerHtml);
   txt('complianceMore','');
   await loadCompliance(false);
 }
@@ -225,7 +225,7 @@ function complianceFilter(group, btn) {
   document.querySelectorAll('#comp-seg .seg-opt').forEach(x=>x.classList.remove('on'));
   if (btn) btn.classList.add('on');
   COMP_ROWS = [];
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceList',_spinnerHtml);
   txt('complianceMore','');
   loadCompliance(false);
 }
@@ -238,7 +238,7 @@ function compGo(group) {
     o.classList.toggle('on', (o.getAttribute('onclick')||'').indexOf(want) === 0);
   });
   COMP_ROWS = [];
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceList',_spinnerHtml);
   txt('complianceMore','');
   loadCompliance(false);
 }
@@ -308,7 +308,7 @@ function compRender() {
 function compShow(i) {
   const r = COMP_ROWS[i];
   if (!r) return;
-  const when = r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : '—';
+  const when = r.created_at ? dt(r.created_at) : '—';
   const lines = [
     opRu(r.op_type),
     'Исход: ' + outRu(r.outcome),
@@ -781,7 +781,7 @@ async function openMeshDetail(meshId, status) {
 
 async function loadMeshDetail(meshId, status) {
   const st = ['pending','sent','error'].includes(status) ? status : '';
-  txt('mdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mdBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/content_mesh/${meshId}`
       + (st ? '?status=' + encodeURIComponent(st) : ''));
@@ -933,7 +933,7 @@ function openMeshTargets(meshId, meshName) {
 
 async function loadMeshTargets() {
   const el = document.getElementById('mt-list');
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const d = await api(`/api/miniapp/content_mesh/${MT_MESH_ID}/targets`);
     const t = d.targets||[];
@@ -1015,7 +1015,7 @@ async function openNarrativeMore() { NARR_OFFSET = NARR_ROWS.length; await openN
 
 async function openNarrative(keep) {
   if (!keep) { NARR_ROWS = []; NARR_OFFSET = 0; push('s-narrative'); }
-  if (!keep) txt('narrativeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('narrativeList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/narrative?limit=30&offset='+NARR_OFFSET);
     const _page = listOf(d,'items');
@@ -1044,7 +1044,7 @@ async function openNarrative(keep) {
 async function openNarrativeDetail(cid, topic) {
   push('s-narrativedetail');
   document.getElementById('narr-name').textContent = topic||'Кампания';
-  txt('narr-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('narr-body', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/narrative/${cid}?limit=50&offset=0`);
     const c = d.campaign;
@@ -1127,7 +1127,7 @@ async function resumeNarrative(cid) {
 async function openNarrativeModal() {
   NC_CHANNELS_SELECTED = new Set();
   txt('nc-selcount', 'Выбрано: 0 каналов');
-  txt('nc-channels', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('nc-channels', _spinnerHtml);
   showModal('mo-narrative');
   try {
     const d = await api('/api/miniapp/channels');
@@ -1216,12 +1216,11 @@ async function launchSelfPromo(id,btn) {
   let msg;
   // Числа здесь — точные, без сокращений num(): «1,0К людям» в подтверждении
   // необратимой рассылки скрывает ровно то, ради чего его показывают.
-  const exact = n => Number(n).toLocaleString('ru-RU');
   if (aud && aud.people) {
-    msg = `Разослать ${exact(aud.will_send)} ${plural(aud.will_send,'человеку','людям','людям')}`
-        + (aud.bots ? `, подписанным на ${exact(aud.bots)} ${plural(aud.bots,'вашего бота','ваших ботов','ваших ботов')}` : '')
+    msg = `Разослать ${exactNum(aud.will_send)} ${plural(aud.will_send,'человеку','людям','людям')}`
+        + (aud.bots ? `, подписанным на ${exactNum(aud.bots)} ${plural(aud.bots,'вашего бота','ваших ботов','ваших ботов')}` : '')
         + '?\n\nСообщение придёт им в личку от имени бота. Отозвать рассылку нельзя.'
-        + (aud.people > aud.cap ? `\n\nВсего подписчиков ${exact(aud.people)}, за один запуск уйдёт не больше ${exact(aud.cap)}.` : '');
+        + (aud.people > aud.cap ? `\n\nВсего подписчиков ${exactNum(aud.people)}, за один запуск уйдёт не больше ${exactNum(aud.cap)}.` : '');
   } else if (aud) {
     msg = 'Подписчиков у ваших ботов сейчас нет — рассылать некому. Всё равно поставить в очередь?';
   } else {
@@ -1231,7 +1230,7 @@ async function launchSelfPromo(id,btn) {
   btn.disabled=true; btn.textContent='…';
   try {
     const r = await api(`/api/miniapp/self_promo/${id}/launch`,{method:'POST'});
-    toast(r.recipients ? `🚀 Рассылка запущена: ${exact(r.recipients)} ${plural(r.recipients,'получатель','получателя','получателей')}`
+    toast(r.recipients ? `🚀 Рассылка запущена: ${exactNum(r.recipients)} ${plural(r.recipients,'получатель','получателя','получателей')}`
                        : '🚀 Рассылка запущена');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
   finally { btn.disabled=false; btn.textContent='▶ Разослать'; }
@@ -1439,7 +1438,7 @@ async function openSemFacts(botId, botName, keep) {
     push('s-semfacts');
     document.getElementById('semfacts-name').textContent = botName + ' — память';
     const qEl = document.getElementById('semQ'); if (qEl) qEl.value = '';
-    txt('semfactsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('semfactsList', _spinnerHtml);
   }
   renderSemSettings(botId);
   const q = ((document.getElementById('semQ')||{}).value || '').trim();
@@ -1504,7 +1503,7 @@ async function openSemPerson(userId, inPlace) {
   SEMP_USER = Number(userId);
   if (!inPlace) {
     push('s-semperson');
-    txt('sempersonBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('sempersonBody', _spinnerHtml);
   }
   try {
     const d = await api(`/api/miniapp/semantic_memory/${botId}/user/${SEMP_USER}?limit=60`);
@@ -1528,7 +1527,7 @@ async function openSemPerson(userId, inPlace) {
     const hist = (d.history||[]).slice().reverse().map(h => `
       <div style="display:flex;justify-content:${h.role==='user'?'flex-start':'flex-end'};margin:4px 0">
         <div style="max-width:85%;padding:7px 10px;border-radius:12px;font-size:var(--fs-md);white-space:pre-wrap;word-break:break-word;background:${h.role==='user'?'var(--bg-input)':'var(--bg-purple-16)'}">
-          ${esc(h.text)}<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${h.role==='user'?'Собеседник':'Бот'} · ${h.created_at?new Date(h.created_at).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</div>
+          ${esc(h.text)}<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${h.role==='user'?'Собеседник':'Бот'} · ${h.created_at?dt(h.created_at, {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</div>
         </div>
       </div>`).join('');
     const shown = (d.history||[]).length, total = Number(d.messages_total||0);
@@ -1675,7 +1674,7 @@ async function openDnaDetail(botId, botName) {
   _dnaBotName = botName || '';
   push('s-dna-detail');
   document.getElementById('dnaDetail-name').textContent = '🧬 ' + botName;
-  txt('dnaDetailBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaDetailBody', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/audience_dna/${botId}/profile`);
     txt('dnaDetailBody', _renderDnaProfile(d));
@@ -1688,7 +1687,7 @@ async function recomputeDna() {
   if (!_dnaDetailBotId) return;
   const btn = document.getElementById('dnaRecomputeBtn');
   btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ Считаю…';
-  txt('dnaDetailBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaDetailBody', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/audience_dna/${_dnaDetailBotId}/compute`, {method:'POST'});
     txt('dnaDetailBody', _renderDnaProfile(d));
@@ -1706,7 +1705,7 @@ async function submitGlobalSearch(){
   const q=(document.getElementById('gsQuery').value||'').trim();
   const el=document.getElementById('gsResults');
   if(!q){ el.innerHTML='<div class="hint" style="padding:12px">Введите запрос</div>'; return; }
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML=_spinnerHtml;
   try{
     const d=await api('/api/miniapp/global_search',{method:'POST',body:JSON.stringify({query:q,limit:30})});
     const rows=d.results||[];
@@ -1769,7 +1768,7 @@ function openFunnelPeople(kind, fid, title, qs) {
 async function loadFunnelPeople(limit) {
   if (!_FPPL) return;
   const cap = Math.max(1, Math.min(Number(limit)||100, 500));
-  txt('fpplBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fpplBody',_spinnerHtml);
   const base = _FPPL.kind === 'auto'
     ? `/api/miniapp/auto_funnel/${_FPPL.fid}/people`
     : `/api/miniapp/funnel/${_FPPL.fid}/people`;
@@ -1817,7 +1816,7 @@ async function openFunnelSteps(fid, fname) {
   push('s-afsteps');
   _AF_CUR = fid;
   document.getElementById('afsteps-name').textContent = fname||'Воронка';
-  txt('afsteps-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('afsteps-body', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/auto_funnel/${fid}`);
     const f = d.funnel;
@@ -1967,7 +1966,7 @@ async function openAutofunnelModal() {
   sel.innerHTML='<option value="">Загрузка…</option>';
   showModal('mo-autofunnel');
   try {
-    const bots = await api('/api/miniapp/bots');
+    const bots = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const list = bots.bots||bots||[];
     sel.innerHTML=list.length?list.map(b=>`<option value="${b.bot_id}">@${esc(b.username||'')} ${esc(b.first_name||'')}</option>`).join(''):'<option value="">Нет ботов</option>';
   } catch(e) { sel.innerHTML='<option value="">Ошибка загрузки</option>'; }

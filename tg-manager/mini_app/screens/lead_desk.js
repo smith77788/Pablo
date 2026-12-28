@@ -71,7 +71,7 @@ async function _ldLoad(view = _ldView) {
 }
 
 function _ldWhen(iso) {
-  try { return new Date(iso).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}); }
+  try { return dt(iso, {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}); }
   catch (_) { return ''; }
 }
 

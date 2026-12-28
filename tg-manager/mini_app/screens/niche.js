@@ -331,14 +331,16 @@ async function nrPresence() {
   const limit = Number(document.getElementById('nrLimit').value) || 12;
   const accs = Number(document.getElementById('nrAccCount').value) || 3;
   const names = {join: 'вступление', comment: 'комментарии', reaction: 'реакции'};
-  if (!await askConfirm(`Запустить присутствие в нише?\n\nЧто делаем: ${actions.map(a => names[a]).join(', ')}.\n`
-      + `Аккаунтов: ${accs}, действий за проход: не больше ${limit}.\n\n`
-      + 'Действия идут от ваших аккаунтов в ЧУЖИХ чатах, с паузами. Ход и остановка — в «Операциях».')) return;
-  _nrSavePresencePrefs(actions, limit, accs);
+  const question = `Запустить присутствие в нише?\n\nЧто делаем: ${actions.map(a => names[a]).join(', ')}.\n`
+      + 'Действия идут от ваших аккаунтов в ЧУЖИХ чатах, с паузами. Ход и остановка — в «Операциях».';
   const btn = document.getElementById('nrPresenceBtn');
   btn.disabled = true;
   try {
-    const d = await api(`/api/miniapp/niche/campaign/${Number(id)}/presence`, {method: 'POST', body: JSON.stringify({actions, limit, acc_count: accs})});
+    const d = await launchWithPreview(`/api/miniapp/niche/campaign/${Number(id)}/presence`,
+      {method: 'POST', body: JSON.stringify({actions, limit, acc_count: accs})}, question);
+    if (!d) return;
+    // Выбор запоминаем только запущенный: отменённый запуск ничего не меняет.
+    _nrSavePresencePrefs(actions, limit, accs);
     tg.HapticFeedback?.notificationOccurred('success');
     toast(`🤝 Запущено: до ${_nrNum(d.targets)} ресурсов за проход`);
   } catch (e) {

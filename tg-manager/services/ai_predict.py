@@ -349,7 +349,8 @@ def _n(status: Optional[str]) -> int:
 
 
 def setup_routes(app, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log as _log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log as _log
 
     async def get_forecast(request):
         uid = _get_uid(request)
@@ -361,9 +362,10 @@ def setup_routes(app, pool) -> None:
             except Exception:  # noqa: BLE001 - устаревший тег не мешает показать прогноз
                 _log.warning("ai forecast refresh_tags uid=%s", uid, exc_info=True)
             return _json_resp(await forecast(pool, uid))
-        except Exception:
+        except Exception as exc:
             _log.exception("ai forecast uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Прогноз не посчитан.")
 
     async def post_tag(request):
         uid = _get_uid(request)
@@ -379,9 +381,10 @@ def setup_routes(app, pool) -> None:
             if out.get("error"):
                 return _err(out["error"], 400)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             _log.exception("ai forecast tag uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Прогноз по тегу не посчитан.")
 
     app.router.add_get("/api/miniapp/ai/forecast", get_forecast)
     app.router.add_post("/api/miniapp/ai/forecast/tag", post_tag)

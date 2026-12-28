@@ -2910,6 +2910,7 @@ async def release_accounts(acc_ids: list[int]) -> None:
                 watched[aid] = _quick_health_release_waiters.pop(aid)
             confirmed_freed.append(aid)
             _op_shares.pop(aid, None)
+            _listener_shares.discard(aid)
             for locked_acc_ids in _operation_account_locks.values():
                 locked_acc_ids.discard(aid)
         _guard_daily_admission_during_release_locked(confirmed_freed)
@@ -3358,6 +3359,62 @@ async def try_claim_account(acc_id: int) -> bool:
     """
     claimed = await try_claim_accounts([int(acc_id)])
     return bool(claimed)
+
+
+# Аккаунты, которые слушатель входящих держит ДОЛЕЙ (режим совместной работы).
+# Слушатель держит сессию часами; пока он держал её исключительно, ни одна
+# операция владельца не получала аккаунт (операция #2794: «Не допущены к
+# проверке: 31 из 32», ферма: 74 отказа за прогон). Долей он держит то же
+# общее подключение (services/shared_sessions), а операции присоединяются к
+# аккаунту, как к аккаунту другой операции: аренда в БД одна на процесс.
+_listener_shares: set[int] = set()
+
+
+async def claim_listener_share(acc_id: int, owner_id: "int | None" = None) -> bool:
+    """Взять аккаунт под слушатель входящих. True — взят.
+
+    В режиме совместной работы слушатель — совладелец: присоединяется к
+    аккаунту, который держат операции, а взятый свободным аккаунт сразу
+    отдаёт операциям в общее пользование. Без режима — исключительный захват,
+    как раньше. Отпускать через release_listener_share.
+    """
+    aid = int(acc_id)
+    shared = shared_ops_mode(owner_id)
+    if shared:
+        async with _accounts_lock:
+            if aid in _listener_shares:
+                return True
+            if (aid in _accounts_in_use and aid not in _daily_provisional_leases
+                    and 0 < _op_shares.get(aid, 0) < _MAX_SHARED_OPS):
+                _op_shares[aid] += 1
+                _listener_shares.add(aid)
+                return True
+    if not await try_claim_account(aid):
+        return False
+    if shared:
+        async with _accounts_lock:
+            if (aid in _accounts_in_use and aid not in _daily_provisional_leases
+                    and _op_shares.get(aid, 0) == 0):
+                _op_shares[aid] = 1
+                _listener_shares.add(aid)
+    return True
+
+
+async def release_listener_share(acc_id: int) -> None:
+    """Отпустить аккаунт слушателя: долю — с сохранением аренды для операций."""
+    aid = int(acc_id)
+    freed: list[int] = []
+    async with _accounts_lock:
+        shared = aid in _listener_shares
+        if shared:
+            _listener_shares.discard(aid)
+            if _drop_share_locked(aid):
+                freed.append(aid)
+            _guard_daily_admission_during_release_locked(freed)
+    if not shared:
+        await release_accounts([aid])
+        return
+    await _finish_daily_guarded_release(freed)
 
 
 async def claim_account_for_op(op_id: int, acc_id: int) -> bool:
@@ -6121,6 +6178,7 @@ async def shutdown(
         held = _abandon_provisionals_and_drain_confirmed_locked()
         _operation_account_locks.clear()
         _op_shares.clear()
+        _listener_shares.clear()
         _guard_daily_admission_during_release_locked(held)
     if held:
         await _finish_daily_guarded_release(held)
@@ -8909,10 +8967,17 @@ async def _restart_broadcasts(pool: asyncpg.Pool, wanted: set) -> None:
         started += 1
 
 
+def nb_bot_target(bot_id, username=None) -> str:
+    """Подпись бота в журнале сетевой рассылки: «@имя», иначе «Бот #id»."""
+    u = str(username or "").strip().lstrip("@")
+    return f"@{u}" if u else f"Бот #{int(bot_id)}"
+
+
 async def _nb_launch(
     pool: asyncpg.Pool, op_id: int, owner_id: int, bot_id: int, token: str,
     text: str, ids: list, buttons, *, subset: bool, order: int,
     params: dict, launched_bc_ids: list, already: set, deferred: list,
+    username: "str | None" = None,
 ) -> bool:
     """Завести и запустить рассылку одного бота сетевой рассылки.
 
@@ -8932,6 +8997,9 @@ async def _nb_launch(
     from services import broadcaster
 
     bot_id = int(bot_id)
+    # Журнал целей: одна строка на бота — вкладка «Цели» видит, по каким ботам
+    # рассылка пошла и по каким нет. Шаг — порядковый номер запуска.
+    _target = nb_bot_target(bot_id, username)
     if bot_id in already:
         await _safe_execute(
             pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
@@ -8950,6 +9018,11 @@ async def _nb_launch(
             op_id, bot_id,
         )
         deferred.append(bot_id)
+        await _journal_error(
+            pool, op_id, order + 1, _target,
+            "рассылка не заведена: база не создала строку рассылки",
+            log_ctx=f"[nb_journal op={op_id} bot={bot_id}]", where="network_broadcast",
+        )
         return False
 
     # ОТМЕТКА ДО ЗАПУСКА. `broadcaster.start` необратим: залп уходит в задачу, и
@@ -8997,6 +9070,11 @@ async def _nb_launch(
         # следующем старте процесса и рассылка уедет мимо операции.
         await broadcaster.abandon_unstarted(pool, int(bc_id))
         deferred.append(bot_id)
+        await _journal_error(
+            pool, op_id, order + 1, _target,
+            "рассылка снята: база не приняла отметку о запуске",
+            log_ctx=f"[nb_journal op={op_id} bot={bot_id}]", where="network_broadcast",
+        )
         return False
 
     params["launched_bot_ids"] = _bots
@@ -9011,6 +9089,10 @@ async def _nb_launch(
         pool,
         "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
         op_id, log_ctx=f"[nb_launch op={op_id}]",
+    )
+    await _journal_done(
+        pool, op_id, order + 1, _target,
+        f"рассылка запущена: получателей {len(ids)}",
     )
     return True
 
@@ -9262,8 +9344,26 @@ def _community_hooks(pool: asyncpg.Pool, op_id: int):
     async def _pause(sec: float):
         return await cancellable_pause(pool, op_id, sec, where="community")
 
+    async def _item(step: int, target: str, status: str, note: str) -> None:
+        # Журнал целей операции: вкладка «Цели» видит каждый элемент сообщества.
+        if status == "error":
+            await _journal_error(pool, op_id, step, target, note or "ошибка",
+                                 where="community")
+        elif status == "ok":
+            await _journal_done(pool, op_id, step, target, note or None)
+        else:
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                int(op_id), int(step), target, status, note or None,
+                # «без изменений» — уже сделано прошлым развёртыванием;
+                # «прервано» — Telegram мог успеть, исход неизвестен.
+                (_outcomes.SKIPPED_DEDUP if status == "skip" else _outcomes.OUTCOME_UNKNOWN),
+                log_ctx=f"[community_journal op={op_id}]", where="community")
+
     return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
-                    declare_total=_total, pause=_pause)
+                    declare_total=_total, pause=_pause, item=_item)
 
 
 async def _community_tg():
@@ -13362,8 +13462,10 @@ from services.op_drivers.intel import (  # noqa: E402,F401  (после всех
     _exec_parse_audience,
     _exec_phone_check,
     _exec_reg_check,
+    _journal_parse,
     _phone_target,
     _plain_text,
+    parse_journal_row,
 )
 
 
@@ -13380,6 +13482,7 @@ from services.op_drivers.profile import (  # noqa: E402,F401  (после все
     _warmup_day_now,
     account_outcome_row,
     account_target,
+    import_outcome_message,
 )
 
 
@@ -13522,8 +13625,10 @@ from services.op_drivers.community import (  # noqa: E402,F401  (после вс
     _exec_crosspost_run,
     _exec_deploy_network,
     _exec_promote_all_admins,
+    _journal_crosspost,
     _node_members_already,
     _select_reconcile_admin_targets,
+    crosspost_target,
 )
 
 
@@ -13536,6 +13641,8 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
     _exec_contacts_push,
     _exec_contacts_sync,
     _fleet_ids_with_session,
+    _sync_acc,
+    _sync_message,
 )
 
 
@@ -13570,4 +13677,12 @@ from services.op_drivers.requeue import (  # noqa: E402,F401  (после все
     _requeue_op_no_accounts,
     _reschedule_recurring,
     _stand_down_after_lease_loss,
+)
+
+# Публикация ботом в канал без аккаунта живёт в services/op_drivers/bot_channel.py;
+# имена остаются доступны отсюда, как и у остальных драйверов.
+from services.op_drivers.bot_channel import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _bot_done,
+    _bot_refusal,
+    _deliver_by_bot,
 )

@@ -235,15 +235,35 @@ def plan_text(data: dict) -> str | None:
     return "☀️ <b>План на сегодня в CRM</b>\n\n" + "\n".join(rows)
 
 
-def _markup():
+def plan_door(data: dict) -> tuple[str, str]:
+    """Куда ведёт кнопка плана: (метка, якорь). ЧИСТАЯ.
+
+    Кнопка вела в общую CRM, хотя первая же строка плана говорит, где горит:
+    владелец читал «наши обещания, срок прошёл — 3», нажимал «Открыть CRM» и
+    искал эти три штуки сам. Дверь выбирается по тому, что план и сказал.
+    """
+    ours = (data.get("ours") or (0, []))[0]
+    theirs = (data.get("theirs") or (0, []))[0]
+    if ours or theirs:
+        return "🤝 Открыть обещания", "#promises"
+    groups = data.get("wish_groups") or []
+    if any(int(g.get("waiting") or 0) for g in groups):
+        return "🧾 Кому сообщить о товаре", "#wishes:waiting"
+    if groups:
+        return "🧾 Открыть желания", "#wishes"
+    return "💼 Открыть CRM", "#crm"
+
+
+def _markup(data: dict | None = None):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
     rows = []
+    label, anchor = plan_door(data or {})
     try:
         from config import MINI_APP_URL
         from bot.handlers.botmother_menu import _valid_mini_app_url
         url = _valid_mini_app_url((MINI_APP_URL or "").split("#")[0])
         if url:
-            rows.append([InlineKeyboardButton(text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))])
+            rows.append([InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url + anchor))])
     except Exception:
         log.debug("crm_morning_plan: кнопка CRM недоступна", exc_info=True)
     rows.append([InlineKeyboardButton(text="Не присылать план", callback_data="crmplan:off")])
@@ -265,7 +285,7 @@ async def send_due(pool) -> int:
             continue
         if not text:
             continue
-        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup()):
+        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup(data)):
             sent += 1
             if data.get("_aftercare"):
                 from services.crm_aftercare import mark_shown

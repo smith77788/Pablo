@@ -694,7 +694,7 @@ function cooldownLeft(iso) {
     if (min < 60) return `— продолжит через ~${min} мин`;
     const h = Math.round(min / 60);
     if (h < 24) return `— продолжит через ~${h} ч`;
-    return `до ${new Date(iso).toLocaleDateString('ru-RU')}`;
+    return `до ${dt(iso,'d')}`;
   } catch(_) { return ''; }
 }
 
@@ -773,8 +773,7 @@ function updateAccKpi(list, stats) {
   const spam   = (stats && stats.spamblock!=null)? stats.spamblock: list.filter(a=>a.acc_status==='spamblock').length;
   const banned = (stats && stats.banned!=null)   ? stats.banned   : list.filter(a=>a.acc_status==='banned').length;
   // ВНИМАНИЕ: это НЕ набор мёртвых статусов (ACC_DEAD_STATUSES), а более узкий
-  // набор «невоскрешаемых»: счётчик ведёт на массовое УДАЛЕНИЕ, и спам-блок
-  // сюда не входит — его снимает реабилитация, а не удаление аккаунта.
+  // набор статусов для отдельной проверки; спам-блок сюда не входит.
   const dead   = (stats && stats.dead!=null)     ? stats.dead     : list.filter(a=>['banned','deactivated','session_expired'].includes(a.acc_status)).length;
   // Простаивают из-за прокси. Запасной подсчёт по загруженной странице —
   // строго proxy_alive === false: непроверенный прокси мёртвым не считаем.
@@ -795,8 +794,6 @@ function updateAccKpi(list, stats) {
   // занимает место в и без того плотной строке.
   const pdc = document.querySelector('[data-filter="proxy_down"]');
   if (pdc) pdc.style.display = pdown > 0 ? '' : 'none';
-  const pb = document.getElementById('purgeDeadBtn');
-  if (pb) { pb.style.display = dead>0 ? 'block' : 'none'; el('purgeDeadN', dead); }
   // Кнопка массового сброса кулдауна. Видна только когда остывающие есть:
   // набор на сервере шире счётчика (там же риск-карантин), поэтому число в
   // подписи — нижняя граница, а точное «сброшено N из M» печатает сервер.
@@ -877,6 +874,7 @@ function _massSelCount() {
 }
 
 async function runAccMass(op) {
+  if (op==='delete'&&ACC_SEL_ALL_FILTERED) return toast('Отметьте аккаунты: срез не удаляется');
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
@@ -1206,7 +1204,7 @@ async function checkAccPublicChannelCapacity(accId, button) {
     const text = {available:'Доступно', limit_reached:'Достигнут лимит'}[data.status]
       || {busy:'Аккаунт занят. Повторите позже.', flood_wait:'Telegram отложил проверку.'}[data.reason]
       || 'Не удалось проверить';
-    const checked = data.checked_at ? ' · ' + new Date(data.checked_at).toLocaleString('ru-RU') : '';
+    const checked = data.checked_at ? ' · ' + dt(data.checked_at) : '';
     const wait = data.reason === 'flood_wait' && Number(data.retry_after) > 0
       ? ' Повторите через ' + humanDur(Number(data.retry_after)) + '.' : '';
     result.textContent = text + wait + checked;
@@ -1317,7 +1315,7 @@ function buildAccDetail(d) {
     const rows = [];
     // Сигналы атаки — первыми: они требуют действия сейчас.
     if (sec.reset_until)
-      rows.push(['🚨','var(--red)','Кто-то сбрасывает пароль 2FA',`Сброс сработает ${new Date(sec.reset_until).toLocaleString('ru-RU')}. Нажмите, чтобы отменить`, `accSecAction(${a.id},'decline_reset')`]);
+      rows.push(['🚨','var(--red)','Кто-то сбрасывает пароль 2FA',`Сброс сработает ${dt(sec.reset_until)}. Нажмите, чтобы отменить`, `accSecAction(${a.id},'decline_reset')`]);
     if (sec.password_changed)
       rows.push(['🚨','var(--red)','Пароль 2FA сменили не через Infragram','Сохранённый пароль больше не подходит. Нажмите, чтобы закрыть чужие сеансы, пока наш сеанс жив', `accSecAction(${a.id},'close_foreign')`]);
     // 2FA
@@ -1521,7 +1519,7 @@ function buildAccDetail(d) {
                <div class="trust-bar"><div class="trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>`}
         </div>
       </div>
-      ${a.added_at?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">📅</div><div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(a.added_at).toLocaleDateString('ru-RU')}</div></div></div>`:''}
+      ${a.added_at?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">📅</div><div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${dt(a.added_at,'d')}</div></div></div>`:''}
       ${a.last_used?`<div class="row"><div class="row-ico" style="background:var(--bg-purple-16)">🕐</div><div class="row-body"><div class="row-name">Последнее использование</div><div class="row-val">${ago(a.last_used)}</div></div></div>`:''}
     </div>
 
@@ -1672,7 +1670,7 @@ async function reloadAccountChat() {
       const out = m.out;
       const media = m.media ? `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${esc(m.media)}</div>` : '';
       const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word">${esc(m.text)}</div>` : '';
-      const time = m.date ? new Date(m.date).toLocaleString('ru-RU') : '';
+      const time = m.date ? dt(m.date) : '';
       return `<div style="display:flex;${out?'justify-content:flex-end':''};margin-bottom:8px">
         <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
           ${media}${text}<div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${time}</div>

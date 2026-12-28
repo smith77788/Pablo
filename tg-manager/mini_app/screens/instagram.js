@@ -49,10 +49,9 @@ function igValue(id) { const el = igEl(id); return el ? el.value.trim() : ''; }
 function igOptions(values, selected) {
   return Object.entries(values).map(([key,label]) => '<option value="'+UI.esc(key)+'"'+(String(selected)===key?' selected':'')+'>'+UI.esc(label)+'</option>').join('');
 }
-function igWhen(value) {
-  const date = value && new Date(value);
-  return date && Number.isFinite(date.getTime()) ? date.toLocaleString('ru-RU') : '';
-}
+// Разбор времени один на всё приложение (`dt` в index.html): своя проверка
+// здесь повторяла бы ту же логику — и однажды разошлась бы с ней.
+function igWhen(value) { return dt(value); }
 function igError(id, error) {
   const el=igEl(id);
   if (el) el.innerHTML=UI.alert({severity:'high', title:'Не удалось выполнить действие', detail:errRu(error)});

@@ -68,16 +68,34 @@ def test_the_probe_sees_the_refusals():
 # и измеритель, который видит только литерал на месте первого аргумента,
 # требовал бы дублировать фразу в каждой ручке, то есть ровно того, из-за чего
 # в этом продукте уже расходились подписи между ботом и мини-аппом.
+# Откуда можно брать фразу отказа по имени: модуль-движок, объявивший её
+# строковой константой. Послабление НЕ в том, что текст не проверяется, —
+# константа читается и обязана быть русской, ровно как литерал. Послабление
+# только в форме записи: одна фраза на бот и мини-апп лучше двух копий.
+_ENGINE_MODULES = {
+    "_obus": "operation_bus",
+    "operation_bus": "operation_bus",
+    "cai": "community_ai",
+    "community_ai": "community_ai",
+}
+
+
 def _engine_phrase(node) -> str | None:
     """Текст константы-фразы, если первый аргумент `_err` — она."""
     if not (isinstance(node, ast.Attribute) and node.attr.endswith("_MESSAGE")):
         return None
-    if not (isinstance(node.value, ast.Name)
-            and node.value.id in ("_obus", "operation_bus")):
+    if not isinstance(node.value, ast.Name):
         return None
-    from services import operation_bus as _ob
+    mod_name = _ENGINE_MODULES.get(node.value.id)
+    if mod_name is None:
+        return None
+    import importlib
 
-    value = getattr(_ob, node.attr, None)
+    try:
+        mod = importlib.import_module(f"services.{mod_name}")
+    except Exception:
+        return None
+    value = getattr(mod, node.attr, None)
     return value if isinstance(value, str) else None
 
 
@@ -93,6 +111,15 @@ def test_the_engine_phrase_probe_reads_a_real_constant():
     missing = ast.parse("_err(_obus.NO_SUCH_MESSAGE, 503)").body[0].value
     assert _engine_phrase(missing.args[0]) is None, (
         "несуществующая константа принимается как фраза")
+    # Движок может быть не один: фраза читается у любого объявленного модуля,
+    # и у чужого имени — не читается вовсе.
+    other = ast.parse("_err(cai.COVER_FAILED_MESSAGE, 503)").body[0].value
+    phrase = _engine_phrase(other.args[0])
+    assert phrase and CYRILLIC.search(phrase), (
+        "фраза второго движка не читается — дверь снова начнёт копировать текст")
+    alien = ast.parse("_err(random_module.SOME_MESSAGE, 503)").body[0].value
+    assert _engine_phrase(alien.args[0]) is None, (
+        "фразой считается что угодно с подходящим именем — это дыра")
 
 
 def test_every_server_refusal_speaks_russian():
@@ -126,16 +153,58 @@ def test_every_server_refusal_speaks_russian():
         "текстом (чаще всего — текстом исключения):\n" + "\n".join(bad[:20]))
 
 
+def _fallback(node: ast.Call) -> ast.AST | None:
+    """Запасная фраза вызова owner_reason: `fallback=` или второй аргумент."""
+    for kw in node.keywords:
+        if kw.arg == "fallback":
+            return kw.value
+    return node.args[1] if len(node.args) > 1 else None
+
+
 def test_every_fallback_phrase_speaks_russian():
+    """Запасная фраза — русский литерал, а не вычисленный текст.
+
+    `fallback=str(exc)` вернул бы человеку текст исключения ровно тем путём,
+    который owner_reason и закрывал: проверка литерала его не видела.
+    """
     bad = []
     for p in _modules():
         for node in _reason_calls(ast.parse(p.read_text("utf-8"))):
-            for kw in node.keywords:
-                if (kw.arg == "fallback" and isinstance(kw.value, ast.Constant)
-                        and isinstance(kw.value.value, str) and kw.value.value
-                        and not CYRILLIC.search(kw.value.value)):
-                    bad.append(f"{p.name}:{node.lineno} {kw.value.value}")
-    assert not bad, bad
+            fb = _fallback(node)
+            if fb is None or (isinstance(fb, ast.Constant) and fb.value is None):
+                continue
+            if (isinstance(fb, ast.Constant) and isinstance(fb.value, str)
+                    and CYRILLIC.search(fb.value)):
+                continue
+            bad.append(f"{p.name}:{node.lineno} fallback={ast.unparse(fb)[:60]}")
+    assert not bad, (
+        "запасная фраза owner_reason не русский литерал:\n" + "\n".join(bad[:20]))
+
+
+def test_the_fallback_probe_catches_computed_text():
+    """Пробник: вычисленная запасная фраза находится, русский литерал — нет."""
+    good = ast.parse("_owner_reason.response(exc, fallback='Не удалось')").body[0].value
+    bad = ast.parse("_owner_reason.response(exc, fallback=str(exc))").body[0].value
+    assert list(_reason_calls(good)) and list(_reason_calls(bad))
+    assert _fallback(good).value == "Не удалось"
+    assert not isinstance(_fallback(bad), ast.Constant)
+
+
+def test_owner_reason_phrases_are_russian():
+    """Без `fallback` человеку уходит фраза самого owner_reason — она русская."""
+    # Источник читается, а не импортируется: модулю нужен настоящий asyncpg.
+    tree = ast.parse((SERVICES / "owner_reason.py").read_text("utf-8"))
+    phrases = [n.value.value for n in tree.body
+               if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+               and any(isinstance(t, ast.Name) and t.id == "GENERIC" for t in n.targets)]
+    assert phrases, "общая фраза owner_reason пропала"
+    phrases += [n.args[1].value for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                and n.func.id == "Reason" and len(n.args) > 1
+                and isinstance(n.args[1], ast.Constant)]
+    assert len(phrases) > 5, "причины owner_reason не нашлись — проверка измеряет не то"
+    bad = [p for p in phrases if not CYRILLIC.search(p) or re.search(r"[A-Za-z]{4}", p)]
+    assert not bad, f"фраза owner_reason не по-русски: {bad}"
 
 
 def test_the_shared_phrase_is_russian_and_says_what_to_do():
@@ -162,7 +231,9 @@ def test_a_server_refusal_leaves_a_trace_in_the_log():
         for node in ast.walk(tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue
-            if not any(_err_calls(node)):
+            # owner_reason отвечает 5xx на неизвестное исключение — такой
+            # обработчик тоже обязан оставить след в логе.
+            if not (any(_err_calls(node)) or any(_reason_calls(node))):
                 continue
             has_log = any(
                 isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)

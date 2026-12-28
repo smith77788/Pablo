@@ -15,7 +15,8 @@ def setup_routes(app: web.Application, pool: Any) -> None:
     from services import community_builder as cb
     from services import community_designer as cdz
     from services import community_templates as ct
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
     from services.spacelab import advisor, bridge, check, intent, life, memory, review, script, store, sync, twin, workbench
     from services.spacelab import model as md
     from services.spacelab import registry as rg
@@ -46,9 +47,13 @@ def setup_routes(app: web.Application, pool: Any) -> None:
                 return _err(str(e), 404)
             except (md.SpaceError, ct.ConfigError) as e:
                 return _err(str(e), 400)
-            except Exception:
+            except Exception as exc:
                 log.exception("spaces %s uid=%s", fn.__name__, uid)
-                return _err(_INTERNAL_ERROR, 500)
+                # Обёртка общая на все ручки пространств, поэтому фраза
+                # называет не действие, а предмет: соврать «не сохранено» там,
+                # где читали, хуже, чем сказать меньше.
+                return _owner_reason.response(
+                    exc, fallback="Действие с пространством не выполнено.")
         return _space_route
 
     def _num(v: Any, what: str) -> int:

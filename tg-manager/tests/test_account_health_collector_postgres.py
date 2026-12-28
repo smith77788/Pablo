@@ -183,6 +183,7 @@ async def test_collector_preserves_explicit_zero_trust_in_score_and_state(monkey
     try:
         async with rows_rolled_back(conn):
             zero, neutral, full = [await insert_account(conn, A, i) for i in range(81, 84)]
+            other_owner_row = await insert_account(conn, 430419, 84)
             await conn.executemany(
                 "UPDATE tg_accounts SET trust_score=$1, added_at=NOW()-INTERVAL '33 days' WHERE id=$2",
                 [(0.0, zero), (0.35, neutral), (1.0, full)],
@@ -206,7 +207,9 @@ async def test_collector_preserves_explicit_zero_trust_in_score_and_state(monkey
             assert {r["account_id"]: (float(r["trust_score"]), float(r["health_score"]),
                                      r["warmup_state"]) for r in saved} == expected
             # Сборщик обходит ВСЕ аккаунты базы: строки, оставленные другими
-            # тестами той же части CI, тоже попадают в кэш. Сверяем только свои.
+            # тестами той же части CI, тоже попадают в кэш. Сверяем только свои,
+            # а строку другого владельца — только на присутствие.
+            assert other_owner_row in account_health._health_cache
             assert {ident: (item.health_score, item.warmup_state.value)
                     for ident, item in account_health._health_cache.items()
                     if ident in expected} == {

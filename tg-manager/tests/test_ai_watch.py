@@ -101,6 +101,8 @@ def test_сбой_модели_помечается_в_meta(monkeypatch):
     async def _fake(persona, messages):
         return None, {"providers": ["x"], "provider": None, "model": None,
                       "errors": ["x/m: boom"], "latency_ms": 1, "limited": False}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _fake)
     dialog = {}
     out = _run(bsp.generate_reply({"name": "Аня", "fallback": "Уточню"}, [], dialog, "привет"))
@@ -109,6 +111,8 @@ def test_сбой_модели_помечается_в_meta(monkeypatch):
     async def _lim(persona, messages):
         return None, {"providers": [], "provider": None, "model": None,
                       "errors": ["лимит"], "latency_ms": 0, "limited": True}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _lim)
     dialog = {}
     _run(bsp.generate_reply({"name": "Аня"}, [], dialog, "привет"))
@@ -129,6 +133,8 @@ def test_модель_молчит_клиент_уходит_людям(monkeypa
         return None, {"providers": ["x"], "provider": None, "model": None,
                       "errors": ["x/m: AuthenticationError: 401"], "latency_ms": 1,
                       "limited": False}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _fake)
     OWN, BOT = 802555, 558555
 

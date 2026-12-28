@@ -58,7 +58,7 @@ function _diModule() {
   function _diShown(sid) { return !!document.getElementById(sid)?.classList.contains('show'); }
   function _diWhen(sec) {
     if (!sec) return '';
-    return new Date(sec * 1000).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+    return dt(sec * 1000, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
   }
   // Сервер хранит @username без «@», а числовой id — как есть.
   function _diWho(person) { return (/^[a-z]/i.test(person) ? '@' : '') + person; }
@@ -152,8 +152,10 @@ function _diModule() {
     DI.busy.ready = true;
     _diListRender();
     try {
-      if (!await askConfirm('Отправить приглашения?\n' + names)) return;
-      await api('/api/miniapp/direct_invites/run', {method: 'POST', body: JSON.stringify({ids: ready.map(x => x.id), mode: 'send'})});
+      const r = await launchWithPreview('/api/miniapp/direct_invites/run',
+        {method: 'POST', body: JSON.stringify({ids: ready.map(x => x.id), mode: 'send'})},
+        'Отправить приглашения?\n' + names);
+      if (!r) return;
       toast('🚀 Поставлено в очередь: ' + ready.length);
     } catch (e) {
       toast('⚠️ ' + errRu(e, 'Ответ не пришёл. Сверяю с журналом'));
@@ -391,7 +393,7 @@ function _diModule() {
     return h + (hidden ? `<p class="di-sub">Не показаны: ${esc(hidden)}.</p>` : '');
   }
   function _diBasis(x) {
-    return x.source + ', ' + new Date(x.at * 1000).toLocaleDateString('ru-RU', {day: 'numeric', month: 'short', year: 'numeric'}) + (x.old ? ', больше полугода назад' : '');
+    return x.source + ', ' + dt(x.at * 1000, {day: 'numeric', month: 'short', year: 'numeric'}) + (x.old ? ', больше полугода назад' : '');
   }
   function _diPutBase(listOnly) {
     const el = document.getElementById(listOnly ? 'diBaseList' : 'diBase');

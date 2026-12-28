@@ -77,19 +77,19 @@ function _rlBuild() {
   async function _rlSend(sid, path, body, done, refresh) {
     const box=document.getElementById(sid+'-body');
     if (!box || box.dataset.busy) return;
-    const scope=_editorAuth(), live=()=>STACK.at(-1)===sid && scope===_editorAuth();
+    const live=_rlLive(sid);
     box.dataset.busy='1';
     try {
       const d=await api(path,
-        {method:'POST', body:JSON.stringify(body||{}), editorScope:scope, editorActive:live, noAuthReplay:true});
-      if (!live()) return;
+        {method:'POST', body:JSON.stringify(body||{}), ...live, noAuthReplay:true});
+      if (!live.editorActive()) return;
       if (d?.ok!==true) throw Error('Результат не подтверждён. Обновите экран.');
       for (const id of ['s-rl','s-lab']) if (id!==sid) RL_STALE.add(id);
       if (done) toast(typeof done==='function'?done(d):done);
       if (refresh) await refresh(d);
       return d;
     } catch(e) {
-      if (live()) toast(errRu(e,'Результат не подтверждён. Обновите экран.'));
+      if (live.editorActive()) toast(errRu(e,'Результат не подтверждён. Обновите экран.'));
     } finally { delete box.dataset.busy; }
   }
   function _rlWhen(iso) {
@@ -165,7 +165,11 @@ function _rlBuild() {
   }
   const _rlPath=tail=>'/api/miniapp/lifecycle/resources/'+RL_REF.join('/')+(tail||'');
   function rlCard() {
-    return _rlLoad('s-rl-card',_rlPath(),"rlDo('rlCard')",d=>{ RL_CARD=d.passport; RL_FIELDS=d.fields; return _rlCardHtml(RL_CARD); });
+    return _rlLoad('s-rl-card',_rlPath(),"rlDo('rlCard')",d=>{
+      const p=d?.passport;
+      if (d?.ok!==true||p?.origin!==RL_REF[0]||p.ref!==RL_REF[1]||p.key!==RL_REF.join(':')) throw Error();
+      RL_CARD=p; RL_FIELDS=d.fields; return _rlCardHtml(p);
+    });
   }
   function _rlCardHtml(p) {
     const a=p.assessment, open=a.requirements.filter(r=>r.ok!==true), fix=open.filter(r=>r.fix==='repair');

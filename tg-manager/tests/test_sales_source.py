@@ -33,3 +33,50 @@ def test_текст_канала_только_посты():
 def test_выгрузка_переписки():
     assert ss.chat_export({"messages": []}) and ss.chat_export({"chats": {"list": []}})
     assert not ss.chat_export({"text": "x"}) and not ss.chat_export([1])
+
+
+def test_страница_отдаётся_вместе_с_конечным_адресом(monkeypatch):
+    """get() — пара (HTML, адрес после переадресации), fetch_html() — только HTML."""
+    import asyncio
+
+    import aiohttp
+
+    from services import sales_source, security
+
+    class _Resp:
+        def __init__(self, status, headers, body=b""):
+            self.status, self.headers, self.charset, self.content = status, headers, "utf-8", self
+            self._body = body
+
+        async def read(self, _n):
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    class _Session:
+        def __init__(self, **_kw):
+            self.closed = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        def get(self, url, **_kw):
+            if url.endswith("/old"):
+                return _Resp(302, {"Location": "/new"})
+            return _Resp(200, {"Content-Type": "text/html"}, "<p>Прайс</p>".encode())
+
+    async def _public(_url):
+        return True
+
+    monkeypatch.setattr(security, "resolve_url_is_public", _public)
+    monkeypatch.setattr(aiohttp, "ClientSession", _Session)
+    pair = asyncio.run(sales_source.get("https://shop.example/old"))
+    assert pair == ("<p>Прайс</p>", "https://shop.example/new")
+    assert asyncio.run(sales_source.fetch_html("https://shop.example/old")) == "<p>Прайс</p>"

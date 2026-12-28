@@ -124,3 +124,17 @@ async def test_move_filtered_accounts_requires_explicit_destination(mass_endpoin
     assert response.status == 400
     fetch.assert_not_awaited()
     pool.execute.assert_not_awaited()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", [
+    {"filter": "dead"},
+    {"filter": "all", "account_ids": [5]},
+    {"filter": "dead", "scope": "platform"},
+])
+async def test_delete_does_not_resolve_a_live_filtered_set(mass_endpoint, selection):
+    post, fetch, pool = mass_endpoint
+    pool.execute.return_value = "DELETE 2"
+    response = await post({"op": "delete", "select_all_filtered": True, **selection})
+    assert response.status == 409, response.text
+    fetch.assert_not_awaited()
+    pool.execute.assert_not_awaited()

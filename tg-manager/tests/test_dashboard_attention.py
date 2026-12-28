@@ -95,7 +95,10 @@ def test_screen_jumps_use_allowlist():
     # ast.unparse нормализует кавычки в одинарные — проверка не должна от них зависеть
     keys = set(re.findall(r"""['"]screen['"]:\s*['"]([a-z_]+)['"]""", src))
     assert keys, "переходов на экраны нет вовсе"
-    allow = re.search(r"const _UD_SCREENS = \{(.*?)\n\};", DASH, re.S)
+    # Карта живёт в функции, а не объектом верхнего уровня: объект платится
+    # байтами первого открытия у каждого владельца (улучшение 25).
+    assert "const _UD_SCREENS" not in DASH, "карта вернулась в страницу"
+    allow = re.search(r"function _udScreens\(\) \{\n  return \{(.*?)\n  \};", DASH, re.S)
     assert allow, "на фронте нет списка допустимых переходов"
     known = set(re.findall(r"(\w+):\s*\(\)", allow.group(1)))
     assert keys <= known, f"переход без обработчика на фронте: {keys - known}"

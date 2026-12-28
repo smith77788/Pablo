@@ -32,7 +32,7 @@ TOP = 3
 
 _SQL = f"""
 WITH s AS (
-    SELECT LOWER(TRIM(it->>'name')) AS n,
+    SELECT LOWER(TRIM(COALESCE(it->>'product', it->>'name'))) AS n,
            SUM(CASE WHEN COALESCE(it->>'qty', '') ~ '^[0-9]{{1,6}}$'
                     THEN GREATEST((it->>'qty')::int, 1) ELSE 1 END) AS sold
       FROM bot_sales_orders o

@@ -8,7 +8,7 @@
 // таблица всегда пустая, и экран честно показывал «Задач между ботами нет» —
 // и всегда бы показывал. Отсюда цепочка запускается.
 async function meshBots() {
-  if (!BOTS || !BOTS.length) { const d = await api('/api/miniapp/bots'); BOTS = d.bots||[]; }
+  if (!BOTS || !BOTS.length) { const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT); BOTS = d.bots||[]; }
   return (BOTS||[]).filter(b => b.bot_id);
 }
 

@@ -105,7 +105,9 @@ def test_world_snapshot_wires_anomalies():
 def test_pulse_action_routes_health():
     html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
     assert "if (k==='health') return openHealth();" in html
-    assert "health:'Открыть здоровье'" in html
+    shell = open(os.path.join(ROOT, "mini_app", "screens", "app_shell.js"), encoding="utf-8").read()
+    labeler = shell.split("function pulseActionLabel(a) {", 1)[1].split("\n}", 1)[0]
+    assert "health:'Открыть здоровье'" in labeler
 
 
 def test_narrative_mentions_critical_anomaly():

@@ -136,6 +136,11 @@ async def cb_ai_comment_tone(
         await callback.message.edit_text("⚠️ Сессия истекла, начните заново: /ai_comment", reply_markup=terminal_kb())
         return
 
+    from services import spintax_ai
+    if spintax_ai.unavailable_reason():
+        await callback.message.edit_text("⚠️ " + spintax_ai.unavailable_reason(), reply_markup=terminal_kb())
+        return
+
     # Проверка активных аккаунтов (как в mini-app).
     try:
         has_acc = await pool.fetchval(

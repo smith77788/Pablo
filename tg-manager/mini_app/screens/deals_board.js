@@ -35,6 +35,7 @@ const DK_UUID = /^[0-9a-f-]{36}$/i;
 let _DK = null;          // ответ доски: {columns, total, reminders_7d, per_stage}
 let _DK_Q = '';         // строка быстрого поиска по доске
 let _DK_DUE = false;     // только карточки, где напоминание уже пора
+let _DK_STALE = false;   // только сделки, которые стоят без движения
 let _DK_BUSY = {};       // contact_id / 'd'+deal_id → идёт смена стадии (двойной тап не шлёт два запроса)
 
 function _dkStyles() {
@@ -120,9 +121,16 @@ function _dkScreen() {
   return el;
 }
 
-async function openDeals() {
+// stale — открыть сразу с отбором «⏳ Без движения»: из карточки «Сделки без
+// движения» в «Итогах». Подсказка обязана приводить к самим сделкам, а не к
+// полной доске, где их снова надо искать глазами. Отбор живёт ровно одно
+// открытие: обычный вызов openDeals() его снимает, и позже владелец видит
+// все сделки, а не вчерашний отбор, про который забыл.
+async function openDeals(stale) {
+  _DK_STALE = !!stale;
   _dkScreen();
   push('s-deals');
+  try { crmAct('look', 's-deals'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await loadDealsBoard();
 }
 
@@ -131,7 +139,12 @@ async function loadDealsBoard() {
   if (!body) return;
   if (!_DK) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _DK = await api('/api/miniapp/crm/board');
+    // Отбор «без движения» уходит НА СЕРВЕР и стоит всегда на одном месте
+    // запроса, даже снятый: забытые сделки — самые старые, а колонка грузится
+    // свежими сверху, и отбор по загруженным карточкам показывал бы пустоту
+    // рядом с «забытых 7» на той же колонке.
+    _DK = await api('/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0')
+      + '&q=' + encodeURIComponent(_DK_Q));
     _dkRender();
   } catch (e) {
     body.innerHTML = errHtml(errRu(e), 'loadDealsBoard()');
@@ -187,15 +200,21 @@ function _dkDealCard(d) {
     (d.contact ? '<div class="dk-sub">' + esc(d.contact) + '</div>' : '') +
     (d.value ? '<div class="dk-val">' + _dkAmount(d.value) + ' ' + esc(d.currency) + '</div>' : '') +
     (d.updated_at ? '<div class="dk-rem">' + esc(ago(d.updated_at)) + '</div>' : '') +
+    (Number(d.stale) > 0 ? '<div class="dk-rem" style="color:var(--danger)">⏳ ' +
+      num(d.stale) + ' дн. без движения</div>' : '') +
   '</div>';
 }
 
-function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE); }
+function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE || _DK_STALE); }
 
 // Подходит ли карточка под отбор. isDeal — простая сделка: у неё нет
 // напоминания, поэтому в «⏰ Пора» она не попадает.
 function _dkMatch(c, isDeal) {
   if (_DK_DUE && (isDeal || !c.next_reminder_at || new Date(c.next_reminder_at) > new Date())) return false;
+  // «Забытые» — про простые сделки: срок без движения считает сервер, и
+  // только у них. Карточке контакта такой метки не выдают, поэтому под этим
+  // отбором её не показывают, а не выдают за свежую.
+  if (_DK_STALE && !(Number(c.stale) > 0)) return false;
   const q = _DK_Q.trim().toLowerCase().replace(/^@/, '');
   if (!q) return true;
   const hay = (isDeal ? [c.title, c.contact] : [c.name, c.company, c.username])
@@ -203,13 +222,37 @@ function _dkMatch(c, isDeal) {
   return hay.indexOf(q) !== -1;
 }
 
-function dkSetQuery(v) { _DK_Q = String(v || ''); _dkRender(); }
+// Поиск спрашивает СЕРВЕР по всей базе, но не на каждую букву: пауза в
+// 400 мс. Загруженные карточки отбираются сразу (_dkMatch) — глазу нужен
+// отклик, — а доску заменяет ответ сервера.
+let _dkQTimer = null;
+
+function dkSetQuery(v) {
+  _DK_Q = String(v || '');
+  _dkRender();
+  if (_dkQTimer) clearTimeout(_dkQTimer);
+  _dkQTimer = setTimeout(function () { _dkQTimer = null; loadDealsBoard(); }, 400);
+}
 
 function dkToggleDue() {
   _DK_DUE = !_DK_DUE;
   const chip = document.getElementById('dkDueChip');
   if (chip) chip.classList.toggle('on', _DK_DUE);
   _dkRender();
+}
+
+// Сколько сделок стоят без движения — ТОЧНО, по всей базе: счёт даёт
+// сервер. Раньше считалось по загруженным карточкам, и «забытых трое»
+// означало «трое среди первой страницы колонок».
+function _dkStaleTotal() { return Number((_DK || {}).stale_total || 0); }
+
+// Переключение отбора — это новое чтение доски, а не перерисовка: сервер
+// отдаёт под ним ровно забытые сделки, самыми старыми вперёд.
+function dkToggleStale() {
+  _DK_STALE = !_DK_STALE;
+  const chip = document.getElementById('dkStaleChip');
+  if (chip) chip.classList.toggle('on', _DK_STALE);
+  return loadDealsBoard();
 }
 
 function _dkCount(col) { return (col.count || 0) + (col.deal_count || 0); }
@@ -243,32 +286,44 @@ function _dkRender() {
       '<div class="kpi-card"><div class="kpi-val">' + num(open) + '</div><div class="kpi-lbl">В работе</div></div>' +
       '<div class="kpi-card"><div class="kpi-val" style="' + (_DK.reminders_7d ? 'color:var(--orange)' : '') + '">' +
         num(_DK.reminders_7d || 0) + '</div><div class="kpi-lbl">Напоминаний 7 дн</div></div>' +
-    '</div>';
-  // Поиск по доске (_dkMatch) фильтрует только ЗАГРУЖЕННЫЕ карточки: при
-  // многих сделках нужный клиент может лежать за пределами первой страницы
-  // колонки, и доска молча покажет «Не подходит под отбор», будто его нет.
-  // Честно предупреждаем и зовём подгрузить глубже — как с «найдено среди
-  // загруженных» в других списках.
+    '</div>' +
+    (_dkStaleTotal() || _DK_STALE
+      ? '<div style="padding:0 16px 8px"><span class="chip' + (_DK_STALE ? ' on' : '') + '" id="dkStaleChip" ' +
+        'role="button" tabindex="0" onclick="dkToggleStale()">⏳ Без движения · ' + num(_dkStaleTotal()) + '</span></div>'
+      : '');
+  // Поиск идёт на СЕРВЕР и по всей базе; колонка при этом по-прежнему
+  // показывает первую страницу НАЙДЕННЫХ, поэтому строка зовёт догрузить
+  // остальных — но уже не оправдывается за поиск по загруженному.
   const anyMore = cols.some(function (c) { return c.has_more || c.deals_has_more; });
   const searchNote = (_dkFiltering() && anyMore)
     ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">' +
-      'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.</div>'
+      'Показана первая страница каждой колонки. Поиск при этом идёт по всей базе — нажмите «Показать ещё», чтобы увидеть остальных найденных.' + '</div>'
     : '';
-  body.innerHTML = searchNote + '<div class="dk-board">' + cols.map(function (col) {
+  // Под отбором доска говорит, что в ней сейчас лежит: иначе пропавшие
+  // карточки воронки читались бы как «контактов в работе нет».
+  const staleNote = _DK_STALE
+    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">'
+      + '⏳ Показаны сделки без движения, самые старые сверху — всего ' + num(_dkStaleTotal())
+      + '. Карточки воронки под этим отбором не показываются: срок без движения считается только у сделок.</div>'
+    : '';
+  body.innerHTML = staleNote + searchNote + '<div class="dk-board">' + cols.map(function (col) {
     col.deals = col.deals || [];
     const cards = col.cards.filter(function (c) { return _dkMatch(c, false); });
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
     const shown = col.cards.length + col.deals.length;
     const total = _dkCount(col);
-    return '<div class="dk-col" data-stage="' + esc(col.stage) + '">' +
+    return '<div class="dk-col crm-s-' + esc(col.stage) + '" data-stage="' + esc(col.stage) + '">' +
       '<div class="dk-colhdr" style="background:' + (DK_TONE[col.stage] || 'transparent') + ';border-radius:var(--radius-lg) var(--radius-lg) 0 0">' +
         '<div class="dk-colname">' + esc(col.label) + ' <span class="dk-cnt">' + num(total) + '</span>' +
+          (Number(col.stale_count) > 0
+            ? ' <span class="dk-cnt" style="color:var(--danger)" title="Сделок без движения">⏳ ' +
+              num(col.stale_count) + '</span>' : '') +
           '<button class="dk-add icon-tap" aria-label="Добавить сделку в «' + esc(col.label) + '»" ' +
             'onclick="dkAddToStage(\'' + esc(col.stage) + '\')">＋</button></div>' +
         '<div class="dk-sum">' + _dkMoney(col.by_currency) + '</div>' +
       '</div>' +
       '<div class="dk-cards">' +
-        (cards.length + deals.length ? cards.map(_dkCard).join('') + deals.map(_dkDealCard).join('')
+        (cards.length + deals.length ? cards.map(c => _dkCard(c)).join('') + deals.map(d => _dkDealCard(d)).join('')
                : '<div class="dk-empty">' + (shown && _dkFiltering() ? 'Не подходит под отбор' : 'Пусто') + '</div>') +
         ((col.has_more || col.deals_has_more) ? '<button class="btn btn-s" style="width:100%" onclick="dkMore(\'' + esc(col.stage) + '\')">' +
           'Показать ещё · ' + num(shown) + ' из ' + num(total) + '</button>' : '') +
@@ -366,7 +421,7 @@ async function dkAnalytics(days) {
     '<div class="filter-chips" style="padding:0 16px 8px">' + chips + '</div>';
   if (a.history_since) {
     h += '<div class="field-note" style="padding:0 16px 8px">История переходов ведётся с ' +
-      esc(new Date(a.history_since).toLocaleDateString('ru-RU')) +
+      esc(dt(a.history_since,'d')) +
       '. Время в стадиях для более ранних сделок неизвестно и в расчёт не входит.</div>';
   } else {
     h += '<div class="field-note" style="padding:0 16px 8px">История переходов только начала вестись: ' +
@@ -442,8 +497,11 @@ async function dkMore(stage) {
   const per = _DK.per_stage || 30;
   try {
     const [d, dd] = await Promise.all([
+      // Добор колонки идёт ПОД ТЕМ ЖЕ поиском: иначе «Показать ещё» выводило
+      // бы из-под отбора, и это читалось бы как «поиск сбился».
       col.has_more ? api('/api/miniapp/crm/board?stage=' + encodeURIComponent(stage) +
-        '&offset=' + col.cards.length + '&limit=' + per) : null,
+        '&offset=' + col.cards.length + '&limit=' + per
+        + '&q=' + encodeURIComponent(_DK_Q)) : null,
       col.deals_has_more ? api('/api/miniapp/crm/deals?stage=' + encodeURIComponent(stage) +
         '&offset=' + (col.deals || []).length + '&limit=' + per) : null,
     ]);
