@@ -16,6 +16,7 @@ duck-typed: тестируются без aiogram (в тест-среде его
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import datetime
 import json
 import logging
 from typing import Any
@@ -93,8 +94,17 @@ def media_of(message: Any) -> dict[str, Any]:
 
 
 def _msg_date(message: Any):
-    """datetime сообщения (edit_date приоритетнее, если есть)."""
-    return getattr(message, "edit_date", None) or getattr(message, "date", None)
+    """datetime сообщения (edit_date приоритетнее, если есть). ЧИСТАЯ.
+
+    В aiogram `date` — datetime, а `edit_date` — целое число (Unix-время).
+    Колонка msg_date — TIMESTAMPTZ, и asyncpg число не принимает: с 24.12.2026
+    правка сообщения, которого ещё нет в архиве, падала с DataError и не
+    сохранялась вовсе. Поэтому число приводим к datetime в UTC здесь, на
+    границе с базой."""
+    value = getattr(message, "edit_date", None) or getattr(message, "date", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.datetime.fromtimestamp(value, tz=datetime.timezone.utc)
+    return value
 
 
 # ── Подключения ──────────────────────────────────────────────────────────────

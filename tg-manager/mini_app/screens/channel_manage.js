@@ -369,38 +369,64 @@ async function submitChScheduled() {
   }
 }
 
+function _chSchedCurrent(box, scope, id) {
+  return box && scope === _editorAuth() && document.getElementById(id) === box && box.closest('.mbg')?.classList.contains('show');
+}
+
 async function loadChScheduled(chId, boxId) {
   const box = document.getElementById(boxId); if (!box) return;
+  const selected = box._chScheduledIds || (box._chScheduledIds = _cmIds.slice());
+  const scope = box._chScheduledScope || (box._chScheduledScope = _editorAuth());
+  const read = box._chScheduledRead = {};
+  const current = () => _chSchedCurrent(box, scope, boxId) && box._chScheduledRead === read;
+  if (!current()) return;
+  box._chScheduledClearIds = [];
   let d;
   try {
-    d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    if (chId != null && (!Number.isSafeInteger(chId) || !chId || !selected.includes(chId)))
+      throw new Error('Отложенные публикации не загрузились');
+    d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''), {editorScope: scope, editorActive: current});
+    // Страница согласована с итогом, каждая строка подтверждает точный канал.
+    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total) ||
+        d.total < 0 || d.items.length !== Math.min(d.total, 200) ||
+        d.items.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 ||
+          !Number.isSafeInteger(r.channel_id) || !r.channel_id || (chId != null && r.channel_id !== chId) ||
+          typeof r.text !== 'string' || typeof r.title !== 'string' ||
+          typeof r.slot_at !== 'string' || !Number.isFinite(Date.parse(r.slot_at))) ||
+        new Set(d.items.map(r => r.id)).size !== d.items.length)
+      throw new Error('Отложенные публикации не загрузились');
   } catch (e) {
+    if (!current()) return;
     box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
-                            retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
+                            retryCall('loadChScheduled', chId, boxId));
     return;
   }
-  const rows = d.items || [];
-  const total = (d && d.total != null) ? Number(d.total) : rows.length;
-  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${total ? ' · ' + num(total) : ''}</div>`;
+  if (!current()) return;
+  const rows = d.items, total = d.total;
+  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${chId == null ? ' · все каналы' : ''}${total ? ' · ' + num(total) : ''}</div>`;
   if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);color:var(--hint)">Пока ничего не стоит.</div>'; return; }
-  const chs = [...new Set(rows.map(r => Number(r.channel_id)))];
+  const chs = box._chScheduledClearIds = [...new Set(rows.map(r => r.channel_id))].filter(id => selected.includes(id));
   box.innerHTML = head + '<div class="lst">' + rows.slice(0, 30).map(r => `<div class="li">
       <div class="ava ava-purple">🗓</div>
       <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
       <div class="li-sub">${esc(_cmWhen(r.slot_at))}${chId ? '' : ' · ' + esc(r.title || '')}</div></div></div>`).join('') + '</div>'
     + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:var(--fs-xs);color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
-    + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие</button>`;
+    + (chs.length ? `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие${chId == null ? ' в выбранных из списка' : ''}</button>` : '');
 }
 
 async function clearChScheduled(ids) {
+  const box = document.getElementById('csUpcoming'), scope = box?._chScheduledScope, receipt = box?._chScheduledClearIds;
+  const current = () => scope && _chSchedCurrent(box, scope, 'csUpcoming') && box._chScheduledClearIds === receipt;
+  if (!current()) return;
   ids = _cmIdsNorm(ids);
-  if (!ids.length) return;
-  if (!await askConfirm(`Снять все ещё не вышедшие отложенные посты в ${_cmWhat(ids)}? Уже вышедшие останутся.`)) return;
+  if (!ids.length || ids.some(id => !receipt?.includes(id))) return;
+  if (!await askConfirm(`Снять все ещё не вышедшие отложенные посты в ${_cmWhat(ids)}? Уже вышедшие останутся.`) || !current()) return;
   try {
-    await api('/api/miniapp/channels/scheduled_fill', {method: 'POST', body: JSON.stringify({action: 'clear', channel_ids: ids})});
+    await api('/api/miniapp/channels/scheduled_fill', {method: 'POST', body: JSON.stringify({action: 'clear', channel_ids: ids}), editorScope: scope, editorActive: current, noAuthReplay: true});
+    if (!current()) return;
     toast('✖ Снятие поставлено в работу');
     closeModal('mo-ch-sched');
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+  } catch (e) { if (current()) toast('⚠️ ' + errRu(e, 'Ошибка')); }
 }
 
 function _cmEvery(min) {
@@ -414,7 +440,7 @@ function _cmEvery(min) {
 function _cmWhen(iso) {
   if (!iso) return 'скоро';
   try {
-    return new Date(iso).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+    return dt(iso, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
   } catch (_) { return 'скоро'; }
 }
 

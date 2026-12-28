@@ -28,6 +28,20 @@ PER_GROUP = 5
 
 # (ключ, подпись, SQL совпадений, SQL счёта). $1 — владелец, $2 — шаблон ILIKE,
 # $3 — сколько строк. В каждом запросе id — добивочный ключ сортировки.
+def _mp_status_case() -> str:
+    """Состояние заказа по-русски. Слова берутся из services/mp_shop, чтобы
+    своя копия не разошлась с ним при первом же новом состоянии."""
+    from services.mp_shop import STATUS_RU
+
+    whens = " ".join(
+        "WHEN '{}' THEN '{}'".format(k.replace("'", "''"), v.replace("'", "''"))
+        for k, v in STATUS_RU.items())
+    return "CASE status " + whens + " ELSE status END"
+
+
+_MP_STATUS_CASE = _mp_status_case()
+
+
 _GROUPS = (
     ("contacts", "👤 Контакты",
      "SELECT id::text AS id, COALESCE(NULLIF(display_name,''), "
@@ -88,6 +102,15 @@ _GROUPS = (
      "SELECT id::text AS id, name AS title, NULL AS sub FROM bot_sales_personas "
      "WHERE owner_id=$1 AND name ILIKE $2 ESCAPE '\\' ORDER BY id DESC LIMIT $3",
      "SELECT COUNT(*) FROM bot_sales_personas WHERE owner_id=$1 AND name ILIKE $2 ESCAPE '\\'"),
+    # Заказы площадки. Дверь для них в строке каталога была объявлена
+    # (`mp` в _FM_OPEN), а группы не было: кнопка вела туда, откуда никто не
+    # приходит. Состояние — по-русски, список слов один на всё приложение.
+    ("mp", "🛒 Заказы на площадке",
+     "SELECT 'o'||id AS id, COALESCE(NULLIF(title,''), 'Заказ #'||id) AS title, "
+     "CONCAT_WS(' · ', 'Заказ #'||id, " + _MP_STATUS_CASE + ") AS sub "
+     "FROM mp_orders WHERE buyer_id=$1 AND title ILIKE $2 ESCAPE '\\' "
+     "ORDER BY id DESC LIMIT $3",
+     "SELECT COUNT(*) FROM mp_orders WHERE buyer_id=$1 AND title ILIKE $2 ESCAPE '\\'"),
     ("operations", "⚙️ Операции",
      "SELECT id::text AS id, COALESCE(NULLIF(label,''), op_type) AS title, status AS sub "
      "FROM operation_queue WHERE owner_id=$1 AND label ILIKE $2 ESCAPE '\\' "
@@ -165,7 +188,8 @@ async def find_owned_bots(pool, uid, query, exact, state, offset):
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_offset, _page_meta
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, _list_offset, _page_meta
 
     async def find_mine(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -195,8 +219,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Счёт групп и общий итог — в самом ответе: список с потолком,
             # который молчит о нём, выглядел бы всем найденным.
             return _json_resp({"query": d["query"], "groups": d["groups"], "total": d["total"]})
-        except Exception:
+        except Exception as exc:
             log.exception("find_mine uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Поиск по своему хозяйству не выполнен.")
 
     app.router.add_get("/api/miniapp/find", find_mine)

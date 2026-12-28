@@ -192,3 +192,72 @@ def test_one_channel_opens_one_trial(pool, monkeypatch):  # noqa: F811
     monkeypatch.undo()
     assert _run(trial.maybe_grant(pool, USER, channel_id=CID)) > datetime.now(timezone.utc) + timedelta(days=1)
     assert _run(trial.maybe_grant(pool, FRIEND, channel_id=CID)) is None
+
+
+def test_lead_keeps_the_channel_out_of_the_network_and_its_neighbours(pool):  # noqa: F811
+    """«Веди канал сам» ведёт канал по его теме: без стратегии сети и взаимопиара соседей."""
+    other = CID + 1
+    _run(vb.connect(pool, USER, CHAT, "Мебель", "shop_mebel"))
+    _run(vb.connect(pool, USER, vb.chat_id_of(other), "Трафик", "traffic_news"))
+    try:
+        _run(ca.install(pool, USER, other))             # сосед из сети: роль не выбрана
+        _run(vb.lead(pool, USER, CID))
+        admin = _run(ca.get_admin(pool, USER, CID))
+        assert ca._business_obj(admin)["network_role"] == "independent"
+        assert not ca.cross_promote_allowed(admin)
+        # Соседу этот канал тоже не советуется, а сосед с невыбранной ролью остаётся в сети.
+        assert [s["channel_id"] for s in _run(ca.cross_siblings(pool, USER, other))] == []
+        _run(pool.execute("UPDATE va_channel_admin SET business='{}'::jsonb "
+                          "WHERE owner_id=$1 AND channel_id=$2", USER, CID))
+        assert [s["channel_id"] for s in _run(ca.cross_siblings(pool, USER, other))] == [CID]
+    finally:
+        for sql in ("DELETE FROM va_bot_channels WHERE channel_id=$1",
+                    "DELETE FROM managed_channels WHERE channel_id=$1"):
+            _run(pool.execute(sql, other))
+
+
+# ── Бота добавили в канал до первого /start ──────────────────────────────────
+# Прод 27.12.2026: «channel_checkup: сообщение о канале … не доставлено» —
+# Forbidden: bot can't initiate conversation with a user. Канал подключался, но
+# человек не видел ни сообщения, ни кнопки «Веди канал сам» — никогда.
+
+class _NeverStarted(_Bot):
+    async def send_message(self, chat_id, text, **kw):
+        if chat_id == USER:
+            raise RuntimeError("Forbidden: bot can't initiate conversation with a user")
+        return await super().send_message(chat_id, text, **kw)
+
+
+class _Msg:
+    def __init__(self):
+        self.from_user = SimpleNamespace(id=USER)
+        self.answers = []
+
+    async def answer(self, text, **kw):
+        self.answers.append((text, kw))
+
+
+def test_channel_added_before_start_is_shown_on_first_start(pool):  # noqa: F811
+    assert _join(pool, _NeverStarted())
+    assert [c["channel_id"] for c in _run(vb.unannounced(pool, USER))] == [CID]
+    msg = _Msg()
+    assert _run(door.announce_pending(msg, pool)) == 1
+    text, kw = msg.answers[0]
+    assert "Мебель" in text and "Пригласительные" not in text
+    assert kw["reply_markup"].inline_keyboard[0][0].callback_data == f"ckp:lead:{CID}"
+    # Показали один раз: следующий /start его не повторяет.
+    again = _Msg()
+    assert _run(door.announce_pending(again, pool)) == 0 and not again.answers
+
+
+def test_delivered_note_is_not_repeated_on_start(pool):  # noqa: F811
+    bot = _Bot()
+    assert _join(pool, bot) and bot.sent
+    assert _run(vb.unannounced(pool, USER)) == []
+
+
+def test_readded_channel_is_announced_again(pool):  # noqa: F811
+    _join(pool, _Bot())
+    _join(pool, _Bot(), status="left")
+    assert _join(pool, _NeverStarted())
+    assert [c["channel_id"] for c in _run(vb.unannounced(pool, USER))] == [CID]

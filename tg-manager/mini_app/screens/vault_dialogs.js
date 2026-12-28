@@ -201,7 +201,7 @@ async function openVaultDialogInfo(cid) {
     const i = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info'));
     if (!current()) return;
     if (String(VAULT_CHAT) === String(cid)) VAULT_INFO = i;
-    const dt = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
+    const when = s => dt(s, '', '—');
     const cell = (v, l) => `<div class="vinfo-c"><div class="vinfo-v">${v}</div><div class="vinfo-l">${l}</div></div>`;
     const media = (i.media_by_type || []).map(m => `${esc(m.label)} ${m.count}`).join(' · ');
     const ct = i.contact;
@@ -225,9 +225,9 @@ async function openVaultDialogInfo(cid) {
         ${cell(num(i.last_7d), 'за 7 дней')}${cell(num(i.last_30d), 'за 30 дней')}
       </div>
       <div class="vinfo-rows">
-        <div><span>Начало диалога</span><b>${dt(i.first_date)}</b></div>
-        <div><span>Последнее сообщение</span><b>${dt(i.last_date)}</b></div>
-        <div><span>Последний ваш ответ</span><b>${dt(i.last_out)}</b></div>
+        <div><span>Начало диалога</span><b>${when(i.first_date)}</b></div>
+        <div><span>Последнее сообщение</span><b>${when(i.last_date)}</b></div>
+        <div><span>Последний ваш ответ</span><b>${when(i.last_out)}</b></div>
         ${i.deleted_by_peer ? `<div><span>Удалено собеседником</span><b>${i.deleted_by_peer}</b></div>` : ''}
         ${i.edited ? `<div><span>Изменено</span><b>${i.edited}</b></div>` : ''}
         ${media ? `<div><span>Вложения</span><b>${media}</b></div>` : ''}
@@ -245,7 +245,7 @@ async function openVaultDialogInfo(cid) {
       <textarea id="vaultNote" class="inp" rows="2" style="margin:0" placeholder="Что важно помнить про этого человека">${esc(i.note || '')}</textarea>
       <button class="btn btn-s" style="width:100%;margin-top:6px;font-size:var(--fs-sm)" onclick="saveVaultNote(${cid})">Сохранить заметку</button>`}
       ${i.peer_username ? `<a class="btn btn-s" style="display:block;width:100%;margin-top:10px;font-size:var(--fs-sm);text-align:center;text-decoration:none" href="https://t.me/${esc(i.peer_username)}" target="_blank">✈️ Открыть в Telegram</a>` : ''}
-      <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + dt(i.waiting_since) : 'Ответа не ждёт'}</div>`;
+      <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + when(i.waiting_since) : 'Ответа не ждёт'}</div>`;
     request.ready = true;
   } catch (e) { if (current()) box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
 }

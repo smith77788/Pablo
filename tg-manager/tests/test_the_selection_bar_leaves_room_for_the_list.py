@@ -22,7 +22,7 @@ import re
 
 from tests.miniapp_source import miniapp_source
 
-_WRAPS = ("accSelBar", "chSelBar", "botSelBar")
+_WRAPS = ("accSelBar", "chSelBar", "botSelBar", "ppSelBar")
 
 
 def _block(src: str, head: str) -> str:
@@ -103,18 +103,30 @@ def test_every_selection_bar_asks_for_its_room():
 def test_the_room_is_taken_back_when_the_bar_closes():
     """Иначе внизу списка навсегда останется пустая полоса в сотню пикселей."""
     fn = _helper()
-    assert re.search(r"for \(const b of boxes\) b\.style\.paddingBottom = '';"
-                     r"\s*\n\s*if \(!open\) return;", fn), (
+    # Снятие запаса привязано к ветке «полоса закрыта», а не к каждому
+    # расчёту: снимать его перед КАЖДЫМ пересчётом значит на миг укорачивать
+    # ящик, а браузер в этот миг прижимает прокрутку к новому пределу — и
+    # докрученный до упора список съезжает обратно под полосу (26.12.2026).
+    closed = re.search(r"if \(!open\) \{(.{0,200}?)\}", fn, re.S)
+    assert closed, "ветки «полоса закрыта» больше нет"
+    assert "paddingBottom = ''" in closed.group(1), (
         "закрытая полоса больше не возвращает списку место")
+    assert "return" in closed.group(1)
 
 
 def test_the_toggle_and_the_gap_are_not_separated():
     """Место выделяется там же, где полоса показывается, — иначе разойдутся."""
     src = _all_sources()
     for wrap in _WRAPS:
-        show = src.index(f"getElementById('{wrap}').style.display")
-        tail = src[show:show + 700]
-        assert f"syncSelBarGap('{wrap}')" in tail, (
+        # Показ полосы пишут по-разному: где-то
+        # `getElementById('x').style.display`, где-то сначала `const bar =
+        # getElementById('x')`, а потом `bar.style.display`. Проверять форму
+        # записи значит краснеть на здоровом коде, поэтому ищем ЛЮБОЕ
+        # упоминание полосы, рядом с которым стоит запас.
+        spots = [i for i in range(len(src))
+                 if src.startswith(f"'{wrap}'", i)]
+        assert spots, f"полоса {wrap} не упоминается нигде"
+        assert any(f"syncSelBarGap('{wrap}')" in src[i:i + 700] for i in spots), (
             f"у {wrap} показ полосы и запас под неё разъехались по разным "
             "местам: следующая правка тронет одно и не тронет другое")
 
@@ -127,8 +139,80 @@ def test_the_probe_still_bites_a_separated_toggle():
     проверка перестанет видеть расхождение вовсе.
     """
     far = ("getElementById('botSelBar').style.display = 'none';\n"
-           + "  noop();\n" * 300
-           + "  syncSelBarGap('botSelBar');\n")
-    show = far.index("getElementById('botSelBar').style.display")
+           + "  noop();\n" * 300)
+    show = far.index("'botSelBar'")
     assert "syncSelBarGap('botSelBar')" not in far[show:show + 700], (
         "окно соседства стало бесконечным — расхождение больше не видно")
+
+def test_the_room_counts_the_overlap_and_not_the_bar_height():
+    """Запас — не высота полосы: она прибита на `bottom:60px`.
+
+    Между полосой и низом ящика есть ещё зазор, и его тоже надо отыграть,
+    иначе при докрученной до упора прокрутке последняя строка встаёт ровно
+    под полосу. Обход в режиме сбоя нашёл это 25.12.2026 на пуле прокси:
+    запас 136 (высота полосы плюс 12) при необходимых 238 — под полосой
+    лежали пустое состояние «Добавьте SOCKS5/HTTP прокси» и его кнопка
+    «➕ Добавить», то есть добавить первый прокси из режима выбора было нечем.
+
+    Числом это не задать: высота полосы зависит от числа кнопок и ширины
+    экрана, а нижний зазор у вкладки и у вложенного экрана разный (таббар).
+    """
+    fn = _helper()
+    assert "bar.getBoundingClientRect().top" in fn, (
+        "запас снова считается от высоты полосы, а не от перекрытия")
+    assert "window.innerHeight" in fn, (
+        "ящик выше окна отдаст запас за краем экрана — там его никто не "
+        "увидит")
+    assert "Math.max(0" in fn, (
+        "полоса выше ящика даст отрицательный запас")
+
+
+def test_the_room_goes_to_the_box_that_is_actually_scrolled():
+    """На вложенном экране прокручивается сам `.screen`, а `.sub-sb` внутри
+    него — с `overflow:visible`: запас, выданный ему, не делает ничего.
+    Замер 25.12.2026 это и показал — после такой «правки» запас на пуле
+    прокси стал 0."""
+    fn = _helper()
+    assert "scr.querySelector('.sb') || scr" in fn, (
+        "держатель снова ищется среди непрокручиваемых ящиков")
+    i_scrolled = fn.index("scrollHeight - el.clientHeight")
+    i_boxes = fn.index("const boxes = [scrolled, holder]")
+    assert i_scrolled < i_boxes
+
+def test_the_room_is_recounted_when_the_bar_grows():
+    """Полоса меняет высоту, пока ей пользуются.
+
+    «Выбрано: 0» и «Выбрано: 25» — разной длины строка, кнопки действий
+    переносятся во второй ряд, и на узком экране полоса прибавляет полсотни
+    пикселей. Запас считался ОДИН раз, при открытии полосы: после нажатия
+    «Все» его снова не хватало, и обход в режиме сбоя видел кнопку
+    «➕ Добавить» под подросшей полосой даже с запасом 190 из нужных 294.
+    """
+    fn = _helper()
+    assert "ResizeObserver" in fn, (
+        "запас считается один раз — подросшая полоса снова накроет хвост")
+    assert "wrap._selBarWatch" in fn, (
+        "наблюдатель заводится заново на каждый расчёт — их станет столько же,"
+        " сколько переключений")
+    # Наблюдаем за ПОЛОСОЙ: ящик меняем мы сами, и наблюдение за ним
+    # закольцевало бы расчёт.
+    assert "observe(bar)" in fn
+
+
+def test_the_recount_does_not_undo_the_scroll():
+    """Пересчёт запаса не должен сбивать уже докрученный список.
+
+    Пока запас снимался перед каждым расчётом, ящик на миг становился
+    короче — и браузер прижимал scrollTop к новому пределу. Наблюдатель за
+    размером полосы срабатывает и ПОСЛЕ прокрутки до упора, поэтому хвост
+    списка съезжал обратно под полосу: обход в режиме сбоя находил под ней
+    пустое состояние пула прокси даже с запасом в 190 точек.
+    """
+    fn = _helper()
+    assert "_selGapBase" in fn, "база отступа не запоминается — её читают заново каждый раз"
+    # База снимается ровно один раз, под условием «ещё не знаем».
+    assert re.search(r"if \(b\._selGapBase === undefined\)", fn), (
+        "база читается без проверки — значит, снова на каждом расчёте")
+    assert re.search(r"if \(b\.style\.paddingBottom !== want\)", fn), (
+        "одно и то же значение пишется заново: раскладка пересчитывается, "
+        "наблюдатель срабатывает снова, расчёт гоняет сам себя")

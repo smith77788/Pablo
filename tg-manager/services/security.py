@@ -922,7 +922,20 @@ async def read_capped(resp, max_bytes: int) -> bytes:
     resp.read() тянет в память всё, что пришлёт сервер: «картинка» на 10 ГБ
     валила процесс раньше, чем срабатывала проверка размера.
     """
-    data = await resp.content.read(max_bytes + 1)
+    content = resp.content
+    data = await content.read(max_bytes + 1)
+    # StreamReader.read(n) отдаёт то, что уже пришло, а не n байт: тело
+    # из нескольких кусков обрезалось на первом (картинки ИИ-постов выходили
+    # полоской сверху). Дочитываем до конца потока или до лимита.
+    at_eof = getattr(content, "at_eof", None)
+    if callable(at_eof):
+        buf = bytearray(data)
+        while len(buf) <= max_bytes and not at_eof():
+            chunk = await content.read(max_bytes + 1 - len(buf))
+            if not chunk:
+                break
+            buf += chunk
+        data = bytes(buf)
     if len(data) > max_bytes:
         raise ValueError(f"Файл больше {max_bytes // (1024 * 1024)} МБ")
     return data

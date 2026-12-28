@@ -54,6 +54,7 @@ async def on_join_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool) 
         from services import join_check
         guard = await cg.is_guarded(pool, event.chat.id)
         if guard and await join_check.start(pool, bot, guard.get("settings"), cjr):
+            await join_check.record_leads(pool, owners, cjr)
             return
     except Exception:
         log_exc_swallow(log, "join_requests: проверка заявителя")

@@ -182,6 +182,22 @@ async def cb_lead(callback: CallbackQuery, callback_data: CheckupCb, pool) -> No
                                   parse_mode="HTML")
 
 
+@router.callback_query(CheckupCb.filter(F.action == "scan"))
+async def cb_scan(callback: CallbackQuery, callback_data: CheckupCb, pool) -> None:
+    """«Разбор и 3 поста» у канала, куда только что добавили бота: тот же разбор,
+    что по присланному @имени, без набора имени руками."""
+    from services import channel_admin as ca
+
+    uid = callback.from_user.id
+    ch = await ca.channel_row(pool, uid, callback_data.id)
+    if not ch or not ch.get("username"):
+        await callback.answer("Разбор работает для открытых каналов с @именем. "
+                              "Пришлите имя канала сюда, если оно есть.", show_alert=True)
+        return
+    await callback.answer()
+    await _run(callback.message, uid, "@" + ch["username"], pool)
+
+
 @router.my_chat_member(F.chat.type == "channel")
 async def bot_in_channel(event: ChatMemberUpdated, bot: Bot, pool) -> None:
     """Бота добавили в канал или сняли. Без права публиковать — общий обработчик охраны."""
@@ -203,17 +219,46 @@ async def bot_in_channel(event: ChatMemberUpdated, bot: Bot, pool) -> None:
     if known:
         return      # поменяли другие права, рассказывать нечего
     checkup = await cc.waiting(pool, user.id, chat.username or "")
-    kb = InlineKeyboardBuilder()
-    kb.button(text="🧠 Веди канал сам", callback_data=CheckupCb(action="lead", id=channel_id))
+    from bot.handlers import chat_guard_activation as act
+    from services import guard_welcome as gw
     try:
         if checkup and (await cc.want_admin(pool, checkup))[0] == "working":
             await bot.send_message(user.id, cc.working_text(checkup), parse_mode="HTML")
             return
         await bot.send_message(
-            user.id, f"✅ Я добавлен в канал «{chat.title or ''}». Могу вести его сам: придумывать темы, "
-                     "писать и публиковать в лучшие часы. Без вашей команды ничего не публикую.\n\n"
-                     "Ещё сюда можно направить уведомления: приложение, «Настройки», «Каналы уведомлений».",
-            parse_mode=None, reply_markup=kb.as_markup())
+            user.id, gw.channel_note(chat.title or "", can_post=True,
+                                     can_invite=bool(getattr(new, "can_invite_users", False))),
+            parse_mode=None, reply_markup=act.channel_actions(chat, channel_id))
     except Exception:
-        # Человек мог не запускать бота: тогда писать ему нельзя, доступ всё равно сохранён.
+        # Человек мог не запускать бота: тогда писать ему нельзя, доступ всё равно
+        # сохранён, а кнопки канала покажет его первый /start (announce_pending).
         log.info("channel_checkup: сообщение о канале %s не доставлено", channel_id, exc_info=True)
+        return
+    await va_bot_door.mark_announced(pool, user.id, channel_id)
+
+
+async def announce_pending(message, pool) -> int:
+    """/start: каналы, куда бота добавили до первого запуска, — с их кнопками.
+
+    Без этого человек, добавивший бота в канал по ссылке «выбрать канал» раньше,
+    чем нажал «Запустить», так и не узнавал, что канал подключён, и не видел
+    «Веди канал сам» (прод 27.12.2026: «bot can't initiate conversation»)."""
+    from types import SimpleNamespace
+
+    from bot.handlers import chat_guard_activation as act
+    from services import guard_welcome as gw
+
+    uid = message.from_user.id
+    sent = 0
+    for ch in await va_bot_door.unannounced(pool, uid):
+        chat = SimpleNamespace(id=va_bot_door.chat_id_of(ch["channel_id"]),
+                               username=ch["username"] or None, title=ch["title"])
+        # Про право приглашать здесь ничего не знаем — только первые два абзаца.
+        note = "\n\n".join(gw.channel_note(ch["title"], can_post=True,
+                                            can_invite=True).split("\n\n")[:2])
+        await message.answer(note,
+                             parse_mode=None,
+                             reply_markup=act.channel_actions(chat, ch["channel_id"]))
+        await va_bot_door.mark_announced(pool, uid, ch["channel_id"])
+        sent += 1
+    return sent

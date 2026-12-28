@@ -179,3 +179,18 @@ def test_regular_owned_bot_can_opt_into_inline_callbacks(monkeypatch):
     response = asyncio.run(_route(pool, monkeypatch, "POST")(_request({"settings": {"callback_query_mode": "inline"}})))
     assert response.status == 200
     assert call.await_args.kwargs == {"callback_query_mode": "inline"}
+
+
+def test_topics_in_private_chat_carry_the_stars_fee_warning_to_the_owner():
+    """П. 6.2.6 условий для разработчиков: темы в личке = минус 15% с покупок за Stars.
+
+    Без предупреждения владелец включал темы ради удобства и не знал, что Telegram
+    начнёт удерживать 15% со всех продаж его бота за Stars."""
+    info = bot_settings.public_info(_getme()["result"])
+    field = next(f for f in info["fields"] if f["key"] == "has_topics_enabled")
+    assert "15%" in field["enable_warning"] and "Stars" in field["enable_warning"]
+    json.dumps(info, ensure_ascii=False)
+    others = [f["key"] for f in info["fields"] if f.get("enable_warning")]
+    assert others == ["has_topics_enabled"]
+    # Предупреждение не мешает самому включению: патч проходит как раньше.
+    assert bot_settings.validate_patch({"has_topics_enabled": True}) == {"has_topics_enabled": True}

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import functools
+import json
 
 from aiohttp import web
 
@@ -31,7 +32,7 @@ def _rev(data: dict, key: str) -> int:
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _err, _get_uid, _json_resp, _owner_ru, bad_body_response
 
-    def guarded(handler, *, body: bool = False):
+    def guarded(handler, *, body: bool = False, body_limit: int | None = None, manual_response: bool = False):
         """Общая обёртка: владелец, тело, отказ с причиной, запрет кэширования."""
         @functools.wraps(handler)
         async def _wrapped(request: web.Request) -> web.Response:
@@ -40,14 +41,35 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Unauthorized", 401)
             data: dict = {}
             if body:
-                try:
-                    data = await request.json()
-                except Exception as exc:  # noqa: BLE001 - любое нечитаемое тело — ответ 4xx, а не 500
-                    return bad_body_response(request, exc) or _err("Неверный формат запроса")
+                if body_limit is not None:
+                    # Manual suggestion accepts only a tiny public enum and nonce.
+                    if request.content_length is not None and request.content_length > body_limit:
+                        return _err("Слишком большой запрос", 413)
+                    try:
+                        # The production JSON middleware already caches request.read().
+                        # Use its bounded body rather than consuming the exhausted stream.
+                        raw = await request.read()
+                        if len(raw) > body_limit:
+                            return _err("Слишком большой запрос", 413)
+                        def unique(items):
+                            result = dict(items)
+                            if len(result) != len(items):
+                                raise ValueError("duplicate JSON field")
+                            return result
+                        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                    except Exception:
+                        return _err("Неверный формат запроса")
+                else:
+                    try:
+                        data = await request.json()
+                    except Exception as exc:  # noqa: BLE001 - любое нечитаемое тело — ответ 4xx, а не 500
+                        return bad_body_response(request, exc) or _err("Неверный формат запроса")
                 if not isinstance(data, dict):
                     return _err("Неверный формат запроса")
             try:
-                response = _json_resp({"ok": True, **await handler(uid, request, data)})
+                payload = await handler(uid, request, data)
+                response = (payload if manual_response and isinstance(payload, web.Response)
+                            else _json_resp({"ok": True, **payload}))
             except LifecycleError as exc:
                 response = (_json_resp({"error": _owner_ru(str(exc)), "conflicts": exc.conflicts}, exc.status)
                             if exc.conflicts else _err(str(exc), exc.status))
@@ -171,6 +193,50 @@ def setup_routes(app: web.Application, pool) -> None:
     async def lifecycle_draft_plan(uid, request, data):
         return await drafts.plan(pool, uid, data)
 
+    async def lifecycle_draft_suggest(uid, request, data):
+        from services.mini_app_api import _bot_token, require_owner_pin
+        from services.mini_app_auth import parse_token_sid, token_write_expired
+        from services.resource_lifecycle import manual_ai
+
+        def check_session():
+            if _get_uid(request) != uid:
+                raise manual_ai.AuthorizationDenied(_json_resp({
+                    "error": "Вход больше не подтверждён", "code": "session_revoked"}, status=403))
+            header = request.headers.get("Authorization", "")
+            if not header.startswith("Bearer ") or token_write_expired(header[7:], _bot_token()):
+                raise manual_ai.AuthorizationDenied(_json_resp({
+                    "error": "Откройте Infragram заново", "code": "init_data_stale"}, status=401))
+            signed_uid, sid = parse_token_sid(header[7:], _bot_token())
+            if signed_uid != uid or not sid:
+                raise manual_ai.AuthorizationDenied(_json_resp({
+                    "error": "Откройте Infragram заново", "code": "session_required"}, status=403))
+            return sid
+
+        async def check_current(sid):
+            if not await manual_ai.session_current(pool, uid, sid):
+                raise manual_ai.AuthorizationDenied(_json_resp({
+                    "error": "Вход больше не подтверждён", "code": "session_revoked"}, status=403))
+
+        async def authorize():
+            # Reuse the signed header and current revocation/PIN checks; never
+            # refresh credentials or retry this consumed manual request.
+            sid = check_session()
+            await check_current(sid)
+            if await manual_ai.pin_required(pool, uid):
+                from services import owner_guard
+                with owner_guard.redacted_failure_logs():
+                    gate = await require_owner_pin(request, pool, uid, mandatory=True)
+                if gate is not None:
+                    raise manual_ai.AuthorizationDenied(gate)
+            # A PIN check may have awaited DB; check the authoritative SID again.
+            await check_current(sid)
+            check_session()
+
+        try:
+            return await manual_ai.suggest(pool, uid, data, authorize=authorize)
+        except manual_ai.AuthorizationDenied as exc:
+            return exc.response
+
     async def lifecycle_drafts(uid, request, data):
         return await drafts.listing(pool, uid)
 
@@ -203,6 +269,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/lifecycle/lab/simulate", guarded(lifecycle_simulate, body=True))
     app.router.add_post("/api/miniapp/lifecycle/lab/outage", guarded(lifecycle_outage, body=True))
     app.router.add_post("/api/miniapp/lifecycle/drafts/plan", guarded(lifecycle_draft_plan, body=True))
+    app.router.add_post("/api/miniapp/lifecycle/drafts/suggest", guarded(lifecycle_draft_suggest, body=True, body_limit=256, manual_response=True))
     app.router.add_get("/api/miniapp/lifecycle/drafts", guarded(lifecycle_drafts))
     app.router.add_post("/api/miniapp/lifecycle/drafts", guarded(lifecycle_draft_create, body=True))
     app.router.add_get("/api/miniapp/lifecycle/drafts/{did}", guarded(lifecycle_draft))

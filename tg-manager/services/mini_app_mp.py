@@ -268,6 +268,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, category=cat, resource_kind=kind, q=needle)
             return _json_resp({
                 "items": items,
+                # Словарь «что закрывает услуга» — с сервера: экран рисует по
+                # нему и срез каталога, и поле в форме поставщика, а своих
+                # слов не заводит.
+                "kinds_ru": _mp.RESOURCE_KIND_RU,
+                "kind": kind or "",
                 "page": _page_meta(offset, limit, len(items), total),
             })
         except Exception as exc:

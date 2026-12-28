@@ -1291,7 +1291,7 @@ async function openUchReminders() {
 function remRow(r, i, late) {
   const when = r.next_reminder_at
     ? (late ? ('просрочено ' + ago(r.next_reminder_at))
-            : new Date(r.next_reminder_at).toLocaleString('ru-RU'))
+            : dt(r.next_reminder_at))
     : 'без даты';
   const uname = r.username ? `<span class="row-right icon-tap" onclick="event.stopPropagation();remWrite(${i})" role="button" tabindex="0" title="Написать в Telegram" aria-label="Написать в Telegram">✉️</span>` : '';
   return `<div class="li" style="margin:0 16px 8px;display:block">
@@ -1584,7 +1584,7 @@ async function openContactStats() {
         <div class="row-body"><div class="row-name">Групп</div><div class="row-val">📂 ${num(d.groups||0)}</div></div>
         <div class="row-right"><span class="chev">›</span></div>
       </div>
-      ${plain('Последняя синхронизация', d.last_sync?new Date(d.last_sync).toLocaleString('ru-RU'):'—')}
+      ${plain('Последняя синхронизация', d.last_sync?dt(d.last_sync):'—')}
     </div>`;
     if (accs.length) {
       html += `<div class="sec" style="margin-top:8px">📡 По аккаунтам</div><div class="lst" style="margin:0 16px">`;

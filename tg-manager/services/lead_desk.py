@@ -636,7 +636,9 @@ async def set_manager(pool, owner_id: int, account_id: int) -> bool:
         await pool.execute(
             "UPDATE tg_accounts SET listener_enabled = FALSE WHERE id = $1 AND owner_id = $2 "
             "AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p WHERE p.account_id = $1 "
-            "AND p.owner_id = $2)",
+            "AND p.owner_id = $2) "
+            "AND NOT EXISTS (SELECT 1 FROM sales_persona_extra e WHERE e.kind = 'account' "
+            "AND e.target_id = $1 AND e.owner_id = $2)",
             int(prev), int(owner_id))
     return True
 

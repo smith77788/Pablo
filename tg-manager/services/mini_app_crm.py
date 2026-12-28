@@ -48,7 +48,24 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             limit = 100
         try:
-            out = await _ui.list_threads(pool, uid, only_waiting=waiting, limit=limit)
+            offset = max(0, min(int(request.query.get("offset") or 0), 1_000_000))
+        except ValueError:
+            offset = 0
+        try:
+            overday = request.query.get("overday") in ("1", "true", "yes")
+            out = await _ui.list_threads(pool, uid, only_waiting=waiting,
+                                         limit=limit, offset=offset,
+                                         only_overday=overday,
+                                         source=request.query.get("source"),
+                                         # Поиск — тоже отбор, и ищет СЕРВЕР
+                                         # по всем разговорам: по загруженной
+                                         # сотне «ничего не найдено» значило
+                                         # «нет среди ста».
+                                         query=request.query.get("q"),
+                                         # Тип входящего («готов купить») —
+                                         # тоже отбор, и его делает сервер по
+                                         # всем ждущим, а не экран по сотне.
+                                         intent=request.query.get("intent"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
             from services.ai_inbox_assist import label_threads
@@ -67,7 +84,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not pid:
             return _err("Неверный собеседник", 400)
         try:
-            return _json_resp(await _ui.get_thread(pool, uid, pid, limit=200))
+            data = await _ui.get_thread(pool, uid, pid, limit=200)
+            # Журнал доступа к клиенту (изобретение №31): открытие переписки
+            # записывает та же ручка, что её отдала.
+            from services import client_access_log as _cal
+            await _cal.record(pool, owner_id=int(uid), actor_id=int(uid),
+                              client=pid, what=_cal.VIEW)
+            return _json_resp(data)
         except Exception as exc:
             log.exception("inbox_thread uid=%s", uid)
             return _owner_reason.response(

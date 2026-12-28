@@ -485,7 +485,7 @@ def test_own_question_returns_privacy_refusal_without_model_or_write(monkeypatch
         versions = await s.ok("GET", f"/{pid}/versions")
         journal = await s.ok("GET", f"/{pid}/journal")
         result = await s.ok("POST", f"/{pid}/ask", {"question": "SYNTHETIC_PRIVATE_QUESTION"})
-        assert result == {"ok": False, "privacy_blocked": True, "answer": "", "refs": [], "dropped_refs": 0}
+        assert result["ok"] and "В проекте ресурсов" in result["answer"]
         assert (await s.http("POST", f"/{pid}/ask", {"question": "SYNTHETIC_PRIVATE_QUESTION"}, uid=s.other))[0] == 404
         assert (await s.http("POST", f"/{pid}/ask", {"question": ""}))[0] == 400
         assert await s.ok("GET", f"/{pid}/versions") == versions

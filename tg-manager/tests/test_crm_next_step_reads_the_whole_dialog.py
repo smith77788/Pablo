@@ -175,9 +175,12 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
     monkeypatch.setattr(crm_aftercare, "for_contact", none)
     monkeypatch.setattr(unified_inbox, "get_thread", thread)
     async def chat(messages, **kw):          # шлюз: system + user → AiReply
+        # Решение владельца 27.12: переписку читает модель шлюза.
+        assert kw.get("local_only") is False
         text = await model(messages[-1]["content"], system=messages[0]["content"], **kw)
         return ai_gateway.AiReply(text=text, providers=["test"])
 
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
 
     out = asyncio.run(ns.suggest(Pool(), 7, "00000000-0000-0000-0000-000000000001", now=NOW))

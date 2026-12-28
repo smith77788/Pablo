@@ -36,7 +36,9 @@ from datetime import date, datetime, timedelta, timezone
 
 log = logging.getLogger(__name__)
 
-PAID_ORDER_STATUSES = ("confirmed", "shipping", "done")  # shipping — «в пути»
+from services.order_status import PAID as PAID_ORDER_STATUSES  # одна дверь набора
+# (services/order_status.py): раньше этот кортеж был записан заново в каждом
+# месте, и они разошлись — см. выручку менеджера, бравшую только confirmed.
 UNKNOWN_SOURCE = "Источник неизвестен"
 GRAINS = {"month": 6, "week": 8}         # гранулярность → периодов по умолчанию
 MAX_PERIODS = {"month": 12, "week": 26}

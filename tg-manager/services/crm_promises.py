@@ -64,7 +64,10 @@ _CUE = re.compile(
     r"сделаю|сделаем|подготов|привез|достав|верну|вернем|обеща|договор|бронь|"
     r"заброн|резерв|предоплат|"
     r"есть ли|нет ли|будет ли|когда будет|появит|сообщите|в наличии|наличи|"
-    r"размер|цвет|дешевле|скидк|дорого")
+    r"размер|цвет|дешевле|скидк|дорого|"
+    r"сьогодні|середу|четвер|п.?ятниц|субот|неділ|надішл|відправ|плачу|сплат|дзвоню|"
+    r"телефоную|зроблю|зробимо|приїд|поверн|немає|повідомте|завезу|занесу|внес|скин|"
+    r"пришле|вышл|наберу|куплю|возьму|законч|нету|сможем|смогу")
 
 
 def has_cue(text: Optional[str]) -> bool:
@@ -128,6 +131,53 @@ def _answer(raw: Optional[str]) -> dict:
 WISH_KINDS = ("missing", "variant", "price", "other")
 
 
+WISH_ITEM_MAX = 80
+
+
+def wish_item(value) -> str:
+    """Товар в том же виде, в каком его пишет разбор переписки. ЧИСТАЯ.
+
+    Иначе записанное руками «Синее Платье» станет вторым спросом рядом с
+    «синее платье» от ИИ: сводка покажет две строки по одному человеку
+    вместо одной по двум, а «Появилось» (services/crm_wish_notify ищет по
+    точному item) найдёт половину ждущих.
+    """
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()[:WISH_ITEM_MAX]
+
+
+async def add_wish(pool, owner_id: int, contact_id: str, item: str, *,
+                   kind: str = "other", want_price: Optional[float] = None,
+                   notify: bool = False, quote: Optional[str] = None) -> tuple[int, bool]:
+    """(id, впервые ли). Повтор не ошибка: строка та же, просто уже была.
+
+    Руками и разбором пишется одна и та же строка: тот же item, тот же
+    отпечаток. Просьба сообщить только включается — снять её добавлением
+    нельзя, иначе повтор затёр бы ожидание клиента.
+    """
+    if kind not in WISH_KINDS:
+        raise ValueError("bad wish kind")
+    item = wish_item(item)
+    if len(item) < 2:
+        raise ValueError("empty wish")
+    price = None
+    if want_price is not None:
+        price = float(want_price)
+        if not 0 < price < 1e9:
+            raise ValueError("bad wish price")
+    row = await pool.fetchrow(
+        "INSERT INTO crm_wishes (owner_id, contact_id, item, kind, want_price, notify, "
+        "quote, fingerprint) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8) "
+        "ON CONFLICT (owner_id, contact_id, fingerprint) DO UPDATE "
+        "SET notify = crm_wishes.notify OR EXCLUDED.notify, "
+        "want_price = COALESCE(EXCLUDED.want_price, crm_wishes.want_price), "
+        "status = CASE WHEN crm_wishes.status = 'open' THEN crm_wishes.status ELSE 'open' END, "
+        "updated_at = NOW() RETURNING id, (xmax = 0) AS fresh",
+        owner_id, str(contact_id), item, kind, price, bool(notify),
+        (str(quote).strip()[:QUOTE_MAX] or None) if quote else None,
+        fingerprint("wish", item, None))
+    return int(row["id"]), bool(row["fresh"])
+
+
 def parse_wishes(raw: Optional[str]) -> list[dict]:
     """Желания клиента: то, что он просил и не получил. ЧИСТАЯ."""
     data = _answer(raw).get("wishes")
@@ -137,7 +187,7 @@ def parse_wishes(raw: Optional[str]) -> list[dict]:
     for d in data[:10]:
         if not isinstance(d, dict):
             continue
-        item = re.sub(r"\s+", " ", str(d.get("item") or "")).strip().lower()[:80]
+        item = wish_item(d.get("item"))
         if len(item) < 2:
             continue
         kind = str(d.get("kind") or "other").strip().lower()
@@ -264,6 +314,18 @@ def overdue_text(row: dict) -> str:
 
 # ── База ───────────────────────────────────────────────────────────────────
 
+def day_bounds(now: datetime, tz) -> tuple[datetime, datetime]:
+    """Начало и конец СЕГОДНЯШНЕГО дня владельца. ЧИСТАЯ.
+
+    По UTC «сегодня» у киевского владельца начинается в три часа ночи и
+    кончается в три ночи: вечернее обещание попало бы во «вчера», а ночное —
+    в «завтра». День считается в его часовом поясе и переводится обратно.
+    """
+    local = now.astimezone(tz)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(timezone.utc), (start + timedelta(days=1)).astimezone(timezone.utc)
+
+
 async def owner_tz(pool, owner_id: int):
     from services.quiet_hours import tz_or_default
     try:
@@ -353,6 +415,101 @@ async def wish_groups(pool, owner_id: int, limit: int = 5) -> list[dict]:
     return [{"item": r["item"], "n": int(r["n"]), "waiting": int(r["waiting"])} for r in rows]
 
 
+DEMAND_LIMIT = 500
+
+
+async def demand_rows(pool, owner_id: int, limit: int = DEMAND_LIMIT) -> list[dict]:
+    """Весь открытый спрос по товарам, крупный первым — для списка закупки."""
+    rows = await pool.fetch(
+        "SELECT item, COUNT(DISTINCT contact_id) AS people, COUNT(*) AS n, "
+        "       COUNT(*) FILTER (WHERE notify) AS waiting, MAX(want_price) AS top_price, "
+        "       MIN(created_at) AS first_at, MAX(updated_at) AS last_at "
+        "  FROM crm_wishes WHERE owner_id = $1 AND status = 'open' "
+        " GROUP BY item ORDER BY COUNT(DISTINCT contact_id) DESC, item LIMIT $2",
+        owner_id, int(limit))
+    return [{"item": r["item"], "people": int(r["people"]), "n": int(r["n"]),
+             "waiting": int(r["waiting"]),
+             "top_price": float(r["top_price"]) if r["top_price"] is not None else None,
+             "first_at": r["first_at"], "last_at": r["last_at"]} for r in rows]
+
+
+async def demand_total(pool, owner_id: int) -> int:
+    """Сколько всего товаров в открытом спросе: чтобы файл не врал объёмом."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(DISTINCT item) FROM crm_wishes "
+        "WHERE owner_id = $1 AND status = 'open'", owner_id) or 0)
+
+
+def demand_csv(rows: list[dict], total: Optional[int] = None) -> bytes:
+    """Список закупки: что везти и скольким это обещано. ЧИСТАЯ.
+
+    «Ждут сообщения» — те, кто сам просил сообщить: это не просто спрос, а
+    люди, которым владелец уже пообещал написать.
+    """
+    import io
+
+    from services.security import safe_csv_writer
+
+    buf = io.StringIO()
+    w = safe_csv_writer(buf, delimiter=";")
+    w.writerow(["Товар", "Людей просят", "Записей", "Ждут сообщения",
+                "Готовы платить, максимум", "Первый раз", "Последний раз"])
+    for r in rows:
+        def _d(v):
+            return v.date().isoformat() if hasattr(v, "date") else ""
+        w.writerow([r.get("item") or "", r.get("people") or 0, r.get("n") or 0,
+                    r.get("waiting") or 0,
+                    "" if r.get("top_price") is None else f"{float(r['top_price']):.2f}",
+                    _d(r.get("first_at")), _d(r.get("last_at"))])
+    # Обрезка не молчит: закупщик должен видеть, что товаров больше, чем строк.
+    if total is not None and int(total) > len(rows):
+        w.writerow([f"… и ещё {int(total) - len(rows)} товаров: в файле первые "
+                    f"{len(rows)} по числу покупателей", "", "", "", "", "", ""])
+    return buf.getvalue().encode("utf-8-sig")
+
+
+STATUS_LABELS = {"open": "ждёт", "check": "проверьте срок",
+                 "done": "сделано", "cancelled": "снято"}
+
+
+def promises_csv(rows: list[dict], total: Optional[int] = None) -> bytes:
+    """Обещания одним файлом: что кому обещано и что из этого горит. ЧИСТАЯ.
+
+    Экран хорош, пока обещаний полсотни. Дальше владельцу нужно разложить их
+    по дням, отдать помощнику или просто распечатать на утро, а для этого
+    нужен файл, а не прокрутка.
+
+    Подписи здесь те же, что на экране: «Мы»/«Клиент», «ждёт»/«сделано».
+    Второй словарь разошёлся бы с первым, и файл начал бы врать.
+    """
+    import io
+
+    from services.security import safe_csv_writer
+
+    buf = io.StringIO()
+    w = safe_csv_writer(buf, delimiter=";")
+    w.writerow(["Кто обещал", "Клиент", "Ник", "Обещание", "Срок",
+                "Просрочено дней", "Состояние", "Откуда"])
+    for r in rows:
+        due = r.get("due_at")
+        over = r.get("overdue_days")
+        w.writerow([
+            WHO_LABELS.get(r.get("who"), r.get("who") or ""),
+            r.get("name") or "",
+            ("@" + str(r["username"]).lstrip("@")) if r.get("username") else "",
+            str(r.get("text") or ""),
+            due.date().isoformat() if hasattr(due, "date") else "",
+            "" if over is None else int(over),
+            STATUS_LABELS.get(r.get("status"), r.get("status") or ""),
+            str(r.get("source") or "manual"),
+        ])
+    # Обрезка не молчит: иначе владелец примет файл за весь свой список.
+    if total is not None and int(total) > len(rows):
+        w.writerow([f"… и ещё {int(total) - len(rows)} обещаний: в файле первые "
+                    f"{len(rows)} по сроку", "", "", "", "", "", "", ""])
+    return buf.getvalue().encode("utf-8-sig")
+
+
 async def count_wish_waiting(pool, owner_id: int) -> int:
     return int(await pool.fetchval(
         f"SELECT COUNT(DISTINCT w.contact_id) FROM crm_wishes w WHERE w.owner_id = $1 AND {WISH_SQL}",
@@ -392,12 +549,36 @@ async def _own_messages(pool, owner_id: int, telegram_user_id: int,
     return out
 
 
+async def _known_promises(pool, owner_id: int, contact_id: str) -> list[dict]:
+    rows = await pool.fetch(
+        "SELECT who, due_at, quote FROM crm_promises WHERE owner_id=$1 AND contact_id=$2::uuid "
+        "AND source='ai' AND quote IS NOT NULL ORDER BY id DESC LIMIT 200", owner_id, str(contact_id))
+    return [dict(r) for r in rows]
+
+
+def _same_promise(p: dict, known: list[dict]) -> bool:
+    """Обещание из той же реплики с тем же днём срока уже есть. ЧИСТАЯ.
+
+    Модель и правила называют одно и то же разными словами («оплатить заказ» и
+    «завтра точно оплачу»), и отпечаток текста повтор не ловит."""
+    from services.dialog_rules import norm
+    quote = norm(p.get("quote")).strip(" .!?")
+    if len(quote) < 6:
+        return False
+    for k in known:
+        old = norm(k.get("quote")).strip(" .!?")
+        if (len(old) >= 6 and k["who"] == p["who"] and k["due_at"] == p["due_at"]
+                and (old in quote or quote in old)):
+            return True
+    return False
+
+
 async def scan_contact(pool, owner_id: int, contact_id: str, *,
                        now: Optional[datetime] = None, days: int = SCAN_DAYS,
                        only_new: bool = False) -> Optional[dict]:
     """Разобрать переписку клиента. None — контакта нет у владельца.
 
-    {found, added, by: model|none, note?}. only_new — только сообщения после
+    {found, added, by: model|rules|none, note?}. only_new — только сообщения после
     прошлого разбора (фон); кнопка в карточке читает все 7 дней."""
     from services import ai_gateway
 
@@ -440,13 +621,16 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
     system, user = build_prompt(msgs[-40:], tz, now)
-    raw = await ai_gateway.complete(user, system=system, local_only=True, task=ai_gateway.TASK_BACKGROUND,
+    raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,
                                     owner_id=owner_id, max_tokens=700, temperature=0.1)
+    by = "model"
     if raw is None:
-        # ИИ не ответил (лимит, нет ключа) — отметку не двигаем: следующий
-        # обход прочтёт те же сообщения.
-        return {"found": 0, "added": 0, "by": "none",
-                "privacy_blocked": True, "note": "Локальная модель недоступна; переписка не передаётся внешнему ИИ, сообщения останутся на разбор."}
+        # Модель не ответила (лимит, ключ, сбой): разбираем правилами на своём
+        # сервере. Кнопка «Найти обещания в переписке» работает всегда.
+        from services import dialog_rules
+        by = "rules"
+        raw = json.dumps({"promises": dialog_rules.promises(msgs[-40:], tz),
+                          "wishes": dialog_rules.wishes(msgs[-40:])}, ensure_ascii=False)
     found = parse_promises(raw, tz, today=now.astimezone(tz).date())
     wishes = parse_wishes(raw)
     added = 0
@@ -464,7 +648,10 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 w["quote"], w["fingerprint"])
         except Exception:
             log.warning("crm_promises: не записать желание owner=%s", owner_id, exc_info=True)
+    known = await _known_promises(pool, owner_id, contact_id) if found else []
     for p in found:
+        if _same_promise(p, known):
+            continue    # то же обещание уже записано другим способом разбора
         try:
             if await add(pool, owner_id, contact_id, p["who"], p["text"], p["due_at"],
                          status=p["status"], source="ai", quote=p["quote"],
@@ -477,7 +664,9 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
         "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
         "scanned_at = NOW()", owner_id, str(contact_id), newest)
-    return {"found": len(found), "added": added, "wishes": len(wishes), "by": "model"}
+    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by,
+            "note": "" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
+            else "В переписке за 7 дней обещаний со сроком не нашлось."}
 
 
 # Клиенты бота-продавца с новыми сообщениями за 7 дней и ещё не разобранные.
@@ -508,9 +697,9 @@ async def scan_recent(pool) -> int:
             log.warning("crm_promises: разбор не удался owner=%s", owner, exc_info=True)
             continue
         if res and (res.get("privacy_blocked") or res.get("note", "").startswith("ИИ")):
-            skip_owner.add(owner)   # лимит владельца — не долбим до следующего обхода
+            skip_owner.add(owner)   # отказ — не долбим до следующего обхода
             continue
-        if res and res.get("by") == "model":
+        if res and res.get("by") in ("model", "rules"):
             done += 1
         # Диалог разобран (или свежих реплик нет): отметка не ниже времени
         # диалога, иначе реплики бота без своего времени возвращали бы его
