@@ -29,7 +29,6 @@ id перебирают. Сессия с чужим аккаунтом заст�
 from __future__ import annotations
 
 from services import activity_engine as _ae
-from services import owner_reason as _owner_reason
 
 # Планы — те же три, что предлагает бот: совпадать обязаны и дни, и действия,
 # иначе «Стандарт» в двух интерфейсах означал бы разную нагрузку на аккаунт.
@@ -43,6 +42,7 @@ PLANS = {
 def setup_routes(app, pool) -> None:
     from aiohttp import web
 
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
@@ -189,9 +189,9 @@ def setup_routes(app, pool) -> None:
                 "accounts_taken": len(own_ids),
                 "accounts_sent": len(ids),
             })
-        except Exception as exc:
+        except Exception:
             log.exception("ract_create uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось создать сессию активности")
+            return _err("Не удалось создать сессию активности", 500)
 
     async def ract_status(request: web.Request) -> web.Response:
         """Пауза, возврат в работу, отмена — скоуп держит сам запрос."""
@@ -221,7 +221,8 @@ def setup_routes(app, pool) -> None:
             })
         except Exception as exc:
             log.exception("ract_status uid=%s sid=%s", uid, sid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать активность ресурса.")
 
     async def ract_delete(request: web.Request) -> web.Response:
         """Удалить сессию оживления вместе с журналом (как «🗑» в боте).

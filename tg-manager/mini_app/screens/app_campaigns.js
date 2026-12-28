@@ -74,7 +74,7 @@ function ucChatSearch() {
 async function _ucLoadChats() {
   const box = document.getElementById('ucChats');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   const q = (document.getElementById('ucChatQ').value || '').trim();
   try {
     const d = await api(`/api/miniapp/campaign/chats?q=${encodeURIComponent(q)}`);
@@ -120,7 +120,7 @@ function _ucPickedChats() {
 async function _ucLoadChannels() {
   const box = document.getElementById('ucChannels');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/channels');
     const chs = d.channels || [];
@@ -146,9 +146,9 @@ async function _ucLoadChannels() {
 async function _ucLoadBots() {
   const box = document.getElementById('ucBots');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
@@ -301,7 +301,7 @@ async function computeCampaignPlan() {
   const method = document.getElementById('cpMethod').value || 'direct';
   const el = document.getElementById('cpResult');
   if (goal < 1) { el.innerHTML = '<div style="color:var(--red);font-size:var(--fs-md)">Укажите цель (+N участников)</div>'; return; }
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const p = await api('/api/miniapp/campaign/plan', {method:'POST', body:JSON.stringify({goal_count:goal, deadline_days:deadline, method})});
     CAMPAIGN_PLAN = p;
@@ -413,7 +413,7 @@ async function openStarsMore() {
 
 async function openStars() {
   push('s-stars');
-  txt('starsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('starsStats',_spinnerHtml);
   txt('starsExps','');
   try {
     const d = await api('/api/miniapp/stars');
@@ -460,7 +460,7 @@ function _starsExpsRender() {
 // и кнопку паузы — понять, можно ли уже менять цену, было нельзя.
 async function openStarsExp(expId) {
   push('s-starsexp');
-  txt('sxBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('sxBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/stars/experiment/${expId}`);
     const e = d.experiment||{};
@@ -574,7 +574,7 @@ async function openStarsExpModal(prefill) {
   document.getElementById('se-err').textContent = '';
   showModal('mo-starsexp');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = d.bots || d || [];
     el.innerHTML = bots.length
       ? bots.map(b=>`<option value="${b.bot_id}">@${esc(b.username||b.first_name)}</option>`).join('')
@@ -635,7 +635,7 @@ async function toggleStarsExp(id) {
 // ── Ghost Engine ────────────────────────────────────────────────
 async function openGhost() {
   push('s-ghost');
-  txt('ghostList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghostList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/ghost');
     const profiles = d.profiles||[];
@@ -668,7 +668,7 @@ async function openGhost() {
 async function openGhostDetail(id) {
   push('s-ghostdetail');
   _GHOST_CUR = id;
-  txt('ghdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghdBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/ghost/${id}`);
     // Без профиля экран рисовался из пустоты и писал «Окно активности
@@ -959,7 +959,7 @@ async function openRegCheck() {
   // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
   const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
   const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
-  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckList',_spinnerHtml);
   txt('regCheckPager','');
   return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
 }
@@ -1032,7 +1032,7 @@ function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
   const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
   const date = Number.isFinite(dateValue)
-    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
+    ? (c.lower_bound_only ? 'не раньше ' : '') + dt(dateValue,'d')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
@@ -1075,7 +1075,7 @@ function _regCheckRow(c) {
 async function openDmCampaigns(more) {
   if (!more) {
     push('s-dmcampaigns');
-    txt('dmStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('dmStats',_spinnerHtml);
     txt('dmList','');
     CUR_DM_CAMPAIGNS = []; DM_CMP_TOTAL = 0;
   }
@@ -1195,7 +1195,7 @@ function dmrGoReason(i) {
 async function openDmReport(id) {
   push('s-dmreport');
   _DMR_ID = id;
-  txt('dmrBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/dm_campaign/'+id+'/report');
     const c = d.campaign||{};
@@ -1286,7 +1286,7 @@ async function openDmLog(q) {
   _DMRL_OFFSET = 0; _DMRL_TOTAL = 0; _DMR_LOG = [];
   push('s-dmrlog');
   txt('dmrl-title', _DMRL_Q.title);
-  txt('dmrlBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrlBody',_spinnerHtml);
   loadDmLogPage();
 }
 
@@ -1618,7 +1618,7 @@ async function openWarmup(more) {
   if (more) { openWarmupPage(true); return; }
   push('s-warmup');
   _WU_PLANS = []; _WU_PAGE = null;
-  txt('warmupStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('warmupStats',_spinnerHtml);
   txt('warmupList','');
   const warnBox = document.getElementById('warmupWarn');
   if (warnBox) { warnBox.style.display='none'; warnBox.innerHTML=''; }

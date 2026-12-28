@@ -157,8 +157,32 @@ async def link(conn: Any, community_id: int, src_id: int, dst_id: int, rel: str,
 
 
 def _member_title(m: dict[str, Any]) -> str:
-    return (m.get("full_name") or (("@" + m["username"]) if m.get("username") else "")
-            or f"Участник {m.get('tg_user_id')}")[:MAX_TITLE]
+    """Имя участника для графа. ЧИСТАЯ.
+
+    Имя в Telegram может состоять из одних эмодзи или знаков («🔥🔥», «★»):
+    у такого имени пустой ключ norm(), и upsert_entity отказывал «Пустое
+    название». С 25.12.2026 это роняло graph_tick каждые 10 минут, и граф не
+    догонял ни это сообщество, ни все следующие. Берём первое имя, у которого
+    есть ключ, а в конце — «Участник <id>», у которого он есть всегда."""
+    for cand in ((m.get("full_name") or "").strip(),
+                 ("@" + m["username"]) if m.get("username") else ""):
+        if norm(cand):
+            return cand[:MAX_TITLE]
+    return f"Участник {m.get('tg_user_id')}"[:MAX_TITLE]
+
+
+def _keyed_title(*candidates: str, fallback: str) -> str:
+    """Первое название с непустым ключом norm(), иначе запасное. ЧИСТАЯ.
+
+    Заголовок заявки или название компании из одних эмодзи («🔥🔥🔥», «⭐️»)
+    даёт пустой ключ, и upsert_entity отказывает «Пустое название». Такой
+    отказ обрывал пересборку графа всего сообщества каждые 10 минут — как
+    раньше имя участника (см. _member_title)."""
+    for cand in candidates:
+        cand = (cand or "").strip()
+        if norm(cand):
+            return cand[:MAX_TITLE]
+    return fallback[:MAX_TITLE]
 
 
 async def sync_member(pool: asyncpg.Pool, community_id: int, tg_user_id: int) -> Optional[int]:
@@ -196,11 +220,13 @@ async def sync_member(pool: asyncpg.Pool, community_id: int, tg_user_id: int) ->
                 await link(conn, community_id, me, sid, "has_skill")
                 keep.add((sid, "has_skill"))
             for i in (m.get("interests") or [])[:15]:
+                if not norm(i):
+                    continue  # интерес из одних эмодзи — узла не заводим, а не роняем сборку
                 sid = await upsert_entity(conn, community_id, "skill", i, provenance="computed",
                                           visibility="public")
                 await link(conn, community_id, me, sid, "interested_in")
                 keep.add((sid, "interested_in"))
-            if (m.get("company") or "").strip():
+            if norm(m.get("company") or ""):
                 cid = await conn.fetchval(
                     "SELECT id FROM cb_entities WHERE community_id=$1 AND kind='company' AND norm=$2 "
                     "ORDER BY owner_tg_user_id NULLS FIRST LIMIT 1", community_id, norm(m["company"]))
@@ -242,7 +268,8 @@ async def sync_company(pool: asyncpg.Pool, community_id: int, company_id: int) -
         return None
     async with pool.acquire() as conn:
         eid = await upsert_entity(
-            conn, community_id, "company", c["name"], description=c["description"] or "",
+            conn, community_id, "company", _keyed_title(c["name"], fallback=f"Компания {c['id']}"),
+            description=c["description"] or "",
             attrs={"category": c["category"] or "", "website": c["website"] or ""},
             company_id=c["id"], visibility="public",
             provenance="verified" if c["verified"] else "declared")
@@ -273,7 +300,9 @@ async def sync_listing(pool: asyncpg.Pool, community_id: int, listing_id: int) -
             await conn.execute("UPDATE cb_entities SET status='archived', updated_at=now() "
                                "WHERE community_id=$1 AND listing_id=$2", community_id, listing_id)
             return None
-        eid = await upsert_entity(conn, community_id, kind, l["title"], owner_tg_user_id=l["author_user_id"],
+        title = _keyed_title(l["title"], *(l["body"] or "").splitlines()[:3],
+                             fallback=f"Публикация {l['id']}")
+        eid = await upsert_entity(conn, community_id, kind, title, owner_tg_user_id=l["author_user_id"],
                                   description=(l["body"] or "")[:2000], listing_id=l["id"],
                                   attrs={"listing_kind": l["kind"]}, visibility="members")
         if l["author_user_id"]:

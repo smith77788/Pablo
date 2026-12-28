@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from tests.miniapp_source import api_files, api_function
 
-# Пачка 9 перевела остальные модули API. Осталась только mini_app_vault.py —
-# её ведёт поток бизнес-бота аккаунтов, переводит он сам.
-CEILING = 10
+# Все модули API переведены (пачки 1–9 потока B и «Круги» других потоков,
+# 24–28.12): голых веток не осталось ни одной. Потолок ноль — новая ручка
+# сразу отвечает через owner_reason.response(exc, fallback=…).
+CEILING = 0
 
 
 def _bare_generic_branches() -> list[str]:

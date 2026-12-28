@@ -145,11 +145,25 @@ def _clean(pool):
     _run(pool.execute("DELETE FROM guard_captcha_pending WHERE chat_id=$1", CHAT))
 
 
-def test_promotion_registers_guard(pool):
+def test_promotion_registers_guard(pool, monkeypatch):
+    import contextlib
     from bot.handlers import chat_guard as h
     from services import chat_guard as cg
     _clean(pool)
     bot = FakeBot()
+    calls = []
+
+    class _Tg:
+        async def call(self, method, **params):
+            calls.append((method, params))
+            return {"message_id": 1}
+
+    @contextlib.asynccontextmanager
+    async def _tg(_bot):
+        yield _Tg()
+
+    from bot.handlers import chat_guard_activation as act
+    monkeypatch.setattr(act, "_main_bot_tg", _tg)
     event = SimpleNamespace(
         chat=SimpleNamespace(id=CHAT, type="supergroup", title="Мой чат", username="mych"),
         from_user=SimpleNamespace(id=OWNER, full_name="Owner", username="own"),
@@ -161,8 +175,9 @@ def test_promotion_registers_guard(pool):
     _run(h.on_my_status(event, bot, pool))
     g = _run(cg.is_guarded(pool, CHAT))
     assert g and g["owner_id"] == OWNER
-    # прислал подтверждение активации
-    assert bot.sent and "актив" in bot.sent[0][1].lower()
+    # прислал пост активации — оформленным сообщением, как публикации ИИ
+    assert calls and calls[0][0] == "sendRichMessage" and calls[0][1]["chat_id"] == CHAT
+    assert "актив" in calls[0][1]["rich_message"]["html"].lower()
 
 
 def test_service_join_message_deleted(pool):

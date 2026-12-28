@@ -148,3 +148,17 @@ def test_intro_lifecycle_is_consent_based_and_idempotent(pool, community):
     assert n == 2
     st = _run(opp.outcome_stats(pool, cid))
     assert st["accepted"] == 1 and st["success"] == 1 and st["success_rate"] == 100
+
+
+def test_emoji_only_name_does_not_break_the_rebuild(pool, community):
+    """Имя участника из одних эмодзи раньше обрывало sync_community «Пустое
+    название» (прод, 25–27.12.2026); теперь участник становится узлом."""
+    from services import community_graph as cg
+    cid = community["id"]
+    _profile(pool, cid, 77, "🔥🔥", "Специализация: дизайн")
+    n = _run(cg.sync_community(pool, cid))
+    assert n["members"] >= 1
+    title = _run(pool.fetchval(
+        "SELECT title FROM cb_entities WHERE community_id=$1 AND kind='member' AND owner_tg_user_id=77",
+        cid))
+    assert title == "@u77"

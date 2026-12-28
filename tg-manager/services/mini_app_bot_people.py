@@ -12,11 +12,11 @@
 from __future__ import annotations
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services.contacts_hub.repository import ensure_contact_by_telegram_id
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
@@ -47,7 +47,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, user_id, username=row["username"], first_name=row["first_name"])
         except Exception as exc:
             log.exception("bot_user_contact uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать контакт подписчика.")
         if not cid:
             return _err("Не удалось завести контакт — попробуйте ещё раз", 500)
         return _json_resp({"ok": True, "contact_id": str(cid)})

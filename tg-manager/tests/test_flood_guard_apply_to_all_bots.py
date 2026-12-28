@@ -32,6 +32,10 @@ def test_apply_all_patches_every_bot_and_counts_failures():
     src = ("const FG_MODES=" + re.search(r"const FG_MODES = (\[[\s\S]*?\n\]);", JS).group(1) + ";\n"
            + _fn("_fgFormValues") + _fn("fgApplyAll") + r"""
 let _fgBotId = 7, calls = [], toasts = [], reopened = 0;
+// Все выпадашки ботов берут один BOT_PICK_LIMIT (круг 31) — в заглушке он
+// тоже обязан быть, иначе экран падает на неизвестном имени и тест видит
+// пустой список вызовов вместо настоящей причины.
+const BOT_PICK_LIMIT = 5000;
 const document = { querySelector: () => ({ value: 'protect' }),
                    getElementById: () => ({ value: '55' }) };
 async function askConfirm(m) { calls.push(['confirm', m]); return true; }
@@ -39,7 +43,7 @@ function toast(m) { toasts.push(m); }
 function errRu(e, f) { return f; }
 function openFloodGuard() { reopened++; }
 async function api(url, opts) {
-  if (url === '/api/miniapp/bots') return { bots: [{ bot_id: 7 }, { bot_id: 8 }, { bot_id: 9 }] };
+  if (url.startsWith('/api/miniapp/bots')) return { bots: [{ bot_id: 7 }, { bot_id: 8 }, { bot_id: 9 }] };
   calls.push([url, opts.method, JSON.parse(opts.body)]);
   if (url.endsWith('/9')) throw new Error('boom');
   return { ok: true };

@@ -632,3 +632,55 @@ def test_owner_notifications_go_through_topics():
     }
     missing = [f for f, mark in must.items() if mark not in (root / f).read_text("utf-8")]
     assert not missing, missing
+
+
+class _IconBot(_Bot):
+    """Бот, у которого Telegram отдаёт список значков тем."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.icon_ids: list = []
+
+    async def get_forum_topic_icon_stickers(self):
+        return [SimpleNamespace(emoji="💰", custom_emoji_id="I-money"),
+                SimpleNamespace(emoji="⚙️", custom_emoji_id="I-gear"),
+                SimpleNamespace(emoji="❗", custom_emoji_id="I-alert")]
+
+    async def create_forum_topic(self, chat_id, name, icon_color=None, icon_custom_emoji_id=None):
+        self.icon_ids.append(icon_custom_emoji_id)
+        return await super().create_forum_topic(chat_id, name, icon_color)
+
+    async def edit_forum_topic(self, chat_id, message_thread_id, name=None, icon_custom_emoji_id=None):
+        self.icon_ids.append(icon_custom_emoji_id)
+        await super().edit_forum_topic(chat_id, message_thread_id, name)
+
+
+@pytest.fixture
+def _no_icon_cache():
+    from services import notify_topic_icons as I
+    I._CACHE.update(icons=None, at=0.0)
+    yield I
+    I._CACHE.update(icons=None, at=0.0)
+
+
+def test_topics_get_telegram_icons_instead_of_colour_dots(_no_icon_cache):
+    """27.12: владелец хочет у тем бота значки. Свои премиум-эмодзи бот ставить не
+    может (Telegram пускает только свой список) — берём ближайший из списка, а
+    эмодзи из названия убираем, чтобы он не стоял дважды."""
+    pool, bot = _Pool(mode="dm"), _IconBot()
+    _run(T.send(pool, bot, OWNER, "leads", "лид"))
+    _run(T.send(pool, bot, OWNER, "restriction", "сбой"))      # 🚨 → ближайший ❗
+    _run(T.send(pool, bot, OWNER, "reports", "сводка"))        # 📊 в списке нет
+    names = [c[1] for c in bot.created]
+    assert names == ["Торговля и лиды", "Сбои и защита", "📊 Статистика и отчёты"]
+    assert bot.icon_ids == ["I-money", "I-alert", None]
+
+
+def test_old_topics_get_their_icon_once(_no_icon_cache):
+    pool, bot = _Pool(mode="dm"), _IconBot()
+    _run(T.send(pool, _Bot(), OWNER, "leads", "лид 1"))         # создана до значков
+    assert pool.titles[(OWNER, OWNER, "c:sales")] == "💰 Торговля и лиды"
+    _run(T.send(pool, bot, OWNER, "leads", "лид 2"))
+    _run(T.send(pool, bot, OWNER, "leads", "лид 3"))
+    assert bot.renamed == [(OWNER, 101, "Торговля и лиды")] and bot.icon_ids == ["I-money"]
+    assert pool.titles[(OWNER, OWNER, "c:sales")] == "Торговля и лиды"

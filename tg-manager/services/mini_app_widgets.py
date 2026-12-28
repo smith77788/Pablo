@@ -14,7 +14,6 @@ from __future__ import annotations
 import re
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 from services.broadcaster import BROADCAST_SEGMENTS as _CANON_SEGMENTS
 
@@ -61,6 +60,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import bot_widget_runtime as rt
     from services import operation_bus as _obus
     from services import bot_widgets as bw
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
@@ -154,7 +154,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "WHERE w.owner_id=$1 AND mb.added_by=$1", uid)
         except Exception as exc:
             log.exception("widget_list uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список виджетов.")
         items = [_view(dict(r), r["votes"]) for r in rows]
         return _json_resp({"items": items, "total": int(total or 0),
                            "has_more": offset + len(items) < int(total or 0)})
@@ -319,7 +320,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "AND is_blocked=false AND suspect=false" + seg_sql, row["bot_id"]) or 0)
         except Exception as exc:
             log.exception("widget_broadcast count uid=%s wid=%s", uid, row["id"])
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать получателей виджета.")
         if not total:
             return _err("Некому отправлять: у бота нет активных подписчиков в этой аудитории", 400)
         text = f"🧩 Виджет: {row['title']}"[:200]
@@ -328,9 +330,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "INSERT INTO broadcasts(bot_id, message_text, total_users, status, created_by, widget_id) "
                 "VALUES($1,$2,$3,'pending',$4,$5) RETURNING id",
                 row["bot_id"], text, total, uid, row["widget_id"])
-        except Exception as exc:
+        except Exception:
             log.exception("widget_broadcast insert uid=%s wid=%s", uid, row["id"])
-            return _owner_reason.response(exc, fallback="Не удалось создать рассылку")
+            return _err("Не удалось создать рассылку", 500)
         params = {"bot_id": row["bot_id"], "text": text, "broadcast_id": int(bc_id),
                   "widget_id": row["widget_id"]}
         if seg_sql:
@@ -342,12 +344,12 @@ def setup_routes(app: web.Application, pool) -> None:
         except PermissionError as exc:
             await broadcaster.abandon_unstarted(pool, bc_id)
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception as exc:
+        except Exception:
             # Строка рассылки уже в 'pending' — без снятия её подняла бы
             # докатка на старте процесса мимо отказа постановки.
             await broadcaster.abandon_unstarted(pool, bc_id)
             log.exception("widget_broadcast submit uid=%s wid=%s", uid, row["id"])
-            return _owner_reason.response(exc, fallback="Не удалось поставить рассылку в очередь")
+            return _err("Не удалось поставить рассылку в очередь", 500)
         # Двойной тап: шина отдала операцию первого тапа — своя строка снимается.
         bc_id = await broadcaster.adopt_submitted_broadcast(pool, op_id, bc_id)
         return _json_resp({"ok": True, "op_id": op_id, "broadcast_id": bc_id, "total": total})

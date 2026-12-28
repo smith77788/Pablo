@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import re
 from typing import Any, Optional
@@ -89,6 +90,27 @@ async def scene_prompt(com: dict[str, Any], title: str, body: str) -> str:
 def _image_head_ok(data: Optional[bytes]) -> bool:
     from services import media_uploads as mu
     return bool(data) and (mu.sniff_mime(data[:16]) or "").startswith("image/")
+
+
+def finish_image(data: Optional[bytes]) -> Optional[bytes]:
+    """Картинка целиком или None. Обрезанный файл (оборвалась загрузка)
+    Pillow не раскодирует — такую обложку не ставим: Telegram показал бы
+    полоску сверху и пустое место. Целую приводим к JPEG не шире 1280 px."""
+    if not _image_head_ok(data):
+        return None
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        im = im.convert("RGB")
+        if im.width > 1280:
+            im = im.resize((1280, max(1, round(im.height * 1280 / im.width))), Image.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=88, optimize=True)
+        return out.getvalue()
+    except Exception as exc:  # noqa: BLE001 — битая картинка: без обложки
+        log.info("community_cover: картинка не раскодировалась (%s)", type(exc).__name__)
+        return None
 
 
 async def _post_json(url: str, body: dict, headers: dict[str, str]) -> Optional[dict]:
@@ -169,6 +191,7 @@ async def generate_free_image(prompt: str) -> Optional[bytes]:
         except Exception as exc:  # noqa: BLE001 — генератор недоступен: пробуем следующий
             log.info("community_cover: %s не нарисовал (%s)", name, type(exc).__name__)
             img = None
+        img = finish_image(img) if img else None
         if img:
             return img
     return None
@@ -205,14 +228,25 @@ async def make_cover(pool, com: dict[str, Any], title: str, body: str) -> str:
 
 
 def strip_cover(body: str) -> str:
-    """Убрать обложку из начала тела (первая непустая строка-картинка)."""
+    """Убрать обложку (первую строку-картинку, где бы она ни стояла)."""
     lines = (body or "").split("\n")
-    i = next((n for n, x in enumerate(lines) if x.strip()), None)
-    if i is not None and re.fullmatch(r"!\[[^\]\n]*\]\(https?://\S+\)", lines[i].strip()):
-        lines = lines[i + 1:]
-    return "\n".join(lines).lstrip("\n")
+    i = next((n for n, x in enumerate(lines)
+              if re.fullmatch(r"!\[[^\]\n]*\]\(https?://\S+\)", x.strip())), None)
+    if i is None:
+        return body or ""
+    del lines[i]
+    if 0 < i < len(lines) and not lines[i - 1].strip() and not lines[i].strip():
+        del lines[i]          # не оставлять двойной пустой строки на месте картинки
+    return "\n".join(lines).strip("\n")
 
 
 def with_cover(body: str, url: str) -> str:
-    """Поставить обложку первой строкой тела (после строки-дубля заголовка нет)."""
-    return f"{cover_line(url)}\n\n{body}" if url and not has_cover(body) else body
+    """Поставить обложку под вступлением: заголовок → вступление → картинка →
+    остальной текст, как в постах каналов. Тело из одного абзаца — картинка сверху."""
+    if not url or has_cover(body):
+        return body
+    lines = (body or "").strip("\n").split("\n")
+    gap = next((n for n, x in enumerate(lines) if not x.strip()), None)
+    if gap is None:
+        return f"{cover_line(url)}\n\n{body}"
+    return "\n".join(lines[:gap] + ["", cover_line(url)] + lines[gap:])

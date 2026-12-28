@@ -6,10 +6,10 @@ from math import ceil
 from time import monotonic
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, bad_body_response, log,
         read_upload,
@@ -48,7 +48,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if bad is not None:
                 return bad
             log.exception("media_upload uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(exc, fallback="Файл не загружен.")
         return upload_link(request, res)
 
     async def media_receipt(request: web.Request) -> web.Response:

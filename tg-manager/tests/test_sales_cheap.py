@@ -71,6 +71,8 @@ def test_вопрос_из_базы_без_модели(monkeypatch):
         calls.append(messages)
         return "ответ модели", {"providers": ["x"], "provider": "x", "model": "m",
                                 "errors": [], "latency_ms": 1}
+    from services import ai_gateway as local_gateway
+    monkeypatch.setattr(local_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(bsp, "_run_completion", _fake)
     OWN, BOT = 990_888_001, 990_888_101
 

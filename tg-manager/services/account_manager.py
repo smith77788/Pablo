@@ -275,6 +275,24 @@ class _HealthTransportHold:
         self.retry_at = 0.0
 
 
+async def _yield_soft_hold(key: str) -> bool:
+    """Попросить «держать в сети» отпустить сессию. True — сессия свободна.
+
+    Держатель присутствия держит общее подключение часами, а проверка здоровья
+    и переподключение без общего режима идут ОТДЕЛЬНЫМ подключением на
+    мьютексе сессии. Без уступки они навсегда получали бы «сессия занята».
+    Никогда не бросает: сбой здесь — это просто «занято», как раньше.
+    """
+    try:
+        from services import shared_sessions as _shared
+        return await _shared.yield_soft(key)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.debug("yield_soft failed", exc_info=True)
+        return False
+
+
 class SessionBusyError(ConnectionError):
     """Сессия уже держится другим подключением — временно недоступна.
 
@@ -1921,6 +1939,9 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
     # (0.4 МБ/с на весь процесс). Подмена на нативный — до первого соединения
     # и идемпотентно, чтобы её не обошёл ни один путь создания клиента.
     telethon_crypto.install()
+    # Голые ссылки и @ники — кликабельными, как у официального клиента.
+    from services import telethon_links
+    telethon_links.install()
 
     # Единственная точка потребления сессии → здесь же расшифровываем.
     # decrypt_token — passthrough для legacy-plaintext, поэтому старые строки
@@ -2246,7 +2267,14 @@ async def connect_client(session_string: str = "", device: dict | None = None,
     _skey = _session_key(session_string, device)
     _wait_budget = _SESSION_ACQUIRE_WAIT_S if retry_auth_dup else 0.0
     _waited = 0.0
+    _yield_asked = False
     while not _try_acquire_session(_skey):
+        if not _yield_asked:
+            # Сессию держит только «держать в сети» — он уступает отдельному
+            # подключению сразу, а не заставляет ждать (services/keep_online).
+            _yield_asked = True
+            if await _yield_soft_hold(_skey):
+                continue
         if _waited >= _wait_budget:
             raise SessionBusyError(
                 f"acc={(device or {}).get('id')}: сессия занята другим подключением "
@@ -4891,13 +4919,14 @@ def effective_account_status(
     return normalized
 
 
-async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
+async def authorizations_snapshot(client, *, strict: bool = False) -> tuple[list[dict], int] | None:
     """Чужие авторизации и время создания НАШЕЙ — одним запросом.
 
     Время нашей нужно автозащите: Telegram не даёт закрывать чужие сеансы из
     сеанса моложе суток (FRESH_RESET_AUTHORISATION_FORBIDDEN), и считать эти
     сутки от записи в базе нельзя — сеанс мог быть импортирован уже старым.
-    None — узнать не удалось.
+    None — узнать не удалось. strict=True требует полный снимок для карточки
+    устройств; прежний контракт остальных потребителей не меняется.
     """
     """Чужие авторизации аккаунта — все, кроме нашей. None — узнать не удалось.
 
@@ -4925,16 +4954,35 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
 
     out: list[dict] = []
     own_created = 0
+    current_count = 0
+    seen: set[int] = set()
     for a in auths:
-        if getattr(a, "current", False):
-            own_created = _ts(getattr(a, "date_created", 0))
+        current = getattr(a, "current", None)
+        if strict and current is not True and current is not False and current is not None:
+            return None
+        if current:
+            created = getattr(a, "date_created", 0)
+            own_created = _ts(created)
+            current_count += 1
+            if strict and (current_count != 1 or own_created <= 0 or
+                           not (type(created) is int or isinstance(created, datetime))):
+                return None
             continue
-        try:
-            h = int(getattr(a, "hash", 0) or 0)
-        except (TypeError, ValueError):
-            continue
-        if not h:
-            continue
+        if strict:
+            h = getattr(a, "hash", None)
+            if type(h) is not int or not -(1 << 63) <= h < (1 << 63) or not h or h in seen:
+                return None
+            official = getattr(a, "official_app", None)
+            if official is not True and official is not False and official is not None:
+                return None
+            seen.add(h)
+        else:
+            try:
+                h = int(getattr(a, "hash", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not h:
+                continue
         app = " ".join(str(x) for x in (getattr(a, "app_name", ""), getattr(a, "app_version", ""))
                        if x).strip()
         out.append({
@@ -4948,6 +4996,8 @@ async def authorizations_snapshot(client) -> tuple[list[dict], int] | None:
             "created": _ts(getattr(a, "date_created", 0)),
             "active": _ts(getattr(a, "date_active", 0)),
         })
+    if strict and current_count != 1:
+        return None
     return out, own_created
 
 
@@ -5100,7 +5150,8 @@ async def check_account_status_full(
     _skey = _session_key(session_string, _acc)
     readonly = not check_spambot and not check_sessions and on_alive is None
     health_hold = _HealthTransportHold() if readonly else None
-    if not _try_acquire_session(_skey, health_hold):
+    if not _try_acquire_session(_skey, health_hold) and not (
+            await _yield_soft_hold(_skey) and _try_acquire_session(_skey, health_hold)):
         cleanup_pending = readonly and _retry_health_transport_close(_skey)
         return {
             "status": "active",
@@ -5325,6 +5376,7 @@ async def check_account_status_full(
                 "display_name": "",
                 "session_conflict": True,
             }
+        typed_auth_expiry = client is not None and isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError))
         if isinstance(e, (AuthKeyUnregisteredError, SessionRevokedError)) or (
             "AUTH_KEY_UNREGISTERED" in err
             or "key is not registered" in err_low
@@ -5339,6 +5391,7 @@ async def check_account_status_full(
                 "reason": "Ключ сессии отозван Telegram — требуется переавторизация.",
                 "display_name": "",
                 "auth_error": True,
+                "typed_auth_expiry": typed_auth_expiry,
             }
         if isinstance(e, UserDeactivatedBanError) or "USER_DEACTIVATED_BAN" in err:
             log.warning("check_account_status_full: account banned — %s", e)

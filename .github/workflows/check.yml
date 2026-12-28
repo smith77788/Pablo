@@ -33,6 +33,14 @@ jobs:
           parts=$(bash scripts/check.sh --parts)
           echo "$parts"
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
+      # What this PR does to the product, in the owner's words: features added, moved, hidden deeper, lost, AI
+      # switched off. Compared with the base branch's genome, so a loss shows even if the branch rewrote its own
+      # registry. Explanation only: the blocking check is tests/test_every_feature_keeps_its_door.py.
+      - name: Product change plan
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || 'origin/claude/telegram-bot-services-xfAh6' }}
+        run: |
+          python3 tg-manager/deploy/scripts/functional_genome.py --plan --base "$CHECK_BASE" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
   part:
     needs: plan

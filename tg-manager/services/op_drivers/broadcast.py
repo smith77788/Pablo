@@ -245,6 +245,7 @@ async def _exec_mass_publish(
     media_type: str | None = params.get("media_type") or None
     if postbot_reference and (
         media_file_id or params.get("media_ref_from") or params.get("media_prompt")
+        or params.get("media_catalog_token")
     ):
         return {
             "status": "failed",
@@ -336,9 +337,20 @@ async def _exec_mass_publish(
         except Exception:
             _w.log_exc_swallow(_w.log, f"_exec_mass_publish op={op_id}: фото из референса")
             media_bytes = None
-    # ИИ-генерация — fallback, когда в референсах фото нет. Fail-open: нет
-    # провайдера/ключа или сбой — публикуем текстом, пост не теряем.
-    if media_bytes is None and params.get("media_prompt"):
+    # VA catalog token resolves locally only. Older queued VA private prompts
+    # never cross the external image transport; separately requested manual raster
+    # media keeps its pre-existing path.
+    if media_bytes is None and params.get("source") == "virtual_admin":
+        if params.get("media_catalog_token"):
+            try:
+                from services import va_catalog
+                media_bytes = await va_catalog.resolve_bytes(pool, params["media_catalog_token"])
+                if media_bytes:
+                    media_type = media_type or "photo"
+                    media_filename = "va_catalog.png"
+            except Exception:
+                _w.log.info("VA public catalogue image unavailable")
+    elif media_bytes is None and params.get("media_prompt"):
         try:
             from services import va_image
             media_bytes = await va_image.generate_image_bytes(str(params["media_prompt"]))
@@ -346,7 +358,7 @@ async def _exec_mass_publish(
                 media_type = media_type or "photo"
                 media_filename = "ai_image.png"
                 _w.log.info("_exec_mass_publish op=%d: сгенерирована ИИ-иллюстрация (%d байт)",
-                         op_id, len(media_bytes))
+                             op_id, len(media_bytes))
         except Exception:
             _w.log_exc_swallow(_w.log, f"_exec_mass_publish op={op_id}: генерация ИИ-картинки")
             media_bytes = None
@@ -366,6 +378,15 @@ async def _exec_mass_publish(
 
     if not mp_text:
         return {"status": "failed", "summary": "⚠️ Текст сообщения не указан"}
+
+    # Канал без аккаунта ведёт сам бот; все проверки содержания выше уже пройдены.
+    if params.get("via_bot"):
+        from services.op_drivers import bot_channel
+        if len(explicit_channel_ids) != 1:
+            return {"status": "failed", "summary": "⚠️ Бот публикует только в один канал за раз"}
+        return await bot_channel._deliver_by_bot(
+            pool, bot, op_id, owner_id, explicit_channel_ids[0], mp_text,
+            photo=media_bytes if media_type == "photo" else None, pillar=params.get("pillar"))
 
     # Анти-детект ссылок. Если в тексте есть ссылка/упоминание канала, публикация
     # его «бустит»: та же ссылка в десятки каналов залпом = сигнатура накрутки,
@@ -1150,7 +1171,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=False, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
@@ -1160,6 +1181,7 @@ async def _exec_network_broadcast(
         users = await _w.db.get_unique_network_users(pool, owner_id)
         by_bot: dict = defaultdict(list)
         token_map: dict = {}
+        username_map: dict = {x["bot_id"]: x.get("username") for x in bots_all}
         for u in users:
             by_bot[u["bot_id"]].append(u["user_id"])
             token_map[u["bot_id"]] = u["token"]
@@ -1177,7 +1199,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, bid, token_map[bid], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=username_map.get(bid),
             ):
                 continue
             total_started += 1
@@ -1203,7 +1225,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1
@@ -1236,7 +1258,7 @@ async def _exec_network_broadcast(
                 pool, op_id, owner_id, b["bot_id"], b["token"], text, ids,
                 _bc_buttons, subset=True, order=total_started,
                 params=params, launched_bc_ids=launched_bc_ids, already=_nb_already,
-                deferred=deferred,
+                deferred=deferred, username=b.get("username"),
             ):
                 continue
             total_started += 1

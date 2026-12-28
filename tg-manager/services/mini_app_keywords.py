@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 from services import keyword_watcher as _kw
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
@@ -73,7 +73,8 @@ def setup_routes(app: web.Application, pool) -> None:
             total = await _kw.count_hits(pool, uid)
         except Exception as exc:
             log.exception("keyword hits uid=%d", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать упоминания слов.")
         return _json_resp({"items": rows, "total": total,
                            "page": _page_meta(offset, limit, len(rows), total)})
 
@@ -110,9 +111,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Движок сам проверяет чат и список ключей, и его сообщения уже
             # по-русски: своей второй проверки здесь не заводим.
             return _err(str(exc), 400)
-        except Exception as exc:
+        except Exception:
             log.exception("watcher_create uid=%d", uid)
-            return _owner_reason.response(exc, fallback="Не удалось создать перехват")
+            return _err("Не удалось создать перехват", 500)
         return _json_resp({"ok": True, "id": wid})
 
     async def watcher_status(request: web.Request) -> web.Response:
@@ -131,7 +132,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Статус бывает только «ловит» или «пауза»", 400)
         except Exception as exc:
             log.exception("watcher_status uid=%d w=%d", uid, wid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Состояние наблюдателя не изменено.")
         if not ok:
             return _err("Перехват не найден", 404)
         return _json_resp({"ok": True, "status": status})
@@ -148,7 +150,8 @@ def setup_routes(app: web.Application, pool) -> None:
             ok = await _kw.delete_watcher(pool, uid, wid)
         except Exception as exc:
             log.exception("watcher_delete uid=%d w=%d", uid, wid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Наблюдатель не удалён.")
         if not ok:
             return _err("Перехват не найден", 404)
         return _json_resp({"ok": True})

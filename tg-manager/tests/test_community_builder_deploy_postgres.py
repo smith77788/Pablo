@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 
 import pytest
 
@@ -104,12 +105,13 @@ class FakeForum:
                 raise TgError("Bad Request: TOPIC_ID_INVALID")
             self.topics[p["message_thread_id"]]["closed"] = method.startswith("close")
             return True
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendRichMessage"):
             tid = p.get("message_thread_id")
             if tid is not None and tid not in self.topics:
                 raise TgError("Bad Request: message thread not found")
             mid = self._id()
-            self.messages[mid] = {"thread": tid, "text": p["text"]}
+            text = p["text"] if method == "sendMessage" else p["rich_message"]["html"]
+            self.messages[mid] = {"thread": tid, "text": text}
             return {"message_id": mid}
         if method == "editMessageText":
             if p["message_id"] not in self.messages:
@@ -212,7 +214,9 @@ def test_first_deploy_builds_the_whole_society(pool, community):
     assert tg.commands and any(c["command"] == "find" for c in tg.commands)
     # Правила лежат в Headquarters и закреплены.
     hq = next(tid for tid, t in tg.topics.items() if t["name"] == "📌 Headquarters")
-    rules = [mid for mid, m in tg.messages.items() if m["thread"] == hq and m["text"].startswith("Правила")]
+    # Разделы уходят с HTML-разметкой (жирный заголовок), читатель видит текст без тегов.
+    rules = [mid for mid, m in tg.messages.items()
+             if m["thread"] == hq and re.sub(r"<[^>]+>", "", m["text"]).startswith("Правила")]
     assert rules and rules[0] in tg.pinned
     # Приветствие и модерация — в «Охране чатов».
     g = _run(chat_guard.get_chat(pool, CHAT))

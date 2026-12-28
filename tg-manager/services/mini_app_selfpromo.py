@@ -7,11 +7,11 @@
 from __future__ import annotations
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import self_promo as sp
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
         _err, _get_uid, _json_resp, bad_body_response, log,
@@ -45,7 +45,8 @@ def setup_routes(app: web.Application, pool) -> None:
                               "button": sp.BUTTON_MAX, "per_launch": sp.MAX_PER_LAUNCH}
         except Exception as exc:
             log.exception("selfpromo_overview uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сводку самопродвижения.")
         return _json_resp(data)
 
     async def _resolved(uid: int, data: dict) -> dict:
@@ -71,7 +72,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except Exception as exc:
             log.exception("selfpromo_preview uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Предпросмотр не собрался.")
         text, buttons = sp.message_for(c)
         return _json_resp({"counts": _counts_ru(aud["counts"], len(c["channel_ids"])),
                            "per_bot": {str(k): len(v) for k, v in aud["send"].items()},
@@ -92,7 +94,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except Exception as exc:
             log.exception("selfpromo_save uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Настройки самопродвижения не сохранены.")
         return _json_resp({"ok": True, "id": cid})
 
     async def selfpromo_launch(request: web.Request) -> web.Response:
@@ -112,7 +115,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except Exception as exc:
             log.exception("selfpromo_launch uid=%s cid=%s", uid, c["id"])
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Самопродвижение не запущено.")
         if res.get("refused") and not res["ok"]:
             return _err(res["refused"], 403)
         if not res["ok"]:

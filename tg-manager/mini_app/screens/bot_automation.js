@@ -72,7 +72,11 @@ function botAutoRender(syncOnly) {
     const funnels = (data.funnels || []).map(f => '<option value="' + Number(f.id) + '">' + UI.esc(f.name) + (f.is_active ? '' : ' (выключена)') + '</option>').join('');
     const plan = String(data.min_plan || '').replace(/^./, c => c.toUpperCase());
     const form = !data.can_edit
-      ? UI.alert({severity:'medium', title:'Новые правила — с тарифа ' + plan, detail:'Созданные раньше правила можно выключить и удалить.'})
+      // Сообщение про тариф без единой кнопки — тупик: владелец читает, что
+      // нужен другой тариф, и ему некуда нажать. Ведём на экран тарифов.
+      ? UI.alert({severity:'medium', title:'Новые правила — с тарифа ' + plan,
+                  detail:'Созданные раньше правила можно выключить и удалить.',
+                  buttonHtml: UI.button('Тарифы и оплата', 'openBilling')})
       : rules.length >= data.max_rules
       ? UI.alert({severity:'medium', title:'У бота ' + data.max_rules + ' правил', detail:'Удалите лишние, чтобы добавить новое.'})
       : UI.block('Новое правило',
@@ -202,7 +206,8 @@ async function openBotWords(botId) {
     const title = d.bot?.username ? '@' + d.bot.username : (d.bot?.first_name || 'Бот #' + id);
     if (d.locked) {
       body.innerHTML = UI.alert({severity:'medium', title:'Доступно с тарифа ' + String(d.min_plan || '').replace(/^./, c => c.toUpperCase()),
-        detail:'Слова подписчиков копятся и сейчас, откроются после смены тарифа.'});
+        detail:'Слова подписчиков копятся и сейчас, откроются после смены тарифа.',
+        buttonHtml: UI.button('Тарифы и оплата', 'openBilling')});
       return;
     }
     const words = d.words || [], top = words[0]?.count || 1;

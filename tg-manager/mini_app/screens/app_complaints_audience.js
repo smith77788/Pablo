@@ -99,7 +99,7 @@ function strikeSetState(k) { STRIKE_STATE = k || ''; STRIKE_GROUP = false; reloa
 function strikeToggleGroup() { STRIKE_GROUP = !STRIKE_GROUP; STRIKE_STATE = ''; reloadStrikeList(); }
 
 async function reloadStrikeList() {
-  txt('strikeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('strikeList', _spinnerHtml);
   try { _strikeTakePage(await api(_strikeHistQuery(0)), false); }
   catch(e) { txt('strikeList', errHtml(errRu(e), 'reloadStrikeList()')); return; }
   renderStrikeList();
@@ -163,7 +163,7 @@ function renderStrikeList() {
       const open = op.op_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openOpDetail(${Number(op.op_id)})"` : '';
       // Отложенный заход настойчивой эскалации — отдельная подача, не «в очереди».
       if (op.escalation) {
-        const when = op.scheduled_for ? new Date(op.scheduled_for).toLocaleString('ru-RU') : '';
+        const when = op.scheduled_for ? dt(op.scheduled_for) : '';
         return `<div class="row"${open}>
           <div class="row-ico" style="background:var(--bg-red-16)">🔁</div>
           <div class="row-body">
@@ -231,7 +231,7 @@ function openStrikeDetail(i) {
     // нет). Значок «ещё активна» читался как «операция идёт», хотя все
     // аккаунты отработали, а в списке операций её нет.
     + '<div style="margin-bottom:10px"><span class="badge b-gy">Операция завершена</span> ' + _strikeDownBadge(m.verified_status, m.blocked)
-    + (op.created_at ? ' <span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(new Date(op.created_at).toLocaleString('ru-RU')) + '</span>' : '') + '</div>'
+    + (op.created_at ? ' <span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(dt(op.created_at)) + '</span>' : '') + '</div>'
     + '<div style="font-size:var(--fs-base);max-height:55vh;overflow-y:auto">'
     + (op.reason ? row('Причина', esc(op.reason)) : '')
     + row('Всего жалоб', num(m.reports_total || 0))
@@ -273,7 +273,7 @@ function strikeRepeat(target, reason) {
 
 async function openStrike() {
   push('s-strike');
-  txt('strikeList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('strikeList',_spinnerHtml);
   document.getElementById('strikeStats').innerHTML='';
   txt('strikeAccessBar','');
   txt('strikeHdrBtn','');
@@ -523,7 +523,7 @@ async function openTakedownKit() {
   if (!_STRIKE_TARGET) { toast('❗ Сначала укажите цель'); return; }
   document.getElementById('mo-takedown').classList.add('show');
   const box = document.getElementById('takedownKitBody');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const q = 'target='+encodeURIComponent(_STRIKE_TARGET)
             + '&reason='+encodeURIComponent((_STRIKE_CAT&&_STRIKE_CAT.key)||'other');
@@ -568,7 +568,7 @@ async function loadParserRunsMore() { PRUNS_OFFSET = (PARSER_RUNS||[]).length; a
 
 async function loadParserRuns(keep) {
   if (!keep) { PARSER_RUNS = []; PRUNS_OFFSET = 0; }
-  if (!keep) txt('parserRunList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('parserRunList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/parser/runs?limit=30&offset='+PRUNS_OFFSET);
     const _page = listOf(d,'runs');
@@ -616,7 +616,7 @@ async function toggleAudOps() {
   if (!box) return;
   if (box.style.display !== 'none') { box.style.display = 'none'; return; }
   box.style.display = '';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     // Свой запрос, а не PARSER_RUNS: на экране показаны первые тридцать, а
     // собирать базу можно из любой. Берём только те, в которых есть люди —
@@ -768,7 +768,7 @@ async function exportAudience(fmt) {
 
 async function loadParsedAudience(source, append) {
   AUD_SOURCE = source||'';
-  if (!append) { AUD_ROWS = []; AUD_OFFSET = 0; AUD_TOTAL = 0; txt('parserAudList','<div class="spin-wrap"><div class="spin"></div></div>'); }
+  if (!append) { AUD_ROWS = []; AUD_OFFSET = 0; AUD_TOTAL = 0; txt('parserAudList',_spinnerHtml); }
   try {
     const d = await api('/api/miniapp/parser/audience?limit='+AUD_PAGE+'&offset='+AUD_OFFSET+audFilterQS());
     const users = d.users||[];
@@ -994,7 +994,7 @@ async function openWorkspaces() {
 }
 
 async function loadWorkspaces() {
-  txt('wsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wsList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/workspaces');
     const ws = d.workspaces||[];
@@ -1023,7 +1023,7 @@ async function loadWorkspaces() {
 // на виду, а лишнего участника надо уметь убрать.
 async function openWsDetail(wsId) {
   push('s-wsdetail');
-  txt('wsdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wsdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/workspace/'+wsId);
     const w = d.workspace||{};
@@ -1292,7 +1292,7 @@ function selectCleanerOp(op) {
 }
 
 async function loadCleanerAccounts() {
-  txt('cleanerAccList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cleanerAccList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/cleaner/accounts');
     CLEANER_ACCS = d.accounts||[];
@@ -1410,7 +1410,7 @@ async function loadErrReports(more) {
   // и ответ разбора в нём — до отправителя не доходил вообще.
   if (!more) {
     _ERR_REPS = []; _ERR_PAGE = null;
-    txt('errRepList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('errRepList', _spinnerHtml);
   }
   try {
     const d = await api('/api/miniapp/error_reports?limit=20&offset=' + _ERR_REPS.length);
@@ -1552,8 +1552,8 @@ async function openInfraHealthMore() { await openInfraHealth(true); }
 async function openKeywordWatch() {
   push('s-kwwatch');
   KW_ROWS = []; KW_HITS = [];
-  txt('kwwList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('kwHits', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('kwwList', _spinnerHtml);
+  txt('kwHits', _spinnerHtml);
   await Promise.all([loadKwWatchers(), loadKwHits()]);
 }
 
@@ -1782,7 +1782,7 @@ async function openSwarm(keep) {
   if (!keep) {
     SWARM_ROWS = [];
     push('s-swarm');
-    txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('swarmList',_spinnerHtml);
   }
   try {
     const d = await api('/api/miniapp/swarm?limit=30&offset=' + SWARM_ROWS.length);

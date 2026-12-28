@@ -37,7 +37,9 @@ try {
     const bot = { bot_id: 21, username: 'demo_fixture', first_name: 'Демо', is_active: true };
     const op = { id: 54, label: 'Проверка', status: 'done', total_items: 1, done_items: 1 };
     const account = { id: 32, first_name: 'Новый профиль', is_active: true, acc_status: 'active', trust_score: 71 };
-    const accountEntries=[], accountRisk=[];
+    // «Держать в сети» — такой же дочерний запрос карточки, как риск бана:
+    // только после подтверждённого аккаунта.
+    const accountEntries=[], accountRisk=[], accountKeep=[];
     const unsafeAccount = '/api/miniapp/account/33';
     let accountTry = 0, riskTry = 0, heldRisk = null, authCalls = 0;
     const accountMutations=[];
@@ -101,6 +103,7 @@ try {
       if (p.startsWith('/api/miniapp/account/')) {
         if (route.request().method()!=='GET') accountMutations.push(p);
         else if (p.endsWith('/ban_risk')) accountRisk.push(p);
+        else if (p.endsWith('/keep_online')) accountKeep.push(p);
         else accountEntries.push(url.pathname+url.search);
       }
       if (p === '/api/miniapp/account/34') return route.fulfill({json:{
@@ -279,6 +282,7 @@ try {
     assert.ok(await accMenu.isHidden());
     assert.equal(await page.evaluate(()=>window._accDetail),null);
     assert.deepEqual(accountRisk.filter(p=>p.startsWith(unsafeAccount+'/')),[]);
+    assert.deepEqual(accountKeep.filter(p=>p.startsWith(unsafeAccount+'/')),[]);
 
     await card.getByRole('button',{name:/Повторить/}).click();
     await card.getByText(rejected,{exact:true}).waitFor();
@@ -297,6 +301,7 @@ try {
     assert.deepEqual(accountEntries.filter(p=>p.startsWith(unsafeAccount)),
       [unsafeAccount,unsafeAccount,unsafeAccount,unsafeAccount]);
     assert.deepEqual(accountRisk.filter(p=>p.startsWith(unsafeAccount+'/')),[unsafeAccount+'/ban_risk']);
+    assert.deepEqual(accountKeep.filter(p=>p.startsWith(unsafeAccount+'/')),[unsafeAccount+'/keep_online']);
     await page.evaluate(()=>openAccount('33?fixture=1'));
     assert.ok(await card.getByText(/Не удалось определить аккаунт/).isVisible());
     assert.ok(await accMenu.isHidden());

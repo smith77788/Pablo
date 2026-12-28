@@ -1,7 +1,7 @@
 """Личный Telegram: честное подключение, точные int64 и явные действия."""
 import subprocess
 from pathlib import Path
-from tests.miniapp_source import miniapp_source
+from tests.miniapp_source import miniapp_source, shared_helpers_js
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,7 +14,11 @@ let pending=[],posts=[],notices=[],confirmed=true,profileIds=[],toggleCount=0;
 const ctx={document:{getElementById:el},openAccProfile:id=>profileIds.push(id),apToggle:()=>toggleCount++,esc:x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
  errRu:(e,f)=>e.message||f,toast:x=>notices.push(x),askConfirm:async()=>confirmed,
  api:(url,opts)=>{if(opts){posts.push({url,body:JSON.parse(opts.body)});return Promise.resolve({ok:true})}return new Promise((resolve,reject)=>pending.push({url,resolve,reject}))}};
-vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const run=s=>vm.runInContext(s,ctx);
+vm.createContext(ctx);
+// Общие двери (`dt`, `exactNum`) объявлены в index.html: экран зовёт их по
+// имени, и без них проба падает там, где в браузере всё работает.
+vm.runInContext(process.argv[2],ctx);
+vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const run=s=>vm.runInContext(s,ctx);
 const hash='9223372036854775806';
 const sample={connected:true,verified:true,account:{id:17,first_name:'<img src=x>',phone:'+123',telegram_id:'42'},
  sessions:[{hash:'0',current:true,device:'Infragram'},{hash,reserve:false,trusted:false,device:'<svg onload=alert(1)>',created:1700000000,active:1700000100}],can_close:true,twofa_on:false,monitoring:{mode:'notify_only',interval_seconds:60,last_checked_at:null}};
@@ -51,7 +55,7 @@ pending.shift().resolve({connected:false,verified:false});await fresh;request.re
 assert(el('ownerTelegramGuard').innerHTML.includes('не подключён'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
-    result = subprocess.run(['node', '-e', script, str(ROOT/'mini_app/screens/owner_telegram.js')], check=False, capture_output=True, text=True)
+    result = subprocess.run(['node', '-e', script, str(ROOT/'mini_app/screens/owner_telegram.js'), shared_helpers_js()], check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
 
 

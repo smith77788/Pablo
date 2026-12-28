@@ -105,7 +105,7 @@ def test_self_loading_screens_offer_a_way_out():
     dead = []
     for fname, text in _sources().items():
         for name, line, body, _end in _functions(text):
-            if "spin-wrap" not in body:      # экран не грузится сам — ждёт нажатия
+            if "spin-wrap" not in body and not re.search(r"\b_spinnerHtml\b", body):      # экран не грузится сам — ждёт нажатия
                 continue
             if name in BUTTON_DRIVEN:
                 continue

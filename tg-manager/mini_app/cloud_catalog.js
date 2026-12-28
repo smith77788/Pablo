@@ -86,7 +86,7 @@ export function mountCloudCatalog(root, initial, tools) {
         const row = button('', () => fileCard(file,target,row));
         row.style.cssText = 'display:block;width:100%;min-height:48px;text-align:left;white-space:normal;overflow-wrap:anywhere;margin:0 0 6px';
         const title = el('span', tools.icon(file.name) + ' ' + (file.name || 'Файл'));
-        const date = file.created_at ? ' · ' + new Date(file.created_at).toLocaleDateString('ru-RU') : '';
+        const date = file.created_at ? ' · ' + dt(file.created_at,'d') : '';
         const hint = el('span', tools.bytes(file.size_bytes) + date + ' · ' + health(file,target));
         hint.style.cssText = 'display:block;color:var(--hint);font-size:12px';
         row.append(title,hint); list.append(row);

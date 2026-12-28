@@ -389,7 +389,9 @@ def test_the_turn_builds_its_queue_from_readiness():
     )
 
 
-def test_the_turn_names_every_reason_when_nobody_can_speak():
+def test_the_turn_names_every_reason_when_nobody_can_speak(monkeypatch):
+    # Test the existing local account-eligibility reason independently of privacy refusal.
+    monkeypatch.setattr(cw, "private_generation_block_reason", lambda: "")
     accounts = [_acc(1, status="banned"), _acc(2, has_session=False)]
     pool = _Pool(accounts)
     asyncio.run(cw._process_session(

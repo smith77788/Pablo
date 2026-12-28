@@ -13,13 +13,13 @@
 from __future__ import annotations
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _BAD_BODY, _err, _get_uid, _json_resp, _list_limit,
         _page_meta, log, bad_body_response, _list_offset,
@@ -49,7 +49,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid, enabled)
         except Exception as exc:
             log.exception("reopt_setting uid=%d", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Настройка переоптимизации не сохранена.")
         return _json_resp({"ok": True, "enabled": enabled})
 
     async def ranking_track(request: web.Request) -> web.Response:
@@ -71,7 +72,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("ranking_track uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось поставить слово на слежение")
+            return _err("Не удалось поставить слово на слежение", 500)
 
     async def ranking_untrack(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -94,7 +95,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("ranking_untrack uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось снять слово со слежения")
+            return _err("Не удалось снять слово со слежения", 500)
 
     async def ranking_record(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -120,7 +121,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("ranking_record uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось записать позицию")
+            return _err("Не удалось записать позицию", 500)
 
     async def ranking_history(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -144,9 +145,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT is_active FROM tracked_keywords WHERE id=$1 AND owner_id=$2", kw_id, uid)
             return _json_resp({'history': history, 'is_active': active,
                                'page': _page_meta(offset, limit, len(history), total)})
-        except Exception as exc:
+        except Exception:
             log.exception("ranking_history uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось загрузить историю позиций")
+            return _err("Не удалось загрузить историю позиций", 500)
 
     async def ranking_keywords(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -155,9 +156,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.ranking_engine import get_tracked_keywords
             keywords = await get_tracked_keywords(pool, uid)
             return _json_resp({'keywords': keywords})
-        except Exception as exc:
+        except Exception:
             log.exception("ranking_keywords uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось загрузить слова на слежении")
+            return _err("Не удалось загрузить слова на слежении", 500)
 
     async def ranking_overview(request: web.Request) -> web.Response:
         """Свод для экрана «Рейтинг»: ключи + последние позиции + оповещения.
@@ -202,9 +203,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 })
             return _json_resp({"keywords": keywords, "alerts": alerts,
                                "checker": checker})
-        except Exception as exc:
+        except Exception:
             log.exception("ranking_overview uid=%s", uid)
-            return _owner_reason.response(exc, fallback="Не удалось загрузить сводку по позициям")
+            return _err("Не удалось загрузить сводку по позициям", 500)
 
     async def ranking_check_now(request: web.Request) -> web.Response:
         """Проверить позиции бота сейчас — то же, что кнопка в боте.
@@ -261,9 +262,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Проверка не успела за отведённое время. Часть слов уже "
                         "проверена — обновите экран; остальные доберёт часовой "
                         "обход.", 504)
-        except Exception as exc:
+        except Exception:
             log.exception("ranking_check_now uid=%s bot=%s", uid, bot_id)
-            return _owner_reason.response(exc, fallback="Не удалось проверить позиции")
+            return _err("Не удалось проверить позиции", 500)
         if not results:
             return _err("У этого бота нет слов на слежении", 400)
         return _json_resp({"ok": True, "results": results,
@@ -299,9 +300,9 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await pool.fetchval(
                 "UPDATE tracked_keywords SET is_active=$3 WHERE id=$1 AND owner_id=$2 RETURNING is_active",
                 kw_id, uid, active)
-        except Exception as exc:  # noqa: BLE001 — граница маршрута
+        except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("ranking_keyword_active uid=%s kw=%s", uid, kw_id)
-            return _owner_reason.response(exc, fallback="Не удалось изменить проверку слова")
+            return _err("Не удалось изменить проверку слова", 500)
         if row is None:
             return _err("Слово не найдено", 404)
         return _json_resp({"ok": True, "is_active": bool(row)})
@@ -374,7 +375,8 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         except Exception as exc:
             log.exception("ranking_search_events uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать события поиска.")
 
     app.router.add_get("/api/miniapp/ranking", ranking_overview)
     app.router.add_get("/api/miniapp/ranking/search_events", ranking_search_events)

@@ -1,9 +1,73 @@
+// Explicit manual suggestion only. Nothing here is a saved or approved draft.
+'use strict';
+function labDo(name, ...args) {
+  const k=LAB_KIT||= _labBuild();
+  if(name!=='ai') return k[name](...args);
+  // A = requested editor action; ai holds only this editor's ephemeral view.
+  const [A]=args, ai=k.ai||={};
+  if(!A) {
+    ai.view={scope:_editorAuth(),rev:STACK_REV,turn:0,text:null};
+    return `<details class=ui-block id=lab-ai><summary>ИИ: черновик</summary><label class=rl-edit>Тема<select id="lab-ai-theme" class=inp onchange="labDo('ai','reset')"><option value=general>Общее<option value=learning>Обучение<option value=nature>Природа<option value=creativity>Творчество</select></label><div class=field-note>2–5 слов, без личных данных.</div><button type=button class=btn id=lab-ai-request onclick="labDo('ai','request')">Запросить</button><div id=lab-ai-result role=status class=field-note></div><button type=button class=btn id=lab-ai-insert disabled onclick="labDo('ai','insert')">Вставить</button></details>`;
+  }
+  const v=ai.view, r=document.getElementById('lab-ai');
+  // V = same visible draft generation, C = same bound owner/proof.
+  const V=()=>v&&v===ai.view&&r?.isConnected&&STACK.at(-1)==='s-lab-draft'&&v.rev===STACK_REV;
+  if(!V()) return;
+  const s=v.scope, C=()=>V()&&s===_editorAuth()&&s.token&&s.proof===_deviceProof;
+  // G looks up controls in this panel only; Z invalidates previous results.
+  const G=id=>r.querySelector('#lab-ai-'+id), b=G('request'), o=G('result'), i=G('insert');
+  const e='Черновик недоступен.';
+  const Z=()=>{v.turn++;v.text=null;o.textContent='';i.disabled=true;};
+  const ret=()=>{Z();b.disabled=true;o.textContent='Сеанс изменился.';};
+  if(!C()) return ret();
+  if(A==='reset') return Z();
+  if(A==='insert') {
+    const f=document.getElementById('lab-text');
+    if(!v.text||!f||f.disabled) return;
+    const p=f.selectionStart;
+    if(f.value.length+v.text.length>f.maxLength) return toast('Лимит текста');
+    f.setRangeText(v.text,p,p,'end');
+    f.dispatchEvent(new Event('input',{bubbles:true}));
+    return Z();
+  }
+  if(A!=='request') return;
+  if(ai.pending===s) return toast('Запрос…');
+  const theme=G('theme').value, t=document.getElementById('lab-ref');
+  if(t&&!t.value) return toast('Выберите ресурс');
+  if(!/^(general|learning|nature|creativity)$/.test(theme)) return;
+  Z();
+  // l fences both async responses and input/theme changes.
+  const turn=v.turn, l=()=>C()&&v.turn===turn;
+  b.disabled=true; ai.pending=s; o.textContent='Запрос…';
+  return (async()=>{
+    try {
+      const request_id=crypto.randomUUID().replace(/-/g,'');
+      if(!l()) return;
+      const res=await fetchT('/api/miniapp/lifecycle/drafts/suggest',{
+        method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+        headers:{'Authorization':'Bearer '+s.token,'Content-Type':'application/json'},
+        body:JSON.stringify({theme,request_id})
+      });
+      if(!l()) return;
+      if(!res.ok) {o.textContent=res.status===429?'Лимит ИИ исчерпан.':e;return;}
+      const d=await res.json(), text=d?.suggestion;
+      if(!l()) return;
+      if(d?.ok!==true||typeof text!=='string'||text.length>80||!/^[А-Яа-яЁё]{1,20}( [А-Яа-яЁё]{1,20}){1,4}$/.test(text))
+        throw Error();
+      v.text=text;o.textContent=text;i.disabled=false;
+    } catch(_) { if(l()) o.textContent=e; }
+    finally {
+      if(ai.pending===s) ai.pending=null;
+      if(C()) b.disabled=false; else if(V()) ret();
+    }
+  })();
+}
+
 // Лаборатория ресурсов: черновики с проверкой фактов и сравнение настроек на синтетической модели.
 // Модель не обращается к Telegram; черновик выходит только после явного одобрения.
-'use strict';
+
 
 let LAB_KIT = null;
-function labDo(name, ...args) { return (LAB_KIT||(LAB_KIT=_labBuild()))[name](...args); }
 function labTab(tab) { return labDo('labPickTab',tab); }
 function labKind(kind) { return labDo('labPickKind',kind); }
 function openResourceLab(tab) { return labDo('labShow',tab); }
@@ -62,14 +126,15 @@ function _labBuild() {
   function _labDraftHtml(d) {
     LAB_DRAFT=d;
     const r=d.review, lock=d.editable?'':' disabled', el=(k,v)=>'<div class="field-note">'+k+': '+UI.esc(v)+'</div>';
-    let h='<div class="ui-block">'+(d.id?'<div class="ui-block-title">'+UI.esc(d.resource)+'</div>'+
+    let h='<div class="ui-block"'+(d.id?'':' oninput="labDo(&#39;labSave&#39;,true)"')+'>'+(d.id?'<div class="ui-block-title">'+UI.esc(d.resource)+'</div>'+
         el('Статус',d.status_label+(d.stale||d.note?'. '+(d.stale||d.note):''))+
         el('Назначение',[d.purpose,d.topic,d.language].filter(Boolean).join(' · ')):
-      '<label class="rl-edit">Куда<select id="lab-ref" class="inp">'+d.targets.map(t=>'<option value="'+UI.esc(t.ref)+'">'+UI.esc(t.title)+'</option>').join('')+'</select></label>')+
+      '<label class="rl-edit">Куда<select id="lab-ref" class="inp"><option value="">Выберите ресурс</option>'+d.targets.map(t=>'<option value="'+UI.esc(t.ref)+'">'+UI.esc(t.title)+'</option>').join('')+'</select></label>')+
       '<label class="rl-edit">Текст<textarea id="lab-text" class="inp" rows="9" maxlength="10000"'+lock+'>'+UI.esc(d.body)+'</textarea></label>'+
       '<label class="rl-edit">Выпустить не раньше<input id="lab-after" class="inp" type="datetime-local" value="'+_labLocal(d.publish_after)+'"'+lock+'></label>'+
       (d.id?'':'<label class="rl-edit">Шаг плана, дней<input id="lab-step" class="inp" type="number" min="1" max="30" value="1">'+
-        '<span class="field-note">Несколько текстов через строку --- станут планом: каждый следующий выйдет через этот шаг. Одобряется каждый отдельно.</span></label>')+'</div>';
+        '<span class="field-note">2–30 разных непустых текстов через ---. Каждый одобряется отдельно. Даты «не раньше», не расписание Telegram.</span></label><div id="lab-plan" class="field-note" role="status"></div>')+'</div>';
+    if(d.editable)h+=labDo('ai');
     if (r?.claims.length) h+=UI.block('Проверка фактов',r.claims.map(c=>'<label class="rl-edit">«'+UI.esc(c.text)+'»<span class="field-note">'+
       UI.esc(c.kinds.join(', '))+'</span><input class="inp" data-claim="'+UI.esc(c.id)+'" maxlength="500" placeholder="Откуда это известно: ссылка или источник" value="'+
       UI.esc(c.proof)+'"'+lock+'></label>').join(''));
@@ -103,18 +168,23 @@ function _labBuild() {
   }
   // Показываем ответ сервера: он уже содержит новую проверку текста.
   const _labShow=d=>txt('s-lab-draft-body',_labDraftHtml(d.draft));
-  function labSave() {
+  function labSave(preview) {
     const f=_labForm();
     if (!f) return;
-    if (!f.body) { toast('Напишите текст'); return; }
-    const parts=LAB_DRAFT.id?[]:f.body.split(/\n-{3,}\n/).map(s=>s.trim()).filter(Boolean);
-    if (parts.length>1) {
-      if (!f.publish_after) { toast('Для плана укажите дату первого выхода'); return; }
-      return send('s-lab-draft','/api/miniapp/lifecycle/drafts/plan',{ref:document.getElementById('lab-ref').value,bodies:parts,
-        start:f.publish_after,every_days:Number(document.getElementById('lab-step').value)},
+    const ref=document.getElementById('lab-ref')?.value;
+    const parts=LAB_DRAFT.id?[]:f.body.split(/^-{3,}$/m).map(s=>s.trim());
+    const n=parts.length, step=Number(document.getElementById('lab-step')?.value), days=(n-1)*step;
+    const valid=ref&&n<=30&&!parts.includes('')&&new Set(parts).size===n&&f.publish_after&&step%1===0&&step>=1&&step<=30;
+    if(!LAB_DRAFT.id) txt('lab-plan',n>1?(valid?n+' черновиков · '+days+' дн. · '+_labLocal(f.publish_after)+' — '+_labLocal(Date.parse(f.publish_after)+days*864e5):'Проверьте план'):'');
+    if(preview) return;
+    if (!f.body) return toast('Напишите текст');
+    if (!LAB_DRAFT.id&&!ref) return toast('Выберите ресурс');
+    if (n>1) {
+      if (!valid) return toast('Проверьте план');
+      return send('s-lab-draft','/api/miniapp/lifecycle/drafts/plan',{ref,bodies:parts,start:f.publish_after,every_days:step},
         d=>'План создан, черновиков: '+d.created+'. Каждый нужно одобрить.',()=>{ LAB_DRAFT=null; txt('s-lab-draft-body',''); back(); });
     }
-    if (!LAB_DRAFT.id) f.ref=document.getElementById('lab-ref').value; else f.version=LAB_DRAFT.version;
+    if (!LAB_DRAFT.id) f.ref=ref; else f.version=LAB_DRAFT.version;
     return send('s-lab-draft','/api/miniapp/lifecycle/drafts'+(LAB_DRAFT.id?'/'+LAB_DRAFT.id:''),f,'Сохранено. Публикация — только после одобрения.',_labShow);
   }
   async function labApprove() {

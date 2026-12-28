@@ -72,10 +72,35 @@ def split(rows: list[dict], places: int | None = None) -> tuple[list[dict], int]
     return ok[:cap], len(rows) - len(ok)
 
 
+NAMES_SHOWN = 5
+
+
+def who_is_unreachable(rows: list[dict], limit: int = NAMES_SHOWN) -> str:
+    """Имена тех, кому написать нечем, одной строкой. ЧИСТАЯ.
+
+    Число «ещё 3 не писали боту» владельцу не помогает: он не знает, КОГО
+    догонять руками из своего Telegram. Имена — помогают.
+    """
+    out = []
+    for r in rows:
+        if r.get("bot_id"):
+            continue
+        name = str(r.get("first_name") or "").strip()
+        nick = str(r.get("username") or "").strip().lstrip("@")
+        who = name or (f"@{nick}" if nick else "без имени")
+        if name and nick:
+            who = f"{name} (@{nick})"
+        out.append(who)
+    shown = out[:max(0, int(limit))]
+    tail = len(out) - len(shown)
+    return ", ".join(shown) + (f" и ещё {tail}" if tail > 0 else "")
+
+
 async def preview(pool, owner_id: int, item: str) -> dict:
     rows = [dict(r) for r in await pool.fetch(_RECIPIENTS_SQL, int(owner_id), str(item))]
     ok, no_bot = split(rows)
-    return {"item": item, "recipients": len(ok), "unreachable": no_bot, "draft": draft(item)}
+    return {"item": item, "recipients": len(ok), "unreachable": no_bot,
+            "unreachable_who": who_is_unreachable(rows), "draft": draft(item)}
 
 
 async def send(pool, http, owner_id: int, item: str, text: str, places: int | None = None) -> dict:

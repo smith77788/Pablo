@@ -44,9 +44,10 @@ def _fixture() -> dict:
 
 
 @pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
-def test_the_project_screen_works_on_a_narrow_phone(tmp_path):
+@pytest.mark.parametrize("width", [320, 390])
+def test_the_project_screen_works_on_a_narrow_phone(tmp_path, width):
     data = tmp_path / "fixture.json"
     data.write_text(json.dumps(_fixture(), ensure_ascii=False), encoding="utf-8")
-    run = subprocess.run(["node", "deploy/scripts/check_geo_os_dom.mjs", str(data)], cwd=ROOT,
+    run = subprocess.run(["node", "deploy/scripts/check_geo_os_dom.mjs", str(data), str(width)], cwd=ROOT,
                          capture_output=True, text=True, timeout=120, check=False)
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]

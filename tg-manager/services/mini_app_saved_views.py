@@ -16,7 +16,6 @@ import logging
 import math
 
 from aiohttp import web
-from services import owner_reason as _owner_reason
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +57,7 @@ def clean_params(raw, query_limit=100) -> dict | None:
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import _err, _get_uid, _json_resp
 
     async def views_list(request: web.Request) -> web.Response:
@@ -131,7 +131,8 @@ def setup_routes(app: web.Application, pool) -> None:
                         "RETURNING id", uid, kind, name, json.dumps(params, ensure_ascii=False))
         except Exception as exc:
             log.exception("saved_views: не сохранён uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Сохранённый вид не сохранён.")
         return _json_resp({"ok": True, "id": int(vid), "name": name, "params": params})
 
     async def views_delete(request: web.Request) -> web.Response:
@@ -149,7 +150,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM saved_views WHERE id=$1 AND owner_id=$2 RETURNING id", vid, uid)
         except Exception as exc:
             log.exception("saved_views: не удалён uid=%s", uid)
-            return _owner_reason.response(exc)
+            return _owner_reason.response(
+                exc, fallback="Сохранённый вид не удалён.")
         if deleted is None:
             return _err("Вид не найден", 404)
         return _json_resp({"ok": True})

@@ -135,7 +135,7 @@ def pick_product(texts: list[str], products: list[dict]) -> Optional[dict]:
     for t in reversed([x for x in texts if x]):
         items, _ = match_order_items(t, products)
         if len(items) == 1:
-            return by_name.get(items[0]["name"])
+            return by_name.get(items[0].get("product") or items[0]["name"])
     # Один товар в прайсе — о нём и речь.
     live = [p for p in products or [] if p.get("is_active", True) and int(p.get("price_cents") or 0) > 0]
     return live[0] if len(live) == 1 else None
