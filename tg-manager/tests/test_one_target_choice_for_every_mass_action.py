@@ -161,6 +161,15 @@ def test_a_bad_choice_stops_the_launch_with_the_reason():
     assert status == 400 and body["error"] == "Экосистема не найдена" and seen == []
 
 
+def test_an_empty_choice_never_reaches_a_launch_as_an_empty_list():
+    # У части старых обработчиков пустой список значит «весь флот».
+    pytest.importorskip("aiohttp.test_utils")
+    seen = []
+    pool = Pool(fetchval=lambda sql, args: 1, fetch=lambda sql, args: [])
+    status, body = _post(_app(pool, seen), {"account_select": {"ecosystem": 3}})
+    assert status == 400 and body["error"] == "В выборе нет ни одной цели" and seen == []
+
+
 def test_launches_without_a_choice_pass_untouched():
     pytest.importorskip("aiohttp.test_utils")
     seen = []

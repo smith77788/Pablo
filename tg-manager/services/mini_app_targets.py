@@ -51,9 +51,15 @@ def make_middleware(pool, error_response, get_uid):
             if field in body:
                 return error_response("Передайте либо выбор целей, либо список, но не оба", 400)
             try:
-                body[field] = await target_sets.ids_from_body(pool, uid, body, kind)
+                ids = await target_sets.ids_from_body(pool, uid, body, kind)
             except target_sets.TargetSelectError as exc:
                 return error_response(str(exc), 400)
+            if not ids:
+                # Пустой список у части старых обработчиков значит «все»
+                # (`body.get(...) or []` и затем «если пусто — весь флот»).
+                # Пустой выбор — это ноль целей, а не весь парк: запуск стоп.
+                return error_response("В выборе нет ни одной цели", 400)
+            body[field] = ids
             del body[key]
         new = request.clone()
         new._read_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")

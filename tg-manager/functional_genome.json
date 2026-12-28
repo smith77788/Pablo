@@ -5806,6 +5806,13 @@
    "control": "select",
    "depth": 0
   },
+  "control:mpEco": {
+   "kind": "control",
+   "where": "js:mpEcoInit",
+   "control": "select",
+   "title": "Экосистема",
+   "depth": 1
+  },
   "control:mpEdCat": {
    "kind": "control",
    "where": "js:_mpStockPage",
@@ -8931,8 +8938,6 @@
     "/api/miniapp/profile_setter/status",
     "/api/miniapp/promo",
     "/api/miniapp/proxies",
-    "/api/miniapp/ranking",
-    "/api/miniapp/ranking/search_events",
     "/api/miniapp/referral",
     "/api/miniapp/referral/detail",
     "/api/miniapp/self_promo",
