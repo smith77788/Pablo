@@ -173,6 +173,11 @@ function _udScreens() {
     contacts: () => (typeof openContacts === 'function') && openContacts(),
     growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
     promises: () => (typeof openPromises === 'function') && openPromises(),
+    // Просят то, чего нет: открываем вкладку желаний, а с ждущими — сразу
+    // их отбор. Раньше карточка вела в «Клиентов», и владелец искал тех же
+    // людей руками по всему списку.
+    wishes: () => (typeof openPromises === 'function') && openPromises('wishes'),
+    wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')
       ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
   };

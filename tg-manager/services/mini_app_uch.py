@@ -1873,6 +1873,45 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_crm_promise_add uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def uch_crm_wish_add(request: web.Request) -> web.Response:
+        """POST: желание руками — {item, kind, want_price, notify}.
+
+        До этого желания появлялись только разбором переписки: товар,
+        названный в звонке или на встрече, записать было негде.
+        """
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            cid = request.match_info['contact_id']
+            data = await request.json()
+            from services import crm_promises
+            if not await crm_promises._contact_exists(pool, uid, cid):
+                return _err("Контакт не найден", 404)
+            item = (validate_string(data.get('item'), max_len=crm_promises.WISH_ITEM_MAX) or '').strip()
+            if len(item) < 2:
+                return _err("Напишите, что просил клиент", 400)
+            kind = str(data.get('kind') or 'other')
+            if kind not in crm_promises.WISH_KINDS:
+                return _err("Укажите, почему не продали", 400)
+            price = None
+            if data.get('want_price') not in (None, ''):
+                try:
+                    price = float(data['want_price'])
+                except (TypeError, ValueError):
+                    return _err("Введите сумму числом", 400)
+                if not 0 < price < 1e9:
+                    return _err("Введите сумму числом", 400)
+            wid, fresh = await crm_promises.add_wish(
+                pool, uid, cid, item, kind=kind, want_price=price,
+                notify=data.get('notify') is True)
+            return _json_resp({'ok': True, 'id': wid, 'duplicate': not fresh})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_wish_add uid=%s", uid)
+            return _owner_reason.response(exc)
+
     async def uch_crm_promise_scan(request: web.Request) -> web.Response:
         """POST: найти обещания в переписке клиента сейчас (тратит ИИ)."""
         uid = _get_uid(request)
@@ -2868,6 +2907,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
     app.router.add_get("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
     app.router.add_post("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/wishes", uch_crm_wish_add)
     app.router.add_post("/api/miniapp/uch/crm/wishes/{wish_id}", uch_crm_wish_status)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.

@@ -1956,6 +1956,7 @@ POST /api/miniapp/uch/contacts/{contact_id}/crm/pacts/{pact_id}
 POST /api/miniapp/uch/contacts/{contact_id}/crm/promises
 POST /api/miniapp/uch/contacts/{contact_id}/crm/promises/scan
 POST /api/miniapp/uch/contacts/{contact_id}/crm/reminder
+POST /api/miniapp/uch/contacts/{contact_id}/crm/wishes
 POST /api/miniapp/uch/contacts/{contact_id}/favorite
 POST /api/miniapp/uch/contacts/{contact_id}/invite
 POST /api/miniapp/uch/contacts/{contact_id}/media

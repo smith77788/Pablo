@@ -67,7 +67,7 @@ function renderCrmClient() {
     <div id="crmClientDeal" class="crm-deal">${crmAct('dealBlock', crmClient)}</div>
     ${fields.length ? '<dl>'+fields.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')+'</dl>'
       : '<p style="color:var(--hint)">Контакты, теги и заметки — в настройках.</p>'}
-    <div id="crmClientStatus" role="status" aria-live="polite"></div> <details><summary style="min-height:44px;padding:10px 0">Другие действия</summary> <button type="button" class="btn btn-s" onclick="crmAct('promiseAdd')">Добавить обещание</button> <button type="button" class="btn btn-s" onclick="crmAct('promiseScan',this)">Найти обещания в переписке</button> <button type="button" class="btn btn-s" onclick="deleteCrmClient(this, this)">Удалить клиентскую карточку</button> </details> </div>`);
+    <div id="crmClientStatus" role="status" aria-live="polite"></div> <details><summary style="min-height:44px;padding:10px 0">Другие действия</summary> <button type="button" class="btn btn-s" onclick="crmAct('promiseAdd')">Добавить обещание</button> <button type="button" class="btn btn-s" onclick="crmAct('wishAdd')">Записать, что просил</button> <button type="button" class="btn btn-s" onclick="crmAct('promiseScan',this)">Найти обещания в переписке</button> <button type="button" class="btn btn-s" onclick="deleteCrmClient(this, this)">Удалить клиентскую карточку</button> </details> </div>`);
 }
 
 function editCrmClient() {
@@ -601,6 +601,37 @@ function crmAct(op, a, b) {
     return send('/crm/promises', {who, text: text.trim(), due_at: due}, null, 'Обещание добавлено');
   }
 
+  // Желание руками: товар, названный в звонке или на встрече, разбор
+  // переписки не увидит никогда. Товар приводится к тому же виду, что и у
+  // разбора (services/crm_promises.wish_item), иначе спрос разошёлся бы на
+  // две строки, а «Появилось» нашло бы половину ждущих.
+  async function wishAdd() {
+    const state = crmClient;
+    if (!state || state.dealBusy) return;
+    const item = await askPrompt('Что просил клиент?', {placeholder: 'например, синее платье M'});
+    if (!item || item.trim().length < 2 || state !== crmClient) return;
+    const kind = await askChoice('Почему не продали?', [
+      {value: 'missing', label: 'Нет в наличии'}, {value: 'variant', label: 'Нет такого варианта'},
+      {value: 'price', label: 'Дорого'}, {value: 'other', label: 'Другое'},
+    ]);
+    if (!kind || state !== crmClient) return;
+    let price = null;
+    if (kind === 'price') {
+      const p = await askPrompt('За сколько готов купить? Можно пропустить', {placeholder: 'например, 4500'});
+      if (state !== crmClient) return;
+      if (p && p.trim()) {
+        price = parseFloat(p.replace(',', '.'));
+        if (!isFinite(price) || price <= 0) { toast('⚠️ Введите сумму числом'); return; }
+      }
+    }
+    const tell = await askChoice('Сообщить ему, когда появится?', [
+      {value: 'yes', label: 'Да, просил сообщить'}, {value: 'no', label: 'Не просил'},
+    ]);
+    if (!tell || state !== crmClient) return;
+    return send('/crm/wishes', {item: item.trim(), kind, want_price: price, notify: tell === 'yes'},
+      null, 'Записано');
+  }
+
   // Разбор переписки с ботом, релеем и Хранилищем за 7 дней — по просьбе
   // владельца. Фон делает то же для свежих диалогов бота сам.
   async function promiseScan(btn) {
@@ -1098,7 +1129,7 @@ function crmAct(op, a, b) {
 
   return {
     row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy: btn => copyNext(btn, false), nextChat: btn => copyNext(btn, true), nextRemind,
-    promise, promiseAdd, promiseScan, wish, pact, applyChat,
+    promise, promiseAdd, promiseScan, wish, wishAdd, pact, applyChat,
     // «Появилось» зовут и из вкладки желаний: отправка одна на весь продукт,
     // второй копии этого пути нет.
     tell: item => wishTell(item, null),
