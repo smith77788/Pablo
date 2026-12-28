@@ -12,9 +12,13 @@
 import re
 from pathlib import Path
 
+from tests.miniapp_source import api_function
+
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = (ROOT / "services" / "mini_app_catalog.py").read_text(encoding="utf-8")
-API = (ROOT / "services" / "mini_app_api.py").read_text(encoding="utf-8")
+# Тело обработчика берётся из слоя API по имени, а не из пути монолита:
+# ручка переедет в свой модуль — проверка переедет с ней.
+API = api_function("health_overview")
 VIEW = (ROOT / "mini_app" / "screens" / "catalog_counters.js").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 
