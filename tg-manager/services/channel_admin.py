@@ -2665,21 +2665,21 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
         raise ChannelAdminError(str(exc)) from exc
     media_params = ({"media_file_id": photo["file_id"], "media_type": "photo", "require_media": True}
                     if photo else {})
-    # Готового фото нет — решаем, нужна ли посту ИИ-иллюстрация «по смыслу»
-    # (владелец: нужна по смыслу — добавляем, нет — пропускаем). Генерацию делает
-    # op_worker по лёгкому текстовому media_prompt. require_media НЕ ставим:
-    # картинка опциональна — сбой генерации не должен ронять пост (уйдёт текстом).
-    # Добавляем только если текст влезает в подпись к фото.
+    # Private draft meaning is evaluated locally; the public AI catalog refreshes
+    # independently in the VA runner. Existing authorized media still takes priority.
     if (not photo and select_media and media_id is None
             and va_media.caption_fits(text)):
         try:
-            from services import va_image
-            need, img_prompt = await va_image.decide_illustration(text, pillar or "")
-            if need and img_prompt:
-                media_params = {"media_prompt": img_prompt, "media_type": "photo"}
-                # Приоритет владельца: если в канале-референсе есть фото — берём
-                # его, ИИ только fallback. Передаём список @референсов; фото
-                # скачает op_worker (байты в очередь не кладём).
+            from services import va_catalog
+            selection = va_catalog.select_local(text, pillar=pillar or "", cache_ready=True)
+            if selection.kind == "catalog":
+                try:
+                    token = await va_catalog.token_for(pool, selection.topic)
+                    if token:
+                        media_params = {"media_catalog_token": token, "media_type": "photo"}
+                except Exception:
+                    log.info("publish: локальный каталог иллюстраций недоступен")
+                # Approved reference media remains ahead of catalog rendering in the worker.
                 try:
                     from services import va_references
                     refs = await va_references.list_refs(pool, owner_id, channel_id)
@@ -2688,10 +2688,11 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
                     ref_names = [r for r in ref_names if r]
                     if ref_names:
                         media_params["media_ref_from"] = ref_names[:5]
+                        media_params["media_type"] = "photo"
                 except Exception:
-                    log.debug("publish: список референсов для медиа не получен", exc_info=True)
+                    log.info("publish: список референсов для медиа недоступен")
         except Exception:
-            log.debug("publish: решение об иллюстрации не удалось", exc_info=True)
+            log.info("publish: локальный каталог иллюстраций недоступен")
     try:
         op_id = await operation_bus.submit(
             pool, owner_id, "mass_publish",
