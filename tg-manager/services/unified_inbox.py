@@ -403,11 +403,44 @@ def search_threads(threads: list[dict], query: str, decrypt=None) -> list[dict]:
     return out
 
 
+def filter_by_intent(threads: list[dict], intent: str, decrypt=None,
+                     classify=None) -> list[dict]:
+    """Ждущие разговоры с таким типом входящего. ЧИСТАЯ (разбор — аргументом).
+
+    Метки «Готов купить», «Спрашивает цену», «Жалоба», «Вопрос» уже стояли на
+    строках списка, но отобрать по ним было нечем: владелец с сотней ждущих
+    читал их глазами. «Покажи тех, кто готов купить» — это первый вопрос утра,
+    и ответ на него не должен зависеть от того, сколько строк влезло.
+
+    Отбор только по ЖДУЩИМ: у отвеченного разговора тип входящего ничего не
+    значит — человек уже не ждёт, и показывать его под «Готов купить» значило
+    бы звать владельца к делу, которого нет.
+    """
+    if not intent or classify is None:
+        return list(threads)
+    out = []
+    for t in threads:
+        if not t.get("waiting"):
+            continue
+        text = str(t.get("last_text") or "")
+        enc = t.get("last_text_enc")
+        if not text and enc and decrypt is not None:
+            try:
+                text = str(decrypt(enc) or "")
+            except Exception:  # noqa: BLE001 — сломанный шифр не ломает отбор
+                log.warning("отбор входящих по типу: текст не расшифрован", exc_info=True)
+                text = ""
+        if classify(text) == intent:
+            out.append(t)
+    return out
+
+
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100, offset: int = 0,
                        only_overday: bool = False,
                        source: str | None = None,
-                       query: str | None = None) -> dict:
+                       query: str | None = None,
+                       intent: str | None = None) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -511,6 +544,16 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     needle = str(query or "").strip()[:QUERY_MAX]
     if needle:
         picked = await asyncio.to_thread(search_threads, picked, needle, _decrypt)
+    # Тип входящего — тоже отбор, и считает его сервер по всем ждущим
+    # разговорам владельца. Разбор фразами мгновенный, но текст лежит шифром,
+    # поэтому расшифровка идёт в потоке и только когда отбор просили.
+    from services.ai_inbox_assist import INTENTS, classify_text
+    want = str(intent or "").strip()
+    if want in INTENTS and want != "other":
+        picked = await asyncio.to_thread(
+            filter_by_intent, picked, want, _decrypt, classify_text)
+    else:
+        want = ""
     by_source = {key: 0 for key in SOURCE_LABEL}
     for t in ([x for x in all_threads if x["waiting"]] if only_waiting else all_threads):
         for key in {c.get("source") for c in (t.get("channels") or [])}:
@@ -533,6 +576,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         # Экран должен знать, что искал СЕРВЕР: иначе он снова начал бы
         # уверять, что ищет по всему ящику, отбирая загруженное.
         "query": needle,
+        "intent": want,
         "by_source": by_source,
         "source_labels": dict(SOURCE_LABEL),
         "offset": off,

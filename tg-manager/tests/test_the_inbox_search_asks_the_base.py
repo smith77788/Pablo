@@ -75,7 +75,7 @@ def test_отбор_стоит_в_общем_пути_чтения_и_ответ
 
 
 def test_экран_спрашивает_сервер_и_не_врёт_о_месте_поиска():
-    assert "+ '&q=' + encodeURIComponent(_ibQuery));" in SCREEN
+    assert "+ '&q=' + encodeURIComponent(_ibQuery)" in SCREEN
     assert SCREEN.count("+ '&q=' + encodeURIComponent(") >= 3, \
         "запрос едет и в первом чтении, и в догрузке, и в самом поиске"
     assert "Поиск идёт по всем ' + num(_ibShownTotal)" in SCREEN

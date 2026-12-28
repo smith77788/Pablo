@@ -17,6 +17,7 @@ let _ibHost = null;
 // Поиск по списку: по имени, нику и последнему сообщению. Длинный список
 // разговоров иначе листался глазами.
 let _ibQuery = '';
+let _ibIntent = '';   // отбор по типу входящего: его делает сервер, не экран
 // Сколько разговоров в ТЕКУЩЕМ срезе (вкладка «Все» или «Ждут ответа») и
 // есть ли ещё страница. Экран писал «Все · 30 000» и показывал сотню: до сто
 // первого нельзя было добраться никаким действием, а поиск шёл по той же
@@ -114,6 +115,9 @@ async function openInbox(waiting) {
   _ibPeer = _ibHost = null;
   _ibRows = [];
   if (waiting !== undefined) _ibWaiting = !!waiting;
+  // Вне вкладки ждущих тип входящего не значит ничего: отбор снимается, а не
+  // висит невидимым, отрезая половину ящика.
+  if (!_ibWaiting) _ibIntent = '';
   const waitingOnly = _ibWaiting;
   _mountClassicScreen('s-inbox', '📥 Входящие', () => openInbox(), {titleId:true});
   push('s-inbox');
@@ -125,7 +129,8 @@ async function openInbox(waiting) {
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
       + (waitingOnly && _ibOverday ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
-      + '&q=' + encodeURIComponent(_ibQuery));
+      + '&q=' + encodeURIComponent(_ibQuery)
+      + '&intent=' + encodeURIComponent(_ibIntent));
     if (!_ibListIsCurrent(epoch)) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
       return;
@@ -157,6 +162,10 @@ async function openInbox(waiting) {
         + 'onclick="inboxOverday(' + (_ibOverday ? 'false' : 'true') + ')">🔥 Дольше суток · '
         + num(d.overday || 0) + '</div></div>';
     }
+    // Тип входящего стоял меткой на строке, но отобрать по нему было нечем:
+    // владелец с сотней ждущих читал метки глазами. «Покажи тех, кто готов
+    // купить» — первый вопрос утра. Отбирает СЕРВЕР по всем ждущим.
+    if (_ibWaiting) out += _ibIntentChips();
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
@@ -175,6 +184,17 @@ async function openInbox(waiting) {
       out += empty('🔍', 'В этом источнике пусто',
         'Снимите срез, чтобы увидеть остальные разговоры.',
         {label: 'Показать все', fn: "inboxSource('')"});
+      body.innerHTML = out;
+      return;
+    }
+    if (!_ibRows.length && _ibIntent) {
+      // Пусто под отбором — не «все ответили»: ждущие есть, просто с другим
+      // типом входящего. Тип ставится по фразам последнего сообщения, и это
+      // надо сказать прямо: иначе отбор выглядит всезнающим.
+      out += empty(IB_INTENT_ICON[_ibIntent] || '🔍',
+        'Таких среди ждущих нет',
+        'Тип определяется по словам последнего сообщения клиента, так что часть разговоров остаётся без метки. Снимите отбор, чтобы увидеть всех ждущих.',
+        {label: 'Показать всех ждущих', fn: "inboxIntent('" + _ibIntent + "')"});
       body.innerHTML = out;
       return;
     }
@@ -549,7 +569,8 @@ async function loadMoreInbox() {
     const d = await api('/api/miniapp/inbox?offset=' + _ibRows.length
       + (_ibWaiting ? '&waiting=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
-      + '&q=' + encodeURIComponent(_ibQuery));
+      + '&q=' + encodeURIComponent(_ibQuery)
+      + '&intent=' + encodeURIComponent(_ibIntent));
     if (!_ibListIsCurrent(epoch)) return;
     const known = new Set(_ibRows.map(function (t) { return String(t.peer_user_id); }));
     const add = (d.threads || []).filter(function (t) { return !known.has(String(t.peer_user_id)); });
@@ -574,6 +595,33 @@ async function loadMoreInbox() {
 
 // Чипы источников. Пустой срез не показываем, кроме включённого: иначе
 // снять его будет нечем. Слова — с сервера (unified_inbox.SOURCE_LABEL).
+// Отбор по типу входящего. Чисел на чипах нет нарочно: чтобы их показать,
+// пришлось бы расшифровать текст всех тридцати тысяч разговоров при каждом
+// открытии экрана. Нарисованный ноль был бы хуже отсутствия числа, а
+// честное число стоило бы владельцу пяти секунд ожидания на каждом входе.
+const IB_INTENT_NAMES = {ready_to_buy: 'Готов купить', price: 'Спрашивает цену',
+  complaint: 'Жалоба', question: 'Вопрос'};
+
+function _ibIntentChips() {
+  const keys = ['ready_to_buy', 'price', 'complaint', 'question'];
+  return '<div class="filter-chips" style="margin:0 16px 8px">'
+    + keys.map(function (k) {
+      return '<div class="chip' + (_ibIntent === k ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'onclick="inboxIntent(\'' + k + '\')">' + (IB_INTENT_ICON[k] || '') + ' '
+        + esc(IB_INTENT_NAMES[k]) + '</div>';
+    }).join(' ')
+    + '</div>';
+}
+
+// Повторное нажатие снимает отбор: иначе из него нельзя выйти, не уходя с
+// экрана. Отбор живёт одно открытие, как и прочие.
+function inboxIntent(kind) {
+  const next = (_ibIntent === kind) ? '' : String(kind || '');
+  if (next === _ibIntent) return;
+  _ibIntent = next;
+  return openInbox(true);
+}
+
 function _ibSourceChips() {
   const by = _ibBySource, names = _ibSourceLabels;
   if (!by || !names) return '';
@@ -616,7 +664,8 @@ async function _ibSearchNow() {
     const d = await api('/api/miniapp/inbox?' + (_ibWaiting ? 'waiting=1' : '')
       + (_ibWaiting && _ibOverday ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
-      + '&q=' + encodeURIComponent(asked));
+      + '&q=' + encodeURIComponent(asked)
+      + '&intent=' + encodeURIComponent(_ibIntent));
     // Пока ответ шёл, владелец мог уйти с экрана или дописать запрос: чужой
     // ответ на экране — та же ложь, что и поиск по загруженному.
     if (!_ibListIsCurrent(epoch) || asked !== _ibQuery) return;
