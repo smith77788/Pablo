@@ -511,7 +511,11 @@ function crmAct(op, a, b) {
     const u = '/api/miniapp/uch/crm/wish-notify';
     try {
       const p = await api(u + '?item=' + encodeURIComponent(item));
-      if (!p.recipients) return toast('Эти клиенты не писали боту');
+      // Три разных «никому не уйдёт»: нечем писать, никто не просил, или
+      // товар уже закрыт. Один общий ответ на все три врал бы владельцу.
+      if (!p.recipients) return toast(p.unreachable
+        ? 'Писать нечем: эти клиенты не писали вашему боту'
+        : 'Сообщить об этом товаре никто не просил');
       const text = await askPrompt('Сообщение для ' + p.recipients + ' — ждут «' + item + '»'
         + (p.unreachable ? '. Ещё ' + p.unreachable + ' не писали боту' : ''), {multiline: true, value: p.draft});
       if (!text || !text.trim()) return;
@@ -521,7 +525,7 @@ function crmAct(op, a, b) {
       const r = await api(u, {method: 'POST', body: JSON.stringify({item, text, places: n})});
       toast('Отправлено: ' + r.sent + (r.failed ? ', не дошло: ' + r.failed : '') + (r.waiting ? ', ждут дальше: ' + r.waiting : ''));
       if (state === crmClient) await deal(state);
-      counts();
+      if (state) counts();
     } catch (e) { toast('⚠️ ' + errRu(e)); }
   }
 
@@ -1095,6 +1099,9 @@ function crmAct(op, a, b) {
   return {
     row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy: btn => copyNext(btn, false), nextChat: btn => copyNext(btn, true), nextRemind,
     promise, promiseAdd, promiseScan, wish, pact, applyChat,
+    // «Появилось» зовут и из вкладки желаний: отправка одна на весь продукт,
+    // второй копии этого пути нет.
+    tell: item => wishTell(item, null),
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
       const v = parseFloat(crmEl('crmCardValue')?.value);

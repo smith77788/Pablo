@@ -107,6 +107,7 @@ function _wshRow(w) {
       + (w.waiting ? '<span style="color:var(--green)">просил сообщить</span>'
                    : '<span style="color:var(--hint)">сообщить не просил</span>')
       + open
+      + (w.waiting ? ' <button class="btn btn-s" onclick="wishesTell(\'' + escJs(String(w.item || '')) + '\')">📣 Появилось</button>' : '')
       + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'done\')">Привезли</button>'
       + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'dropped\')">Не ждём</button>'
     + '</div></div></div>';
@@ -117,6 +118,19 @@ async function wishSet(id, status) {
     await api('/api/miniapp/wishes/' + Number(id) + '/status',
       {method: 'POST', body: JSON.stringify({status: status})});
     toast(status === 'done' ? '✅ Отмечено: привезли' : '✅ Снято из ожиданий');
+  } catch (e) {
+    toast('⚠️ ' + errRu(e));
+  }
+  return loadWishes();
+}
+
+// Рычаг лежал в карточке одного клиента: чтобы написать семерым, ждущим одно
+// и то же, владельцу пришлось бы открыть семь карточек. Отправка та же самая
+// (services/crm_wish_notify), просто теперь до неё дотянуться можно оттуда,
+// где спрос и виден (замысел, пункты 2 и 9).
+async function wishesTell(item) {
+  try {
+    await crmAct('tell', item);
   } catch (e) {
     toast('⚠️ ' + errRu(e));
   }
@@ -154,7 +168,13 @@ async function loadWishes() {
     const top = groups.length
       ? '<div style="margin:0 16px 8px;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:var(--fs-sm)">'
         + '📊 Чаще всего просят: '
-        + groups.map(function (g) { return esc(g.item) + ' — ' + num(g.n); }).join('; ')
+        + groups.map(function (g) {
+            const t = esc(g.item) + ' — ' + num(g.n);
+            return Number(g.waiting) > 0
+              ? t + ' <span class="chip" role="button" tabindex="0" onclick="wishesTell(\''
+                  + escJs(String(g.item || '')) + '\')">📣 написать ' + num(g.waiting) + '</span>'
+              : t;
+          }).join('; ')
         + '</div>'
       : '';
     const tail = d.more
