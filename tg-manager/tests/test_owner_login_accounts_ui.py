@@ -1,7 +1,7 @@
 """Входы владельца видны в списке аккаунтов без ложных тревог по флоту."""
 import subprocess
 from pathlib import Path
-from tests.miniapp_source import app_html
+from tests.miniapp_source import app_html, js_function
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -116,22 +116,19 @@ def test_accounts_entry_and_existing_owner_screen_have_honest_failure():
 
 
 def test_successful_revocation_refreshes_accounts_summary_but_failure_does_not(tmp_path):
-    # Страница в прежнем виде (index.html + модули главного скрипта): срез
-    # «от функции до заголовка раздела» читает тот же текст, что до разбора.
-    page = tmp_path / 'index.html'
-    page.write_text(app_html(), encoding='utf-8')
+    # Исполняем три реальные функции по их собственным границам,
+    # независимо от файла и расположения заголовков соседних разделов.
+    page = tmp_path / 'revocation.js'
+    page.write_text("\n".join(js_function(name) for name in (
+        'ownSessRevoke', 'ownSessRevokeOthers', 'revokeDevice',
+    )), encoding='utf-8')
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const html=fs.readFileSync(process.argv[1],'utf8');
-const start=html.indexOf('async function ownSessRevoke(id) {');
-const end=html.indexOf('// ── Секретное слово',start);
 let refreshed=0,opened=0,confirmed=true,fail=false,requests=0;
 const context={askConfirm:async()=>confirmed,tg:{HapticFeedback:{notificationOccurred:()=>{}}},toast:()=>{},errRu:()=>'',
   loadAccOwnerSessions:()=>refreshed++,openDevices:()=>opened++,
   api:async()=>{requests++;if(fail)throw new Error('503');return {revoked:1}}};
-const deviceStart=html.indexOf('async function revokeDevice(id) {');
-const deviceEnd=html.indexOf('// ── Сводка',deviceStart);
-vm.createContext(context);vm.runInContext(html.slice(start,end)+html.slice(deviceStart,deviceEnd),context);
+vm.createContext(context);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),context);
 (async()=>{
 await vm.runInContext('ownSessRevoke(7)',context);
 await vm.runInContext('ownSessRevokeOthers()',context);
