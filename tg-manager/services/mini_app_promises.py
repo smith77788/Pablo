@@ -65,6 +65,22 @@ def overdue_days(due_at, now) -> int | None:
     return days if days >= 0 else None
 
 
+MAX_OFFSET = 5000   # дальше листать нечего: это уже не чтение, а выгрузка
+
+
+def _offset(request) -> int:
+    """Смещение страницы из запроса: число, не меньше нуля, не больше потолка.
+
+    ЧИСТАЯ по сути: ни в базу, ни наружу отсюда ничего не уходит. «?offset=-1»
+    и «?offset=1e9» приходят от кого угодно, а подставляется это прямо в SQL.
+    """
+    try:
+        value = int(request.query.get("offset") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(value, MAX_OFFSET))
+
+
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _err, _get_uid, _json_resp
 
@@ -84,6 +100,10 @@ def setup_routes(app: web.Application, pool) -> None:
             where = " AND p.who = $2"
         # «Сегодня» — день ВЛАДЕЛЬЦА, а не UTC: вечернее обещание киевлянина
         # иначе попало бы во «вчера». Срок считается по его поясу.
+        # Страница: 50 строк на экран, остальное — по кнопке. Смещение
+        # приходит числом и обрезается, иначе «?offset=-1» или «?offset=1e9»
+        # уедут в базу как есть.
+        offset = _offset(request)
         tz = await crm_promises.owner_tz(pool, int(uid))
         day_from, day_to = crm_promises.day_bounds(now, tz)
         if request.query.get("due") == "today":
@@ -102,7 +122,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"        OR p.updated_at > NOW() - INTERVAL '{RECENT_DAYS} days') "
                 "  ORDER BY (p.status = 'open' AND p.due_at IS NOT NULL AND p.due_at < NOW()) DESC, "
                 "           p.due_at NULLS LAST, p.id "
-                f" LIMIT {SHOW + 1}",
+                f" LIMIT {SHOW + 1} OFFSET {offset}",
                 *args)
         except Exception:
             # Молчаливая пятисотка — поломка, о которой не узнает никто.
@@ -138,6 +158,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "today": today_cnt,
             "more": more,
             "show": SHOW,
+            "offset": offset,
+            "next_offset": offset + SHOW if more else None,
             "recent_days": RECENT_DAYS,
         })
 
@@ -188,6 +210,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Требуется вход в Infragram", 401)
         only_waiting = request.query.get("waiting") in ("1", "true", "yes")
+        offset = _offset(request)
         where = " AND w.notify" if only_waiting else ""
         try:
             rows = await pool.fetch(
@@ -197,8 +220,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "  LEFT JOIN unified_contacts c "
                 "    ON c.id = w.contact_id AND c.owner_id = w.owner_id "
                 f" WHERE w.owner_id = $1 AND w.status = 'open'{where} "
-                "  ORDER BY w.notify DESC, w.updated_at DESC "
-                f" LIMIT {SHOW + 1}",
+                "  ORDER BY w.notify DESC, w.updated_at DESC, w.id "
+                f" LIMIT {SHOW + 1} OFFSET {offset}",
                 int(uid))
             groups = await crm_promises.wish_groups(pool, int(uid), limit=5)
         except Exception:
@@ -223,6 +246,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "groups": groups,
             "more": len(rows) > SHOW,
             "show": SHOW,
+            "offset": offset,
+            "next_offset": offset + SHOW if len(rows) > SHOW else None,
         })
 
     async def wishes_csv(request):
