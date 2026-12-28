@@ -131,6 +131,53 @@ def _answer(raw: Optional[str]) -> dict:
 WISH_KINDS = ("missing", "variant", "price", "other")
 
 
+WISH_ITEM_MAX = 80
+
+
+def wish_item(value) -> str:
+    """Товар в том же виде, в каком его пишет разбор переписки. ЧИСТАЯ.
+
+    Иначе записанное руками «Синее Платье» станет вторым спросом рядом с
+    «синее платье» от ИИ: сводка покажет две строки по одному человеку
+    вместо одной по двум, а «Появилось» (services/crm_wish_notify ищет по
+    точному item) найдёт половину ждущих.
+    """
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()[:WISH_ITEM_MAX]
+
+
+async def add_wish(pool, owner_id: int, contact_id: str, item: str, *,
+                   kind: str = "other", want_price: Optional[float] = None,
+                   notify: bool = False, quote: Optional[str] = None) -> tuple[int, bool]:
+    """(id, впервые ли). Повтор не ошибка: строка та же, просто уже была.
+
+    Руками и разбором пишется одна и та же строка: тот же item, тот же
+    отпечаток. Просьба сообщить только включается — снять её добавлением
+    нельзя, иначе повтор затёр бы ожидание клиента.
+    """
+    if kind not in WISH_KINDS:
+        raise ValueError("bad wish kind")
+    item = wish_item(item)
+    if len(item) < 2:
+        raise ValueError("empty wish")
+    price = None
+    if want_price is not None:
+        price = float(want_price)
+        if not 0 < price < 1e9:
+            raise ValueError("bad wish price")
+    row = await pool.fetchrow(
+        "INSERT INTO crm_wishes (owner_id, contact_id, item, kind, want_price, notify, "
+        "quote, fingerprint) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8) "
+        "ON CONFLICT (owner_id, contact_id, fingerprint) DO UPDATE "
+        "SET notify = crm_wishes.notify OR EXCLUDED.notify, "
+        "want_price = COALESCE(EXCLUDED.want_price, crm_wishes.want_price), "
+        "status = CASE WHEN crm_wishes.status = 'open' THEN crm_wishes.status ELSE 'open' END, "
+        "updated_at = NOW() RETURNING id, (xmax = 0) AS fresh",
+        owner_id, str(contact_id), item, kind, price, bool(notify),
+        (str(quote).strip()[:QUOTE_MAX] or None) if quote else None,
+        fingerprint("wish", item, None))
+    return int(row["id"]), bool(row["fresh"])
+
+
 def parse_wishes(raw: Optional[str]) -> list[dict]:
     """Желания клиента: то, что он просил и не получил. ЧИСТАЯ."""
     data = _answer(raw).get("wishes")
@@ -140,7 +187,7 @@ def parse_wishes(raw: Optional[str]) -> list[dict]:
     for d in data[:10]:
         if not isinstance(d, dict):
             continue
-        item = re.sub(r"\s+", " ", str(d.get("item") or "")).strip().lower()[:80]
+        item = wish_item(d.get("item"))
         if len(item) < 2:
             continue
         kind = str(d.get("kind") or "other").strip().lower()
