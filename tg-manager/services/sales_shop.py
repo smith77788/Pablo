@@ -178,15 +178,39 @@ async def from_text(pool, owner_id: int, text: str, title: str) -> dict:
     return await _open(pool, owner_id, title=title, about="", channel="", goods=goods)
 
 
+def photo_import_open() -> bool:
+    """Читает ли модель фото прайса: решение владельца (ai_gateway.DIALOG_AI_EXTERNAL,
+    28.12 «Открыть и их»). Локальной модели со зрением нет, без решения фото не читаем."""
+    from services import ai_gateway
+    return ai_gateway.DIALOG_AI_EXTERNAL is True
+
+
 def reject_photo_import() -> NoReturn:
     """Локальное распознавание фото не подтверждено отдельной возможностью."""
     raise ShopError("Распознавание фото недоступно: локальная модель зрения не подтверждена, "
                     "внешняя передача запрещена. Пришлите прайс текстом.")
 
 
+_PHOTO_ASK = ("это прайс-лист. Перепиши все его строки дословно, каждую с новой строки: "
+              "название — цена. Ничего не добавляй")
+
+
 async def from_photo(pool, owner_id: int, data: bytes, title: str) -> dict:
-    """Не передавать приватное фото модели без подтверждённого локального зрения."""
-    reject_photo_import()
+    """Фото прайса → магазин. Модель со зрением переписывает строки, цены берутся
+    правилами, а смешанный текст разбирает модель с проверкой цифр по самой записи."""
+    if not photo_import_open():
+        reject_photo_import()
+    from services import ai_gateway
+    r = await ai_gateway.describe_image(data, owner_id=int(owner_id), timeout=60.0, hint=_PHOTO_ASK)
+    if r.privacy_blocked:
+        reject_photo_import()
+    if r.limited:
+        raise ShopError("Лимит ИИ на сегодня исчерпан. Пришлите прайс текстом: название и цена на каждой строке")
+    seen = (r.text or "").strip()
+    if not seen:
+        raise ShopError("Не получилось прочитать фото. Пришлите фото чётче, прайс текстом или ссылку на канал")
+    goods = sales_catalog.from_text(seen) or await _model_goods(owner_id, seen)
+    return await _open(pool, owner_id, title=title, about="", channel="", goods=goods)
 
 
 async def add_goods(pool, shop: dict, text: str) -> dict:

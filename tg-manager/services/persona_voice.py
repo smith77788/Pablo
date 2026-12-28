@@ -296,12 +296,15 @@ def _parse_judge(raw: str, n: int) -> tuple[int | None, str]:
 
 
 def private_model_ready() -> bool:
-    """Mixed persona prompts may contain a private conversation or saved memory."""
+    """Можно ли звать модель с образцами, памятью и перепиской персоны.
+
+    Решение владельца — ai_gateway.DIALOG_AI_EXTERNAL (28.12 «Открыть и их»):
+    при нём внешние модели читают и голос персоны; без него — только локальная."""
     from services import ai_gateway
     try:
-        return ai_gateway.local_model_available() is True
+        return ai_gateway.dialog_ai_allowed() is True
     except Exception:  # noqa: BLE001 - fail closed without logging provider details
-        log.warning("persona_voice: локальная модель недоступна")
+        log.warning("persona_voice: модель для персоны недоступна")
         return False
 
 
@@ -327,7 +330,7 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
         r = await ai_gateway.chat(
             [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
             task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
-            temperature=0.1, local_only=True)
+            temperature=0.1, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
     except Exception:  # noqa: BLE001 - судья необязателен
         log.warning("persona_voice.pick_best: судья недоступен")
         return ranked[0], info

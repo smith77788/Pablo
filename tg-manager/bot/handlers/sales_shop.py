@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import html
+import io
 import logging
 import time
 from typing import Any
@@ -39,6 +40,17 @@ ASK_SOURCE = (
     "• прайс текстом, каждая строка — название и цена.\n\n"
     "Распознавание фото сейчас недоступно.\n\nСоберу витрину и дам ссылку, по которой покупатели закажут прямо в Telegram. "
     "Свой бот не нужен.")
+ASK_SOURCE_WITH_PHOTO = (
+    "🏪 <b>Магазин за минуту</b>\n\nПришлите одно из трёх:\n"
+    "• ссылку на свой открытый канал, например @moy_kanal;\n"
+    "• прайс текстом, каждая строка — название и цена;\n"
+    "• фото прайса.\n\nСоберу витрину и дам ссылку, по которой покупатели закажут прямо в Telegram. "
+    "Свой бот не нужен.")
+
+
+def ask_source_text() -> str:
+    """Фото предлагаем, только пока модель его читает (решение владельца)."""
+    return ASK_SOURCE_WITH_PHOTO if shop_svc.photo_import_open() else ASK_SOURCE
 
 
 class ShopFSM(StatesGroup):
@@ -95,7 +107,7 @@ async def on_staff_reply(message: Message, bot: Bot, note: dict, pool=None) -> N
 
 async def ask_source(message: Message, state: FSMContext) -> None:
     await state.set_state(ShopFSM.source)
-    await message.answer(ASK_SOURCE, parse_mode="HTML", reply_markup=cancel_kb())
+    await message.answer(ask_source_text(), parse_mode="HTML", reply_markup=cancel_kb())
 
 
 @router.message(Command("shop"), F.chat.type == "private")
@@ -130,14 +142,19 @@ async def on_source(message: Message, bot: Bot, state: FSMContext, pool=None) ->
     channel = shop_svc.channel_of(text) or (getattr(fwd, "username", None) if fwd else None)
     title = f"Магазин {message.from_user.first_name or ''}".strip()[:80]
     if not (channel or message.photo or text):
-        await message.answer("Нужна ссылка на канал или прайс текстом.", reply_markup=cancel_kb())
+        await message.answer("Нужна ссылка на канал, прайс текстом или его фото." if shop_svc.photo_import_open()
+                             else "Нужна ссылка на канал или прайс текстом.", reply_markup=cancel_kb())
         return
     wait = await message.answer("Собираю витрину…")
     try:
         if channel:
             shop = await shop_svc.from_channel(pool, uid, channel)
         elif message.photo:
-            shop_svc.reject_photo_import()
+            if not shop_svc.photo_import_open():
+                shop_svc.reject_photo_import()
+            buf = io.BytesIO()
+            await bot.download(message.photo[-1], destination=buf)
+            shop = await shop_svc.from_photo(pool, uid, buf.getvalue(), title)
         else:
             shop = await shop_svc.from_text(pool, uid, text, title)
     except shop_svc.ShopError as e:

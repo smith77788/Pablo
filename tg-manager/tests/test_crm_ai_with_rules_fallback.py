@@ -140,6 +140,7 @@ def test_sales_review_and_memory_stay_local(monkeypatch):
 def test_voice_judge_keeps_private_context_from_providers(monkeypatch):
     from services import persona_voice
     calls = no_providers(monkeypatch)
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', False)  # закрытый контур
     result, info = asyncio.run(persona_voice.pick_best(['Первый вариант.', 'Второй вариант.'], None, context=SENTINEL, owner_id=12, use_judge=True))
     assert result in {'Первый вариант.', 'Второй вариант.'}
     assert info['by'] == 'rules' and not calls
