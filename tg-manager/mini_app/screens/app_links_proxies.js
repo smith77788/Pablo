@@ -292,6 +292,36 @@ async function massTargets(op, accId) {
   } catch(e) { return null; }
 }
 
+// Предпросмотр и подтверждение перед массовой операцией (замысел, пункт 8).
+// Сервер проходит ТОТ ЖЕ обработчик запуска с ?preview=1 до постановки в
+// очередь и вместо постановки отвечает, что встанет: действие, число целей и
+// аккаунтов флота, когда старт (services/op_preview.py). Числа в подтверждении
+// берутся из того же кода, что потом поставит операцию, — разойтись им негде.
+// Возвращает ответ запуска или null, если человек передумал или предпросмотр
+// не удался (тогда ничего не запущено и тост уже показан).
+async function launchWithPreview(path, opts, question) {
+  const u = path + (path.includes('?') ? '&' : '?') + 'preview=1';
+  let p;
+  try { p = await api(u, opts); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось подготовить запуск')); return null; }
+  if (!p || p.preview !== true) {
+    // Обработчик ответил, не дойдя до постановки: операция уже идёт.
+    if (p && p.op_id) { toast('⏳ Это уже выполняется · операция #' + p.op_id); return null; }
+    toast('⚠️ Не удалось показать, что будет сделано. Ничего не запущено.');
+    return null;
+  }
+  if (p.blocked) { toast('⏸ ' + p.blocked); return null; }
+  const lines = (p.lines || []).slice();
+  if (p.scheduled_for) {
+    const at = new Date(p.scheduled_for);
+    if (!isNaN(at) && at - Date.now() > 60000)
+      lines.push('Старт: позже, ' + at.toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) + ' — флот сейчас загружен');
+  }
+  const text = (question || 'Запустить?') + (lines.length ? '\n\n' + lines.join('\n') : '');
+  if (!await askConfirm(text)) return null;
+  return api(path, opts);
+}
+
 // Строка «— их N» или честное «число узнать не удалось».
 function massScale(t, one, few, many) {
   if (!t) return ' (узнать их число не удалось)';
