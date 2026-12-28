@@ -5,6 +5,7 @@
 вкладку желаний, а когда есть ждущие — сразу их отбор (docs/INTENT.md,
 пункты 6 и 9: польза и массовый рычаг на том, что уже есть).
 """
+import ast
 import re
 from pathlib import Path
 
@@ -14,9 +15,20 @@ DASH_JS = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text(encoding="u
 PROMISES = (ROOT / "mini_app" / "screens" / "promises.js").read_text(encoding="utf-8")
 
 
+def _block(name: str) -> str:
+    """Текст функции по её границам, а не по окну в столько-то букв.
+
+    Окно фиксированной длины промахнулось бы при первом же сдвиге кода, и
+    отрицательная проверка ниже выключилась бы молча.
+    """
+    for node in ast.walk(ast.parse(DASH_PY)):
+        if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)) and node.name == name:
+            return "\n".join(DASH_PY.splitlines()[node.lineno - 1:node.end_lineno])
+    raise AssertionError("нет функции " + name)
+
+
 def test_карточка_ведёт_в_желания_а_не_в_клиентов():
-    i = DASH_PY.index("async def _blk14")
-    block = DASH_PY[i:i + 1600]
+    block = _block("_blk14")
     assert '"screen": "wishes_waiting" if waiting else "wishes"' in block
     assert "🧾 Открыть желания" in block
     assert '"screen": "contacts"' not in block, "список всех клиентов — это не адрес спроса"
