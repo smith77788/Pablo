@@ -12965,8 +12965,44 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("audit_trail")
             return _owner_reason.response(exc)
 
+    async def audit_csv_file(request: web.Request) -> web.Response:
+        """Журнал действий файлом, с тем же отбором, что на экране.
+
+        Журнал без выгрузки — не журнал: разобраться, почему вчера сорвалась
+        рассылка, листая по двести строк в телефоне, нельзя, а приложить это
+        к разбору с напарником — тем более.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.operation_evidence import (
+            AUDIT_EXPORT,
+            VERDICTS,
+            audit_csv,
+            audit_page,
+        )
+
+        q = (request.query.get("q") or "").strip()[:120]
+        verdict = request.query.get("verdict", "")
+        if verdict and verdict not in VERDICTS:
+            return _err("Неизвестный исход шага", 400)
+        try:
+            # Потолок свой и назван здесь, а итог приходит рядом: файл,
+            # который молчит об обрезке, выдаёт себя за весь журнал.
+            entries, total = await audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict)
+        except Exception:
+            log.exception("audit_csv uid=%s", uid)
+            return _err("Не удалось собрать файл журнала.", 500)
+        if not entries:
+            return _err("По этому отбору записей нет: собирать нечего", 404)
+        return web.Response(
+            body=audit_csv(entries, total), content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-audit.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     app.router.add_get("/api/miniapp/team/members", team_members)
     app.router.add_get("/api/miniapp/audit", audit_trail)
+    app.router.add_get("/api/miniapp/audit.csv", audit_csv_file)
 
     # ── Session Import ───────────────────────────────────────────────────────
 

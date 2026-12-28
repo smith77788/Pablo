@@ -24,6 +24,62 @@ VERDICTS = {
 }
 
 
+AUDIT_EXPORT = 5000   # строк в файле журнала; сверх того файл честно говорит, сколько ещё
+
+# Подписи исхода — те же слова, что на экране («✅ Удалось», «❌ Не удалось»,
+# «⏭ Пропущено»). Второй словарь разошёлся бы с первым, и файл начал бы врать.
+VERDICT_WORD = {"done": "удалось", "success": "удалось", "ok": "удалось",
+                "failed": "не удалось", "error": "не удалось",
+                "skipped": "пропущено", "deferred": "отложено"}
+
+
+def _plural_rows(n: int) -> str:
+    """«1 строка», «3 строки», «11 строк». ЧИСТАЯ. Число с чужим окончанием
+    читается как чужой текст: владелец спотыкается и перечитывает."""
+    n = abs(int(n)) % 100
+    if 11 <= n <= 14:
+        return "строк"
+    n %= 10
+    if n == 1:
+        return "строка"
+    if 2 <= n <= 4:
+        return "строки"
+    return "строк"
+
+
+def audit_csv(entries: list[dict], total: int | None = None) -> bytes:
+    """Журнал действий файлом: что делали, с кем и чем кончилось. ЧИСТАЯ.
+
+    Журнал без выгрузки — не журнал: разобраться, почему вчера сорвалась
+    рассылка, глядя в телефон по двести строк, нельзя, а показать это
+    напарнику или приложить к разбору — тем более.
+    """
+    import io
+
+    from services.security import safe_csv_writer
+
+    buf = io.StringIO()
+    w = safe_csv_writer(buf, delimiter=";")
+    w.writerow(["Когда (UTC)", "Операция", "Тип", "Шаг", "Цель", "Исход", "Сообщение"])
+    for e in entries:
+        when = e.get("created_at")
+        w.writerow([
+            when.strftime("%Y-%m-%d %H:%M:%S") if hasattr(when, "strftime") else "",
+            str(e.get("label") or ""), str(e.get("op_type") or ""),
+            e.get("step_num") if e.get("step_num") is not None else "",
+            str(e.get("target") or ""),
+            VERDICT_WORD.get(str(e.get("status") or "").lower(), str(e.get("status") or "")),
+            str(e.get("message") or ""),
+        ])
+    # Обрезка не молчит: иначе владелец примет файл за весь журнал.
+    if total is not None and int(total) > len(entries):
+        left = int(total) - len(entries)
+        word = _plural_rows(left)
+        w.writerow([f"… и ещё {left} {word}: в файле последние {len(entries)}",
+                    "", "", "", "", "", ""])
+    return buf.getvalue().encode("utf-8-sig")
+
+
 async def audit_page(pool, owner_id, limit, offset, query, verdict):
     rows = await pool.fetch("""
         WITH matching AS MATERIALIZED (

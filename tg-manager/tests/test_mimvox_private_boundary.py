@@ -121,3 +121,24 @@ async def test_signed_routes_return_typed_privacy_refusal_without_provider(monke
         assert resp.status == 422 and body["ok"] is False and body["privacy_blocked"] is True
         assert _PRIVATE not in str(body)
         settings.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_typed_privacy_refusal_never_echoes_exception_text(monkeypatch, caplog):
+    from services import mini_app_api as api
+    from services.mini_app_auth import make_token
+
+    monkeypatch.setattr(api, '_bot_token', lambda: '123456:mimvox-boundary-test-secret')
+    synthetic_private = 'Секретный синтетический текст: fixture-private-speech-987'
+    blocked = AsyncMock(side_effect=mimvox.MimvoxError(synthetic_private, 502, privacy_blocked=True))
+    monkeypatch.setattr(mimvox.Client, 'speech', blocked)
+    app = web.Application()
+    mini_app_mimvox.setup_routes(app, None)
+    async with TestClient(TestServer(app)) as client:
+        auth = {'Authorization': 'Bearer ' + make_token(701, api._bot_token())}
+        resp = await client.post('/api/miniapp/mimvox/speech', headers=auth, json=_PAYLOAD)
+        body = await resp.json()
+        assert synthetic_private not in str(body) and synthetic_private not in caplog.text
+        assert resp.status == 422
+        assert body == {'ok': False, 'privacy_blocked': True, 'error': mimvox.PRIVATE_SYNTHESIS_MESSAGE}
+        blocked.assert_awaited_once()
