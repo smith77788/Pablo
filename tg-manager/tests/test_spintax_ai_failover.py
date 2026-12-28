@@ -122,3 +122,183 @@ def test_thinking_models_go_last_in_live_catalog():
     client = types.SimpleNamespace(models=_Models())
     got = asyncio.run(spintax_ai._live_free_models(client))
     assert got[0] == "meta-llama/llama-3.3-70b:free"
+
+
+def _cost_probe(monkeypatch, providers, *, outcomes=None, catalog=()):
+    """Observe construction/catalog/completion separately; no real SDK or credentials."""
+    constructors = []
+    calls = []
+    catalogs = []
+    outcomes = outcomes or {}
+
+    class Completions:
+        def __init__(self, base):
+            self.base = base
+
+        async def create(self, *, model, **kwargs):
+            calls.append((self.base, model))
+            result = outcomes.get(model, "synthetic result")
+            if isinstance(result, Exception):
+                raise result
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(
+                message=types.SimpleNamespace(content=result), finish_reason="stop")])
+
+    class Models:
+        def __init__(self, base):
+            self.base = base
+
+        async def list(self):
+            catalogs.append(self.base)
+            return types.SimpleNamespace(data=[types.SimpleNamespace(id=m) for m in catalog])
+
+    class AsyncOpenAI:
+        def __init__(self, *, base_url, **kwargs):
+            constructors.append(base_url)
+            self.chat = types.SimpleNamespace(completions=Completions(base_url))
+            self.models = Models(base_url)
+
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(AsyncOpenAI=AsyncOpenAI))
+    monkeypatch.setattr(spintax_ai, "configured_providers", lambda: providers)
+    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
+
+    async def no_claude(*args, **kwargs):
+        pytest.fail("automated path reached Claude")
+
+    monkeypatch.setattr(ai_claude, "complete", no_claude)
+    return constructors, calls, catalogs
+
+
+_OR = "https://openrouter.ai/api/v1"
+
+
+def _cost_provider(name="openrouter", base=_OR, models=("fixture/model:free",)):
+    return AiProvider(name=name, api_key="synthetic", base_url=base, models=list(models))
+
+
+@pytest.mark.parametrize("provider", [
+    _cost_provider("openai", "https://api.openai.com/v1"),
+    _cost_provider("groq", "https://api.groq.com/openai/v1"),
+    _cost_provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+    _cost_provider("sambanova", "https://api.sambanova.ai/v1"),
+    _cost_provider("cloudflare", "https://api.cloudflare.com/client/v4/accounts/fixture/ai/v1"),
+    _cost_provider("ollama", "http://127.0.0.1:1234/v1"),
+    _cost_provider("unknown", _OR),
+    _cost_provider(base="https://fixture.invalid/v1"),
+    _cost_provider(base="https://openrouter.ai.fixture.invalid/api/v1"),
+    _cost_provider(base="https://openrouter.ai/api/v1?custom=1"),
+    _cost_provider(base="http://openrouter.ai/api/v1"),
+    _cost_provider(base="https://fixture.invalid@openrouter.ai/api/v1"),
+    _cost_provider(base=_OR + "//"),
+])
+def test_automatic_cost_admission_rejects_unverified_provider_before_sdk(monkeypatch, provider):
+    monkeypatch.setenv("SPIN_MODELS", "fixture/model:free")
+    constructors, calls, catalogs = _cost_probe(monkeypatch, [provider])
+    with pytest.raises(SpintaxServiceError) as exc:
+        asyncio.run(spintax_ai.complete("synthetic s", "synthetic u", paid_fallback=False))
+    assert not isinstance(exc.value, spintax_ai.AiPaused)
+    assert ":free" in str(exc.value) and "запрос не отправлен" in str(exc.value)
+    assert "synthetic" not in str(exc.value) and "https://" not in str(exc.value)
+    assert constructors == calls == catalogs == []
+
+
+def test_automatic_cost_admission_does_not_construct_sdk_for_only_paid_overrides(monkeypatch):
+    monkeypatch.setenv("SPIN_MODELS", "fixture/paid,fixture/free:FREE,fixture/free:free-extra")
+    constructors, calls, catalogs = _cost_probe(
+        monkeypatch, [_cost_provider(models=("fixture/another-paid",))])
+    with pytest.raises(SpintaxServiceError) as exc:
+        asyncio.run(spintax_ai.complete("synthetic s", "synthetic u", paid_fallback=False))
+    assert not isinstance(exc.value, spintax_ai.AiPaused)
+    assert ":free" in str(exc.value) and "запрос не отправлен" in str(exc.value)
+    assert "synthetic" not in str(exc.value) and "https://" not in str(exc.value)
+    assert constructors == calls == catalogs == []
+
+
+def test_automatic_cost_admission_no_provider_is_unavailable_not_quota(monkeypatch):
+    constructors, calls, catalogs = _cost_probe(monkeypatch, [])
+    with pytest.raises(SpintaxServiceError) as exc:
+        asyncio.run(spintax_ai.complete("synthetic s", "synthetic u", paid_fallback=False))
+    assert not isinstance(exc.value, spintax_ai.AiPaused)
+    assert ":free" in str(exc.value) and "запрос не отправлен" in str(exc.value)
+    assert "synthetic" not in str(exc.value) and "https://" not in str(exc.value)
+    assert constructors == calls == catalogs == []
+
+
+@pytest.mark.parametrize("base", [_OR, _OR + "/"])
+def test_automatic_cost_admission_filters_overrides_preserving_free_order(monkeypatch, base):
+    monkeypatch.setenv("SPIN_MODELS", "fixture/paid,fixture/free-override:free")
+    providers = [_cost_provider("openai", "https://api.openai.com/v1"),
+                 _cost_provider(base=base, models=("fixture/configured-paid", "fixture/configured:free"))]
+    constructors, calls, catalogs = _cost_probe(
+        monkeypatch, providers,
+        outcomes={"fixture/free-override:free": _Err(503, "fixture failure")})
+    assert asyncio.run(spintax_ai.complete(
+        "synthetic s", "synthetic u", paid_fallback=False)) == "synthetic result"
+    assert constructors == [base]
+    assert calls == [(base, "fixture/free-override:free"), (base, "fixture/configured:free")]
+    assert catalogs == []
+
+
+def test_automatic_cost_admission_live_catalog_cannot_admit_paid_model(monkeypatch):
+    monkeypatch.setenv("SPIN_MODELS", "fixture/retired:free")
+    constructors, calls, catalogs = _cost_probe(
+        monkeypatch, [_cost_provider(models=())],
+        outcomes={"fixture/retired:free": _Err(404, "No endpoints found")},
+        catalog=("fixture/paid", "fixture/retired:free", "fixture/live:free"))
+    assert asyncio.run(spintax_ai.complete(
+        "synthetic s", "synthetic u", paid_fallback=False)) == "synthetic result"
+    assert constructors == [_OR] and catalogs == [_OR]
+    assert calls == [(_OR, "fixture/retired:free"), (_OR, "fixture/live:free")]
+
+
+def test_automatic_cost_admission_rechecks_discovered_candidates(monkeypatch):
+    monkeypatch.setenv("SPIN_MODELS", "fixture/retired:free")
+    constructors, calls, catalogs = _cost_probe(
+        monkeypatch, [_cost_provider(models=())],
+        outcomes={"fixture/retired:free": _Err(404, "No endpoints found")})
+
+    async def malformed_catalog(*args, **kwargs):
+        return ["fixture/paid", "fixture/allowed:free"]
+
+    monkeypatch.setattr(spintax_ai, "_live_models", malformed_catalog)
+    assert asyncio.run(spintax_ai.complete(
+        "synthetic s", "synthetic u", paid_fallback=False)) == "synthetic result"
+    assert constructors == [_OR] and catalogs == []
+    assert calls == [(_OR, "fixture/retired:free"), (_OR, "fixture/allowed:free")]
+
+
+def test_automatic_cost_admission_preserves_actual_quota_wait(monkeypatch):
+    monkeypatch.setenv("SPIN_MODELS", "fixture/limited:free")
+    constructors, calls, catalogs = _cost_probe(
+        monkeypatch, [_cost_provider(models=("fixture/paid",)),
+                      _cost_provider("openai", "https://api.openai.com/v1")],
+        outcomes={"fixture/limited:free": _Err(429, "rate limit")})
+    with pytest.raises(spintax_ai.AiPaused) as exc:
+        asyncio.run(spintax_ai.complete("synthetic s", "synthetic u", paid_fallback=False))
+    assert exc.value.retry_at is not None
+    assert constructors == [_OR] and catalogs == []
+    assert calls == [(_OR, "fixture/limited:free")]
+
+
+def test_manual_cost_admission_existing_provider_and_model_choice_unchanged(monkeypatch):
+    custom = "https://fixture.invalid/v1"
+    monkeypatch.setenv("SPIN_MODELS", "fixture/paid")
+    constructors, calls, catalogs = _cost_probe(
+        monkeypatch, [_cost_provider(base=custom, models=("fixture/configured",))])
+    assert asyncio.run(spintax_ai.complete("synthetic s", "synthetic u")) == "synthetic result"
+    assert constructors == [custom] and catalogs == []
+    assert calls == [(custom, "fixture/paid")]
+
+
+
+def test_manual_claude_fallback_unchanged(monkeypatch):
+    constructors, calls, catalogs = _cost_probe(monkeypatch, [])
+    claude_calls = []
+
+    async def manual_claude(*args):
+        claude_calls.append(args)
+        return "synthetic manual result"
+
+    monkeypatch.setattr(ai_claude, "complete", manual_claude)
+    assert asyncio.run(spintax_ai.complete("synthetic s", "synthetic u")) == "synthetic manual result"
+    assert constructors == calls == catalogs == []
+    assert claude_calls == [("synthetic s", "synthetic u")]
