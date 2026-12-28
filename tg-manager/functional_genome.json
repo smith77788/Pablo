@@ -3398,6 +3398,13 @@
   },
   "control:cwText": {
    "kind": "control",
+   "where": "js:cwRender",
+   "control": "textarea",
+   "title": "Привет! Подпишитесь на … [ссылка](https://t.me/...)",
+   "depth": 3
+  },
+  "control:cwText@js:openChWelcome": {
+   "kind": "control",
    "where": "js:openChWelcome",
    "control": "textarea",
    "title": "Привет! Подпишитесь на … [ссылка](https://t.me/...)",

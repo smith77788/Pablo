@@ -280,7 +280,7 @@ def test_every_door_opens_the_editor():
     assert "openChWelcome([state.id])" in js
     assert "async function openChWelcome(ids)" in js
     assert "/api/miniapp/channels/welcome" in js and "/api/miniapp/channels/mass" in js
-    assert "submit(state, 'welcome')" in js and "submit(state, 'welcome_off')" in js
+    assert "cwSubmit(state, 'welcome')" in js and "cwSubmit(state, 'welcome_off')" in js
     assert 'class="li chk-row"' in js
 
 

@@ -332,7 +332,7 @@ async function csSaveUsername(btn, state = _csActive) {
    платит за каждое имя ленивой функции. */
 async function openChWelcome(ids) {
   // Помощники внутри: каждое имя верхнего уровня — строка в карте первого открытия.
-  function modal() {
+  function cwModal() {
     let el = document.getElementById('cwMbg');
     if (!el) {
       el = document.createElement('div');
@@ -345,18 +345,18 @@ async function openChWelcome(ids) {
   }
 
 
-  function shown(state) {
+  function cwShown(state) {
     const q = state.q.trim().toLowerCase();
     return state.items.filter(c => !q || (c.title || '').toLowerCase().includes(q) ||
       (c.username || '').toLowerCase().includes(q.replace(/^@/, '')));
   }
 
 
-  function render(state) {
-    const el = modal();
+  function cwRender(state) {
+    const el = cwModal();
     const n = state.sel.size;
     const on = state.items.filter(c => c.welcome_on).length;
-    const rows = shown(state).map(c => {
+    const rows = cwShown(state).map(c => {
       const id = esc(c.channel_id_text);
       const noRights = c.role === 'member';
       const sub = [c.username ? '@' + c.username : '', c.welcome_on ? '👋 приветствие есть' : '',
@@ -392,29 +392,29 @@ async function openChWelcome(ids) {
     const ta = el.querySelector('#cwText');
     ta.value = state.text || '';
     ta.addEventListener('input', () => { state.text = ta.value; });
-    el.querySelector('[data-cw-toggle]').onclick = () => { state.open = !state.open; render(state); };
+    el.querySelector('[data-cw-toggle]').onclick = () => { state.open = !state.open; cwRender(state); };
     const q = el.querySelector('[data-cw-q]');
     if (q) q.addEventListener('input', () => {
       state.q = q.value;
       const pos = q.selectionStart;
-      render(state);
-      const nq = modal().querySelector('[data-cw-q]');
+      cwRender(state);
+      const nq = cwModal().querySelector('[data-cw-q]');
       nq.focus(); nq.setSelectionRange(pos, pos);
     });
     el.querySelectorAll('[data-cw-id]').forEach(box => box.addEventListener('change', () => {
       if (box.checked) state.sel.add(box.dataset.cwId); else state.sel.delete(box.dataset.cwId);
-      render(state);
+      cwRender(state);
     }));
-    const pick = (sel, fn) => { const b = el.querySelector(sel); if (b) b.onclick = () => { fn(); render(state); }; };
-    pick('[data-cw-all]', () => shown(state).forEach(c => state.sel.add(c.channel_id_text)));
+    const pick = (sel, fn) => { const b = el.querySelector(sel); if (b) b.onclick = () => { fn(); cwRender(state); }; };
+    pick('[data-cw-all]', () => cwShown(state).forEach(c => state.sel.add(c.channel_id_text)));
     pick('[data-cw-none]', () => state.sel.clear());
     pick('[data-cw-on]', () => { state.sel.clear(); state.items.filter(c => c.welcome_on).forEach(c => state.sel.add(c.channel_id_text)); });
-    el.querySelector('[data-cw-save]').onclick = () => submit(state, 'welcome');
-    el.querySelector('[data-cw-off]').onclick = () => submit(state, 'welcome_off');
+    el.querySelector('[data-cw-save]').onclick = () => cwSubmit(state, 'welcome');
+    el.querySelector('[data-cw-off]').onclick = () => cwSubmit(state, 'welcome_off');
   }
 
 
-  async function submit(state, op) {
+  async function cwSubmit(state, op) {
     const err = document.getElementById('cwErr');
     err.textContent = '';
     const ids = [...state.sel];
@@ -445,7 +445,7 @@ async function openChWelcome(ids) {
     .map(String);
   const state = {items: [], sel: new Set(pre), q: '', open: !pre.length, supported: true, busy: false};
   window._cwOpen = state;
-  const el = modal();
+  const el = cwModal();
   el.innerHTML = '<div class="modal" role="dialog" aria-modal="true"><div class="modal-title">👋 Приветствие</div>' +
     '<p role="status">Загружаем каналы…</p></div>';
   showModal('cwMbg');
@@ -459,7 +459,7 @@ async function openChWelcome(ids) {
     const texts = new Set(state.items.filter(c => state.sel.has(c.channel_id_text) && c.welcome_text)
       .map(c => c.welcome_text));
     state.text = texts.size === 1 ? [...texts][0] : '';
-    render(state);
+    cwRender(state);
   } catch (e) {
     if (window._cwOpen !== state) return;
     el.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
