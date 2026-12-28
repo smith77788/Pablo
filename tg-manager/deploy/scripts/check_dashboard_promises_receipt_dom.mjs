@@ -43,7 +43,7 @@ try{
     };
     await read('failed');
     let text=await body.innerText();
-    assert.match(text,/Не удалось проверить просроченные обещания/);
+    assert.match(text,/Не удалось проверить обещания/);
     assert.doesNotMatch(text,/Всё в порядке|срочного нет|Наши обещания просрочены: 0/i);
     assert.equal(await body.locator('button[id^=udBtn]').count(),0);
     await read('success');
@@ -60,19 +60,26 @@ try{
     await page.waitForFunction(()=>STACK[STACK.length-1]==='s-uni-dash');
     await read('partial');
     text=await body.innerText();
-    assert.match(text,/Не удалось проверить просроченные обещания/);
+    assert.match(text,/Не удалось проверить обещания/);
     assert.match(text,/Операций упало за неделю: 1/);
     assert.doesNotMatch(text,/Всё в порядке|срочного нет|Наши обещания просрочены/i);
     assert.equal(await body.locator('button[id^=udBtn]').count(),1);
+    await read('today_failed');
+    text=await body.innerText();
+    assert.match(text,/Не удалось проверить обещания/);
+    assert.match(text,/Наши обещания просрочены: 3/);
+    assert.match(text,/Клиенты обещали и не сделали: 1/);
+    assert.match(text,/Часть данных не подтверждена/);
+    assert.equal(await body.locator('button[id^=udBtn]').count(),2);
     await read('recovered');
     text=await body.innerText();
     assert.match(text,/Наши обещания просрочены: 3/);
     assert.doesNotMatch(text,/Не удалось проверить/);
     await page.locator('#udTabs button').filter({hasText:'Флот сейчас'}).tap();
-    await page.waitForFunction(()=>document.getElementById('udBody').innerText.includes('Не удалось проверить просроченные обещания'));
+    await page.waitForFunction(()=>document.getElementById('udBody').innerText.includes('Не удалось проверить обещания'));
     assert.doesNotMatch(await body.innerText(),/Срочного нет: упавших операций/);
     await page.evaluate(()=>back());
-    await page.waitForFunction(()=>document.getElementById('summaryWrap')?.innerText.includes('Не удалось проверить просроченные обещания'));
+    await page.waitForFunction(()=>document.getElementById('summaryWrap')?.innerText.includes('Не удалось проверить обещания'));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
     assert.deepEqual(errors,[]);
     // Actual empty-app boot issues two pre-existing synthetic POSTs (ticket / pending-open); all requests are intercepted. No other writes or receipt-triggered action.

@@ -40,12 +40,13 @@ async def snapshots(monkeypatch):
 
     class ReadPool:
         fail = False
+        fail_today = False
 
         def __getattr__(self, name):
             return getattr(pool, name)
 
         async def fetch(self, sql, *args):
-            if self.fail and "FROM crm_promises p" in sql and "GROUP BY 1" in sql:
+            if (self.fail or (self.fail_today and "p.due_at >= $2" in sql)) and "FROM crm_promises p" in sql and "GROUP BY 1" in sql:
                 raise asyncpg.PostgresConnectionError(SECRET)
             return await pool.fetch(sql, *args)
 
@@ -97,6 +98,9 @@ async def snapshots(monkeypatch):
                     "VALUES($1,$2,$3,'Synthetic promise',now()+make_interval(days=>$4),$5,$6)",
                     uid, cid, who, due, status, f"fixture-{serial}")
             result["success"] = await get("attention", "success")
+            wrapped.fail_today = True
+            result["today_failed"] = await get("attention", "today_failed")
+            wrapped.fail_today = False
             result["other"] = await get("attention", "other", owner=OTHER)
             await get("promises", "unsigned", status=401, signed=False)
             result["promises_list"] = await get("promises", "success")
@@ -160,6 +164,11 @@ def test_signed_promises_preserve_counts_partial_and_recovery(snapshots):
     # The separately available list is not evidence that the aggregate succeeded.
     assert snapshots["promises_list_partial"] == listed
     assert DIAG not in own
+    today_failed = _by_kind(snapshots["today_failed"])
+    assert today_failed[OURS] == own[OURS] and today_failed[THEIRS] == own[THEIRS]
+    assert today_failed[DIAG]["count"] == 0
+    assert list(row["kind"] for row in snapshots["today_failed"]["items"]).count(DIAG) == 1
+    assert SECRET not in json.dumps(snapshots["today_failed"], ensure_ascii=False)
     foreign = _by_kind(snapshots["other"])
     assert foreign[OURS]["count"] == 1 and THEIRS not in foreign
     _diagnostic(snapshots["partial"])
