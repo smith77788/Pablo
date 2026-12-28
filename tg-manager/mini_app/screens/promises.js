@@ -142,6 +142,10 @@ async function wishesTell(item) {
   return loadWishes();
 }
 
+function wishesCsv() {
+  return openTicketLink('/api/miniapp/wishes.csv', '✅ Список закупки открывается…');
+}
+
 async function wishesWaiting(on) {
   _WSH_WAITING = !!on;
   return loadWishes();
@@ -160,6 +164,12 @@ async function loadWishes() {
       + '<span class="chip' + (_WSH_WAITING ? ' on' : '') + '" role="button" tabindex="0" '
       + 'onclick="wishesWaiting(true)">🔔 Просили сообщить</span>'
       + '</div>';
+    // Экрана хватает глазами, но не хватает, чтобы собрать заказ поставщику:
+    // в файле весь спрос по товарам, а не первые пятьдесят записей.
+    const buy = (d.items || []).length
+      ? '<div style="padding:0 16px 8px"><button class="btn btn-s" onclick="wishesCsv()">'
+        + '⬇️ Список закупки (CSV)</button></div>'
+      : '';
     if (!items.length) {
       box.innerHTML = chips + empty('🧾',
         _WSH_WAITING ? 'Сообщить никто не просил' : 'Желаний пока нет',
@@ -186,7 +196,7 @@ async function loadWishes() {
       ? '<div style="padding:8px 16px;color:var(--hint);font-size:var(--fs-sm)">Показаны первые '
         + num(d.show) + ' — закройте лишние, и список станет короче.</div>'
       : '';
-    box.innerHTML = chips + top
+    box.innerHTML = chips + buy + top
       + items.map(function (w) { return _wshRow(w); }).join('')
       + tail;
   } catch (e) {

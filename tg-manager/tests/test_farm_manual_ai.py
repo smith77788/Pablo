@@ -52,7 +52,7 @@ async def pg():
     await conn.execute(f'CREATE SCHEMA "{schema}"')
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=5, server_settings={"search_path": schema})
     try:
-        migration = (Path(__file__).resolve().parents[1] / "schema_v691_farm_manual_ai.sql").read_text()
+        migration = (Path(__file__).resolve().parents[1] / "schema_v692_farm_manual_ai.sql").read_text()
         await pool.execute(migration)
         await pool.execute(migration)  # additive idempotent rerun
         for name in ("schema_v380_owner_sessions.sql","schema_v381_owner_guard.sql"):
