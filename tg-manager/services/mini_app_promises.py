@@ -149,6 +149,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             ok = await crm_promises.set_status(pool, int(uid), pid, status)
         except Exception:
+            log.exception("promise_status uid=%s id=%s", uid, pid)
             return _err("Не удалось изменить обещание.", 500)
         if not ok:
             # Чужое обещание и несуществующее отвечают одинаково: по ответу
