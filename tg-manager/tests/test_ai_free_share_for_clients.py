@@ -245,10 +245,22 @@ def test_gateway_routes_the_farm_through_its_lane(gateway, pool, monkeypatch):
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
     assert r.model == "f1:free" and pool.used["openrouter:bg:farm"] == 1
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
-    assert r.model == "o1", "полоса фермы исчерпана — бесплатный не зовём"
+    assert not r.ok and r.rationed, "ферма исчерпала полосу — ни одного запасного платного вызова"
+    assert gateway == ["f1:free"], "OpenAI без подтверждённой полосы не допускается в ферме"
+    assert any(e.endswith(llm_share.REFUSED_FARM_UNMETERED) for e in r.errors)
     assert any(e.endswith(llm_share.REFUSED_LANE[llm_share.FARM]) for e in r.errors)
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND))
     assert r.model == "f1:free", "фон без полосы (CRM) бесплатный ещё получает"
+    assert gateway == ["f1:free", "f1:free"]
+
+
+def test_gateway_farm_without_accounting_never_makes_a_provider_call(gateway, monkeypatch):
+    monkeypatch.setattr(llm_share, "_pool", lambda: None)
+    result = _run(ai_gateway.chat([{"role": "user", "content": "synthetic"}],
+                                 task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
+    assert gateway == [] and not result.ok and result.rationed
+    assert any(e.endswith(llm_share.REFUSED_FARM_ACCOUNTING) for e in result.errors)
+
 
 
 def test_farm_posts_ask_the_ai_for_one_phrase_through_the_farm_lane(monkeypatch):

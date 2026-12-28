@@ -98,7 +98,34 @@ async def _has_room(provider: str, lane: str = "") -> bool:
 async def refusal(provider: str, lane: str = "") -> str | None:
     """Почему фоновой задаче (в полосе lane) сегодня нельзя звать провайдера;
     None — можно. Сперва общая доля фона, затем полоса."""
-    paid = (provider or "").strip().lower() in PAID
+    name = (provider or "").strip().lower()
+    paid = name in PAID
+    if lane == FARM:
+        # Farm consumes shared free quotas; unknown accounting is not permission.
+        if paid:
+            return REFUSED_FARM_PAID
+        if name not in LANE_CAPS[FARM]:
+            return REFUSED_FARM_UNMETERED
+        try:
+            pool = _pool()
+            if pool is None:
+                return REFUSED_FARM_ACCOUNTING
+            for bucket in ("", FARM):
+                limit = cap(name, bucket)
+                if limit is None:
+                    return REFUSED_FARM_UNMETERED
+                row = await pool.fetchrow(
+                    "SELECT calls FROM llm_usage WHERE day=CURRENT_DATE AND provider=$1",
+                    _key(name, bucket))
+                # A successful SELECT with no row is a known zero for this day.
+                count = row["calls"] if row is not None else 0
+                if type(count) is not int or count < 0:
+                    return REFUSED_FARM_ACCOUNTING
+                if count >= limit:
+                    return REFUSED_LANE[FARM] if bucket else REFUSED
+        except Exception:  # noqa: BLE001 - existing gateway throttles typed refusals
+            return REFUSED_FARM_ACCOUNTING
+        return None
     if not await _has_room(provider):
         return REFUSED_PAID if paid else REFUSED
     if lane and not await _has_room(provider, lane):
@@ -126,4 +153,8 @@ REFUSED_LANE = {
     FARM: "дневная доля бесплатного ИИ для фермы каналов исчерпана — остаток оставлен CRM и клиентам",
 }
 REFUSED_PAID = "дневная доля платного ИИ для фоновых задач исчерпана — деньги оставлены клиентам и CRM"
-REFUSALS = (REFUSED, *REFUSED_LANE.values(), REFUSED_PAID)
+REFUSED_FARM_ACCOUNTING = "учёт дневной доли фермы недоступен — запрос не выполнен"
+REFUSED_FARM_UNMETERED = "для провайдера не подтверждена дневная доля фермы — запрос не выполнен"
+REFUSED_FARM_PAID = "ферма не использует платный провайдер — запрос не выполнен"
+REFUSALS = (REFUSED, *REFUSED_LANE.values(), REFUSED_PAID,
+            REFUSED_FARM_ACCOUNTING, REFUSED_FARM_UNMETERED, REFUSED_FARM_PAID)
