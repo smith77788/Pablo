@@ -228,7 +228,7 @@ function _udRenderAttention(d) {
   // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
   // аккаунта. Внутри групп порядок прежний — по важности.
   const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
-    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable']);
+    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable', 'wishes_waiting']);
   const parts = [[], []];
   _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
   // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы

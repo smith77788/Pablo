@@ -38,7 +38,7 @@ def test_две_карточки_своё_и_клиентское_с_разно�
 
 
 def test_блок_обещаний_включён_в_сбор():
-    assert re.search(r"_blk12, _blk13\)", SRC), "блок не включён в сбор карточек"
+    assert re.search(r"_blk13[,)]", SRC), "блок не включён в сбор карточек"
     assert "async def _blk13(add):" in SRC
 
 
