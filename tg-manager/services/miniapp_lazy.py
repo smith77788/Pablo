@@ -581,6 +581,11 @@ _LOADER_SRC = r"""(function () {
     try { Object.defineProperty(f, 'name', { value: n }); Object.defineProperty(f, 'length', { value: l }); } catch (_) {}
     W[n] = f;
   }
+  // Подгрузить кусок, в котором живёт функция с таким именем, НЕ вызывая её.
+  // Нужно проверкам в браузере: подменить функцию до того, как её кусок
+  // пришёл, нельзя — объявление из куска затрёт подмену, и проверка начнёт
+  // зависеть от того, как куски сложились, а не от поведения продукта.
+  W.__lzWarm = function (n) { var c = OWN[n]; if (c !== undefined) load(c, n); return W[n]; };
   // M has dense sequential indices; external diagnostics/hot order keep string ids.
   for (var c = 0; c < M.length; c++) {
     var id = String(c);
