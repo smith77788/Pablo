@@ -1273,7 +1273,9 @@ async function submitQuickChannel() {
   if(!link){ errEl.textContent='Введите ссылку на канал'; return; }
   if(!link.startsWith('http') && !link.startsWith('@')){ errEl.textContent='Формат: https://t.me/channel или @username'; return; }
   try {
-    const r=await api('/api/miniapp/channel/add',{method:'POST',body:JSON.stringify({channel_identifier:link})});
+    const r=await launchWithPreview('/api/miniapp/channel/add',{method:'POST',body:JSON.stringify({channel_identifier:link})},
+      'Взять канал '+link+' под управление? Аккаунт флота вступит в него.');
+    if(!r) return;
     toast(`⏳ Поставлено в очередь (#${r.op_id}) — вступаем в ${link}…`);
     document.getElementById('quickChLink').value='';
     if(r.op_id) pollOpResult(r.op_id, 'Вступление в канал');

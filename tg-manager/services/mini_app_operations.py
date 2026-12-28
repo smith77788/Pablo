@@ -2024,6 +2024,67 @@ def setup_routes(app: web.Application, pool) -> None:
         name = f"operation_{op_id}_{'errors' if only_errors else 'log'}.csv"
         return _csv_resp(name, header, data)
 
+    async def operation_report_pdf(request: web.Request) -> web.Response:
+        """Отчёт по одной операции документом PDF (замысел, пункт 7).
+
+        Итог наверху, счётчики целей — те же, что на карточке операции, затем
+        неудачи и пропуски с причинами и список выполненного. Журнал целиком
+        остаётся в CSV; PDF — чтобы отчёт можно было переслать и распечатать.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
+            return _err("Неверный идентификатор операции", 400)
+        from services import operation_report_pdf as _pdf
+        from services.operation_bus import OP_REGISTRY as _reg
+        cap = 20000
+        try:
+            op = await pool.fetchrow(
+                "SELECT id, op_type, label, status, result, pause_requested, total_items, done_items, "
+                "created_at, started_at, finished_at, journal_pruned FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2", op_id, uid)
+            if not op:
+                return _err("Операция не найдена", 404)
+            events = [] if op["journal_pruned"] else await pool.fetch(
+                "SELECT DISTINCT ON (target) target, status, message, created_at FROM operation_log "
+                "WHERE op_id=$1 AND target IS NOT NULL AND lower(status) <> 'info' "
+                "ORDER BY target, id DESC LIMIT $2", op_id, cap)
+        except Exception as exc:
+            log.exception("operation_report_pdf op=%s", op_id)
+            return _owner_reason.response(exc)
+        latest: dict[str, int] = {}
+        for e in events:
+            key = (e["status"] or "").lower()
+            latest[key] = latest.get(key, 0) + 1
+        lifecycle = op_status.lifecycle_state(op)
+        breakdown = op_status.target_breakdown(latest, op["total_items"], op["status"],
+                                               op["done_items"] or 0, lifecycle=lifecycle)
+        to_state = op_status._LOG_TO_TARGET
+        rows = [{"target": safe_diagnostic_text(e["target"]),
+                 "state": to_state.get((e["status"] or "").lower(), "other"),
+                 "message": safe_diagnostic_text(e["message"] or "")} for e in events]
+        title = (op["label"] or (_reg.get(op["op_type"]) or {}).get("description") or op["op_type"])
+        card = {
+            "id": op["id"], "title": title, "status_label": op_status.lifecycle_label(op),
+            "created_at": op["created_at"], "started_at": op["started_at"],
+            "finished_at": op["finished_at"],
+            "note": ("Срок хранения журнала истёк: список целей не сохранился, "
+                     "счётчики взяты из очереди." if op["journal_pruned"] else ""),
+        }
+        try:
+            # Рисование страниц — работа процессора: не держим ею цикл событий.
+            import asyncio as _asyncio
+            body = await _asyncio.get_running_loop().run_in_executor(
+                None, _pdf.build, card, breakdown, rows)
+        except _pdf.FontMissing:
+            log.error("operation_report_pdf: нет шрифта с кириллицей в образе")
+            return _err("PDF сейчас недоступен. Журнал можно выгрузить в CSV.", 503)
+        return web.Response(
+            body=body, content_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="operation_{op_id}_report.pdf"'})
+
     async def operation_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -2276,6 +2337,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)
     app.router.add_get("/api/miniapp/operation/{op_id}/log.csv", operation_log_export)
+    app.router.add_get("/api/miniapp/operation/{op_id}/report.pdf", operation_report_pdf)
     app.router.add_post("/api/miniapp/operation/{op_id}/cancel", cancel_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/pause", pause_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/resume", resume_operation)

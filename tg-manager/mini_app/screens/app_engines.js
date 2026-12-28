@@ -134,7 +134,9 @@ function crosspostShowAll() {
 
 async function runCrosspost() {
   try {
-    const r = await api('/api/miniapp/crosspost/run', {method:'POST', body:'{}'});
+    const r = await launchWithPreview('/api/miniapp/crosspost/run', {method:'POST', body:'{}'},
+      'Запустить кросспостинг по всем включённым правилам? Посты уйдут в каналы.');
+    if (!r) return;
     toast('🔁 Кросспостинг запущен'+(r.op_id?` · операция #${r.op_id}`:''));
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));

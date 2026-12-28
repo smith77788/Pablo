@@ -494,9 +494,10 @@ function buildChDetail(d) {
 async function pinLastPost(chId) {
   const exactId = typeof chId === 'string' ? chId : Number.isSafeInteger(chId) ? String(chId) : '';
   if (!/^-?[1-9]\d*$/.test(exactId)) return;
-  if (!await askConfirm(`Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`)) return;
   try {
-    const result = await api('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'});
+    const result = await launchWithPreview('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'},
+      `Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`);
+    if (!result) return;
     toast('📌 Закрепление поставлено в очередь');
     tg?.HapticFeedback?.impactOccurred('medium');
     if (result.op_id) pollOpResult(result.op_id, 'Закрепление поста');
