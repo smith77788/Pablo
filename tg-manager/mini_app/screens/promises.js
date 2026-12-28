@@ -30,9 +30,18 @@ function _prRow(p) {
       : '')
     + ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'done\')">Сделано</button>'
     + ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'cancelled\')">Снять</button>';
+  // Откуда обещание взялось. «Нашёл ИИ» — не придирка, а право владельца не
+  // верить на слово: рядом стоит цитата из переписки, по которой видно, на
+  // чём ИИ основал обещание. Цитата — слова человека, то есть данные.
+  const basis = (p.source === 'ai')
+    ? '<div class="row-val" style="white-space:normal;color:var(--hint)">🤖 нашёл ИИ в переписке'
+      + (p.quote ? ': «' + esc(String(p.quote).slice(0, 160)) + '»' : ' — цитаты не сохранилось')
+      + '</div>'
+    : '<div class="row-val" style="color:var(--hint)">✍️ записано руками</div>';
   return '<div class="row"><div class="row-body">'
     + '<div class="row-name">' + (p.ours ? '🫱 Мы — ' : '🫲 Клиент — ') + esc(p.name) + '</div>'
     + '<div class="row-val" style="white-space:normal">' + esc(String(p.text || '').slice(0, 200)) + '</div>'
+    + basis
     + '<div class="row-val">' + late + open + acts + '</div>'
     + '</div></div>';
 }

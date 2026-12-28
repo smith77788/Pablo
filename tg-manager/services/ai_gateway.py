@@ -624,10 +624,10 @@ async def _complete_va_public_catalog(prompt: str, system: str) -> Optional[str]
         if model is None:
             return None
         await llm_share.note("openrouter", "")
-        from openai import AsyncOpenAI
-        import httpx
-        # No SDK retries, redirects, proxy env or paid/other-provider fallbacks.
-        async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=20.0) as http:
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+        # Use the SDK's transport class (httpx2 on current releases), no SDK
+        # retries, redirects, proxy env or paid/other-provider fallbacks.
+        async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=20.0) as http:
             async with AsyncOpenAI(api_key=provider.api_key,
                                    base_url=ai_providers.OPENROUTER_DEFAULT_BASE_URL,
                                    http_client=http, max_retries=0, timeout=20.0) as client:
@@ -717,10 +717,10 @@ async def _complete_farm_manual_public(theme: str, *, authorize) -> Optional[str
         # Public metadata/model gates may have waited; verify the current signed
         # owner/PIN again before any inference. There is no automatic retry.
         await authorize()
-        from openai import AsyncOpenAI
-        import httpx
-        # Exactly one inference attempt, no retries, redirects or proxy env.
-        async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=12.0) as http:
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+        # Same SDK-owned transport; exactly one inference attempt, no retries,
+        # redirects or proxy env.
+        async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=12.0) as http:
             async with AsyncOpenAI(api_key=provider.api_key, base_url=ai_providers.OPENROUTER_DEFAULT_BASE_URL,
                                    http_client=http, max_retries=0, timeout=12.0) as client:
                 async with client.chat.completions.with_streaming_response.create(

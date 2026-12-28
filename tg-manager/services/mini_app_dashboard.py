@@ -338,7 +338,7 @@ async def attention_items(pool, uid: int) -> dict:
     что считать проблемой.
     """
     from services.mini_app_api import (
-        _safe_fetch, _safe_fetchrow, _safe_fetchval, account_health_summary, log, op_status,
+        _mark_degraded, _safe_fetch, _safe_fetchrow, _safe_fetchval, account_health_summary, log, op_status,
     )
 
     items: list[dict] = []
@@ -671,7 +671,7 @@ async def attention_items(pool, uid: int) -> dict:
         try:
             from services.crm_promises import BROKEN_SQL
 
-            rows = await _safe_fetch(pool,
+            rows = await pool.fetch(
                 "SELECT p.who, COUNT(*) AS n, COUNT(DISTINCT p.contact_id) AS people, "
                 "       MAX(EXTRACT(EPOCH FROM (now() - p.due_at))/86400) AS days "
                 "  FROM crm_promises p "
@@ -699,7 +699,11 @@ async def attention_items(pool, uid: int) -> dict:
                     n,
                     {"label": "🤝 Открыть обещания", "screen": "promises"})
         except Exception:
-            log.warning("attention: promises_overdue", exc_info=True)
+            _mark_degraded()
+            log.warning("attention: promises_overdue unavailable")
+            add("promises_unavailable", "medium",
+                "Не удалось проверить просроченные обещания",
+                "Число не подтверждено. Обновите сводку.", 0)
 
     def _collector():
         got: list[dict] = []

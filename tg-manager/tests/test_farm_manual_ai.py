@@ -199,13 +199,19 @@ def fake_provider(monkeypatch, *, response=None, failure=None, verified=None, en
     def create(**kw):
         attempts.append(kw)
         return Response()
+    class Http:
+        def __init__(self, **kw):
+            assert kw["follow_redirects"] is False and kw["trust_env"] is False
+        async def __aenter__(self): return self
+        async def __aexit__(self,*a): return False
     class Client:
         def __init__(self, **kw):
+            assert isinstance(kw["http_client"], Http)
             clients.append(kw)
             self.chat = SimpleNamespace(completions=SimpleNamespace(with_streaming_response=SimpleNamespace(create=create)))
         async def __aenter__(self): return self
         async def __aexit__(self,*a): return False
-    monkeypatch.setitem(sys.modules,"openai",SimpleNamespace(AsyncOpenAI=Client))
+    monkeypatch.setitem(sys.modules,"openai",SimpleNamespace(AsyncOpenAI=Client, DefaultAsyncHttpxClient=Http))
     return attempts, catalog, clients
 
 
@@ -357,13 +363,22 @@ def _registered_security_middleware():
     """
     import ast
     from services import mini_app_api
-    source = Path(__file__).resolve().parents[1] / "services" / "mini_app_api.py"
-    module = ast.parse(source.read_text())
-    setup = next(node for node in module.body if isinstance(node,ast.FunctionDef) and node.name=="setup_routes")
+    from tests.miniapp_source import api_files
     names = ("owner_revocation_middleware","write_window_middleware","json_object_body_middleware")
-    chosen = [node for node in setup.body if (isinstance(node,ast.AsyncFunctionDef) and node.name in names)
-              or (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_WRITE_WINDOW_EXEMPT" for t in node.targets))]
+    candidates = []
+    for source in api_files():
+        module = ast.parse(source.read_text())
+        for setup in module.body:
+            if not isinstance(setup,ast.FunctionDef) or setup.name != "setup_routes":
+                continue
+            chosen = [node for node in setup.body if (isinstance(node,ast.AsyncFunctionDef) and node.name in names)
+                      or (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_WRITE_WINDOW_EXEMPT" for t in node.targets))]
+            if chosen:
+                candidates.append((source,chosen))
+    assert len(candidates)==1
+    source,chosen = candidates[0]
     assert len(chosen)==4
+    assert {node.name for node in chosen if isinstance(node,ast.AsyncFunctionDef)} == set(names)
     ns=dict(vars(mini_app_api))
     exec(compile(ast.Module(body=chosen,type_ignores=[]),str(source),"exec"),ns)
     return [ns[name] for name in names]

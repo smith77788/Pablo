@@ -5203,32 +5203,39 @@
    "title": "Выпустить не раньше",
    "depth": 6
   },
+  "control:lab-ai-theme": {
+   "kind": "control",
+   "where": "js:labDo",
+   "control": "select",
+   "title": "Тип текста Нейтральное Обучение Природа Творчество",
+   "depth": 4
+  },
   "control:lab-ref": {
    "kind": "control",
    "where": "js:_labBuild",
    "control": "select",
-   "title": "Куда '+d.targets.map(t=>' '+UI.esc(t.title)+' ').join('')+'",
+   "title": "Куда Выберите ресурс '+d.targets.map(t=>' '+UI.esc(t.title)+",
    "depth": 5
   },
   "control:lab-ref@js:_labDraftHtml": {
    "kind": "control",
    "where": "js:_labDraftHtml",
    "control": "select",
-   "title": "Куда '+d.targets.map(t=>' '+UI.esc(t.title)+' ').join('')+'",
+   "title": "Куда Выберите ресурс '+d.targets.map(t=>' '+UI.esc(t.title)+",
    "depth": 6
   },
   "control:lab-step": {
    "kind": "control",
    "where": "js:_labBuild",
    "control": "input:number",
-   "title": "Шаг плана, дней '+ ' Несколько текстов через строку --- стан",
+   "title": "Шаг плана, дней '+ ' 2–30 разных непустых текстов через ---.",
    "depth": 5
   },
   "control:lab-step@js:_labDraftHtml": {
    "kind": "control",
    "where": "js:_labDraftHtml",
    "control": "input:number",
-   "title": "Шаг плана, дней '+ ' Несколько текстов через строку --- стан",
+   "title": "Шаг плана, дней '+ ' 2–30 разных непустых текстов через ---.",
    "depth": 6
   },
   "control:lab-text": {

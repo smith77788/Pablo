@@ -73,7 +73,6 @@ async def test_catalog_fetch_uses_public_official_route_zero_rate_and_no_redirec
 
 
 def _fake_gateway(monkeypatch, *, quota=None, raw=None):
-    import httpx
     import openai
     from services import llm_gate,llm_share
     sent=[]
@@ -98,6 +97,7 @@ def _fake_gateway(monkeypatch, *, quota=None, raw=None):
     class Client:
         def __init__(self,**kw):
             assert kw["base_url"]==ROUTE and kw["max_retries"]==0
+            assert isinstance(kw["http_client"], Http)
             self.chat=SimpleNamespace(completions=SimpleNamespace(with_streaming_response=self))
         async def __aenter__(self):return self
         async def __aexit__(self,*a):return False
@@ -108,12 +108,25 @@ def _fake_gateway(monkeypatch, *, quota=None, raw=None):
             assert chunk_size==16384
             yield json.dumps({"choices":[{"finish_reason":"stop",
                 "message":{"content":response() if raw is None else raw}}]}).encode()
-    monkeypatch.setattr(httpx,"AsyncClient",Http)
+    monkeypatch.setattr(openai,"DefaultAsyncHttpxClient",Http)
     monkeypatch.setattr(openai,"AsyncOpenAI",Client)
     async def forbid(*a,**kw):raise AssertionError("fallback forbidden")
     monkeypatch.setattr(ai_gateway,"_try_claude",forbid)
     monkeypatch.setattr(ai_gateway,"_try_openai_compatible",forbid)
     return sent
+
+
+@pytest.mark.asyncio
+async def test_sdk_owns_compatible_transport_class():
+    """Actual installed SDK constructor only; never sends a network request."""
+    from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+    async with DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False, timeout=12.0) as http:
+        async with AsyncOpenAI(api_key="synthetic-not-real", base_url=ROUTE,
+                               http_client=http, max_retries=0, timeout=12.0) as sdk:
+            assert sdk._client is http
+            assert sdk.max_retries == 0 and http.follow_redirects is False and http.trust_env is False
+        assert http.is_closed
 
 
 @pytest.mark.asyncio
