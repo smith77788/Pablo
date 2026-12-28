@@ -3398,7 +3398,7 @@
   },
   "control:cwText": {
    "kind": "control",
-   "where": "js:_cwRender",
+   "where": "js:openChWelcome",
    "control": "textarea",
    "title": "Привет! Подпишитесь на … [ссылка](https://t.me/...)",
    "depth": 2

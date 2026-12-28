@@ -266,8 +266,6 @@ def test_mass_route_queues_one_operation_for_welcome():
 
 
 def test_every_door_opens_the_editor():
-    index = _read("mini_app/index.html")
-    assert '<script src="screens/channel_welcome.js"></script>' in index
     # Над списком каналов не больше шести кнопок (test_the_channel_list_is_not_under_a_button_wall),
     # поэтому вход из списка — первым пунктом «⋯ Ещё».
     more = _read("mini_app/screens/app_presence.js")
@@ -276,10 +274,14 @@ def test_every_door_opens_the_editor():
     actions = _read("mini_app/screens/resource_actions.js")
     assert "['Изменить приветствие', guarded(() => openChWelcome(ids))]" in actions
     assert "['Изменить приветствие', () => openChWelcome([id])]" in actions
-    assert "openChWelcome([state.id])" in _read("mini_app/screens/channel_settings.js")
-    js = _read("mini_app/screens/channel_welcome.js")
+    # Редактор живёт в screens/channel_settings.js: свой <script> стоил бы
+    # байтов первого открытия (tests/test_miniapp_lazy.py, запас был 1 байт).
+    js = _read("mini_app/screens/channel_settings.js")
+    assert "openChWelcome([state.id])" in js
+    assert "async function openChWelcome(ids)" in js
     assert "/api/miniapp/channels/welcome" in js and "/api/miniapp/channels/mass" in js
-    assert re.search(r"_cwSubmit\(state, 'welcome'\)", js) and "_cwSubmit(state, 'welcome_off')" in js
+    assert "submit(state, 'welcome')" in js and "submit(state, 'welcome_off')" in js
+    assert 'class="li chk-row"' in js
 
 
 def test_migration_is_locked_in_the_manifest():
