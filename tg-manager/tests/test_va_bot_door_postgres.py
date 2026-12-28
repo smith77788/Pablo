@@ -214,3 +214,50 @@ def test_lead_keeps_the_channel_out_of_the_network_and_its_neighbours(pool):  # 
         for sql in ("DELETE FROM va_bot_channels WHERE channel_id=$1",
                     "DELETE FROM managed_channels WHERE channel_id=$1"):
             _run(pool.execute(sql, other))
+
+
+# ── Бота добавили в канал до первого /start ──────────────────────────────────
+# Прод 27.12.2026: «channel_checkup: сообщение о канале … не доставлено» —
+# Forbidden: bot can't initiate conversation with a user. Канал подключался, но
+# человек не видел ни сообщения, ни кнопки «Веди канал сам» — никогда.
+
+class _NeverStarted(_Bot):
+    async def send_message(self, chat_id, text, **kw):
+        if chat_id == USER:
+            raise RuntimeError("Forbidden: bot can't initiate conversation with a user")
+        return await super().send_message(chat_id, text, **kw)
+
+
+class _Msg:
+    def __init__(self):
+        self.from_user = SimpleNamespace(id=USER)
+        self.answers = []
+
+    async def answer(self, text, **kw):
+        self.answers.append((text, kw))
+
+
+def test_channel_added_before_start_is_shown_on_first_start(pool):  # noqa: F811
+    assert _join(pool, _NeverStarted())
+    assert [c["channel_id"] for c in _run(vb.unannounced(pool, USER))] == [CID]
+    msg = _Msg()
+    assert _run(door.announce_pending(msg, pool)) == 1
+    text, kw = msg.answers[0]
+    assert "Мебель" in text and "Пригласительные" not in text
+    assert kw["reply_markup"].inline_keyboard[0][0].callback_data == f"ckp:lead:{CID}"
+    # Показали один раз: следующий /start его не повторяет.
+    again = _Msg()
+    assert _run(door.announce_pending(again, pool)) == 0 and not again.answers
+
+
+def test_delivered_note_is_not_repeated_on_start(pool):  # noqa: F811
+    bot = _Bot()
+    assert _join(pool, bot) and bot.sent
+    assert _run(vb.unannounced(pool, USER)) == []
+
+
+def test_readded_channel_is_announced_again(pool):  # noqa: F811
+    _join(pool, _Bot())
+    _join(pool, _Bot(), status="left")
+    assert _join(pool, _NeverStarted())
+    assert [c["channel_id"] for c in _run(vb.unannounced(pool, USER))] == [CID]

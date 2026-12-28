@@ -57,6 +57,10 @@ async def _exec_bulk_join_inner(
     delay_mode = params.get("delay_mode", "smart")
     ok_count = 0
     fail_count = 0
+    # Заявки в закрытые чаты: поданы и ждут администратора. Не сбой и не
+    # вступление — отдельный счёт (прод 24.12.2026: пять поданных заявок
+    # показывались как «Вступлено: 0, ошибок: 5», а операция — проваленной).
+    requested_count = 0
     step = 0
     skipped_by_limit = 0
     # Аккаунты, у которых суточный счёт не прочитался. Считаем отдельно: для
@@ -99,6 +103,13 @@ async def _exec_bulk_join_inner(
     # сделанной работе. Повтор после блипа сети сам поднимал риск бана.
     _budget_left_by_acc = await _w._budget_remaining(pool, [int(a["id"]) for a in accounts])
     _already_joined = await _w.completed_account_targets(pool, op_id, "join")
+    # Заявку, поданную на прошлом прогоне, повторять нельзя: это ещё одна заявка.
+    _requested_rows = await _w._safe_fetch(
+        pool,
+        "SELECT acc_id, target FROM operation_log WHERE op_id=$1 AND outcome=$2 "
+        "AND acc_id IS NOT NULL AND target IS NOT NULL",
+        op_id, _outcomes.JOIN_REQUESTED, log_ctx=f"[bulk_join_requested op={op_id}]")
+    _already_requested = {(int(r["acc_id"]), str(r["target"])) for r in (_requested_rows or [])}
     if _already_joined:
         _w.log.info(
             "bulk_join op=%d: повтор прогона, пропускаю %d уже выполненных пар "
@@ -125,7 +136,7 @@ async def _exec_bulk_join_inner(
                 await _join_account_body(acc_idx, acc)
 
     async def _join_account_body(acc_idx: int, acc) -> None:
-        nonlocal ok_count, fail_count, step, skipped_by_limit, _limit_cut
+        nonlocal ok_count, fail_count, step, skipped_by_limit, _limit_cut, requested_count
         nonlocal skipped_unknown_limit
         if acc["id"] in isolated_accounts:
             return
@@ -187,6 +198,16 @@ async def _exec_bulk_join_inner(
             # Считаем её успешной: работа сделана, и отчёт обязан это отражать,
             # иначе владелец увидит «выполнено 12 из 50» на полностью
             # доведённой операции.
+            if (int(acc["id"]), str(link)) in _already_requested:
+                requested_count += 1
+                step += 1
+                await _w._safe_execute(
+                    pool,
+                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
+                    op_id,
+                    log_ctx=f"[bulk_join_skip_requested op={op_id}]",
+                )
+                continue
             if (int(acc["id"]), str(link)) in _already_joined:
                 ok_count += 1
                 step += 1
@@ -289,49 +310,65 @@ async def _exec_bulk_join_inner(
                         op_id,
                     )
                     break  # stop all remaining links for this account
-                # «Уже состоит в чате» — цель достигнута, а не ошибка: аккаунт
-                # готов к выдаче прав и инвайту.
-                if res.get("error") and not res.get("already_member"):
-                    raise Exception(str(res["error"]))
-                ok_count += 1
-                dur_ms = int((time.monotonic() - t0) * 1000)
-                await _w._journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
-                    "VALUES($1,$2,$3,'ok','joined',$4,$5)",
-                    op_id,
-                    step,
-                    link,
-                    int(acc["id"]), _outcomes.OK,
-                    log_ctx=f" [bulk_join op={op_id}]",
-                )
-                await pool.execute(
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
-                    op_id,
-                )
-                _done_today += 1
-                await _w._audit(
-                    pool,
-                    owner_id,
-                    "join",
-                    "success",
-                    operation_id=op_id,
-                    account_id=acc["id"],
-                    target=link,
-                    duration_ms=dur_ms,
-                )
-                try:
-                    from services.flood_engine import record_success
-
-                    await record_success(acc["id"], "join")
-                except Exception:
-                    _w.log_exc_swallow(
-                        _w.log,
-                        f"Сбой записи успешного join в flood_engine для аккаунта {acc['id']}",
+                if res.get("request_sent"):
+                    # Закрытый чат принимает по заявке: она подана и ждёт
+                    # администратора. Это не ошибка, но и не вступление.
+                    requested_count += 1
+                    await _w._journal_write(
+                        pool,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                        "VALUES($1,$2,$3,'ok',$4,$5,$6)",
+                        op_id, step, link, "Заявка подана, ждёт одобрения администратора",
+                        int(acc["id"]), _outcomes.JOIN_REQUESTED,
+                        log_ctx=f" [bulk_join_requested op={op_id}]",
                     )
-                _w._infra_mem.record_account_op(
-                    acc["id"], "join", success=True, duration_s=dur_ms / 1000
-                )
+                    await pool.execute(
+                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    _done_today += 1
+                else:
+                    # «Уже состоит в чате» — цель достигнута, а не ошибка: аккаунт
+                    # готов к выдаче прав и инвайту.
+                    if res.get("error") and not res.get("already_member"):
+                        raise Exception(str(res["error"]))
+                    ok_count += 1
+                    dur_ms = int((time.monotonic() - t0) * 1000)
+                    await _w._journal_write(
+                        pool,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                        "VALUES($1,$2,$3,'ok','joined',$4,$5)",
+                        op_id,
+                        step,
+                        link,
+                        int(acc["id"]), _outcomes.OK,
+                        log_ctx=f" [bulk_join op={op_id}]",
+                    )
+                    await pool.execute(
+                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
+                        op_id,
+                    )
+                    _done_today += 1
+                    await _w._audit(
+                        pool,
+                        owner_id,
+                        "join",
+                        "success",
+                        operation_id=op_id,
+                        account_id=acc["id"],
+                        target=link,
+                        duration_ms=dur_ms,
+                    )
+                    try:
+                        from services.flood_engine import record_success
+
+                        await record_success(acc["id"], "join")
+                    except Exception:
+                        _w.log_exc_swallow(
+                            _w.log,
+                            f"Сбой записи успешного join в flood_engine для аккаунта {acc['id']}",
+                        )
+                    _w._infra_mem.record_account_op(
+                        acc["id"], "join", success=True, duration_s=dur_ms / 1000
+                    )
             except Exception as e:
                 fail_count += 1
                 err_str = str(e)[:200]
@@ -472,10 +509,14 @@ async def _exec_bulk_join_inner(
             "failed": fail_count,
             "skipped_accounts": skipped_by_limit,
             "failed_links": failed_links[:50],
-            "summary": f"Отменено. Вступлено: {ok_count}, ошибок: {fail_count}",
+            "summary": f"Отменено. Вступлено: {ok_count}, ошибок: {fail_count}"
+                       + (f", заявок подано: {requested_count}" if requested_count else ""),
         }
 
-    parts = [f"Вступлено: {ok_count}", f"ошибок: {fail_count}"]
+    parts = [f"Вступлено: {ok_count}"]
+    if requested_count:
+        parts.append(f"заявок подано (ждут одобрения администратора): {requested_count}")
+    parts.append(f"ошибок: {fail_count}")
     if skipped_by_limit:
         parts.append(f"пропущено (лимит): {skipped_by_limit}")
     if skipped_unknown_limit:
@@ -487,6 +528,7 @@ async def _exec_bulk_join_inner(
         "status": "done",
         "ok": ok_count,
         "failed": fail_count,
+        "requested": requested_count,
         "skipped_accounts": skipped_by_limit + skipped_unknown_limit,
         "failed_links": failed_links[:50],
         "summary": ", ".join(parts),
