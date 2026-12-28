@@ -85,7 +85,7 @@ async def explain(pool, persona: dict, text: str, history: list[dict] | None) ->
     if matched:
         dialog["faq_hint"] = (matched.get("answer") or "").strip()
     from services import ai_gateway
-    local = ai_gateway.local_model_available()
+    local = ai_gateway.dialog_ai_allowed()
     dialog["kb_posts"] = await bsp.load_posts_knowledge(pool, persona.get("owner_id"), text) if local else ""
     reply = await bsp.generate_reply(
         persona, products, dialog, text, faqs, await bsp.list_examples(pool, pid) if local else None,

@@ -343,16 +343,16 @@
    "title": "review",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/sales_replay.py:customer": {
    "kind": "ai_call",
    "title": "customer",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/sales_setup.py:autofill": {
    "kind": "ai_call",
@@ -375,16 +375,16 @@
    "title": "extract_facts",
    "call": "complete",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/semantic_memory.py:extract_facts_via_gateway": {
    "kind": "ai_call",
    "title": "extract_facts_via_gateway",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/shelf_catalog.py:read_shelf": {
    "kind": "ai_call",
