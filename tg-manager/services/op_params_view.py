@@ -282,6 +282,24 @@ def editable(op_type: str | None, params: Any) -> list[dict]:
     return out
 
 
+# Списки целей, которые копия операции может взять заново из общего выбора
+# (services/target_sets.py): «повторить на другой экосистеме» (ТЗ 05:
+# duplicate to another ecosystem / apply to other targets).
+RETARGET_FIELDS = (("channel_ids", "channel"), ("account_ids", "account"))
+RETARGET_GROWTH_FLOOR = 100
+
+
+def retarget_field(params: Any) -> tuple[str, str] | None:
+    """(поле, вид целей), если цели операции — список id, иначе None."""
+    if not isinstance(params, dict):
+        return None
+    for field, kind in RETARGET_FIELDS:
+        val = params.get(field)
+        if isinstance(val, list) and val:
+            return field, kind
+    return None
+
+
 def clone_params(op_type: str | None, params: Any, changes: Any) -> dict:
     """params копии: исходные минус отметки прогона, плюс проверенные правки.
 

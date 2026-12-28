@@ -1121,13 +1121,41 @@ async function openOpClone(opId) {
     + ((d.fields || []).length ? d.fields.map(field).join('')
        : '<div style="font-size:var(--fs-md);color:var(--hint);margin:0 0 10px">Править у этой операции нечего — копия пойдёт с теми же настройками.</div>')
     + (ctx ? '<div style="margin:6px 0 10px"><div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin-bottom:4px">Копируется как есть</div>' + ctx + '</div>' : '')
-    + '<div style="font-size:var(--fs-sm);color:var(--orange);margin:0 0 10px">Копия — новый полный прогон по тем же целям'
+    + '<div style="font-size:var(--fs-sm);color:var(--orange);margin:0 0 10px">Копия — новый полный прогон'
+    + (d.retarget ? ' по выбранным целям' : ' по тем же целям')
     + (d.total_items ? ' (' + num(d.total_items) + ')' : '') + '. Уже сделанное в исходной операции она не пропускает.</div>'
+    + (d.retarget ? '<div class="field"><label for="opc-eco">На какие цели</label>'
+       + '<select id="opc-eco" onchange="opCloneEcoCount()"><option value="">Те же, что в этой операции</option></select>'
+       + '<div id="opc-eco-note" class="field-note"></div></div>' : '')
     + '<div class="field-err" id="opc-err"></div>'
     + `<button class="btn btn-p" id="opc-go" style="width:100%" onclick="submitOpClone(${Number(opId)})">🚀 Запустить копию</button></div>`;
   bg.onclick = e => { if (e.target === bg) bg.remove(); };
   document.body.appendChild(bg);
   window._OPC_FIELDS = d.fields || [];
+  window._OPC_RETARGET = d.retarget || null;
+  if (d.retarget && typeof targetScopeEcosystems === 'function') {
+    // Повторить на другой экосистеме (ТЗ 05): цели решает сервер общим
+    // выбором, число видно до запуска.
+    targetScopeEcosystems().then(ecos => {
+      const box = document.getElementById('opc-eco');
+      if (box) box.insertAdjacentHTML('beforeend', ecos.map(e =>
+        `<option value="${e.id}">Экосистема «${esc(e.name)}»</option>`).join(''));
+    }).catch(() => {});
+  }
+}
+
+async function opCloneEcoCount() {
+  const note = document.getElementById('opc-eco-note');
+  const id = Number(document.getElementById('opc-eco')?.value || 0);
+  if (!note) return;
+  if (!id) { note.textContent = ''; return; }
+  note.textContent = 'Считаю цели…';
+  const r = await targetScopeCount({kind: window._OPC_RETARGET, ecosystem: id});
+  if (Number(document.getElementById('opc-eco')?.value || 0) !== id) return;
+  note.textContent = r.error ? r.error : 'Копия пойдёт по ' + num(r.count) + ' '
+    + (window._OPC_RETARGET === 'channel' ? plural(r.count, 'каналу', 'каналам', 'каналам')
+                                          : plural(r.count, 'аккаунту', 'аккаунтам', 'аккаунтам'))
+    + (r.sample.length ? ': ' + r.sample.join(', ') + (r.count > r.sample.length ? '…' : '') : '');
 }
 
 async function submitOpClone(opId) {
@@ -1141,7 +1169,10 @@ async function submitOpClone(opId) {
   const btn = document.getElementById('opc-go'), err = document.getElementById('opc-err');
   if (btn) { btn.disabled = true; btn.textContent = 'Запускаю…'; }
   try {
-    const r = await api('/api/miniapp/operation/' + Number(opId) + '/clone', {method: 'POST', body: JSON.stringify({changes})});
+    const body = {changes};
+    const eco = Number(document.getElementById('opc-eco')?.value || 0);
+    if (eco && window._OPC_RETARGET) body[window._OPC_RETARGET + '_select'] = {ecosystem: eco};
+    const r = await api('/api/miniapp/operation/' + Number(opId) + '/clone', {method: 'POST', body: JSON.stringify(body)});
     const m = document.getElementById('mo-op-clone'); if (m) m.remove();
     toast('✅ Копия запущена · операция #' + r.new_id);
     if (r.new_id) openOpDetail(r.new_id);
