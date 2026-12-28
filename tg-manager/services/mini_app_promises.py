@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 SHOW = 50          # столько строк отдаём экрану за раз
 RECENT_DAYS = 30   # закрытые за столько дней — чтобы видеть, что уже сделано
+DEMAND_SHOW = 500  # товаров в списке закупки; сверх того файл честно говорит, сколько ещё
 
 
 def who_is_ours(who: str) -> bool:
@@ -205,6 +206,29 @@ def setup_routes(app: web.Application, pool) -> None:
             "show": SHOW,
         })
 
+    async def wishes_csv(request):
+        """Список закупки: что везти и скольким это обещано.
+
+        Экран показывает 50 строк и пять самых частых товаров — этого хватает
+        глазами, но не хватает, чтобы собрать заказ поставщику. Файл отдаёт
+        весь открытый спрос по товарам, крупный первым.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            rows = await crm_promises.demand_rows(pool, int(uid), limit=DEMAND_SHOW)
+            total = await crm_promises.demand_total(pool, int(uid))
+        except Exception:
+            log.exception("wishes_csv uid=%s", uid)
+            return _err("Не удалось собрать список закупки.", 500)
+        if not rows:
+            return _err("Спроса пока нет: собирать нечего", 404)
+        return web.Response(
+            body=crm_promises.demand_csv(rows, total), content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-demand.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     async def wish_status(request):
         """Закрыть желание: привезли или больше не ждём. Решает владелец."""
         uid = _get_uid(request)
@@ -235,5 +259,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/promises", promises_list)
     app.router.add_get("/api/miniapp/wishes", wishes_list)
+    app.router.add_get("/api/miniapp/wishes.csv", wishes_csv)
     app.router.add_post("/api/miniapp/wishes/{wish_id}/status", wish_status)
     app.router.add_post("/api/miniapp/promises/{promise_id}/status", promise_status)
