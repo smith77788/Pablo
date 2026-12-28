@@ -314,6 +314,18 @@ def overdue_text(row: dict) -> str:
 
 # ── База ───────────────────────────────────────────────────────────────────
 
+def day_bounds(now: datetime, tz) -> tuple[datetime, datetime]:
+    """Начало и конец СЕГОДНЯШНЕГО дня владельца. ЧИСТАЯ.
+
+    По UTC «сегодня» у киевского владельца начинается в три часа ночи и
+    кончается в три ночи: вечернее обещание попало бы во «вчера», а ночное —
+    в «завтра». День считается в его часовом поясе и переводится обратно.
+    """
+    local = now.astimezone(tz)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(timezone.utc), (start + timedelta(days=1)).astimezone(timezone.utc)
+
+
 async def owner_tz(pool, owner_id: int):
     from services.quiet_hours import tz_or_default
     try:
