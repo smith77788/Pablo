@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 import asyncpg
 
 from services.logger import log_exc_swallow
+from services.owner_time import fmt_local, owner_zone
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +46,14 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-def expiring_text(expires_at: datetime, now: datetime) -> str:
+def _shown(exp: datetime, zone) -> str:
+    # Время в поясе владельца (services/owner_time); без пояса — UTC с пометкой.
+    if zone is None:
+        return exp.strftime("%d.%m.%Y %H:%M") + " UTC"
+    return fmt_local(exp, zone)
+
+
+def expiring_text(expires_at: datetime, now: datetime, zone=None) -> str:
     exp = _as_utc(expires_at)
     left = exp - now
     days = left.days
@@ -56,17 +64,17 @@ def expiring_text(expires_at: datetime, now: datetime) -> str:
         when = f"через {hours} ч"
     return (
         "⏳ <b>Подписка скоро закончится</b>\n\n"
-        f"Действует до <b>{exp.strftime('%d.%m.%Y %H:%M')}</b> UTC — {when}.\n\n"
+        f"Действует до <b>{_shown(exp, zone)}</b> — {when}.\n\n"
         "После окончания встанут прогрев аккаунтов и операции, доступные по "
         "подписке. Продлите заранее — новый срок добавится к текущему."
     )
 
 
-def expired_text(expires_at: datetime) -> str:
+def expired_text(expires_at: datetime, zone=None) -> str:
     exp = _as_utc(expires_at)
     return (
         "🔒 <b>Подписка закончилась</b>\n\n"
-        f"Срок истёк {exp.strftime('%d.%m.%Y %H:%M')} UTC. Прогрев аккаунтов "
+        f"Срок истёк {_shown(exp, zone)}. Прогрев аккаунтов "
         "приостановлен, операции по подписке недоступны.\n\n"
         "Планы прогрева и настройки сохранены: после продления всё продолжится "
         "с того же места."
@@ -121,14 +129,16 @@ async def run_once(pool: asyncpg.Pool, bot) -> dict:
         if is_platform_admin(uid):
             continue
         key = f"sub_expiring:{_as_utc(r['expires_at']).date().isoformat()}"
-        if await _send_once(pool, bot, uid, key, expiring_text(r["expires_at"], now)):
+        text = expiring_text(r["expires_at"], now, await owner_zone(pool, uid))
+        if await _send_once(pool, bot, uid, key, text):
             sent["expiring"] += 1
     for r in expired:
         uid = int(r["user_id"])
         if is_platform_admin(uid):
             continue
         key = f"sub_expired:{_as_utc(r['expires_at']).date().isoformat()}"
-        if await _send_once(pool, bot, uid, key, expired_text(r["expires_at"])):
+        text = expired_text(r["expires_at"], await owner_zone(pool, uid))
+        if await _send_once(pool, bot, uid, key, text):
             sent["expired"] += 1
     if sent["expiring"] or sent["expired"]:
         log.info("subscription_notices: %s", sent)

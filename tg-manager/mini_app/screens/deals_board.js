@@ -66,8 +66,11 @@ function _dkStyles() {
     '.dk-val{font-size:var(--fs-md);font-weight:600;margin-top:4px}' +
     '.dk-rem{font-size:var(--fs-xs);margin-top:4px;color:var(--hint)}' +
     '.dk-rem.due{color:var(--red);font-weight:600}' +
-    '.dk-next{position:absolute;top:5px;right:5px;width:44px;height:44px;border-radius:50%;border:1px solid var(--border);' +
+    '.dk-acts{position:absolute;top:5px;right:5px;display:flex;gap:4px;z-index:1}' +
+    '.dk-next,.dk-write{width:44px;height:44px;border-radius:50%;border:1px solid var(--border);' +
       'background:var(--bg2);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:var(--fs-base);cursor:pointer}' +
+    '.dk-write:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}' +
+    '.dk-card.dk-two .dk-name{padding-right:92px}' +
     '.dk-empty{font-size:var(--fs-sm);color:var(--hint);text-align:center;padding:14px 6px}' +
     '.dk-stagebtn{display:block;width:100%;margin:0 0 8px;text-align:left}';
   document.head.appendChild(st);
@@ -160,9 +163,35 @@ function _dkMoney(byCur, plain) {
   return parts.map(function (p) { return _dkAmount(p[1]) + ' ' + (plain ? p[0] : esc(p[0])); }).join(' · ');
 }
 
-function _dkControls(name, open, nxt, move) {
-  return '<button class="dk-open" aria-label="Открыть: ' + esc(name) + '" onclick="' + open + '"></button>' +
+function _dkControls(name, open, nxt, move, nick) {
+  // Кнопки карточки лежат в один ряд: «Написать» появляется, только когда
+  // ник есть, и тогда стрелка «на стадию» не прыгает под неё.
+  const acts =
+    (_dkNick(nick) ? '<button class="dk-write" aria-label="Написать: ' + esc(name) +
+      '" onclick="dkWrite(\'' + escJs(_dkNick(nick)) + '\')">✍️</button>' : '') +
     (nxt ? '<button class="dk-next" aria-label="На стадию ' + esc(_dkLabel(nxt)) + '" onclick="' + move + '">→</button>' : '');
+  return '<button class="dk-open" aria-label="Открыть: ' + esc(name) + '" onclick="' + open + '"></button>' +
+    (acts ? '<div class="dk-acts">' + acts + '</div>' : '');
+}
+
+// Ник, по которому реально откроется чат. Правило то же, что на сервере
+// (mini_app_deals_board.nick_of) и в обещаниях: кнопка «Написать» в никуда
+// — это дохлая кнопка, а их в продукте нет.
+function _dkNick(raw) {
+  const u = String(raw || '').replace(/^@+/, '');
+  return /^[A-Za-z0-9_]{5,32}$/.test(u) ? u : '';
+}
+
+// Написать клиенту прямо с доски: продавец видит забытую сделку и пишет, не
+// проходя карточку, контакт и поиск в Telegram.
+function dkWrite(nick) {
+  const u = _dkNick(nick);
+  if (!u) { toast('⚠️ У этого клиента нет ника в Telegram'); return; }
+  const url = 'https://t.me/' + u;
+  try {
+    if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; }
+  } catch (_) { /* старый клиент Telegram: откроем ссылкой */ }
+  window.open(url, '_blank', 'noopener');
 }
 
 function _dkCard(c) {
@@ -178,8 +207,10 @@ function _dkCard(c) {
     rem = '<div class="dk-rem">💬 ' + esc(c.last_message_preview) + '</div>';
   }
   const when = c.last_interaction_at || c.updated_at;
-  return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') + '" id="dk-' + c.contact_id + '">' +
-    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')") +
+  const wr = _dkNick(c.username);
+  return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') +
+    ((wr && nxt) ? ' dk-two' : '') + '" id="dk-' + c.contact_id + '">' +
+    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')", wr) +
     '<div class="dk-name">' + esc(c.name) + '</div>' +
     (sub ? '<div class="dk-sub">' + sub + '</div>' : '') +
     '<div class="dk-val"' + (c.deal_value ? '>' + _dkAmount(c.deal_value) + ' ' + esc(c.currency) : ' hidden>') + '</div>' +
@@ -194,8 +225,10 @@ function _dkDealCard(d) {
   const id = parseInt(d.deal_id, 10);
   if (!(id > 0)) return '';
   const nxt = DK_NEXT[d.stage];
-  return '<div class="dk-card' + (_DK_BUSY['d' + id] ? ' busy' : '') + '" id="dkd-' + id + '">' +
-    _dkControls(d.title, 'dkOpenDeal(' + id + ')', nxt, "dkMoveDeal(" + id + ",'" + nxt + "')") +
+  const wr = _dkNick(d.nick);
+  return '<div class="dk-card' + (_DK_BUSY['d' + id] ? ' busy' : '') +
+    ((wr && nxt) ? ' dk-two' : '') + '" id="dkd-' + id + '">' +
+    _dkControls(d.title, 'dkOpenDeal(' + id + ')', nxt, "dkMoveDeal(" + id + ",'" + nxt + "')", wr) +
     '<div class="dk-name">💼 ' + esc(d.title) + '</div>' +
     (d.contact ? '<div class="dk-sub">' + esc(d.contact) + '</div>' : '') +
     (d.value ? '<div class="dk-val">' + _dkAmount(d.value) + ' ' + esc(d.currency) + '</div>' : '') +
@@ -334,16 +367,31 @@ function _dkRender() {
   // отчёт — когда владелец разбирается, где теряются сделки. Рядом — быстрый
   // текстовый отчёт в буфер (как в «Пересечениях» и «Плане роста»): переслать
   // партнёру или вставить в заметку, не открывая аналитику.
-  '<div style="display:flex;gap:8px;padding:0 16px 16px">' +
+  '<div style="display:flex;gap:8px;padding:0 16px 8px">' +
     '<button class="btn btn-s" style="flex:2" onclick="dkAnalytics(' + (_DK_AN_DAYS) + ')">📈 Аналитика воронки</button>' +
     '<button class="btn btn-s" style="flex:1" onclick="dkCopyReport()">📋 Отчёт</button>' +
-  '</div><div id="dkAn"></div>';
+  '</div>' +
+  // Доска файлом: отчёт в буфер — это итоги по этапам, а в таблице нужны
+  // сами карточки. Файл собирает сервер ПОД ТЕМ ЖЕ отбором, поэтому ссылка
+  // несёт и «без движения», и строку поиска.
+  '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" ' +
+    'onclick="dkBoardCsv()">⬇️ Доска файлом (CSV)</button></div>' +
+  '<div id="dkAn"></div>';
 }
 
 // Текстовый отчёт по воронке: по стадиям — число сделок и суммы по валютам
 // (by_currency — серверный итог по стадии, тот же, что в шапке колонки),
 // плюс итоги «в работе» и «выиграно». Суммы НЕ складываем между валютами
 // (CLAUDE.md: рубли с долларами — красивое неверное число).
+// Доска уходит файлом под ТЕМ ЖЕ отбором, что на экране: иначе владелец
+// ищет «Иванов», забирает файл и получает всю воронку. Значения стоят на
+// постоянных местах — ссылка не собирается по условию.
+function dkBoardCsv() {
+  return openTicketLink('/api/miniapp/crm/board.csv?stale=' + (_DK_STALE ? '1' : '0')
+    + '&q=' + encodeURIComponent(_DK_Q),
+  '✅ Файл доски сделок открывается…');
+}
+
 function dkReportText() {
   if (!_DK) return '';
   const cols = _DK.columns || [];
