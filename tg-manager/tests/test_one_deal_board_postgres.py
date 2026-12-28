@@ -315,3 +315,33 @@ def test_the_board_search_finds_what_the_first_page_hides():
     lead = next(c for c in by_title["columns"] if c["stage"] == "lead")
     assert lead["by_currency"] == {"RUB": 10.0}
     assert lead["deal_count"] == 1 and lead["count"] == 0
+
+
+def test_the_file_of_the_board_carries_only_the_picked_cards():
+    """Файл доски собран из того же среза: поиск сужает и его.
+
+    Выгрузка, которая делает свой запрос, рано или поздно начинает отдавать
+    не то, что на экране. Здесь файл читает ту же ``load_board``, поэтому
+    проверяем по базе: под поиском в нём ровно найденное, без поиска — всё.
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, contact, notes) "
+            "VALUES($1,'Поставка труб','lead',10,'RUB','Соколов','срочно'),"
+            "      ($1,'Ремонт кровли','lead',20,'RUB','Петров','')", ME)
+        found = await B.load_board(pool, ME, per_stage=B.BOARD_EXPORT,
+                                   main_currency="RUB", needle="соколов")
+        whole = await B.load_board(pool, ME, per_stage=B.BOARD_EXPORT,
+                                   main_currency="RUB")
+        return (B.board_csv(found["columns"], False, "соколов").decode("utf-8-sig"),
+                B.board_csv(whole["columns"]).decode("utf-8-sig"))
+
+    picked, whole = _run(_with_db(body))
+    assert "Поставка труб" in picked and "Ремонт кровли" not in picked
+    assert "Поиск: соколов" in picked
+    assert "Поставка труб" in whole and "Ремонт кровли" in whole
+    # Обрезки нет: потолок файла выше, чем сделок в базе.
+    assert "и ещё" not in whole
