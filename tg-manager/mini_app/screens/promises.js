@@ -18,6 +18,25 @@ function _prWhoChip(key, label, on) {
     + 'onclick="promisesWho(\'' + key + '\')">' + label + '</span>';
 }
 
+// Написать клиенту руками: напомнить об обещании или сказать, что товар
+// появился, — это разговор в Telegram, а не действие CRM. Кнопка есть только
+// когда ник и правда есть: кнопка в никуда хуже её отсутствия.
+function _prWrite(nick) {
+  const u = String(nick || '').replace(/^@+/, '');
+  if (!/^[A-Za-z0-9_]{5,32}$/.test(u)) return '';
+  return ' <button class="btn btn-s" onclick="prWrite(\'' + escJs(u) + '\')">Написать</button>';
+}
+
+function prWrite(nick) {
+  const u = String(nick || '').replace(/^@+/, '');
+  if (!/^[A-Za-z0-9_]{5,32}$/.test(u)) { toast('⚠️ Нет ника в Telegram'); return; }
+  const url = 'https://t.me/' + u;
+  try {
+    if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; }
+  } catch (_) { /* старый клиент Telegram: откроем ссылкой */ }
+  window.open(url, '_blank', 'noopener');
+}
+
 function _prRow(p) {
   const days = Number(p.overdue_days);
   const late = p.broken
@@ -47,7 +66,7 @@ function _prRow(p) {
     + '<div class="row-name">' + (p.ours ? '🫱 Мы — ' : '🫲 Клиент — ') + esc(p.name) + '</div>'
     + '<div class="row-val" style="white-space:normal">' + esc(String(p.text || '').slice(0, 200)) + '</div>'
     + basis
-    + '<div class="row-val">' + late + open + acts + '</div>'
+    + '<div class="row-val">' + late + open + _prWrite(p.username) + acts + '</div>'
     + '</div></div>';
 }
 
@@ -156,6 +175,7 @@ function _wshRow(w) {
       + (w.waiting ? '<span style="color:var(--green)">просил сообщить</span>'
                    : '<span style="color:var(--hint)">сообщить не просил</span>')
       + open
+      + _prWrite(w.username)
       + (w.waiting ? ' <button class="btn btn-s" onclick="wishesTell(\'' + escJs(String(w.item || '')) + '\')">📣 Появилось</button>' : '')
       + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'done\')">Привезли</button>'
       + ' <button class="btn btn-s" onclick="wishSet(' + id + ', \'dropped\')">Не ждём</button>'
