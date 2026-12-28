@@ -124,3 +124,23 @@ def test_видно_откуда_обещание_и_на_чём_оно_осно
     # Ручка отдаёт и источник, и цитату — иначе показывать нечего.
     assert '"source"' in (ROOT / "services" / "crm_promises.py").read_text(encoding="utf-8")
     assert "crm_promises.promise_view" in API
+
+
+def test_плитка_обещаний_показывает_своё_число():
+    """Каталог «Все функции» нужен, чтобы решить, КУДА идти.
+
+    Просроченное важнее общего счёта: «12 обещаний» не говорит, горит ли
+    что-нибудь сейчас. Ноль просроченных при ждущих — тоже ответ, и он
+    печатается словами, а не пустым местом.
+    """
+    counters = (ROOT / "mini_app" / "screens" / "catalog_counters.js").read_text(encoding="utf-8")
+    assert "promises: 'm-promises-val'," in counters, "плитке некуда писать число"
+    assert "' просрочено'" in counters and "' ждут срока'" in counters
+    assert "'обещаний нет'" in counters
+    assert 'id="m-promises-val"' in HTML
+    cat = (ROOT / "services" / "mini_app_catalog.py").read_text(encoding="utf-8")
+    assert '("promises", """SELECT COUNT(*) FILTER (' in cat
+    # Скоуп по владельцу — в самом запросе, как у всех счётчиков каталога.
+    assert "FROM crm_promises WHERE owner_id=$1" in cat
+    # Условие «нарушено» — то же самое, что у реестра и карточек «Итогов».
+    assert "status='open' AND due_at IS NOT NULL AND due_at < NOW()" in cat
