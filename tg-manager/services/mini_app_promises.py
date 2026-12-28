@@ -93,6 +93,28 @@ def _offset(request) -> int:
     return max(0, min(value, MAX_OFFSET))
 
 
+PROMISE_EXPORT = 1000  # строк в файле обещаний; сверх того файл говорит, сколько ещё
+
+
+def _filters(only: str | None, due: str | None, day_from, day_to) -> tuple[str, list]:
+    """Отбор экрана как кусок WHERE и его значения. ЧИСТАЯ.
+
+    Экран и файл обязаны отбирать ОДИНАКОВО: иначе владелец нажимает
+    «Сегодня», скачивает файл и получает в нём совсем другие строки. Второе
+    описание отбора разошлось бы с первым, поэтому оно здесь одно.
+    """
+    where = ""
+    extra: list = []
+    if only in ("us", "client"):
+        extra.append(only)
+        where = f" AND p.who = ${len(extra) + 1}"
+    if due == "today":
+        extra.extend([day_from, day_to])
+        where += (f" AND p.status = 'open' AND p.due_at >= ${len(extra)} "
+                  f"AND p.due_at < ${len(extra) + 1}")
+    return where, extra
+
+
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _err, _get_uid, _json_resp
 
@@ -105,11 +127,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
         now = _dt.datetime.now(_dt.timezone.utc)
         only = request.query.get("who")
-        where = ""
-        args: list = [int(uid)]
-        if only in ("us", "client"):
-            args.append(only)
-            where = " AND p.who = $2"
         # «Сегодня» — день ВЛАДЕЛЬЦА, а не UTC: вечернее обещание киевлянина
         # иначе попало бы во «вчера». Срок считается по его поясу.
         # Страница: 50 строк на экран, остальное — по кнопке. Смещение
@@ -118,10 +135,8 @@ def setup_routes(app: web.Application, pool) -> None:
         offset = _offset(request)
         tz = await crm_promises.owner_tz(pool, int(uid))
         day_from, day_to = crm_promises.day_bounds(now, tz)
-        if request.query.get("due") == "today":
-            args.extend([day_from, day_to])
-            where += (f" AND p.status = 'open' AND p.due_at >= ${len(args) - 1} "
-                      f"AND p.due_at < ${len(args)}")
+        where, extra = _filters(only, request.query.get("due"), day_from, day_to)
+        args: list = [int(uid), *extra]
         try:
             rows = await pool.fetch(
                 "SELECT p.id, p.who, p.text, p.due_at, p.status, p.source, "
@@ -304,6 +319,64 @@ def setup_routes(app: web.Application, pool) -> None:
                 "Content-Disposition": 'attachment; filename="infragram-demand.csv"',
                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
+    async def promises_csv(request):
+        """Обещания файлом: разложить по дням, отдать помощнику, распечатать.
+
+        Отбор берётся ТОТ ЖЕ, что на экране («наши», «Сегодня»), иначе
+        владелец нажал бы «Сегодня», скачал файл и получил в нём чужие
+        строки. Строк в файле тысяча, и обрезка о себе говорит.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        import datetime as _dt
+
+        now = _dt.datetime.now(_dt.timezone.utc)
+        try:
+            tz = await crm_promises.owner_tz(pool, int(uid))
+            day_from, day_to = crm_promises.day_bounds(now, tz)
+            where, extra = _filters(
+                request.query.get("who"), request.query.get("due"), day_from, day_to)
+            args: list = [int(uid), *extra]
+            rows = await pool.fetch(
+                "SELECT p.id, p.who, p.text, p.due_at, p.status, p.source, "
+                "       c.display_name, c.first_name, c.last_name, c.username "
+                "  FROM crm_promises p "
+                "  LEFT JOIN unified_contacts c "
+                "    ON c.id = p.contact_id AND c.owner_id = p.owner_id "
+                f" WHERE p.owner_id = $1{where} "
+                "   AND (p.status IN ('open','check') "
+                f"        OR p.updated_at > NOW() - INTERVAL '{RECENT_DAYS} days') "
+                "  ORDER BY (p.status = 'open' AND p.due_at IS NOT NULL AND p.due_at < NOW()) DESC, "
+                "           p.due_at NULLS LAST, p.id "
+                f" LIMIT {PROMISE_EXPORT}",
+                *args)
+            total = int(await pool.fetchval(
+                "SELECT COUNT(*) FROM crm_promises p "
+                f" WHERE p.owner_id = $1{where} "
+                "   AND (p.status IN ('open','check') "
+                f"        OR p.updated_at > NOW() - INTERVAL '{RECENT_DAYS} days')",
+                *args) or 0)
+        except Exception:
+            # Молчаливая пятисотка — поломка, о которой не узнает никто.
+            log.exception("promises_csv uid=%s", uid)
+            return _err("Не удалось собрать файл обещаний.", 500)
+        if not rows:
+            return _err("Обещаний по этому отбору нет: собирать нечего", 404)
+        items = []
+        for r in rows:
+            view = crm_promises.promise_view(dict(r), now)
+            items.append({
+                "who": r["who"], "text": r["text"], "due_at": r["due_at"],
+                "status": r["status"], "source": r["source"],
+                "name": name_of(dict(r)), "username": r["username"],
+                "overdue_days": overdue_days(r["due_at"], now) if view["broken"] else None,
+            })
+        return web.Response(
+            body=crm_promises.promises_csv(items, total), content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-promises.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     async def wish_status(request):
         """Закрыть желание: привезли или больше не ждём. Решает владелец."""
         uid = _get_uid(request)
@@ -333,6 +406,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "status": status})
 
     app.router.add_get("/api/miniapp/promises", promises_list)
+    app.router.add_get("/api/miniapp/promises.csv", promises_csv)
     app.router.add_get("/api/miniapp/wishes", wishes_list)
     app.router.add_get("/api/miniapp/wishes.csv", wishes_csv)
     app.router.add_post("/api/miniapp/wishes/{wish_id}/status", wish_status)

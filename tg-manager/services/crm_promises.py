@@ -468,6 +468,48 @@ def demand_csv(rows: list[dict], total: Optional[int] = None) -> bytes:
     return buf.getvalue().encode("utf-8-sig")
 
 
+STATUS_LABELS = {"open": "ждёт", "check": "проверьте срок",
+                 "done": "сделано", "cancelled": "снято"}
+
+
+def promises_csv(rows: list[dict], total: Optional[int] = None) -> bytes:
+    """Обещания одним файлом: что кому обещано и что из этого горит. ЧИСТАЯ.
+
+    Экран хорош, пока обещаний полсотни. Дальше владельцу нужно разложить их
+    по дням, отдать помощнику или просто распечатать на утро, а для этого
+    нужен файл, а не прокрутка.
+
+    Подписи здесь те же, что на экране: «Мы»/«Клиент», «ждёт»/«сделано».
+    Второй словарь разошёлся бы с первым, и файл начал бы врать.
+    """
+    import io
+
+    from services.security import safe_csv_writer
+
+    buf = io.StringIO()
+    w = safe_csv_writer(buf, delimiter=";")
+    w.writerow(["Кто обещал", "Клиент", "Ник", "Обещание", "Срок",
+                "Просрочено дней", "Состояние", "Откуда"])
+    for r in rows:
+        due = r.get("due_at")
+        over = r.get("overdue_days")
+        w.writerow([
+            WHO_LABELS.get(r.get("who"), r.get("who") or ""),
+            r.get("name") or "",
+            ("@" + str(r["username"]).lstrip("@")) if r.get("username") else "",
+            str(r.get("text") or ""),
+            due.date().isoformat() if hasattr(due, "date") else "",
+            "" if over is None else int(over),
+            STATUS_LABELS.get(r.get("status"), r.get("status") or ""),
+            str(r.get("source") or "manual"),
+        ])
+    # Обрезка не молчит: иначе владелец примет файл за весь свой список.
+    if total is not None and int(total) > len(rows):
+        w.writerow([f"… и ещё {int(total) - len(rows)} обещаний: в файле первые "
+                    f"{len(rows)} по сроку", "", "", "", "", "", "", ""])
+    return buf.getvalue().encode("utf-8-sig")
+
+
 async def count_wish_waiting(pool, owner_id: int) -> int:
     return int(await pool.fetchval(
         f"SELECT COUNT(DISTINCT w.contact_id) FROM crm_wishes w WHERE w.owner_id = $1 AND {WISH_SQL}",
