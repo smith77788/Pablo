@@ -283,7 +283,10 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
         from services import notify_topics  # тема «Статистика», если владелец включил темы
         await notify_topics.send(pool, bot, owner_id, "reports", text, parse_mode="HTML",
                                  reply_markup=_kb(True), disable_web_page_preview=True)
-    except Exception:
+    except Exception as exc:
+        if _unreachable(exc):
+            log.info("weekly_report: owner=%s недоступен боту, сводку за день не повторяем", owner_id)
+            return False
         log.warning("weekly_report: сводка за день не отправлена owner=%s", owner_id,
                     exc_info=True)
         try:
@@ -293,6 +296,19 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
         return False
     await _mark_held(pool, owner_id, held_id, now)
     return True
+
+
+def _unreachable(exc: BaseException) -> bool:
+    """Получатель недоступен боту насовсем: заблокировал, не запускал, удалился. ЧИСТАЯ.
+
+    Такой отказ повтор не исправит. Отметку недели снимали и при нём, и каждый
+    такт окна заново собирал отчёт и снова получал отказ: в прод 28.12.2026 —
+    38 попыток до 11 утра для владельцев, заблокировавших бота."""
+    if type(exc).__name__ == "TelegramForbiddenError":
+        return True
+    text = str(exc).lower()
+    return any(m in text for m in ("bot was blocked by the user", "user is deactivated",
+                                    "bot can't initiate conversation"))
 
 
 async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -> bool:
@@ -324,7 +340,11 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
         await notify_topics.send(pool, bot, owner_id, "reports", text, parse_mode="HTML",
                                  reply_markup=_kb(await daily_enabled(pool, owner_id)),
                                  disable_web_page_preview=True)
-    except Exception:
+    except Exception as exc:
+        if _unreachable(exc):
+            # Отметка недели остаётся: до следующей недели повторять незачем.
+            log.info("weekly_report: owner=%s недоступен боту, отчёт недели не повторяем", owner_id)
+            return False
         log.warning("weekly_report: не отправлен owner=%s", owner_id, exc_info=True)
         # Отметку недели снимаем: следующий такт в том же окне попробует снова.
         try:
