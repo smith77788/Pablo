@@ -114,9 +114,6 @@ def _list_kb(rows, page: int, total: int, is_adm: bool) -> InlineKeyboardMarkup:
 def _view_kb(tpl_id: int, is_adm: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🚀 Опубликовать в каналы", callback_data=SelfPromoCb(action="run_confirm", item_id=tpl_id))
-    # Кампании в личку — в мини-аппе (раздел «Сообщения»).
-    from bot.handlers.botmother_menu import _app_button
-    _app_button(kb, "📨 Создать DM-кампанию", "section:messages")
     if is_adm:
         kb.button(text="🗑 Удалить шаблон", callback_data=SelfPromoCb(action="del_confirm", item_id=tpl_id))
     kb.button(text="◀️ К шаблонам", callback_data=SelfPromoCb(action="list", page=0))

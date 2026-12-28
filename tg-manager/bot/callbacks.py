@@ -813,3 +813,9 @@ class ErrandCb(CallbackData, prefix="err"):
 
     action: str      # drop | again | list
     eid: int = 0
+
+
+class TemplateCb(CallbackData, prefix="tpl"):
+    action: str
+    bot_id: int = 0
+    template_id: int = 0

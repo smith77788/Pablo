@@ -705,8 +705,7 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
 
 _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["instagram", "инстаграм", "инста"], "📸 Инстаграм · Общение и CRM", BmCb(action="instagram").pack()),
-    # keywords, button_text, callback_data (packed via .pack() — точная арность!)
-    # или «app:<маршрут>» — раздел, который есть только в мини-аппе: кнопка-дверь.
+    # keywords, button_text, callback_data (.pack()) или «app:<маршрут>» мини-аппа
     (["пост", "опубликовать", "publish", "quick post"], "✍️ Быстрый пост", "app:channels"),
     (["рассылка", "broadcast", "сообщение всем"], "📢 Рассылки & Связь", BmCb(action="comms").pack()),
     (["аккаунт", "аккаунты", "account", "телефон"], "📱 Аккаунты", AccCb(action="menu").pack()),
@@ -730,7 +729,7 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["подписка", "subscription", "тариф", "план", "оплата"], "💳 Подписка", SubCb(action="menu").pack()),
     (["жалобы", "жалоба", "strike", "страйк", "удар"], "⚔️ Массовые жалобы", StrikeCb(action="menu").pack()),
     (["присутствие", "presence", "global"], "🌍 Присутствие", GeoPresenceCb(action="menu").pack()),
-    (["воронка", "funnel", "авторассылка"], "🔗 Воронки", "app:section:messages"),
+    (["воронка", "funnel", "авторассылка"], "🔗 Воронки", BmCb(action="pick_bot_for", sub="fn").pack()),
     (["авто-ответ", "auto reply", "автоответ"], "💬 Авто-ответы", BmCb(action="pick_bot_for", sub="ar").pack()),
     (["ии", "ai", "искусственный интеллект", "ассистент"], "🤖 ИИ Помощник", AiCb(action="start").pack()),
     (["workspace", "пространство", "команда"], "🏢 Пространства", WorkspaceCb(action="menu").pack()),
@@ -828,15 +827,9 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
     kb = InlineKeyboardBuilder()
     for label, app in obj_buttons:
         kb.button(text=label, web_app=app)
-    app_base = _valid_mini_app_url(_MINI_APP_URL)
+    from bot.utils.app_door import nav_button
     for label, cb_str in matches[:8]:
-        if cb_str.startswith("app:"):
-            from aiogram.types import WebAppInfo
-            from services.app_links import app_route
-            if app_base:
-                kb.button(text=label, web_app=WebAppInfo(url=app_route(app_base, cb_str[4:])))
-            continue
-        kb.button(text=label, callback_data=cb_str)
+        nav_button(kb, label, cb_str)
     kb.adjust(1)
 
     text = f"🔍 <b>Результаты по «{html.escape(raw_query)}»</b>"

@@ -594,3 +594,30 @@ class BuyerErrandFSM(StatesGroup):
     """Поручение покупателя: ждём, что человек ищет (bot/handlers/buyer_errand.py)."""
 
     waiting = State()
+
+
+class AddTemplate(StatesGroup):
+    waiting_name = State()
+    waiting_text = State()
+
+
+class EditTemplate(StatesGroup):
+    waiting_name = State()
+    waiting_text = State()
+
+
+class CreateFunnel(StatesGroup):
+    waiting_name = State()
+    waiting_trigger = State()
+    waiting_keyword = State()
+    waiting_step_text = State()
+    waiting_step_delay = State()
+
+
+class FunnelBroadcast(StatesGroup):
+    waiting_message = State()
+
+
+class AiTemplateGenFSM(StatesGroup):
+    waiting_prompt = State()  # user describes desired template
+    waiting_name = State()  # user enters name after preview

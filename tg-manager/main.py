@@ -47,9 +47,11 @@ def _lazy_handler(module_path: str, attr: str = "router"):
 
 from bot.handlers import start, bots, edit, audience, broadcast, bulk
 from bot.handlers import share_cards
+from bot.handlers import templates as tpl_handler
 from bot.handlers import commands as cmd_handler
 from bot.handlers import auto_reply as ar_handler
 from bot.handlers import relay as relay_handler
+from bot.handlers import funnels as funnels_handler
 from bot.handlers import notes as notes_handler
 from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
@@ -747,8 +749,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(audience.router)
     dp.include_router(broadcast.router)
     dp.include_router(cmd_handler.router)
+    dp.include_router(tpl_handler.router)
     dp.include_router(bulk.router)
     dp.include_router(ar_handler.router)
+    dp.include_router(funnels_handler.router)
     dp.include_router(notes_handler.router)
     dp.include_router(swarm_handler.router)
     dp.include_router(crm_handler.router)

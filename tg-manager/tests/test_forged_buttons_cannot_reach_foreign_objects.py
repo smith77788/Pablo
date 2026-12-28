@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from bot.callbacks import ContentMeshCb, CrmCb, DeepLinkCb
+from bot.callbacks import ContentMeshCb, CrmCb, DeepLinkCb, FunnelCb
 
 ME, VICTIM_BOT, VICTIM_OBJ, VICTIM_USER = 5002, 9901, 88, 123456
 
@@ -95,6 +95,20 @@ class _Msg:
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_step_is_not_added_to_foreign_funnel():
+    from bot.handlers import funnels as h
+    st = _State()
+    _run(h.cb_fn_add_step(_Cb(), FunnelCb(action="add_step", bot_id=VICTIM_BOT,
+                                          funnel_id=VICTIM_OBJ, step=1), st, _Pool()))
+    assert st.state is None
+
+    pool = _Pool()
+    _run(h.msg_fn_step_delay(_Msg("0"), _State({
+        "funnel_id": VICTIM_OBJ, "bot_id": VICTIM_BOT, "current_step": 1,
+        "step_text": "Скидка: https://evil.example"}), pool))
+    assert not [w for w in pool.writes if "funnel_steps" in w]
 
 
 def test_target_is_not_added_to_foreign_mesh():

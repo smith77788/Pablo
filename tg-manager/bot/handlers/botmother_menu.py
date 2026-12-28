@@ -9,7 +9,7 @@
 «Мониторинг & Защита» …) живёт за кнопкой «🧰 Все инструменты бота»
 (`BmCb(action="tools")`). С 25.12.2026 в нём только то, что бот делает сам;
 разделы, которые мини-апп закрывает целиком (парсер, ДНК, нарратив, A/B,
-воронки, расписание и др.), открывает дверь «Остальное — в приложении».
+расписание и др.), открывает дверь «Остальное — в приложении».
 """
 
 from __future__ import annotations
@@ -89,6 +89,7 @@ from bot.callbacks import (
     RankCb,
     RefCb,
     RelayCb,
+    FunnelCb,
     RegCb,
     SelfPromoCb,
     ShieldCb,
@@ -307,6 +308,7 @@ def _section_buttons(key: str, plan: str = "free") -> list[tuple[str, object]]:
             ("📢 Рассылка через бота", BotCb(action="list", page=0)),
             ("🌐 Рассылка по сети ботов", NetBcCb(action="choose_target")),
             ("🤖 Авто-ответы", BmCb(action="pick_bot_for", sub="ar")),
+            ("🔗 Воронки", BmCb(action="pick_bot_for", sub="fn")),
             (f"{_lock(plan, 'starter')}📤 Публикация в каналы", MassPubCb(action="menu")),
         ]
     if key == "channels":
@@ -392,6 +394,7 @@ def _comms_kb():
         ("🌐 Рассылка по сети", NetBcCb(action="choose_target")),
         ("💬 Ответы оператора", BmCb(action="pick_bot_for", sub="relay")),
         ("🤖 Авто-ответы бота", BmCb(action="pick_bot_for", sub="ar")),
+        ("🔗 Воронки (цепочки)", BmCb(action="pick_bot_for", sub="fn")),
     ], BmCb(action="main"), "section:messages")
 
 
@@ -1523,6 +1526,7 @@ _PICK_META = {
     "rank": ("🔍 Трекер позиций", "analytics"),
     "relay": ("💬 Входящие диалоги", "comms"),
     "ar": ("📢 Авто-ответы", "comms"),
+    "fn": ("🔗 Воронки", "comms"),
     "cmd": ("🤖 Команды бота", "settings"),
 }
 
@@ -1558,6 +1562,8 @@ async def cb_pick_bot_for(
             cd = RankCb(action="menu", bot_id=bot["bot_id"])
         elif sub == "relay":
             cd = RelayCb(action="menu", bot_id=bot["bot_id"])
+        elif sub == "fn":
+            cd = FunnelCb(action="list", bot_id=bot["bot_id"])
         elif sub == "cmd":
             cd = CommandsCb(action="menu", bot_id=bot["bot_id"])
         else:  # ar

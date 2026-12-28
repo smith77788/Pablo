@@ -288,14 +288,14 @@ def test_complete_отдаёт_текст_одного_промпта(monkeypatc
 
 
 def test_генераторы_больше_не_перебирают_провайдеров_сами():
-    """Нарративы, ниши, персоны и проверка контента — через шлюз.
+    """Шаблоны, нарративы, ниши, персоны и проверка контента — через шлюз.
 
     Контентный путь (spintax_ai, прогрев чатов) уже сверяется с llm_gate и
-    намеренно держит свои модели; картинки (va_image) — не чат. Шаблоны бота
-    (bot/handlers/templates.py) убраны 25.12.2026 — они в мини-аппе."""
+    намеренно держит свои модели; картинки (va_image) — не чат."""
     import inspect
+    from bot.handlers import templates
     from services import narrative_engine, niche_searcher, persona_engine, strike_engine
-    for mod in (narrative_engine, niche_searcher, persona_engine):
+    for mod in (templates, narrative_engine, niche_searcher, persona_engine):
         src = inspect.getsource(mod)
         assert "chat.completions.create" not in src, mod.__name__
         assert "ai_gateway" in src, mod.__name__

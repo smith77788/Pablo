@@ -25,7 +25,13 @@ MOVED: dict[str, tuple[str, str]] = {
 }
 
 
-@router.message(Command(*MOVED))
+# По декоратору на команду: сторож функционального генома
+# (deploy/scripts/functional_genome.py) видит команды по литералу Command("…").
+@router.message(Command("post"))
+@router.message(Command("ad_intel"))
+@router.message(Command("spin"))
+@router.message(Command("search"))
+@router.message(Command("scan_resources"))
 async def cmd_moved(message: Message) -> None:
     from bot.handlers.botmother_menu import _app_button
 
