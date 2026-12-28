@@ -1,9 +1,8 @@
 """ИИ-иллюстрации вирт.администратора: решение «по смыслу» + генерация + доставка.
 
-Владелец: «если к посту по смыслу нужно изображение — добавляем, если нет —
-пропускаем», провайдеры — «те, что уже заданы у нас». Картинку в очередь не
-кладём: в операцию уходит лёгкий media_prompt, op_worker генерирует байты.
-Fail-open: нет провайдера/ключа или сбой — пост уходит текстом.
+Непроверенный черновик не передаётся провайдеру для опционального решения.
+Готовые фото и отдельный media_prompt сохраняют прежние пути доставки.
+Публикация без необязательной картинки сохраняет текстовый fallback.
 """
 from __future__ import annotations
 
@@ -17,50 +16,43 @@ from tests.worker_source import worker_source
 # ── decide_illustration ───────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_decide_yes_returns_prompt(monkeypatch):
-    async def fake_complete(prompt, **kw):
-        return '{"need": true, "prompt": "a cozy coffee shop, warm light"}'
-    monkeypatch.setattr("services.ai_gateway.complete", fake_complete)
-    need, prompt = await va_image.decide_illustration("Большой анонс нового меню кофейни", "анонс")
-    assert need is True and "coffee" in prompt
+@pytest.mark.parametrize("reply", [
+    '{"need": true, "prompt": "synthetic reference image"}',
+    '{"need": false, "prompt": ""}',
+    None,
+    RuntimeError("synthetic unavailable model"),
+])
+async def test_unclassified_draft_never_reaches_provider(monkeypatch, reply):
+    """Even an affirmative model reply must not receive a pre-publication draft."""
+    from services import ai_gateway, ai_providers
+    import builtins
 
+    calls = []
+    async def fake_complete(*args, **kwargs):
+        calls.append("complete")
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
-@pytest.mark.asyncio
-async def test_decide_no_returns_empty(monkeypatch):
-    async def fake_complete(prompt, **kw):
-        return '{"need": false, "prompt": ""}'
-    monkeypatch.setattr("services.ai_gateway.complete", fake_complete)
-    need, prompt = await va_image.decide_illustration("Короткая цитата дня про упорство в делах", "цитата")
-    assert need is False and prompt == ""
+    def fake_providers():
+        calls.append("providers")
+        return []
 
+    monkeypatch.setattr(ai_gateway, "complete", fake_complete)
+    monkeypatch.setattr(ai_providers, "configured_providers", fake_providers)
+    original_import = builtins.__import__
+    def tracked_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in ("services.ai_gateway", "services.ai_providers") or (
+                name == "services" and set(fromlist or ()) & {"ai_gateway", "ai_providers"}):
+            calls.append("import")
+        return original_import(name, globals, locals, fromlist, level)
 
-@pytest.mark.asyncio
-async def test_decide_failopen_on_error(monkeypatch):
-    async def boom(prompt, **kw):
-        raise RuntimeError("no model")
-    monkeypatch.setattr("services.ai_gateway.complete", boom)
-    assert await va_image.decide_illustration("Любой достаточно длинный текст поста тут", "") == (False, "")
-
-
-@pytest.mark.asyncio
-async def test_decide_is_a_cheap_background_call(monkeypatch):
-    """27.12.2026: решение о картинке к каждому посту шло в самую дорогую
-    модель Claude с рассуждениями. Теперь — фоновая задача шлюза (сперва
-    бесплатные модели) с коротким ответом."""
-    seen = {}
-
-    async def fake_complete(prompt, **kw):
-        seen.update(kw)
-        return '{"need": false, "prompt": ""}'
-    monkeypatch.setattr("services.ai_gateway.complete", fake_complete)
-
-    async def paid(*a, **k):
-        raise AssertionError("решение о картинке не должно идти мимо шлюза в Claude")
-    monkeypatch.setattr("services.ai_claude.complete", paid)
-    await va_image.decide_illustration("Большой анонс нового меню кофейни", "анонс")
-    from services import ai_gateway
-    assert seen["task"] == ai_gateway.TASK_BACKGROUND
-    assert seen["max_tokens"] <= 300
+    monkeypatch.setattr(builtins, "__import__", tracked_import)
+    result = await va_image.decide_illustration(
+        "Synthetic unpublished internal draft, fixture-only identifier",
+        "Synthetic nonpublic editorial pillar")
+    assert calls == [], "unclassified draft crossed the decision boundary"
+    assert result == (False, "")
 
 
 @pytest.mark.asyncio
@@ -168,6 +160,85 @@ async def test_publish_adds_media_prompt_when_illustration_needed(monkeypatch):
     # приоритет: фото из референса, если есть; ИИ — fallback
     assert captured["params"].get("media_ref_from") == ["@ref1", "ref2"], \
         "референсы канала не переданы в операцию как первый источник медиа"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["none", "explicit", "selected", "disabled"])
+async def test_publish_unclassified_without_provider_preserves_stored_media(monkeypatch, selection):
+    """Actual publish entry point; isolate final submission, no account/provider action."""
+    from services import channel_admin as ca, va_media, va_control, va_links
+    from services import va_references, operation_bus, ai_gateway, ai_providers
+
+    calls = []
+    captured = []
+    text = "Synthetic unpublished internal draft for fixture verification"
+    pillar = "Synthetic private editorial pillar"
+
+    async def eligible(pool, owner, channel):
+        assert (owner, channel) == (7, 8)
+        return [1]
+
+    async def channel_row(pool, owner, channel):
+        assert (owner, channel) == (7, 8)
+        return {"title": "Fixture"}
+
+    async def prepare(pool, owner, channel, body, rubric):
+        assert (owner, channel) == (7, 8)
+        return body, None
+
+    async def get_photo(pool, owner, channel, media_id):
+        assert (owner, channel, media_id) == (7, 8, 17)
+        calls.append("explicit")
+        return {"file_id": "synthetic-stored-photo"}
+
+    async def choose_photo(pool, owner, channel, body):
+        assert (owner, channel) == (7, 8)
+        calls.append("choose")
+        return {"file_id": "synthetic-selected-photo"} if selection == "selected" else None
+
+    async def model(*a, **k):
+        calls.append("provider")
+        return '{"need":true,"prompt":"synthetic image prompt"}'
+
+    def providers():
+        calls.append("providers")
+        return []
+
+    async def refs(*a, **k):
+        calls.append("refs")
+        return [{"username": "@synthetic_reference"}]
+
+    async def submit(pool, owner, op_type, params, **kw):
+        assert owner == 7 and op_type == "mass_publish"
+        captured.append(params)
+        return 555
+
+    monkeypatch.setattr(va_control, "eligible_accounts", eligible)
+    monkeypatch.setattr(ca, "channel_row", channel_row)
+    monkeypatch.setattr(va_links, "prepare", prepare)
+    monkeypatch.setattr(va_media, "get_photo", get_photo)
+    monkeypatch.setattr(va_media, "choose_photo", choose_photo)
+    monkeypatch.setattr(ai_gateway, "complete", model)
+    monkeypatch.setattr(ai_providers, "configured_providers", providers)
+    monkeypatch.setattr(va_references, "list_refs", refs)
+    monkeypatch.setattr(operation_bus, "submit", submit)
+
+    assert await ca.publish(None, 7, 8, text, pillar,
+                            media_id=17 if selection == "explicit" else None,
+                            select_media=selection != "disabled") == 555
+    assert calls == (["explicit"] if selection == "explicit" else
+                     [] if selection == "disabled" else ["choose"])
+    assert len(captured) == 1
+    params = captured[0]
+    assert params["text"] == text and params["pillar"] == pillar
+    assert params["channel_ids"] == [8] and params["account_ids"] == [1]
+    assert "media_prompt" not in params and "media_ref_from" not in params
+    if selection in {"explicit", "selected"}:
+        assert params["media_file_id"] == ("synthetic-stored-photo" if selection == "explicit"
+                                           else "synthetic-selected-photo")
+        assert params["require_media"] is True and params["media_type"] == "photo"
+    else:
+        assert "media_file_id" not in params and "require_media" not in params
 
 
 @pytest.mark.asyncio

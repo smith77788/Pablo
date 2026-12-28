@@ -3,8 +3,9 @@
 
 Владелец: «если к посту по смыслу нужно изображение — добавляем, если нет —
 пропускаем». Поэтому:
-  1. decide_illustration() спрашивает текстовую модель (ai_gateway.complete, фон):
-     нужна ли посту картинка и какой у неё короткий промпт;
+  1. decide_illustration() пропускает необязательное решение, пока черновик
+     не имеет подтверждённого публичного происхождения: до публикации текст
+     и рубрика могут содержать чувствительные данные;
   2. generate_image_bytes() генерирует картинку через первый доступный
      image-способный провайдер (OpenAI Images, затем Gemini/Imagen).
 
@@ -19,64 +20,26 @@ Fail-open на каждом шаге: нет провайдера/ключа, п
 from __future__ import annotations
 
 import base64
-import json
 import logging
-import re
 
 from config import env_text
 
 log = logging.getLogger(__name__)
 
-_DECIDE_SYS = (
-    "Ты — выпускающий редактор Telegram-канала. По тексту поста реши, нужна ли "
-    "ему иллюстрация, чтобы он выглядел живее и уместнее. Иллюстрация НУЖНА "
-    "анонсам, обзорам, подборкам, новостям о продукте, визуальным темам. Она НЕ "
-    "нужна коротким заметкам, цитатам, вопросам, опросам, чисто текстовым "
-    "рассуждениям. Ответь СТРОГО одним JSON-объектом без пояснений: "
-    '{"need": true|false, "prompt": "<короткое англоязычное описание картинки '
-    'для генератора, без текста на изображении>"}. Если картинка не нужна — '
-    '{"need": false, "prompt": ""}.'
-)
-
 _IMG_SIZE = env_text("VA_IMAGE_SIZE", "1024x1024")
 
 
-def _extract_json(raw: str) -> dict:
-    """Вытащить первый JSON-объект из ответа модели (она любит обрамлять текстом)."""
-    if not raw:
-        return {}
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not m:
-        return {}
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else {}
-    except Exception:
-        return {}
-
-
 async def decide_illustration(text: str, pillar: str = "") -> tuple[bool, str]:
-    """Нужна ли посту картинка и её промпт. Fail-open → (False, "")."""
-    text = (text or "").strip()
-    if len(text) < 20:
-        return False, ""
-    try:
-        # Короткое решение «да/нет + промпт» — фоновая задача шлюза: сперва
-        # бесплатные модели, ответ до 300 токенов. Раньше на каждый пост
-        # канала шёл запрос к самой дорогой модели Claude с рассуждениями.
-        from services import ai_gateway
-        raw = await ai_gateway.complete(
-            f"Рубрика: {pillar or '—'}\n\nПост:\n{text[:1500]}",
-            system=_DECIDE_SYS, task=ai_gateway.TASK_BACKGROUND,
-            max_tokens=300, temperature=0.3, timeout=40.0,
-        ) or ""
-    except Exception:
-        log.debug("va_image.decide_illustration: модель недоступна", exc_info=True)
-        return False, ""
-    data = _extract_json(raw)
-    need = bool(data.get("need"))
-    prompt = str(data.get("prompt") or "").strip()[:400]
-    return (need and bool(prompt)), prompt
+    """Не отправлять непроверенные черновики на модель для опционального фото.
+
+    У текущего вызова нет подтверждения публичности текста и рубрики. Наличие
+    ключа или доступность модели этого не доказывает. До появления проверяемой
+    границы происхождения пропускаем решение до импорта шлюза и поиска
+    провайдера; публикация использует прежний текстовый fallback.
+    Уже выбранные владельцем фото и отдельная генерация по media_prompt
+    остаются на своих прежних путях.
+    """
+    return False, ""
 
 
 async def _openai_image(provider, prompt: str) -> bytes | None:
