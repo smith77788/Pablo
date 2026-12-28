@@ -35,7 +35,7 @@ function openDocLab(what, arg) {
   const opts = (map, on) => Object.entries(map).map(([k, l]) => `<option value="${esc(k)}"${k === on ? ' selected' : ''}>${esc(l)}</option>`).join('');
   const lbl = (text, html) => `<label class="dl-lbl">${esc(text)}${html}</label>`;
   const sw = (id, text, on) => `<label class="chk-row dl-lbl sw"><input type="checkbox" id="${id}"${on ? ' checked' : ''}> <span>${esc(text)}</span></label>`;
-  const day = s => new Date(s).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
+  const day = s => dt(s, {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 
   function dlCss() {
     if ($('dlCss')) return;

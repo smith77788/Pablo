@@ -1,7 +1,7 @@
 # Парсер материалов: значение, которое умеет себя доказать
 
 Код: `services/doclab/`, маршруты `services/mini_app_doclab.py`, экран
-`mini_app/screens/doc_lab.js`, таблицы `schema_v590_parser_lab.sql`.
+`mini_app/screens/doc_lab.js`, таблицы `schema_v730_parser_lab.sql`.
 Вход: «Парсер» → «📑 Разобрать документы и публикации» или каталог возможностей.
 
 Числа получены `python deploy/scripts/parser_lab_experiments.py` 24.12.2026 на
