@@ -1,25 +1,25 @@
-"""Воронки и авто-теги: подделанная кнопка не трогает чужого бота.
+"""Авто-теги: подделанная кнопка не трогает чужого бота.
 
-`funnel_id` и `bot_id` приходят из callback_data, а её собирает клиент.
-«Выключить» и «Удалить» воронку и «Авто-теги по активности» владение не
-проверяли: кнопкой `fn:delete:<чужой бот>:<чужая воронка>` удалялась чужая
-воронка, а `eng:autotag:<чужой бот>` переписывал теги activity:* в аудитории
-чужого бота. Падает без фикса.
+`bot_id` приходит из callback_data, а её собирает клиент. «Авто-теги по
+активности» владение не проверяли: кнопка `eng:autotag:<чужой бот>`
+переписывала теги activity:* в аудитории чужого бота. Падает без фикса.
+
+Воронки (`fn:*`) из бота убраны 25.12.2026 — они живут в мини-аппе, и их
+владение проверяют тесты маршрутов мини-аппа.
 """
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
 
-from bot.callbacks import EngageCb, FunnelCb
+from bot.callbacks import EngageCb
 from bot.handlers import engagement as eng
-from bot.handlers import funnels as fn
 
-ME, VICTIM_BOT, VICTIM_FUNNEL = 5101, 9910, 88
+ME, VICTIM_BOT = 5101, 9910
 
 
 class _Pool:
-    """Ни воронка, ни бот не принадлежат ME: проверка владения отвечает «нет»."""
+    """Бот не принадлежит ME: проверка владения отвечает «нет»."""
 
     def __init__(self):
         self.writes: list[str] = []
@@ -66,24 +66,6 @@ def _db_spy(monkeypatch, module):
     return calls
 
 
-def test_a_forged_button_does_not_toggle_someone_elses_funnel(monkeypatch):
-    calls = _db_spy(monkeypatch, fn)
-    cb, pool = _Cb(), _Pool()
-    data = FunnelCb(action="toggle", bot_id=VICTIM_BOT, funnel_id=VICTIM_FUNNEL)
-    asyncio.run(fn.cb_fn_toggle(cb, data, pool))
-    assert calls == [] and pool.writes == []
-    assert cb.alerts == ["Воронка не найдена"]
-
-
-def test_a_forged_button_does_not_delete_someone_elses_funnel(monkeypatch):
-    calls = _db_spy(monkeypatch, fn)
-    cb, pool = _Cb(), _Pool()
-    data = FunnelCb(action="delete", bot_id=VICTIM_BOT, funnel_id=VICTIM_FUNNEL)
-    asyncio.run(fn.cb_fn_delete(cb, data, pool))
-    assert calls == [] and pool.writes == []
-    assert cb.alerts == ["Воронка не найдена"]
-
-
 def test_a_forged_button_does_not_retag_someone_elses_audience(monkeypatch):
     calls = _db_spy(monkeypatch, eng)
 
@@ -97,23 +79,7 @@ def test_a_forged_button_does_not_retag_someone_elses_audience(monkeypatch):
 
 
 def test_the_owner_still_gets_the_action(monkeypatch):
-    """Свою воронку владелец по-прежнему удаляет, а авто-теги — назначает."""
-    calls = _db_spy(monkeypatch, fn)
-
-    async def _own(pool, funnel_id, user_id):
-        return funnel_id == VICTIM_FUNNEL and user_id == ME
-    monkeypatch.setattr(fn, "_owns_funnel", _own)
-
-    async def _shown(*a, **kw):
-        return None
-    monkeypatch.setattr(fn, "_show_funnel_view", _shown)
-    cb = _Cb()
-    asyncio.run(fn.cb_fn_toggle(
-        cb, FunnelCb(action="toggle", bot_id=VICTIM_BOT, funnel_id=VICTIM_FUNNEL), _Pool()))
-    asyncio.run(fn.cb_fn_delete(
-        cb, FunnelCb(action="delete", bot_id=VICTIM_BOT, funnel_id=VICTIM_FUNNEL), _Pool()))
-    assert calls == ["toggle_funnel", "delete_funnel"]
-
+    """Свои авто-теги владелец по-прежнему назначает."""
     calls2 = _db_spy(monkeypatch, eng)
 
     async def _bot(pool, bot_id, user_id, **kw):

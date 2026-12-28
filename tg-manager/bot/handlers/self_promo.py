@@ -22,7 +22,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from bot.callbacks import BmCb, DmCb, SelfPromoCb
+from bot.callbacks import BmCb, SelfPromoCb
 from database import db
 from services import account_manager
 from bot.utils.op_helpers import safe_answer, when
@@ -114,7 +114,9 @@ def _list_kb(rows, page: int, total: int, is_adm: bool) -> InlineKeyboardMarkup:
 def _view_kb(tpl_id: int, is_adm: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🚀 Опубликовать в каналы", callback_data=SelfPromoCb(action="run_confirm", item_id=tpl_id))
-    kb.button(text="📨 Создать DM-кампанию", callback_data=DmCb(action="menu"))
+    # Кампании в личку — в мини-аппе (раздел «Сообщения»).
+    from bot.handlers.botmother_menu import _app_button
+    _app_button(kb, "📨 Создать DM-кампанию", "section:messages")
     if is_adm:
         kb.button(text="🗑 Удалить шаблон", callback_data=SelfPromoCb(action="del_confirm", item_id=tpl_id))
     kb.button(text="◀️ К шаблонам", callback_data=SelfPromoCb(action="list", page=0))

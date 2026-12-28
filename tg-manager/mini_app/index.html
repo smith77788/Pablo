@@ -13172,6 +13172,8 @@ function runPulseAction(a) {
   // следующий модуль уже заполненным — та же запись «kind:param» приходит и из
   // кнопки уведомления бота, и из плашки итога в приложении.
   const _n = (prm !== null && /^-?\d+$/.test(String(prm))) ? Number(prm) : null;
+  // Карточка бота из бота (/menu → бот): расписание, шаблоны, цепочки, A/B — здесь.
+  if (k==='bot' && _n) return openBot(_n);
   if (k==='invite_run' && _n) return startInviteFromParse(_n);
   if (k==='campaign_run' && _n) return startCampaignFromParse(_n);
   if (k==='invite_channel' && _n) return openMassInviteForChannel(_n);

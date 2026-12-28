@@ -20,12 +20,10 @@ from bot.callbacks import (
     ProxyCb,
     VisCb,
     PromoCb,
-    CompCb,
     ChanFactCb,
     EcoCb,
     ClustMCb,
     WarmupCb,
-    ParserCb,
     HealthCb,
     MassOpCb,
     MassPubCb,
@@ -38,9 +36,6 @@ from bot.callbacks import (
     RefCb,
     TopoCb,
     RegCb,
-    DmCb,
-    QuickPostCb,
-    SpinCb,
     OnbCb,
     VaultCb,
 )
@@ -711,7 +706,8 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
 _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["instagram", "инстаграм", "инста"], "📸 Инстаграм · Общение и CRM", BmCb(action="instagram").pack()),
     # keywords, button_text, callback_data (packed via .pack() — точная арность!)
-    (["пост", "опубликовать", "publish", "quick post"], "✍️ Быстрый пост", QuickPostCb(action="start").pack()),
+    # или «app:<маршрут>» — раздел, который есть только в мини-аппе: кнопка-дверь.
+    (["пост", "опубликовать", "publish", "quick post"], "✍️ Быстрый пост", "app:channels"),
     (["рассылка", "broadcast", "сообщение всем"], "📢 Рассылки & Связь", BmCb(action="comms").pack()),
     (["аккаунт", "аккаунты", "account", "телефон"], "📱 Аккаунты", AccCb(action="menu").pack()),
     (["бот", "боты", "мои боты", "bot"], "🤖 Мои боты", BotCb(action="list", page=0).pack()),
@@ -720,12 +716,12 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["прокси", "proxy", "vpn"], "🌐 Прокси", ProxyCb(action="menu").pack()),
     (["позиция", "позиции", "поиск", "ranking", "keyword"], "📊 Позиции в поиске", VisCb(action="dashboard").pack()),
     (["продвижение", "promo", "накрутка", "подписчики"], "🚀 Продвижение", PromoCb(action="menu").pack()),
-    (["конкурент", "competitors", "analyse"], "🏆 Конкуренты", CompCb(action="menu").pack()),
+    (["конкурент", "competitors", "analyse"], "🏆 Конкуренты", "app:section:overview"),
     (["seo", "сео", "описание", "title"], "📈 SEO", ChanFactCb(action="seo_pick").pack()),
     (["экосистема", "ecosystem", "сеть"], "🌐 Экосистемы", EcoCb(action="menu").pack()),
     (["кластер", "cluster"], "🔗 Кластеры", ClustMCb(action="menu").pack()),
     (["разогрев", "warmup", "прогрев"], "🌡 Разогрев аккаунтов", WarmupCb(action="menu").pack()),
-    (["парсер", "аудитория", "parser"], "🔍 Парсер аудитории", ParserCb(action="menu").pack()),
+    (["парсер", "аудитория", "parser"], "🔍 Парсер аудитории", "app:section:audience"),
     (["здоровье", "health", "статус аккаунтов"], "❤️ Здоровье", HealthCb(action="menu").pack()),
     (["очередь", "операции", "queue", "задачи"], "📋 Очередь операций", MassOpCb(action="queue").pack()),
     (["публикация", "рассылка", "масспаблиш", "массовая публикация", "пост",
@@ -734,7 +730,7 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["подписка", "subscription", "тариф", "план", "оплата"], "💳 Подписка", SubCb(action="menu").pack()),
     (["жалобы", "жалоба", "strike", "страйк", "удар"], "⚔️ Массовые жалобы", StrikeCb(action="menu").pack()),
     (["присутствие", "presence", "global"], "🌍 Присутствие", GeoPresenceCb(action="menu").pack()),
-    (["воронка", "funnel", "авторассылка"], "🔗 Воронки", BmCb(action="pick_bot_for", sub="fn").pack()),
+    (["воронка", "funnel", "авторассылка"], "🔗 Воронки", "app:section:messages"),
     (["авто-ответ", "auto reply", "автоответ"], "💬 Авто-ответы", BmCb(action="pick_bot_for", sub="ar").pack()),
     (["ии", "ai", "искусственный интеллект", "ассистент"], "🤖 ИИ Помощник", AiCb(action="start").pack()),
     (["workspace", "пространство", "команда"], "🏢 Пространства", WorkspaceCb(action="menu").pack()),
@@ -743,8 +739,8 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["продавец", "проверить", "мошенник", "seller"], "🔎 Проверить продавца", SellerCb(action="again").pack()),
     (["регистрация", "дата", "regdate", "возраст"], "🔍 Дата регистрации", RegCb(action="start").pack()),
     (["анализ", "analyse", "analyze"], "🔬 Полный анализ", RegCb(action="analyze_start").pack()),
-    (["лс", "дм", "dm", "директ", "личное сообщение", "личные сообщения"], "📨 Кампании в ЛС", DmCb(action="menu").pack()),
-    (["spin", "спин", "спинтакс", "spintax", "рандомизация", "синонимы", "уникализация"], "🎲 Spintax", SpinCb(action="menu").pack()),
+    (["лс", "дм", "dm", "директ", "личное сообщение", "личные сообщения"], "📨 Кампании в ЛС", "app:section:messages"),
+    (["spin", "спин", "спинтакс", "spintax", "рандомизация", "синонимы", "уникализация"], "🎲 Spintax", "app:section:messages"),
 ]
 
 
@@ -832,7 +828,14 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
     kb = InlineKeyboardBuilder()
     for label, app in obj_buttons:
         kb.button(text=label, web_app=app)
+    app_base = _valid_mini_app_url(_MINI_APP_URL)
     for label, cb_str in matches[:8]:
+        if cb_str.startswith("app:"):
+            from aiogram.types import WebAppInfo
+            from services.app_links import app_route
+            if app_base:
+                kb.button(text=label, web_app=WebAppInfo(url=app_route(app_base, cb_str[4:])))
+            continue
         kb.button(text=label, callback_data=cb_str)
     kb.adjust(1)
 

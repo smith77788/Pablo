@@ -59,11 +59,6 @@ def test_raw_statuses_gone_from_screens():
     assert "· model:" not in _src("admin.py")
 
 
-def test_funnel_names_are_escaped():
-    src = _src("funnels.py")
-    assert not re.search(r"\{funnel\['name'\][^}]*\}", src), "имя цепочки без escape"
-
-
 def test_leftover_english_labels_gone():
     from bot.handlers.account_shield_hub import _ACTION_LABEL
     assert _ACTION_LABEL["ok"] == "✅ Всё в порядке"
@@ -71,15 +66,6 @@ def test_leftover_english_labels_gone():
     acc = _src("accounts.py")
     assert "FloodWait / cooldown" not in acc
     assert 'status_title = "FloodWait' not in acc
-
-
-def test_failed_search_offers_a_new_search():
-    src = _src("global_search.py")
-    assert "def _again_kb" in src and 'GSearchCb(action="open")' in src
-    # Пустой запрос, таймаут, ошибка, отказ и пустой результат — все ведут к
-    # новому поиску, а не только в главное меню.
-    assert src.count("reply_markup=_again_kb()") >= 5
-    assert "Попробуйте /search снова" not in src
 
 
 _LATIN_OK = re.compile(r"CRM|SEO|Telegram|Stars|TON|USDT|TRC|CTR|<[^>]+>|https?://\S+|@\w+|/\w+")
