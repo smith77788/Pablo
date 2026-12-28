@@ -37,7 +37,9 @@ function list(title, items) {
 
 function render(s, botId, d) {
   if (d.locked) {
-    s.body.innerHTML = '<div class="li-sub" style="white-space:normal">SEO-проверка бота доступна с тарифа Starter.</div>';
+    s.body.innerHTML = UI.alert({severity:'medium', title:'SEO-пульс — с тарифа Starter',
+      detail:'Проверка бота и история оценок откроются после смены тарифа.',
+      buttonHtml: UI.button('Тарифы и оплата', 'openBilling')});
     return;
   }
   const checks = d.checks || [];
