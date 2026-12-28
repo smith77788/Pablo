@@ -231,8 +231,8 @@
    "title": "persona_preview",
    "call": "chat",
    "task": "ai_gateway.TASK_ASSISTANT",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/mini_app_resource_feed.py:resource_feed_translate": {
    "kind": "ai_call",
@@ -295,8 +295,8 @@
    "title": "pick_best",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/resource_farm.py:gen_titles": {
    "kind": "ai_call",
@@ -335,8 +335,8 @@
    "title": "ask_model",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/sales_qc.py:review": {
    "kind": "ai_call",
@@ -359,6 +359,14 @@
    "title": "autofill",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/sales_shop.py:from_photo": {
+   "kind": "ai_call",
+   "title": "from_photo",
+   "call": "describe_image",
+   "task": "",
    "dead": false,
    "why": ""
   },
