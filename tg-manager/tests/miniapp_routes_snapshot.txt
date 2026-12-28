@@ -1685,6 +1685,7 @@ POST /api/miniapp/leads/{lead_id}/remind
 POST /api/miniapp/leads/{lead_id}/stage
 POST /api/miniapp/lifecycle/drafts
 POST /api/miniapp/lifecycle/drafts/plan
+POST /api/miniapp/lifecycle/drafts/suggest
 POST /api/miniapp/lifecycle/drafts/{did}
 POST /api/miniapp/lifecycle/drafts/{did}/approve
 POST /api/miniapp/lifecycle/drafts/{did}/withdraw

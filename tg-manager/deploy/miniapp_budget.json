@@ -117,6 +117,7 @@
   "screens/ranking_history.js": 3053,
   "screens/resource_actions.js": 6400,
   "screens/resource_activity.js": 4172,
+  "screens/resource_draft_ai.js": 1824,
   "screens/resource_farm.js": 11800,
   "screens/resource_feed.js": 3823,
   "screens/resource_lab.js": 6100,

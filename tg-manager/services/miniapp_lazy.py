@@ -581,9 +581,11 @@ _LOADER_SRC = r"""(function () {
     try { Object.defineProperty(f, 'name', { value: n }); Object.defineProperty(f, 'length', { value: l }); } catch (_) {}
     W[n] = f;
   }
-  for (var c in M) {
-    for (var i = 2; i < M[c].length; i++) { var p = M[c][i].split('/'); stub(c, p[0], M[c][1], +(p[1] || 0)); OWN[p[0]] = c; }
-    Q.push(c);
+  // M has dense sequential indices; external diagnostics/hot order keep string ids.
+  for (var c = 0; c < M.length; c++) {
+    var id = String(c);
+    for (var i = 2; i < M[c].length; i++) { var p = M[c][i].split('/'); stub(id, p[0], M[c][1], +(p[1] || 0)); OWN[p[0]] = id; }
+    Q.push(id);
   }
   Q = hotFirst(Q, OWN, hot.f);
 
@@ -705,10 +707,10 @@ _LOADER_SRC = r"""(function () {
       }, function () { HS[h] = 0; if (++F < 3) HQ.push(h); idle(next); });
     }
   }
-  W.__lazyLoadAll = function () { for (var c in M) load(c, '*'); matAll('*'); };
+  W.__lazyLoadAll = function () { for (var c = 0; c < M.length; c++) load(String(c), '*'); matAll('*'); };
   W.__lazyState = function () {
-    var r = { total: 0, loaded: 0, markup_left: left, order: Q.slice(), markup_order: HQ.slice() };
-    for (var c in M) { r.total++; if (S[c] === 2) r.loaded++; }
+    var r = { total: M.length, loaded: 0, markup_left: left, order: Q.slice(), markup_order: HQ.slice() };
+    for (var c = 0; c < M.length; c++) { if (S[c] === 2) r.loaded++; }
     r.total++; if (!left) r.loaded++;
     return r;
   };
@@ -727,9 +729,10 @@ def _loader_text() -> str:
 
 def _loader(chunks: list[Chunk], markup: list["Chunk"], ids: dict, toks: list[str]) -> str:
     j = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))  # noqa: E731
-    m = {str(i): [c.url, 1 if c.strict else 0] + [
+    # Code chunk ids are dense sequential indices; avoid serializing redundant keys.
+    m = [[c.url, 1 if c.strict else 0] + [
         nm + ("/" + str(c.lengths[nm]) if c.lengths.get(nm) else "") for nm in c.names]
-        for i, c in enumerate(chunks)}
+        for c in chunks]
     h = {"h" + str(i): [c.url] + c.names for i, c in enumerate(markup)}
     return (_loader_text().replace("__LZM__", j(m)).replace("__LZH__", j(h))
             .replace("__LZI__", j(ids)).replace("__LZT__", j(toks))
