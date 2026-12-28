@@ -29,7 +29,10 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 PACK_DIR = Path(__file__).resolve().parent.parent / "deploy" / "emoji"
-TITLE = "Infragram"
+# Название набора — заодно метка версии рисунков. Сменили рисунки — меняем
+# название: бот заменит значки в уже созданном наборе (replaceStickerInSet),
+# и владельцу не нужно добавлять набор заново. 27.12: значки во весь квадрат.
+TITLE = "Infragram 3D"
 RETRY_AFTER = 3600          # после отказа создать набор — не чаще раза в час
 
 # Процесс-локальный кэш: карта «эмодзи → id» живёт до перезапуска; расхождение
@@ -81,25 +84,49 @@ async def _create(session, token: str, owner_id: int, name: str) -> None:
         raise RuntimeError(str((data or {}).get("description") or "createNewStickerSet не прошёл"))
 
 
-async def _add(session, token: str, owner_id: int, name: str, it: dict[str, Any]) -> None:
+async def _upload(session, token: str, owner_id: int, name: str, it: dict[str, Any],
+                  method: str = "addStickerToSet", old_sticker: str = "") -> bool:
     import aiohttp
 
     from services import bot_api
     form = aiohttp.FormData()
     form.add_field("user_id", str(owner_id))
     form.add_field("name", name)
+    if old_sticker:
+        form.add_field("old_sticker", old_sticker)
     form.add_field("sticker", json.dumps({"sticker": "attach://e0", "format": "static",
                                           "emoji_list": [it["emoji"]]}, ensure_ascii=False))
     form.add_field("e0", (PACK_DIR / f"{it['key']}.webp").read_bytes(),
                    filename=f"{it['key']}.webp", content_type="image/webp")
     try:
-        async with session.post(bot_api.api_url(token, "addStickerToSet"), data=form,
+        async with session.post(bot_api.api_url(token, method), data=form,
                                 timeout=aiohttp.ClientTimeout(total=30)) as resp:
             data = await resp.json(content_type=None)
-        if not (isinstance(data, dict) and data.get("ok")):
-            log.info("community_emoji: %s не добавлен: %s", it["key"], (data or {}).get("description"))
+        if isinstance(data, dict) and data.get("ok"):
+            return True
+        log.info("community_emoji: %s не загружен (%s): %s", it["key"], method,
+                 (data or {}).get("description"))
     except Exception as exc:  # noqa: BLE001 — без нового значка набор всё равно работает
-        log.info("community_emoji: %s не добавлен (%s)", it["key"], type(exc).__name__)
+        log.info("community_emoji: %s не загружен (%s, %s)", it["key"], method, type(exc).__name__)
+    return False
+
+
+async def _add(session, token: str, owner_id: int, name: str, it: dict[str, Any]) -> None:
+    await _upload(session, token, owner_id, name, it)
+
+
+async def _refresh_art(session, token: str, owner_id: int, name: str, sticker_set: dict[str, Any]) -> None:
+    """Набор с рисунками прошлой версии: заменяем каждый значок на месте, затем ставим новое название."""
+    from services import bot_api
+    by_emoji = {_bare(it["emoji"]): it for it in pack()}
+    ok = True
+    for st in sticker_set.get("stickers") or []:
+        it = by_emoji.get(_bare(st.get("emoji") or ""))
+        if it and st.get("file_id"):
+            ok = await _upload(session, token, owner_id, name, it, "replaceStickerInSet",
+                               st["file_id"]) and ok
+    if ok:
+        await bot_api._call(session, token, "setStickerSetTitle", name=name, title=TITLE)
 
 
 async def emoji_map(tg: Any) -> dict[str, str]:
@@ -124,6 +151,9 @@ async def emoji_map(tg: Any) -> dict[str, str]:
             if not ADMIN_IDS:
                 raise RuntimeError("нет ADMIN_IDS — некому создать набор")
             await _create(session, token, int(ADMIN_IDS[0]), name)
+            got = await bot_api._call(session, token, "getStickerSet", name=name)
+        if got.get("ok") and (got.get("result") or {}).get("title") != TITLE and ADMIN_IDS:
+            await _refresh_art(session, token, int(ADMIN_IDS[0]), name, got.get("result") or {})
             got = await bot_api._call(session, token, "getStickerSet", name=name)
         result = _emoji_map(got.get("result") or {}) if got.get("ok") else {}
         missing = [it for it in pack() if _bare(it["emoji"]) not in result]

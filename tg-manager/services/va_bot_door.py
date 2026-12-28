@@ -68,6 +68,21 @@ async def ready(pool, owner_id: int, channel_id: int) -> bool:
         int(owner_id), int(channel_id)) is True
 
 
+def own_topic_settings(current: Optional[dict]) -> dict:
+    """Что дописать в настройки канала, чтобы он вёлся по своей теме. ЧИСТАЯ.
+
+    «Веди канал сам» — просьба продолжать именно этот канал: его тему, тон и
+    формат. Общая стратегия сети несёт чужой бизнес, ресурс и посты соседей, и
+    канал с другой тематикой начинал писать о них (жалоба владельца 27.12.2026:
+    добавил канал другой тематики — пошли посты про трафик и арбитраж). Поэтому
+    канал без выбранной роли ведётся отдельно; роль, которую владелец выбрал
+    сам, не трогаем — включить канал в сеть можно в его настройках.
+    """
+    from services import channel_admin as ca
+
+    return ca.with_own_topic({}, current)
+
+
 async def lead(pool, owner_id: int, channel_id: int) -> None:
     """Поставить администратора на канал. Уже настроенный только включается."""
     from services import channel_admin as ca
@@ -76,10 +91,18 @@ async def lead(pool, owner_id: int, channel_id: int) -> None:
     if await ready(pool, owner_id, channel_id):
         await trial.maybe_grant(pool, owner_id, channel_id=channel_id)
     current = await ca.get_admin(pool, owner_id, channel_id)
+    own = own_topic_settings(current)
     if not current:
-        await ca.install(pool, owner_id, int(channel_id))
-    elif not current["enabled"]:
-        await ca.save_settings(pool, owner_id, int(channel_id), {"enabled": True})
+        await ca.install(pool, owner_id, int(channel_id), own)
+        return
+    changes = dict(own)
+    if not current["enabled"]:
+        changes["enabled"] = True
+    if changes:
+        await ca.save_settings(pool, owner_id, int(channel_id), changes)
+    if own:
+        # План мог уже держать взаимопиар соседей по сети: собираем его заново.
+        await ca.skip_planned(pool, owner_id, int(channel_id))
 
 
 # ── Чтение канала ──────────────────────────────────────────────────────────

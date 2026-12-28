@@ -50,6 +50,27 @@ _GROQ_REPLACEMENTS = {
 }
 
 
+# Модели-«рассуждатели» бесплатных провайдеров: без подсказки они тратят весь
+# потолок ответа на рассуждения и отдают пустой текст. 27.12.2026 в журнале
+# прода Groq gpt-oss-20b раз за разом давал ферме «пустой ответ»: бесплатный
+# запрос сгорал впустую, а ферма шла дальше по цепочке. Рассуждения для
+# коротких текстов (посты, реплики, выжимки) не нужны — выключаем или режем.
+def extra_params(provider: str, model: str) -> dict:
+    """Параметры запроса, которые модель понимает сверх OpenAI. ЧИСТАЯ.
+
+    Пустой словарь — ничего не добавлять (другие провайдеры чужие поля
+    отвергают с ошибкой 400)."""
+    name = (provider or "").lower()
+    low = (model or "").lower()
+    if name == "groq" and "gpt-oss" in low:
+        return {"reasoning_effort": "low", "include_reasoning": False}
+    if name == "groq" and "qwen3" in low:
+        return {"reasoning_effort": "none"}
+    if name == "gemini" and "gemini-2.5-flash" in low:
+        return {"reasoning_effort": "none"}
+    return {}
+
+
 def normalize_models(provider: str, models: list[str]) -> list[str]:
     """Актуальные уникальные идентификаторы, в том числе из старых env."""
     replacements = _GROQ_REPLACEMENTS if provider == "groq" else {}
@@ -197,6 +218,18 @@ def ai_missing_hint(what: str, *, admin: bool, local_only: bool = False) -> str:
             "сообщите ему. Как только ИИ подключат, всё заработает само.")
 
 
+def cloudflare_credentials(raw: str, account_env: str = "") -> tuple[str, str]:
+    """(номер аккаунта, токен) Cloudflare из «аккаунт:токен» или токена и
+    отдельного номера. ЧИСТАЯ. Чего-то нет — пустые строки."""
+    raw = (raw or "").strip()
+    account = (account_env or "").strip()
+    if ":" in raw:
+        account, raw = (part.strip() for part in raw.split(":", 1))
+    if not account or not raw:
+        return "", ""
+    return account, raw
+
+
 def configured_providers() -> list[AiProvider]:
     """Return providers in configured failover order."""
     providers: dict[str, AiProvider] = {}
@@ -241,6 +274,9 @@ def configured_providers() -> list[AiProvider]:
                     [
                         os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
                         "openai/gpt-oss-20b",
+                        # У Groq дневной лимит у каждой модели свой: третья
+                        # модель — ещё один бесплатный дневной запас.
+                        "qwen/qwen3.8-27b",
                     ]
                 ),
             ),
@@ -265,6 +301,11 @@ def configured_providers() -> list[AiProvider]:
                         # gemini-1.5-flash Google снял (404 на каждый вызов):
                         # запасной — лёгкая модель того же поколения.
                         "gemini-2.0-flash-lite",
+                        # Бесплатный дневной лимит Gemini считается по модели:
+                        # каждая следующая — свой запас. Снятую модель шлюз
+                        # запоминает и больше не пробует (llm_gate.note_retired).
+                        "gemini-2.5-flash-lite",
+                        "gemini-2.5-flash",
                     ]
                 ),
             ),
@@ -272,13 +313,46 @@ def configured_providers() -> list[AiProvider]:
         if provider:
             providers["gemini"] = provider
 
+    # SambaNova — бесплатный уровень без карты, OpenAI-совместимый. Лимит на
+    # каждую модель свой (порядка 20 запросов в сутки), поэтому моделей несколько.
+    sambanova_key = _key("SAMBANOVA_API_KEY")
+    if sambanova_key:
+        provider = _provider(
+            name="sambanova",
+            api_key=sambanova_key,
+            base_url=_env("SAMBANOVA_BASE_URL", "https://api.sambanova.ai/v1"),
+            models=_csv_env("SAMBANOVA_MODELS",
+                            "Meta-Llama-3.3-70B-Instruct,DeepSeek-V3.1,gpt-oss-120b"),
+        )
+        if provider:
+            providers["sambanova"] = provider
+
+    # Cloudflare Workers AI — бесплатная дневная квота (10 000 «нейронов»).
+    # Адрес содержит номер аккаунта, поэтому ключ можно задать одной строкой
+    # «номер_аккаунта:токен» (так его и вставляют в мини-аппе), либо токен
+    # отдельно и номер в CLOUDFLARE_ACCOUNT_ID.
+    cf_account, cf_token = cloudflare_credentials(_key("CLOUDFLARE_AI_KEY"),
+                                                  _env("CLOUDFLARE_ACCOUNT_ID", ""))
+    if cf_account and cf_token:
+        provider = _provider(
+            name="cloudflare",
+            api_key=cf_token,
+            base_url=f"https://api.cloudflare.com/client/v4/accounts/{cf_account}/ai/v1",
+            models=_csv_env("CLOUDFLARE_MODELS",
+                            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        )
+        if provider:
+            providers["cloudflare"] = provider
+
     # Ollama — local/self-hosted LLM, no API key required.
     # Set OLLAMA_BASE_URL to your server, e.g. http://1.2.3.4:11434/v1
     ollama_url = os.getenv("OLLAMA_BASE_URL", "")
     if ollama_url:
         provider = _provider(
             name="ollama",
-            api_key="ollama",  # Ollama ignores the key; non-empty to pass validation
+            # Ollama ключ не проверяет; сервер llama.cpp (своя модель на
+            # Railway) — проверяет, его ключ задаётся в OLLAMA_API_KEY.
+            api_key=_env("OLLAMA_API_KEY", "").strip() or "ollama",
             base_url=ollama_url.rstrip("/"),
             models=_csv_env(
                 "OLLAMA_MODELS",
@@ -289,9 +363,9 @@ def configured_providers() -> list[AiProvider]:
             providers["ollama"] = provider
 
     default_order = (
-        "ollama,openai,openrouter,groq,gemini"
+        "ollama,openai,openrouter,groq,gemini,cloudflare,sambanova"
         if "ollama" in providers
-        else "openai,openrouter,groq,gemini"
+        else "openai,openrouter,groq,gemini,cloudflare,sambanova"
     )
     order = _csv_env("AI_PROVIDER_ORDER", default_order)
     ordered = [providers[name] for name in order if name in providers]

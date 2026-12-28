@@ -70,7 +70,7 @@
    "kind": "ai_call",
    "title": "ask_model",
    "call": "chat",
-   "task": "ai_gateway.TASK_ASSISTANT",
+   "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": ""
   },
@@ -398,6 +398,14 @@
    "kind": "ai_call",
    "title": "_ai_classify_with_providers",
    "call": "chat",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
+  "ai:services/va_image.py:decide_illustration": {
+   "kind": "ai_call",
+   "title": "decide_illustration",
+   "call": "complete",
    "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": ""
@@ -8173,6 +8181,12 @@
    "where": "js:_vaChannelHtml",
    "control": "select",
    "depth": 4
+  },
+  "control:vaRole@js:_vaInstallHtml": {
+   "kind": "control",
+   "where": "js:_vaInstallHtml",
+   "control": "select",
+   "depth": 5
   },
   "control:vaShare": {
    "kind": "control",
