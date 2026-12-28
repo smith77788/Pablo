@@ -392,6 +392,8 @@ GET /api/miniapp/instagram/sync
 GET /api/miniapp/instagram/templates
 GET /api/miniapp/instagram/threads
 GET /api/miniapp/integrations
+GET /api/miniapp/intents
+GET /api/miniapp/intents/{intent_id}
 GET /api/miniapp/invite/account/{acc_id}
 GET /api/miniapp/invite/advice
 GET /api/miniapp/invite/analytics
@@ -991,6 +993,8 @@ HEAD /api/miniapp/instagram/sync
 HEAD /api/miniapp/instagram/templates
 HEAD /api/miniapp/instagram/threads
 HEAD /api/miniapp/integrations
+HEAD /api/miniapp/intents
+HEAD /api/miniapp/intents/{intent_id}
 HEAD /api/miniapp/invite/account/{acc_id}
 HEAD /api/miniapp/invite/advice
 HEAD /api/miniapp/invite/analytics
@@ -1672,6 +1676,7 @@ POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
 POST /api/miniapp/intent/plan
+POST /api/miniapp/intents/{intent_id}/strategy
 POST /api/miniapp/invite/consent/campaign
 POST /api/miniapp/invite/consent/import
 POST /api/miniapp/invite/consent/import_bot

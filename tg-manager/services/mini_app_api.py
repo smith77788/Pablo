@@ -12086,6 +12086,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_monitor.setup_routes(app, pool)
     from services import mini_app_entity_follows
     mini_app_entity_follows.setup_routes(app, pool)
+    # История целей навигатора: цели из бота, статусы и сравнение стратегий.
+    from services import mini_app_intents
+    mini_app_intents.setup_routes(app, pool)
     # Бизнес-бот аккаунта: кого видит бот и «Отключить» (services/mini_app_business_bot).
     from services import mini_app_business_bot
     mini_app_business_bot.setup_routes(app, pool)

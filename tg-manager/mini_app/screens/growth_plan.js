@@ -13,6 +13,8 @@ async function gpLoad() {
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   gpCloseNew();
+  const ipo = document.getElementById('intentPlanOut');
+  if (ipo && !ipo.innerHTML) ipo.innerHTML = IH_BTN;
   try {
     GP.data = await api('/api/miniapp/growth/goals');
   } catch (e) {
@@ -392,7 +394,14 @@ async function buildIntentPlan() {
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }
-  out.innerHTML = h + '</div>';
+  out.innerHTML = h + '</div>' + IH_BTN;
+}
+
+// История целей навигатора (цели из бота, статусы, сравнение стратегий).
+const IH_BTN = '<button class="btn btn-o" style="width:100%;margin-top:7px" onclick="openIntentHistory()">📜 История целей</button>';
+async function openIntentHistory() {
+  try { (await import('/miniapp/intent_history.js')).openIntentHistory(); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть историю')); }
 }
 
 // Карточка «Ресурсы в экосистеме» открытой цели. Жила в монолите, хотя
