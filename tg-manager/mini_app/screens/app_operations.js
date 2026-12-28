@@ -1606,7 +1606,15 @@ function openTplModal() {
   document.getElementById('tplBtn').disabled=false;
   document.getElementById('tplMbg').classList.add('show');
   if (typeof tplRenderVarsBar === 'function') tplRenderVarsBar();
+  tplAiChip();
   tg.HapticFeedback?.impactOccurred('medium');
+}
+
+// Кнопка «✨ Написать с ИИ» под полем текста (index.html только худеет).
+function tplAiChip() {
+  const pv = document.getElementById('tplPreview');
+  if (!pv || document.getElementById('tplAiBtn')) return;
+  pv.insertAdjacentHTML('afterend', '<span class="chip" style="margin-top:6px" id="tplAiBtn" onclick="tplAiDraft()">✨ Написать с ИИ</span>');
 }
 
 function closeTplModal() { document.getElementById('tplMbg').classList.remove('show'); }
