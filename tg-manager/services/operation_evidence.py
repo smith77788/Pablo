@@ -80,12 +80,34 @@ def audit_csv(entries: list[dict], total: int | None = None) -> bytes:
     return buf.getvalue().encode("utf-8-sig")
 
 
-async def audit_page(pool, owner_id, limit, offset, query, verdict):
-    rows = await pool.fetch("""
+# Сколько суток журнала показывать. Уборка держит строки завершённых
+# операций 30 суток (db_maintenance._prune_operation_log), а экран брал только
+# неделю: две недели назад операция в базе ЕСТЬ, а на экране её нет — и
+# владелец думает, что журнал стёрся.
+AUDIT_WINDOWS = (7, 30)
+AUDIT_DAYS = 7
+
+
+def audit_days(raw) -> int:
+    """Окно журнала из запроса. ЧИСТАЯ. Чужое число — умолчание, а не отказ.
+
+    Подставляется прямо в текст запроса, поэтому наружу отсюда выходит только
+    одно из разрешённых чисел, а не то, что прислал клиент.
+    """
+    try:
+        days = int(raw)
+    except (TypeError, ValueError):
+        return AUDIT_DAYS
+    return days if days in AUDIT_WINDOWS else AUDIT_DAYS
+
+
+async def audit_page(pool, owner_id, limit, offset, query, verdict, days: int = AUDIT_DAYS):
+    days = audit_days(days)
+    rows = await pool.fetch(f"""
         WITH matching AS MATERIALIZED (
             SELECT ol.id, ol.created_at
             FROM operation_log ol JOIN operation_queue oq ON oq.id=ol.op_id
-            WHERE oq.owner_id=$1 AND ol.created_at > now() - interval '7 days'
+            WHERE oq.owner_id=$1 AND ol.created_at > now() - interval '{days} days'
               AND ($4='' OR strpos(lower(concat_ws(' ', ol.target, oq.label, oq.op_type, ol.message)), lower($4))>0)
               AND ($5::text[] IS NULL OR lower(ol.status)=ANY($5))
         ), page AS (

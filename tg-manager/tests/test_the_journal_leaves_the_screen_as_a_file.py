@@ -47,7 +47,7 @@ def test_ручка_берёт_тот_же_отбор_и_свой_потолок
     src = api_function("audit_csv_file")
     assert 'request.query.get("q")' in src and 'request.query.get("verdict", "")' in src
     assert "verdict not in VERDICTS" in src, "чужой исход — ошибка запроса, а не пустой файл"
-    assert "audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict)" in src, \
+    assert "audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict," in src, \
         "потолок назван здесь, а не спрятан в чужой подписи"
     assert "audit_csv(entries, total)" in src, "итог рядом — чтобы сказать об обрезке"
     assert 'log.exception("audit_csv uid=%s", uid)' in src, "пятисотка не молчит"
