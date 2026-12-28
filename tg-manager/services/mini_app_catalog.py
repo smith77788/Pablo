@@ -72,6 +72,17 @@ _COUNTERS: tuple[tuple[str, str], ...] = (
                            ) AS broken,
                            COUNT(*) FILTER (WHERE status IN ('open','check')) AS waiting
                       FROM crm_promises WHERE owner_id=$1"""),
+    # Здоровье флота: потерянные, в спамблоке и на паузе. Условия ДОСЛОВНО те
+    # же, что у экрана «Здоровье» (health_overview): плитка, говорящая одно, а
+    # экран другое, хуже плитки, которая молчит. «Потеряно» — бан, деактивация
+    # и протухшая сессия: из всех трёх аккаунт в работу сам не вернётся.
+    ("health", """SELECT COUNT(*) AS total,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')
+                                           IN ('banned','deactivated','session_expired')) AS dead,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') = 'spamblock') AS spamblock,
+                          COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL
+                                             AND cooldown_until > now()) AS cooling
+                     FROM tg_accounts WHERE owner_id=$1"""),
 )
 
 
