@@ -8,6 +8,8 @@
 
 let _PR_WHO = '';   // '', 'us' или 'client' — чей срез показан
 let _PR_DUE = false; // только срок на сегодня
+let _PR_OFF = 0;     // сдвиг страницы обещаний
+let _WSH_OFF = 0;    // сдвиг страницы желаний
 let _PR_TAB = 'promises';   // 'promises' или 'wishes' — что показываем
 let _WSH_WAITING = false;   // только те, кто сам просил сообщить
 
@@ -62,13 +64,44 @@ async function promiseSet(id, status) {
   return loadPromises();
 }
 
-async function promisesToday() {
+// Листалка на оба списка: раньше хвост за пятидесятой строкой было не
+// достать вовсе — владелец с двумя сотнями обещаний видел только начало.
+// Страница, а не «догрузить», потому что срочное стоит в начале списка: к
+// нему и надо возвращаться, а не прокручивать всё заново.
+function _prPager(d, fn) {
+  const off = Number(d.offset) || 0;
+  const n = (d.items || []).length;
+  if (!off && !d.more) return '';
+  const back = off > 0
+    ? '<button class="btn btn-s" onclick="' + fn + '(' + Math.max(0, off - Number(d.show || 50)) + ')">← Назад</button> '
+    : '';
+  const fwd = d.more
+    ? '<button class="btn btn-s" onclick="' + fn + '(' + Number(d.next_offset) + ')">Ещё ' + num(d.show) + ' →</button>'
+    : '';
+  return '<div style="padding:8px 16px;color:var(--hint);font-size:var(--fs-sm)">'
+    + 'Показаны ' + num(off + 1) + '–' + num(off + n)
+    + (d.more ? '' : ' — это конец списка') + '<div style="margin-top:6px">' + back + fwd + '</div></div>';
+}
+
+function promisesPage(off) {
+  _PR_OFF = Math.max(0, Number(off) || 0);
+  return loadPromises();
+}
+
+function wishesPage(off) {
+  _WSH_OFF = Math.max(0, Number(off) || 0);
+  return loadWishes();
+}
+
+function promisesToday() {
   _PR_DUE = !_PR_DUE;
+  _PR_OFF = 0;   // другой отбор — другой список, со своего начала
   return loadPromises();
 }
 
 function promisesWho(who) {
   _PR_WHO = (_PR_WHO === who) ? '' : who;
+  _PR_OFF = 0;
   return loadPromises();
 }
 
@@ -80,6 +113,8 @@ async function openPromises(tab) {
   _PR_TAB = (tab === 'wishes' || tab === 'waiting') ? 'wishes' : 'promises';
   _WSH_WAITING = (tab === 'waiting');
   _PR_DUE = (tab === 'today');
+  _PR_OFF = 0;
+  _WSH_OFF = 0;
   await (_PR_TAB === 'wishes' ? loadWishes() : loadPromises());
 }
 
@@ -97,6 +132,8 @@ function _prTabs() {
 
 function promisesTab(tab) {
   _PR_TAB = (tab === 'wishes') ? 'wishes' : 'promises';
+  _PR_OFF = 0;
+  _WSH_OFF = 0;
   return (_PR_TAB === 'wishes') ? loadWishes() : loadPromises();
 }
 
@@ -155,6 +192,7 @@ function wishesCsv() {
 
 async function wishesWaiting(on) {
   _WSH_WAITING = !!on;
+  _WSH_OFF = 0;
   return loadWishes();
 }
 
@@ -163,7 +201,8 @@ async function loadWishes() {
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/wishes?waiting=' + (_WSH_WAITING ? '1' : '0'));
+    const d = await api('/api/miniapp/wishes?waiting=' + (_WSH_WAITING ? '1' : '0')
+      + '&offset=' + _WSH_OFF);
     const items = d.items || [];
     const chips = _prTabs() + '<div style="padding:0 16px 8px">'
       + '<span class="chip' + (_WSH_WAITING ? '' : ' on') + '" role="button" tabindex="0" '
@@ -199,10 +238,7 @@ async function loadWishes() {
           }).join('; ')
         + '</div>'
       : '';
-    const tail = d.more
-      ? '<div style="padding:8px 16px;color:var(--hint);font-size:var(--fs-sm)">Показаны первые '
-        + num(d.show) + ' — закройте лишние, и список станет короче.</div>'
-      : '';
+    const tail = _prPager(d, 'wishesPage');
     box.innerHTML = chips + buy + top
       + items.map(function (w) { return _wshRow(w); }).join('')
       + tail;
@@ -221,7 +257,8 @@ async function loadPromises() {
     // храповиком tests/test_a_sent_filter_is_a_read_filter.py. Пустое значение
     // ручка понимает как «без среза».
     const d = await api('/api/miniapp/promises?who=' + encodeURIComponent(_PR_WHO)
-      + '&due=' + (_PR_DUE ? 'today' : 'all'));
+      + '&due=' + (_PR_DUE ? 'today' : 'all')
+      + '&offset=' + _PR_OFF);
     const items = d.items || [];
     const chips = _prTabs() + '<div style="padding:0 16px 8px">'
       + _prWhoChip('us', '🫱 Наши', _PR_WHO === 'us') + ' '
@@ -249,10 +286,7 @@ async function loadPromises() {
         + '🔥 Просрочено: ' + num(d.broken) + (d.broken_ours ? ', из них наших ' + num(d.broken_ours) : '')
         + '. Клиенту отсюда ничего не уходит: напомнить или снять обещание можете только вы.</div>'
       : '';
-    const tail = d.more
-      ? '<div style="padding:8px 16px;color:var(--hint);font-size:var(--fs-sm)">Показаны первые '
-        + num(d.show) + ' — закройте лишние, и список станет короче.</div>'
-      : '';
+    const tail = _prPager(d, 'promisesPage');
     box.innerHTML = chips + head
       + items.map(function (p) { return _prRow(p); }).join('')
       + tail;
