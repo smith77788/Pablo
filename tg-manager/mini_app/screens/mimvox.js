@@ -45,7 +45,7 @@ function createMimvoxCore() {
       '<div class="hdr-title">Озвучка Mimvox</div><button class="back" onclick="openMimvox()" aria-label="Проверить подключение">⟳</button></div>' +
       '<div class="sb" style="padding:12px 16px;overflow-wrap:anywhere;min-width:0">' +
       '<div class="ui-block" style="margin:0 0 12px"><p>Озвучьте текст своим голосом или голосом, на использование которого получено разрешение. Аудио можно прослушать и скачать. Сообщения и публикации автоматически не отправляются.</p>' +
-      '<p class="hint">Текст передаётся настроенному серверу Mimvox. Голоса и модели хранятся на нём.</p></div>' +
+      '<p class="hint">Озвучка доступна только при подтверждённой локальной обработке. Внешняя передача текста запрещена.</p></div>' +
       '<div id="mimvoxConnection" role="status" aria-live="polite"></div>' +
       '<form id="mimvoxForm" class="field" hidden oninput="mimvoxInvalidate()" onchange="mimvoxInvalidate()" onsubmit="event.preventDefault();mimvoxGenerate()">' +
       '<label for="mimvoxText">Текст для озвучки</label><textarea id="mimvoxText" rows="7" maxlength="4096" style="width:100%;box-sizing:border-box" placeholder="Введите текст или откройте озвучку из редактора"></textarea>' +
@@ -80,6 +80,7 @@ function createMimvoxCore() {
       if (current !== revision || !visible()) return;
       settings = data;
       byId('mimvoxConnection').textContent = data.message || (data.ready ? 'Сервер готов к озвучке.' : 'Сервер пока не готов.');
+      if (data.privacy_blocked) return;
       if (!data.configured || !data.enabled) {
         byId('mimvoxConnection').textContent += ' Администратор должен настроить адрес сервера, токен и доступ к голосам в конфигурации Infragram, затем включить интеграцию.';
         return;
