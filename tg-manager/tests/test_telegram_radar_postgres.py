@@ -111,6 +111,16 @@ def pool():
 @pytest.fixture(autouse=True)
 def _admins(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", str(ADMIN))
+    # Получателей черновика берёт platform_alert_recipients: ADMIN_IDS ПЛЮС
+    # живые сессии админки из таблицы. База тестовая общая, и сессия, которую
+    # оставил после себя сосед по шарду, добавляла второго получателя: здесь
+    # падало «черновик ушёл один раз», хотя ушёл он правильно — обоим админам.
+    # Тест про дубли, а не про состав админов, поэтому состав закрепляем.
+    async def _only_admin(_pool):
+        return {ADMIN}
+
+    import bot.utils.subscription as _subs
+    monkeypatch.setattr(_subs, "platform_alert_recipients", _only_admin)
 
 
 class FakeBot:
