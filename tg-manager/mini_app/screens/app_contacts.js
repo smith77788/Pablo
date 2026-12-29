@@ -822,6 +822,33 @@ async function submitContactWrite() {
 // Правка правила переиспользует форму добавления: раньше опечатку во фразе
 // чинили удалением и пересозданием — вместе со счётчиком срабатываний и
 // журналом, то есть теряя ровно ту историю, по которой правило и настраивают.
+async function loadIntentRules() {
+  const box = document.getElementById('intentRules');
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/uch/intent/rules');
+    const rules = d.rules || [];
+    CUR_INTENT_RULES = rules;   // правка берёт правило отсюда, а не из атрибута
+    document.getElementById('intentSeedBox').style.display = rules.length ? 'none' : 'block';
+    if (!rules.length) { box.innerHTML = empty('🎯','Правил пока нет','Добавьте своё или включите рекомендованные'); return; }
+    box.innerHTML = rules.map(r=>{
+      const act = [r.stage?('→ '+(INTENT_STAGE_LABELS[r.stage]||r.stage)):'', r.tag?('🏷 '+esc(r.tag)):''].filter(Boolean).join(' · ');
+      return `<div class="li" style="opacity:${r.is_active?'1':'.5'}">
+        <div class="li-body">
+          <div class="li-name">«${esc(r.phrase)}» ${r.notify?'🔔':''}</div>
+          <div class="li-sub">${act||'— без действия —'} · сработ.: ${r.hits||0}</div>
+        </div>
+        <div class="li-right" style="display:flex;gap:8px;align-items:center">
+          ${r.hits ? `<span class="icon-tap" style="font-size:var(--fs-lg)" onclick="openIntentHits(${r.id})" title="Показать, на что сработало" role="button" tabindex="0" aria-label="Показать, на что сработало">📜</span>` : ''}
+          <span class="icon-tap" style="font-size:var(--fs-lg)" onclick="editIntentRule(${r.id})" title="Изменить" role="button" tabindex="0" aria-label="Изменить">✏️</span>
+          <span class="icon-tap" style="font-size:var(--fs-lg)" onclick="toggleIntentRule(${r.id})" title="Вкл/выкл" role="button" tabindex="0" aria-label="Включить или выключить">${r.is_active?'⏸':'▶️'}</span>
+          <span class="icon-tap" style="font-size:var(--fs-lg);color:var(--red)" onclick="deleteIntentRule(${r.id}, this)" title="Удалить" role="button" tabindex="0" aria-label="Удалить">🗑</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch(e){ box.innerHTML = errHtml(errRu(e),'loadIntentRules()'); }
+}
+
 function editIntentRule(id) {
   const r = (CUR_INTENT_RULES||[]).find(x=>String(x.id)===String(id));
   if (!r) { toast('⚠️ Правило не найдено — обновите экран'); return; }
