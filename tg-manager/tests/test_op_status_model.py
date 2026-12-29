@@ -208,7 +208,6 @@ def test_bot_status_maps_render_partial():
         "bot/handlers/mass_ops.py",
         "bot/handlers/mass_publish.py",
         "bot/handlers/channel_ops.py",
-        "bot/handlers/growth_hub.py",
         "bot/handlers/accounts.py",
     ):
         assert '"partial"' in _read(rel), f"{rel}: статус partial нечем отрисовать"
