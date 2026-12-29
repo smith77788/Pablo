@@ -569,9 +569,10 @@ async function dkAnalytics(days) {
       (a.stuck_total > a.stuck.length ? '<div class="field-note">Показаны ' + num(a.stuck.length) + ' из ' + num(a.stuck_total) + '</div>' : '') +
       '</div>';
   }
-  // Динамика, потери по стадиям, источники и брошенные сделки — dkInsights ниже
-  h += '<div id="dkIns"></div>';
+  // Разбор причин проигрыша и ниже — динамика, потери по стадиям, источники.
+  h += '<div id="dkLossBox"></div><div id="dkIns"></div>';
   box.innerHTML = h;
+  dkLossBreakdown(_DK_AN_DAYS);
   dkInsights(_DK_AN_DAYS);
 }
 
@@ -729,6 +730,9 @@ async function dkMove(cid, stage) {
     await api('/api/miniapp/uch/contacts/' + cid + '/crm', {method: 'POST', body: JSON.stringify({stage: stage})});
     try { tg.HapticFeedback?.notificationOccurred(stage === 'lost' ? 'warning' : 'success'); } catch (_) {}
     toast((stage === 'won' ? '🎉 ' : '✅ ') + card.name + ' → ' + to.label);
+    // Вопрос о причине — только после удавшегося перевода: иначе он спросил бы
+    // о проигрыше, которого нет.
+    if (stage === 'lost') _dkAskLoss('contact', cid, card.name);
   } catch (e) {
     card.stage = prevStage;
     shift(to, from);
@@ -775,6 +779,102 @@ function _dkRemindHtml(id, d) {
     (d.next_reminder_at ? '<button class="btn btn-s" style="width:100%;margin-top:6px" ' +
       'onclick="dkDropRemind(' + id + ')">Снять напоминание</button>' : '') +
   '</div>';
+}
+
+// Разбор причин за тот же период, что и аналитика. Отдельным запросом: доска
+// не должна ждать его, а пустой разбор — честно говорить, что причин пока нет.
+async function dkLossBreakdown(days) {
+  const box = document.getElementById('dkLossBox');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/crm/loss_reasons?days=' + Number(days || 90));
+  } catch (e) {
+    box.innerHTML = '<div class="field-note" style="padding:0 16px 8px">' +
+      'Разбор причин не загрузился: ' + esc(errRu(e, 'попробуйте обновить')) + '</div>';
+    return;
+  }
+  if (!d || !d.lost_total) {
+    box.innerHTML = '<div class="sec-hdr" style="padding:4px 16px">😔 Почему проигрываем</div>' +
+      '<div class="field-note" style="padding:0 16px 8px">За период проигранных сделок нет.</div>';
+    return;
+  }
+  const top = (d.items || [])[0] || {};
+  box.innerHTML = '<div class="sec-hdr" style="padding:4px 16px">😔 Почему проигрываем</div>' +
+    '<div style="padding:0 16px 8px">' +
+    (d.items || []).map(function (it) {
+      const pct = d.lost_total ? Math.round(100 * it.count / d.lost_total) : 0;
+      const label = it.reason ? it.reason : (it.label || 'Причина не указана');
+      return '<div class="li" style="margin-bottom:6px;display:block">' +
+        '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md);font-weight:600">' +
+          '<span' + (it.reason ? '' : ' style="color:var(--hint)"') + '>' + esc(label) + '</span>' +
+          '<span>' + num(it.count) + '</span></div>' +
+        '<div style="height:6px;background:var(--bg-input);border-radius:3px;margin:5px 0">' +
+          '<div style="height:6px;width:' + pct + '%;background:var(--orange);border-radius:3px"></div></div>' +
+        '</div>';
+    }).join('') +
+    '<div class="field-note" style="padding-top:4px">Причину указали ' + num(d.named || 0) +
+      ' из ' + num(d.lost_total) + ' проигранных' +
+      (top.reason ? '. Чаще всего — «' + esc(top.reason) + '»' : '') + '.</div>' +
+    '</div>';
+}
+
+// ── Почему проиграли ──────────────────────────────────────────────────────────
+// Сделку закрывали одним движением, и доска говорила «3 из 10» — а почему ушли
+// семеро, не знал никто. Спрашиваем ПОСЛЕ перевода: вопрос не должен держать
+// карточку, а отказ отвечать — возвращать её назад. Причина необязательна,
+// «не указана» честно считается отдельной строкой разбора.
+var _DK_LOSS_PRESETS = ['Дорого', 'Выбрали другого', 'Не сейчас',
+                        'Перестал отвечать', 'Не наш клиент'];
+
+function _dkAskLoss(kind, key, name) {
+  const t = document.getElementById('dkCardTitle');
+  const b = document.getElementById('dkCardBody');
+  if (!t || !b) return;
+  t.textContent = '😔 Почему проиграли?';
+  b.innerHTML =
+    '<div style="font-size:var(--fs-md);margin:0 0 8px">' + esc(name || 'Сделка') +
+      ' → Проиграно.</div>' +
+    '<div class="preset-row" style="margin-bottom:6px">' +
+      _DK_LOSS_PRESETS.map(function (r) {
+        return '<span class="chip" role="button" tabindex="0" onclick="dkPickLoss(this)">' +
+          esc(r) + '</span>';
+      }).join(' ') +
+    '</div>' +
+    '<input id="dkLossWhy" class="inp" type="text" maxlength="120" style="width:100%" ' +
+      'placeholder="Или своими словами">' +
+    '<button class="btn btn-s" style="width:100%;margin-top:8px" ' +
+      'onclick="dkSaveLoss(\'' + esc(kind) + '\',\'' + esc(String(key)) + '\')">Сохранить причину</button>' +
+    '<button class="btn btn-s btn-ghost" style="width:100%;margin-top:6px" ' +
+      'onclick="closeModal(\'mo-dk-card\')">Пропустить</button>' +
+    '<div class="field-note" style="padding-top:6px">Причина нужна не для отчёта: ' +
+      '«дорого» лечится рассрочкой, «выбрали другого» — сравнением, ' +
+      '«не сейчас» — возвратом через месяц. Это три разных решения.</div>';
+  showModal('mo-dk-card');
+  const el = document.getElementById('dkLossWhy');
+  if (el) el.focus();
+}
+
+function dkPickLoss(chip) {
+  const el = document.getElementById('dkLossWhy');
+  if (el && chip) { el.value = chip.textContent.trim(); el.focus(); }
+}
+
+async function dkSaveLoss(kind, key) {
+  const why = ((document.getElementById('dkLossWhy') || {}).value || '').trim();
+  if (!why) { toast('⚠️ Напишите причину или пропустите вопрос'); return; }
+  const url = kind === 'deal'
+    ? '/api/miniapp/crm/deal/' + Number(key) + '/lost_reason'
+    : '/api/miniapp/uch/contacts/' + encodeURIComponent(key) + '/crm/lost_reason';
+  try {
+    await api(url, {method: 'PUT', body: JSON.stringify({reason: why})});
+    toast('✅ Причина сохранена');
+    closeModal('mo-dk-card');
+  } catch (e) {
+    // Окно остаётся открытым: причина не сохранена, и это должно быть видно
+    // там же, где её писали.
+    toast('⚠️ ' + errRu(e, 'Причина не сохранилась'));
+  }
 }
 
 function dkRemindIn(days) {
@@ -916,6 +1016,7 @@ async function dkMoveDeal(id, stage) {
     await api('/api/miniapp/crm/deal/' + id + '/stage', {method: 'PUT', body: JSON.stringify({stage: stage})});
     try { tg.HapticFeedback?.notificationOccurred(stage === 'lost' ? 'warning' : 'success'); } catch (_) {}
     toast((stage === 'won' ? '🎉 ' : '✅ ') + deal.title + ' → ' + to.label);
+    if (stage === 'lost') _dkAskLoss('deal', id, deal.title);
   } catch (e) {
     deal.stage = prevStage;
     shift(to, from);
