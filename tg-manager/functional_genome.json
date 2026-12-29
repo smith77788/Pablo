@@ -410,6 +410,14 @@
    "dead": false,
    "why": ""
   },
+  "ai:services/telegram_radar_editor.py:_default_complete": {
+   "kind": "ai_call",
+   "title": "_default_complete",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
   "ai:services/template_ai.py:generate": {
    "kind": "ai_call",
    "title": "generate",
@@ -749,6 +757,10 @@
   "bot_cmd:/queue": {
    "kind": "bot_command",
    "title": "/queue"
+  },
+  "bot_cmd:/radar": {
+   "kind": "bot_command",
+   "title": "/radar"
   },
   "bot_cmd:/ranking": {
    "kind": "bot_command",
@@ -9056,7 +9068,6 @@
     "/api/miniapp/subscription",
     "/api/miniapp/templates",
     "/api/miniapp/uch/crm/pipeline",
-    "/api/miniapp/uch/intent/rules",
     "/api/miniapp/uch/spotlight",
     "/api/miniapp/url_ticket",
     "/api/miniapp/vault/analytics",
