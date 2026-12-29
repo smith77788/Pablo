@@ -303,6 +303,20 @@ async def _log_event(pool, acc_id: int, owner_id, step: str,
         log.debug("rehab: шаг истории не записан acc=%s step=%s", acc_id, step)
 
 
+async def _release_text(pool, owner_id, at) -> str:
+    """Дата снятия спам-блока для истории — в поясе владельца.
+
+    История хранит готовую строку, а экран показывает её как есть: «12:00 UTC»
+    владелец в Киеве читал как полдень, хотя блок снимался в 14:00 по его часам.
+    Если пояс не прочитался, остаётся UTC с пометкой, чтобы время не врало."""
+    from services import owner_time
+    try:
+        zone = await owner_time.owner_zone(pool, int(owner_id or 0))
+        return owner_time.fmt_local(at, zone)
+    except Exception:
+        return at.strftime("%d.%m.%Y %H:%M UTC")
+
+
 async def history(pool, owner_id: int, acc_id: int, limit: int = 100) -> list[dict]:
     """История восстановления одного аккаунта, новые сверху."""
     rows = await pool.fetch(
@@ -623,7 +637,7 @@ async def _process(pool, r: dict) -> None:
         await _log_event(pool, acc_id, owner_id, "appeal", st or "")
         if rel:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             rel.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _release_text(pool, owner_id, rel))
         return
 
     if phase == "warming":
@@ -699,7 +713,7 @@ async def _process(pool, r: dict) -> None:
             kind = "temp"
             if not release_at or rel != release_at:
                 await _log_event(pool, acc_id, owner_id, "release_date", "",
-                                 rel.strftime("%d.%m.%Y %H:%M UTC"))
+                                 await _release_text(pool, owner_id, rel))
         rel_eff = rel or release_at
         await _log_event(pool, acc_id, owner_id, "recheck",
                          status if status != "spamblock" else (kind or "spamblock"))
@@ -1135,7 +1149,7 @@ async def record_manual_appeal(pool, owner_id: int, acc_id: int, status: str,
         await _log_event(pool, acc_id, owner_id, "manual_appeal", status)
         if release_at is not None:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             release_at.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _release_text(pool, owner_id, release_at))
     except Exception as e:
         log.warning("rehab: ручная аппеляция acc=%s не учтена: %s", acc_id, e)
 
