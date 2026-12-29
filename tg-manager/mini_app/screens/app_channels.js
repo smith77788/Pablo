@@ -1092,6 +1092,13 @@ function funTimeNote() {
     + `</div>`;
 }
 
+// Счётчик запросов лежит в переменной модуля, а НЕ на самой функции:
+// `updateBcastTime._t` — ссылка-значение, и из-за неё ленивая нарезка держала
+// всю функцию в странице первого открытия (services/miniapp_lazy.py,
+// tests/test_miniapp_lazy.py). Семьсот с лишним байт на каждом открытии
+// мини-аппа — дорогая цена за место хранения одного числа.
+let _BCAST_TIME_N = 0;
+
 async function updateBcastTime() {
   // Рассылка в 23:00 по владельцу — это ночь получателя, и человек
   // просыпается от неё с мыслью отписаться. Время получателей знаем по часам
@@ -1103,12 +1110,12 @@ async function updateBcastTime() {
   if (!note || !opt) return;
   note.textContent = ''; opt.hidden = true; opt.value = '';
   if (!botId) return;
-  const token = (updateBcastTime._t = (updateBcastTime._t||0)+1);
+  const token = (_BCAST_TIME_N = (_BCAST_TIME_N || 0) + 1);
   let d;
   try {
     d = await api('/api/miniapp/broadcast/best_time?bot_id='+encodeURIComponent(botId));
   } catch(e) { note.textContent = 'Время аудитории посчитать не вышло: ' + errRu(e); return; }
-  if (token !== updateBcastTime._t) return;   // устаревший ответ — бота уже сменили
+  if (token !== _BCAST_TIME_N) return;   // устаревший ответ — бота уже сменили
   const known = Number(d.known||0);
   if (!known) {
     note.textContent = 'Время получателей ещё набирается: нужно около дюжины сообщений от человека.';
