@@ -2142,14 +2142,13 @@ function autoregProFilter(filter, el) {
 // решателем, который потом отдаст цели запуску (/api/miniapp/targets/resolve).
 // Разойтись числу в подтверждении и числу в операции негде.
 
-let _TS_ECOS = null;
-
+// Без кэша на уровне модуля: в модуле живут только функции (код вне функции
+// исполнился бы при загрузке), а свежий список заодно видит только что
+// созданную экосистему.
 async function targetScopeEcosystems() {
-  if (_TS_ECOS) return _TS_ECOS;
   const d = await api('/api/miniapp/ecosystems?limit=100');
-  _TS_ECOS = (d.ecosystems || []).map(e => ({id: Number(e.id), name: e.name || ('Экосистема #' + e.id)}))
+  return (d.ecosystems || []).map(e => ({id: Number(e.id), name: e.name || ('Экосистема #' + e.id)}))
     .filter(e => Number.isSafeInteger(e.id) && e.id > 0);
-  return _TS_ECOS;
 }
 
 // Сколько целей возьмёт выбор: {count, sample} или null, если узнать не вышло.
