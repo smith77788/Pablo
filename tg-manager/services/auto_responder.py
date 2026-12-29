@@ -1617,6 +1617,10 @@ async def _process_bot(
 
             # Track user activity — первый ли это контакт и когда писал до этого.
             is_new_user, _prev_seen = await db.record_user_activity(pool, bot_id, chat_id)
+            # Час этого сообщения: по гистограмме часов узнаём часовой пояс
+            # человека (services/subscriber_hours) и не пишем ему в его ночь.
+            from services import subscriber_hours as _sub_hours
+            await _sub_hours.note(pool, bot_id, chat_id)
 
             # Notify bot owner about new user
             if is_new_user:

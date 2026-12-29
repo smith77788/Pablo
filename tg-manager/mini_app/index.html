@@ -14021,7 +14021,7 @@ let _chCardSeq = 0;
 const BCAST_PAGE = 30;
 let BCAST_ROWS = [], BCAST_TOTAL = 0, BCAST_COUNTS = {}, BCAST_FILTER = '', BCAST_LOADING = false;
 let PAY_ROWS = [], PAY_PAGE = null;   // история оплат: страницы и конверт
-let FUN_ROWS = [], FUN_PAGE = null;   // воронки: страницы и конверт
+let FUN_ROWS = [], FUN_PAGE = null, FUN_HOURS = null;   // воронки: страницы, конверт, охват по времени
 let ECO_ROWS = [], ECO_PAGE = null;   // экосистемы: страницы и конверт
 let EXP_ROWS = [], EXP_PAGE = null;   // эксперименты: страницы и конверт
 let SCH_ROWS = [], SCH_PAGE = null;   // расписание бота: страницы и конверт
@@ -14045,11 +14045,25 @@ function renderCmps(items) {
   }).join('');
 }
 
+function funTimeNote() {
+  // Чьё время мы знаем по его же сообщениям (services/subscriber_hours).
+  // Молчать о неизвестных нельзя: владелец решил бы, что ночью не пишем
+  // никому, а им шлём по языку клиента — для Владивостока это промах на 7 ч.
+  const h = FUN_HOURS;
+  if (!h || !h.seen) return '';
+  const known = Number(h.known||0), seen = Number(h.seen||0);
+  const unknown = Math.max(0, seen - known);
+  if (!known) return `<div class="hint" style="margin:0 0 8px">🕰 Время получателей пока набирается: пишем по языку клиента. Нужно около дюжины сообщений от человека.</div>`;
+  return `<div class="hint" style="margin:0 0 8px">🕰 Пишем по времени получателя: узнали у ${num(known)} из ${num(seen)}`
+    + (unknown ? ` · остальным ${num(unknown)} — по языку клиента, пока не написали достаточно` : '')
+    + `</div>`;
+}
+
 function renderFuns() {
   const el = document.getElementById('funList');
   if (!el) return;
-  if (!FUN_ROWS.length) { el.innerHTML=empty('🔄','Нет воронок'); return; }
-  el.innerHTML = FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
+  if (!FUN_ROWS.length) { el.innerHTML=funTimeNote()+empty('🔄','Нет воронок'); return; }
+  el.innerHTML = funTimeNote() + FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
     <div class="ava ava-orange">🔄</div>
     <div class="li-body">
       <div class="li-name">${esc(f.name||'Воронка')}</div>

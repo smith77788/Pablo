@@ -984,6 +984,7 @@ async function loadBroadcasts() {
     renderCmps(cd.campaigns||[]);
     FUN_ROWS = fd.funnels||[];
     FUN_PAGE = fd.page||null;
+    FUN_HOURS = fd.recipient_time||null;
     renderFuns();
   } catch(e) {
     txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
