@@ -315,6 +315,35 @@ async def night_of_cards(pool, owner_id: int, rows, cards) -> None:
             card["night"] = bool(night[tg])
 
 
+async def quiet_of_cards(pool, owner_id: int, rows, cards) -> None:
+    """Проставить карточкам «просил не писать». Меняет cards на месте.
+
+    Реестр отказов (services/contact_opt_out) обходят рассылки и приглашения,
+    но кнопка «Написать» стоит прямо на карточке и ни о чём не знала: оператор
+    писал руками тому, кто просил этого не делать. Запрета здесь нет — бывает,
+    что человек сам вернулся, — но экран обязан сказать.
+
+    Сбой чтения реестра доску не роняет: ключа просто нет.
+    """
+    ids = [int(dict(r).get("telegram_user_id") or 0) for r in (rows or ())]
+    ids = [i for i in ids if i > 0]
+    if not ids or not cards:
+        return
+    try:
+        from services import contact_opt_out
+        quiet = await contact_opt_out.load_opted_out(pool, owner_id, strict=True)
+    except Exception:
+        log.warning("deals_board: реестр «не писать» не прочитан", exc_info=True)
+        return
+    if not quiet:
+        return
+    keys = {contact_opt_out.compare_key(x) for x in quiet}
+    for row, card in zip(rows, cards):
+        tg = int(dict(row).get("telegram_user_id") or 0)
+        if tg and contact_opt_out.compare_key(str(tg)) in keys:
+            card["quiet"] = True
+
+
 async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "RUB",
                      stale_only: bool = False, needle: str = "",
                      due_only: bool = False) -> dict:
@@ -386,6 +415,7 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     # Ночь у клиента — только по карточкам СТРАНИЦЫ: контактов у владельца
     # десятки тысяч, на доску уходит по странице на колонку.
     await night_of_cards(pool, owner_id, page_rows, page_cards)
+    await quiet_of_cards(pool, owner_id, page_rows, page_cards)
     for r, card in zip(page_rows, page_cards):
         by_stage.setdefault(r["stage"], []).append(card)
     stages = list(summary.get("stages", []))
@@ -558,6 +588,7 @@ async def load_column(pool, owner_id: int, stage: str, limit: int, offset: int,
     )
     cards = [card_payload(r) for r in rows]
     await night_of_cards(pool, owner_id, rows, cards)
+    await quiet_of_cards(pool, owner_id, rows, cards)
     return {
         "stage": stage,
         "cards": cards,
