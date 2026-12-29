@@ -449,6 +449,13 @@ class VaCb(CallbackData, prefix="va"):
     r: str = ""  # why: код причины отказа (channel_admin.REJECT_REASONS)
 
 
+class RadarCb(CallbackData, prefix="tbr"):
+    """Telegram Behavior Radar: решение админа по черновику сводки
+    (services/telegram_radar)."""
+    action: str  # pub, regen, rej, draft
+    id: int = 0  # telegram_radar_posts.id
+
+
 class CheckupCb(CallbackData, prefix="ckp"):
     """Разбор канала по @имени (services/channel_checkup.py)."""
     action: str  # ask — спросить имя канала; admin — «веди канал сам» по разбору;
