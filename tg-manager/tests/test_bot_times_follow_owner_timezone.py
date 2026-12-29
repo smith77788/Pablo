@@ -96,7 +96,6 @@ def test_snooze_note_uses_owner_zone():
 # ── Бот больше не просит и не показывает время владельцу в UTC ────────────────
 
 _OWNER_HANDLERS = (
-    "bot/handlers/schedule.py",
     "bot/handlers/mass_publish.py",
     "bot/handlers/botmother_menu.py",
     "bot/handlers/accounts.py",

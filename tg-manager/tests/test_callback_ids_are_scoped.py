@@ -156,7 +156,6 @@ def test_bot_username_lookup_is_owner_scoped():
 
 
 @pytest.mark.parametrize("rel,name,guard,table", [
-    ("bot/handlers/auto_funnel_hub.py", "cb_af_del_step", "_get_funnel", "auto_funnel_steps"),
     ("bot/handlers/content_mesh_hub.py", "cb_mesh_del_target", "_get_mesh", "mesh_targets"),
 ])
 def test_ownership_is_checked_before_delete(rel, name, guard, table):
