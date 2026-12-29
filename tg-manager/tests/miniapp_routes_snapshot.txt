@@ -1834,6 +1834,7 @@ POST /api/miniapp/preset_library/clone
 POST /api/miniapp/profile_setter
 POST /api/miniapp/profile_setter/preview
 POST /api/miniapp/profile_setter/twofa
+POST /api/miniapp/promises/{promise_id}/defer
 POST /api/miniapp/promises/{promise_id}/status
 POST /api/miniapp/promo/order
 POST /api/miniapp/promo/order/{order_id}/boost
