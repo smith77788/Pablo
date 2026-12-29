@@ -1,6 +1,6 @@
 {
  "comment": "Бюджет размера мини-аппа по слоям, байты gzip (deploy/scripts/miniapp_layer_budget.py). index_html только уменьшается (--shrink-baseline). Рост модуля — правка его строки в том же коммите; новый модуль — --add, не больше new_module_max. total — потолок суммы слоёв: поднятие потолка модуля сверх него требует явно поднять и total. Первое открытие сторожит tests/test_miniapp_lazy.py отдельно.",
- "index_html": 247363,
+ "index_html": 246919,
  "module_headroom": 1024,
  "new_module_max": 49152,
  "modules": {
@@ -18,7 +18,7 @@
   "screens/app_channels.js": 14113,
   "screens/app_complaints_audience.js": 23642,
   "screens/app_contact_groups.js": 20099,
-  "screens/app_contacts.js": 23727,
+  "screens/app_contacts.js": 24120,
   "screens/app_content_graph.js": 27078,
   "screens/app_engines.js": 22383,
   "screens/app_links_proxies.js": 25761,
@@ -50,12 +50,13 @@
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 17408,
-  "screens/crm_inbox.js": 8034,
+  "screens/crm_inbox.js": 8448,
   "screens/dashboard.js": 6261,
-  "screens/deals_board.js": 10752,
+  "screens/deals_board.js": 12288,
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
   "screens/direct_invite.js": 9100,
+  "screens/doc_lab.js": 12049,
   "screens/discovery_words.js": 1608,
   "screens/door_moves.js": 2260,
   "screens/eco_overlaps.js": 3564,
@@ -110,7 +111,7 @@
   "screens/presence_avatar.js": 1942,
   "screens/preset_library.js": 3044,
   "screens/project_overview.js": 2443,
-  "screens/promises.js": 4608,
+  "screens/promises.js": 5120,
   "screens/proxy_history.js": 3674,
   "screens/quick_replies.js": 3541,
   "screens/quiet_notices.js": 1381,
@@ -142,5 +143,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1281024
+ "total": 1295360
 }
