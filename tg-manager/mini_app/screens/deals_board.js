@@ -133,10 +133,22 @@ function _dkScreen() {
 // все сделки, а не вчерашний отбор, про который забыл.
 async function openDeals(stale) {
   _DK_STALE = !!stale;
+  _DK_DUE = false;   // отбор живёт одно открытие, как и прочие
   _dkScreen();
   push('s-deals');
   try { crmAct('look', 's-deals'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await loadDealsBoard();
+}
+
+// Открыть доску сразу с отбором «⏰ Пора»: из «Итогов» владелец приходит
+// именно за этими карточками, и искать их руками не должен.
+async function openDealsDue() {
+  await openDeals(false);
+  if (_DK_DUE) return;
+  _DK_DUE = true;
+  const chip = document.getElementById('dkDueChip');
+  if (chip) chip.classList.add('on');
+  return loadDealsBoard();
 }
 
 async function loadDealsBoard() {

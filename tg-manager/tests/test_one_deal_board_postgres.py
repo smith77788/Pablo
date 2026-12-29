@@ -383,3 +383,38 @@ def test_the_due_filter_finds_what_the_first_page_hides():
     all_titles = [d["title"] for c in whole["columns"] for d in c["deals"]]
     assert {"Без срока", "Ещё рано", "Пора звонить"} <= set(all_titles)
     assert len(all_titles) > 3
+
+
+def test_итоги_и_доска_считают_одинаково_кому_пора():
+    """Число в «Итогах» обязано сходиться с чипом «⏰ Пора» на доске.
+
+    Карточка «Итогов» строится теми же кусками WHERE, что и доска
+    (services/mini_app_dashboard.py, блок reminders_due). Если они разойдутся,
+    владелец увидит в сводке одно число, а на доске другое — и перестанет
+    верить обоим (docs/INTENT.md, пункты 6, 8).
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, "
+            "next_reminder_at, next_reminder_text) "
+            "VALUES($1,'Пора звонить','lead',10,'RUB', NOW() - interval '3 days', 'перезвонить'),"
+            "      ($1,'Ещё рано','lead',20,'RUB', NOW() + interval '3 days', 'потом')", ME)
+        board = await B.load_board(pool, ME, per_stage=30, main_currency="RUB")
+        # Ровно те же два запроса, что в блоке «Итогов».
+        cards = await pool.fetchval(
+            f"SELECT COUNT(*) FROM contact_crm cc "
+            f" JOIN unified_contacts uc "
+            f"   ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
+            f" WHERE cc.owner_id=$1 AND {B.DUE_CARDS_WHERE}", ME)
+        deals = await pool.fetchval(
+            f"SELECT COUNT(*) FROM crm_deals d "
+            f" WHERE d.owner_id=$1 AND {B.DUE_DEALS_WHERE}", ME)
+        return board, int(cards), int(deals)
+
+    board, cards, deals = _run(_with_db(body))
+    assert deals >= 1, "наступивший срок у сделки обязан найтись"
+    assert cards + deals == board["due_total"], \
+        "сводка и доска считают одно и то же множество"
