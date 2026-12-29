@@ -75,7 +75,9 @@ def test_the_watch_list_pages_and_counts():
 
 
 def test_a_watch_is_only_for_what_the_product_has_seen():
-    body = api_function("follow_add")
+    # Поиск объекта и сверка типа вынесены в общие помощники ручки и /follow.
+    assert "start_follow" in api_function("follow_add")
+    body = api_function("_known_entity") + api_function("follow_known")
     # Журнал проверок ВЛАДЕЛЬЦА (`reg_check_views`, schema_v428). Раньше здесь
     # читался общий кэш по колонке `checked_by`, а её перезаписывает последний
     # проверявший: кнопка отказывала ровно тому, кто объект проверял.
