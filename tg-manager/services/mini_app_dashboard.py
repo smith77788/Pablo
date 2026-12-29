@@ -923,6 +923,35 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: acc_no_echo", exc_info=True)
 
+    async def _blk21(add):
+        # ── Счета выставлены и не оплачены ──────────────────────────────────
+        # Неоплаченный счёт был виден только в карточке конкретного клиента:
+        # чтобы узнать, сколько их всего и на какую сумму, надо было открыть
+        # каждого по очереди. Это деньги, которые лежат на столе.
+        try:
+            from services import unpaid_invoices
+
+            got = await unpaid_invoices.waiting(pool, uid)
+            if not got:
+                return
+            money = unpaid_invoices.money_text(got["money"])
+            when = got.get("oldest")
+            tail = ""
+            if when is not None:
+                from services import owner_time
+                tail = (" Самый старый — от "
+                        + await owner_time.show(pool, uid, when, year=False) + ".")
+            add("orders_unpaid", "medium",
+                f"Счета не оплачены: {got['count']}"
+                + (f" на {money}" if money else ""),
+                "Счёт выставлен, а денег нет — и напомнить об этом некому: "
+                "бот своё отработал, а заказ остался висеть." + tail
+                + " Суммы показаны по валютам: складывать их между собой нельзя.",
+                got["count"],
+                {"label": "📦 Открыть заказы", "screen": "sales_orders"})
+        except Exception:
+            log.warning("attention: orders_unpaid", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -936,7 +965,7 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16, _blk17, _blk18, _blk19, _blk20)
+               _blk16, _blk17, _blk18, _blk19, _blk20, _blk21)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
