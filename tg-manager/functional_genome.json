@@ -3567,6 +3567,13 @@
    "title": "Заметка к сделке",
    "depth": 5
   },
+  "control:dkLossWhy": {
+   "kind": "control",
+   "where": "js:_dkAskLoss",
+   "control": "input:text",
+   "title": "Или своими словами",
+   "depth": 5
+  },
   "control:dkQ": {
    "kind": "control",
    "where": "js:_dkScreen",
@@ -9060,6 +9067,7 @@
     "/api/miniapp/subscription",
     "/api/miniapp/templates",
     "/api/miniapp/uch/crm/pipeline",
+    "/api/miniapp/uch/intent/rules",
     "/api/miniapp/uch/spotlight",
     "/api/miniapp/url_ticket",
     "/api/miniapp/vault/analytics",
