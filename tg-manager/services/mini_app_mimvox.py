@@ -5,7 +5,7 @@ from services import mimvox
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _err, _get_uid, _json_resp, bad_body_response
+    from services.mini_app_api import _err, _get_uid, _json_resp, _owner_ru, bad_body_response
 
     client = mimvox.Client()
 
@@ -31,6 +31,11 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             audio, mime = await client.speech(uid, data)
         except mimvox.MimvoxError as exc:
+            if exc.privacy_blocked:
+                # This is a protocol refusal, not a provider error. Never echo
+                # an exception or let it choose the status, even on future call paths.
+                return _json_resp({"ok": False, "privacy_blocked": True,
+                                   "error": _owner_ru(mimvox.PRIVATE_SYNTHESIS_MESSAGE, quiet=True)}, 422)
             return _err(str(exc), exc.status)
         return web.Response(body=audio, content_type=mime, headers={
             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
