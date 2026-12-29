@@ -208,9 +208,9 @@ codes AS (SELECT c.prefix, c.iso FROM unnest($6::text[], $7::text[]) AS c(prefix
 prof AS (
   SELECT a.id AS acc_id,
          CASE WHEN r.reg_date IS NULL THEN 'unknown'
-              WHEN r.reg_date > $2 - interval '30 days' THEN 'fresh'
-              WHEN r.reg_date > $2 - interval '180 days' THEN 'young'
-              WHEN r.reg_date > $2 - interval '365 days' THEN 'mature'
+              WHEN r.reg_date > $2::timestamptz - interval '30 days' THEN 'fresh'
+              WHEN r.reg_date > $2::timestamptz - interval '180 days' THEN 'young'
+              WHEN r.reg_date > $2::timestamptz - interval '365 days' THEN 'mature'
               ELSE 'aged' END AS age,
          CASE WHEN COALESCE(a.warmup_level, '') = '' THEN 'none'
               WHEN a.warmup_level = 'light' THEN 'light'

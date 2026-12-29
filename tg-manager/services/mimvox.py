@@ -18,14 +18,32 @@ MAX_CHARS = 4096
 MAX_AUDIO = 20 * 1024 * 1024
 _JSON_LIMIT = 512 * 1024
 FORMATS = {"mp3": "audio/mpeg", "wav": "audio/wav", "opus": "audio/ogg"}
+PRIVATE_SYNTHESIS_MESSAGE = "Подтверждённая локальная озвучка недоступна; внешняя передача текста запрещена"
+
+
+def local_synthesis_available() -> bool:
+    """No verified local synthesis model is registered.
+
+    An operator endpoint, loopback address, successful health check or token
+    does not attest to local model processing or data residency.
+    """
+    return False
+
+
+def private_synthesis_ready() -> bool:
+    try:
+        return local_synthesis_available() is True
+    except Exception:
+        return False
 
 
 class MimvoxError(ValueError):
     """Безопасное сообщение для пользователя без текста ответа провайдера."""
 
-    def __init__(self, message: str, status: int = 400):
+    def __init__(self, message: str, status: int = 400, *, privacy_blocked: bool = False):
         super().__init__(message)
         self.status = status
+        self.privacy_blocked = privacy_blocked
 
 
 @dataclass(frozen=True)
@@ -96,6 +114,11 @@ class Client:
         return data
 
     async def overview(self, owner_id: int) -> dict:
+        if not private_synthesis_ready():
+            # Configuration has not been inspected; unknown is not disabled.
+            return {"configured": None, "enabled": None, "ready": False,
+                    "voices": [], "max_chars": MAX_CHARS, "privacy_blocked": True,
+                    "message": PRIVATE_SYNTHESIS_MESSAGE}
         config = settings()
         result = {"configured": bool(config.base), "enabled": config.enabled,
                   "ready": False, "voices": [], "max_chars": MAX_CHARS,
@@ -146,6 +169,8 @@ class Client:
             raise MimvoxError("Неверный язык озвучки")
         # Validate the request before checking availability. A disconnected
         # provider must not turn the same invalid input into a server error.
+        if not private_synthesis_ready():
+            raise MimvoxError(PRIVATE_SYNTHESIS_MESSAGE, 422, privacy_blocked=True)
         config = settings()
         if not config.enabled or not config.base:
             raise MimvoxError("Озвучка Mimvox не подключена", 503)
