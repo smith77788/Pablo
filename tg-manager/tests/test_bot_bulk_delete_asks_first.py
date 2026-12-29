@@ -118,8 +118,8 @@ def test_detector_sees_deleters_and_questions():
     bulk = _bulk_deleters()
     assert len(bulk) >= 6, f"массовых удалений найдено всего {len(bulk)} — разбор обработчиков сломался"
     # экран-вопрос, который в репозитории был и до этой проверки
-    assert _screens_asking_for("PersonaCb", "delete_confirm", exclude="") is not None, \
-        "не найден известный экран-вопрос (удаление персоны) — распознавание вопроса сломалось"
+    assert _screens_asking_for("AccCb", "remove_confirm", exclude="") is not None, \
+        "не найден известный экран-вопрос (удаление аккаунта) — распознавание вопроса сломалось"
 
 
 def test_bulk_delete_has_a_question_screen():

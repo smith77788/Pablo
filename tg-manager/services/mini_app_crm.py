@@ -57,6 +57,11 @@ def setup_routes(app: web.Application, pool) -> None:
                                          limit=limit, offset=offset,
                                          only_overday=overday,
                                          source=request.query.get("source"),
+                                         # «Без карточки» — отбор ЧИТАЮЩИЙ:
+                                         # значение приходит всегда и на
+                                         # одном месте.
+                                         unknown=request.query.get("unknown")
+                                         in ("1", "true", "yes"),
                                          # Поиск — тоже отбор, и ищет СЕРВЕР
                                          # по всем разговорам: по загруженной
                                          # сотне «ничего не найдено» значило

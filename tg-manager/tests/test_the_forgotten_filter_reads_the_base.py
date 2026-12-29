@@ -24,7 +24,8 @@ def test_отбор_описан_один_раз_и_уходит_в_запрос
     assert "stale_only: bool = False" in body
     assert "' AND ' + STALE_WHERE if stale_only else ''" in body
     # Самые старые вперёд: спасать надо то, что стоит дольше всех.
-    assert "{'ASC' if stale_only else 'DESC'}" in body
+    assert "'d.updated_at ASC' if stale_only else 'd.updated_at DESC'" in body, \
+        "под отбором сверху самые старые"
 
 
 def test_под_отбором_доска_не_подмешивает_воронку_и_не_врёт_числами():
@@ -34,7 +35,7 @@ def test_под_отбором_доска_не_подмешивает_ворон
     assert '"count": 0 if stale_only else (' in body
     assert '"has_more": (not stale_only) and (' in body
     # В шапке под отбором стоит число отобранных, а не всех.
-    assert 'int(d.get("stale_count") or 0) if stale_only else int(d["count"])' in body
+    assert 'int(d.get("stale_count") or 0) if stale_only' in body
     assert '"stale_only": bool(stale_only),' in body
 
 

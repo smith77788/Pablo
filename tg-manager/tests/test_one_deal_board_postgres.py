@@ -75,8 +75,10 @@ async def _with_db(body):
             await pool.execute(ddl)
         # Миграция из репозитория, а не копия её текста.
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "schema_v292_crm_deal_currency.sql"), encoding="utf-8") as f:
-            await pool.execute(f.read())
+        for mig in ("schema_v292_crm_deal_currency.sql",
+                    "schema_v695_deal_reminders.sql"):
+            with open(os.path.join(root, mig), encoding="utf-8") as f:
+                await pool.execute(f.read())
         return await body(pool)
     finally:
         if pool is not None:
@@ -345,3 +347,74 @@ def test_the_file_of_the_board_carries_only_the_picked_cards():
     assert "Поставка труб" in whole and "Ремонт кровли" in whole
     # Обрезки нет: потолок файла выше, чем сделок в базе.
     assert "и ещё" not in whole
+
+
+def test_the_due_filter_finds_what_the_first_page_hides():
+    """«⏰ Пора» отбирает по базе: находит и тех, кто не влез в первую страницу.
+
+    Колонка грузится свежими сверху, а просроченное напоминание как раз у
+    давних карточек. Экран отбирал загруженное и отвечал «не подходит под
+    отбор» — то есть «никому не пора», когда пора троим.
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, "
+            "next_reminder_at, next_reminder_text) "
+            "VALUES($1,'Пора звонить','lead',10,'RUB', NOW() - interval '3 days', 'перезвонить'),"
+            "      ($1,'Ещё рано','lead',20,'RUB', NOW() + interval '3 days', 'потом'),"
+            "      ($1,'Без срока','lead',30,'RUB', NULL, NULL)", ME)
+        due = await B.load_board(pool, ME, per_stage=30, main_currency="RUB", due_only=True)
+        whole = await B.load_board(pool, ME, per_stage=30, main_currency="RUB")
+        return due, whole
+
+    due, whole = _run(_with_db(body))
+    titles = sorted(d["title"] for c in due["columns"] for d in c["deals"])
+    assert titles == ["Пора звонить"], "в отборе только наступивший срок"
+    assert due["due_only"] is True and due["due_total"] >= 1
+    # Число на чипе видно и без включённого отбора — иначе в него незачем жать.
+    assert whole["due_total"] == due["due_total"]
+    lead = next(c for c in due["columns"] if c["stage"] == "lead")
+    assert lead["deal_count"] == 1 and lead["deals_has_more"] is False, \
+        "в колонке под отбором стоит число отобранных"
+    # Без отбора на доске лежат и остальные сделки засева.
+    all_titles = [d["title"] for c in whole["columns"] for d in c["deals"]]
+    assert {"Без срока", "Ещё рано", "Пора звонить"} <= set(all_titles)
+    assert len(all_titles) > 3
+
+
+def test_итоги_и_доска_считают_одинаково_кому_пора():
+    """Число в «Итогах» обязано сходиться с чипом «⏰ Пора» на доске.
+
+    Карточка «Итогов» строится теми же кусками WHERE, что и доска
+    (services/mini_app_dashboard.py, блок reminders_due). Если они разойдутся,
+    владелец увидит в сводке одно число, а на доске другое — и перестанет
+    верить обоим (docs/INTENT.md, пункты 6, 8).
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, "
+            "next_reminder_at, next_reminder_text) "
+            "VALUES($1,'Пора звонить','lead',10,'RUB', NOW() - interval '3 days', 'перезвонить'),"
+            "      ($1,'Ещё рано','lead',20,'RUB', NOW() + interval '3 days', 'потом')", ME)
+        board = await B.load_board(pool, ME, per_stage=30, main_currency="RUB")
+        # Ровно те же два запроса, что в блоке «Итогов».
+        cards = await pool.fetchval(
+            f"SELECT COUNT(*) FROM contact_crm cc "
+            f" JOIN unified_contacts uc "
+            f"   ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
+            f" WHERE cc.owner_id=$1 AND {B.DUE_CARDS_WHERE}", ME)
+        deals = await pool.fetchval(
+            f"SELECT COUNT(*) FROM crm_deals d "
+            f" WHERE d.owner_id=$1 AND {B.DUE_DEALS_WHERE}", ME)
+        return board, int(cards), int(deals)
+
+    board, cards, deals = _run(_with_db(body))
+    assert deals >= 1, "наступивший срок у сделки обязан найтись"
+    assert cards + deals == board["due_total"], \
+        "сводка и доска считают одно и то же множество"

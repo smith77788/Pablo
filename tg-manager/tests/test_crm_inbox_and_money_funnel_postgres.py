@@ -248,3 +248,33 @@ def test_a_relay_only_conversation_becomes_a_named_client(pool, monkeypatch):
         OWNER, PEER_B)) == 1
     # И разговор теперь знает свою карточку: экран покажет «Карточка клиента».
     assert str(_run(ui.get_thread(sp, OWNER, PEER_B))["contact_id"]) == str(cid)
+
+
+def test_the_no_card_filter_reads_the_whole_mailbox(pool, monkeypatch):
+    """«Без карточки» отбирает по всему ящику и считает точно.
+
+    Аня заведена клиентом, Борис нет. Отбор обязан отдать одного Бориса, а
+    число на чипе — совпасть с ним, иначе «новых восемь» значило бы «восемь
+    среди загруженной сотни».
+    """
+    monkeypatch.setattr("services.token_vault.encrypt_plaintext_token", lambda t: "ENC:" + t)
+    monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: t[4:])
+    from services import unified_inbox as ui
+
+    sp = _Strict(pool)
+    # Карточка Бориса могла остаться от соседнего теста: отбор проверяем на
+    # заведомом состоянии, а не на остатках.
+    _run(pool.execute("DELETE FROM unified_contacts WHERE owner_id=$1 AND telegram_user_id=$2",
+                      OWNER, PEER_B))
+    res = _run(ui.list_threads(sp, OWNER, unknown=True))
+    assert sp.errors == []
+    assert [t["peer_user_id"] for t in res["threads"]] == [PEER_B]
+    assert res["unknown"] is True and res["no_card"] == 1
+    assert res["shown_total"] == 1 and res["total"] >= 2, \
+        "итог среза — отобранные, а всего разговоров больше"
+
+    whole = _run(ui.list_threads(sp, OWNER))
+    assert sp.errors == []
+    assert {t["peer_user_id"] for t in whole["threads"]} == {PEER_A, PEER_B}
+    assert whole["unknown"] is False and whole["no_card"] == 1, \
+        "число для чипа видно и без включённого отбора"

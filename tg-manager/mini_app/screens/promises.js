@@ -53,6 +53,9 @@ function _prRow(p) {
       ? ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'open\')">Срок верен</button>'
       : '')
     + ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'done\')">Сделано</button>'
+    // Срок уехал — это не «сделано» и не «снято»: обещание осталось обещанием.
+    // Без переноса владелец закрывал несделанное или снимал обещание вовсе.
+    + ' <button class="btn btn-s" onclick="promiseDefer(' + id + ')">Перенести</button>'
     + ' <button class="btn btn-s" onclick="promiseSet(' + id + ', \'cancelled\')">Снять</button>';
   // Откуда обещание взялось. «Нашёл ИИ» — не придирка, а право владельца не
   // верить на слово: рядом стоит цитата из переписки, по которой видно, на
@@ -62,12 +65,62 @@ function _prRow(p) {
       + (p.quote ? ': «' + esc(String(p.quote).slice(0, 160)) + '»' : ' — цитаты не сохранилось')
       + '</div>'
     : '<div class="row-val" style="color:var(--hint)">✍️ записано руками</div>';
-  return '<div class="row"><div class="row-body">'
+  return '<div class="row" data-pr="' + id + '"><div class="row-body">'
     + '<div class="row-name">' + (p.ours ? '🫱 Мы — ' : '🫲 Клиент — ') + esc(p.name) + '</div>'
     + '<div class="row-val" style="white-space:normal">' + esc(String(p.text || '').slice(0, 200)) + '</div>'
     + basis
     + '<div class="row-val">' + late + open + _prWrite(p.username) + acts + '</div>'
     + '</div></div>';
+}
+
+// Перенос срока: день, три дня, неделя или своя дата. Спрашиваем на месте,
+// а не открываем экран: это действие на одну секунду.
+const PR_DEFER = [[1, 'Завтра'], [3, 'Через 3 дня'], [7, 'Через неделю']];
+
+function promiseDefer(id) {
+  const box = document.getElementById('prDefer' + Number(id));
+  if (box) { box.remove(); return; }   // второе нажатие закрывает
+  const host = document.getElementById('prBody') || document.body;
+  const row = host.querySelector('[data-pr="' + Number(id) + '"]');
+  const html = '<div id="prDefer' + Number(id) + '" style="margin:6px 0 0">'
+    + '<div class="preset-row">'
+    + PR_DEFER.map(function (d) {
+        return '<span class="chip" role="button" tabindex="0" onclick="prDeferIn(' + Number(id)
+          + ',' + d[0] + ')">' + d[1] + '</span>';
+      }).join(' ')
+    + '</div>'
+    + '<input id="prDeferAt' + Number(id) + '" class="inp" type="datetime-local" style="width:100%;margin-top:6px">'
+    + '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="prDeferAt(' + Number(id) + ')">'
+    + 'Перенести на эту дату</button></div>';
+  if (row) row.insertAdjacentHTML('beforeend', html);
+  else toast('⚠️ Строка обещания не найдена — обновите список');
+}
+
+function prDeferIn(id, days) {
+  const d = new Date();
+  d.setDate(d.getDate() + Number(days || 1));
+  d.setHours(10, 0, 0, 0);
+  return _prDeferSend(id, d.toISOString());
+}
+
+function prDeferAt(id) {
+  const el = document.getElementById('prDeferAt' + Number(id));
+  const v = el ? el.value : '';
+  if (!v) { toast('⚠️ Укажите дату и время'); return; }
+  // Наивная локальная строка легла бы как UTC и сдвинула срок на часовой пояс.
+  return _prDeferSend(id, localToUtcIso(v));
+}
+
+async function _prDeferSend(id, iso) {
+  try {
+    await api('/api/miniapp/promises/' + Number(id) + '/defer',
+      {method: 'POST', body: JSON.stringify({due_at: iso})});
+    toast('✅ Срок перенесён');
+  } catch (e) {
+    // Молчать нельзя: владелец решит, что перенёс, и забудет о клиенте.
+    toast('⚠️ ' + errRu(e, 'Срок не перенесён'));
+  }
+  return loadPromises();
 }
 
 async function promiseSet(id, status) {
