@@ -169,6 +169,27 @@ def _deal_markup(row_id: int = 0):
         return _action_markup("d", row_id)
 
 
+def _deal_markup():
+    """Кнопка «Доска сделок»: у простой сделки своей карточки клиента нет."""
+    try:
+        from aiogram.types import (
+            InlineKeyboardButton,
+            InlineKeyboardMarkup,
+            WebAppInfo,
+        )
+
+        from config import MINI_APP_URL
+        if not MINI_APP_URL:
+            return None
+        from services.app_links import app_route
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="💼 Доска сделок",
+            web_app=WebAppInfo(url=app_route(MINI_APP_URL, "deals")))]])
+    except Exception:
+        log.debug("crm_reminders: кнопка доски недоступна", exc_info=True)
+        return None
+
+
 async def deliver_due(pool) -> int:
     """Один обход: сколько напоминаний поставлено в доставку."""
     from services import notify_outbox
