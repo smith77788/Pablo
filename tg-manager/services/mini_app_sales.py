@@ -26,7 +26,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _is_admin, _json_resp, _list_limit,
-        _list_offset,
+        _list_offset, _safe_fetchrow,
         int_field, log,
     )
     from services.security import validate_string
@@ -617,6 +617,61 @@ def setup_routes(app: web.Application, pool) -> None:
                            "page": {"limit": lim, "offset": off,
                                     "has_more": off + len(orders) < total}})
 
+    async def sp_order_payment_reminder(request):
+        """Одно напоминание об оплате по выставленному и неоплаченному счёту.
+
+        Напоминание уходит ЧЕЛОВЕКУ, поэтому у двери три предохранителя: счёт
+        должен существовать и быть неоплаченным, заказ — принадлежать
+        владельцу, и чаще одного раза в сутки напоминание не уходит. Иначе
+        один двойной тап превращает напоминание в давление.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            oid = int(request.match_info["oid"])
+        except (KeyError, ValueError):
+            return _err("Неверный запрос", 400)
+        row = await _safe_fetchrow(
+            pool,
+            "SELECT id, owner_id, bot_id, customer_chat_id, status, total_cents, "
+            "currency, invoice_amount, invoice_currency, invoice_sent_at, paid_at "
+            "FROM bot_sales_orders WHERE id=$1 AND owner_id=$2", oid, uid)
+        if not row:
+            return _err("Заказ не найден", 404)
+        order = dict(row)
+        from services import sales_orders
+        if not sales_orders.payment_reminder_text(order):
+            return _err("Напоминать не о чем: счёт не выставлен, уже оплачен "
+                        "или заказ закрыт", 409)
+        from database import db
+        key = f"pay_remind:{oid}"
+        if not await db.notify_dedup_ok(pool, uid, key,
+                                        sales_orders.REMIND_EVERY_S):
+            return _err("Напоминание по этому заказу уже уходило сегодня", 429)
+        try:
+            import aiohttp as _aio
+            async with _aio.ClientSession() as _http:
+                sent = bool(await sales_orders.remind_payment(pool, _http, order))
+        except Exception as exc:
+            log.exception("sp_order_payment_reminder uid=%d oid=%d", uid, oid)
+            try:
+                await db.notify_dedup_forget(pool, uid, key)
+            except Exception:
+                log.warning("sp_order_payment_reminder: отметка не снята oid=%d", oid)
+            return _owner_reason.response(
+                exc, fallback="Напоминание не ушло — попробуйте ещё раз.")
+        if not sent:
+            # Отметку снимаем: неотправленное напоминание не должно занимать
+            # сутки молчания.
+            try:
+                await db.notify_dedup_forget(pool, uid, key)
+            except Exception:
+                log.warning("sp_order_payment_reminder: отметка не снята oid=%d", oid)
+            return _err("Бот не смог написать покупателю — проверьте, что бот "
+                        "подключён и покупатель его не заблокировал", 502)
+        return _json_resp({"ok": True, "sent": True})
+
     async def sp_order_update(request):
         uid = _get_uid(request)
         if not uid:
@@ -861,6 +916,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/sales/promo/{prid}", sp_promo_delete)
     app.router.add_get("/api/miniapp/sales/orders", sp_orders)
     app.router.add_patch("/api/miniapp/sales/order/{oid}", sp_order_update)
+    app.router.add_post("/api/miniapp/sales/order/{oid}/payment_reminder",
+                        sp_order_payment_reminder)
     # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
     from services import mini_app_sales_setup
     mini_app_sales_setup.setup_routes(app, pool)

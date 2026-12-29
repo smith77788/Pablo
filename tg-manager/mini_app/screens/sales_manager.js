@@ -1858,6 +1858,13 @@ async function spOrders(pid, keep) {
         '</div>' +
         // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
         '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
+        // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
+        // отработал. Кнопка только на таких заказах, чтобы её наличие само
+        // отвечало на вопрос «ждём ли мы по нему оплату».
+        (_spAwaitsPayment(o)
+          ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
+            + '⏰ Напомнить об оплате</button>'
+          : '') +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -2682,4 +2689,23 @@ async function spMarket(act) {
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spMarket(\'re\')');
   }
+}
+
+// Ждём ли мы оплату по этому заказу: счёт выставлен, денег нет, заказ не
+// закрыт. Те же три условия, что у двери (services/sales_orders), иначе
+// кнопка обещала бы то, на что сервер ответит отказом.
+function _spAwaitsPayment(o) {
+  if (!o || !o.invoice_sent_at || o.paid_at) return false;
+  return o.status !== 'cancelled' && o.status !== 'done';
+}
+
+async function spOrdRemindPayment(oid) {
+  if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '?\n\n'
+      + 'Сообщение придёт ему от того же бота, что вёл заказ. Чаще одного раза '
+      + 'в сутки напоминание не уходит: это была бы не вежливость, а давление.')) return;
+  try {
+    await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
+      {method: 'POST'});
+    toast('⏰ Напоминание отправлено покупателю');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминание не ушло')); }
 }
