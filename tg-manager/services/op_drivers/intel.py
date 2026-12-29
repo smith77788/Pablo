@@ -293,13 +293,30 @@ async def _exec_reg_check(
         method = info.get("method", "id_interpolation")
 
         date_str = reg_date.strftime("%d.%m.%Y") if reg_date else "неизвестно"
+        follow_note = ""
+        followed = None
+        if params.get("follow") is True:
+            # Наблюдение, поставленное с экрана «Наблюдение» или командой
+            # /follow по незнакомому @username: номер объекта стал известен
+            # только сейчас, поэтому слежение ставит сама проверка.
+            from services import mini_app_entity_follows as _follows
+            try:
+                followed = await _follows.follow_known(
+                    pool, owner_id, int(info["entity_id"]), entity_type,
+                    params.get("follow_label"))
+                follow_note = ("\n📌 Поставлено под наблюдение: сообщим при смене имени или юзернейма"
+                               if followed else "\n👀 Уже было под наблюдением")
+            except _follows.FollowRefused as exc:
+                follow_note = f"\n⚠️ Под наблюдение не поставлено: {exc}"
         return {
             "status": "done",
             "entity_type": entity_type,
             "name": name,
             "reg_date": reg_date.isoformat() if reg_date else None,
             "method": method,
-            "summary": f"📅 {name} ({entity_type}): дата регистрации {date_str} [метод: {method}]",
+            **({"followed": followed} if params.get("follow") is True else {}),
+            "summary": (f"📅 {name} ({entity_type}): дата регистрации {date_str} [метод: {method}]"
+                        + follow_note),
         }
     except Exception as exc:
         _w.log.exception("_exec_reg_check op=%d target=%s", op_id, target)

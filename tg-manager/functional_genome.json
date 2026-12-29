@@ -9081,7 +9081,6 @@
     "/api/miniapp/subscription",
     "/api/miniapp/templates",
     "/api/miniapp/uch/crm/pipeline",
-    "/api/miniapp/uch/intent/rules",
     "/api/miniapp/uch/spotlight",
     "/api/miniapp/url_ticket",
     "/api/miniapp/vault/analytics",
