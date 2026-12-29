@@ -33,7 +33,13 @@ ME, OTHER = 7412345678, 555
 
 _SCHEMA = [
     """CREATE TABLE unified_contacts(id uuid PRIMARY KEY, owner_id bigint NOT NULL,
-           display_name text, first_name text, last_name text, username text, company text)""",
+           display_name text, first_name text, last_name text, username text, company text,
+           telegram_user_id bigint)""",
+    # Приметы заявок тут не нужны, а вот часы входящих — нужны: по ним доска
+    # узнаёт, ночь ли у клиента (services/peer_night.py).
+    """CREATE TABLE inbox_messages(id bigserial PRIMARY KEY, owner_id bigint NOT NULL,
+           account_id bigint NOT NULL, peer_user_id bigint NOT NULL, msg_id bigint NOT NULL,
+           msg_date timestamptz NOT NULL DEFAULT now())""",
     """CREATE TABLE contact_crm(id serial PRIMARY KEY, owner_id bigint NOT NULL,
            contact_id uuid NOT NULL, stage text, deal_value numeric(14,2),
            currency text DEFAULT 'USD', next_reminder_at timestamptz,
