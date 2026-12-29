@@ -37,6 +37,9 @@ let _ibListEpoch = 0;
 let _ibThreadEpoch = 0;
 let _ibAiEpoch = 0;
 const _ibSending = new Set();
+// Последний черновик ИИ — для копирования: в атрибут onclick его класть
+// нельзя (tests/test_ui_no_json_in_onclick), да и кавычки бы его порвали.
+let _IB_DRAFT = '';
 function _ibListIsCurrent(epoch) {
   return epoch === _ibListEpoch && document.getElementById('s-inbox')?.classList.contains('show');
 }
@@ -451,9 +454,16 @@ async function inboxAiDraft() {
       _ibKeepDraft();
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
     } else {
+      // «Скопируйте и отправьте из Telegram» было обещанием без кнопки:
+      // выделять текст пальцем во встроенном браузере Telegram — это и есть
+      // та работа, ради которой черновик и делали. Ответ аккаунтом флота
+      // уходит ИЗ Telegram, поэтому копирование здесь — не удобство, а
+      // единственный путь.
+      _IB_DRAFT = d.draft;
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) +
         '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
-        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
+        '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="ibCopyDraft()">📋 Скопировать черновик</button>' +
+        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
     }
   } catch (e) {
     if (!current()) return;
@@ -943,4 +953,12 @@ function _ibOriginLine(o) {
   return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
     + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
     + '📣 ' + parts.join(' · ') + '</div>';
+}
+
+// Копирование — единственная честная дверь: copyToClipboard говорит
+// «скопировано» только тогда, когда это правда (встроенный браузер Telegram
+// даёт clipboard не всегда).
+async function ibCopyDraft() {
+  if (!_IB_DRAFT) { toast('⚠️ Черновика нет'); return; }
+  await copyToClipboard(_IB_DRAFT, '📋 Черновик скопирован');
 }
