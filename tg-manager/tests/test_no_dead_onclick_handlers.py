@@ -24,7 +24,8 @@ _JS = "\n".join(re.findall(r"<script>(.*?)</script>", HTML, re.DOTALL)) + "\n" +
 _MARKUP = HTML + "\n" + SCREENS
 
 _IGNORE = {"event", "return", "if", "for", "window", "document", "navigator",
-           "tg", "void", "this", "alert", "confirm"}
+           "tg", "void", "this", "alert", "confirm",
+           "import"}  # import(...) — загрузка модуля, часть языка
 
 
 def _defined() -> set[str]:
