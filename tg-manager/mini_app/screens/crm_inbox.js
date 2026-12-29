@@ -316,7 +316,8 @@ async function openInboxThread(i) {
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
-    let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm);
+    let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm)
+      + _ibOriginLine(d.origin);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -921,4 +922,21 @@ function _ibCrmLine(crm) {
   return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
     + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
     + '📇 ' + parts.join(' · ') + '</div>';
+}
+
+// Откуда он взялся: последняя наша рассылка этому человеку. Первый вопрос
+// оператора был «кто это вообще», и ответить на него было нечем: ответивший
+// на рассылку и написавший сам выглядели одинаково. Число кампаний здесь не
+// украшение — именно так теряют тёплых людей, отправляя им четвёртую подряд.
+function _ibOriginLine(o) {
+  if (!o || !o.campaign_id) return '';
+  const parts = ['Из рассылки «' + esc(o.name) + '»'];
+  if (o.sent_at) parts.push(esc(dt(o.sent_at)));
+  if (o.variant) parts.push('вариант ' + esc(o.variant));
+  const n = Number(o.campaigns || 1);
+  // «1 рассылка» писать незачем: это и так видно из первой части строки.
+  if (n > 1) parts.push('всего наших рассылок ему: ' + n);
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
+    + '📣 ' + parts.join(' · ') + '</div>';
 }
