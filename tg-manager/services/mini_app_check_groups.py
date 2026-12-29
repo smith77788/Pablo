@@ -45,8 +45,10 @@ def group_of(row) -> str:
     status = str(row["acc_status"] or "active").strip().lower()
     if status in _acc_status.LOST_STATUSES:
         return "lost"
-    if status in ("spamblock", "frozen", "session_expired"):
-        return status
+    # Ограничения и отозванная сессия — свои группы, по словарю статусов.
+    # Новый статус в словаре без своей группы не пропадает из раскладки.
+    if status in _acc_status.RESTRICTED_STATUSES | _acc_status.SESSION_STATUSES:
+        return status if status in _LABEL else "lost"
     if not row["has_session"]:
         return "no_session"
     if not row["is_active"]:
