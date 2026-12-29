@@ -79,3 +79,32 @@ def test_причина_первой_отметки_не_затирается_п
             ME, str(PEER))
         assert got == "попросил не писать в переписке"
     _run(_with_db(body))
+
+
+def test_карточка_crm_в_переписке_читается_с_базы():
+    """Стадия, сумма с валютой и срок — из contact_crm, и только свои."""
+    async def body(pool):
+        from services import unified_inbox as ui
+
+        await pool.execute(
+            "CREATE TABLE unified_contacts(id UUID PRIMARY KEY, owner_id BIGINT, "
+            "telegram_user_id BIGINT, display_name TEXT, first_name TEXT, username TEXT)")
+        await pool.execute(
+            "CREATE TABLE contact_crm(owner_id BIGINT, contact_id UUID, stage TEXT, "
+            "deal_value REAL, currency TEXT, next_reminder_at TIMESTAMPTZ, "
+            "next_reminder_text TEXT)")
+        cid = uuid.uuid4()
+        await pool.execute(
+            "INSERT INTO unified_contacts VALUES($1,$2,$3,'Анна','Анна','anna')",
+            cid, ME, PEER)
+        await pool.execute(
+            "INSERT INTO contact_crm VALUES($1,$2,'negotiation',1500,'EUR', "
+            "now() + interval '1 day', 'перезвонить')", ME, cid)
+        got = await ui.get_thread(pool, ME, PEER, limit=10)
+        assert got["crm"]["stage"] == "negotiation"
+        assert got["crm"]["deal_value"] == 1500 and got["crm"]["currency"] == "EUR"
+        assert got["crm"]["next_reminder_text"] == "перезвонить"
+        # Чужому владельцу карточки не видно вовсе.
+        other = await ui.get_thread(pool, OTHER, PEER, limit=10)
+        assert "crm" not in other
+    _run(_with_db(body))

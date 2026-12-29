@@ -316,7 +316,7 @@ async function openInboxThread(i) {
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
-    let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night);
+    let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -896,4 +896,29 @@ async function inboxOptOut(pid, on) {
     }
     toast('⚠️ ' + errRu(e));
   }
+}
+
+// Кто это: стадия, сумма сделки и срок напоминания прямо над перепиской.
+// Карточка была в двух тапах, а на разборе очереди в них не ходят. Сумма
+// печатается СО СВОЕЙ валютой: складывать валюты нельзя, и показывать голое
+// число — значит соврать тому, у кого сделки в разных валютах.
+function _ibCrmLine(crm) {
+  if (!crm) return '';
+  const parts = [];
+  // Те же слова, что на доске и в карточке: стадия, названная иначе, читается
+  // как другая стадия.
+  const stages = {lead: 'Лид', contact: 'Контакт', proposal: 'Предложение',
+                  negotiation: 'Переговоры', won: 'Выиграно', lost: 'Проиграно'};
+  if (crm.stage) parts.push(esc(stages[crm.stage] || crm.stage));
+  if (crm.deal_value) {
+    parts.push(num(crm.deal_value) + (crm.currency ? ' ' + esc(crm.currency) : ''));
+  }
+  if (crm.next_reminder_at) {
+    parts.push('⏰ ' + esc(dt(crm.next_reminder_at))
+      + (crm.next_reminder_text ? ' · ' + esc(crm.next_reminder_text) : ''));
+  }
+  if (!parts.length) return '';
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
+    + '📇 ' + parts.join(' · ') + '</div>';
 }
