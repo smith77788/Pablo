@@ -32,6 +32,7 @@ CREATE TABLE dm_campaign_log (
     tg_user_id BIGINT NOT NULL,
     status TEXT DEFAULT 'sent',
     username TEXT,
+    error_msg TEXT,
     variant SMALLINT,
     sent_at TIMESTAMPTZ DEFAULT now()
 );
@@ -233,4 +234,22 @@ def test_ответившие_приходят_списком_с_именем_и
         assert got[0]["name"] == "Пётр" and got[0]["variant"] == 1
         assert got[0]["reply_at"] and got[0]["sent_at"]
         assert await cr.who_replied(pool, OTHER, cid) == [], "чужому владельцу — пусто"
+    _run(_with_db(body))
+
+
+def test_файл_отчёта_собирается_на_базе():
+    async def body(pool):
+        cid = await _campaign(pool, ME)
+        await _sent(pool, cid, 1, 101, variant=0, days_ago=2)
+        await _sent(pool, cid, 2, 102, days_ago=2)          # аккаунт без сбора
+        await _sent(pool, cid, 1, 103, status="blocked", days_ago=2)
+        await pool.execute(
+            "INSERT INTO inbox_messages(owner_id, account_id, peer_user_id, peer_name, "
+            "msg_date) VALUES($1,1,101,'Пётр', now())", ME)
+        rows = await cr.csv_for_campaign(pool, ME, cid)
+        by = {r[2]: r for r in rows}
+        assert by["101"][7] == "да" and by["101"][0] == "Пётр"
+        assert by["102"][7] == "неизвестно", "у аккаунта без сбора ответ неизвестен"
+        assert by["103"][7] == "не отправлено"
+        assert await cr.csv_for_campaign(pool, OTHER, cid) == []
     _run(_with_db(body))

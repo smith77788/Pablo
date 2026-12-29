@@ -301,6 +301,7 @@ GET /api/miniapp/discovery/words
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/replies
 GET /api/miniapp/dm_campaign/{campaign_id}/report
+GET /api/miniapp/dm_campaign/{campaign_id}/report.csv
 GET /api/miniapp/dm_campaigns
 GET /api/miniapp/doclab
 GET /api/miniapp/doclab/{pid}
@@ -910,6 +911,7 @@ HEAD /api/miniapp/discovery/words
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/replies
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
+HEAD /api/miniapp/dm_campaign/{campaign_id}/report.csv
 HEAD /api/miniapp/dm_campaigns
 HEAD /api/miniapp/doclab
 HEAD /api/miniapp/doclab/{pid}
