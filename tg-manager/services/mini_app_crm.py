@@ -74,8 +74,13 @@ def setup_routes(app: web.Application, pool) -> None:
                                          intent=request.query.get("intent"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
-            from services.ai_inbox_assist import label_threads
+            from services.ai_inbox_assist import label_threads, money_first
             label_threads(out.get("threads") or [])
+            # Очередь ждущих: забытые, потом деньги, потом остальные. Метка
+            # типа ставится выше по этой же ручке, поэтому и порядок — здесь:
+            # в unified_inbox типов ещё нет.
+            if waiting:
+                out["threads"] = money_first(out.get("threads") or [])
             return _json_resp(out)
         except Exception as exc:
             log.exception("inbox_list uid=%s", uid)
