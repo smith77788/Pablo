@@ -93,6 +93,47 @@ SELECT reason, COUNT(*) AS n FROM closed GROUP BY reason ORDER BY n DESC, reason
 """
 
 
+# Причины за неделю для сводки: колонка — основной источник, заметка журнала
+# («Проиграно: …») — только для строк, у которых колонки ещё нет. Иначе одна и
+# та же потеря посчиталась бы дважды, и сводка разошлась бы с доской.
+_WEEKLY_SQL = """
+WITH closed AS (
+    SELECT NULLIF(BTRIM(lost_reason), '') AS reason
+      FROM crm_deals
+     WHERE owner_id = $1 AND stage = 'lost'
+       AND updated_at > NOW() - ($2 || ' days')::interval
+    UNION ALL
+    SELECT NULLIF(BTRIM(cc.lost_reason), '') AS reason
+      FROM contact_crm cc
+     WHERE cc.owner_id = $1 AND cc.stage = 'lost'
+       AND cc.updated_at > NOW() - ($2 || ' days')::interval
+    UNION ALL
+    SELECT NULLIF(BTRIM(substr(a.description, 12)), '') AS reason
+      FROM contact_crm_activity a
+     WHERE a.owner_id = $1 AND a.description LIKE 'Проиграно: %'
+       AND a.created_at > NOW() - ($2 || ' days')::interval
+       AND NOT EXISTS (
+             SELECT 1 FROM contact_crm cc
+              WHERE cc.owner_id = a.owner_id AND cc.contact_id = a.contact_id
+                AND NULLIF(BTRIM(cc.lost_reason), '') IS NOT NULL)
+)
+SELECT reason, COUNT(*) AS n FROM closed WHERE reason IS NOT NULL
+ GROUP BY reason ORDER BY n DESC, reason LIMIT 5
+"""
+
+
+async def weekly_reasons(pool, owner_id: int, days: int = 7) -> list[tuple[str, int]]:
+    """Главные причины за период для недельной сводки: [(причина, сколько)].
+
+    Сводка и доска обязаны отвечать одинаково, поэтому источник один и тот же
+    — колонка; старые потери, закрытые до её появления, подбираются из заметок
+    журнала и только там, где колонки нет.
+    """
+    days = max(1, min(int(days or 7), 365))
+    rows = await pool.fetch(_WEEKLY_SQL, int(owner_id), str(days))
+    return [(str(r["reason"]), int(r["n"])) for r in rows if r["reason"]]
+
+
 async def breakdown(pool, owner_id: int, days: int = 90) -> dict:
     """Разбор причин за период: список строк и сколько всего проиграно.
 

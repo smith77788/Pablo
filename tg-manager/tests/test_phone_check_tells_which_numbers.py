@@ -272,8 +272,11 @@ import re
 import subprocess
 from pathlib import Path
 
-HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(
-    encoding="utf-8")
+# Разметка и все экраны: функции журнала операции частью живут в модулях
+# (renderOpLogChips — в screens/op_log_outcomes.js).
+from tests.miniapp_source import miniapp_source  # noqa: E402
+
+HTML = miniapp_source()
 
 
 def _fn(name: str) -> str:

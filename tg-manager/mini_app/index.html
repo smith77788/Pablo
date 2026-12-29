@@ -14749,9 +14749,9 @@ async function openOpDetail(opId) {
     // и поиск при этом нельзя: человек смотрел неудачные цели, а список молча
     // показывал бы снова все.
     const _sameOp = String(OPLOG_ID) === String(o.id);
-    OPLOG_ID = o.id;
+    OPLOG_ID = o.id; OPLOG_OP = o;
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
-    OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
+    OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_OUT = []; OPLOG_LOADING = false;
     const geoCounters = _opGeoCountersAllowed(o);
     // Экран по ТЗ владельца (screens/op_detail_kit.js): шапка, «что
     // происходит сейчас», управление — сверху; ниже вкладки Обзор / Цели /
@@ -14920,7 +14920,7 @@ async function openOpDetail(opId) {
       if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
-        OPLOG_COUNTS = logs.counts || {};
+        OPLOG_COUNTS = logs.counts || {}; OPLOG_OUT = logs.outcomes || [];
         txt('opdetJournal', `<div class="sec" style="margin-top:12px" id="oplogSec"></div>
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
@@ -14991,7 +14991,7 @@ function _opDuration(sec) {
 
 const OPLOG_PAGE = 200;
 const OPLOG_READ_INITIAL = new WeakMap();
-let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {},
+let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {}, OPLOG_OUT = [], OPLOG_OP = null,
     OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null,
     OPLOG_ACC = 0, OPLOG_ACC_NAME = '', OPLOG_REV = 0;
 function _opLogQuery(offset) {
@@ -15080,26 +15080,6 @@ function renderOpLog() {
       : `<div style="padding:14px;font-size:var(--fs-md);color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
   renderOpLogMore();
-}
-function renderOpLogChips() {
-  const box = document.getElementById('oplogChips');
-  if (!box) return;
-  box.hidden = false;
-  const c = OPLOG_COUNTS || {};
-  const bad = Object.keys(c).filter(k => k !== 'ok');
-  // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
-  // считают один и тот же набор.
-  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', box.hasAttribute('data-geo-creation')?'Результат записан':'🟢 Успешно', c.ok || 0]];
-  bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : (k === 'skipped' || k === 'skip') ? '⚪ ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
-  // Срез, за которым никого нет, не показываем: обещание без содержания.
-  const vis = defs.filter(([k,,n]) => k === '' || n > 0);
-  const accChip = OPLOG_ACC
-    ? `<span class="lf-chip on" role="button" tabindex="0" aria-label="Показать все аккаунты" onclick="filterOpLogAcc(0)">Аккаунт ${esc(OPLOG_ACC_NAME || '#' + OPLOG_ACC)} ✕</span>`
-    : '';
-  if (vis.length <= 1 && !accChip) { box.style.display='none'; box.innerHTML=''; return; }
-  box.style.display = 'flex';
-  box.innerHTML = accChip + vis.map(([k,lbl,n]) =>
-    `<span class="lf-chip${OPLOG_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${OPLOG_FILTER===k}" onclick="filterOpLog('${k}')">${esc(lbl)} ${_opLogNum(n)}</span>`).join('');
 }
 function renderOpLogMore() {
   const box = document.getElementById('oplogMore');
@@ -20288,6 +20268,7 @@ function renderAudHeatmap(heatmap) {
 <script src="screens/pace_guard.js"></script>
 <script src="screens/op_cleanup.js"></script>
 <script src="screens/op_detail_kit.js"></script>
+<script src="screens/op_log_outcomes.js"></script>
 <script src="screens/ad_intel.js"></script>
 <script src="screens/account_login.js"></script>
 <script src="screens/integrations.js"></script>
