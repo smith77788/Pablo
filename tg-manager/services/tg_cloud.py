@@ -219,7 +219,7 @@ async def list_files(pool, owner_id: int, *, limit: int = 200,
     """
     rows = await pool.fetch(
         "SELECT id, name, size_bytes, chunk_count, sha256, status, created_at "
-        "FROM tg_cloud_files WHERE owner_id=$1 ORDER BY id DESC "
+        "FROM tg_cloud_files WHERE owner_id=$1 AND trashed_at IS NULL ORDER BY id DESC "
         "LIMIT $2 OFFSET $3",
         owner_id, max(1, min(1000, limit)), max(0, int(offset or 0)))
     return [dict(r) for r in rows]
@@ -228,26 +228,39 @@ async def list_files(pool, owner_id: int, *, limit: int = 200,
 async def count_files(pool, owner_id: int) -> int:
     """Сколько файлов всего — чтобы экран не выдавал длину страницы за их число."""
     return int(await pool.fetchval(
-        "SELECT COUNT(*) FROM tg_cloud_files WHERE owner_id=$1", owner_id) or 0)
+        "SELECT COUNT(*) FROM tg_cloud_files WHERE owner_id=$1 AND trashed_at IS NULL",
+        owner_id) or 0)
 
 
-async def manifest_page(pool, owner_id: int, *, limit: int, offset: int, name_query: str = ""):
-    """Page and total from the same snapshot, including out-of-range pages."""
+async def manifest_page(pool, owner_id: int, *, limit: int, offset: int, name_query: str = "",
+                        view: str = "all", folder_id: int | None = None):
+    """Page and total from the same snapshot, including out-of-range pages.
+
+    `view`: all — всё, кроме корзины; favorites — избранное; trash — корзина.
+    `folder_id` сужает список до одной папки.
+    """
     # The default C collation folds ASCII only. Preserve Russian/Ukrainian
     # case-insensitive search even on servers without an ICU/libc locale.
     upper = "АБВГҐДЕЁЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
     lower = upper.lower()
-    suffix = (
-        f" AND strpos(translate(lower(name), '{upper}', '{lower}'), "
-        f"translate(lower($4), '{upper}', '{lower}')) > 0"
-    ) if name_query else ""
-    params = (owner_id, limit, offset, name_query) if name_query else (owner_id, limit, offset)
+    params: list = [owner_id, limit, offset]
+    where = {"all": " AND trashed_at IS NULL",
+             "favorites": " AND trashed_at IS NULL AND is_favorite",
+             "trash": " AND trashed_at IS NOT NULL"}[view]
+    if name_query:
+        params.append(name_query)
+        where += (f" AND strpos(translate(lower(name), '{upper}', '{lower}'), "
+                  f"translate(lower(${len(params)}), '{upper}', '{lower}')) > 0")
+    if folder_id is not None:
+        params.append(folder_id)
+        where += f" AND folder_id=${len(params)}"
     rows = await pool.fetch(
         f"""SELECT t.total, p.* FROM
-             (SELECT count(*) AS total FROM tg_cloud_files WHERE owner_id=$1{suffix}) t
+             (SELECT count(*) AS total FROM tg_cloud_files WHERE owner_id=$1{where}) t
            LEFT JOIN (
-             SELECT id, name, size_bytes, chunk_count, sha256, status, created_at
-             FROM tg_cloud_files WHERE owner_id=$1{suffix}
+             SELECT id, name, size_bytes, chunk_count, sha256, status, created_at,
+                    folder_id, is_favorite, trashed_at
+             FROM tg_cloud_files WHERE owner_id=$1{where}
              ORDER BY id DESC LIMIT $2 OFFSET $3
            ) p ON true ORDER BY p.id DESC""",
         *params)
@@ -390,6 +403,24 @@ async def retrieve_file(pool, owner_id: int, file_id: int,
     return res
 
 
+async def verify_file(pool, owner_id: int, file_id: int,
+                      transport: ChunkTransport | None = None) -> bool:
+    """Читается ли файл целиком прямо сейчас. По кускам, не собирая его в памяти."""
+    f = await get_file(pool, owner_id, file_id)
+    if not f or not f["sha256"]:
+        return False
+    transport = transport or make_transport(owner_id)
+    whole = hashlib.sha256()
+    for r in await pool.fetch(
+            "SELECT id, sha256 FROM tg_cloud_chunks WHERE file_id=$1 AND owner_id=$2 ORDER BY ord",
+            file_id, owner_id):
+        chunk, _blob, _alive = await _read_chunk(pool, transport, r["id"], r["sha256"])
+        if chunk is None:
+            return False
+        whole.update(chunk)
+    return whole.hexdigest() == f["sha256"]
+
+
 async def heal_file(pool, owner_id: int, file_id: int,
                     transport: ChunkTransport | None = None,
                     *, replicas: int = REPLICAS) -> dict:
@@ -433,7 +464,8 @@ async def heal_file(pool, owner_id: int, file_id: int,
     # Статус файла отражает здоровье: degraded, если есть невосстановимые куски.
     if rows:
         await pool.execute(
-            "UPDATE tg_cloud_files SET status=$2, updated_at=now() WHERE id=$1",
+            "UPDATE tg_cloud_files SET status=$2, updated_at=now() "
+            "WHERE id=$1 AND status<>'deleting'",
             file_id, ("degraded" if unhealable else "stored"))
     return {"restored": restored, "unhealable": unhealable}
 
@@ -487,7 +519,8 @@ async def list_degraded_files(pool, *, target: int = REPLICAS, limit: int = 500)
         """SELECT DISTINCT f.id AS file_id, f.owner_id
              FROM tg_cloud_files f
              JOIN tg_cloud_chunks c ON c.file_id = f.id
-            WHERE EXISTS (SELECT 1 FROM tg_cloud_chunk_locs l0
+            WHERE f.status<>'deleting'
+              AND EXISTS (SELECT 1 FROM tg_cloud_chunk_locs l0
                            WHERE l0.chunk_id = c.id AND l0.acc_id IS NOT NULL)
               AND (SELECT count(*) FROM tg_cloud_chunk_locs l
                     WHERE l.chunk_id = c.id AND l.status='stored') < $1
@@ -511,9 +544,24 @@ async def file_durability(pool, file_id: int) -> dict:
 
 
 async def delete_file(pool, owner_id: int, file_id: int,
-                      transport: ChunkTransport | None = None) -> bool:
-    f = await get_file(pool, owner_id, file_id)
-    if not f:
+                      transport: ChunkTransport | None = None,
+                      *, only_trashed_before=None) -> bool:
+    """Стереть файл навсегда.
+
+    Сначала файл одним UPDATE помечается 'deleting', и только потом стираются
+    байты: восстановление из корзины и стирание не могут выиграть оба. Оборванное
+    перезапуском стирание доделывает tg_cloud_organizer.purge_expired.
+
+    `only_trashed_before` — для чистки корзины: стереть, только если файл всё ещё
+    лежит там с того же момента (его не вернули, пока очередь до него шла).
+    """
+    claimed = await pool.fetchval(
+        "UPDATE tg_cloud_files SET status='deleting', "
+        "trashed_at=COALESCE(trashed_at, now()), updated_at=now() "
+        "WHERE id=$1 AND owner_id=$2 "
+        "AND ($3::timestamptz IS NULL OR trashed_at <= $3) RETURNING id",
+        file_id, owner_id, only_trashed_before)
+    if not claimed:
         return False
     transport = transport or make_transport(owner_id)
     rows = await pool.fetch(
@@ -525,7 +573,12 @@ async def delete_file(pool, owner_id: int, file_id: int,
         except Exception:
             log.debug("tg_cloud: не удалён blob %s", r["locator"])
     # CASCADE по file_id снесёт tg_cloud_chunks → tg_cloud_chunk_locs.
-    await pool.execute("DELETE FROM tg_cloud_files WHERE id=$1 AND owner_id=$2",
-                       file_id, owner_id)
-    await _add_used(pool, owner_id, -int(f["size_bytes"]))
+    size = await pool.fetchval(
+        "DELETE FROM tg_cloud_files WHERE id=$1 AND owner_id=$2 RETURNING size_bytes",
+        file_id, owner_id)
+    # Место возвращает тот, кто удалил строку: два одновременных удаления одного
+    # файла иначе вычли бы его размер дважды.
+    if size is None:
+        return False
+    await _add_used(pool, owner_id, -int(size))
     return True
