@@ -277,7 +277,6 @@
  "renderMiniChart",
  "renderNextActions",
  "renderOpLog",
- "renderOpLogChips",
  "renderOpLogMore",
  "renderOpProgress",
  "renderOps",
