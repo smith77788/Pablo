@@ -16374,32 +16374,6 @@ async function openIntentSensor() {
   push('s-intent');
   loadIntentRules();
 }
-async function loadIntentRules() {
-  const box = document.getElementById('intentRules');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
-  try {
-    const d = await api('/api/miniapp/uch/intent/rules');
-    const rules = d.rules || [];
-    CUR_INTENT_RULES = rules;   // правка берёт правило отсюда, а не из атрибута
-    document.getElementById('intentSeedBox').style.display = rules.length ? 'none' : 'block';
-    if (!rules.length) { box.innerHTML = empty('🎯','Правил пока нет','Добавьте своё или включите рекомендованные'); return; }
-    box.innerHTML = rules.map(r=>{
-      const act = [r.stage?('→ '+(INTENT_STAGE_LABELS[r.stage]||r.stage)):'', r.tag?('🏷 '+esc(r.tag)):''].filter(Boolean).join(' · ');
-      return `<div class="li" style="opacity:${r.is_active?'1':'.5'}">
-        <div class="li-body">
-          <div class="li-name">«${esc(r.phrase)}» ${r.notify?'🔔':''}</div>
-          <div class="li-sub">${act||'— без действия —'} · сработ.: ${r.hits||0}</div>
-        </div>
-        <div class="li-right" style="display:flex;gap:8px;align-items:center">
-          ${r.hits ? `<span class="icon-tap" style="font-size:var(--fs-lg)" onclick="openIntentHits(${r.id})" title="Показать, на что сработало" role="button" tabindex="0" aria-label="Показать, на что сработало">📜</span>` : ''}
-          <span class="icon-tap" style="font-size:var(--fs-lg)" onclick="editIntentRule(${r.id})" title="Изменить" role="button" tabindex="0" aria-label="Изменить">✏️</span>
-          <span class="icon-tap" style="font-size:var(--fs-lg)" onclick="toggleIntentRule(${r.id})" title="Вкл/выкл" role="button" tabindex="0" aria-label="Включить или выключить">${r.is_active?'⏸':'▶️'}</span>
-          <span class="icon-tap" style="font-size:var(--fs-lg);color:var(--red)" onclick="deleteIntentRule(${r.id}, this)" title="Удалить" role="button" tabindex="0" aria-label="Удалить">🗑</span>
-        </div>
-      </div>`;
-    }).join('');
-  } catch(e){ box.innerHTML = errHtml(errRu(e),'loadIntentRules()'); }
-}
 let CUR_INTENT_RULES = [];
 let INTENT_EDIT_ID = null;
 
@@ -20249,21 +20223,6 @@ function renderAudHeatmap(heatmap) {
   });
 }
 
-function renderAudSegChart(segments) {
-  const el = document.getElementById('audSegChart');
-  if (!segments.length) { el.innerHTML = '<div class="empty-inline">Нет данных</div>'; return; }
-  const maxCount = Math.max(...segments.map(s => s.count || 0), 1);
-  el.innerHTML = segments.slice(0, 8).map(s => {
-    const pct = ((s.count || 0) / maxCount * 100).toFixed(0);
-    return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0">
-      <span style="font-size:var(--fs-xs);color:var(--hint);min-width:70px;text-align:right">${esc(s.name)}</span>
-      <div style="flex:1;height:18px;background:var(--bg);border-radius:4px;overflow:hidden">
-        <div style="height:100%;width:${pct}%;background:${s.color || 'var(--accent)'};border-radius:4px;transition:width .5s"></div>
-      </div>
-      <span style="font-size:var(--fs-xs);font-weight:600;min-width:40px">${num(s.count || 0)}</span>
-    </div>`;
-  }).join('');
-}
 
 </script>
 <script src="screens/app_shell.js"></script>
