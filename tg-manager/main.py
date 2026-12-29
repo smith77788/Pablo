@@ -89,6 +89,7 @@ from bot.handlers import competitors as competitors_handler
 from bot.handlers import mass_publish as mass_pub_handler
 from bot.handlers import quick_post as quick_post_handler
 from bot.handlers import va_admin as va_admin_handler
+from bot.handlers import telegram_radar as telegram_radar_handler
 from bot.handlers import op_chain as op_chain_handler
 from bot.handlers import global_presence as global_presence_handler
 from bot.handlers import gift_transfer as gift_transfer_handler
@@ -760,6 +761,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(ecosystems_handler.router)
     dp.include_router(quick_post_handler.router)
     dp.include_router(va_admin_handler.router)
+    # Telegram Behavior Radar: решение админа по черновику сводки и /radar.
+    dp.include_router(telegram_radar_handler.router)
     dp.include_router(op_chain_handler.router)
     dp.include_router(mass_pub_handler.router)
     dp.include_router(abuse_report_handler.router)
@@ -1684,6 +1687,10 @@ async def main() -> None:
         # (профиль, контент-план, посты, статистика, отчёт) — без участия владельца.
         from services import channel_admin_runner
         _spawn(_resilient("channel_admin_runner", channel_admin_runner.run, pool, bot))
+        # Telegram Behavior Radar: сводки о поведении самого Telegram для канала
+        # сообщества (services/telegram_radar). Без TELEGRAM_RADAR_ENABLED только спит.
+        from services import telegram_radar
+        _spawn(_resilient("telegram_radar", telegram_radar.run, pool, bot))
         # Ферма отлёжки: сама ставит в очередь создание, отлёжку и выдачу
         # ресурсов (services/resource_farm_runner) — в Telegram не ходит.
         from services import resource_farm_runner
