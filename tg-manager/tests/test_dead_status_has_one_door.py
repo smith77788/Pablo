@@ -172,6 +172,10 @@ def _write_side_sets(path: pathlib.Path) -> list[str]:
 # Списки статусов со СВОИМ смыслом — не копии набора. Ключ:
 # «файл::имя функции или <module>», причина обязательна.
 _ALLOWED: dict[str, str] = {
+    "services/telegram_radar_aggregator.py::<module>":
+        "санкции Telegram на аккаунт — это НЕ весь словарь мёртвых: "
+        "`session_expired` и `deleted` наши собственные, Telegram о них "
+        "ничего не решал, и в сводку о поведении Telegram им нельзя",
     "services/account_health.py::_spambot_check_one":
         "«сессия подтверждённо мертва» — статус ПЛЮС auth_error от Telegram; "
         "spamblock сессию не убивает, деактивировать по нему нельзя",

@@ -40,10 +40,10 @@ def test_счёт_найденных_считает_база_а_не_экран(
     body = SRC[i:SRC.index("async def load_column(")]
     assert "COUNT(*) OVER (PARTITION BY COALESCE(cc.stage, 'lead')) AS stage_total" in body
     assert 'found[r["stage"]] = int(dict(r).get("stage_total") or 0)' in body
-    assert 'int(found.get(s["stage"], 0)) if needle' in body
+    assert 'int(found.get(s["stage"], 0))' in body and "if (needle or due_only)" in body
     assert '"query": needle,' in body
     # Итог доски под поиском — число найденных, а не всех.
-    assert 'sum(found.values()) if needle' in body
+    assert "sum(found.values()) if (needle or due_only)" in body
 
 
 def test_добор_колонки_остаётся_под_поиском():
@@ -60,7 +60,10 @@ def test_добор_колонки_остаётся_под_поиском():
 
 def test_экран_спрашивает_сервер_и_перестал_оправдываться():
     assert "'&q=' + encodeURIComponent(_DK_Q)" in SCREEN
-    assert SCREEN.count("'&q=' + encodeURIComponent(_DK_Q)") == 2, "доска и добор колонки"
+    # Доска, добор колонки и файл: поиск уходит на сервер всеми тремя путями,
+    # иначе выгрузка под поиском отдавала бы всю воронку.
+    assert SCREEN.count("'&q=' + encodeURIComponent(_DK_Q)") == 3, \
+        "доска, добор колонки и выгрузка файлом"
     assert "_dkQTimer = setTimeout(function () { _dkQTimer = null; loadDealsBoard(); }, 400);" in SCREEN
     assert "Поиск при этом идёт по всей базе" in SCREEN
     assert "Поиск идёт по загруженным карточкам" not in SCREEN

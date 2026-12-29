@@ -26,7 +26,15 @@ log = logging.getLogger(__name__)
 
 async def _notify_owner(bot, owner_id: int, entity_id: int, change_type: str,
                          old_username: str | None, new_username: str | None,
-                         old_name: str | None, new_name: str | None, *, pool=None) -> None:
+                         old_name: str | None, new_name: str | None, *, pool=None,
+                         event_id: int | None = None) -> None:
+    # Через общую дверь уведомлений (db.notify_if_enabled): раньше сообщение
+    # уходило напрямую и не слушалось ни выключателя «Изменения отслеживаемых»,
+    # ни тихих часов, и не попадало в ленту мини-аппа. Время — в поясе
+    # владельца, а не в UTC.
+    from database import db as _db
+    from services import owner_time
+
     entity_ref = f"@{new_username}" if new_username else f"<code>{entity_id}</code>"
     lines = [f"🔔 <b>Изменение у отслеживаемого объекта {entity_ref}</b>\n"]
     if "username" in change_type:
@@ -37,11 +45,15 @@ async def _notify_owner(bot, owner_id: int, entity_id: int, change_type: str,
         lines.append(
             f"📝 Имя: {html.escape(old_name or '—')} → <b>{html.escape(new_name or '—')}</b>"
         )
-    lines.append(f"\n<i>⏱ Обнаружено: {datetime.now(tz=timezone.utc).strftime('%d.%m.%Y %H:%M')} UTC</i>")
     try:
-        from services import notify_topics  # тема «Статистика», если владелец включил темы
-        await notify_topics.send(pool, bot, owner_id, "follow_change", "\n".join(lines),
-                                 parse_mode="HTML")
+        seen = await owner_time.show(pool, owner_id, datetime.now(tz=timezone.utc))
+        lines.append(f"\n<i>⏱ Обнаружено: {seen}</i>")
+    except Exception:
+        log.debug("follow_checker: owner zone unavailable owner=%d", owner_id)
+    try:
+        await _db.notify_if_enabled(
+            pool, bot, owner_id, "follow_change", "\n".join(lines),
+            dedup_key=f"follow:{event_id}" if event_id else None)
     except Exception as e:
         log.debug("follow_checker: notify owner %d failed: %s", owner_id, e)
 
@@ -103,7 +115,7 @@ async def _check_round(pool: asyncpg.Pool, bot) -> None:
             if event_id:
                 await _notify_owner(
                     bot, row["owner_id"], row["entity_id"], change_type,
-                    base_u, cur_u, base_n, cur_n, pool=pool,
+                    base_u, cur_u, base_n, cur_n, pool=pool, event_id=event_id,
                 )
                 event_batch.append(event_id)
 

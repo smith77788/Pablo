@@ -89,6 +89,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 "dm_campaign_launch: кампания %d висела в 'running' без операции — перезапускаем",
                 campaign_id,
             )
+        # Тот же предохранитель, что в боте: под высоким риском бана или без
+        # живых аккаунтов кампанию не запускаем, а говорим почему. Раньше
+        # мини-апп его пропускал, и запуск отсюда шёл в обход.
+        from services import infra_orchestrator as _infra
+        _ready, _why = await _infra.is_ready_for_op(pool, uid, "dm_campaign")
+        if not _ready:
+            return _err(_why or "Сейчас запускать кампанию небезопасно", 409)
         try:
             label = f"DM-кампания: {row['name']}"
             op_id = await _obus.submit(
@@ -490,9 +497,10 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор кампании", 400)
         try:
-            await pool.execute(
-                "DELETE FROM dm_campaigns WHERE id=$1 AND owner_id=$2", campaign_id, uid
-            )
+            from services.dm_campaign_delete import MISSING_REFUSAL, delete_campaign
+            refusal = await delete_campaign(pool, uid, campaign_id)
+            if refusal:
+                return _err(refusal, 404 if refusal == MISSING_REFUSAL else 409)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("dm_campaign_delete uid=%d cid=%d", uid, campaign_id)

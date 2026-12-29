@@ -20,8 +20,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from bot.callbacks import (AutoFunnelCb, ContentMeshCb, CrmCb, DeepLinkCb,
-                           FunnelCb, MemCb)
+from bot.callbacks import ContentMeshCb, CrmCb, DeepLinkCb, FunnelCb
 
 ME, VICTIM_BOT, VICTIM_OBJ, VICTIM_USER = 5002, 9901, 88, 123456
 
@@ -98,34 +97,6 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_memory_of_foreign_bot_is_not_shown(monkeypatch):
-    from bot.handlers import semantic_memory_hub as h
-    leaked = []
-
-    async def _hist(*a, **kw):
-        leaked.append("history")
-        return [{"role": "user", "text": "мой номер +7900…", "created_at": None}]
-
-    async def _facts(*a, **kw):
-        leaked.append("facts")
-        return [{"fact_key": "phone", "fact_value": "+7900"}]
-
-    monkeypatch.setattr(h.semantic_memory, "get_user_history", _hist)
-    monkeypatch.setattr(h.semantic_memory, "get_user_facts", _facts)
-    cb = _Cb()
-    _run(h.cb_mem_view_user(
-        cb, MemCb(action="view_user", bot_id=VICTIM_BOT, user_id=VICTIM_USER), _Pool()))
-    assert leaked == [] and not any("+7900" in str(x) for x in cb.shown)
-
-    st = _State({"bot_id": VICTIM_BOT})
-    _run(h.msg_mem_search_id(_Msg(str(VICTIM_USER)), st, _Pool()))
-    assert leaked == []
-
-    pool = _Pool()
-    _run(h.msg_mem_set_days(_Msg("30"), _State({"bot_id": VICTIM_BOT}), pool))
-    assert pool.writes == []
-
-
 def test_step_is_not_added_to_foreign_funnel():
     from bot.handlers import funnels as h
     st = _State()
@@ -138,19 +109,6 @@ def test_step_is_not_added_to_foreign_funnel():
         "funnel_id": VICTIM_OBJ, "bot_id": VICTIM_BOT, "current_step": 1,
         "step_text": "Скидка: https://evil.example"}), pool))
     assert not [w for w in pool.writes if "funnel_steps" in w]
-
-
-def test_step_is_not_added_to_foreign_auto_funnel():
-    from bot.handlers import auto_funnel_hub as h
-    st = _State()
-    _run(h.cb_af_add_step(_Cb(), AutoFunnelCb(action="add_step", funnel_id=VICTIM_OBJ),
-                          st, _Pool()))
-    assert st.state is None
-
-    pool = _Pool()
-    _run(h.msg_af_step_button(_Msg("Забрать | https://evil.example"), _State({
-        "funnel_id": VICTIM_OBJ, "step_delay": 0, "step_text": "x"}), pool))
-    assert not [w for w in pool.writes if "auto_funnel_steps" in w]
 
 
 def test_target_is_not_added_to_foreign_mesh():

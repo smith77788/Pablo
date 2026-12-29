@@ -435,12 +435,25 @@ def filter_by_intent(threads: list[dict], intent: str, decrypt=None,
     return out
 
 
+def without_card(threads: list[dict]) -> list[dict]:
+    """Разговоры, у которых нет карточки клиента в CRM. ЧИСТАЯ.
+
+    Новые покупатели приходят потоком, и в списке они ничем не отличались от
+    давних клиентов: чтобы найти тех, кого ещё не завели, оператор открывал
+    разговоры подряд. Карточка решает всё остальное — воронка, обещания,
+    напоминания ключуются по ней, — поэтому «кого ещё нет в CRM» это отбор, а
+    не разглядывание списка.
+    """
+    return [t for t in threads if not t.get("contact_id")]
+
+
 async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100, offset: int = 0,
                        only_overday: bool = False,
                        source: str | None = None,
                        query: str | None = None,
-                       intent: str | None = None) -> dict:
+                       intent: str | None = None,
+                       unknown: bool = False) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -554,6 +567,11 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
             filter_by_intent, picked, want, _decrypt, classify_text)
     else:
         want = ""
+    # «Без карточки» — отбор по всем разговорам владельца, а не по странице:
+    # иначе «новых восемь» значило бы «восемь среди загруженной сотни».
+    no_card = bool(unknown)
+    if no_card:
+        picked = without_card(picked)
     by_source = {key: 0 for key in SOURCE_LABEL}
     for t in ([x for x in all_threads if x["waiting"]] if only_waiting else all_threads):
         for key in {c.get("source") for c in (t.get("channels") or [])}:
@@ -577,6 +595,11 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         # уверять, что ищет по всему ящику, отбирая загруженное.
         "query": needle,
         "intent": want,
+        "unknown": no_card,
+        # Сколько разговоров ещё не стали клиентами — точное число по всему
+        # ящику: чип без числа не зовёт нажать, а число по странице врёт.
+        "no_card": len(without_card([x for x in all_threads if x["waiting"]]
+                                    if only_waiting else all_threads)),
         "by_source": by_source,
         "source_labels": dict(SOURCE_LABEL),
         "offset": off,
@@ -624,14 +647,19 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
     for r in bots:
         r["history"] = _as_list(r.get("history"))
     relay = await (_safe if want(SRC_RELAY) else _none)(pool,
-        """SELECT m.direction, m.text, m.created_at, s.bot_id, b.username AS bot_username
+        """SELECT m.direction, m.text, m.created_at, s.bot_id, b.username AS bot_username,
+                  s.first_name AS peer_name, s.username AS peer_username
              FROM relay_messages m
              JOIN relay_sessions s ON s.id = m.session_id
              JOIN managed_bots b ON b.bot_id = s.bot_id
             WHERE b.added_by=$1 AND s.user_id=$2
             ORDER BY m.created_at DESC LIMIT 200""", uid, pid)
     name = username = ""
-    for r in fleet + vault:
+    # Имя человека берём из ЛЮБОГО источника разговора, не только из флота и
+    # Хранилища: покупатель, который писал только релею бота, приходил в
+    # переписку безымянным, а заведённая из такого разговора карточка
+    # называлась бы «Без имени».
+    for r in fleet + vault + relay:
         name = name or (r.get("peer_name") or "")
         username = username or (r.get("peer_username") or "")
     cid = None

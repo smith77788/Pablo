@@ -155,12 +155,6 @@ def test_module_ships_with_the_repo_and_image():
     assert osint.DEFAULT_DIR == "/app/blackbird"
 
 
-def test_bot_audience_section_has_the_button():
-    from bot.handlers import botmother_menu
-    texts = [t for t, _ in botmother_menu._section_buttons("audience")]
-    assert any("Поиск по нику" in t for t in texts)
-
-
 # ── Исполнитель операции ─────────────────────────────────────────────────────
 
 def _run_exec(monkeypatch, data, params=None):

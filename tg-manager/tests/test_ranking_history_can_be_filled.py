@@ -40,6 +40,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests.miniapp_source import js_function
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = (ROOT / "mini_app" / "screens" / "ranking_history.js").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
@@ -80,12 +82,11 @@ def _render(rows: list, page: dict | None = None) -> str:
 # ── Экран подключён и зовёт обе ручки ──────────────────────────────────────
 
 def test_the_keyword_row_has_a_door_to_its_history():
-    assert "rkHistory(" in HTML, "к истории позиций нет ни одной кнопки"
+    assert "rkHistory(" in js_function("renderRankingList"), "к истории позиций нет ни одной кнопки"
     assert '<script src="screens/ranking_history.js"></script>' in HTML, (
         "скрипт экрана не подключён — onclick упадёт на ReferenceError")
     # Кнопка стоит в строке слова, то есть у истории есть id, о котором спрашивают.
-    row = HTML[HTML.index("function renderRankingList"):]
-    row = row[:row.index("\n}\n")]
+    row = js_function("renderRankingList")
     assert "rkHistory(${Number(k.id)}" in row, (
         "кнопка истории не в строке ключевого слова — непонятно, чья история")
 

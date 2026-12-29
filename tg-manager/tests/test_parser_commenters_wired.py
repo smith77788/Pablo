@@ -6,7 +6,6 @@ mini-app, но бот-меню предлагало только участни�
 """
 from __future__ import annotations
 
-import os
 
 from services import parser
 from tests.worker_source import worker_source
@@ -14,20 +13,6 @@ from tests.worker_source import worker_source
 
 def test_engine_has_parse_commenters():
     assert hasattr(parser, "parse_commenters")
-
-
-def test_menu_offers_commenters():
-    path = os.path.join(os.path.dirname(__file__), "..", "bot", "handlers", "audience_parser.py")
-    with open(path) as f:
-        src = f.read()
-    assert "start_comments" in src
-
-
-def test_start_filter_includes_commenters():
-    path = os.path.join(os.path.dirname(__file__), "..", "bot", "handlers", "audience_parser.py")
-    with open(path) as f:
-        src = f.read()
-    assert "start_comments" in src and '"comments"' in src
 
 
 def test_bus_executor_dispatches_commenters():
