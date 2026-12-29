@@ -82,7 +82,14 @@ SCENARIOS = {
         "/api/miniapp/accounts/bulk_profile",
         lambda ids: {"field": "about", "value": "Описание S1"},
         False, {"S1 Проба · #1": "ok"}),
+    "delete_private_dialogs": (
+        "/api/miniapp/account/{id}/action/delete_pm", None,
+        False, {"@s1_dm1": "ok", "@s1_dm2": "ok"}),
 }
+
+# Сценарии, где у аккаунта есть личные переписки: два собеседника и
+# «Избранное» (сам себе) — его операция не трогает и в журнал не пишет.
+WITH_PRIVATE = {"delete_private_dialogs"}
 
 
 async def _run_scenario(dsn, monkeypatch, double, op_type, *, broken_dialogs=False) -> dict:
@@ -97,6 +104,9 @@ async def _run_scenario(dsn, monkeypatch, double, op_type, *, broken_dialogs=Fal
     if member:
         for ch in (a, b, src):
             double.members[ch.id].append(acc.user_id)
+    if op_type in WITH_PRIVATE:
+        double.private[acc.user_id] = [double.person("s1_dm1"), double.person("s1_dm2"),
+                                       acc.user()]
     if broken_dialogs:
         acc.fail("get_dialogs", "ConnectionError")
     pool, app = await _api(dsn, monkeypatch)
@@ -192,7 +202,7 @@ NOT_YET_COVERED = frozenset({
     "community_create_group", "community_deploy", "community_liven", "community_publish",
     "community_set_staff", "compliance_scan", "connect_discovered_bots", "contacts_import",
     "contacts_push", "content_clone", "create_channel", "create_chatlist_folder",
-    "create_group", "crosspost_run", "delete_contacts", "delete_private_dialogs",
+    "create_group", "crosspost_run", "delete_contacts",
     "direct_invite", "enable_bot_settings_b2b", "enable_bot_to_bot", "entity_analysis",
     "farm_transfer", "geo_sync", "gift_scan", "gift_transfer", "global_presence_bot",
     "global_presence_channel", "global_presence_full_package", "global_presence_package",
@@ -202,7 +212,7 @@ NOT_YET_COVERED = frozenset({
     "promote_presence_pack", "reg_check", "report_peer", "scan_owned_bots", "scheduled_fill",
     "seed_presence_pack", "self_promo_blast", "strike",
 })
-NOT_YET_TOTAL = 80
+NOT_YET_TOTAL = 79
 
 
 def _dispatch_types() -> set[str]:

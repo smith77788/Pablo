@@ -321,6 +321,11 @@ class FakeTelegramClient:
                 id=-1000000000000 - ch.id, entity=ch, name=ch.title, title=ch.title,
                 is_user=False, is_group=bool(ch.megagroup), is_channel=True,
                 unread_count=1, archived=False, pinned=False))
+        for peer in self.double.private.get(acc.user_id, []):
+            out.append(tl_type("Dialog")(
+                id=peer.id, entity=peer, name=peer.first_name, title=peer.first_name,
+                is_user=True, is_group=False, is_channel=False,
+                unread_count=1, archived=False, pinned=False))
         return out
 
     async def iter_dialogs(self, *a, **k):
@@ -338,6 +343,10 @@ class FakeTelegramClient:
         try:
             ent = self.double.resolve(ent)
         except ValueError:
+            return
+        peers = self.double.private.get(acc.user_id, [])
+        if ent in peers:  # личный диалог: исчезает из списка аккаунта
+            peers.remove(ent)
             return
         members = self.double.members.get(int(getattr(ent, "id", 0) or 0))
         if members is not None and acc.user_id in members:
@@ -385,6 +394,8 @@ class TelegramDouble:
         # Telegram не добавляет из-за приватности.
         self.members: dict[int, list[int]] = {}
         self.privacy: set[int] = set()
+        # Личные переписки: user_id аккаунта → собеседники (диалоги-ЛС).
+        self.private: dict[int, list[Any]] = {}
         # Часы Telegram, даты вступлений и журнал действий чата.
         self.clock = lambda: datetime.now(timezone.utc)
         self.joined: dict[tuple[int, int], datetime] = {}
