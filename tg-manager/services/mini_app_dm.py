@@ -396,6 +396,37 @@ def setup_routes(app: web.Application, pool) -> None:
                 recent_offset, recent_limit, len(recent or []), recent_total),
         })
 
+    async def dm_campaign_replies(request: web.Request) -> web.Response:
+        """Кто именно ответил на рассылку — с переходом в саму переписку.
+
+        Доля отвечает «сколько», а разговор ведут с людьми: из отчёта надо
+        попадать в переписку, иначе ответы остаются числом (замысел 8).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT name FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
+            campaign_id, uid)
+        if not own:
+            return _err("Не найдено", 404)
+        limit = _list_limit(request, 100, 500)
+        offset = _list_offset(request)
+        from services import campaign_replies as _cr
+        items = await _cr.who_replied(pool, uid, campaign_id,
+                                      limit=limit, offset=offset)
+        if items is None:
+            log.warning("dm_campaign_replies uid=%s cid=%s: не посчитано",
+                        uid, campaign_id)
+            return _err("Не удалось собрать ответивших: попробуйте ещё раз", 500)
+        _label_unknown_recipients(items)
+        return _json_resp({"items": items, "shown": len(items),
+                           "page": _page_meta(offset, limit, len(items), None)})
+
     async def dm_campaign_log_list(request: web.Request) -> web.Response:
         """Кому именно не дошло — список получателей с фильтром по исходу/причине.
 
@@ -537,6 +568,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report", dm_campaign_report)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/replies", dm_campaign_replies)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/log", dm_campaign_log_list)
     app.router.add_patch("/api/miniapp/dm_campaign/{campaign_id}", dm_campaign_update)
     app.router.add_delete("/api/miniapp/dm_campaign/{campaign_id}", dm_campaign_delete)

@@ -1289,7 +1289,7 @@ async function openDmReport(id) {
 async function openDmLog(q) {
   if (_DMR_ID == null) return;
   _DMRL_Q = {status:(q&&q.status)||'', reason:(q&&q.reason)||'',
-             failed:!!(q&&q.failed),
+             failed:!!(q&&q.failed), replies:!!(q&&q.replies),
              title:(q&&q.title)||'Получатели'};
   _DMRL_OFFSET = 0; _DMRL_TOTAL = 0; _DMR_LOG = [];
   push('s-dmrlog');
@@ -1307,6 +1307,9 @@ async function loadDmLogPage() {
   if (!_DMRL_Q) return;
   try {
     const p = new URLSearchParams({limit:'100', offset:String(_DMRL_OFFSET)});
+    // Ответившие живут в том же экране списка: новый экран ради одного списка
+    // владельцу не нужен, а разметка монолита за него платит.
+    if (_DMRL_Q.replies) return loadDmRepliesPage(p);
     if (_DMRL_Q.status) p.set('status', _DMRL_Q.status);
     if (_DMRL_Q.reason) p.set('reason', _DMRL_Q.reason);
     if (_DMRL_Q.failed) p.set('failed', '1');
@@ -1762,8 +1765,10 @@ function _dmrRepliesHtml(r) {
   const tone = r.share === null || r.share === undefined ? 'color:var(--hint)'
     : kpiTone(Number(r.share), 'green');
   return `<div style="display:flex;gap:10px;padding:0 0 10px">
-      <div class="kpi-card"><div class="kpi-val" style="${tone}">${num(r.replied || 0)}</div>
-        <div class="kpi-lbl">Ответили</div></div>
+      <div class="kpi-card tap-card" onclick="openDmLog({replies:true,title:'Кто ответил'})"
+           role="button" tabindex="0">
+        <div class="kpi-val" style="${tone}">${num(r.replied || 0)}</div>
+        <div class="kpi-lbl">Ответили ›</div></div>
       <div class="kpi-card"><div class="kpi-val" style="${tone}">${val}</div>
         <div class="kpi-lbl">Доля ответов</div></div>
     </div>
@@ -1836,4 +1841,41 @@ function _dmrVariantsHtml(v) {
   return '<div class="sec">A/B-варианты</div><div class="lst">' + rows + '</div>'
     + (v.verdict ? '<div class="li-sub wrap" style="padding:6px 4px 10px">'
         + esc(v.verdict) + '</div>' : '');
+}
+
+// Кто ответил: строка ведёт в саму переписку, а не в ещё один список чисел.
+async function loadDmRepliesPage(p) {
+  try {
+    const d = await api('/api/miniapp/dm_campaign/' + _DMR_ID + '/replies?' + p.toString());
+    const page = listOf(d, 'items');
+    _DMR_LOG = _DMRL_OFFSET ? _DMR_LOG.concat(page) : page;
+    _DMRL_TOTAL = totalOf(d, _DMR_LOG);
+    if (!_DMR_LOG.length) {
+      txt('dmrlBody', empty('📭', 'Ответивших пока нет',
+        'Ответом считаем входящее от того же человека после нашей отправки'));
+      return;
+    }
+    txt('dmrlBody', '<div class="lst">' + _DMR_LOG.map(function (r, i) {
+      const nm = r.name || (r.username ? '@' + r.username : 'ID ' + r.peer_user_id);
+      const when = r.reply_at ? dt(r.reply_at) : '';
+      const vr = r.variant === null || r.variant === undefined ? ''
+        : ' · вариант ' + esc(String.fromCharCode(65 + Number(r.variant)));
+      return '<div class="li tap" onclick="dmrOpenPeer(' + i + ')" role="button" tabindex="0">'
+        + '<div class="row-body"><div class="row-name">' + esc(nm) + '</div>'
+        + '<div class="li-sub wrap">Ответ ' + esc(when) + esc(vr) + '</div></div>'
+        + '<span class="chev">›</span></div>';
+    }).join('') + '</div>' + moreBtn(_DMR_LOG.length, _DMRL_TOTAL, 'openDmLogMore()'));
+  } catch (e) {
+    txt('dmrlBody', errHtml(errRu(e), 'loadDmLogPage()'));
+  }
+}
+
+function dmrOpenPeer(i) {
+  const r = (_DMR_LOG || [])[i];
+  if (!r) { toast('⚠️ Строка не найдена — обновите список'); return; }
+  if (typeof openInboxWith !== 'function') {
+    toast('⚠️ Переписки ещё не загрузились — попробуйте ещё раз');
+    return;
+  }
+  openInboxWith(r.peer_user_id, r.name);
 }
