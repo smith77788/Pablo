@@ -46,7 +46,7 @@ async def _seed(pool):
     ids = [a["id"] for a in data["tg_accounts"]]
     ops = [q["id"] for q in data["operation_queue"]]
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM telegram_radar_posts WHERE period_end >= $1 - interval '40 days'", END)
+        await conn.execute("DELETE FROM telegram_radar_posts WHERE period_end >= $1::timestamptz - interval '40 days'", END)
         await conn.execute("DELETE FROM operation_log WHERE op_id = ANY($1::int[])", ops)
         await conn.execute("DELETE FROM operation_queue WHERE id = ANY($1::int[])", ops)
         await conn.execute("DELETE FROM account_flood_log WHERE account_id = ANY($1::bigint[])", ids)
@@ -158,7 +158,7 @@ def test_aggregator_finds_the_planted_shifts_against_the_month(pool):
     assert (snap.loyalty.strictest.start_hour, snap.loyalty.strictest.end_hour) == (19, 22)
     assert snap.profile_contrast is not None and snap.profile_contrast.fresh_vs_aged_pct > 0
     regions = {s.key for s in snap.segments if s.dimension == "phone_region"}
-    assert {"RU", "UZ", "ID"} <= regions
+    assert {"RU", "UA", "ID"} <= regions
     assert snap.anomalies is not None and snap.anomalies.spike is False
 
 
@@ -260,7 +260,7 @@ def test_a_publication_cut_off_midway_becomes_unknown(pool):
     _run(pool.execute(
         """INSERT INTO telegram_radar_posts(kind, period_start, period_end, status, mode, snapshot,
                                            body, updated_at)
-           VALUES ('7d', $1 - interval '7 days', $1, 'publishing', 'scheduled_auto', '{}'::jsonb,
+           VALUES ('7d', $1::timestamptz - interval '7 days', $1, 'publishing', 'scheduled_auto', '{}'::jsonb,
                    'текст', now() - interval '1 hour')
            ON CONFLICT (kind, period_end, trigger) DO UPDATE
               SET status = 'publishing', updated_at = now() - interval '1 hour'""", end))

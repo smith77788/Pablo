@@ -28,6 +28,14 @@ router = Router()
 _DENIED = "Сводки Telegram Radar доступны только админам платформы."
 
 
+def _draft_markup():
+    """Кнопка «собрать черновик сейчас»: с экрана /radar и с экрана сбоя сборки."""
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📝 Собрать черновик сейчас", callback_data=RadarCb(action="draft"))
+    return kb.as_markup()
+
+
 async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
     try:
         await callback.message.edit_text(text[:4096], parse_mode="HTML", reply_markup=markup)
@@ -48,7 +56,9 @@ async def radar_publish(callback: CallbackQuery, callback_data: RadarCb, pool, b
     try:
         row = await tr.publish(pool, bot, callback_data.id, st, actor_id=callback.from_user.id)
     except tr.RadarError as e:
-        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML")
+        # Кнопки черновика остаются: повторить публикацию или отклонить.
+        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML",
+                                      reply_markup=tr.approval_markup(callback_data.id))
         return
     if row["status"] == "published":
         note = "✅ Опубликовано в канале сообщества."
@@ -74,7 +84,8 @@ async def radar_regenerate(callback: CallbackQuery, callback_data: RadarCb, pool
         row = await tr.regenerate(pool, callback_data.id, callback.from_user.id,
                                   use_llm=st.use_llm)
     except tr.RadarError as e:
-        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML")
+        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML",
+                                      reply_markup=tr.approval_markup(callback_data.id))
         return
     await _edit(callback, tr.approval_text(row), tr.approval_markup(row["id"]))
 
@@ -103,7 +114,8 @@ async def radar_draft_now(callback: CallbackQuery, pool, bot) -> None:
         row = await tr.manual_draft(pool, bot, callback.from_user.id)
     except Exception:
         log.exception("telegram_radar: черновик по кнопке не собран")
-        await callback.message.answer("⚠️ Черновик не собрался, подробности в журнале.")
+        await callback.message.answer("⚠️ Черновик не собрался, подробности в журнале.",
+                                      reply_markup=_draft_markup())
         return
     if row["status"] == "skipped":
         await callback.message.answer(
@@ -134,7 +146,4 @@ async def radar_status(message: Message, pool) -> None:
                          f"{tr.STATUS_LABELS.get(r['status'], r['status'])}")
     else:
         lines.append("Сводок ещё не было.")
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
-    kb = InlineKeyboardBuilder()
-    kb.button(text="📝 Собрать черновик сейчас", callback_data=RadarCb(action="draft"))
-    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup())
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=_draft_markup())

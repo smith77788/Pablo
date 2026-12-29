@@ -27,7 +27,9 @@ OWNERS = (990001, 990002, 990003, 990004)
 ACCOUNT_BASE_ID = 9_100_000
 TG_USER_BASE = 7_700_000_000
 OP_BASE_ID = 8_800_000
-PHONE_PREFIXES = (("7", "RU"), ("998", "UZ"), ("62", "ID"))
+# Только коды, которые знает продукт (services.account_manager._CALLING_CODES):
+# номер с неизвестным кодом радар честно относит к «other».
+PHONE_PREFIXES = (("7", "RU"), ("380", "UA"), ("62", "ID"))
 OP_TYPES = {"messages": "mass_dm", "joins": "mass_join", "invites": "mass_invite"}
 FLOOD_ACTION = {"messages": "publish", "joins": "join", "invites": "invite"}
 

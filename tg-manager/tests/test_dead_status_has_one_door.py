@@ -184,6 +184,10 @@ _ALLOWED: dict[str, str] = {
         "а не кого не берут операции",
     "services/account_monitor.py::_check_dead_sessions":
         "та же проверка мёртвой сессии по auth_error",
+    "services/telegram_radar_aggregator.py::<module>":
+        "SANCTION_STATUSES — санкции Telegram на аккаунт для сводки радара "
+        "(account_status_events.new_status); session_expired и deleted — не "
+        "санкции Telegram, а наше состояние сессии и строки",
     "services/budget_radar.py::<module>":
         "«деньги на прокси уже не окупятся» — безвозвратно; временные "
         "spamblock/cooldown намеренно не входят",
