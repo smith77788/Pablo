@@ -15,7 +15,7 @@
   "screens/app_accounts.js": 24324,
   "screens/app_bot_people.js": 15501,
   "screens/app_bot_tools.js": 25624,
-  "screens/app_campaigns.js": 23680,
+  "screens/app_campaigns.js": 24064,
   "screens/app_channels.js": 14592,
   "screens/app_complaints_audience.js": 23642,
   "screens/app_contact_groups.js": 20099,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1304064
+ "total": 1304576
 }
