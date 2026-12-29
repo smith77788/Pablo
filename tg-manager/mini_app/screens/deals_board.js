@@ -101,7 +101,9 @@ function _dkScreen() {
       '<div class="dk-filter" style="display:flex;gap:6px;align-items:center;padding:0 16px 8px">' +
         '<input type="search" id="dkQ" class="inp" style="flex:1 1 auto;min-width:0" ' +
           'placeholder="🔍 Имя, компания, @ник или сделка" oninput="dkSetQuery(this.value)">' +
-        '<span class="chip" id="dkDueChip" role="button" tabindex="0" onclick="dkToggleDue()">⏰ Пора</span>' +
+        '<span class="chip' + (_DK_DUE ? ' on' : '') + '" id="dkDueChip" role="button" tabindex="0" ' +
+          'aria-pressed="' + _DK_DUE + '" onclick="dkToggleDue()">⏰ Пора' +
+          (_dkDueTotal() ? ' · ' + num(_dkDueTotal()) : '') + '</span>' +
       '</div>' +
       '<div id="dkBody">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
@@ -147,6 +149,7 @@ async function loadDealsBoard() {
     // свежими сверху, и отбор по загруженным карточкам показывал бы пустоту
     // рядом с «забытых 7» на той же колонке.
     _DK = await api('/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0')
+      + '&due=' + (_DK_DUE ? '1' : '0')
       + '&q=' + encodeURIComponent(_DK_Q));
     _dkRender();
   } catch (e) {
@@ -249,7 +252,8 @@ function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE || _DK_STALE); }
 // контакта, и у простой сделки (schema_v695), поэтому «⏰ Пора» отбирает их
 // одинаково.
 function _dkMatch(c, isDeal) {
-  if (_DK_DUE && (!c.next_reminder_at || new Date(c.next_reminder_at) > new Date())) return false;
+  // По «⏰ Пора» отбирает СЕРВЕР: повторный отбор здесь прятал бы карточки,
+  // которые он прислал, и список снова расходился бы с числом на чипе.
   // «Забытые» — про простые сделки: срок без движения считает сервер, и
   // только у них. Карточке контакта такой метки не выдают, поэтому под этим
   // отбором её не показывают, а не выдают за свежую.
@@ -273,11 +277,19 @@ function dkSetQuery(v) {
   _dkQTimer = setTimeout(function () { _dkQTimer = null; loadDealsBoard(); }, 400);
 }
 
+// Сколько карточек ждут действия прямо сейчас — ТОЧНО, по всей базе: считает
+// сервер и по контактам воронки, и по простым сделкам.
+function _dkDueTotal() { return Number((_DK || {}).due_total || 0); }
+
+// Переключение «⏰ Пора» — новое чтение доски, а не перерисовка: под отбором
+// сервер отдаёт ровно тех, у кого срок наступил, и самых просроченных вперёд.
+// Раньше экран отбирал загруженные карточки, и «пора троим» означало «троим
+// среди первой страницы колонки».
 function dkToggleDue() {
   _DK_DUE = !_DK_DUE;
   const chip = document.getElementById('dkDueChip');
   if (chip) chip.classList.toggle('on', _DK_DUE);
-  _dkRender();
+  return loadDealsBoard();
 }
 
 // Сколько сделок стоят без движения — ТОЧНО, по всей базе: счёт даёт
@@ -340,12 +352,19 @@ function _dkRender() {
     : '';
   // Под отбором доска говорит, что в ней сейчас лежит: иначе пропавшие
   // карточки воронки читались бы как «контактов в работе нет».
+  // Под «⏰ Пора» доска называет, что в ней лежит, и с какого конца: самые
+  // просроченные сверху — иначе порядок читается как «свежие сверху».
+  const dueNote = _DK_DUE
+    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">'
+      + '⏰ Показаны те, у кого срок напоминания уже наступил, — всего ' + num(_dkDueTotal())
+      + '. Сверху те, кто ждёт дольше всех. Отбирает сервер по всей базе, а не по загруженной странице.</div>'
+    : '';
   const staleNote = _DK_STALE
     ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">'
       + '⏳ Показаны сделки без движения, самые старые сверху — всего ' + num(_dkStaleTotal())
       + '. Карточки воронки под этим отбором не показываются: срок без движения считается только у сделок.</div>'
     : '';
-  body.innerHTML = staleNote + searchNote + '<div class="dk-board">' + cols.map(function (col) {
+  body.innerHTML = dueNote + staleNote + searchNote + '<div class="dk-board">' + cols.map(function (col) {
     col.deals = col.deals || [];
     const cards = col.cards.filter(function (c) { return _dkMatch(c, false); });
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
@@ -394,6 +413,7 @@ function _dkRender() {
 // постоянных местах — ссылка не собирается по условию.
 function dkBoardCsv() {
   return openTicketLink('/api/miniapp/crm/board.csv?stale=' + (_DK_STALE ? '1' : '0')
+    + '&due=' + (_DK_DUE ? '1' : '0')
     + '&q=' + encodeURIComponent(_DK_Q),
   '✅ Файл доски сделок открывается…');
 }

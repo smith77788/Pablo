@@ -347,3 +347,39 @@ def test_the_file_of_the_board_carries_only_the_picked_cards():
     assert "Поставка труб" in whole and "Ремонт кровли" in whole
     # Обрезки нет: потолок файла выше, чем сделок в базе.
     assert "и ещё" not in whole
+
+
+def test_the_due_filter_finds_what_the_first_page_hides():
+    """«⏰ Пора» отбирает по базе: находит и тех, кто не влез в первую страницу.
+
+    Колонка грузится свежими сверху, а просроченное напоминание как раз у
+    давних карточек. Экран отбирал загруженное и отвечал «не подходит под
+    отбор» — то есть «никому не пора», когда пора троим.
+    """
+    from services import mini_app_deals_board as B
+
+    async def body(pool):
+        await _seed(pool)
+        await pool.execute(
+            "INSERT INTO crm_deals(owner_id, title, stage, value, currency, "
+            "next_reminder_at, next_reminder_text) "
+            "VALUES($1,'Пора звонить','lead',10,'RUB', NOW() - interval '3 days', 'перезвонить'),"
+            "      ($1,'Ещё рано','lead',20,'RUB', NOW() + interval '3 days', 'потом'),"
+            "      ($1,'Без срока','lead',30,'RUB', NULL, NULL)", ME)
+        due = await B.load_board(pool, ME, per_stage=30, main_currency="RUB", due_only=True)
+        whole = await B.load_board(pool, ME, per_stage=30, main_currency="RUB")
+        return due, whole
+
+    due, whole = _run(_with_db(body))
+    titles = sorted(d["title"] for c in due["columns"] for d in c["deals"])
+    assert titles == ["Пора звонить"], "в отборе только наступивший срок"
+    assert due["due_only"] is True and due["due_total"] >= 1
+    # Число на чипе видно и без включённого отбора — иначе в него незачем жать.
+    assert whole["due_total"] == due["due_total"]
+    lead = next(c for c in due["columns"] if c["stage"] == "lead")
+    assert lead["deal_count"] == 1 and lead["deals_has_more"] is False, \
+        "в колонке под отбором стоит число отобранных"
+    # Без отбора на доске лежат и остальные сделки засева.
+    all_titles = [d["title"] for c in whole["columns"] for d in c["deals"]]
+    assert {"Без срока", "Ещё рано", "Пора звонить"} <= set(all_titles)
+    assert len(all_titles) > 3

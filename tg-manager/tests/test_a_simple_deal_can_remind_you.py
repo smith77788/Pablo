@@ -108,9 +108,11 @@ def test_очередь_не_взяла_пометка_снимается(monkey
 
 def test_экран_показывает_срок_и_отбирает_по_нему():
     assert "⏰ ' +\n        (new Date(d.next_reminder_at) <= new Date() ? 'Пора: ' : '')" in SCREEN
-    match = _js("_dkMatch")
-    assert "isDeal ||" not in match, "«⏰ Пора» обязан находить и простые сделки"
-    assert "_DK_DUE && (!c.next_reminder_at" in match
+    # Отбор «⏰ Пора» делает сервер (DUE_DEALS_WHERE), и простые сделки в него
+    # входят наравне с карточками контактов.
+    from services.mini_app_deals_board import DUE_DEALS_WHERE
+    assert "d.next_reminder_at" in DUE_DEALS_WHERE
+    assert "isDeal ||" not in _js("_dkMatch"), "простая сделка больше не исключение"
 
 
 def test_окно_сделки_ставит_и_снимает_напоминание():
