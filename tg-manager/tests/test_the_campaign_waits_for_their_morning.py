@@ -47,9 +47,22 @@ def test_цель_без_номера_считается_бодрствующе�
     assert got[0] is targets[0], "про неё мы не знаем ничего и не двигаем её"
 
 
+def _func_src(name: str) -> str:
+    """Границы функции по ast: окно фиксированной длины промахивается молча,
+    и отрицательная проверка внутри него выключается сама собой
+    (tests/test_no_silently_disabled_guards.py)."""
+    import ast
+
+    tree = ast.parse(SRC)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return "\n".join(SRC.splitlines()[node.lineno - 1:node.end_lineno])
+    raise AssertionError("функция " + name + " из services/dm_engine.py исчезла")
+
+
 def test_кампания_двигает_а_не_ждёт_и_не_выбрасывает():
-    i = SRC.index("_night_n = 0")
-    body = SRC[i:i + 1400]
+    body = _func_src("run_campaign")
+    assert "_night_n = 0" in body
     assert "peer_night" in body and "order_awake_first" in body
     assert "if _quiet_hours:" in body, (
         "владелец, выключивший тихие часы, выключил их целиком")
@@ -57,7 +70,9 @@ def test_кампания_двигает_а_не_ждёт_и_не_выбрасы
     # у неё уже есть своё ночное ожидание по гео отправителя.
     assert "len(_night) < len(targets)" in body
     assert "log_exc_swallow" in body, "упавший расчёт не должен ронять рассылку"
-    assert "sleep" not in body.lower()
+    i = body.index("_night_n = 0")
+    assert "sleep" not in body[i:body.index("order_awake_first") + 400].lower(), (
+        "ночь двигает очередь, но не усыпляет кампанию")
 
 
 def test_отчёт_называет_отложенных():
