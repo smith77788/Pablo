@@ -102,6 +102,45 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(
                 exc, fallback="Не удалось прочитать переписку.")
 
+    async def inbox_opt_out(request: web.Request) -> web.Response:
+        """«Не писать» прямо из переписки — там, где отказ и приходит.
+
+        Реестр (services/contact_opt_out) наполнялся из карточки контакта и из
+        результатов инвайта. Но человек пишет «не пишите мне» именно в ЛС, и
+        оператор, читающий этот отказ, не мог ничего с ним сделать, не уйдя с
+        экрана: отказ оставался словами в переписке, а следующая кампания шла
+        тому же человеку.
+
+        Тело {"on": false} возвращает человека в рассылки: отметить можно было
+        по ошибке, и снять её должно быть нечем иным, как тем же тапом.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        pid = _peer(request)
+        if not pid:
+            return _err("Неверный собеседник", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        on = (body or {}).get("on", True) is not False
+        try:
+            from services import contact_opt_out as _coo
+            if on:
+                got = await _coo.add(pool, int(uid), str(int(pid)),
+                                     reason="попросил не писать в переписке",
+                                     source="inbox")
+                if not got:
+                    return _err("Этого собеседника нечем записать в реестр", 400)
+            else:
+                await _coo.remove(pool, int(uid), str(int(pid)))
+            return _json_resp({"ok": True, "opted_out": on})
+        except Exception as exc:
+            log.exception("inbox_opt_out uid=%s peer=%s", uid, pid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось изменить реестр «не писать».")
+
     async def inbox_read(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -352,6 +391,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/inbox", inbox_list)
     app.router.add_get("/api/miniapp/inbox/{peer_user_id}", inbox_thread)
+    app.router.add_post("/api/miniapp/inbox/{peer_user_id}/opt_out", inbox_opt_out)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/read", inbox_read)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/contact", inbox_make_contact)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/reply", inbox_reply)

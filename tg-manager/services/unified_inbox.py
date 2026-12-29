@@ -651,6 +651,12 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
                   peer_name, peer_username, media_type
              FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted
             ORDER BY COALESCE(msg_date, created_at) DESC LIMIT 200""", uid, pid)
+    opted_out = False
+    try:
+        from services import contact_opt_out as _coo
+        opted_out = await _coo.is_opted_out(pool, uid, str(int(pid)))
+    except Exception:
+        log.warning("unified_inbox: реестр «не писать» не прочитан", exc_info=True)
     night = None
     try:
         from services import peer_night as _pn
@@ -707,6 +713,10 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # уведомлением. Ключа нет вовсе, когда время не набрали: экран тогда
         # молчит, а не выдаёт «у него день» за знание (services/peer_night).
         **({"night": night} if night is not None else {}),
+        # Человек в реестре «не писать»: экран обязан это показать, иначе
+        # оператор отметит отказ второй раз или напишет тому, кто просил не
+        # писать (services/contact_opt_out).
+        "opted_out": opted_out,
     }
 
 
