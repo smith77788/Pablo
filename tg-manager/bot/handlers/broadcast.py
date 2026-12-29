@@ -20,6 +20,7 @@ from bot.states import Broadcast
 from services import bot_api as _bot_api
 from database import db
 from services import broadcaster
+from services import broadcast_segment as bs
 from bot.utils.op_helpers import safe_answer, when
 
 from bot.utils.op_names import run_status as _run_status  # noqa: E402
@@ -87,39 +88,16 @@ async def cb_compose(
     )
 
 
-_SEGMENT_LOST = ("Сегмент получателей потерян. Выберите получателей заново — "
-                 "без них рассылка ушла бы всем подписчикам.")
-_BIGINT_MAX = (1 << 63) - 1
-
-
-def _segment_targets(data: dict) -> tuple[bool, list[int] | None]:
-    """Получатели из черновика: (годится ли, список или None = вся аудитория).
-
-    Если сегмент выбирали (в черновике есть segment_lang или segment_user_ids),
-    а список пуст, испорчен или пропал, — это не «всем»: рассылка, которую
-    владелец видел как сегмент, не должна расшириться до всех подписчиков."""
-    if "segment_lang" not in data and "segment_user_ids" not in data:
-        return True, None
-    ids = data.get("segment_user_ids")
-    if (not isinstance(ids, list) or not ids
-            or not all(type(i) is int and 0 < i <= _BIGINT_MAX for i in ids)):
-        return False, None
-    return True, ids
-
 
 @router.message(Broadcast.waiting_message)
 async def msg_broadcast_text(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
     data = await state.get_data()
-    seg_ok, segment_user_ids = _segment_targets(data)
-    if not seg_ok:
-        await message.answer(_SEGMENT_LOST, reply_markup=_bc_cancel_kb(data.get("bot_id", 0)))
-        return
-    if segment_user_ids:
-        count = len(segment_user_ids)
-    else:
-        count = await db.get_audience_count(pool, data["bot_id"])
+    ok, segment_user_ids = bs.targets(data)
+    if not ok:
+        return await message.answer(bs.LOST)
+    count = len(segment_user_ids or []) or await db.get_audience_count(pool, data["bot_id"])
 
     # Telegram limits: 4096 chars for text messages, 1024 for photo captions
     _TEXT_LIMIT = 4096
@@ -208,10 +186,9 @@ async def cb_confirm(
     if not text and not photo_file_id:
         await callback.answer("Текст рассылки пуст.", show_alert=True)
         return
-    seg_ok, segment_user_ids = _segment_targets(data)
-    if not seg_ok:
-        await callback.answer(_SEGMENT_LOST, show_alert=True)
-        return
+    ok, segment_user_ids = bs.targets(data)
+    if not ok:
+        return await callback.answer(bs.LOST, show_alert=True)
 
     row = await db.get_bot(pool, callback_data.bot_id, callback.from_user.id)
     if not row:
@@ -220,10 +197,7 @@ async def cb_confirm(
         return
     await safe_answer(callback)
 
-    if segment_user_ids:
-        total = len(segment_user_ids)
-    else:
-        total = await db.get_audience_count(pool, row["bot_id"])
+    total = len(segment_user_ids or []) or await db.get_audience_count(pool, row["bot_id"])
 
     buttons = data.get("buttons")
     bc_id = await db.create_broadcast(
@@ -350,10 +324,9 @@ async def msg_button_url(
         return
 
     data = await state.get_data()
-    seg_ok, _segment = _segment_targets(data)
-    if not seg_ok:
-        await message.answer(_SEGMENT_LOST, reply_markup=_bc_cancel_kb(data.get("bot_id", 0)))
-        return
+    ok, seg = bs.targets(data)
+    if not ok:
+        return await message.answer(bs.LOST)
     btn_text = data.get("pending_btn_text", "Открыть")
     buttons = data.get("buttons") or []
     buttons.append({"text": btn_text, "url": url})
@@ -368,7 +341,7 @@ async def msg_button_url(
         else ""
     )
     btn_list = "\n".join(f"  • {b['text']} → {b['url']}" for b in buttons)
-    count = len(_segment) if _segment else await db.get_audience_count(pool, data["bot_id"])
+    count = len(seg) if seg else await db.get_audience_count(pool, data["bot_id"])
 
     preview_header = (
         "📸 <b>Фото + подпись:</b>\n\n"
@@ -475,9 +448,7 @@ async def cb_detail(
         filled = pct // 10
         progress_bar = f"\n{'█' * filled}{'░' * (10 - filled)} {pct}%\n"
     # Escape broadcast preview text to avoid HTML parse errors
-    safe_preview = (
-        preview.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    )
+    safe_preview = html.escape(preview, quote=False)
     text = (
         f"📋 <b>Рассылка #{bc['id']}</b>\n\n"
         f"Статус: {emoji} {_run_status(bc['status'])}{progress_bar}\n"
@@ -684,12 +655,7 @@ async def cb_use_template(
     safe_name = (
         template["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     )
-    safe_preview = (
-        template["text"][:200]
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    safe_preview = html.escape(template["text"][:200], quote=False)
     await callback.message.edit_text(
         f"📋 <b>Шаблон: {safe_name}</b>\n\n"
         f"Превью:\n{safe_preview}\n\n"
