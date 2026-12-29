@@ -186,6 +186,37 @@ async def for_campaign(pool, owner_id: int, campaign_id: int) -> dict | None:
     }
 
 
+_MANY_SQL = _SILENT_SQL.replace(
+    "AND l.sent_at > now() - ($2::int * interval '1 day')",
+    "AND l.campaign_id = ANY($2::bigint[])",
+)
+
+
+async def for_many(pool, owner_id: int, campaign_ids) -> dict[int, dict]:
+    """Доля ответов сразу по списку кампаний: {id: {...}}.
+
+    Список кампаний показывал отправлено и не дошло, но не то, ради чего
+    рассылку запускают. Отдельный запрос на строку превратил бы список в
+    полсотни запросов, поэтому один запрос на всю страницу.
+    """
+    ids = [int(x) for x in (campaign_ids or [])]
+    if not ids:
+        return {}
+    try:
+        rows = await pool.fetch(_MANY_SQL, int(owner_id), ids)
+    except Exception:
+        log.exception("campaign_replies.for_many owner=%s", owner_id)
+        return {}
+    out: dict[int, dict] = {}
+    for r in rows:
+        measured, replied = int(r["measured"] or 0), int(r["replied"] or 0)
+        out[int(r["campaign_id"])] = {
+            "measured": measured, "replied": replied,
+            "share": share(replied, measured),
+        }
+    return out
+
+
 # Кто именно ответил. Доля отвечает «сколько», а разговор ведут с людьми:
 # из отчёта надо попадать в саму переписку, а не считать проценты (замысел 8).
 _WHO_SQL = f"""
