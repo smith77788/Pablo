@@ -899,8 +899,8 @@ async function openCloud() {
         <div style="font-size:var(--fs-md);font-weight:600">💾 ${quotaLine}</div>${bar}
       </div>
       <label class="btn btn-p" style="width:100%;margin-bottom:6px;display:block;text-align:center;cursor:pointer">
-        ⬆️ Загрузить файл
-        <input type="file" id="cloudFileInput" style="display:none" onchange="cloudUpload(this)">
+        ⬆️ Загрузить файлы
+        <input type="file" id="cloudFileInput" multiple style="display:none" onchange="cloudUpload(this)">
       </label>
       <div id="cloudUpMsg" style="font-size:var(--fs-sm);text-align:center;color:var(--hint);min-height:14px;margin-bottom:8px">${
         _CLOUD_MAX_UPLOAD ? 'Один файл — до ' + _cloudBytes(_CLOUD_MAX_UPLOAD) : ''}</div>
@@ -914,7 +914,9 @@ async function openCloud() {
     const catalog = mountCloudCatalog(document.getElementById('cloudFiles'), previous, {
       read:(...args)=>api(...args), current, bytes:n=>_cloudBytes(n), kind:n=>_cloudKind(n), icon:n=>_cloudIcon(n),
       files: rows => { _CLOUD_FILES = Object.fromEntries(rows.map(f => [f.id,f])); },
-      save:id=>cloudSave(id), preview:id=>cloudOpenFile(id), remove:id=>cloudDelete(id), heal:id=>cloudHeal(id),
+      save:id=>cloudSave(id), preview:id=>cloudOpenFile(id),
+      ask:(...a)=>askPrompt(...a), confirm:m=>askConfirm(m), toast:m=>toast(m), error:(e,m)=>errRu(e,m), reload:()=>openCloud(),
+      max:_CLOUD_MAX_UPLOAD, session:()=>TK===token, here:()=>STACK.at(-1)==='s-cloud',
     });
     Object.assign(view,catalog);
     await view.refresh();
@@ -941,7 +943,6 @@ function _cloudIcon(name) {
   return { img:'🖼', video:'🎬', audio:'🎵', pdf:'📕', doc:'📄', sheet:'📊', arch:'📦', file:'📎' }[_cloudKind(name)] || '📎';
 }
 
-async function cloudRefreshList() { await cloudView?.refresh?.(); }
 
 async function uploadInlineMedia(file, timeoutMs) {
   const uploadToken = TK;
@@ -1034,38 +1035,8 @@ function pickMediaAppend(inputId, btn, accept) {
   picker.click();
 }
 
-async function cloudUpload(input) {
-  const file = input && input.files && input.files[0];
-  if (!file) return;
-  const msg = document.getElementById('cloudUpMsg');
-  const say = t => { if (msg) msg.textContent = t; };
-  if (_CLOUD_MAX_UPLOAD && file.size > _CLOUD_MAX_UPLOAD) {
-    // Отказ ДО отправки: гонять гигабайты ради 413 в конце — пустая трата
-    // времени и трафика пользователя.
-    input.value = '';
-    say('');
-    toast(`Файл ${_cloudBytes(file.size)} — больше предела ${_cloudBytes(_CLOUD_MAX_UPLOAD)}`);
-    return;
-  }
-  if (!file.size) { input.value = ''; toast('⚠️ Файл пустой'); return; }
-  say(`⏳ Загружаю ${_cloudBytes(file.size)}…`);
-  try {
-    const fd = new FormData();
-    fd.append('name', file.name || 'file');
-    fd.append('file', file, file.name || 'file');
-    // Минута на связь плюс запас из расчёта скромных 50 КБ/с: на мобильном
-    // интернете 30 секунд не хватит даже на несколько мегабайт.
-    const budget = Math.min(15 * 60 * 1000, 60000 + (file.size / 1024 / 50) * 1000);
-    await api('/api/miniapp/cloud/upload', { method: 'POST', body: fd, timeoutMs: budget });
-    say('✅ Загружено');
-    input.value = '';
-    await openCloud();
-  } catch (e) {
-    say('');
-    input.value = '';
-    toast(errRu(e,'Ошибка загрузки'));
-  }
-}
+// Сама загрузка — в cloud_catalog.js: он приезжает только вместе с экраном облака.
+async function cloudUpload(input) { await cloudView?.upload?.(input); }
 
 // Сохранить файл на устройство. В Telegram WebView программный клик по ссылке-
 // загрузке НЕ качает — поэтому сначала пробуем нативный загрузчик Telegram
@@ -1141,28 +1112,6 @@ async function cloudOpenFile(fileId) {
     ov.innerHTML = `<div style="color:#fff;font-size:var(--fs-base);text-align:center">${esc(errRu(e,'Ошибка'))}
         <div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
   }
-}
-
-async function cloudDelete(fileId) {
-  const file = _CLOUD_FILES[fileId], token = TK, view = cloudView;
-  if (!file || !await askConfirm('Удалить безвозвратно «' + file.name.slice(0, 64) + '»?') ||
-      TK !== token || STACK.at(-1) !== 's-cloud' || _CLOUD_FILES[fileId] !== file) return;
-  try {
-    await api('/api/miniapp/cloud/file/' + fileId + '/delete', { method: 'POST', body: '{}' });
-    if (cloudView === view && TK === token && STACK.at(-1) === 's-cloud') {
-      toast('✅ Удалено'); await openCloud();
-    }
-  } catch (e) { toast(errRu(e,'Ошибка')); }
-}
-
-async function cloudHeal(fileId) {
-  toast('♻️ Восстанавливаю копии…');
-  try {
-    const r = await api('/api/miniapp/cloud/file/' + fileId + '/heal', { method: 'POST', body: '{}' });
-    if (r.unhealable) toast('⚠️ Восстановлено копий: ' + (r.restored || 0) + ', но ' + r.unhealable + ' кусков потеряны безвозвратно');
-    else toast('✅ Избыточность восстановлена (+' + (r.restored || 0) + ' копий)');
-    await cloudRefreshList();
-  } catch (e) { toast(errRu(e,'Ошибка')); }
 }
 
 async function openUchGraph() {
