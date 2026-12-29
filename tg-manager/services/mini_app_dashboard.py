@@ -900,6 +900,29 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: campaign_silent", exc_info=True)
 
+    async def _blk20(add):
+        # ── Аккаунту перестали отвечать: похоже на теневой бан ──────────────
+        # Telegram не говорит аккаунту, что его сообщения не доходят. Отправка
+        # «успешна», журнал пишет «дошло», а собеседник не видит ничего.
+        # Единственное доказательство доставки — ответ, и норму задаёт сам
+        # флот: текст у всех рассылок один.
+        try:
+            from services import account_echo
+
+            quiet = await account_echo.quiet_accounts(pool, uid)
+            if not quiet:
+                return
+            worst = quiet[0]
+            more = f" и ещё {len(quiet) - 1}" if len(quiet) > 1 else ""
+            add("acc_no_echo", "high",
+                f"Аккаунту перестали отвечать: {worst['share']}%",
+                f"Аккаунт #{worst['account_id']}{more}. "
+                + account_echo.note(worst),
+                len(quiet),
+                {"label": "🛠 Открыть флот", "screen": "fleet"})
+        except Exception:
+            log.warning("attention: acc_no_echo", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -913,7 +936,7 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16, _blk17, _blk18, _blk19)
+               _blk16, _blk17, _blk18, _blk19, _blk20)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
