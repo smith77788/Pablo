@@ -211,3 +211,40 @@ def test_money_funnel_builds_on_real_schema(pool):
     # Человек из релея, которому кампании не писали, — «Без рассылки».
     organic = [r for r in out["campaigns"] if r["campaign_id"] == mf.NO_CAMPAIGN][0]
     assert organic["steps"]["replied"] >= 1
+
+
+def test_a_relay_only_conversation_becomes_a_named_client(pool, monkeypatch):
+    """Разговор без карточки заводит клиента — с именем из самого разговора.
+
+    Борис писал только релею бота: карточки у него нет, и до этого переписка
+    приходила безымянной — заведённый из неё клиент назывался бы «Без имени».
+    Проверяем цепочку, которой пользуется ручка: читаем разговор, заводим по
+    tg-id, зовём второй раз и получаем ТУ ЖЕ карточку, а не вторую.
+    """
+    monkeypatch.setattr("services.token_vault.encrypt_plaintext_token", lambda t: "ENC:" + t)
+    monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: t[4:])
+    from services import unified_inbox as ui
+    from services.contacts_hub.repository import ensure_contact_by_telegram_id
+
+    sp = _Strict(pool)
+    th = _run(ui.get_thread(sp, OWNER, PEER_B))
+    assert sp.errors == []
+    assert th["contact_id"] is None, "карточки у него и правда нет"
+    assert th["name"] == "Борис" and th["username"] == "boris", \
+        "имя и ник приходят из релея: карточка не будет безымянной"
+
+    cid = _run(ensure_contact_by_telegram_id(
+        pool, OWNER, PEER_B, username=th["username"], display_name=th["name"]))
+    assert cid
+    row = _run(pool.fetchrow(
+        "SELECT display_name, username FROM unified_contacts "
+        "WHERE owner_id=$1 AND telegram_user_id=$2", OWNER, PEER_B))
+    assert row["display_name"] == "Борис" and row["username"] == "boris"
+
+    again = _run(ensure_contact_by_telegram_id(pool, OWNER, PEER_B))
+    assert str(again) == str(cid), "второй карточки не заводим"
+    assert _run(pool.fetchval(
+        "SELECT COUNT(*) FROM unified_contacts WHERE owner_id=$1 AND telegram_user_id=$2",
+        OWNER, PEER_B)) == 1
+    # И разговор теперь знает свою карточку: экран покажет «Карточка клиента».
+    assert str(_run(ui.get_thread(sp, OWNER, PEER_B))["contact_id"]) == str(cid)
