@@ -69,6 +69,9 @@ PREF_CATEGORY: dict[str, str] = {
     "op_complete": "ops", "op_started": "ops", "op_done": "ops",
     "restriction": "alerts", "flood_warning": "alerts",
     "reports": "stats", "position_change": "stats", "digest": "stats",
+    # Дневная сводка по флоту — отчёт, а не сбой: без этой строки она падала
+    # бы в «Сервис» и терялась среди служебных сообщений.
+    "fleet_daily": "stats",
     "advice": "advice",
     "deploy": "system", "subscription": "system",
     "follow_change": "stats",

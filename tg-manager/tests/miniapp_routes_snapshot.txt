@@ -252,6 +252,7 @@ GET /api/miniapp/clone_adapt/history
 GET /api/miniapp/clone_adapt/profile
 GET /api/miniapp/cloud/file/{file_id}/download
 GET /api/miniapp/cloud/files
+GET /api/miniapp/cloud/folders
 GET /api/miniapp/cloud/status
 GET /api/miniapp/cohorts
 GET /api/miniapp/community/node/{node_id}/channels
@@ -860,6 +861,7 @@ HEAD /api/miniapp/clone_adapt/history
 HEAD /api/miniapp/clone_adapt/profile
 HEAD /api/miniapp/cloud/file/{file_id}/download
 HEAD /api/miniapp/cloud/files
+HEAD /api/miniapp/cloud/folders
 HEAD /api/miniapp/cloud/status
 HEAD /api/miniapp/cohorts
 HEAD /api/miniapp/community/node/{node_id}/channels
@@ -1534,6 +1536,10 @@ POST /api/miniapp/clone_adapt/submit
 POST /api/miniapp/cloud/file/{file_id}/delete
 POST /api/miniapp/cloud/file/{file_id}/heal
 POST /api/miniapp/cloud/files
+POST /api/miniapp/cloud/files/action
+POST /api/miniapp/cloud/folders
+POST /api/miniapp/cloud/folders/{folder_id}
+POST /api/miniapp/cloud/folders/{folder_id}/delete
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
 POST /api/miniapp/community/node
