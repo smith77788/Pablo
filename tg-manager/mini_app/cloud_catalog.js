@@ -2,18 +2,28 @@
 export function mountCloudCatalog(root, initial, tools) {
   const size = 20;
   root.innerHTML = `<h2 class="sec" style="padding:0;margin:0 0 8px">Мои файлы</h2>
+    <div data-views role="group" aria-label="Разделы облака" style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px"></div>
+    <div data-view-tools style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"></div>
     <form role="search" style="display:flex;align-items:stretch;gap:6px">
       <input type="search" class="inp" style="min-width:0;flex:1" maxlength="200"
         aria-label="Имя файла" placeholder="Имя или расширение">
       <button type="submit" class="btn btn-s">Найти</button>
     </form>
     <p class="hint" role="status" style="margin:8px 0"></p>
+    <div data-bulk role="group" aria-label="Действия с выбранными файлами"
+      style="display:none;flex-wrap:wrap;gap:6px;margin:0 0 8px"></div>
     <section data-file-card hidden aria-label="Карточка файла"></section>
     <div data-files></div>`;
   const field = root.querySelector('input'), form = root.querySelector('form');
   const status = root.querySelector('[role=status]'), list = root.querySelector('[data-files]');
   const card = root.querySelector('[data-file-card]');
-  let name = initial || '', offset = 0, epoch = 0;
+  const views = root.querySelector('[data-views]'), viewTools = root.querySelector('[data-view-tools]');
+  const bulk = root.querySelector('[data-bulk]');
+  const actionPath = '/api/miniapp/cloud/files/action', foldersPath = '/api/miniapp/cloud/folders';
+  let name = initial?.name || '', offset = 0, epoch = 0, busy = false;
+  // Где находимся: all | favorites | trash | folder (тогда folder — id папки).
+  let view = initial?.view || 'all', folder = initial?.folder || null;
+  let info = null, picked = null, shown = [];
   field.value = name;
   const el = (tag, text) => {
     const node = document.createElement(tag);
@@ -28,6 +38,153 @@ export function mountCloudCatalog(root, initial, tools) {
     node.onclick = fn;
     return node;
   }
+  // Одно действие за раз: двойное нажатие не отправит запрос дважды.
+  async function act(work, failure) {
+    if (busy || !tools.current()) return;
+    busy = true;
+    try { await work(); }
+    catch (e) { if (tools.current()) tools.toast(tools.error(e, failure)); }
+    finally { busy = false; }
+  }
+  const post = (path, body) => tools.read(path, {method:'POST',body:JSON.stringify(body || {})});
+  function go(nextView, nextFolder = null) {
+    view = nextView; folder = nextFolder; offset = 0; picked = null;
+    refresh();
+  }
+  async function change(action, ids, done, extra = {}) {
+    await act(async () => {
+      const res = await post(actionPath, {action,ids,...extra});
+      if (!tools.current()) return;
+      picked = null;
+      tools.toast(res.changed ? done + (ids.length > 1 ? ': ' + res.changed : '')
+        : 'Ничего не изменилось: файлы уже обработаны');
+      await refresh(true);
+    }, 'Действие не выполнено');
+  }
+  function chooseFolder(ids, back) {
+    const title = el('h3', ids.length > 1 ? `Куда переложить файлы: ${ids.length}` : 'Куда переложить файл');
+    title.tabIndex = -1;
+    const box = el('div','');
+    box.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+    const move = (id, label) => {
+      const b = button(label, () => change('move', ids, id ? 'Переложено в «' + label + '»' : 'Убрано из папки', {folder_id:id}));
+      b.style.overflowWrap = 'anywhere'; b.style.whiteSpace = 'normal';
+      return b;
+    };
+    box.append(button('Назад', back), ...(info?.folders || []).map(f => move(f.id, f.name)), move(null, 'Без папки'),
+      button('Новая папка', () => newFolder(async made => {
+        const res = await post(actionPath, {action:'move',ids,folder_id:made.id});
+        picked = null;
+        tools.toast('Переложено в «' + made.name + '»: ' + res.changed);
+      })));
+    card.replaceChildren(title, box);
+    card.hidden = false; list.hidden = true; bulk.style.display = 'none';
+    card.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); back(); } };
+    title.focus();
+  }
+  async function newFolder(then) {
+    const typed = await tools.ask('Новая папка', {placeholder:'Например, Договоры'});
+    if (!typed?.trim()) return;
+    await act(async () => {
+      const {folder:made} = await post(foldersPath, {name:typed});
+      if (then) await then(made); else { view = 'folder'; folder = made.id; offset = 0; picked = null; }
+      await refresh(true);
+    }, 'Папка не создана');
+  }
+  function drawViews() {
+    const chip = (label, count, on, fn) => {
+      const node = el('button', label + (count == null ? '' : ' · ' + count));
+      node.type = 'button';
+      node.className = 'chip' + (on ? ' on' : '');
+      node.style.cssText = 'min-height:44px;max-width:100%;overflow-wrap:anywhere;white-space:normal';
+      if (on != null) node.setAttribute('aria-pressed', String(on));
+      node.onclick = fn;
+      return node;
+    };
+    views.replaceChildren(
+      chip('Все', info?.files, view === 'all', () => go('all')),
+      chip('⭐ Избранное', info?.favorites, view === 'favorites', () => go('favorites')),
+      ...(info?.folders || []).map(f =>
+        chip('📁 ' + f.name, f.files, view === 'folder' && folder === f.id, () => go('folder', f.id))),
+      chip('🗑 Корзина', info?.trash, view === 'trash', () => go('trash')),
+      chip('＋ Папка', null, null, () => newFolder()));
+    viewTools.replaceChildren();
+    const here = (info?.folders || []).find(f => f.id === folder);
+    if (view === 'folder' && here) {
+      viewTools.append(button('Переименовать папку', async () => {
+        const typed = await tools.ask('Имя папки', {value:here.name});
+        if (!typed?.trim() || typed.trim() === here.name) return;
+        await act(async () => { await post(foldersPath + '/' + here.id, {name:typed}); await refresh(true); },
+          'Папка не переименована');
+      }), button('Удалить папку…', async () => {
+        if (!await tools.confirm('Удалить папку «' + here.name + '»? Файлы останутся в облаке без папки.')) return;
+        await act(async () => {
+          await post(foldersPath + '/' + here.id + '/delete');
+          tools.toast('Папка удалена, файлы остались в облаке');
+          view = 'all'; folder = null; offset = 0;
+          await refresh(true);
+        }, 'Папка не удалена');
+      }));
+    }
+    if (view === 'trash' && info?.trash) {
+      const note = el('p', `Файлы стираются через ${info.trash_days} дн. после удаления. ` +
+        `До этого они занимают место: ${tools.bytes(info.trash_bytes)}.`);
+      note.className = 'hint';
+      note.style.cssText = 'margin:0;flex:1 1 100%';
+      viewTools.append(note, button('Очистить корзину…', async () => {
+        if (!await tools.confirm(`Стереть безвозвратно всё из корзины (файлов: ${info.trash})?`)) return;
+        await act(async () => {
+          const res = await tools.read(actionPath, {method:'POST',timeoutMs:60000,
+            body:JSON.stringify({action:'empty_trash'})});
+          tools.toast(res.left ? `Стёрто: ${res.deleted}, осталось: ${res.left}. Нажмите ещё раз`
+            : `Корзина пуста, стёрто: ${res.deleted}`);
+          await tools.reload();
+        }, 'Корзина не очищена');
+      }));
+    }
+    viewTools.style.marginBottom = viewTools.childElementCount ? '8px' : '0';
+  }
+  function drawBulk() {
+    bulk.replaceChildren();
+    bulk.style.display = shown.length ? 'flex' : 'none';
+    if (!shown.length) return;
+    if (!picked) {
+      bulk.append(button('Выбрать несколько', () => { picked = new Set(); drawBulk(); marks(); }));
+      return;
+    }
+    const all = picked.size === shown.length;
+    const ids = () => [...picked];
+    const count = el('span', 'Выбрано: ' + picked.size);
+    count.style.cssText = 'flex:1 1 100%;font-size:13px';
+    bulk.append(count,
+      button(all ? 'Снять всё' : 'Вся страница', () => {
+        picked = new Set(all ? [] : shown.map(f => f.id)); drawBulk(); marks();
+      }));
+    if (view === 'trash') {
+      bulk.append(button('Восстановить', () => change('restore', ids(), 'Восстановлено'), 'btn-p'));
+    } else {
+      bulk.append(button('В папку', () => chooseFolder(ids(), () => { card.hidden = true; list.hidden = false; drawBulk(); })),
+        view === 'favorites'
+          ? button('Убрать из избранного', () => change('unfavorite', ids(), 'Убрано из избранного'))
+          : button('В избранное', () => change('favorite', ids(), 'В избранном')),
+        button('В корзину', () => change('trash', ids(), 'В корзине')));
+    }
+    if (!picked.size) bulk.querySelectorAll('button').forEach((b,i) => { if (i) b.disabled = true; });
+    bulk.append(button('Отмена', () => { picked = null; drawBulk(); marks(); }));
+  }
+  function marks() {
+    list.querySelectorAll('[data-file]').forEach(row => {
+      const on = Boolean(picked?.has(Number(row.dataset.file)));
+      if (picked) row.setAttribute('aria-pressed', String(on)); else row.removeAttribute('aria-pressed');
+      row.querySelector('[data-mark]').textContent = picked ? (on ? '☑ ' : '☐ ') : '';
+    });
+  }
+  function left(file) {
+    const at = Date.parse(file.trashed_at), days = Number(info?.trash_days) || 0;
+    if (!at || !days) return '';
+    const n = Math.ceil((at + days * 864e5 - Date.now()) / 864e5);
+    return n > 0 ? ` · сотрётся через ${n} дн.` : ' · скоро сотрётся';
+  }
   function health(file, target) {
     const n = file.min_replicas;
     if (!Number.isSafeInteger(n) || n < 0) return 'Копии не проверены';
@@ -37,6 +194,7 @@ export function mountCloudCatalog(root, initial, tools) {
   function fileCard(file, target, opener) {
     function close() {
       card.hidden = true; card.replaceChildren(); list.hidden = false;
+      drawBulk();
       opener.focus();
     }
     const title = el('h3', file.name || 'Файл');
@@ -51,11 +209,25 @@ export function mountCloudCatalog(root, initial, tools) {
     }
     actions.append(button('Скачать', () => tools.current() && tools.save(file.id), 'btn-p'));
     if (Number.isSafeInteger(file.min_replicas) && file.min_replicas >= 0 && file.min_replicas < target) {
-      actions.append(button('Проверить и восстановить копии', () => tools.current() && tools.heal(file.id)));
+      actions.append(button('Проверить и восстановить копии', () => heal(file.id)));
     }
-    actions.append(button('Удалить…', () => tools.current() && tools.remove(file.id)));
+    if (file.trashed_at) {
+      actions.append(button('Восстановить', () => change('restore', [file.id], 'Файл восстановлен')),
+        button('Удалить навсегда…', () => erase(file)));
+    } else {
+      actions.append(
+        button(file.is_favorite ? 'Убрать из избранного' : 'В избранное', () => file.is_favorite
+          ? change('unfavorite', [file.id], 'Убрано из избранного') : change('favorite', [file.id], 'В избранном')),
+        button('В папку', () => chooseFolder([file.id], () => fileCard(file, target, opener))),
+        button('Переименовать', async () => {
+          const typed = await tools.ask('Имя файла', {value:file.name || ''});
+          if (typed?.trim() && typed.trim() !== file.name) await change('rename', [file.id], 'Файл переименован', {name:typed});
+        }),
+        button('В корзину', () => change('trash', [file.id], 'Файл в корзине')));
+    }
     card.replaceChildren(title,details,actions);
     card.hidden = false; list.hidden = true;
+    bulk.style.display = 'none';
     card.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
     title.focus();
   }
@@ -65,9 +237,21 @@ export function mountCloudCatalog(root, initial, tools) {
     if (!current()) return;
     card.hidden = true; card.replaceChildren();
     list.hidden = false; list.replaceChildren();
+    shown = []; drawViews(); drawBulk();
     tools.files([]);
     status.textContent = 'Загружаю список…';
-    const path = '/api/miniapp/cloud/files?limit=' + size + '&offset=' + offset;
+    const path = '/api/miniapp/cloud/files?limit=' + size + '&offset=' + offset +
+      (view === 'folder' ? '&folder=' + folder : view === 'all' ? '' : '&view=' + view);
+    // Счётчики разделов не задерживают список и не прячут его при сбое.
+    tools.read(foldersPath).then(data => {
+      if (!current()) return;
+      info = data;
+      if (view === 'folder' && !data.folders?.some(f => f.id === folder)) return go('all');
+      drawViews();
+      if (view === 'trash') list.querySelectorAll('[data-left]').forEach(node => {
+        node.textContent = left(shown.find(f => f.id === Number(node.dataset.left)) || {});
+      });
+    }).catch(() => {});
     try {
       const data = await tools.read(path, name ? {method:'POST',body:JSON.stringify({name})} : {});
       if (!current()) return;
@@ -81,20 +265,36 @@ export function mountCloudCatalog(root, initial, tools) {
       const target = Number(data.target_replicas) || 2;
       tools.files(rows);
       status.textContent = rows.length ? `${offset + 1}–${offset + rows.length} из ${data.total}`
-        : name ? 'По этому имени ничего не найдено.' : 'Файлов пока нет.';
+        : name ? 'По этому имени ничего не найдено.'
+        : {trash:'Корзина пуста.',favorites:'В избранном пока пусто.',folder:'В этой папке пока нет файлов.'}[view]
+          || 'Файлов пока нет.';
+      shown = rows;
       rows.forEach(file => {
-        const row = button('', () => fileCard(file,target,row));
+        const row = button('', () => {
+          if (!picked) return fileCard(file,target,row);
+          if (!picked.delete(file.id)) picked.add(file.id);
+          drawBulk(); marks();
+        });
+        row.dataset.file = file.id;
         row.style.cssText = 'display:block;width:100%;min-height:48px;text-align:left;white-space:normal;overflow-wrap:anywhere;margin:0 0 6px';
-        const title = el('span', tools.icon(file.name) + ' ' + (file.name || 'Файл'));
+        const mark = el('span','');
+        mark.dataset.mark = '';
+        const title = el('span', (file.is_favorite ? '⭐ ' : '') + tools.icon(file.name) + ' ' + (file.name || 'Файл'));
         const date = file.created_at ? ' · ' + dt(file.created_at,'d') : '';
         const hint = el('span', tools.bytes(file.size_bytes) + date + ' · ' + health(file,target));
         hint.style.cssText = 'display:block;color:var(--hint);font-size:12px';
-        row.append(title,hint); list.append(row);
+        if (file.trashed_at) {
+          const rest = el('span', left(file));
+          rest.dataset.left = file.id;
+          hint.append(rest);
+        }
+        row.append(mark,title,hint); list.append(row);
       });
+      drawBulk(); marks();
       const nav = el('div','');
       nav.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px';
-      if (offset) nav.append(button('Предыдущая', () => { offset -= size; refresh(true); }));
-      if (data.page?.has_more && rows.length) nav.append(button('Следующая', () => { offset += size; refresh(true); }));
+      if (offset) nav.append(button('Предыдущая', () => { offset -= size; picked = null; refresh(true); }));
+      if (data.page?.has_more && rows.length) nav.append(button('Следующая', () => { offset += size; picked = null; refresh(true); }));
       if (name) nav.append(button('Сбросить поиск', () => { name = field.value = ''; offset = 0; field.focus(); refresh(); }));
       list.append(nav);
       if (focus) (list.querySelector('button') || field).focus();
@@ -106,11 +306,79 @@ export function mountCloudCatalog(root, initial, tools) {
       if (focus) retry.focus();
     }
   }
+  async function erase(file) {
+    if (!await tools.confirm('Удалить безвозвратно «' + (file.name || 'Файл').slice(0, 64) + '»?')) return;
+    await act(async () => {
+      await post('/api/miniapp/cloud/file/' + file.id + '/delete');
+      if (!tools.current()) return;
+      tools.toast('✅ Удалено');
+      await tools.reload();
+    }, 'Файл не удалён');
+  }
+  async function heal(id) {
+    await act(async () => {
+      tools.toast('♻️ Восстанавливаю копии…');
+      const r = await post('/api/miniapp/cloud/file/' + id + '/heal');
+      if (r.unhealable) tools.toast('⚠️ Восстановлено копий: ' + (r.restored || 0) + ', но ' + r.unhealable + ' кусков потеряны безвозвратно');
+      else tools.toast('✅ Избыточность восстановлена (+' + (r.restored || 0) + ' копий)');
+      await refresh();
+    }, 'Копии не восстановлены');
+  }
+  async function upload(input) {
+    const files = [...(input?.files || [])];
+    if (!files.length) return;
+    const msg = document.getElementById('cloudUpMsg');
+    const say = t => { if (msg) msg.textContent = t; };
+    // Папка, открытая в момент выбора: за время загрузки владелец может уйти в другую.
+    const target = view === 'folder' ? folder : null;
+    const failed = [], same = [];
+    let done = 0;
+    input.disabled = true;
+    for (const [i, file] of files.entries()) {
+      if (!tools.session()) return;
+      const name = file.name || 'file';
+      if (tools.max && file.size > tools.max) {
+        // Отказ ДО отправки: гонять гигабайты ради 413 в конце — пустая трата
+        // времени и трафика пользователя.
+        failed.push(`«${name}» — ${tools.bytes(file.size)}, больше предела ${tools.bytes(tools.max)}`);
+        continue;
+      }
+      if (!file.size) { failed.push(`«${name}» — файл пустой`); continue; }
+      say(`⏳ Загружаю ${files.length > 1 ? (i + 1) + ' из ' + files.length + ' · ' : ''}${tools.bytes(file.size)}…`);
+      try {
+        const fd = new FormData();
+        fd.append('name', name);
+        if (target) fd.append('folder_id', String(target));
+        fd.append('file', file, name);
+        // Минута на связь плюс запас из расчёта скромных 50 КБ/с: на мобильном
+        // интернете 30 секунд не хватит даже на несколько мегабайт.
+        const budget = Math.min(15 * 60 * 1000, 60000 + (file.size / 1024 / 50) * 1000);
+        const r = await tools.read('/api/miniapp/cloud/upload', { method: 'POST', body: fd, timeoutMs: budget });
+        if (r.duplicate) same.push(r.file); else done++;
+      } catch (e) { failed.push(`«${name}» — ${tools.error(e,'не загружен')}`); }
+    }
+    if (!tools.session()) return;
+    // Экран могли закрыть, пока файлы грузились: силой его не открываем.
+    if (tools.here()) await tools.reload();
+    const out = [];
+    if (done) out.push(files.length > 1 ? '✅ Загружено: ' + done : '✅ Загружено');
+    if (same.length === 1) {
+      const f = same[0];
+      out.push(`Такой файл уже есть: «${f.name}»` + (f.folder_name ? `, папка «${f.folder_name}»` : '')
+        + (f.restored ? ' — вернул из корзины' : ''));
+    } else if (same.length) out.push('Уже были в облаке: ' + same.length);
+    if (failed.length) {
+      const note = document.getElementById('cloudUpMsg');
+      if (note) note.textContent = 'Не загружено: ' + failed.join('; ');
+      out.push('⚠️ Не загружено: ' + failed.length);
+    }
+    tools.toast(out.join('. '));
+  }
   form.onsubmit = event => {
     event.preventDefault();
     name = field.value.trim();
-    offset = 0;
+    offset = 0; picked = null;
     refresh();
   };
-  return {refresh, draft: () => name};
+  return {refresh, upload, draft: () => ({name,view,folder})};
 }

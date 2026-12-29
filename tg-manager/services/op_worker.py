@@ -13571,6 +13571,7 @@ from services.op_drivers.bots import (  # noqa: E402,F401  (после всех 
     _exec_enable_bot_settings_b2b,
     _exec_enable_bot_to_bot,
     _exec_scan_owned_bots,
+    _journal_bot_target,
 )
 
 
