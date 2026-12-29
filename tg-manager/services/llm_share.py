@@ -148,6 +148,54 @@ async def note(provider: str, lane: str = "") -> None:
         await llm_gate.note_call(_key(provider, lane), ok=True)
 
 
+# ── Ровный шаг фермы ─────────────────────────────────────────────────────────
+# 29.12.2026 ферма за один прогон слала около 150 запросов за несколько минут:
+# Groq и OpenRouter вставали на паузу по минутному лимиту, доля Gemini
+# кончалась, и из 155 постов текст ИИ получали 6. Владелец: «Растянуть».
+# Дневная доля фермы делится на сутки: между запросами фермы не меньше
+# 86400 / (сумма долей фермы у подключённых бесплатных провайдеров) секунд.
+# Ранний запрос получает отказ без обращения наружу, а ферма переносит пост
+# (через 45 минут) — так доля расходуется равномерно весь день.
+# Переопределение шага — LLM_FARM_MIN_GAP_S (секунды; 0 — без шага).
+FARM_PACE_FLOOR_S = 20.0
+_FARM_PACE = {"next": 0.0}
+
+
+def farm_gap_seconds(providers: list[str]) -> float:
+    """Шаг между запросами фермы по долям подключённых провайдеров. ЧИСТАЯ
+    (кроме чтения настройки)."""
+    raw = (_env("LLM_FARM_MIN_GAP_S", "") or "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            log.warning("llm_share: LLM_FARM_MIN_GAP_S не число — шаг по долям")
+    total = 0
+    for name in dict.fromkeys((p or "").strip().lower() for p in providers):
+        limit = cap(name, FARM)
+        if limit:
+            total += limit
+    if total <= 0:
+        return 0.0
+    return max(FARM_PACE_FLOOR_S, 86400.0 / total)
+
+
+def farm_pace_refusal(providers: list[str], *, now: float | None = None) -> str | None:
+    """Можно ли ферме сделать запрос сейчас; None — можно, и шаг уже занят.
+    Без await между проверкой и записью: параллельные прогоны фермы в одном
+    процессе не проскочат в один и тот же шаг."""
+    import time as _time
+    now = _time.monotonic() if now is None else now
+    gap = farm_gap_seconds(providers)
+    if gap <= 0:
+        return None
+    if now < _FARM_PACE["next"]:
+        return REFUSED_FARM_PACE
+    _FARM_PACE["next"] = now + gap
+    return None
+
+
+REFUSED_FARM_PACE = "запросы фермы к ИИ растянуты на сутки — следующий позже"
 REFUSED = "дневная доля бесплатного ИИ для фоновых задач исчерпана — остаток оставлен клиентам и CRM"
 REFUSED_LANE = {
     FARM: "дневная доля бесплатного ИИ для фермы каналов исчерпана — остаток оставлен CRM и клиентам",
@@ -156,5 +204,5 @@ REFUSED_PAID = "дневная доля платного ИИ для фонов�
 REFUSED_FARM_ACCOUNTING = "учёт дневной доли фермы недоступен — запрос не выполнен"
 REFUSED_FARM_UNMETERED = "для провайдера не подтверждена дневная доля фермы — запрос не выполнен"
 REFUSED_FARM_PAID = "ферма не использует платный провайдер — запрос не выполнен"
-REFUSALS = (REFUSED, *REFUSED_LANE.values(), REFUSED_PAID,
+REFUSALS = (REFUSED, *REFUSED_LANE.values(), REFUSED_PAID, REFUSED_FARM_PACE,
             REFUSED_FARM_ACCOUNTING, REFUSED_FARM_UNMETERED, REFUSED_FARM_PAID)

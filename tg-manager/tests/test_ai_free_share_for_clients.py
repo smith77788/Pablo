@@ -242,6 +242,7 @@ def test_the_farm_also_stops_on_the_whole_background_share(pool, monkeypatch):
 def test_gateway_farm_uses_its_share_and_keeps_crm(gateway, pool, monkeypatch):
     """Ферма снова ходит к ИИ сама (владелец 29.12.2026), но только в своей доле."""
     monkeypatch.setenv("LLM_BG_FARM_DAILY_OPENROUTER", "1")
+    monkeypatch.setenv("LLM_FARM_MIN_GAP_S", "0")  # здесь проверяем долю, а не шаг
     msgs = [{"role": "user", "content": "u"}]
     assert _run(llm_share.refusal("openrouter", llm_share.FARM)) is None
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
