@@ -7,25 +7,26 @@
 // «Действия с выбранными». Группы считает сервер по статусу в базе
 // (/operation/{id}/check_groups), тот же, по которому работают срезы списка.
 
-let ACC_CHECK = null;
+// Состояние плашки — свойство окна, а не `let` верхнего уровня: так весь модуль
+// уходит в ленивый кусок и не добавляет байт первому открытию.
 
 function accCheckStarted(opId, n) {
-  if (ACC_CHECK && ACC_CHECK.timer) clearTimeout(ACC_CHECK.timer);
-  ACC_CHECK = {op_id: opId, n: n, data: null, err: '', since: Date.now(), timer: 0};
+  if (window.__accCheck && window.__accCheck.timer) clearTimeout(window.__accCheck.timer);
+  window.__accCheck = {op_id: opId, n: n, data: null, err: '', since: Date.now(), timer: 0};
   renderAccCheck();
   accCheckPoll();
 }
 
 async function accCheckPoll() {
-  const st = ACC_CHECK;
+  const st = window.__accCheck;
   if (!st) return;
   st.timer = 0;
   try {
     const d = await api('/api/miniapp/operation/' + encodeURIComponent(st.op_id) + '/check_groups');
-    if (ACC_CHECK !== st) return;
+    if (window.__accCheck !== st) return;
     st.data = d; st.err = '';
   } catch (e) {
-    if (ACC_CHECK !== st) return;
+    if (window.__accCheck !== st) return;
     st.err = errRu(e, 'Не удалось прочитать итог проверки');
   }
   renderAccCheck();
@@ -35,15 +36,15 @@ async function accCheckPoll() {
 }
 
 function accCheckClose() {
-  if (ACC_CHECK && ACC_CHECK.timer) clearTimeout(ACC_CHECK.timer);
-  ACC_CHECK = null;
+  if (window.__accCheck && window.__accCheck.timer) clearTimeout(window.__accCheck.timer);
+  window.__accCheck = null;
   renderAccCheck();
 }
 
 function accCheckRefresh() {
-  if (!ACC_CHECK) return;
-  if (ACC_CHECK.timer) clearTimeout(ACC_CHECK.timer);
-  ACC_CHECK.since = Date.now();
+  if (!window.__accCheck) return;
+  if (window.__accCheck.timer) clearTimeout(window.__accCheck.timer);
+  window.__accCheck.since = Date.now();
   accCheckPoll();
 }
 
@@ -61,7 +62,7 @@ function _accCheckBox() {
 function renderAccCheck() {
   const box = _accCheckBox();
   if (!box) return;
-  const st = ACC_CHECK;
+  const st = window.__accCheck;
   if (!st) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
   const d = st.data || {};
@@ -101,7 +102,7 @@ function renderAccCheck() {
 // «Выбрать» — режим выбора ровно с аккаунтами группы; действие с ними — в
 // обычной панели снизу, со всеми её подтверждениями.
 function accCheckPick(code) {
-  const d = ACC_CHECK && ACC_CHECK.data;
+  const d = window.__accCheck && window.__accCheck.data;
   const g = d && (d.groups || []).find(x => x && x.code === code);
   if (!g || !Array.isArray(g.ids) || !g.ids.length) return;
   if (!ACC_SEL_MODE) toggleAccSelMode();

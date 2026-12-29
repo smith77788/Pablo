@@ -579,7 +579,20 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                 by_source[key] += 1
     off = max(0, int(offset or 0))
     threads = picked[off: off + max(1, int(limit))]
+    # Ночь ли сейчас у собеседника — только по СТРАНИЦЕ: разговоров у
+    # владельца десятки тысяч, а на экран уходит сотня, и пояс каждого
+    # считается по его собственным часам (services/peer_night.py).
+    try:
+        from services import peer_night as _pn
+        night = await _pn.night_for(pool, uid, [t["peer_user_id"] for t in threads])
+    except Exception:
+        log.warning("unified_inbox: ночь собеседников не посчитана", exc_info=True)
+        night = {}
     for t in threads:
+        # Ключа нет вовсе, когда время человека ещё не набрали: экран тогда
+        # не говорит о нём ничего, а не выдаёт «у него день» за знание.
+        if t["peer_user_id"] in night:
+            t["night"] = bool(night[t["peer_user_id"]])
         if "last_text_enc" in t:
             enc = t.pop("last_text_enc")
             if enc:
@@ -638,6 +651,19 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
                   peer_name, peer_username, media_type
              FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted
             ORDER BY COALESCE(msg_date, created_at) DESC LIMIT 200""", uid, pid)
+    opted_out = False
+    try:
+        from services import contact_opt_out as _coo
+        opted_out = await _coo.is_opted_out(pool, uid, str(int(pid)))
+    except Exception:
+        log.warning("unified_inbox: реестр «не писать» не прочитан", exc_info=True)
+    night = None
+    try:
+        from services import peer_night as _pn
+        got = await _pn.night_for(pool, uid, [pid])
+        night = got.get(int(pid))
+    except Exception:
+        log.warning("unified_inbox: ночь собеседника не посчитана", exc_info=True)
     for r in fleet + vault:
         r["text"] = _decrypt(r.pop("text_enc", None))
     bots = await (_safe if want(SRC_BOT) else _none)(pool,
@@ -670,6 +696,30 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         cid = str(row[0]["id"])
         name = name or row[0].get("display_name") or row[0].get("first_name") or ""
         username = username or row[0].get("username") or ""
+    # Кто это: стадия, сумма сделки, срок напоминания. Оператор отвечал,
+    # не зная контекста — карточка была в двух тапах, и на разборе очереди
+    # в них не ходят. Сумма идёт СО СВОЕЙ валютой: складывать валюты нельзя.
+    crm = None
+    if cid:
+        try:
+            rows = await _safe(pool,
+                "SELECT stage, deal_value, currency, next_reminder_at, "
+                "next_reminder_text FROM contact_crm "
+                "WHERE owner_id=$1 AND contact_id=$2::uuid LIMIT 1", uid, cid)
+            if rows:
+                r0 = dict(rows[0])
+                val = float(r0.get("deal_value") or 0)
+                crm = {
+                    "stage": r0.get("stage") or None,
+                    "deal_value": val or None,
+                    "currency": (r0.get("currency") or "").strip() or None,
+                    "next_reminder_at": _iso_v(r0.get("next_reminder_at")),
+                    "next_reminder_text": (r0.get("next_reminder_text") or "").strip()
+                                          or None,
+                }
+        except Exception:
+            log.warning("unified_inbox: карточка CRM не прочитана", exc_info=True)
+
     msgs = merge_messages(fleet, vault, bots, limit=limit, relay=relay)
     return {
         "peer_user_id": pid, "name": name, "username": username, "contact_id": cid,
@@ -682,6 +732,18 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # внутри переписки до сих пор пропадало — оператор открывал забытого
         # со вчера и не отличал его от написавшего минуту назад.
         "waiting": waiting_for(msgs),
+        # Ночь у собеседника. В строке списка это видно по метке, но отвечают
+        # ОТСЮДА: нажатие «Отправить» в три ночи по его часам будит человека
+        # уведомлением. Ключа нет вовсе, когда время не набрали: экран тогда
+        # молчит, а не выдаёт «у него день» за знание (services/peer_night).
+        **({"night": night} if night is not None else {}),
+        # Человек в реестре «не писать»: экран обязан это показать, иначе
+        # оператор отметит отказ второй раз или напишет тому, кто просил не
+        # писать (services/contact_opt_out).
+        "opted_out": opted_out,
+        # Ключа нет вовсе, когда карточки нет или она не прочиталась: пустая
+        # карточка на экране читалась бы как «сделок нет».
+        **({"crm": crm} if crm else {}),
     }
 
 

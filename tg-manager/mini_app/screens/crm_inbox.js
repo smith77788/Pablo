@@ -316,7 +316,7 @@ async function openInboxThread(i) {
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
-    let out = _ibWaitLine(d.waiting);
+    let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -363,6 +363,9 @@ async function openInboxThread(i) {
         'id="ibMakeContact" onclick="inboxMakeContact(' + Number(t.peer_user_id) + ')">📇 Завести клиента</button>';
     }
     out += '</div>';
+    // «Не писать» — там, где отказ и приходит. Отметка видна сразу: иначе
+    // оператор отметит второй раз или напишет тому, кто просил не писать.
+    out += _ibOptOutHtml(t.peer_user_id, d.opted_out);
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
     // ждущему, без возврата в список и поиска глазами.
     const nx = inboxNextWaiting(_ibRows, i);
@@ -581,7 +584,8 @@ function _ibRowsHtml(rows, base) {
         '<div class="row-name">' + (t.waiting ? (_ibOverday(t.last_at) ? '🔥 ' : '⏳ ') : '') + esc(nm) +
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
-          (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
+          (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
+          _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
@@ -819,4 +823,102 @@ async function sendInboxReply() {
   } finally {
     _ibSending.delete(t.peer_user_id);
   }
+}
+
+// «Ждёт 10 часов» у того, у кого сейчас три ночи, — это не брошенный клиент, а
+// спящий человек, и ответ разбудит его уведомлением. Пояс знаем по часам его
+// собственных сообщений (services/peer_night.py); про того, чьё время ещё не
+// набрали, ключа нет вовсе — и метки тоже, потому что молчание честнее
+// выдуманного «у него день».
+function _ibNightHtml(t) {
+  if (!t || t.night === undefined || t.night === null) return '';
+  if (!t.night) return '';
+  return ' <span class="chip" style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+    + 'background:var(--sec-bg,rgba(127,127,127,.15))" title="Время узнали по часам его собственных сообщений">'
+    + '🌙 у него ночь</span>';
+}
+
+// Отвечают ОТСЮДА, и «Отправить» в три ночи по часам человека будит его
+// уведомлением. В строке списка метка уже есть, но открытая переписка — это
+// место решения, и молчать здесь значит промолчать там, где это дороже всего.
+// Запрета нет: писать своему клиенту владелец вправе когда угодно.
+function _ibNightLine(night) {
+  if (night === undefined || night === null || !night) return '';
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
+    + '🌙 У собеседника сейчас ночь по его часам — ответ придёт уведомлением. '
+    + 'Время узнали по часам его собственных сообщений.</div>';
+}
+
+// Открыть переписку по номеру собеседника из ДРУГОГО экрана: из отчёта
+// рассылки по ответившему. Список инбокса при этом не нужен — он сам
+// перечитается, когда владелец вернётся на экран «Входящие».
+async function openInboxWith(peerId, name) {
+  const id = Number(peerId || 0);
+  if (!id) { toast('⚠️ У этого получателя нет номера — переписку не открыть'); return; }
+  _ibRows = [{peer_user_id: id, name: name || ''}];
+  return openInboxThread(0);
+}
+
+// Реестр «не писать» (services/contact_opt_out) фильтрует ВСЕ будущие
+// кампании, поэтому кнопка говорит это прямо, а не прячет за галочкой.
+function _ibOptOutHtml(pid, on) {
+  const id = Number(pid || 0);
+  if (!id) return '';
+  if (on) {
+    return '<div style="padding:0 16px 16px">'
+      + '<div class="li-sub wrap" style="padding-bottom:6px">🚫 В реестре «не писать»: '
+      + 'рассылки и приглашения его обходят.</div>'
+      + '<button class="btn btn-s" style="width:100%" id="ibOptOut" '
+      + 'onclick="inboxOptOut(' + id + ',false)">↩️ Вернуть в рассылки</button></div>';
+  }
+  return '<div style="padding:0 16px 16px">'
+    + '<button class="btn btn-s" style="width:100%" id="ibOptOut" '
+    + 'onclick="inboxOptOut(' + id + ',true)">🚫 Больше не писать</button></div>';
+}
+
+async function inboxOptOut(pid, on) {
+  if (on && !await askConfirm('Больше не писать этому человеку?\n\n'
+      + 'Он выпадет из всех будущих рассылок и приглашений. Отменить можно тем же тапом.')) return;
+  const btn = document.getElementById('ibOptOut');
+  if (btn) { btn.disabled = true; btn.textContent = on ? '⏳ Записываю…' : '⏳ Возвращаю…'; }
+  try {
+    await api('/api/miniapp/inbox/' + Number(pid) + '/opt_out',
+      {method: 'POST', body: JSON.stringify({on: !!on})});
+    toast(on ? '🚫 Записан в реестр «не писать»' : '↩️ Вернули в рассылки');
+    refreshInboxThread();
+  } catch (e) {
+    // Кнопка возвращается в рабочее состояние: один сбой сети не должен
+    // превращать отказ в тупик до перезахода.
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = on ? '🚫 Больше не писать' : '↩️ Вернуть в рассылки';
+    }
+    toast('⚠️ ' + errRu(e));
+  }
+}
+
+// Кто это: стадия, сумма сделки и срок напоминания прямо над перепиской.
+// Карточка была в двух тапах, а на разборе очереди в них не ходят. Сумма
+// печатается СО СВОЕЙ валютой: складывать валюты нельзя, и показывать голое
+// число — значит соврать тому, у кого сделки в разных валютах.
+function _ibCrmLine(crm) {
+  if (!crm) return '';
+  const parts = [];
+  // Те же слова, что на доске и в карточке: стадия, названная иначе, читается
+  // как другая стадия.
+  const stages = {lead: 'Лид', contact: 'Контакт', proposal: 'Предложение',
+                  negotiation: 'Переговоры', won: 'Выиграно', lost: 'Проиграно'};
+  if (crm.stage) parts.push(esc(stages[crm.stage] || crm.stage));
+  if (crm.deal_value) {
+    parts.push(num(crm.deal_value) + (crm.currency ? ' ' + esc(crm.currency) : ''));
+  }
+  if (crm.next_reminder_at) {
+    parts.push('⏰ ' + esc(dt(crm.next_reminder_at))
+      + (crm.next_reminder_text ? ' · ' + esc(crm.next_reminder_text) : ''));
+  }
+  if (!parts.length) return '';
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
+    + '📇 ' + parts.join(' · ') + '</div>';
 }
