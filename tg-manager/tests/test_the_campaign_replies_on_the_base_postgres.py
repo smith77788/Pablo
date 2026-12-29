@@ -272,3 +272,27 @@ def test_доли_по_списку_кампаний_считаются_одни
         assert got[b]["share"] is None, "пять отправок — это не доля"
         assert alien not in got, "чужой кампании в ответе быть не должно"
     _run(_with_db(body))
+
+
+def test_происхождение_разговора_берёт_последнюю_удачную_отправку():
+    """services/campaign_origin: откуда человек пришёл, на настоящей схеме."""
+    from services import campaign_origin as co
+
+    async def body(pool):
+        first = await _campaign(pool, ME)
+        second = await _campaign(pool, ME)
+        await _sent(pool, first, 1, 900, days_ago=20, variant=1)
+        await _sent(pool, second, 1, 900, days_ago=3, variant=0)
+        # Неудачная попытка новее всех — происхождением она не является.
+        await _sent(pool, second, 1, 900, status="failed", days_ago=0)
+        got = await co.for_peer(pool, ME, 900)
+        assert got["campaign_id"] == second, "берём последнюю УДАЧНУЮ"
+        assert got["campaigns"] == 2, "два разных касания этого человека"
+        assert got["variant"] == "A"
+
+        # Чужая рассылка чужому владельцу в нашу переписку не попадает.
+        alien = await _campaign(pool, OTHER)
+        await _sent(pool, alien, 1, 901, days_ago=0)
+        assert await co.for_peer(pool, ME, 901) is None
+        assert await co.for_peer(pool, ME, 404) is None, "нетронутый человек — без строки"
+    _run(_with_db(body))

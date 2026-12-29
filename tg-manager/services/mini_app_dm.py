@@ -51,6 +51,28 @@ def setup_routes(app: web.Application, pool) -> None:
         is_safe_public_url, validate_string,
     )
 
+    async def dm_campaign_audience(request: web.Request) -> web.Response:
+        """Кого тронет запуск: получатели, отказы, прошлые прогоны, срок."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            from services import dm_audience as _da
+            got = await _da.preview(pool, uid, campaign_id)
+        except Exception as exc:
+            log.exception("dm_campaign_audience uid=%d cid=%d", uid, campaign_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать аудиторию кампании.")
+        if got is None:
+            # Ноль на этом месте читался бы как «рассылка никого не тронет».
+            return _json_resp({"ok": False,
+                               "reason": "Аудиторию посчитать не удалось"})
+        return _json_resp({"ok": True, **got})
+
     async def dm_campaign_launch(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -596,6 +618,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(
                 exc, fallback="Кампания не удалена.")
 
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/audience",
+                       dm_campaign_audience)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report", dm_campaign_report)

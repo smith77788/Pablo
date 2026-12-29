@@ -1429,7 +1429,7 @@ async function launchDm(id, status) {
     : retrying
       ? 'Повторить запуск? Уже отправленным получателям повторно не пойдёт — движок пропускает их по журналу.'
       : 'Запустить кампанию?';
-  if (!await askConfirm(msg)) return;
+  if (!await askConfirm(msg + await _dmAudienceNote(id))) return;
   try {
     await api(`/api/miniapp/dm_campaign/${id}/launch`,{method:'POST'});
     toast(resuming ? '▶️ Кампания возобновлена' : retrying ? '↻ Запуск повторён' : '▶️ Кампания запущена');
@@ -1898,4 +1898,29 @@ function dmrReportCsv() {
 function _dmReplyTxt(c) {
   if (!c || c.reply_share === null || c.reply_share === undefined) return '';
   return ' · 💬 ' + c.reply_share + '% ответов из ' + num(c.reply_measured || 0);
+}
+
+// Кого рассылка тронет НА САМОМ ДЕЛЕ — до запуска, а не в отчёте, когда
+// аккаунты уже писали. Аудиторию считает тем же чтением, что и движок:
+// получатели, отсев реестра «не писать», прошлые прогоны, срок по темпу.
+// Сбой подсчёта не блокирует запуск (решать владельцу), но и не рисует ноль:
+// ноль здесь читался бы как «рассылка никого не тронет».
+async function _dmAudienceNote(id) {
+  try {
+    const d = await api('/api/miniapp/dm_campaign/' + Number(id) + '/audience');
+    if (!d || !d.ok) return '\n\nАудиторию посчитать не удалось — запуск покажет её в отчёте.';
+    const n = Number(d.targets || 0);
+    if (!n) {
+      return '\n\n⚠️ Получателей сейчас НЕТ: всем из этой аудитории уже писали, '
+        + 'либо они в реестре «не писать». Запуск закончится ничем.';
+    }
+    let s = '\n\nПолучит сообщение: ' + num(n) + ' '
+      + plural(n, 'человек', 'человека', 'человек');
+    if (d.eta_seconds) s += ' · займёт ~' + humanDur(d.eta_seconds);
+    if (d.opted_out) s += '\nПропустим по реестру «не писать»: ' + num(d.opted_out);
+    if (d.already) s += '\nУже обработано в прошлых прогонах: ' + num(d.already);
+    return s;
+  } catch (e) {
+    return '\n\nАудиторию посчитать не удалось (' + errRu(e) + ').';
+  }
 }
