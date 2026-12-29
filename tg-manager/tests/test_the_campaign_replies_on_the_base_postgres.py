@@ -195,3 +195,24 @@ def test_старые_отправки_без_номера_идут_первым
         rows = await cr.by_variant(pool, ME, cid)
         assert len(rows) == 1 and rows[0]["variant"] == 0 and rows[0]["sent"] == 2
     _run(_with_db(body))
+
+
+def test_молчаливая_кампания_находится_на_базе():
+    """Отбор для Итогов ходит в ту же базу и те же окна."""
+    async def body(pool):
+        mute = await _campaign(pool, ME)
+        live = await _campaign(pool, ME)
+        for i in range(40):
+            await _sent(pool, mute, 1, 1000 + i, days_ago=2)
+        for i in range(40):
+            await _sent(pool, live, 1, 2000 + i, days_ago=2)
+        for i in range(20):
+            await _incoming(pool, ME, 1, 2000 + i)
+        old = await _campaign(pool, ME)           # старше периода
+        for i in range(40):
+            await _sent(pool, old, 1, 3000 + i, days_ago=60)
+        got = await cr.silent(pool, ME, days=30)
+        assert [c["campaign_id"] for c in got] == [mute]
+        assert got[0]["measured"] == 40 and got[0]["replied"] == 0
+        assert await cr.silent(pool, OTHER, days=30) == []
+    _run(_with_db(body))

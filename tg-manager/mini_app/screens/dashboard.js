@@ -187,6 +187,9 @@ function _udScreens() {
     wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
     // Мусорные заявки: ведём в воронку денег — доли по ссылкам считаются там.
     money_funnel: () => (typeof openMoneyFunnel === 'function') && openMoneyFunnel(),
+    // Молчаливая рассылка: ведём в список кампаний — отчёт с долей ответов
+    // открывается оттуда по самой кампании.
+    dm_campaigns: () => (typeof openDmCampaigns === 'function') && openDmCampaigns(),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')
       ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
   };
@@ -243,7 +246,7 @@ function _udRenderAttention(d) {
   // аккаунта. Внутри групп порядок прежний — по важности.
   const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
     'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable', 'wishes_waiting',
-    'junk_campaign']);
+    'junk_campaign', 'campaign_silent']);
   const parts = [[], []];
   _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
   // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы

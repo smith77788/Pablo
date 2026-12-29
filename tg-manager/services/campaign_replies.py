@@ -74,6 +74,69 @@ async def by_variant(pool, owner_id: int, campaign_id: int) -> list[dict] | None
     return out
 
 
+LOW_SHARE = 2.0           # «отвечать некому»: ниже этого доля уже не шум
+SILENT_DAYS = 30
+
+_SILENT_SQL = f"""
+WITH s AS (
+    SELECT l.campaign_id, c.name, l.account_id, l.tg_user_id, l.sent_at
+      FROM dm_campaign_log l
+      JOIN dm_campaigns c ON c.id = l.campaign_id AND c.owner_id = $1
+     WHERE l.status = 'sent'
+       AND l.sent_at > now() - ($2::int * interval '1 day')
+), cov AS (
+    SELECT DISTINCT account_id FROM inbox_messages WHERE owner_id = $1
+)
+SELECT s.campaign_id, s.name,
+       COUNT(*) FILTER (
+           WHERE s.account_id IN (SELECT account_id FROM cov)
+       ) AS measured,
+       COUNT(*) FILTER (
+           WHERE EXISTS (
+               SELECT 1 FROM inbox_messages m
+                WHERE m.owner_id = $1
+                  AND m.account_id = s.account_id
+                  AND m.peer_user_id = s.tg_user_id
+                  AND m.msg_date > s.sent_at
+                  AND m.msg_date < s.sent_at + INTERVAL '{WINDOW_DAYS} days'
+           )
+       ) AS replied
+  FROM s
+ GROUP BY s.campaign_id, s.name
+"""
+
+
+def silent_of(rows, *, low: float = LOW_SHARE) -> list[dict]:
+    """Кампании, на которые почти не отвечают: хуже всех — первой.
+
+    Отбор чистый, без базы: кампания попадает сюда, только если измеримых
+    отправок хватает на вывод. «Ноль ответов из трёх» — не молчание аудитории,
+    а отсутствие данных.
+    """
+    out = []
+    for r in rows or []:
+        measured = int(r.get("measured") or 0)
+        sh = share(int(r.get("replied") or 0), measured)
+        if sh is None or sh > float(low):
+            continue
+        out.append({"campaign_id": int(r.get("campaign_id") or 0),
+                    "name": (r.get("name") or "").strip() or "Без названия",
+                    "measured": measured, "replied": int(r.get("replied") or 0),
+                    "share": sh})
+    out.sort(key=lambda x: (x["share"], -x["measured"]))
+    return out
+
+
+async def silent(pool, owner_id: int, days: int = SILENT_DAYS) -> list[dict]:
+    """Молчаливые кампании за период. Сбой запроса — пустой список."""
+    try:
+        rows = await pool.fetch(_SILENT_SQL, int(owner_id), int(days))
+    except Exception:
+        log.exception("campaign_replies.silent owner=%s", owner_id)
+        return []
+    return silent_of([dict(r) for r in rows])
+
+
 def share(replied: int, measured: int, min_for_share: int = MIN_FOR_SHARE):
     """Процент ответов от измеримых отправок; None — мерить ещё не на чем."""
     if measured < max(1, int(min_for_share)):

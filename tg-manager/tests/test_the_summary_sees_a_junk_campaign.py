@@ -73,4 +73,4 @@ def test_худшая_названа_и_остальные_сосчитаны():
 def test_экран_умеет_открыть_воронку_денег():
     assert "money_funnel: () =>" in JS and "openMoneyFunnel()" in JS
     # Деньги за рекламу — беда денежная, а не техническая.
-    assert "'junk_campaign']" in JS
+    assert "'junk_campaign'" in JS
