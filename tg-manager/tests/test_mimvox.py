@@ -24,6 +24,9 @@ def test_connection_configuration_fails_closed(monkeypatch):
 
 def test_authenticated_voice_workflow_and_isolation(monkeypatch):
     async def run():
+        # Synthetic attestation and local fake server exercise the unchanged
+        # authorized transport contract, not real model availability.
+        monkeypatch.setattr(mimvox, "local_synthesis_available", lambda: True)
         from services import mini_app_api as api
         from services.mini_app_auth import make_token
 
@@ -121,6 +124,8 @@ def test_authenticated_voice_workflow_and_isolation(monkeypatch):
 
 def test_busy_generator_does_not_queue(monkeypatch):
     async def run():
+        # Test-only positive attestation; the locked generator must not contact it.
+        monkeypatch.setattr(mimvox, "local_synthesis_available", lambda: True)
         monkeypatch.setenv("MIMVOX_BASE_URL", "https://voice.example")
         monkeypatch.setenv("MIMVOX_ENABLED", "true")
         monkeypatch.setenv("MIMVOX_API_TOKEN", "test-token")

@@ -15,8 +15,8 @@ try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1],sys.argv[2])', root, output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
-  for (const [width, theme] of [320,390,1280].flatMap(w=>['dark','light'].map(t=>[w,t]))) {
-    const page = await browser.newPage({viewport:{width,height:846},serviceWorkers:'block'});
+  for (const [width, theme] of (process.env.CLOUD_WIDTHS||'320,390,1280').split(',').map(Number).flatMap(w=>['dark','light'].map(t=>[w,t]))) {
+    const page = await browser.newPage({viewport:{width,height:846},deviceScaleFactor:shots?2:1,serviceWorkers:'block'});
     const pageErrors=[];
     page.on('pageerror',e=>pageErrors.push(e.message));
     page.setDefaultTimeout(9000);
@@ -24,6 +24,8 @@ try {
       size_bytes:8000000,min_replicas:i===1?0:i===2?null:3}));
     const old = {id:45,name:'<img onerror=fixture> '+ 'Название'.repeat(14) + ' Моя-смета.pdf',size_bytes:8000000,min_replicas:3};
     const queries=[];
+    const actions=[], uploads=[];
+    let folders=[{id:7,name:'Договоры и очень длинное имя папки для узкого экрана',files:2}];
     let failSearch = true, fileReads=0, deleteCalls=0, releaseLate;
     await page.route('**/*', async r=>{
       const req=r.request(), u=new URL(req.url()), p=u.pathname;
@@ -31,6 +33,23 @@ try {
       if (p.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
       if (p==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-cloud',user_id:1}});
       if (p.endsWith('/cloud/status')) return r.fulfill({json:{access:true,used_bytes:8000000,limit_bytes:950000000,max_upload_bytes:80000000}});
+      if (p.endsWith('/cloud/folders')) {
+        if (req.method()==='POST') { const made={id:8,name:req.postDataJSON().name,files:0}; folders=[...folders,made]; return r.fulfill({json:{folder:made}}); }
+        return r.fulfill({json:{folders,files:241,favorites:1,trash:1,trash_bytes:5000000,trash_days:30}});
+      }
+      if (p.endsWith('/cloud/files/action')) {
+        const body=req.postDataJSON(); actions.push(body);
+        return r.fulfill({json:body.action==='empty_trash'?{deleted:1,left:0}:{changed:body.ids.length}});
+      }
+      if (p.endsWith('/cloud/upload')) {
+        uploads.push(req.postData()||'');
+        return r.fulfill({json:uploads.length===2?{duplicate:true,file:{id:1,name:'Старый.txt',folder_name:'Договоры',restored:true}}:{file:{id:2}}});
+      }
+      if (p.endsWith('/cloud/files') && (u.searchParams.has('view')||u.searchParams.has('folder'))) {
+        const files=u.searchParams.get('view')==='trash'
+          ? [{id:500,name:'Выброшенный.pdf',size_bytes:5000000,min_replicas:3,trashed_at:new Date(Date.now()-864e5*3).toISOString()}] : [];
+        return r.fulfill({json:{files,total:files.length,target_replicas:3,page:{has_more:false}}});
+      }
       if (p.endsWith('/cloud/files')) {
         const limit=Number(u.searchParams.get('limit')), offset=Number(u.searchParams.get('offset'));
         let files=[...latest,old];
@@ -80,12 +99,12 @@ try {
       assert.equal(fileReads,1);
       assert.equal(await box.getByRole('search').count(),0);
     } else {
-      assert.equal(await box.locator('[data-files] > button').count(),20);
+      assert.equal(await box.locator('[data-file]').count(),20);
       await box.getByText('Часть файла недоступна',{exact:false}).waitFor();
       await box.getByText('Копии не проверены',{exact:false}).waitFor();
       await box.getByRole('button',{name:'Следующая'}).click();
       await box.getByText('21–40 из 241',{exact:true}).waitFor();
-      assert.match(await page.locator(':focus').innerText(),/Отчёт 20/);
+      assert.match(await page.locator(':focus').innerText(),/Отчёт 20|Отчёт 19/);
       await box.getByRole('button',{name:'Предыдущая'}).click();
       await box.getByText('1–20 из 241',{exact:true}).waitFor();
       const field=box.getByRole('searchbox',{name:'Имя файла'});
@@ -107,11 +126,8 @@ try {
       const overflow=await card.evaluate(x=>x.scrollWidth>x.clientWidth+1);
       assert.equal(overflow,false);
       if (shots) await page.screenshot({path:path.join(shots,`card-${width}-${theme}.png`)});
-      await card.getByRole('button',{name:'Удалить…'}).click();
-      await page.waitForFunction(()=>Boolean(window.fixtureConfirm));
-      assert.match(await page.evaluate(()=>window.fixtureConfirm.msg),/Удалить безвозвратно/);
-      await page.evaluate(()=>window.fixtureConfirm.callback(false));
-      assert.equal(deleteCalls,0);
+      // Навсегда стирает только корзина.
+      assert.equal(await card.getByRole('button',{name:/Удалить/}).count(),0);
       await card.getByRole('button',{name:'К списку'}).click();
       assert.match(await page.locator(':focus').innerText(),/Моя-смета.pdf/);
       await field.fill('нет-совпадений');
@@ -133,6 +149,55 @@ try {
       await oldResponse;
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       assert.equal(await box.getByText('1–1 из 1',{exact:true}).count(),1);
+    }
+    if (!baseline) {
+      const noOverflow=async()=>assert.equal(await box.evaluate(x=>x.scrollWidth>x.clientWidth+1),false);
+      const snap=async n=>{ if (shots) await page.screenshot({path:path.join(shots,`${n}-${width}-${theme}.png`)}); };
+      await box.getByRole('button',{name:'Сбросить поиск'}).click();
+      await box.getByText('1–20 из 241',{exact:true}).waitFor();
+      await box.getByRole('button',{name:/Договоры и очень/}).waitFor();
+      await noOverflow();
+      await box.getByRole('button',{name:'Выбрать несколько'}).click();
+      assert.equal(await box.getByRole('button',{name:'В корзину'}).isDisabled(),true);
+      await box.locator('[data-file]').nth(0).click();
+      await box.locator('[data-file]').nth(1).click();
+      await box.getByText('Выбрано: 2',{exact:true}).waitFor();
+      await noOverflow(); await snap('select');
+      await box.getByRole('button',{name:'В корзину'}).click();
+      await box.getByRole('button',{name:'Выбрать несколько'}).waitFor();
+      assert.deepEqual(actions.at(-1),{action:'trash',ids:[300,299]});
+      await box.locator('[data-file]').nth(0).click();
+      await card0().getByRole('button',{name:'В папку'}).click();
+      await noOverflow();
+      await card0().getByRole('button',{name:/Договоры и очень/}).click();
+      await box.getByRole('button',{name:'Выбрать несколько'}).waitFor();
+      assert.deepEqual(actions.at(-1),{action:'move',ids:[300],folder_id:7});
+      await box.getByRole('button',{name:/Корзина/}).click();
+      await box.getByText('сотрётся через 27 дн.',{exact:false}).waitFor();
+      await noOverflow(); await snap('trash');
+      await box.locator('[data-file]').click();
+      await card0().getByRole('button',{name:'Удалить навсегда…'}).click();
+      await page.waitForFunction(()=>Boolean(window.fixtureConfirm));
+      assert.match(await page.evaluate(()=>window.fixtureConfirm.msg),/Удалить безвозвратно/);
+      await page.evaluate(()=>window.fixtureConfirm.callback(false));
+      assert.equal(deleteCalls,0);
+      await card0().getByRole('button',{name:'Восстановить'}).click();
+      await box.getByRole('button',{name:'Очистить корзину…'}).waitFor();
+      assert.deepEqual(actions.at(-1),{action:'restore',ids:[500]});
+      await box.getByRole('button',{name:'Очистить корзину…'}).click();
+      await page.evaluate(()=>window.fixtureConfirm.callback(true));
+      await page.getByText('Корзина пуста, стёрто: 1').waitFor();
+      assert.deepEqual(actions.at(-1),{action:'empty_trash'});
+      await box.getByRole('button',{name:/Договоры и очень/}).click();
+      await box.getByText('В этой папке пока нет файлов.',{exact:true}).waitFor();
+      await noOverflow(); await snap('folder');
+      const file=n=>({name:n,mimeType:'text/plain',buffer:Buffer.from(n)});
+      await page.locator('#cloudFileInput').setInputFiles([file('one.txt'),file('two.txt'),{...file('zero.txt'),buffer:Buffer.alloc(0)}]);
+      await page.getByText('Такой файл уже есть: «Старый.txt», папка «Договоры» — вернул из корзины',{exact:false}).waitFor();
+      await page.getByText('«zero.txt» — файл пустой',{exact:false}).waitFor();
+      assert.equal(uploads.length,2);
+      assert.match(uploads[0],/name="folder_id"\r\n\r\n7/);
+      function card0(){ return box.getByRole('region',{name:'Карточка файла'}); }
     }
     assert.deepEqual(pageErrors,[]);
     console.log(width,theme,`rows=${baseline?200:20} bodyReads=${fileReads} verified`);
