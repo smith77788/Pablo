@@ -1,0 +1,101 @@
+"""Отвечают ли на рассылку: честный процент ответов по кампании.
+
+ЧТО БЫЛО. Отчёт кампании знал только судьбу ОТПРАВКИ: дошло, не дошло, кто
+заблокировал. Ответил ли хоть кто-нибудь — не знал никто, хотя ради ответов
+рассылку и запускают. BACKLOG (пункт 3) назвал это блокером A/B-вариантов:
+выбирать победителя не по чему.
+
+КАК ТЕПЕРЬ. Ответ — это входящее сообщение от того же человека тому же
+аккаунту флота ПОСЛЕ нашей отправки, в окне WINDOW_DAYS. Такие входящие уже
+копит инбокс (``inbox_messages``), отдельной записи заводить не нужно.
+
+ЧЕСТНОСТЬ. Инбокс собирается не со всех аккаунтов: у аккаунта без единого
+входящего мы не знаем, ответили ему или нет, и считать такую отправку
+«без ответа» значит соврать в нашу же пользу. Поэтому отправки делятся на
+измеримые и неизвестные, процент считается ТОЛЬКО от измеримых, а при малом
+числе измеримых (MIN_FOR_SHARE) процента нет вовсе: 1 ответ из 3 — это не
+33%, это ничего.
+"""
+from __future__ import annotations
+
+import logging
+
+log = logging.getLogger(__name__)
+
+WINDOW_DAYS = 14
+MIN_FOR_SHARE = 20
+
+_SQL = f"""
+WITH s AS (
+    SELECT l.account_id, l.tg_user_id, l.sent_at
+      FROM dm_campaign_log l
+      JOIN dm_campaigns c ON c.id = l.campaign_id AND c.owner_id = $1
+     WHERE l.campaign_id = $2 AND l.status = 'sent'
+), cov AS (
+    SELECT DISTINCT account_id FROM inbox_messages WHERE owner_id = $1
+)
+SELECT COUNT(*) AS sent,
+       COUNT(*) FILTER (
+           WHERE s.account_id NOT IN (SELECT account_id FROM cov)
+       ) AS unknown,
+       COUNT(*) FILTER (
+           WHERE EXISTS (
+               SELECT 1 FROM inbox_messages m
+                WHERE m.owner_id = $1
+                  AND m.account_id = s.account_id
+                  AND m.peer_user_id = s.tg_user_id
+                  AND m.msg_date > s.sent_at
+                  AND m.msg_date < s.sent_at + INTERVAL '{WINDOW_DAYS} days'
+           )
+       ) AS replied
+  FROM s
+"""
+
+
+def share(replied: int, measured: int, min_for_share: int = MIN_FOR_SHARE):
+    """Процент ответов от измеримых отправок; None — мерить ещё не на чем."""
+    if measured < max(1, int(min_for_share)):
+        return None
+    return round(100.0 * int(replied) / int(measured), 1)
+
+
+def note(sent: int, replied: int, unknown: int) -> str:
+    """Словами: что именно посчитано, а что мы знать не можем."""
+    measured = max(int(sent) - int(unknown), 0)
+    if not sent:
+        return "Отправок ещё не было."
+    if not measured:
+        return ("Ответы по этой кампании не видны: входящие этих аккаунтов "
+                "в Infragram не собираются.")
+    out = f"Ответили {int(replied)} из {measured} отправок, по которым ответ виден."
+    if share(replied, measured) is None:
+        out += " Процент не считаем: слишком мало отправок, чтобы он что-то значил."
+    if unknown:
+        out += (f" Ещё {int(unknown)}: входящие этих аккаунтов не собираются, "
+                "и ответ по ним неизвестен.")
+    return out
+
+
+async def for_campaign(pool, owner_id: int, campaign_id: int) -> dict | None:
+    """Сводка по одной кампании. None — посчитать не удалось (сбой запроса).
+
+    Чужая кампания отдаёт нули: owner_id стоит в самом запросе.
+    """
+    try:
+        row = await pool.fetchrow(_SQL, int(owner_id), int(campaign_id))
+    except Exception:
+        log.exception("campaign_replies owner=%s campaign=%s", owner_id, campaign_id)
+        return None
+    if row is None:
+        return None
+    sent, unknown, replied = int(row["sent"]), int(row["unknown"]), int(row["replied"])
+    measured = max(sent - unknown, 0)
+    return {
+        "sent": sent,
+        "replied": replied,
+        "unknown": unknown,
+        "measured": measured,
+        "share": share(replied, measured),
+        "window_days": WINDOW_DAYS,
+        "note": note(sent, replied, unknown),
+    }
