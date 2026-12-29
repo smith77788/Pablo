@@ -1412,7 +1412,8 @@ async def _insert_dm_outcome(pool, campaign_id: int, acc_id, user_id: int,
 
 
 async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int,
-                             username: str | None = None) -> bool:
+                             username: str | None = None,
+                             variant: int | None = None) -> bool:
     """Пометить цель в журнале ДО отправки ЛС.
 
     Строка «отправлено» писалась ПОСЛЕ ответа Telegram, и между доставленным
@@ -1441,9 +1442,10 @@ async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int,
     for _attempt in (1, 2):
         try:
             await pool.execute(
-                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, username, status) "
-                "VALUES ($1,$2,$3,$4,'sent') ON CONFLICT DO NOTHING",
-                campaign_id, acc_id, user_id, log_username(username),
+                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, "
+                "username, status, variant) "
+                "VALUES ($1,$2,$3,$4,'sent',$5) ON CONFLICT DO NOTHING",
+                campaign_id, acc_id, user_id, log_username(username), variant,
             )
             return True
         except asyncio.CancelledError:
@@ -1725,6 +1727,11 @@ async def run_campaign(
             template = _bi.add_promo(template, html=False, context="dm")
     except Exception as e:
         log_exc_swallow(log, "run_campaign: import")
+
+    # A/B-варианты текста (services/dm_variants.py). Один текст — список из
+    # одного элемента, и кампания ведёт себя ровно как прежде.
+    from services import dm_variants as _dv
+    _texts = _dv.texts(template, campaign.get("params") or {}) or [template]
 
     _delay_min, _delay_max = _DELAYS_BY_TARGET_TYPE.get(
         campaign.get("target_type", ""), _DEFAULT_DELAY_RANGE
@@ -2047,11 +2054,16 @@ async def run_campaign(
 
         # Персонализация ДО spintax: иначе spintax-движок увидит `{name}` как
         # группу из одного варианта и подставит голое слово «name».
-        text = expand_spintax(personalize(template, target, _name_fallback))
+        # Кому какой вариант — по остатку от id, а не случайно: при
+        # перезапуске человек получит тот же текст, а не второе письмо.
+        _vi = _dv.pick(user_id, len(_texts))
+        _vlog = _vi if len(_texts) > 1 else None
+        text = expand_spintax(personalize(_texts[_vi], target, _name_fallback))
         # Метка ДО отправки: см. _premark_dm_target. Не подтвердилась — ЛС не
         # уходит, и человек остаётся в кампании: он получит сообщение в
         # следующем прогоне, а не два сообщения.
-        if not await _premark_dm_target(pool, campaign_id, acc["id"], user_id, username):
+        if not await _premark_dm_target(pool, campaign_id, acc["id"], user_id,
+                                        username, _vlog):
             deferred += 1
             # Пауза: при недоступной базе цикл иначе прошёл бы всю аудиторию
             # вплотную, добивая её же запросами.

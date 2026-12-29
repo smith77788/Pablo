@@ -7950,6 +7950,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _nf = (body.get("name_fallback") or "").strip()
         if _nf:
             _params["name_fallback"] = _nf[:32]
+        # A/B-варианты текста (services/dm_variants.py): дополнительные тексты
+        # рядом с основным. Их не было — кампания с одним текстом как прежде.
+        from services import dm_variants as _dv
+        _vs = _dv.clean(body.get("variants"))
+        if _vs:
+            _params["variants"] = _vs
         if cohort_type:
             _params["cohort_type"] = cohort_type
         if import_list:
