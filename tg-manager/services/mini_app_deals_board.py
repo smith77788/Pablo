@@ -45,7 +45,8 @@ _CARD_COLUMNS = (
     "cc.id AS crm_id, cc.contact_id, COALESCE(cc.stage, 'lead') AS stage, "
     "cc.deal_value, cc.currency, cc.next_reminder_at, cc.next_reminder_text, "
     "cc.last_interaction_at, cc.last_message_preview, cc.updated_at, "
-    "uc.display_name, uc.first_name, uc.last_name, uc.username, uc.company"
+    "uc.display_name, uc.first_name, uc.last_name, uc.username, uc.company, "
+    "uc.telegram_user_id"
 )
 
 
@@ -106,6 +107,9 @@ def card_payload(row) -> dict:
         "last_interaction_at": _iso(r.get("last_interaction_at")),
         "last_message_preview": (r.get("last_message_preview") or "")[:120],
         "updated_at": _iso(r.get("updated_at")),
+        # Номер в Telegram на экран не уходит: он нужен только серверу, чтобы
+        # узнать пояс человека (night_of_cards). Класть его в ответ значило бы
+        # раздать мини-аппу то, чего он не просил.
     }
 
 
@@ -285,6 +289,32 @@ async def load_deals(pool, owner_id: int, per_stage: int, main_currency: str,
     return out
 
 
+async def night_of_cards(pool, owner_id: int, rows, cards) -> None:
+    """Проставить карточкам «у клиента сейчас ночь». Меняет cards на месте.
+
+    Кнопка «Написать» стоит прямо на карточке, и нажатие в три ночи по часам
+    клиента будит его уведомлением. Пояс знаем по часам его собственных
+    входящих (services/peer_night); про того, чьё время не набрали, ключа нет
+    вовсе — выдуманное «у него день» хуже молчания.
+    """
+    ids = [int(dict(r).get("telegram_user_id") or 0) for r in (rows or ())]
+    ids = [i for i in ids if i > 0]
+    if not ids or not cards:
+        return
+    try:
+        from services import peer_night
+        night = await peer_night.night_for(pool, owner_id, ids)
+    except Exception:
+        log.warning("deals_board: ночь клиентов не посчитана", exc_info=True)
+        return
+    if not night:
+        return
+    for row, card in zip(rows, cards):
+        tg = int(dict(row).get("telegram_user_id") or 0)
+        if tg in night:
+            card["night"] = bool(night[tg])
+
+
 async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "RUB",
                      stale_only: bool = False, needle: str = "",
                      due_only: bool = False) -> dict:
@@ -351,8 +381,13 @@ async def load_board(pool, owner_id: int, per_stage: int, main_currency: str = "
     # Под отбором «без движения» карточек воронки нет вовсе: срок без движения
     # считается только у сделок, и показывать рядом контакты значило бы выдать
     # их за отобранные. Экран говорит об этом словами, а не прячет молча.
-    for r in ([] if stale_only else rows):
-        by_stage.setdefault(r["stage"], []).append(card_payload(r))
+    page_rows = [] if stale_only else list(rows)
+    page_cards = [card_payload(r) for r in page_rows]
+    # Ночь у клиента — только по карточкам СТРАНИЦЫ: контактов у владельца
+    # десятки тысяч, на доску уходит по странице на колонку.
+    await night_of_cards(pool, owner_id, page_rows, page_cards)
+    for r, card in zip(page_rows, page_cards):
+        by_stage.setdefault(r["stage"], []).append(card)
     stages = list(summary.get("stages", []))
     known = {s["stage"] for s in stages}
     # Простая сделка на этапе, которого нет в списке (старая строка), не
@@ -522,6 +557,7 @@ async def load_column(pool, owner_id: int, stage: str, limit: int, offset: int,
         owner_id, stage, *extra,
     )
     cards = [card_payload(r) for r in rows]
+    await night_of_cards(pool, owner_id, rows, cards)
     return {
         "stage": stage,
         "cards": cards,

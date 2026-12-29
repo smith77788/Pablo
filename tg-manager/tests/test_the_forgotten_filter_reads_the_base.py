@@ -31,7 +31,10 @@ def test_отбор_описан_один_раз_и_уходит_в_запрос
 def test_под_отбором_доска_не_подмешивает_воронку_и_не_врёт_числами():
     i = SRC.index("async def load_board(")
     body = SRC[i:SRC.index("async def load_column(")]
-    assert "for r in ([] if stale_only else rows):" in body, "у контакта нет срока без движения"
+    # Страница карточек собирается до расчёта ночи клиента, но под отбором
+    # «без движения» её нет вовсе: у контакта нет срока без движения.
+    assert "page_rows = [] if stale_only else list(rows)" in body, \
+        "у контакта нет срока без движения"
     assert '"count": 0 if stale_only else (' in body
     assert '"has_more": (not stale_only) and (' in body
     # В шапке под отбором стоит число отобранных, а не всех.
