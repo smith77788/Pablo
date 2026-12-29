@@ -170,6 +170,9 @@ function _udScreens() {
     // Забытые сделки: открываем доску сразу с отбором «⏳ Без движения», а не
     // всю доску — иначе владелец ищет те же сделки руками.
     deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
+    // Кому пора: открываем доску сразу с отбором «⏰ Пора», а не всю доску —
+    // иначе владелец ищет те же карточки руками.
+    deals_due: () => (typeof openDealsDue === 'function') && openDealsDue(),
     contacts: () => (typeof openContacts === 'function') && openContacts(),
     growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
     promises: () => (typeof openPromises === 'function') && openPromises(),

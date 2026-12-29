@@ -18,6 +18,7 @@ let _ibHost = null;
 // разговоров иначе листался глазами.
 let _ibQuery = '';
 let _ibIntent = '';   // отбор по типу входящего: его делает сервер, не экран
+let _ibNoCard = false;  // отбор «без карточки клиента»: тоже серверный
 // Сколько разговоров в ТЕКУЩЕМ срезе (вкладка «Все» или «Ждут ответа») и
 // есть ли ещё страница. Экран писал «Все · 30 000» и показывал сотню: до сто
 // первого нельзя было добраться никаким действием, а поиск шёл по той же
@@ -130,7 +131,8 @@ async function openInbox(waiting) {
       + (waitingOnly && _ibOverday ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(_ibQuery)
-      + '&intent=' + encodeURIComponent(_ibIntent));
+      + '&intent=' + encodeURIComponent(_ibIntent)
+      + '&unknown=' + (_ibNoCard ? '1' : '0'));
     if (!_ibListIsCurrent(epoch)) {
       if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
       return;
@@ -166,6 +168,15 @@ async function openInbox(waiting) {
     // владелец с сотней ждущих читал метки глазами. «Покажи тех, кто готов
     // купить» — первый вопрос утра. Отбирает СЕРВЕР по всем ждущим.
     if (_ibWaiting) out += _ibIntentChips();
+    // Кого ещё нет в CRM: новые покупатели приходят потоком и в списке ничем
+    // не отличались от давних клиентов — оператор открывал разговоры подряд,
+    // чтобы найти незаведённых. Считает и отбирает СЕРВЕР по всему ящику.
+    if (Number(d.no_card) > 0 || _ibNoCard) {
+      out += '<div class="filter-chips" style="margin:0 16px 8px">'
+        + '<div class="chip' + (_ibNoCard ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'aria-pressed="' + _ibNoCard + '" onclick="inboxNoCard(' + (_ibNoCard ? 'false' : 'true') + ')">'
+        + '📇 Без карточки · ' + num(d.no_card || 0) + '</div></div>';
+    }
     // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
     // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
     // открывать по одному. Ручка та же, что при открытии разговора.
@@ -177,6 +188,15 @@ async function openInbox(waiting) {
     if (_ibRows.length > 5 || _ibQuery) {
       out += '<div style="margin:0 16px 8px"><input id="ibSearch" class="inp" type="search" ' +
         'placeholder="🔍 Имя, ник или текст" value="' + esc(_ibQuery) + '" oninput="inboxFilter(this.value)" style="width:100%"></div>';
+    }
+    if (!_ibRows.length && _ibNoCard) {
+      // Пусто под этим отбором — хорошая новость, и сказать её надо прямо:
+      // «разговоров нет» было бы неправдой о всём ящике.
+      out += empty('📇', 'Все собеседники уже в CRM',
+        'Каждый, кто вам писал, заведён клиентом. Снимите отбор, чтобы увидеть остальные разговоры.',
+        {label: 'Показать все разговоры', fn: 'inboxNoCard(false)'});
+      body.innerHTML = out;
+      return;
     }
     if (!_ibRows.length && _ibSource) {
       // Под срезом «пусто» — неправда о всём ящике: переписка есть, просто не
@@ -594,7 +614,8 @@ async function loadMoreInbox() {
       + (_ibWaiting ? '&waiting=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(_ibQuery)
-      + '&intent=' + encodeURIComponent(_ibIntent));
+      + '&intent=' + encodeURIComponent(_ibIntent)
+      + '&unknown=' + (_ibNoCard ? '1' : '0'));
     if (!_ibListIsCurrent(epoch)) return;
     const known = new Set(_ibRows.map(function (t) { return String(t.peer_user_id); }));
     const add = (d.threads || []).filter(function (t) { return !known.has(String(t.peer_user_id)); });
@@ -646,6 +667,15 @@ function inboxIntent(kind) {
   return openInbox(true);
 }
 
+// Повторное нажатие снимает отбор. Отбор живёт одно открытие, как и прочие,
+// и это новое ЧТЕНИЕ: отбирает сервер по всему ящику, а не экран по странице.
+function inboxNoCard(on) {
+  const next = !!on;
+  if (next === _ibNoCard) return;
+  _ibNoCard = next;
+  return openInbox();
+}
+
 function _ibSourceChips() {
   const by = _ibBySource, names = _ibSourceLabels;
   if (!by || !names) return '';
@@ -689,7 +719,8 @@ async function _ibSearchNow() {
       + (_ibWaiting && _ibOverday ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(asked)
-      + '&intent=' + encodeURIComponent(_ibIntent));
+      + '&intent=' + encodeURIComponent(_ibIntent)
+      + '&unknown=' + (_ibNoCard ? '1' : '0'));
     // Пока ответ шёл, владелец мог уйти с экрана или дописать запрос: чужой
     // ответ на экране — та же ложь, что и поиск по загруженному.
     if (!_ibListIsCurrent(epoch) || asked !== _ibQuery) return;
