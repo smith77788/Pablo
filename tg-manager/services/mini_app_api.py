@@ -12044,6 +12044,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_saved_views.setup_routes(app, pool)
     from services import mini_app_targets
     mini_app_targets.setup_routes(app, pool)
+    from services import mini_app_op_templates
+    mini_app_op_templates.setup_routes(app, pool)
     mini_app_fleet.setup_routes(app, pool)
     from services import mini_app_infra
     mini_app_infra.setup_routes(app, pool)

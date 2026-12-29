@@ -249,7 +249,7 @@ EDITABLE_KINDS = frozenset({"text", "num", "seconds", "bool"})
 CLONE_DROP = frozenset({
     "retry_of_op", "journal_op_ids", "launched_bot_ids", "launched_bc_ids",
     "broadcast_id", "recurring_next_op", "approval_token",
-    "repeat_interval_min", "repeat_count", "cloned_from_op",
+    "repeat_interval_min", "repeat_count", "cloned_from_op", "from_template",
 })
 
 _TEXT_LIMIT = 4096
