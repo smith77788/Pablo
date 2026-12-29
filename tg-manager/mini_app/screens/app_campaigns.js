@@ -1110,6 +1110,9 @@ async function openDmCampaigns(more) {
       const etaTxt = (c.eta_seconds && (c.status==='running'||c.status==='paused'||c.status==='draft'))
         ? ' · ⏳ ~'+humanDur(c.eta_seconds) : '';
       const failTxt = fl ? ` · ❌ ${fl}` : '';
+      // Доля ответов — то, ради чего рассылку запускают. Показываем, только
+      // когда она посчитана: процента нет — строки нет, а не ноль процентов.
+      const replyTxt = _dmReplyTxt(c);
       const bar = (c.status==='running'||c.status==='paused')
         ? `<div style="height:4px;background:var(--bg);border-radius:2px;margin-top:5px;overflow:hidden">
              <div style="height:100%;width:${pct}%;background:var(--green)"></div>
@@ -1119,7 +1122,7 @@ async function openDmCampaigns(more) {
         <div class="row-ico" style="background:var(--bg-blue-16)">✉️</div>
         <div class="row-body tap" onclick="openDmReport(${c.id})" title="Показать отчёт: кому дошло и почему нет">
           <div class="row-name">${esc(c.name)}</div>
-          <div class="row-val">${DM_STATUS[c.status]||c.status||'—'} · 🎯 ${esc(DM_TARGET[c.target_type]||c.target_type||'—')} · ${snt}/${tot} отправлено${failTxt}${etaTxt}</div>
+          <div class="row-val">${DM_STATUS[c.status]||c.status||'—'} · 🎯 ${esc(DM_TARGET[c.target_type]||c.target_type||'—')} · ${snt}/${tot} отправлено${failTxt}${etaTxt}${replyTxt}</div>
           ${bar}
         </div>
         <div class="row-right" style="display:flex;gap:6px;align-items:center">
@@ -1889,4 +1892,10 @@ function dmrReportCsv() {
   if (_DMR_ID == null) { toast('⚠️ Сначала откройте отчёт кампании'); return; }
   return openTicketLink('/api/miniapp/dm_campaign/' + _DMR_ID + '/report.csv',
     '✅ Файл отчёта кампании открывается…');
+}
+
+// Доля ответов в строке списка: пусто, пока мерить не на чем.
+function _dmReplyTxt(c) {
+  if (!c || c.reply_share === null || c.reply_share === undefined) return '';
+  return ' · 💬 ' + c.reply_share + '% ответов из ' + num(c.reply_measured || 0);
 }

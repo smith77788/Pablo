@@ -253,3 +253,22 @@ def test_файл_отчёта_собирается_на_базе():
         assert by["103"][7] == "не отправлено"
         assert await cr.csv_for_campaign(pool, OTHER, cid) == []
     _run(_with_db(body))
+
+
+def test_доли_по_списку_кампаний_считаются_одним_запросом():
+    async def body(pool):
+        a = await _campaign(pool, ME)
+        b = await _campaign(pool, ME)
+        alien = await _campaign(pool, OTHER)
+        for i in range(40):
+            await _sent(pool, a, 1, 1000 + i, days_ago=2)
+        for i in range(10):
+            await _incoming(pool, ME, 1, 1000 + i)
+        for i in range(5):                       # мало — доли быть не должно
+            await _sent(pool, b, 1, 2000 + i, days_ago=2)
+        await _sent(pool, alien, 1, 3000, days_ago=2)
+        got = await cr.for_many(pool, ME, [a, b, alien])
+        assert got[a]["share"] == 25.0 and got[a]["measured"] == 40
+        assert got[b]["share"] is None, "пять отправок — это не доля"
+        assert alien not in got, "чужой кампании в ответе быть не должно"
+    _run(_with_db(body))
