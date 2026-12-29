@@ -609,8 +609,9 @@ async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
                                             share=llm_share.FARM)
         except Exception:
             txt = None
-        if txt and len(txt.strip()) >= rf.FARM_POST_MIN_CHARS:
-            return txt.strip()[:3900], "ai"
+        txt = rf.fit_ai_post(txt or "")
+        if len(txt) >= rf.FARM_POST_MIN_CHARS:
+            return txt, "ai"
         if not templates:
             return "", ""
     body = rng.choice(templates)
