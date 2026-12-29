@@ -410,6 +410,14 @@
    "dead": false,
    "why": ""
   },
+  "ai:services/telegram_radar_editor.py:_default_complete": {
+   "kind": "ai_call",
+   "title": "_default_complete",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
   "ai:services/va_image.py:decide_illustration": {
    "kind": "ai_call",
    "title": "decide_illustration",
@@ -741,6 +749,10 @@
   "bot_cmd:/queue": {
    "kind": "bot_command",
    "title": "/queue"
+  },
+  "bot_cmd:/radar": {
+   "kind": "bot_command",
+   "title": "/radar"
   },
   "bot_cmd:/ranking": {
    "kind": "bot_command",
@@ -3553,6 +3565,13 @@
    "where": "js:dkDealHistory",
    "control": "textarea",
    "title": "Заметка к сделке",
+   "depth": 5
+  },
+  "control:dkLossWhy": {
+   "kind": "control",
+   "where": "js:_dkAskLoss",
+   "control": "input:text",
+   "title": "Или своими словами",
    "depth": 5
   },
   "control:dkQ": {
