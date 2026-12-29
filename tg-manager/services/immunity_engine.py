@@ -237,6 +237,11 @@ async def _gather_features(
     # берётся из operation_audit (итог операции по каждому выбранному
     # аккаунту): одна операция там — одно действие, этого хватает, чтобы тип
     # попал в сигнатуру.
+    # Служебные строки журнала (выдача админки, сверка, отказ аккаунту) —
+    # не действия над целями: без фильтра одна такая строка считалась бы
+    # сбоем типа операции.
+    from services import operation_bus as _bus
+
     try:
         rows = await pool.fetch(
             """WITH log AS (
@@ -247,7 +252,9 @@ async def _gather_features(
                    JOIN operation_queue q ON q.id = l.op_id
                    WHERE l.acc_id = $1
                      AND l.created_at > $2::timestamptz - INTERVAL '72 hours'
-                     AND l.created_at <= $2::timestamptz
+                     AND l.created_at <= $2::timestamptz"""
+            + _bus.REAL_TARGET_SQL +
+            """
                    GROUP BY q.op_type
                ), audit AS (
                    SELECT a.action AS op_type,
@@ -289,6 +296,7 @@ async def _survivor_stats(pool, owner_id: Optional[int], geo: Optional[str]) -> 
 
     Действие аккаунта — строка журнала с его acc_id (см. _gather_features):
     по target этот join не находил ни одной строки, и медиана была нулём."""
+    from services import operation_bus as _bus
     from services.logger import log_exc_swallow
     try:
         row = await pool.fetchrow(
@@ -298,7 +306,9 @@ async def _survivor_stats(pool, owner_id: Optional[int], geo: Optional[str]) -> 
                  FROM tg_accounts a
                  LEFT JOIN user_proxies p ON p.id = a.proxy_id
                  LEFT JOIN operation_log l ON l.acc_id = a.id
-                      AND l.created_at > now() - INTERVAL '72 hours'
+                      AND l.created_at > now() - INTERVAL '72 hours'"""
+            + _bus.REAL_TARGET_SQL +
+            """
                  WHERE a.owner_id = $1 AND a.is_active = TRUE
                    AND a.acc_status = 'active'
                    AND ($2::text IS NULL OR p.geo_country = $2)

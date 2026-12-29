@@ -118,6 +118,11 @@ def test_окно_активности_видит_действия_аккаун�
         acc = await _account(pool, _OWNER, 1)
         await _op(pool, _OP_BASE + 1, _OWNER, "bulk_join")
         await _join_like_writers(pool, _OP_BASE + 1, acc, 12)
+        # Служебная строка (отказ аккаунту, выдача админки) — не действие
+        # над целью и не сбой типа операции.
+        await pool.execute(
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+            "VALUES($1, 99, 'account_error', 'error', 'служебная', $2)", _OP_BASE + 1, acc)
         # Чужой аккаунт в той же операции — его строки в окно не попадают.
         other = await _account(pool, _OWNER, 2)
         await _join_like_writers(pool, _OP_BASE + 1, other, 30)
