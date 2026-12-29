@@ -68,7 +68,11 @@ class PacingEngine:
             return 1.8
         elif ban_rate > 0.05:
             return 3.0
-        elif success_rate > 0.9:
+        # Разгон — только по чистому окну. Флуд или бан в окне значит, что
+        # Telegram уже притормаживает флот: ускоряться в этот момент — прямой
+        # путь от FloodWait к PeerFlood. Раньше хватало 90% успехов, и 4 флуда
+        # на 50 действий разгоняли темп на 20%.
+        elif success_rate > 0.9 and flood_rate == 0 and ban_rate == 0:
             return 0.8
         return 1.0
 
