@@ -40,6 +40,9 @@ const _ibSending = new Set();
 // Последний черновик ИИ — для копирования: в атрибут onclick его класть
 // нельзя (tests/test_ui_no_json_in_onclick), да и кавычки бы его порвали.
 let _IB_DRAFT = '';
+// Номер открытого собеседника — для попытки открыть профиль и для копии
+// номера: @username у него нет, и ссылки t.me тоже.
+let _IB_PEER_ID = 0;
 function _ibListIsCurrent(epoch) {
   return epoch === _ibListEpoch && document.getElementById('s-inbox')?.classList.contains('show');
 }
@@ -357,8 +360,18 @@ async function openInboxThread(i) {
     }
     out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div style="display:flex;gap:8px;padding:4px 16px 20px">';
-    const link = t.username ? 'https://t.me/' + encodeURIComponent(t.username) : 'tg://user?id=' + t.peer_user_id;
-    out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:var(--fs-sm);padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
+    // Ссылка tg://user?id=… из мини-аппа не открывается, а Telegram владельца
+    // показывает профиль только тех, кого сам уже видел: у собеседника без
+    // @username кнопка была мёртвой — она просто ничего не делала. Тот же
+    // урок уже выучен в карточке контакта (app_contacts.openContactProfile).
+    if (t.username) {
+      out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:var(--fs-sm);padding:10px 6px" href="https://t.me/'
+        + encodeURIComponent(t.username) + '" target="_blank">✈️ Открыть в Telegram</a>';
+    } else {
+      _IB_PEER_ID = Number(t.peer_user_id) || 0;
+      out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" '
+        + 'onclick="ibOpenInTelegram()">✈️ Попробовать в Telegram</button>';
+    }
     const cid = d.contact_id || t.contact_id;
     if (cid) {
       out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
@@ -961,4 +974,27 @@ function _ibOriginLine(o) {
 async function ibCopyDraft() {
   if (!_IB_DRAFT) { toast('⚠️ Черновика нет'); return; }
   await copyToClipboard(_IB_DRAFT, '📋 Черновик скопирован');
+}
+
+// Честная попытка открыть профиль без @username: пробуем глубокую ссылку и
+// сразу говорим, от чего она зависит. Прежняя кнопка-ссылка молча не делала
+// ничего, и это худший из исходов: владелец думает, что сломан Telegram.
+function ibOpenInTelegram() {
+  if (!_IB_PEER_ID) { toast('⚠️ У собеседника нет ни @username, ни номера'); return; }
+  const box = _ibEl('ibAiOut');
+  if (box) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">'
+      + 'У человека нет @username, поэтому ссылки t.me нет. Профиль откроется, '
+      + 'только если ваш Telegram уже видел его. Не открылся — скопируйте номер '
+      + 'и найдите его в Telegram поиском по ID.</div>'
+      + '<button class="btn btn-s" style="width:100%" onclick="ibCopyPeerId()">'
+      + '📋 Скопировать номер</button>';
+  }
+  try { window.location.href = 'tg://user?id=' + encodeURIComponent(String(_IB_PEER_ID)); }
+  catch (_) { toast('⚠️ Telegram не открыл профиль — скопируйте номер'); }
+}
+
+async function ibCopyPeerId() {
+  if (!_IB_PEER_ID) { toast('⚠️ Номера нет'); return; }
+  await copyToClipboard(String(_IB_PEER_ID), '📋 Номер скопирован');
 }
