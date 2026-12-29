@@ -41,5 +41,4 @@ def test_handlers_use_the_shared_parser():
     root = pathlib.Path(__file__).resolve().parents[1] / "bot" / "handlers"
     assert "tg_ref.split_refs" in (root / "mass_ops.py").read_text(encoding="utf-8")
     assert "Неверный формат ссылок" not in (root / "mass_ops.py").read_text(encoding="utf-8")
-    assert "public_username" in (root / "competitors.py").read_text(encoding="utf-8")
     assert "chat_ref(raw)" in (root / "accounts.py").read_text(encoding="utf-8")

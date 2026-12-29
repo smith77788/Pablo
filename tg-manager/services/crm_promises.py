@@ -388,6 +388,26 @@ async def set_status(pool, owner_id: int, promise_id: int, status: str) -> bool:
     return row is not None
 
 
+MAX_DEFER_DAYS = 90   # дальше трёх месяцев обещание переносить незачем
+
+
+async def defer(pool, owner_id: int, promise_id: int, due_at) -> bool:
+    """Перенести срок обещания. Статус не трогаем: обещание осталось обещанием.
+
+    Срок уезжал каждый день, а в приложении были только «Сделано» и «Снять»:
+    владелец либо отмечал несделанное сделанным, либо снимал обещание
+    вовсе — и то и другое врёт о том, что он обещал клиенту.
+    """
+    row = await pool.fetchval(
+        "UPDATE crm_promises SET due_at = $3, updated_at = NOW() "
+        # Перенести можно только то, что ещё не закрыто: «сделано» и «снято»
+        # сроком не живут, и новый срок на них читался бы как воскрешение.
+        "WHERE id = $1 AND owner_id = $2 AND status IN ('open', 'check') "
+        "RETURNING id",
+        int(promise_id), owner_id, due_at)
+    return row is not None
+
+
 # Ждут товар: открытое желание, о котором клиент сам просил сообщить.
 WISH_SQL = "w.status = 'open' AND w.notify"
 WISH_LABELS = {"missing": "нет в наличии", "variant": "нет варианта", "price": "дорого",

@@ -45,14 +45,11 @@ def _lazy_handler(module_path: str, attr: str = "router"):
     return getattr(_mod, attr)
 
 
-from bot.handlers import start, bots, edit, audience, webhooks, broadcast, bulk
+from bot.handlers import start, bots, edit, audience, broadcast, bulk
 from bot.handlers import share_cards
-from bot.handlers import commands as cmd_handler
 from bot.handlers import templates as tpl_handler
-from bot.handlers import schedule as sch_handler
-from bot.handlers import multigeo as multigeo_handler
+from bot.handlers import commands as cmd_handler
 from bot.handlers import auto_reply as ar_handler
-from bot.handlers import stats as stats_handler
 from bot.handlers import relay as relay_handler
 from bot.handlers import funnels as funnels_handler
 from bot.handlers import notes as notes_handler
@@ -61,7 +58,6 @@ from bot.handlers import crm as crm_handler
 from bot.handlers import crm_plan as crm_plan_handler
 from bot.handlers import crm_presend as crm_presend_handler
 from bot.handlers import crm_zero as crm_zero_handler
-from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
 from bot.handlers import seo as seo_handler
@@ -85,10 +81,9 @@ from bot.handlers import group_factory as group_factory_handler
 from bot.handlers import mass_ops as mass_ops_handler
 from bot.handlers import asset_templates as asset_tpl_handler
 from bot.handlers import channel_factory as chan_factory_handler
-from bot.handlers import competitors as competitors_handler
 from bot.handlers import mass_publish as mass_pub_handler
-from bot.handlers import quick_post as quick_post_handler
 from bot.handlers import va_admin as va_admin_handler
+from bot.handlers import telegram_radar as telegram_radar_handler
 from bot.handlers import op_chain as op_chain_handler
 from bot.handlers import global_presence as global_presence_handler
 from bot.handlers import gift_transfer as gift_transfer_handler
@@ -96,8 +91,6 @@ from bot.handlers import intent_engine as intent_engine_handler
 from bot.handlers import health_dashboard as health_handler
 from bot.handlers import proxy_manager as proxy_handler
 from bot.handlers import cluster_manager as cluster_handler
-from bot.handlers import audience_parser as audience_parser_handler
-from bot.handlers import keyword_interceptor as keyword_interceptor_handler
 from bot.handlers import picker_cap_notice as picker_cap_notice_handler
 from bot.handlers import chat_guard as chat_guard_handler
 from bot.handlers import organism_nudge as organism_nudge_handler
@@ -105,18 +98,10 @@ from bot.handlers import managed_bots as managed_bots_handler
 from bot.handlers import agent_address as agent_address_handler
 from bot.handlers import account_warmup as account_warmup_handler
 from bot.handlers import infra_analytics as infra_analytics_handler
-from bot.handlers import boost as boost_handler
 from bot.handlers import mass_inviter as mass_inviter_handler
-from bot.handlers import profile_setter as profile_setter_handler
-from bot.handlers import phone_checker as phone_checker_handler
-from bot.handlers import osint_search as osint_search_handler
-from bot.handlers import reporter_standalone as reporter_handler
 from bot.handlers import abuse_report as abuse_report_handler
-from bot.handlers import content_cloner as content_cloner_handler
 from bot.handlers import auto_registrar as auto_registrar_handler
-from bot.handlers import growth_hub as growth_hub_handler
 from bot.handlers import account_cleaner as account_cleaner_handler
-from bot.handlers import dm_campaigns as dm_campaigns_handler
 from bot.handlers import strike as strike_handler
 from bot.handlers import host_server as host_server_handler
 from bot.handlers import active_tasks as active_tasks_handler
@@ -131,30 +116,16 @@ from bot.handlers import infra_health_center as infra_hc_handler
 from bot.handlers import reg_checker as reg_checker_handler
 from bot.handlers import promo_platform as promo_handler
 from bot.handlers import self_promo as self_promo_handler
-from bot.handlers import global_search as global_search_handler
 from bot.handlers import ai_commenting as ai_commenting_handler
-from bot.handlers import compliance_scan as compliance_scan_handler
 from bot.handlers import contacts_hub as contacts_hub_handler
 from bot.handlers import business_vault as business_vault_handler
 from bot.handlers import fleet_business as fleet_business_handler
-from bot.handlers import ghost_hub as ghost_hub_handler
 from bot.handlers import content_mesh_hub as content_mesh_handler
-from bot.handlers import clone_adapt_hub as clone_adapt_handler
-from bot.handlers import auto_funnel_hub as auto_funnel_handler
 from bot.handlers import physics_hub as physics_handler
-from bot.handlers import graph_hub as graph_handler
-from bot.handlers import api_hub as api_handler
-from bot.handlers import compliance_hub as compliance_handler
-from bot.handlers import ad_intelligence_hub as ad_intel_handler
 
 from bot.handlers import account_shield_hub as account_shield_handler
-from bot.handlers import semantic_memory_hub as semantic_memory_handler
-from bot.handlers import persona_hub as persona_handler
 from bot.handlers import stars_hub as stars_handler
-from bot.handlers import audience_dna_hub as audience_dna_handler
-from bot.handlers import narrative_hub as narrative_handler
 from bot.handlers import nodes_hub as nodes_handler
-from bot.handlers import spintax as spintax_handler
 from bot.handlers import about as about_handler
 from bot.handlers import fleet_pulse as fleet_pulse_handler
 from services import bg_tasks
@@ -758,12 +729,12 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(global_presence_handler.router)
     dp.include_router(gift_transfer_handler.router)
     dp.include_router(ecosystems_handler.router)
-    dp.include_router(quick_post_handler.router)
     dp.include_router(va_admin_handler.router)
+    # Telegram Behavior Radar: решение админа по черновику сводки и /radar.
+    dp.include_router(telegram_radar_handler.router)
     dp.include_router(op_chain_handler.router)
     dp.include_router(mass_pub_handler.router)
     dp.include_router(abuse_report_handler.router)
-    dp.include_router(competitors_handler.router)
     dp.include_router(sub_handler.router)
     # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
     from bot.handlers import sales_team as sales_team_handler
@@ -772,19 +743,18 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     from bot.handlers import channel_checkup as channel_checkup_handler
     dp.include_router(channel_checkup_handler.router)
     dp.include_router(start.router)
+    # Команды разделов, переехавших в мини-апп (/post, /spin …): ответ — дверь туда.
+    from bot.handlers import moved_to_app as moved_to_app_handler
+    dp.include_router(moved_to_app_handler.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
     dp.include_router(edit.router)
     dp.include_router(audience.router)
-    dp.include_router(webhooks.router)
     dp.include_router(broadcast.router)
     dp.include_router(cmd_handler.router)
     dp.include_router(tpl_handler.router)
-    dp.include_router(sch_handler.router)
     dp.include_router(bulk.router)
-    dp.include_router(multigeo_handler.router)
     dp.include_router(ar_handler.router)
-    dp.include_router(stats_handler.router)
     dp.include_router(funnels_handler.router)
     dp.include_router(notes_handler.router)
     dp.include_router(swarm_handler.router)
@@ -792,7 +762,6 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(crm_plan_handler.router)
     dp.include_router(crm_presend_handler.router)
     dp.include_router(crm_zero_handler.router)
-    dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
     dp.include_router(seo_handler.router)
@@ -815,8 +784,6 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(health_handler.router)
     dp.include_router(proxy_handler.router)
     dp.include_router(cluster_handler.router)
-    dp.include_router(audience_parser_handler.router)
-    dp.include_router(keyword_interceptor_handler.router)
     # Подпись «остальное не поместилось» в срезанных списках выбора — одна на все экраны.
     dp.include_router(picker_cap_notice_handler.router)
     # Модератор чатов — раньше relay (ловит reply) и общих групповых хендлеров,
@@ -849,7 +816,6 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(account_cleaner_handler.router)
     dp.include_router(topology_handler.router)
     dp.include_router(presence_pack_handler.router)
-    dp.include_router(dm_campaigns_handler.router)
     dp.include_router(strike_handler.router)
     dp.include_router(host_server_handler.router)
     dp.include_router(active_tasks_handler.router)
@@ -859,43 +825,22 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(error_report_handler.router)
     dp.include_router(infra_hc_handler.router)
     dp.include_router(reg_checker_handler.router)
-    dp.include_router(boost_handler.router)
     dp.include_router(mass_inviter_handler.router)
-    dp.include_router(profile_setter_handler.router)
-    dp.include_router(phone_checker_handler.router)
-    dp.include_router(osint_search_handler.router)
-    dp.include_router(reporter_handler.router)
-    dp.include_router(content_cloner_handler.router)
     dp.include_router(auto_registrar_handler.router)
-    dp.include_router(growth_hub_handler.router)
     dp.include_router(promo_handler.router)
     dp.include_router(self_promo_handler.router)
-    dp.include_router(global_search_handler.router)
     dp.include_router(ai_commenting_handler.router)
-    dp.include_router(compliance_scan_handler.router)
     dp.include_router(contacts_hub_handler.router)
     # Личка аккаунтов флота через бизнес-бота — их менеджеру продаж; остальное
     # уходит дальше, в «Хранилище». Порядок важен: этот роутер — первым.
     dp.include_router(fleet_business_handler.router)
     dp.include_router(business_vault_handler.router)  # «Хранилище» — business-апдейты
-    dp.include_router(ghost_hub_handler.router)
     dp.include_router(content_mesh_handler.router)
-    dp.include_router(clone_adapt_handler.router)
-    dp.include_router(auto_funnel_handler.router)
     dp.include_router(physics_handler.router)
-    dp.include_router(graph_handler.router)
-    dp.include_router(api_handler.router)
-    dp.include_router(compliance_handler.router)
-    dp.include_router(ad_intel_handler.router)
 
     dp.include_router(account_shield_handler.router)
-    dp.include_router(semantic_memory_handler.router)
-    dp.include_router(persona_handler.router)
     dp.include_router(stars_handler.router)
-    dp.include_router(audience_dna_handler.router)
-    dp.include_router(narrative_handler.router)
     dp.include_router(nodes_handler.router)
-    dp.include_router(spintax_handler.router)
     dp.include_router(about_handler.router)
     dp.include_router(fleet_pulse_handler.router)
     # Выгрузка и удаление своих данных (152-ФЗ / GDPR): команды, раньше relay.
@@ -1457,7 +1402,6 @@ async def main() -> None:
             BotCommand(command="pulse", description="💓 Пульс флота — кто на паузе и почему"),
             BotCommand(command="budget", description="💸 Экономика флота — где утекает бюджет"),
             BotCommand(command="accounts", description="📱 Мои аккаунты"),
-            BotCommand(command="post", description="✍️ Быстрый пост в каналы"),
             BotCommand(command="ops", description="⚡ Операции: что идёт и чем кончилось"),
             BotCommand(command="scenarios", description="🤖 Сценарии: сводка, повтор упавших"),
             BotCommand(command="find", description="🔍 Найти функцию"),
@@ -1684,6 +1628,10 @@ async def main() -> None:
         # (профиль, контент-план, посты, статистика, отчёт) — без участия владельца.
         from services import channel_admin_runner
         _spawn(_resilient("channel_admin_runner", channel_admin_runner.run, pool, bot))
+        # Telegram Behavior Radar: сводки о поведении самого Telegram для канала
+        # сообщества (services/telegram_radar). Без TELEGRAM_RADAR_ENABLED только спит.
+        from services import telegram_radar
+        _spawn(_resilient("telegram_radar", telegram_radar.run, pool, bot))
         # Ферма отлёжки: сама ставит в очередь создание, отлёжку и выдачу
         # ресурсов (services/resource_farm_runner) — в Telegram не ходит.
         from services import resource_farm_runner
