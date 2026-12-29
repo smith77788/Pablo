@@ -173,6 +173,8 @@ function _udScreens() {
     // Кому пора: открываем доску сразу с отбором «⏰ Пора», а не всю доску —
     // иначе владелец ищет те же карточки руками.
     deals_due: () => (typeof openDealsDue === 'function') && openDealsDue(),
+    // Флот: ведём на экран аккаунтов — там прокси и назначаются.
+    fleet: () => (typeof openHealth === 'function') && openHealth(),
     contacts: () => (typeof openContacts === 'function') && openContacts(),
     growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
     promises: () => (typeof openPromises === 'function') && openPromises(),

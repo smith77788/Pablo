@@ -810,6 +810,42 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: reminders_due", exc_info=True)
 
+    async def _blk17(add):
+        # ── Флот простаивает по причине, которую можно убрать ───────────────
+        # Дневная сводка (services/fleet_daily) приходит сообщением утром, и
+        # это хорошо ровно до вечера: сообщение пролистали — и простаивающие
+        # аккаунты видны только тому, кто сам откроет экран флота и сосчитает.
+        # «Итоги» держат это, пока причина не убрана. СЧИТАЕМ ТЕМ ЖЕ срезом,
+        # что и сводка: два места не имеют права ответить разными числами.
+        try:
+            from services import fleet_daily
+
+            d = await fleet_daily.gather(pool, uid)
+            total = int(d.get("total") or 0)
+            if not total:
+                return
+            # Чинится руками ровно это: мёртвый прокси и его отсутствие.
+            # «Остывают после флуда» пройдёт само, мёртвый статус не чинится
+            # вовсе — звать за ними владельца значит звать его зря.
+            fixable = int(d.get("dead_proxy") or 0) + int(d.get("no_proxy") or 0)
+            if not fixable:
+                return
+            parts = []
+            if d.get("dead_proxy"):
+                parts.append(f"мёртвый прокси у {d['dead_proxy']}")
+            if d.get("no_proxy"):
+                parts.append(f"без прокси {d['no_proxy']}")
+            idle = max(0, total - int(d.get("worked") or 0))
+            add("fleet_idle", "high" if fixable * 4 >= total else "medium",
+                f"Аккаунты простаивают из-за прокси: {fixable}",
+                "; ".join(parts).capitalize()
+                + f". Всего простояло за сутки {idle} из {total}. "
+                  "Это чинится руками и возвращает аккаунты в работу сегодня же.",
+                fixable,
+                {"label": "🛠 Открыть флот", "screen": "fleet"})
+        except Exception:
+            log.warning("attention: fleet_idle", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -823,7 +859,7 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16)
+               _blk16, _blk17)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
