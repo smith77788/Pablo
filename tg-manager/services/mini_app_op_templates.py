@@ -19,8 +19,11 @@ account_select, services/target_sets.py), который middleware уже пр�
 from __future__ import annotations
 
 import json
+import logging
 
 from aiohttp import web
+
+log = logging.getLogger(__name__)
 
 NAME_MAX = 60
 MAX_TEMPLATES = 100
@@ -92,6 +95,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as exc:
             return _err(str(exc), 400)
         except Exception as exc:
+            log.exception("шаблоны операций: save_template упал")
             return _owner_reason.response(exc)
 
     async def list_templates(request: web.Request) -> web.Response:
@@ -103,6 +107,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT id, name, op_type, params, total_items, created_at FROM op_templates "
                 "WHERE owner_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2", uid, MAX_TEMPLATES)
         except Exception as exc:
+            log.exception("шаблоны операций: list_templates упал")
             return _owner_reason.response(exc)
         out = []
         for r in rows:
@@ -125,6 +130,7 @@ def setup_routes(app: web.Application, pool) -> None:
             gone = await pool.fetchval(
                 "DELETE FROM op_templates WHERE id=$1 AND owner_id=$2 RETURNING id", tpl_id, uid)
         except Exception as exc:
+            log.exception("шаблоны операций: delete_template упал")
             return _owner_reason.response(exc)
         return _json_resp({"ok": True}) if gone else _err("Не найдено", 404)
 
@@ -174,6 +180,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Этот тип операций больше не поддерживается", 400)
             return _json_resp({"ok": True, "new_id": new_id})
         except Exception as exc:
+            log.exception("шаблоны операций: launch_template упал")
             return _owner_reason.response(exc)
 
     app.router.add_post("/api/miniapp/operation/{op_id}/save_template", save_template)
