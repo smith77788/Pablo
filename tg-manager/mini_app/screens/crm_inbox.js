@@ -390,7 +390,7 @@ async function openInboxThread(i) {
     out += '</div>';
     // «Не писать» — там, где отказ и приходит. Отметка видна сразу: иначе
     // оператор отметит второй раз или напишет тому, кто просил не писать.
-    out += _ibOptOutHtml(t.peer_user_id, d.opted_out);
+    out += _ibRefusalHtml(d.refusal, d.opted_out) + _ibOptOutHtml(t.peer_user_id, d.opted_out);
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
     // ждущему, без возврата в список и поиска глазами.
     const nx = inboxNextWaiting(_ibRows, i);
@@ -900,6 +900,22 @@ async function openInboxWith(peerId, name) {
   if (!id) { toast('⚠️ У этого получателя нет номера — переписку не открыть'); return; }
   _ibRows = [{peer_user_id: id, name: name || ''}];
   return openInboxThread(0);
+}
+
+// Просьбу «больше не пишите» надо ещё прочесть, а разговоров сотни. Сервер
+// находит саму фразу (services/refusal_words) и приносит её словами — экран
+// ставит её ПЕРЕД кнопкой реестра, чтобы тап был в одном движении с чтением.
+// Фразу показываем целиком: решает человек, а не мерка.
+function _ibRefusalHtml(r, on) {
+  if (!r || !r.note) return '';
+  const quote = (r.text || '').trim();
+  return '<div style="margin:0 16px 10px;padding:10px 12px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:'
+    + (on ? 'var(--hint)' : 'var(--danger)') + '">'
+    + (on ? '🚫 ' : '⚠️ ') + esc(r.note)
+    + (quote ? '<div style="margin-top:6px;color:var(--hint)">«' + esc(quote)
+        + '»</div>' : '')
+    + '</div>';
 }
 
 // Реестр «не писать» (services/contact_opt_out) фильтрует ВСЕ будущие
