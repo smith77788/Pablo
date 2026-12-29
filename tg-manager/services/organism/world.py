@@ -235,8 +235,7 @@ async def _growth(pool, owner_id: int) -> dict:
         from services import growth_learning as _gl
         rows = await pool.fetch(
             "SELECT keyword, outcome, alive FROM niche_growth_targets "
-            "WHERE owner_id=$1 AND keyword IS NOT NULL "
-            "AND created_at > now() - interval '30 days'", owner_id)
+            "WHERE owner_id=$1 AND keyword IS NOT NULL", owner_id)
         _stats = _gl.keyword_stats([dict(r) for r in (rows or [])])
         _ys = _gl.yield_summary(_stats)
         out["yield_rate"] = _ys["yield_rate"]
