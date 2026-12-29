@@ -137,13 +137,19 @@ for (const width of [320,390]) {
     await p.evaluate(()=>{window.catalogOpening=openChannels();});
     const catalogue=await next();
     assert.equal(catalogue.u.pathname,'/api/miniapp/channels');
-    await catalogue.reply([row(Number(exact),'Большой канал','channel',exact)]);
+    const channel={...row(Number(exact),'Большой канал','channel',exact),
+      tg_limits:[{label:'Ограничен на части устройств',reason:'Тестовое ограничение iOS'}]};
+    await catalogue.reply([channel]);
     await p.evaluate(()=>window.catalogOpening);
-    await p.locator('#chList').getByText('Большой канал',{exact:true}).click();
+    const list=p.locator('#chList');
+    assert.ok(await list.getByText(/Ограничен на части устройств.*Тестовое ограничение iOS/).isVisible());
+    await list.getByText('Большой канал',{exact:true}).click();
     const request=await next();
     assert.equal(request.u.pathname,'/api/miniapp/channel/'+exact);
-    await request.reply({channel:row(Number(exact),'Большой канал','channel',exact)});
+    await request.reply({channel});
     await body(p).getByText('Большой канал',{exact:true}).waitFor();
+    assert.ok(await body(p).getByText('Ограничен на части устройств',{exact:true}).isVisible());
+    assert.ok(await body(p).getByText(/Тестовое ограничение iOS/).isVisible());
     assert.deepEqual(writes,[]);
   });
 

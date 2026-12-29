@@ -159,7 +159,12 @@ def test_screens_show_limits_and_bot_block():
     assert "describe_limits(" in inspect.getsource(mini_app_channels)
     assert "mb.tg_blocked_at" in inspect.getsource(mini_app_bots)
     html = open(os.path.join(_ROOT, "mini_app", "index.html"), encoding="utf-8").read()
-    assert "c.tg_limits" in html
+    # The catalogue and its details now belong to the same domain module.
+    assert 'src="screens/app_channels.js"' in html
+    with open(os.path.join(_ROOT, "mini_app", "screens", "app_channels.js"), encoding="utf-8") as f:
+        channels = f.read()
+    assert "c.tg_limits" in channels.split("function buildChDetail(", 1)[1].split("\nfunction ", 1)[0]
+    assert "c.tg_limits" in channels.split("function renderChannels(", 1)[1].split("\nfunction ", 1)[0]
 
 
 # ── Проверка ограничений по расписанию ───────────────────────────────────────

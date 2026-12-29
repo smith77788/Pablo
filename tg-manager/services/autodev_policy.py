@@ -54,6 +54,12 @@ PROTECTED_SUFFIXES = (".session", ".env", ".sql", ".db", ".sqlite", ".pem", ".ke
 
 MAX_FILES = 6
 MAX_CHANGED_LINES = 400
+# Сколько строк существующего файла правка может удалить. PR #1150 (26.12)
+# бесплатная модель переписала services/bot_mesh.py целиком — 278 строк ушло,
+# с ними ядро защиты от петель между ботами. Правка агента точечная: большее
+# удаление — отказ, а не PR.
+MAX_DELETED_LINES = 80
+MAX_DELETED_SHARE = 0.34
 MAX_FILE_BYTES = 400_000
 
 # Правка, в которой встречается что-то из этого, отклоняется целиком: агенту
@@ -139,6 +145,50 @@ class EditResult:
         return not self.errors and bool(self.files)
 
 
+def _deleted_lines(old: str, new: str) -> int:
+    import difflib
+    return sum(1 for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+               if line.startswith("-") and not line.startswith("---"))
+
+
+def rewrites_file(old: str | None, new: str) -> str:
+    """Причина отказа, если правка выкидывает слишком много старого кода. ЧИСТАЯ."""
+    if not old:
+        return ""
+    total = len(old.splitlines())
+    gone = _deleted_lines(old, new)
+    if gone > MAX_DELETED_LINES or (total >= 30 and gone > total * MAX_DELETED_SHARE):
+        return (f"удалено {gone} строк из {total}: файл переписывается, а не правится "
+                "точечно")
+    return ""
+
+
+_WORD_RE = re.compile(r"[a-zа-яё0-9_]{4,}", re.IGNORECASE)
+_STOP = {"тесты", "тест", "добавить", "покрыть", "чистой", "чистую", "чистого", "логики",
+         "логику", "модуля", "починить", "исправить", "сделать", "автономно", "testy"}
+
+
+def _stems(title: str) -> set[str]:
+    return {w.lower()[:6] for w in _WORD_RE.findall(str(title or ""))
+            if w.lower() not in _STOP}
+
+
+def is_repeat(title: str, done: list[str], threshold: float = 0.5) -> str:
+    """Заголовок из уже сделанных, если новая задача по сути повторяет его. ЧИСТАЯ.
+
+    С 24 по 26.12 агент четыре раза взял «тесты распада виртуального слоя»:
+    влитые PR не попадали в список открытых, и модель видела ту же дыру снова.
+    """
+    mine = _stems(title)
+    if not mine:
+        return ""
+    for other in done:
+        theirs = _stems(other)
+        if theirs and len(mine & theirs) / len(mine | theirs) >= threshold:
+            return other
+    return ""
+
+
 def _changed_lines(old: str, new: str) -> int:
     import difflib
     return sum(1 for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
@@ -221,6 +271,9 @@ def apply_edits(edits: Any, originals: dict[str, str | None]) -> EditResult:
                 res.errors.append(f"{path}: не компилируется ({exc.msg}, строка {exc.lineno})")
         if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             res.errors.append(f"{path}: файл больше {MAX_FILE_BYTES} байт")
+        why = rewrites_file(originals.get(path), content)
+        if why:
+            res.errors.append(f"{path}: {why}")
         res.changed_lines += _changed_lines(originals.get(path) or "", content)
         res.files[path] = content
     if res.changed_lines > MAX_CHANGED_LINES:

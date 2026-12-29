@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INDEX = os.path.join(ROOT, "mini_app", "index.html")
 
 
-def _build_app(project_root=ROOT) -> web.Application:
+def _build_app(project_root=None) -> web.Application:
     """Поднять ровно тот блок отдачи статики, что работает в проде.
 
     Импортировать mini_app_api целиком нельзя (тянет всю платформу), поэтому
@@ -37,6 +37,9 @@ def _build_app(project_root=ROOT) -> web.Application:
     проде подменят на несжатую отдачу.
     """
     import logging
+    # ROOT may be temporarily replaced by the version-race fixture.
+    if project_root is None:
+        project_root = ROOT
     src = api_source()
     i = src.index("    _static_dir = os.path.join")
     j = src.index('        log.info("Mini App static served')
