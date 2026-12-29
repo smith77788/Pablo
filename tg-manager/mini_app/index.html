@@ -18686,7 +18686,7 @@ async function openMassOps(focusId) {
   push('s-massops');
   txt('massopsList','<div class="spin-wrap"><div class="spin"></div></div>');
   loadFleetWarnings();
-  accPickerSearchBox('mjAccounts', _massOpsLoadAccs);
+  accPickerScoped('mjAccounts', _massOpsLoadAccs);
   _massOpsLoadAccs('');
   try {
     const rows = await api('/api/miniapp/mass_ops');
