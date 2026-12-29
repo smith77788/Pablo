@@ -696,6 +696,30 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         cid = str(row[0]["id"])
         name = name or row[0].get("display_name") or row[0].get("first_name") or ""
         username = username or row[0].get("username") or ""
+    # Кто это: стадия, сумма сделки, срок напоминания. Оператор отвечал,
+    # не зная контекста — карточка была в двух тапах, и на разборе очереди
+    # в них не ходят. Сумма идёт СО СВОЕЙ валютой: складывать валюты нельзя.
+    crm = None
+    if cid:
+        try:
+            rows = await _safe(pool,
+                "SELECT stage, deal_value, currency, next_reminder_at, "
+                "next_reminder_text FROM contact_crm "
+                "WHERE owner_id=$1 AND contact_id=$2::uuid LIMIT 1", uid, cid)
+            if rows:
+                r0 = dict(rows[0])
+                val = float(r0.get("deal_value") or 0)
+                crm = {
+                    "stage": r0.get("stage") or None,
+                    "deal_value": val or None,
+                    "currency": (r0.get("currency") or "").strip() or None,
+                    "next_reminder_at": _iso_v(r0.get("next_reminder_at")),
+                    "next_reminder_text": (r0.get("next_reminder_text") or "").strip()
+                                          or None,
+                }
+        except Exception:
+            log.warning("unified_inbox: карточка CRM не прочитана", exc_info=True)
+
     msgs = merge_messages(fleet, vault, bots, limit=limit, relay=relay)
     return {
         "peer_user_id": pid, "name": name, "username": username, "contact_id": cid,
@@ -717,6 +741,9 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # оператор отметит отказ второй раз или напишет тому, кто просил не
         # писать (services/contact_opt_out).
         "opted_out": opted_out,
+        # Ключа нет вовсе, когда карточки нет или она не прочиталась: пустая
+        # карточка на экране читалась бы как «сделок нет».
+        **({"crm": crm} if crm else {}),
     }
 
 
