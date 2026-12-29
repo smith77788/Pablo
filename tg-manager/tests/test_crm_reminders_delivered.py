@@ -62,7 +62,7 @@ def test_refused_queue_unmarks_for_retry(monkeypatch):
         return uid == 1
 
     monkeypatch.setattr(notify_outbox, "enqueue", enqueue)
-    monkeypatch.setattr(cr, "_markup", lambda cid: None)
+    monkeypatch.setattr(cr, "_markup", lambda cid, rid=0: None)
     pool = _Pool([{"id": 10, "owner_id": 1, "contact_id": uuid.uuid4(), "first_name": "А"},
                   {"id": 11, "owner_id": 2, "contact_id": uuid.uuid4(), "first_name": "Б"}])
     assert asyncio.run(cr.deliver_due(pool)) == 1
@@ -120,7 +120,7 @@ def test_due_reminder_is_sent_once_on_postgres(pool, monkeypatch):
         return True
 
     monkeypatch.setattr(notify_outbox, "enqueue", enqueue)
-    monkeypatch.setattr(cr, "_markup", lambda cid: None)
+    monkeypatch.setattr(cr, "_markup", lambda cid, rid=0: None)
     cid = _run(pool.fetchval(
         "INSERT INTO unified_contacts (owner_id, telegram_user_id, first_name) "
         "VALUES ($1, 7700000101, 'Анна') RETURNING id", OWNER))
