@@ -274,6 +274,7 @@ GET /api/miniapp/crm/deal/{deal_id}/activity
 GET /api/miniapp/crm/deals
 GET /api/miniapp/crm/funnel_analytics
 GET /api/miniapp/crm/inbound_notifications
+GET /api/miniapp/crm/loss_reasons
 GET /api/miniapp/crm/sales_insights
 GET /api/miniapp/crm/tools
 GET /api/miniapp/crm/tools/book.csv
@@ -879,6 +880,7 @@ HEAD /api/miniapp/crm/contacts
 HEAD /api/miniapp/crm/deal/{deal_id}/activity
 HEAD /api/miniapp/crm/deals
 HEAD /api/miniapp/crm/funnel_analytics
+HEAD /api/miniapp/crm/loss_reasons
 HEAD /api/miniapp/crm/sales_insights
 HEAD /api/miniapp/crm/tools
 HEAD /api/miniapp/crm/tools/book.csv
@@ -2105,6 +2107,7 @@ PUT /api/miniapp/content_mesh/target/{target_id}/toggle
 PUT /api/miniapp/content_mesh/{mesh_id}
 PUT /api/miniapp/content_mesh/{mesh_id}/toggle
 PUT /api/miniapp/crm/deal/{deal_id}
+PUT /api/miniapp/crm/deal/{deal_id}/lost_reason
 PUT /api/miniapp/crm/deal/{deal_id}/reminder
 PUT /api/miniapp/crm/deal/{deal_id}/stage
 PUT /api/miniapp/ecosystem/{eco_id}
@@ -2128,6 +2131,7 @@ PUT /api/miniapp/semantic_memory/{bot_id}/settings
 PUT /api/miniapp/semantic_memory/{bot_id}/user/{user_id}/fact
 PUT /api/miniapp/stars/experiment/{exp_id}/toggle
 PUT /api/miniapp/template/{tpl_id}
+PUT /api/miniapp/uch/contacts/{contact_id}/crm/lost_reason
 PUT /api/miniapp/uch/groups/{group_id}
 PUT /api/miniapp/uch/smart-tags/rules/{rule_id}/toggle
 PUT /api/miniapp/va/channel/{cid}
