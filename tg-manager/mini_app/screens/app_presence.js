@@ -1126,6 +1126,10 @@ async function ecoEdit() {
   } catch(err) { toast('⚠️ ' + errRu(err, 'Не удалось сохранить')); }
 }
 
+/* Авто-управление: opt-in флаг, который читает фоновый цикл */
+/* ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте, */
+/* то есть из приложения нельзя было ни включить его, ни узнать, включён */
+/* ли он. Подпись честно называет, что именно цикл делает. */
 async function openEcoDetail(ecoId, ecoName, more) {
   CUR_ECO_ID = ecoId;
   if (!more) {
@@ -1158,10 +1162,7 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
-      <!-- Авто-управление: opt-in флаг, который читает фоновый цикл
-           ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
-           то есть из приложения нельзя было ни включить его, ни узнать, включён
-           ли он. Подпись честно называет, что именно цикл делает. -->
+      
       <div class="lst" style="margin:8px 16px 0"><div class="row"><div class="row-body">
         <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-base)">
           <input type="checkbox" id="ecoAutoManage" ${d.auto_manage ? 'checked' : ''}

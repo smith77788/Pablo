@@ -250,6 +250,10 @@ async function apHostAdd(btn) {
   }
 }
 
+/* spaAbout, не apAbout: тот id занят полем «Bio / О себе» в окне профиля */
+/* аккаунта, и при обоих в разметке getElementById отдавал ЧУЖОЕ поле — */
+/* мастер автопилота читал bio аккаунта вместо того, что ввели здесь. */
+/* Нашлось обходом вёрстки (ДВА УЗЛА С ОДНИМ id). */
 function _apAgentForm(d) {
   if ((d.agent_hosts || {}).free === false) return _apHosts(d);
   const opt = (d.agent_purposes || []).map(p => `<label class="chk-row">
@@ -257,10 +261,7 @@ function _apAgentForm(d) {
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');
   return `<div style="margin:0 16px 10px">
     <div class="field"><label>Как вас представлять</label><input id="apName" maxlength="60" placeholder="Кофейня Анны"></div>
-    <!-- spaAbout, не apAbout: тот id занят полем «Bio / О себе» в окне профиля
-     аккаунта, и при обоих в разметке getElementById отдавал ЧУЖОЕ поле —
-     мастер автопилота читал bio аккаунта вместо того, что ввели здесь.
-     Нашлось обходом вёрстки (ДВА УЗЛА С ОДНИМ id). -->
+    
     <div class="field"><label>Чем занимаетесь, одной строкой</label><input id="spaAbout" maxlength="120" placeholder="Свежий кофе с доставкой"></div>
     <div class="field"><label>Что ИИ может без вас</label>
       <label class="chk-row"><input type="radio" name="apPreset" value="collect" checked> Отвечать и собирать заявки</label>

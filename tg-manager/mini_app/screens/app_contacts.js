@@ -595,6 +595,9 @@ async function saveCurrentSegment() {
   } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
+/* Что именно отбирает сегмент. Имя и число его не описывают, а */
+/* «Написать» по не тому сегменту — это массовая отправка не той */
+/* аудитории. Подписи приходят с сервера (describe_filters). */
 async function openSavedSegments() {
   push('s-segments');
   const box = document.getElementById('segmentsList');
@@ -607,9 +610,7 @@ async function openSavedSegments() {
       <div style="display:flex;align-items:center;gap:8px">
         <div class="li-body"><div class="li-name">${esc(s.name)}</div>
           <div class="li-sub">${s.count!=null?('👥 '+num(s.count)+' контактов'):'—'}</div>
-          <!-- Что именно отбирает сегмент. Имя и число его не описывают, а
-               «Написать» по не тому сегменту — это массовая отправка не той
-               аудитории. Подписи приходят с сервера (describe_filters). -->
+          
           <div class="li-sub" style="color:var(--hint);white-space:normal">${
             (s.filters_ru && s.filters_ru.length)
               ? esc(s.filters_ru.join(' · '))

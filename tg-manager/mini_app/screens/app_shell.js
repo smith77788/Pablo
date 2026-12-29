@@ -1522,3 +1522,19 @@ function _loadChannelFactoryDraft() {
   }
   return _cfDraftLoad;
 }
+
+// Exact shared markup for the recent operations in both resource cards.
+function _resourceRecentOperations(ops) {
+  return `<div class="lst">${ops.map(o=>{
+      const [bc,bl]=stb(o.status);
+      return `<div class="li" style="cursor:default">
+        <div class="ava ava-orange">⚙️</div>
+        <div class="li-body"><div class="li-name">${esc(o.label||opRu(o.op_type)||'операция')}</div>
+          <div class="li-sub">${progFrac(o)} · ${ago(o.created_at)}</div>
+        </div>
+        <span class="badge ${bc}">${bl}</span>
+        ${Number.isSafeInteger(Number(o.id)) && Number(o.id) > 0
+          ? `<button type="button" class="btn btn-s ui-resource-operation" onclick="openOpDetail(${Number(o.id)})" aria-label="Открыть операцию">›</button>` : ''}
+      </div>`;
+    }).join('')}</div>`;
+}

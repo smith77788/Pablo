@@ -290,7 +290,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if why:
             return _err(why, 404 if why == "Товар не найден" else 400)
         return _json_resp({"ok": True, "photo_url": sales_photos.buyer_url(
-            {"id": prid, "attributes": {"photo": sales_photos.UPLOADED}}, sales_photos.server_base())})
+            {"id": prid, "attributes": {"photo": sales_photos.UPLOADED, "photo_v": sales_photos.version_of(data)}},
+            sales_photos.server_base())})
 
     async def sales_photo_public(request):
         """GET /media/p/{prid}/{sig}: фото товара для покупателя, без входа."""
