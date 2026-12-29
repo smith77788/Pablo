@@ -117,7 +117,6 @@ def test_campaign_chats_branch_takes_the_whole_ecosystem():
 
 
 def test_campaign_resolves_the_ecosystem_into_accounts_before_the_plan(monkeypatch):
-    import asyncio
     from services import campaign_hub, target_sets
 
     seen = {}
@@ -141,7 +140,6 @@ def test_campaign_resolves_the_ecosystem_into_accounts_before_the_plan(monkeypat
 
 
 def test_campaign_refuses_an_empty_or_doubled_account_choice(monkeypatch):
-    import asyncio
     import pytest
     from services import campaign_hub, target_sets
 
