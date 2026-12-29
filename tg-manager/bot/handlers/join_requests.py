@@ -64,7 +64,11 @@ async def on_join_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool) 
     for owner_id in owners:
         try:
             from services import junk_filter
-            await junk_filter.note(pool, bot, owner_id, cjr)
+            got = await junk_filter.note(pool, bot, owner_id, cjr)
+            # Карточка владельцу называет приметы: решение он принимает сам и
+            # больше не вслепую (services/bot_event_notify.join_note).
+            if got.get("reasons"):
+                cjr["junk_marks"] = got["reasons"]
         except Exception:
             log_exc_swallow(log, "join_requests: приметы заявки")
     for owner_id in owners:
