@@ -1487,7 +1487,7 @@ async function openWarmupModal() {
   document.getElementById('warmupDays').value='';
   applyFormPrefs('warmup', {plan:'warmupPlan', profile:'warmupProfile', niche:'warmupNiche', daily:'warmupDaily', days:'warmupDays'});
   document.getElementById('warmupMbg').classList.add('show');
-  accPickerSearchBox('warmupAccSel', _warmupLoadAccs);
+  accPickerScoped('warmupAccSel', _warmupLoadAccs);
   _warmupLoadAccs('');
 }
 
@@ -1562,15 +1562,21 @@ async function submitWarmup() {
     return;
   }
   const ids = [...document.getElementById('warmupAccSel').selectedOptions].map(o=>parseInt(o.value)).filter(Boolean);
-  if (!ids.length) { errEl.textContent='Выберите аккаунт'; return; }
+  // Над списком можно выбрать всю экосистему: число её живых аккаунтов
+  // считает сервер, и запуск уходит с account_select.
+  const eco = !!Number(document.getElementById('warmupAccSel')?.dataset.scopeEco);
+  const nAcc = accPickerCount('warmupAccSel', ids);
+  if (nAcc === null) { errEl.textContent='Число аккаунтов экосистемы ещё считается — подождите секунду'; return; }
+  if (!nAcc) { errEl.textContent = eco ? 'В выбранной экосистеме нет живых аккаунтов' : 'Выберите аккаунт'; return; }
   // Сервер (`_WARMUP_MANY_MAX`) отбивает ВЕСЬ запрос, если выбрано больше:
   // без этой проверки владелец узнавал о пределе уже после отбора.
-  if (ids.length > WARMUP_MANY_MAX) {
+  if (nAcc > WARMUP_MANY_MAX) {
     errEl.textContent = 'За раз — не больше ' + num(WARMUP_MANY_MAX)
-      + ' аккаунтов. Сейчас их ' + num(ids.length) + '.';
+      + ' аккаунтов. Сейчас их ' + num(nAcc) + '.';
     return;
   }
-  const payload = ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
+  const payload = eco ? accPickerPayload('warmupAccSel', ids)
+    : ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
   Object.assign(payload, {plan_type, profile_type, niche});
   if (custom_channels) payload.custom_channels = custom_channels;
   if (dailyRaw) payload.daily_actions = parseInt(dailyRaw);
@@ -1579,12 +1585,12 @@ async function submitWarmup() {
   btn.disabled=true; btn.textContent='Запускаю…';
   try {
     const r = await api('/api/miniapp/warmup',{method:'POST',body:JSON.stringify(payload)});
-    if (ids.length===1) {
+    if (!eco && ids.length===1) {
       const chNote = r.custom_channels ? `, ${r.custom_channels} своих каналов` : '';
       toast(`🌱 Прогрев запущен (#${r.op_id}): ${r.daily_actions} действ./день${chNote}`);
     } else {
       const ref = r.refused||[];
-      let msg = `🌱 Прогрев запущен: ${r.started} из ${ids.length}`;
+      let msg = `🌱 Прогрев запущен: ${r.started} из ${nAcc}`;
       if (ref.length) msg += ` · не запущено ${ref.length}: ${ref[0].reason}`;
       toast(msg);
       if (!r.started) { errEl.textContent = ref.length ? ref[0].reason : 'Ни один аккаунт не подошёл'; return; }

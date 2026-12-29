@@ -1,7 +1,7 @@
 """Списки аккаунтов с галочками предлагают всю экосистему (ТЗ 27.05, раздел 05).
 
-Массовое вступление и выход из чатов, разовая рассылка в ЛС и массовый
-инвайт брали аккаунты
+Массовое вступление и выход из чатов, разовая рассылка в ЛС, массовый
+инвайт и прогрев брали аккаунты
 только галочками в списке, который доехал в экран (не больше тысячи строк,
 обычно первые двести). Теперь над списком есть выбор «Все живые аккаунты
 экосистемы», и запуск уходит с account_select: сервер разворачивает его тем же
@@ -23,6 +23,7 @@ PICKER = (ROOT / "mini_app/screens/account_picker.js").read_text(encoding="utf-8
 PRESENCE = (ROOT / "mini_app/screens/app_presence.js").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app/index.html").read_text(encoding="utf-8")
 INVITE = (ROOT / "mini_app/screens/invite.js").read_text(encoding="utf-8")
+CAMPAIGNS = (ROOT / "mini_app/screens/app_campaigns.js").read_text(encoding="utf-8")
 
 
 def _fn(src: str, name: str) -> str:
@@ -96,3 +97,11 @@ def test_mass_invite_takes_the_whole_ecosystem_and_says_so_in_the_confirmation()
     assert "accPickerPayload('massInviteAccsWrap', checked)" in launch
     assert "все живые аккаунты экосистемы" in launch
     assert "accPickerCount('massInviteAccsWrap', checked)" in launch
+
+
+def test_warmup_takes_the_whole_ecosystem_within_the_server_limit():
+    assert "accPickerScoped('warmupAccSel', _warmupLoadAccs)" in CAMPAIGNS
+    launch = _fn(CAMPAIGNS, "submitWarmup")
+    assert "accPickerPayload('warmupAccSel', ids)" in launch
+    # Предел одного запроса считается по числу экосистемы, а не по отметкам.
+    assert "nAcc > WARMUP_MANY_MAX" in launch
