@@ -28,14 +28,6 @@ router = Router()
 _DENIED = "Сводки Telegram Radar доступны только админам платформы."
 
 
-def _retry_draft_markup():
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="🔄 Попробовать ещё раз", callback_data=RadarCb(action="draft"))
-    return kb.as_markup()
-
-
 async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
     try:
         await callback.message.edit_text(text[:4096], parse_mode="HTML", reply_markup=markup)
@@ -44,6 +36,22 @@ async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
             await callback.message.answer(text[:4096], parse_mode="HTML", reply_markup=markup)
         except Exception:
             log.debug("telegram_radar: ответ не показан", exc_info=True)
+
+
+def _retry_markup(action: str, post_id: int = 0, label: str = "🔁 Попробовать снова"):
+    """Выход с экрана ошибки.
+
+    Сообщение об ошибке без кнопок — тупик: админ нажал кнопку, получил отказ
+    и дальше ищет команду руками. Возвращаем тот же шаг одной кнопкой.
+    """
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text=label, callback_data=RadarCb(action=action, id=int(post_id)))
+    if post_id:
+        kb.button(text="✖️ Отклонить", callback_data=RadarCb(action="rej", id=int(post_id)))
+    kb.adjust(1)
+    return kb.as_markup()
 
 
 @router.callback_query(RadarCb.filter(F.action == "pub"))
@@ -56,9 +64,8 @@ async def radar_publish(callback: CallbackQuery, callback_data: RadarCb, pool, b
     try:
         row = await tr.publish(pool, bot, callback_data.id, st, actor_id=callback.from_user.id)
     except tr.RadarError as e:
-        # Кнопки черновика — под ошибкой тоже: повторить, переписать или отклонить.
         await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML",
-                                      reply_markup=tr.approval_markup(callback_data.id))
+                                      reply_markup=_retry_markup("pub", callback_data.id))
         return
     if row["status"] == "published":
         note = "✅ Опубликовано в канале сообщества."
@@ -85,7 +92,7 @@ async def radar_regenerate(callback: CallbackQuery, callback_data: RadarCb, pool
                                   use_llm=st.use_llm)
     except tr.RadarError as e:
         await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML",
-                                      reply_markup=tr.approval_markup(callback_data.id))
+                                      reply_markup=_retry_markup("regen", callback_data.id))
         return
     await _edit(callback, tr.approval_text(row), tr.approval_markup(row["id"]))
 
@@ -115,15 +122,17 @@ async def radar_draft_now(callback: CallbackQuery, pool, bot) -> None:
     except Exception:
         log.exception("telegram_radar: черновик по кнопке не собран")
         await callback.message.answer("⚠️ Черновик не собрался, подробности в журнале.",
-                                      reply_markup=_retry_draft_markup())
+                                      reply_markup=_retry_markup("draft", label="🔁 Собрать заново"))
         return
     if row["status"] == "skipped":
         await callback.message.answer(
             "Черновик не собран: " + html.escape(row["review_notes"] or "мало данных") + ".",
-            parse_mode="HTML")
+            parse_mode="HTML",
+            reply_markup=_retry_markup("draft", label="🔁 Собрать заново"))
     elif row["status"] != "pending_approval":
         await callback.message.answer(
-            f"Сводка за это окно уже есть: {tr.STATUS_LABELS.get(row['status'], row['status'])}.")
+            f"Сводка за это окно уже есть: {tr.STATUS_LABELS.get(row['status'], row['status'])}.",
+            reply_markup=_retry_markup("draft", label="🔁 Собрать заново"))
 
 
 @router.message(Command("radar"), F.chat.type == "private")
