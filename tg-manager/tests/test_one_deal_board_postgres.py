@@ -33,7 +33,19 @@ ME, OTHER = 7412345678, 555
 
 _SCHEMA = [
     """CREATE TABLE unified_contacts(id uuid PRIMARY KEY, owner_id bigint NOT NULL,
-           display_name text, first_name text, last_name text, username text, company text)""",
+           display_name text, first_name text, last_name text, username text, company text,
+           telegram_user_id bigint)""",
+    # Приметы заявок тут не нужны, а вот часы входящих — нужны: по ним доска
+    # узнаёт, ночь ли у клиента (services/peer_night.py). Источников у часов
+    # два, и второй — счётчики подписчиков ботов владельца: без его таблиц
+    # запрос падал бы в тишину (fail-open), и тест проверял бы не тот путь.
+    """CREATE TABLE inbox_messages(id bigserial PRIMARY KEY, owner_id bigint NOT NULL,
+           account_id bigint NOT NULL, peer_user_id bigint NOT NULL, msg_id bigint NOT NULL,
+           msg_date timestamptz NOT NULL DEFAULT now())""",
+    """CREATE TABLE managed_bots(bot_id bigint PRIMARY KEY, added_by bigint NOT NULL)""",
+    """CREATE TABLE bot_user_hours(bot_id bigint NOT NULL, user_id bigint NOT NULL,
+           hour smallint NOT NULL, n integer NOT NULL DEFAULT 0,
+           PRIMARY KEY (bot_id, user_id, hour))""",
     """CREATE TABLE contact_crm(id serial PRIMARY KEY, owner_id bigint NOT NULL,
            contact_id uuid NOT NULL, stage text, deal_value numeric(14,2),
            currency text DEFAULT 'USD', next_reminder_at timestamptz,

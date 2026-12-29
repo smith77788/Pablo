@@ -96,6 +96,7 @@ async function saveCmp() {
   if (perAccRaw) payload.per_account_daily = parseInt(perAccRaw);
   payload.quiet_hours = !!document.getElementById('cmpQuiet')?.checked;
   { const _nf=(document.getElementById('cmpNameFb')?.value||'').trim(); if(_nf) payload.name_fallback=_nf; }
+  { const _vs = typeof cmpVarValues==='function' ? cmpVarValues() : []; if(_vs.length) payload.variants=_vs; }
   const media = document.getElementById('cmpMedia')?.value.trim();
   if (media) payload.media_url = media;
   const btn = document.getElementById('cmpBtn');
@@ -108,6 +109,7 @@ async function saveCmp() {
         quiet_hours: !!document.getElementById('cmpQuiet')?.checked,
         media_url: document.getElementById('cmpMedia')?.value.trim() || '',
         name_fallback: (document.getElementById('cmpNameFb')?.value||'').trim(),
+        variants: typeof cmpVarValues==='function' ? cmpVarValues() : [],
       })});
       closeCmpModal();
       tg.HapticFeedback?.notificationOccurred('success');

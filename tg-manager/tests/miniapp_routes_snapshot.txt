@@ -187,6 +187,7 @@ GET /api/miniapp/bots
 GET /api/miniapp/bots/bulk_profile_rollback/preview
 GET /api/miniapp/bots/discovered
 GET /api/miniapp/bots/mass/preview
+GET /api/miniapp/broadcast/best_time
 GET /api/miniapp/broadcast/recipients
 GET /api/miniapp/broadcast/{bc_id}/analytics
 GET /api/miniapp/broadcasts
@@ -298,8 +299,11 @@ GET /api/miniapp/direct_invites/channels
 GET /api/miniapp/direct_invites/waiting
 GET /api/miniapp/direct_invites/{invite_id}
 GET /api/miniapp/discovery/words
+GET /api/miniapp/dm_campaign/{campaign_id}/audience
 GET /api/miniapp/dm_campaign/{campaign_id}/log
+GET /api/miniapp/dm_campaign/{campaign_id}/replies
 GET /api/miniapp/dm_campaign/{campaign_id}/report
+GET /api/miniapp/dm_campaign/{campaign_id}/report.csv
 GET /api/miniapp/dm_campaigns
 GET /api/miniapp/doclab
 GET /api/miniapp/doclab/{pid}
@@ -415,6 +419,7 @@ GET /api/miniapp/invite/reserve_options
 GET /api/miniapp/invite/retention
 GET /api/miniapp/invite/rights_check
 GET /api/miniapp/invite/segment_options
+GET /api/miniapp/join_junk.csv
 GET /api/miniapp/keyword_hits
 GET /api/miniapp/keyword_watchers
 GET /api/miniapp/leads
@@ -486,6 +491,7 @@ GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
 GET /api/miniapp/onboarding
 GET /api/miniapp/operation/{op_id}
+GET /api/miniapp/operation/{op_id}/check_groups
 GET /api/miniapp/operation/{op_id}/editable
 GET /api/miniapp/operation/{op_id}/geo_counters
 GET /api/miniapp/operation/{op_id}/log
@@ -795,6 +801,7 @@ HEAD /api/miniapp/bots
 HEAD /api/miniapp/bots/bulk_profile_rollback/preview
 HEAD /api/miniapp/bots/discovered
 HEAD /api/miniapp/bots/mass/preview
+HEAD /api/miniapp/broadcast/best_time
 HEAD /api/miniapp/broadcast/recipients
 HEAD /api/miniapp/broadcast/{bc_id}/analytics
 HEAD /api/miniapp/broadcasts
@@ -905,8 +912,11 @@ HEAD /api/miniapp/direct_invites/channels
 HEAD /api/miniapp/direct_invites/waiting
 HEAD /api/miniapp/direct_invites/{invite_id}
 HEAD /api/miniapp/discovery/words
+HEAD /api/miniapp/dm_campaign/{campaign_id}/audience
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
+HEAD /api/miniapp/dm_campaign/{campaign_id}/replies
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
+HEAD /api/miniapp/dm_campaign/{campaign_id}/report.csv
 HEAD /api/miniapp/dm_campaigns
 HEAD /api/miniapp/doclab
 HEAD /api/miniapp/doclab/{pid}
@@ -1022,6 +1032,7 @@ HEAD /api/miniapp/invite/reserve_options
 HEAD /api/miniapp/invite/retention
 HEAD /api/miniapp/invite/rights_check
 HEAD /api/miniapp/invite/segment_options
+HEAD /api/miniapp/join_junk.csv
 HEAD /api/miniapp/keyword_hits
 HEAD /api/miniapp/keyword_watchers
 HEAD /api/miniapp/leads
@@ -1093,6 +1104,7 @@ HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
 HEAD /api/miniapp/onboarding
 HEAD /api/miniapp/operation/{op_id}
+HEAD /api/miniapp/operation/{op_id}/check_groups
 HEAD /api/miniapp/operation/{op_id}/editable
 HEAD /api/miniapp/operation/{op_id}/log
 HEAD /api/miniapp/operation/{op_id}/log.csv
@@ -1576,6 +1588,7 @@ POST /api/miniapp/discovery/opened
 POST /api/miniapp/discovery/word
 POST /api/miniapp/dm/adhoc_send
 POST /api/miniapp/dm/preview
+POST /api/miniapp/dm_campaign/{campaign_id}/keep_winner
 POST /api/miniapp/dm_campaign/{campaign_id}/launch
 POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
@@ -1675,6 +1688,7 @@ POST /api/miniapp/import_sessions
 POST /api/miniapp/inbox/{peer_user_id}/ai-draft
 POST /api/miniapp/inbox/{peer_user_id}/ai-summary
 POST /api/miniapp/inbox/{peer_user_id}/contact
+POST /api/miniapp/inbox/{peer_user_id}/opt_out
 POST /api/miniapp/inbox/{peer_user_id}/read
 POST /api/miniapp/inbox/{peer_user_id}/reply
 POST /api/miniapp/inbox/{peer_user_id}/telegram-compose
@@ -1915,6 +1929,7 @@ POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/market
 POST /api/miniapp/sales/network/label
 POST /api/miniapp/sales/network/posts
+POST /api/miniapp/sales/order/{oid}/payment_reminder
 POST /api/miniapp/sales/persona
 POST /api/miniapp/sales/persona/{pid}/assign
 POST /api/miniapp/sales/persona/{pid}/autofill

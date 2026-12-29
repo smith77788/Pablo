@@ -201,3 +201,34 @@ def test_same_task_in_other_words_is_a_repeat():
     done = ["Автономно: Покрыть тестами чистую логику распада виртуального слоя"]
     assert policy.is_repeat("Тесты чистой логики распада виртуального слоя", done)
     assert not policy.is_repeat("Пауза операций теряется при рестарте воркера", done)
+
+
+MIRROR_TEST = "tg-manager/tests/test_mirror_bot.py"
+MIRROR_OLD = (
+    "def test_frontend_passes_mirror_id_and_has_screen():\n"
+    "    html = miniapp_source()\n"
+    "    assert \"function _mirrorId(\" in html and \"_body.mirror\" in html\n"
+    "    assert \"async function mirrorConnect(\" in html and \"async function loadMirror(\" in html\n"
+    "    assert \"/api/miniapp/mirror\" in html\n")
+
+
+def test_weakening_an_existing_test_is_rejected():
+    # Ровно правка PR #1350: два строгих assert заменены одним через `or`.
+    res = policy.apply_edits([{
+        "path": MIRROR_TEST, "action": "replace",
+        "search": ("    assert \"function _mirrorId(\" in html and \"_body.mirror\" in html\n"
+                   "    assert \"async function mirrorConnect(\" in html and \"async function loadMirror(\" in html\n"),
+        "replace": "    assert \"function _mirrorId(\" in html or \"mirrorConnect\" in html\n"}],
+        {MIRROR_TEST: MIRROR_OLD})
+    assert not res.ok
+    assert any("ослабляет тест" in e for e in res.errors)
+    assert any("только существующие тесты" in e for e in res.errors)
+
+
+def test_adding_checks_to_an_existing_test_with_product_change_is_fine():
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "return 1", "replace": "return 2"},
+        {"path": MIRROR_TEST, "action": "replace", "search": "    assert \"/api/miniapp/mirror\" in html\n",
+         "replace": "    assert \"/api/miniapp/mirror\" in html\n    assert \"mirror\" in html\n"}],
+        {SVC: "def f():\n    return 1\n", MIRROR_TEST: MIRROR_OLD})
+    assert res.ok, res.errors

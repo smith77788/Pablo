@@ -212,11 +212,57 @@ def status_message(status: str, order_id: int) -> str | None:
     return tpl.format(id=int(order_id)) if tpl else None
 
 
+REMIND_EVERY_S = 24 * 3600      # чаще одного раза в сутки это уже давление
+
+
+def payment_reminder_text(order: dict) -> str | None:
+    """Напоминание об оплате словами. None — напоминать не о чем.
+
+    Напоминают ТОЛЬКО по выставленному и неоплаченному счёту: по отменённому
+    или уже выполненному заказу такое письмо выглядит как ошибка в учёте и
+    стоит доверия дороже, чем сам счёт.
+    """
+    if not order:
+        return None
+    if order.get("paid_at") or not order.get("invoice_sent_at"):
+        return None
+    if (order.get("status") or "") in ("cancelled", "done"):
+        return None
+    cents = int(order.get("invoice_amount") or order.get("total_cents") or 0)
+    currency = (order.get("invoice_currency") or order.get("currency") or "").strip()
+    sum_part = ""
+    if cents:
+        from services.weekly_report import money_text
+        sum_part = f" на {money_text(cents, currency)}"
+    return (f"Напоминаем об оплате заказа №{int(order['id'])}{sum_part}. "
+            "Если уже оплатили — напишите, пожалуйста, мы проверим. "
+            "Если передумали или что-то мешает — тоже напишите: "
+            "отменим или поможем.")
+
+
+async def remind_payment(pool, http, order: dict) -> bool:
+    """Одно напоминание об оплате от того же бота, что вёл заказ.
+
+    False — напоминать не о чем или бот не может писать: врать «отправлено»
+    нельзя, владелец на этом строит свой следующий шаг.
+    """
+    msg = payment_reminder_text(order)
+    if not msg:
+        return False
+    return await _send_to_customer(pool, http, order, msg)
+
+
 async def notify_customer(pool, http, order: dict) -> bool:
     """Сообщение клиенту о новом статусе — от того же бота, что вёл заказ."""
     msg = status_message(order.get("status") or "", order["id"])
     if not msg:
         return False
+    return await _send_to_customer(pool, http, order, msg,
+                                   wallet=order.get("status") == "done")
+
+
+async def _send_to_customer(pool, http, order: dict, msg: str, *,
+                            wallet: bool = False) -> bool:
     extra: dict = {}
     if int(order["bot_id"]) < 0:
         # Заказ с подключённого аккаунта: своего бота у него нет, поэтому клиент
@@ -232,7 +278,7 @@ async def notify_customer(pool, http, order: dict) -> bool:
             "SELECT token FROM managed_bots WHERE bot_id=$1", int(order["bot_id"])))
     if not token:
         return False
-    if order.get("status") == "done" and int(order["bot_id"]) > 0:
+    if wallet and int(order["bot_id"]) > 0:
         # Лучший момент позвать друзей — сразу после удачной покупки.
         from services import sales_wallet
         more, kb = await sales_wallet.after_done(pool, http, token, order)

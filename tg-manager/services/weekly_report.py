@@ -7,7 +7,9 @@
 в личку: главное одной строкой, ключевые числа с изменением к прошлому отчёту,
 заказы и выручка бота-продавца, три самых важных действия.
 
-КОГДА. Окно — понедельник 06:00–12:00 UTC (09:00–15:00 МСК): сердцебиение
+КОГДА. Окно — понедельник 09:00–12:00 ПО ЧАСАМ ВЛАДЕЛЬЦА (пояс берётся той же
+дверью, что везде, — services/owner_time.py; без пояса остаётся UTC, как
+раньше). Ключ повтора — по местной дате и местной неделе: сердцебиение
 организма идёт раз в 15 минут, окно с запасом переживает рестарт. Повтор держит
 `db.notify_dedup_ok` с ключом недели — переживает рестарт и не шлёт второй
 отчёт за ту же неделю.
@@ -35,7 +37,12 @@ log = logging.getLogger(__name__)
 
 REPORT_ID = "weekly_report"
 _STATE_KEY = "digest_metrics_weekly"
-_WINDOW_HOURS = (6, 12)
+# Окно 09:00–12:00 ПО ЧАСАМ ВЛАДЕЛЬЦА. Раньше это было 06:00–12:00 UTC, то
+# есть «утро» по Москве (09:00–15:00 МСК) и обед или вечер у всех остальных.
+# Девять утра — то же начало, что у утреннего плана продавца
+# (services/crm_morning_plan.py): два утренних сообщения не должны приходить в
+# разное утро.
+_WINDOW_HOURS = (9, 12)
 _DEDUP_S = 6 * 86400
 
 DAILY_ID = "daily_report"          # ключ включателя в organism_state
@@ -76,24 +83,60 @@ _SCENARIOS_SQL = """
 _CUR_SIGN = {"USD": "$", "RUB": "₽", "EUR": "€", "UAH": "₴", "KZT": "₸"}
 
 
-def in_window(now: datetime) -> bool:
-    """Понедельник, утро по UTC. ЧИСТАЯ."""
-    return now.weekday() == 0 and _WINDOW_HOURS[0] <= now.hour < _WINDOW_HOURS[1]
+def local_now(now: datetime, zone=None) -> datetime:
+    """Время владельца. Без пояса — как раньше, по UTC. ЧИСТАЯ.
+
+    Окно отчёта считалось по UTC, то есть «утро понедельника» было утром в
+    Лондоне: владельцу в Киеве отчёт приходил к обеду, а в Алматы — вечером.
+    Остальной продукт давно живёт по часам владельца (services/owner_time.py).
+    """
+    if zone is None:
+        return now
+    try:
+        return now.astimezone(zone)
+    except Exception:
+        log.warning("weekly_report: пояс владельца не применён", exc_info=True)
+        return now
 
 
-def in_daily_window(now: datetime) -> bool:
+def in_window(now: datetime, zone=None) -> bool:
+    """Понедельник, утро по часам владельца. ЧИСТАЯ."""
+    local = local_now(now, zone)
+    return local.weekday() == 0 and _WINDOW_HOURS[0] <= local.hour < _WINDOW_HOURS[1]
+
+
+def in_daily_window(now: datetime, zone=None) -> bool:
     """Утро любого дня, кроме понедельника (тогда приходит недельный). ЧИСТАЯ."""
-    return now.weekday() != 0 and _WINDOW_HOURS[0] <= now.hour < _WINDOW_HOURS[1]
+    local = local_now(now, zone)
+    return local.weekday() != 0 and _WINDOW_HOURS[0] <= local.hour < _WINDOW_HOURS[1]
 
 
 def window_end_hour() -> int:
     return _WINDOW_HOURS[1]
 
 
-async def morning_report_on(pool, owner_id: int, now: datetime) -> bool:
+async def owner_zone(pool, owner_id: int):
+    """Пояс владельца или None, если его не прочитать. Сбой — не повод молчать."""
+    try:
+        from services import owner_time
+        return await owner_time.owner_zone(pool, owner_id)
+    except Exception:
+        log.warning("weekly_report: пояс владельца не прочитан owner=%s", owner_id,
+                    exc_info=True)
+        return None
+
+
+async def morning_report_pending(pool, owner_id: int, now: datetime) -> bool:
+    """Утренний отчёт сегодня ещё впереди — по часам ВЛАДЕЛЬЦА."""
+    zone = await owner_zone(pool, owner_id)
+    return (local_now(now, zone).hour < window_end_hour()
+            and await morning_report_on(pool, owner_id, now, zone=zone))
+
+
+async def morning_report_on(pool, owner_id: int, now: datetime, zone=None) -> bool:
     """Придёт ли сегодня утренний отчёт: в понедельник — недельный (если не
     отключён), в остальные дни — за день (если включён)."""
-    if now.weekday() == 0:
+    if local_now(now, zone).weekday() == 0:
         from services.organism import spine
         dismissed = await spine.state_get(pool, owner_id, "dismissed", []) or []
         return REPORT_ID not in dismissed
@@ -121,12 +164,14 @@ async def _mark_held(pool, owner_id: int, max_id, now: datetime) -> None:
         log.warning("weekly_report: сводка не отмечена owner=%s", owner_id, exc_info=True)
 
 
-def day_key(now: datetime) -> str:
-    return f"{DAILY_ID}:{now.date().isoformat()}"
+def day_key(now: datetime, zone=None) -> str:
+    # Ключ повтора — по МЕСТНОЙ дате: по UTC «сегодня» владельца в Алматы
+    # кончается в шесть вечера, и вторая сводка ушла бы в тот же его день.
+    return f"{DAILY_ID}:{local_now(now, zone).date().isoformat()}"
 
 
-def week_key(now: datetime) -> str:
-    iso = now.isocalendar()
+def week_key(now: datetime, zone=None) -> str:
+    iso = local_now(now, zone).isocalendar()
     return f"{REPORT_ID}:{iso[0]}-W{iso[1]:02d}"
 
 
@@ -271,11 +316,12 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
     from database import db
 
     now = now or datetime.now(UTC)
-    if not in_daily_window(now):
+    zone = await owner_zone(pool, owner_id)
+    if not in_daily_window(now, zone):
         return False
     if not await daily_enabled(pool, owner_id):
         return False
-    key = day_key(now)
+    key = day_key(now, zone)
     if not await db.notify_dedup_ok(pool, owner_id, key, _DAILY_DEDUP_S):
         return False
     try:
@@ -318,7 +364,8 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
     from services.organism import digest, spine
 
     now = now or datetime.now(UTC)
-    if not in_window(now):
+    zone = await owner_zone(pool, owner_id)
+    if not in_window(now, zone):
         return False
     try:
         dismissed = await spine.state_get(pool, owner_id, "dismissed", []) or []
@@ -326,7 +373,7 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
         dismissed = []
     if REPORT_ID in dismissed:
         return False
-    key = week_key(now)
+    key = week_key(now, zone)
     if not await db.notify_dedup_ok(pool, owner_id, key, _DEDUP_S):
         return False
     try:
