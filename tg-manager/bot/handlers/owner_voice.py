@@ -17,7 +17,7 @@ from services import owner_voice as ov
 log = logging.getLogger(__name__)
 router = Router(name="owner_voice")
 
-NO_VOICE = "\n\nОзвучка не подключена, поэтому ответ текстом."
+NO_VOICE = "\n\nПриватная озвучка сейчас недоступна, поэтому ответ текстом."
 
 
 @router.message(Command("morning"), F.chat.type == "private")
