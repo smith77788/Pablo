@@ -101,6 +101,6 @@ async function loadList(s, prev) {
   catch (e) { s.body.innerHTML = '<div class="li-sub">' + esc(errRu(e, 'Не удалось загрузить цели')) + '</div>'; }
 }
 
-export async function openIntentHistory() {
+export default async function openIntentHistory() {
   loadList(sheet('📜 История целей'));
 }

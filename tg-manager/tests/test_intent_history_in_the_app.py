@@ -153,7 +153,7 @@ def test_broken_json_in_the_row_does_not_fail():
 
 def test_the_plan_screen_opens_the_history():
     src = (APP / "screens" / "growth_plan.js").read_text(encoding="utf-8")
-    assert "openIntentHistory()" in src and "/miniapp/intent_history.js" in src
+    assert "m.default()" in src and "/miniapp/intent_history.js" in src
     mod = (APP / "intent_history.js").read_text(encoding="utf-8")
-    assert "export async function openIntentHistory" in mod
+    assert "export default async function openIntentHistory" in mod
     assert "/api/miniapp/intents?limit=" in mod and "offset=" in mod and "/strategy" in mod
