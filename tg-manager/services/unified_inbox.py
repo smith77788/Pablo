@@ -579,7 +579,20 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                 by_source[key] += 1
     off = max(0, int(offset or 0))
     threads = picked[off: off + max(1, int(limit))]
+    # Ночь ли сейчас у собеседника — только по СТРАНИЦЕ: разговоров у
+    # владельца десятки тысяч, а на экран уходит сотня, и пояс каждого
+    # считается по его собственным часам (services/peer_night.py).
+    try:
+        from services import peer_night as _pn
+        night = await _pn.night_for(pool, uid, [t["peer_user_id"] for t in threads])
+    except Exception:
+        log.warning("unified_inbox: ночь собеседников не посчитана", exc_info=True)
+        night = {}
     for t in threads:
+        # Ключа нет вовсе, когда время человека ещё не набрали: экран тогда
+        # не говорит о нём ничего, а не выдаёт «у него день» за знание.
+        if t["peer_user_id"] in night:
+            t["night"] = bool(night[t["peer_user_id"]])
         if "last_text_enc" in t:
             enc = t.pop("last_text_enc")
             if enc:

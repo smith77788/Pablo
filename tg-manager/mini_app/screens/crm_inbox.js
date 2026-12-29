@@ -581,7 +581,8 @@ function _ibRowsHtml(rows, base) {
         '<div class="row-name">' + (t.waiting ? (_ibOverday(t.last_at) ? '🔥 ' : '⏳ ') : '') + esc(nm) +
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
-          (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
+          (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
+          _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
@@ -819,4 +820,17 @@ async function sendInboxReply() {
   } finally {
     _ibSending.delete(t.peer_user_id);
   }
+}
+
+// «Ждёт 10 часов» у того, у кого сейчас три ночи, — это не брошенный клиент, а
+// спящий человек, и ответ разбудит его уведомлением. Пояс знаем по часам его
+// собственных сообщений (services/peer_night.py); про того, чьё время ещё не
+// набрали, ключа нет вовсе — и метки тоже, потому что молчание честнее
+// выдуманного «у него день».
+function _ibNightHtml(t) {
+  if (!t || t.night === undefined || t.night === null) return '';
+  if (!t.night) return '';
+  return ' <span class="chip" style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+    + 'background:var(--sec-bg,rgba(127,127,127,.15))" title="Время узнали по часам его собственных сообщений">'
+    + '🌙 у него ночь</span>';
 }

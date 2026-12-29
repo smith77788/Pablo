@@ -1,0 +1,102 @@
+"""Ночь ли сейчас у того, кто ждёт ответа в едином инбоксе.
+
+ЗАЧЕМ. Инбокс говорит, кто ждёт ответа и сколько часов, но не говорит
+главного: почему человек молчит и стоит ли писать ему прямо сейчас. «Ждёт 10
+часов» у того, у кого сейчас три ночи, — это не брошенный клиент, а спящий
+человек, и ответ, отправленный ему сию секунду, разбудит его уведомлением.
+Владелец видит один список на десятки аккаунтов и поясов и угадать это не может.
+
+КАК. Пояс получателя Telegram не сообщает, но человек его показывает: он
+молчит, когда спит. Часы его собственных входящих уже лежат в
+`inbox_messages.msg_date`, поэтому ничего записывать не нужно — гистограмма
+считается запросом, а смещение от UTC выводит та же чистая функция, что и у
+подписчиков бота (`subscriber_hours.offset_from_hours`): самое тихое окно из
+шести часов — это сон.
+
+ЧЕГО НЕ ДЕЛАЕМ. Пока сообщений мало, ответа нет вовсе (`None`), и экран не
+говорит о человеке ничего. Выдумать «у него ночь» по трём сообщениям хуже, чем
+промолчать: владелец отложил бы ответ настоящему клиенту. Считаем только по
+входящим аккаунтов флота; про собеседника, писавшего лишь боту или в
+Хранилище, честно не знаем ничего.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+
+from services.subscriber_hours import (
+    DAY_FROM,
+    DAY_TO,
+    MIN_DISTINCT_HOURS,
+    MIN_MESSAGES,
+    offset_from_hours,
+)
+
+log = logging.getLogger(__name__)
+
+# Дальше в прошлое не смотрим: человек, переехавший за океан год назад, живёт
+# уже по другим часам, и старые сообщения тянули бы ответ к прежнему поясу.
+WINDOW_DAYS = 180
+
+_HIST_SQL = """
+SELECT peer_user_id,
+       EXTRACT(HOUR FROM msg_date AT TIME ZONE 'UTC')::int AS hour,
+       count(*) AS n
+  FROM inbox_messages
+ WHERE owner_id = $1
+   AND peer_user_id = ANY($2::bigint[])
+   AND msg_date >= now() - ($3::int * interval '1 day')
+ GROUP BY peer_user_id, hour
+"""
+
+
+def is_night(utc_hour: int, offset: int | None, day=(DAY_FROM, DAY_TO)) -> bool | None:
+    """Ночь ли у человека со смещением `offset` в этот час UTC. ЧИСТАЯ.
+
+    Ночь — это НЕ «не день»: вне окна 09–21 лежит и вечер, когда писать
+    нормально. Будит уведомлением именно ночь, и ею считаем часы с 23 до 7.
+    """
+    if offset is None:
+        return None
+    h = (int(utc_hour) + int(offset)) % 24
+    lo, hi = (int(day[1]) + 2) % 24, (int(day[0]) - 2) % 24
+    return (h >= lo or h < hi) if lo > hi else (lo <= h < hi)
+
+
+def offsets_from_rows(rows) -> dict[int, int]:
+    """{peer_user_id: смещение} по строкам гистограммы. ЧИСТАЯ."""
+    hist: dict[int, dict[int, int]] = {}
+    for r in rows or ():
+        peer = int(r["peer_user_id"])
+        hist.setdefault(peer, {})[int(r["hour"])] = int(r["n"])
+    out: dict[int, int] = {}
+    for peer, counts in hist.items():
+        if sum(counts.values()) < MIN_MESSAGES or len(counts) < MIN_DISTINCT_HOURS:
+            continue
+        off = offset_from_hours(counts)
+        if off is not None:
+            out[peer] = off
+    return out
+
+
+async def night_for(pool, owner_id: int, peer_ids, now=None) -> dict[int, bool]:
+    """{peer_user_id: ночь ли у него сейчас} — только про тех, чьё время знаем.
+
+    Пояс скоупится по владельцу: чужие входящие в запрос не попадают.
+    """
+    ids = sorted({int(p) for p in (peer_ids or ()) if int(p) > 0})
+    if not ids:
+        return {}
+    try:
+        rows = await pool.fetch(_HIST_SQL, int(owner_id), ids, WINDOW_DAYS)
+    except Exception:
+        log.warning("peer_night: часы собеседников не прочитаны", exc_info=True)
+        return {}
+    at = now or dt.datetime.now(dt.timezone.utc)
+    hour = int(at.astimezone(dt.timezone.utc).hour) if at.tzinfo else int(at.hour)
+    out: dict[int, bool] = {}
+    for peer, off in offsets_from_rows(rows).items():
+        night = is_night(hour, off)
+        if night is not None:
+            out[peer] = night
+    return out
