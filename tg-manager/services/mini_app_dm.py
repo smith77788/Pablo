@@ -523,7 +523,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if not own:
             return _err("Не найдено", 404)
         from services import campaign_replies as _cr
-        rows = await _cr.csv_for_campaign(pool, uid, campaign_id)
+        # На строку больше потолка: только так видно, что отправок больше.
+        rows = await _cr.csv_for_campaign(pool, uid, campaign_id,
+                                          limit=_cr.CSV_LIMIT + 1)
         if rows is None:
             log.warning("dm_campaign_report_csv uid=%s cid=%s: не собрано",
                         uid, campaign_id)
@@ -531,7 +533,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not rows:
             return _err("Отправок по этой кампании ещё не было: собирать нечего", 404)
         return _csv_resp(f"infragram-campaign-{campaign_id}.csv",
-                         _cr.CSV_HEADER, rows)
+                         _cr.CSV_HEADER, _cr.csv_with_notice(rows, limit=_cr.CSV_LIMIT))
 
     async def dm_campaign_replies(request: web.Request) -> web.Response:
         """Кто именно ответил на рассылку — с переходом в саму переписку.

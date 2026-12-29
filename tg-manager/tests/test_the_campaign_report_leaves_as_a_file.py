@@ -84,3 +84,13 @@ def test_кнопка_есть_на_экране_отчёта():
     assert "_DMR_ID == null" in js[js.index("function dmrReportCsv"):][:400]
     html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
     assert "dmrReportCsv" not in html
+
+
+def test_обрезанный_файл_говорит_что_он_неполный():
+    rows = [[str(i)] * len(cr.CSV_HEADER) for i in range(4)]
+    assert cr.csv_with_notice(rows, limit=4) == rows, "полный файл лишнего не пишет"
+    cut = cr.csv_with_notice(rows, limit=3)
+    assert "неполный" in cut[0][0] and "3" in cut[0][0]
+    assert cut[1:] == rows[:3] and len(cut[0]) == len(cr.CSV_HEADER)
+    body = _func(ROOT / "services" / "mini_app_dm.py", "dm_campaign_report_csv")
+    assert "CSV_LIMIT + 1" in body and "csv_with_notice(" in body
