@@ -491,6 +491,7 @@ GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
 GET /api/miniapp/onboarding
 GET /api/miniapp/operation/{op_id}
+GET /api/miniapp/operation/{op_id}/check_groups
 GET /api/miniapp/operation/{op_id}/editable
 GET /api/miniapp/operation/{op_id}/geo_counters
 GET /api/miniapp/operation/{op_id}/log
@@ -1103,6 +1104,7 @@ HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
 HEAD /api/miniapp/onboarding
 HEAD /api/miniapp/operation/{op_id}
+HEAD /api/miniapp/operation/{op_id}/check_groups
 HEAD /api/miniapp/operation/{op_id}/editable
 HEAD /api/miniapp/operation/{op_id}/log
 HEAD /api/miniapp/operation/{op_id}/log.csv

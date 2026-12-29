@@ -458,8 +458,24 @@ def setup_routes(app: web.Application, pool) -> None:
             _cmp = _dv.compare(_rows)
             _texts_n = len(_dv.texts(row.get("text_template") or "",
                                      row.get("params") or {}))
+            # Деньги по вариантам: продают не ответы (services/campaign_money).
+            _money = _cm = None
+            try:
+                from services import campaign_money as _cm
+                _money = await _cm.by_variant(pool, uid, campaign_id)
+            except Exception:
+                log.warning("dm_campaign_report: деньги по вариантам", exc_info=True)
+            if _money:
+                _by_var = {int(m["variant"]): m for m in _money}
+                for _it in _cmp:
+                    _m = _by_var.get(int(_it["variant"]))
+                    if _m and (_m.get("buyers") or _m.get("revenue")):
+                        _it["buyers"] = _m["buyers"]
+                        _it["revenue"] = _m["revenue"]
             variants = {"items": _cmp, "winner": _dv.winner(_cmp),
                         "verdict": _dv.verdict(_cmp),
+                        **({"money_verdict": _cm.verdict(_money)}
+                           if _cm and _money and _cm.verdict(_money) else {}),
                         **({"forced": _dv.forced(row.get("params") or {}, _texts_n)}
                            if _dv.forced(row.get("params") or {}, _texts_n) is not None
                            else {})}

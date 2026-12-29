@@ -1840,13 +1840,31 @@ function _dmrVariantsHtml(v) {
     return '<div class="li"><div class="row-body"><div class="row-name">'
       + (win ? '🏆 ' : '') + 'Вариант ' + esc(it.label) + '</div>'
       + '<div class="li-sub wrap">Ответили ' + num(it.replied || 0) + ' из '
-      + num(it.measured || 0) + ', по которым ответ виден</div></div>'
+      + num(it.measured || 0) + ', по которым ответ виден'
+      + _dmrVariantMoney(it) + '</div></div>'
       + '<div class="row-right"><span class="badge b-bl">' + esc(val) + '</span></div></div>';
   }).join('');
   return '<div class="sec">A/B-варианты</div><div class="lst">' + rows + '</div>'
     + (v.verdict ? '<div class="li-sub wrap" style="padding:6px 4px 10px">'
         + esc(v.verdict) + '</div>' : '')
+    + (v.money_verdict ? '<div class="li-sub wrap" style="padding:0 4px 10px">💰 '
+        + esc(v.money_verdict) + '</div>' : '')
     + _dmrKeepWinnerHtml(v);
+}
+
+// Продают не ответы. Текст, на который охотно спрашивают «сколько стоит?» и
+// никто не покупает, выигрывал A/B и проигрывал кассе. Суммы печатаются ПО
+// ВАЛЮТАМ: рубли с евро в одно число не складываются.
+function _dmrVariantMoney(it) {
+  const rev = it.revenue || [];
+  if (!it.buyers && !rev.length) return '';
+  const money = rev.map(function (r) {
+    return num(Math.round((r.total_cents || 0) / 100)) + ' ' + esc(r.currency || '');
+  }).join(' + ');
+  const who = it.buyers
+    ? num(it.buyers) + ' ' + plural(it.buyers, 'покупатель', 'покупателя', 'покупателей')
+    : '';
+  return '<br>💰 ' + [who, money].filter(Boolean).join(' · ');
 }
 
 // Победителя мало назвать — на него надо перевести ОСТАВШУЮСЯ аудиторию, и
