@@ -1,0 +1,23 @@
+"""Получатели рассылки ботом из черновика FSM — без молчаливого «всем».
+
+Если владелец выбирал сегмент (язык, новые за 7/30 дней, метку), в черновике
+есть segment_lang или segment_user_ids. Пустой, испорченный или пропавший
+список — не «вся аудитория»: рассылка, которую владелец видел как сегмент,
+не должна расшириться до всех подписчиков бота.
+"""
+from __future__ import annotations
+
+LOST = ("Сегмент получателей потерян. Выберите получателей заново — "
+        "без них рассылка ушла бы всем подписчикам.")
+_BIGINT_MAX = (1 << 63) - 1
+
+
+def targets(data: dict) -> tuple[bool, list[int] | None]:
+    """(годится ли, список id или None = вся аудитория)."""
+    if "segment_lang" not in data and "segment_user_ids" not in data:
+        return True, None
+    ids = data.get("segment_user_ids")
+    if (not isinstance(ids, list) or not ids
+            or not all(type(i) is int and 0 < i <= _BIGINT_MAX for i in ids)):
+        return False, None
+    return True, ids

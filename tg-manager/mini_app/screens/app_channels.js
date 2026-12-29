@@ -655,6 +655,7 @@ async function loadMoreFuns() {
     FUN_ROWS = FUN_ROWS.concat(d.funnels||[]);
     FUN_PAGE = d.page||null;
     renderFuns();
+    funTimePut();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось подгрузить')); }
 }
 
@@ -986,6 +987,7 @@ async function loadBroadcasts() {
     FUN_PAGE = fd.page||null;
     FUN_HOURS = fd.recipient_time||null;
     renderFuns();
+    funTimePut();
   } catch(e) {
     txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
     txt('bcastChips',''); txt('bcastMore','');
@@ -1114,4 +1116,12 @@ async function updateBcastTime() {
   opt.textContent = `🌅 Когда у большинства утро · через ${String(delay)} ч`;
   opt.hidden = false;
   note.textContent = `Сейчас день у ${num(awake)} из ${num(known)}, чьё время мы знаем; через ${String(delay)} ч — у ${num(best)}.`;
+}
+
+// Подсказку о времени получателей вставляет модуль, а не монолит: index.html
+// только худеет, и даже тернарник в двух местах выбивал его за потолок.
+function funTimePut() {
+  const el = document.getElementById('funList');
+  const html = funTimeNote();
+  if (el && html) el.insertAdjacentHTML('afterbegin', html);
 }
