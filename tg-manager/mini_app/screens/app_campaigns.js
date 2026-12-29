@@ -57,7 +57,7 @@ function ucKindToggle() {
   show('ucAccWrap', on('ucKChats') && !chatPick);
   show('ucChatPickWrap', on('ucKChats') && chatPick);
   if (on('ucKChats') && !chatPick) {
-    accPickerSearchBox('ucAccounts', _ucLoadAccs);
+    accPickerScoped('ucAccounts', _ucLoadAccs);
     _ucLoadAccs('');
   }
   if (on('ucKChats') && chatPick) _ucLoadChats();
@@ -216,7 +216,10 @@ function _ucSpec() {
       const picked = _ucPickedChats();
       targets.chats = {enabled: true, acc_ids: Object.keys(picked).map(Number), chat_ids: picked};
     } else {
-      targets.chats = {enabled: true, acc_ids: [...UC_ACC_SEL]};
+      const eco = Number(document.getElementById('ucAccounts')?.dataset.scopeEco) || 0;
+      targets.chats = eco
+        ? {enabled: true, account_select: accPickerSelect(eco)}
+        : {enabled: true, acc_ids: [...UC_ACC_SEL]};
     }
   }
   if (on('ucKBots')) {
@@ -245,6 +248,8 @@ function _ucSummary(spec) {
   }
   if (t.chats) out.push(t.chats.chat_ids
     ? `чаты: ${UC_CHAT_SEL.size} выбрано (с ${t.chats.acc_ids.length} акк.)`
+    : t.chats.account_select
+    ? `чаты всех живых аккаунтов экосистемы: ${accPickerCount('ucAccounts', [])} (по операции на аккаунт)`
     : `чаты аккаунтов: ${t.chats.acc_ids.length} (по операции на аккаунт)`);
   if (t.bots) out.push(t.bots.selected_bot_ids
     ? `подписчики выбранных ботов: ${t.bots.selected_bot_ids.length}`
@@ -263,7 +268,11 @@ async function launchUniCampaign() {
   const kinds = Object.keys(spec.targets);
   if (!kinds.length) return fail('Отметьте хотя бы один ресурс: каналы, чаты, боты или ЛС');
   if (spec.targets.chats && spec.targets.chats.chat_ids && !spec.targets.chats.acc_ids.length) return fail('Отметьте группы или выберите «Во все группы выбранных аккаунтов»');
-  if (spec.targets.chats && !spec.targets.chats.acc_ids.length) return fail('Для рассылки по чатам выберите хотя бы один аккаунт');
+  if (spec.targets.chats && spec.targets.chats.account_select) {
+    const n = accPickerCount('ucAccounts', []);
+    if (n === null) return fail('Число аккаунтов экосистемы ещё считается, подождите секунду');
+    if (!n) return fail('В выбранной экосистеме нет живых аккаунтов');
+  } else if (spec.targets.chats && !spec.targets.chats.acc_ids.length) return fail('Для рассылки по чатам выберите хотя бы один аккаунт');
   if (spec.targets.channels && spec.targets.channels.channel_ids && !spec.targets.channels.channel_ids.length) return fail('Отметьте каналы или выберите «Во все мои каналы»');
   if (spec.targets.bots && spec.targets.bots.selected_bot_ids && !spec.targets.bots.selected_bot_ids.length) return fail('Отметьте ботов или выберите «Все подписчики каждого бота»');
 

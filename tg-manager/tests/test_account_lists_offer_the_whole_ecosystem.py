@@ -105,3 +105,54 @@ def test_warmup_takes_the_whole_ecosystem_within_the_server_limit():
     assert "accPickerPayload('warmupAccSel', ids)" in launch
     # Предел одного запроса считается по числу экосистемы, а не по отметкам.
     assert "nAcc > WARMUP_MANY_MAX" in launch
+
+
+def test_campaign_chats_branch_takes_the_whole_ecosystem():
+    assert "accPickerScoped('ucAccounts', _ucLoadAccs)" in CAMPAIGNS
+    spec = _fn(CAMPAIGNS, "_ucSpec")
+    assert "account_select: accPickerSelect(eco)" in spec
+    launch = _fn(CAMPAIGNS, "launchUniCampaign")
+    # Подтверждение и проверки считают аккаунты экосистемы, а не отметки.
+    assert "accPickerCount('ucAccounts', [])" in launch
+
+
+def test_campaign_resolves_the_ecosystem_into_accounts_before_the_plan(monkeypatch):
+    import asyncio
+    from services import campaign_hub, target_sets
+
+    seen = {}
+
+    async def fake_resolve(pool, owner_id, sel):
+        seen["sel"] = sel
+        return [11, 12, 13]
+
+    monkeypatch.setattr(target_sets, "resolve", fake_resolve)
+    spec = {"content": {"text": "hi"}, "targets": {"chats": {
+        "enabled": True,
+        "account_select": {"kind": "account", "slice": {"filter": "active"}, "ecosystem": 5}}}}
+    out = asyncio.run(campaign_hub.resolve_account_selects(None, 7, spec))
+    assert seen["sel"]["ecosystem"] == 5
+    assert out["targets"]["chats"]["acc_ids"] == [11, 12, 13]
+    assert "account_select" not in out["targets"]["chats"]
+    ops = campaign_hub.plan_campaign(out)
+    assert [o["params"]["acc_id"] for o in ops] == [11, 12, 13]
+    # Исходный спек не тронут.
+    assert "acc_ids" not in spec["targets"]["chats"]
+
+
+def test_campaign_refuses_an_empty_or_doubled_account_choice(monkeypatch):
+    import asyncio
+    import pytest
+    from services import campaign_hub, target_sets
+
+    async def none(pool, owner_id, sel):
+        return []
+
+    monkeypatch.setattr(target_sets, "resolve", none)
+    sel = {"kind": "account", "slice": {"filter": "active"}, "ecosystem": 5}
+    with pytest.raises(campaign_hub.CampaignSpecError):
+        asyncio.run(campaign_hub.resolve_account_selects(None, 7, {
+            "targets": {"chats": {"enabled": True, "account_select": sel}}}))
+    with pytest.raises(campaign_hub.CampaignSpecError):
+        asyncio.run(campaign_hub.resolve_account_selects(None, 7, {
+            "targets": {"chats": {"enabled": True, "account_select": sel, "acc_ids": [1]}}}))
