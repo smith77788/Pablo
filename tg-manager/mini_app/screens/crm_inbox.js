@@ -871,7 +871,9 @@ function _ibOptOutHtml(pid, on) {
       + '<div class="li-sub wrap" style="padding-bottom:6px">🚫 В реестре «не писать»: '
       + 'рассылки и приглашения его обходят.</div>'
       + '<button class="btn btn-s" style="width:100%" id="ibOptOut" '
-      + 'onclick="inboxOptOut(' + id + ',false)">↩️ Вернуть в рассылки</button></div>';
+      + 'onclick="inboxOptOut(' + id + ',false)">↩️ Вернуть в рассылки</button>'
+      + '<button class="btn btn-s" style="width:100%;margin-top:6px" '
+      + 'onclick="openOptOutRegistry()">📋 Весь реестр отказов</button></div>';
   }
   return '<div style="padding:0 16px 16px">'
     + '<button class="btn btn-s" style="width:100%" id="ibOptOut" '
