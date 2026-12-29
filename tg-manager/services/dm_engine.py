@@ -1412,7 +1412,8 @@ async def _insert_dm_outcome(pool, campaign_id: int, acc_id, user_id: int,
 
 
 async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int,
-                             username: str | None = None) -> bool:
+                             username: str | None = None,
+                             variant: int | None = None) -> bool:
     """Пометить цель в журнале ДО отправки ЛС.
 
     Строка «отправлено» писалась ПОСЛЕ ответа Telegram, и между доставленным
@@ -1441,9 +1442,10 @@ async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int,
     for _attempt in (1, 2):
         try:
             await pool.execute(
-                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, username, status) "
-                "VALUES ($1,$2,$3,$4,'sent') ON CONFLICT DO NOTHING",
-                campaign_id, acc_id, user_id, log_username(username),
+                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, "
+                "username, status, variant) "
+                "VALUES ($1,$2,$3,$4,'sent',$5) ON CONFLICT DO NOTHING",
+                campaign_id, acc_id, user_id, log_username(username), variant,
             )
             return True
         except asyncio.CancelledError:
@@ -1726,6 +1728,11 @@ async def run_campaign(
     except Exception as e:
         log_exc_swallow(log, "run_campaign: import")
 
+    # A/B-варианты текста (services/dm_variants.py). Один текст — список из
+    # одного элемента, и кампания ведёт себя ровно как прежде.
+    from services import dm_variants as _dv
+    _texts = _dv.texts(template, campaign.get("params") or {}) or [template]
+
     _delay_min, _delay_max = _DELAYS_BY_TARGET_TYPE.get(
         campaign.get("target_type", ""), _DEFAULT_DELAY_RANGE
     )
@@ -1882,6 +1889,26 @@ async def run_campaign(
                          "аккаунтов в конец ротации", campaign_id, len(_exp))
     except Exception:
         log_exc_swallow(log, "dm_engine: behavioral camouflage ordering failed")
+    # Ночь у ПОЛУЧАТЕЛЯ. Тихие часы выше считаются по гео аккаунта-отправителя:
+    # для адресата в другом поясе это ничего не значит, а сообщение в три ночи
+    # по его часам — это отписка и жалоба, а не продажа. Своё время человек
+    # показал сам, когда писал нам (services/peer_night.py). Хвост, а не отвод:
+    # выбрасывать его из рассылки мы не вправе, а пока очередь дойдёт до
+    # хвоста, у него может уже настать утро.
+    _night_n = 0
+    if _quiet_hours:
+        try:
+            from services import peer_night as _pn
+            _ids = [int(t.get("user_id") or 0) for t in targets]
+            _night = {k for k, v in (await _pn.night_for(
+                pool, owner_id, _ids)).items() if v}
+            if _night and len(_night) < len(targets):
+                targets = _pn.order_awake_first(targets, _night)
+                _night_n = len(_night)
+                log.info("dm_engine campaign=%s: ночь у получателя — %d целей "
+                         "в конец очереди", campaign_id, _night_n)
+        except Exception:
+            log_exc_swallow(log, "dm_engine: ночь получателей не посчитана")
     acc_idx = 0
     sent = 0
     failed = 0
@@ -2027,11 +2054,16 @@ async def run_campaign(
 
         # Персонализация ДО spintax: иначе spintax-движок увидит `{name}` как
         # группу из одного варианта и подставит голое слово «name».
-        text = expand_spintax(personalize(template, target, _name_fallback))
+        # Кому какой вариант — по остатку от id, а не случайно: при
+        # перезапуске человек получит тот же текст, а не второе письмо.
+        _vi = _dv.pick(user_id, len(_texts))
+        _vlog = _vi if len(_texts) > 1 else None
+        text = expand_spintax(personalize(_texts[_vi], target, _name_fallback))
         # Метка ДО отправки: см. _premark_dm_target. Не подтвердилась — ЛС не
         # уходит, и человек остаётся в кампании: он получит сообщение в
         # следующем прогоне, а не два сообщения.
-        if not await _premark_dm_target(pool, campaign_id, acc["id"], user_id, username):
+        if not await _premark_dm_target(pool, campaign_id, acc["id"], user_id,
+                                        username, _vlog):
             deferred += 1
             # Пауза: при недоступной базе цикл иначе прошёл бы всю аудиторию
             # вплотную, добивая её же запросами.
@@ -2325,7 +2357,11 @@ async def run_campaign(
             f"❌ Ошибок: <b>{_fail_total}</b>\n"
             f"📊 Всего целей: <b>{total}</b>"
             + (f"\n🚫 Пропущено по реестру «не писать»: <b>{opt_out_removed}</b>"
-               if opt_out_removed else ""),
+               if opt_out_removed else "")
+            # Отчёт обязан назвать и это: владелец видит, что часть людей
+            # получила сообщение позже остальных, и знает почему.
+            + (f"\n🌙 Писали в конце очереди (у них была ночь): <b>{_night_n}</b>"
+               if _night_n else ""),
             dedup_key=f"dm-done:{campaign_id}",
         )
     except Exception:

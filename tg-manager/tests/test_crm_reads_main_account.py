@@ -66,7 +66,11 @@ def test_own_sources_do_not_even_query_the_fleet_inbox(monkeypatch):
     _plain(monkeypatch)
     pool = _InboxPool()
     asyncio.run(unified_inbox.get_thread(pool, 1, 42, sources=("vault",)))
-    assert not any("inbox_messages" in q for q in pool.queries)
+    # Лента: ни одного запроса за СООБЩЕНИЯМИ флота. Часы собеседника
+    # (services/peer_night) читают из той же таблицы только даты, и лентой это
+    # не является: ночь человека от выбора источников не зависит.
+    feed = [q for q in pool.queries if "inbox_messages" in q and "text_enc" in q]
+    assert not feed, feed
     assert any("vault_messages" in q for q in pool.queries)
 
 

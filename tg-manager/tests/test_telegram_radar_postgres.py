@@ -109,15 +109,18 @@ def pool():
 
 
 @pytest.fixture(autouse=True)
-def _admins(monkeypatch, pool):
+def _admins(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", str(ADMIN))
-    # Получатели радара — ADMIN_IDS плюс живые сессии админки
-    # (platform_alert_recipients). Соседний test_admin_session_shared кладёт в
-    # общую базу сессию на 30 дней и греет кэш процесса: без очистки черновик
-    # уходит двоим, и тест падает на верном коде, если они попали в одну часть.
-    _run(pool.execute("DELETE FROM platform_admin_sessions"))
-    import bot.handlers.admin as _adm
-    _adm._session_admins.clear()
+    # Получателей черновика берёт platform_alert_recipients: ADMIN_IDS ПЛЮС
+    # живые сессии админки из таблицы. База тестовая общая, и сессия, которую
+    # оставил после себя сосед по шарду, добавляла второго получателя: здесь
+    # падало «черновик ушёл один раз», хотя ушёл он правильно — обоим админам.
+    # Тест про дубли, а не про состав админов, поэтому состав закрепляем.
+    async def _only_admin(_pool):
+        return {ADMIN}
+
+    import bot.utils.subscription as _subs
+    monkeypatch.setattr(_subs, "platform_alert_recipients", _only_admin)
 
 
 class FakeBot:
