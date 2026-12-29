@@ -184,3 +184,52 @@ async def for_campaign(pool, owner_id: int, campaign_id: int) -> dict | None:
         "window_days": WINDOW_DAYS,
         "note": note(sent, replied, unknown),
     }
+
+
+# Кто именно ответил. Доля отвечает «сколько», а разговор ведут с людьми:
+# из отчёта надо попадать в саму переписку, а не считать проценты (замысел 8).
+_WHO_SQL = f"""
+SELECT l.tg_user_id, l.variant, l.sent_at, l.username,
+       (SELECT min(m.msg_date) FROM inbox_messages m
+         WHERE m.owner_id = $1 AND m.account_id = l.account_id
+           AND m.peer_user_id = l.tg_user_id
+           AND m.msg_date > l.sent_at
+           AND m.msg_date < l.sent_at + INTERVAL '{WINDOW_DAYS} days') AS reply_at,
+       (SELECT m.peer_name FROM inbox_messages m
+         WHERE m.owner_id = $1 AND m.account_id = l.account_id
+           AND m.peer_user_id = l.tg_user_id
+         ORDER BY m.msg_date DESC LIMIT 1) AS name
+  FROM dm_campaign_log l
+  JOIN dm_campaigns c ON c.id = l.campaign_id AND c.owner_id = $1
+ WHERE l.campaign_id = $2 AND l.status = 'sent'
+   AND EXISTS (SELECT 1 FROM inbox_messages m
+                WHERE m.owner_id = $1 AND m.account_id = l.account_id
+                  AND m.peer_user_id = l.tg_user_id
+                  AND m.msg_date > l.sent_at
+                  AND m.msg_date < l.sent_at + INTERVAL '{WINDOW_DAYS} days')
+ ORDER BY reply_at DESC NULLS LAST
+ LIMIT $3 OFFSET $4
+"""
+
+
+async def who_replied(pool, owner_id: int, campaign_id: int, *,
+                      limit: int = 100, offset: int = 0) -> list[dict] | None:
+    """Ответившие: кто, когда и на какой вариант. None — сбой запроса."""
+    try:
+        rows = await pool.fetch(_WHO_SQL, int(owner_id), int(campaign_id),
+                                int(limit), int(offset))
+    except Exception:
+        log.exception("campaign_replies.who_replied owner=%s campaign=%s",
+                      owner_id, campaign_id)
+        return None
+    out = []
+    for r in rows:
+        out.append({
+            "peer_user_id": int(r["tg_user_id"] or 0),
+            "name": (r["name"] or "").strip() or None,
+            "username": (r["username"] or "").strip() or None,
+            "variant": None if r["variant"] is None else int(r["variant"]),
+            "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
+            "reply_at": r["reply_at"].isoformat() if r["reply_at"] else None,
+        })
+    return out

@@ -31,6 +31,7 @@ CREATE TABLE dm_campaign_log (
     account_id BIGINT,
     tg_user_id BIGINT NOT NULL,
     status TEXT DEFAULT 'sent',
+    username TEXT,
     variant SMALLINT,
     sent_at TIMESTAMPTZ DEFAULT now()
 );
@@ -39,6 +40,7 @@ CREATE TABLE inbox_messages (
     owner_id BIGINT NOT NULL,
     account_id BIGINT NOT NULL,
     peer_user_id BIGINT NOT NULL,
+    peer_name TEXT,
     msg_id BIGINT NOT NULL DEFAULT 1,
     msg_date TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -215,4 +217,20 @@ def test_молчаливая_кампания_находится_на_базе(
         assert [c["campaign_id"] for c in got] == [mute]
         assert got[0]["measured"] == 40 and got[0]["replied"] == 0
         assert await cr.silent(pool, OTHER, days=30) == []
+    _run(_with_db(body))
+
+
+def test_ответившие_приходят_списком_с_именем_и_вариантом():
+    async def body(pool):
+        cid = await _campaign(pool, ME)
+        await _sent(pool, cid, 1, 101, variant=1, days_ago=2)
+        await _sent(pool, cid, 1, 102, days_ago=2)          # не ответил
+        await pool.execute(
+            "INSERT INTO inbox_messages(owner_id, account_id, peer_user_id, peer_name, "
+            "msg_date) VALUES($1,1,101,'Пётр', now())", ME)
+        got = await cr.who_replied(pool, ME, cid)
+        assert [g["peer_user_id"] for g in got] == [101], "не ответивших в списке быть не должно"
+        assert got[0]["name"] == "Пётр" and got[0]["variant"] == 1
+        assert got[0]["reply_at"] and got[0]["sent_at"]
+        assert await cr.who_replied(pool, OTHER, cid) == [], "чужому владельцу — пусто"
     _run(_with_db(body))
