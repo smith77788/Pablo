@@ -1,0 +1,28 @@
+"""Регрессия: запуск DM-кампании из мини-аппа обходил предохранитель бота.
+
+Бот перед запуском спрашивает infra_orchestrator.is_ready_for_op (риск бана,
+живые аккаунты) и не запускает, если небезопасно. Мини-апп этого не делал:
+ту же кампанию можно было запустить кнопкой в мини-аппе под высоким риском.
+Бот же показывал при сбое сырой текст исключения и не ставил started_at.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from tests.miniapp_source import api_function
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_app_launch_asks_the_safety_gate_before_submitting():
+    body = api_function("dm_campaign_launch")
+    gate = body.find("is_ready_for_op(pool, uid")
+    submit = body.find("_obus.submit(")
+    assert gate != -1, "мини-апп запускает кампанию без предохранителя"
+    assert gate < submit, "предохранитель должен стоять до постановки в очередь"
+
+
+def test_only_the_app_launches_dm_campaigns():
+    """Кампании в личку из бота убраны 25.12.2026: запуск — только мини-апп,
+    и обхода предохранителя через бота больше нет."""
+    assert not (ROOT / "bot/handlers/dm_campaigns.py").exists()

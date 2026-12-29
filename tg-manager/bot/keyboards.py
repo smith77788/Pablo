@@ -285,7 +285,7 @@ def bot_menu(bot_id: int, username: str | None = None, *, show_note: bool = True
     """
     kb = InlineKeyboardBuilder()
     rows: list[int] = []
-    if _app_door(kb, "🌐 Бот в приложении: расписание, A/B, вебхук, статистика", f"bot:{bot_id}"):
+    if _app_door(kb, "🌐 Бот в приложении: расписание, A/B, вебхук, статистика", f"obj:bots.{bot_id}"):
         rows.append(1)
     kb.button(text="✏️ Профиль", callback_data=EditCb(action="menu", bot_id=bot_id))
     kb.button(text="👥 Аудитория", callback_data=AudCb(action="menu", bot_id=bot_id))
@@ -339,7 +339,7 @@ def edit_menu(bot_id: int) -> InlineKeyboardMarkup:
         text="📃 Краткое описание", callback_data=EditCb(action="short", bot_id=bot_id)
     )
     # Мультигео (переводы имени и описаний) — в карточке бота в мини-аппе.
-    door = _app_door(kb, "🌍 Мультигео", f"bot:{bot_id}")
+    door = _app_door(kb, "🌍 Мультигео", f"obj:bots.{bot_id}")
     kb.button(text="🖼 Фото", callback_data=EditCb(action="photo", bot_id=bot_id))
     kb.button(
         text="🗑 Удалить фото", callback_data=EditCb(action="del_photo", bot_id=bot_id)
