@@ -487,6 +487,7 @@ async function loadMoreOpLog() {
     d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
+    if (Array.isArray(d.outcomes)) OPLOG_OUT = d.outcomes;
     renderOpLog();
   } catch(e) {
     if (!retained()) return;
@@ -1785,7 +1786,7 @@ async function filterOpLog(status) {
     if (d.journal_pruned === true) return _opLogPrune(panel);
     OPLOG_ROWS = d.logs;
     OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
-    OPLOG_COUNTS = d.counts || {};
+    OPLOG_COUNTS = d.counts || {}; OPLOG_OUT = d.outcomes || [];
     renderOpLog();
   } catch(e) {
     if (retained()) {

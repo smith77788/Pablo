@@ -138,3 +138,50 @@ def test_запись_причины_и_её_границы():
         assert await L.save_for_contact(pool, OTHER, str(cid), "Чужое") is False
 
     _run(_with_db(body))
+
+
+def test_сводка_и_доска_считают_одинаково():
+    """Недельная сводка и разбор на доске обязаны сойтись числом причин.
+
+    У сводки свой запрос (он ещё подбирает старые заметки журнала), и именно
+    поэтому его надо сверить с разбором на живой базе: одна потеря, у которой
+    есть и колонка, и заметка, не должна посчитаться дважды.
+    """
+    async def body(pool):
+        await pool.execute(
+            """CREATE TABLE contact_crm_activity(id serial PRIMARY KEY,
+                   owner_id bigint NOT NULL, contact_id uuid NOT NULL,
+                   description text, created_at timestamptz DEFAULT now())""")
+        cid = await _seed(pool)
+        # У этой карточки есть и колонка, и заметка — классический двойной счёт.
+        await pool.execute(
+            "INSERT INTO contact_crm_activity(owner_id, contact_id, description) "
+            "VALUES($1,$2,'Проиграно: Не сейчас')", ME, cid)
+        # А это старая потеря: заметка есть, колонки нет.
+        old = uuid.uuid4()
+        await pool.execute(
+            "INSERT INTO unified_contacts(id, owner_id, display_name) VALUES($1,$2,'Старый')",
+            old, ME)
+        await pool.execute(
+            "INSERT INTO contact_crm(owner_id, contact_id, stage) VALUES($1,$2,'lost')",
+            ME, old)
+        await pool.execute(
+            "INSERT INTO contact_crm_activity(owner_id, contact_id, description) "
+            "VALUES($1,$2,'Проиграно: Выбрали другого')", ME, old)
+
+        weekly = dict(await L.weekly_reasons(pool, ME, 7))
+        assert weekly.get("Не сейчас") == 1, (
+            f"потеря с колонкой и заметкой посчиталась дважды: {weekly}")
+        assert weekly.get("Выбрали другого") == 1, (
+            f"старая потеря без колонки потерялась: {weekly}")
+        assert weekly.get("Дорого") == 2, weekly
+
+        # Разбор на доске считает по колонке: заметок он не знает и знать не
+        # должен — зато названные им причины обязаны быть и у сводки.
+        board = await L.breakdown(pool, ME, 7)
+        named = {i["reason"]: i["count"] for i in board["items"] if i["reason"]}
+        for reason, n in named.items():
+            assert weekly.get(reason) == n, (
+                f"«{reason}»: доска {n}, сводка {weekly.get(reason)}")
+
+    _run(_with_db(body))

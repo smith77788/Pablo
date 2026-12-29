@@ -309,6 +309,14 @@ function crmAct(op, a, b) {
       if (stage==='lost' && s.reason) {
         followup='заметка';
         await write('/activity',{type:'note',description:'Проиграно: '+s.reason});
+        // Та же причина — в колонку сделки, а не только в журнал касаний.
+        // Недельная сводка и разбор на доске читают колонку: причина,
+        // живущая лишь строкой в журнале, в них не попадёт, и два места
+        // ответят на один вопрос по-разному.
+        followup='причина проигрыша';
+        await api('/api/miniapp/uch/contacts/'+state.id+'/crm/lost_reason',
+          {method:'PUT', body:JSON.stringify({reason:s.reason}),
+           editorScope:scope, editorActive:active, noAuthReplay:true});
       }
       if (s.remind_days && active()) {
         followup='напоминание';
@@ -722,6 +730,14 @@ function crmAct(op, a, b) {
     await send('/crm', {stage: 'lost'}, btn, null);
     if (state === crmClient && state.deal?.crm?.stage === 'lost') {
       await send('/crm/activity', {type: 'note', description: 'Проиграно: ' + reason}, null, 'Этап: Проиграно');
+      // И в колонку: по ней считают недельная сводка и разбор на доске.
+      try {
+        await api('/api/miniapp/uch/contacts/' + state.id + '/crm/lost_reason',
+          {method: 'PUT', body: JSON.stringify({reason: reason})});
+      } catch (e) {
+        // Этап и заметка уже сохранены — молчать о половине нельзя.
+        if (visible(state)) toast('⚠️ Причина не попала в разбор: ' + errRu(e));
+      }
     }
   }
 
