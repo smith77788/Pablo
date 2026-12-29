@@ -228,6 +228,22 @@ async def _growth(pool, owner_id: int) -> dict:
         out["fake_top"] = s.get("fake_top")
     except Exception:
         log.debug("world._growth sentry failed owner=%s", owner_id)
+    # Отдача роста (обучение по запросам): жив ли рост в целом. Раньше это знал
+    # только агент роста локально — теперь входит в общий мир, чтобы мозг видел
+    # не только безопасность, но и РЕЗУЛЬТАТ («запросы ниши выдохлись»).
+    try:
+        from services import growth_learning as _gl
+        rows = await pool.fetch(
+            "SELECT keyword, outcome, alive FROM niche_growth_targets "
+            "WHERE owner_id=$1 AND keyword IS NOT NULL "
+            "AND created_at > now() - interval '30 days'", owner_id)
+        _stats = _gl.keyword_stats([dict(r) for r in (rows or [])])
+        _ys = _gl.yield_summary(_stats)
+        out["yield_rate"] = _ys["yield_rate"]
+        out["dead_keywords"] = _ys["dead_keywords"]
+        out["yield_low"] = _gl.yield_is_low(_ys)
+    except Exception:
+        log.debug("world._growth yield failed owner=%s", owner_id)
     return out
 
 
