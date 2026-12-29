@@ -680,6 +680,14 @@ function openBcastPick() {
     _bsel.addEventListener('change', () => loadBcastTagOptions());
   }
   loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
+  // Утро аудитории: у другого бота другая аудитория и другое утро, поэтому
+  // подсказка пересчитывается и при СМЕНЕ бота.
+  funTimeMount();
+  if (_bsel && !_bsel.dataset.timeHook) {
+    _bsel.dataset.timeHook = '1';
+    _bsel.addEventListener('change', () => updateBcastTime());
+  }
+  updateBcastTime();
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -1124,4 +1132,23 @@ function funTimePut() {
   const el = document.getElementById('funList');
   const html = funTimeNote();
   if (el && html) el.insertAdjacentHTML('afterbegin', html);
+}
+
+// Пункт «утро аудитории» и подпись под выбором времени создаёт модуль:
+// монолит index.html только худеет (tests/test_miniapp_layer_budget.py), и
+// даже эта разметка выбивала его за потолок.
+function funTimeMount() {
+  const sc = document.getElementById('bcastSchedule');
+  if (!sc) return;
+  if (!document.getElementById('bcastBestOpt')) {
+    const opt = document.createElement('option');
+    opt.id = 'bcastBestOpt';
+    opt.hidden = true;
+    opt.value = '';
+    sc.appendChild(opt);
+  }
+  if (!document.getElementById('bcastTimeNote')) {
+    sc.insertAdjacentHTML('afterend',
+      '<div class="field-note" id="bcastTimeNote"></div>');
+  }
 }

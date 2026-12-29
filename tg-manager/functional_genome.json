@@ -9020,7 +9020,6 @@
     "/api/miniapp/boost",
     "/api/miniapp/bot",
     "/api/miniapp/bots",
-    "/api/miniapp/broadcast/best_time",
     "/api/miniapp/broadcast/recipients",
     "/api/miniapp/broadcasts",
     "/api/miniapp/channel_factory/recent",

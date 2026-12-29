@@ -69,14 +69,18 @@ def test_дверь_есть_и_закрыта_для_чужого_бота():
 
 def test_владельцу_сказано_про_тех_чьё_время_неизвестно():
     html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
-    # Код живёт в модуле: монолит index.html только худеет.
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
     assert "async function updateBcastTime()" in js
     assert "чьё время мы знаем" in js, (
         "«день у N» без «из скольких известных» — обещание за всю аудиторию")
     assert "Время получателей ещё набирается" in js
-    assert 'id="bcastBestOpt"' in html and "bcastTimeNote" in html
-    # Подсказка обязана обновляться при смене бота: у другого бота другая
-    # аудитория и другое утро. Модуль грузится позже монолита, поэтому вызов
-    # обёрнут проверкой — без неё слушатель вешался бы на undefined.
-    assert "if (typeof updateBcastTime === 'function') updateBcastTime();" in html
+    # Монолит index.html только худеет: пункт и подпись создаёт модуль, и в
+    # монолите о них нет ни слова (tests/test_miniapp_layer_budget.py).
+    assert "bcastBestOpt" not in html and "bcastTimeNote" not in html
+    assert "function funTimeMount()" in js and "'bcastBestOpt'" in js
+    # Подсказка обязана пересчитываться при СМЕНЕ бота: у другого бота другая
+    # аудитория и другое утро. Обработчик вешается из openBcastPick тем же
+    # приёмом с dataset, что и теги: имя модульной функции в коде старта
+    # означало бы обращение к ней до загрузки модуля.
+    assert "dataset.timeHook" in js
+    assert "_bsel.addEventListener('change', () => updateBcastTime())" in js
