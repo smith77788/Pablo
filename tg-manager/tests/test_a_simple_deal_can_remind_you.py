@@ -100,7 +100,7 @@ def test_очередь_не_взяла_пометка_снимается(monkey
         return False
 
     monkeypatch.setattr(notify_outbox, "enqueue", enqueue)
-    monkeypatch.setattr(cr, "_deal_markup", lambda: None)
+    monkeypatch.setattr(cr, "_deal_markup", lambda rid=0: None)
     pool = _Pool()
     assert asyncio.run(cr._deliver_due_deals(pool)) == 0
     assert pool.executed and pool.executed[0][1] == (7,), "непринятое напоминание потеряно"
@@ -162,7 +162,7 @@ def test_напоминание_по_сделке_приходит_один_ра
         return True
 
     monkeypatch.setattr(notify_outbox, "enqueue", enqueue)
-    monkeypatch.setattr(cr, "_deal_markup", lambda: None)
+    monkeypatch.setattr(cr, "_deal_markup", lambda rid=0: None)
     loop.run_until_complete(p.execute(
         "INSERT INTO crm_deals(owner_id, title, stage, value, currency, "
         "next_reminder_at, next_reminder_text) "
