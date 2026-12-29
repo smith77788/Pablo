@@ -19,6 +19,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import RadarCb
+from bot.utils.op_helpers import terminal_kb
 from bot.utils.owner_error import owner_error
 from services import telegram_radar as tr
 
@@ -48,7 +49,8 @@ async def radar_publish(callback: CallbackQuery, callback_data: RadarCb, pool, b
     try:
         row = await tr.publish(pool, bot, callback_data.id, st, actor_id=callback.from_user.id)
     except tr.RadarError as e:
-        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML")
+        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML",
+                                      reply_markup=terminal_kb())
         return
     if row["status"] == "published":
         note = "✅ Опубликовано в канале сообщества."
@@ -74,7 +76,8 @@ async def radar_regenerate(callback: CallbackQuery, callback_data: RadarCb, pool
         row = await tr.regenerate(pool, callback_data.id, callback.from_user.id,
                                   use_llm=st.use_llm)
     except tr.RadarError as e:
-        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML")
+        await callback.message.answer(f"⚠️ {owner_error(e)}", parse_mode="HTML",
+                                      reply_markup=terminal_kb())
         return
     await _edit(callback, tr.approval_text(row), tr.approval_markup(row["id"]))
 
@@ -103,15 +106,17 @@ async def radar_draft_now(callback: CallbackQuery, pool, bot) -> None:
         row = await tr.manual_draft(pool, bot, callback.from_user.id)
     except Exception:
         log.exception("telegram_radar: черновик по кнопке не собран")
-        await callback.message.answer("⚠️ Черновик не собрался, подробности в журнале.")
+        await callback.message.answer("⚠️ Черновик не собрался, подробности в журнале.",
+                                      reply_markup=terminal_kb())
         return
     if row["status"] == "skipped":
         await callback.message.answer(
             "Черновик не собран: " + html.escape(row["review_notes"] or "мало данных") + ".",
-            parse_mode="HTML")
+            parse_mode="HTML", reply_markup=terminal_kb())
     elif row["status"] != "pending_approval":
         await callback.message.answer(
-            f"Сводка за это окно уже есть: {tr.STATUS_LABELS.get(row['status'], row['status'])}.")
+            f"Сводка за это окно уже есть: {tr.STATUS_LABELS.get(row['status'], row['status'])}.",
+            reply_markup=terminal_kb())
 
 
 @router.message(Command("radar"), F.chat.type == "private")
