@@ -69,3 +69,25 @@ async def test_dead_proxy_is_seen(migrated_local_dsn):
         acc = await _account(pool, OWNER, "+70000000603", proxy_id=pid)
         steps = await on.steps_for(pool, OWNER, "account", acc)
         assert steps[0]["label"] == "🌐 Сменить прокси" and steps[0]["args"] == [acc, pid]
+
+
+@pytest.mark.asyncio
+async def test_bot_facts_and_owner_boundary(migrated_local_dsn):
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        bot = 993600111
+        await pool.execute(
+            "INSERT INTO managed_bots(token, bot_id, username, is_active, added_by) "
+            "VALUES('t-993600111', $1, 'shop_bot', true, $2)", bot, OWNER)
+        steps = await on.steps_for(pool, OWNER, "bot", bot)
+        assert [s["id"] for s in steps] == ["bot_links", "bot_funnel", "bot_manager"]
+        assert await on.steps_for(pool, OTHER, "bot", bot) is None
+
+        await pool.execute(
+            "INSERT INTO bot_users(bot_id, user_id, is_active) VALUES($1, 1, true), ($1, 2, true)", bot)
+        await pool.execute(
+            "INSERT INTO funnels(bot_id, name, trigger_type) VALUES($1, 'Старт', 'start')", bot)
+        await pool.execute(
+            "INSERT INTO bot_sales_personas(owner_id, bot_id, name) VALUES($1, $2, 'Аня')", OWNER, bot)
+        steps = await on.steps_for(pool, OWNER, "bot", bot)
+        assert [s["id"] for s in steps] == ["bot_broadcast"]
+        assert steps[0]["args"] == [bot, "@shop_bot", 2]

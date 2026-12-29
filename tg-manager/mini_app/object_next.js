@@ -1,11 +1,11 @@
 // «Что дальше» на карточке объекта (services/object_next, /api/miniapp/object/<вид>/<id>/next).
-// Сервер по состоянию самого аккаунта или канала выбирает до трёх шагов в другие модули, каждый
+// Сервер по состоянию самого аккаунта, канала или бота выбирает до трёх шагов в другие модули, каждый
 // с причиной. Шаг только открывает штатное окно модуля — то же, что кнопка ниже на карточке:
 // предпросмотр, подтверждение и проверки флота остаются у модуля. Подписи и причины — данные
 // сервера, в разметку идут через textContent.
 
 export default async function objectNext(kind, id, box, current) {
-  if (!box || !/^(account|channel)$/.test(kind) || !/^-?[1-9]\d*$/.test(String(id))) return;
+  if (!box || !/^(account|channel|bot)$/.test(kind) || !/^-?[1-9]\d*$/.test(String(id))) return;
   const alive = () => box.isConnected && (!current || current());
   let d;
   try {

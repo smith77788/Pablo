@@ -1986,6 +1986,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/channels/removed", channels_removed)
     app.router.add_post("/api/miniapp/channel/{ch_id}/restore", channel_restore)
     app.router.add_post("/api/miniapp/channel/{ch_id}/replace", channel_replace)
-    # «Что дальше» на карточках канала и аккаунта (services/object_next).
+    # «Что дальше» на карточках аккаунта, канала и бота (services/object_next).
     from services import mini_app_object_next
     mini_app_object_next.setup_routes(app, pool)

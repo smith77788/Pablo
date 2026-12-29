@@ -107,11 +107,38 @@ def test_never_more_than_three_steps():
     assert len(on.channel_steps(-1, _fresh_channel())) <= on.MAX_STEPS
 
 
+def _bot(**kw):
+    f = {"is_active": True, "name": "@shop_bot", "subscribers": 0, "funnels": 0,
+         "sales_persona": False, "broadcasts_30d": 0}
+    f.update(kw)
+    return f
+
+
+def test_new_bot_gets_links_funnel_and_manager():
+    steps = on.bot_steps(55, _bot())
+    assert _ids(steps) == ["bot_links", "bot_funnel", "bot_manager"]
+    assert steps[1]["args"] == [55, "@shop_bot"]
+
+
+def test_bot_with_subscribers_and_silence_gets_a_broadcast_to_them():
+    steps = on.bot_steps(55, _bot(subscribers=340, funnels=2, sales_persona=True))
+    assert _ids(steps) == ["bot_broadcast"]
+    assert steps[0]["args"] == [55, "@shop_bot", 340]
+    assert on.bot_steps(55, _bot(subscribers=340, funnels=2, sales_persona=True, broadcasts_30d=3)) == []
+
+
+def test_paused_or_unread_bot_gets_no_guesses():
+    assert on.bot_steps(55, _bot(is_active=False)) == []
+    unread = _bot(subscribers=None, funnels=None, sales_persona=None, broadcasts_30d=None)
+    assert on.bot_steps(55, unread) == []
+
+
 def test_parse_ref_takes_only_exact_ids():
     assert parse_ref("account", "7") == 7
     assert parse_ref("channel", "-1001234567890") == -1001234567890
+    assert parse_ref("bot", "7") == 7
     for kind, raw in [("account", "0"), ("account", "-7"), ("account", "007"), ("account", "2147483648"),
-                      ("channel", "1e3"), ("channel", "١٢"), ("channel", ""), ("bot", "7")]:
+                      ("channel", "1e3"), ("channel", "١٢"), ("channel", ""), ("bot", "-7"), ("contact", "7")]:
         assert parse_ref(kind, raw) is None, (kind, raw)
 
 
@@ -139,12 +166,14 @@ def test_every_step_opens_a_real_miniapp_window():
             f"шаг ведёт в {fn}(), а такой функции в мини-аппе нет")
 
 
-def test_both_cards_mount_the_block():
+def test_every_card_mounts_the_block():
     accounts = open(os.path.join(APP, "screens", "app_accounts.js"), encoding="utf-8").read()
     channels = open(os.path.join(APP, "screens", "app_channels.js"), encoding="utf-8").read()
     opener = open(os.path.join(APP, "screens", "accounts_list.js"), encoding="utf-8").read()
-    assert 'id="acdNext"' in accounts and 'id="chdNext"' in channels
+    bots = open(os.path.join(APP, "screens", "bot_detail.js"), encoding="utf-8").read()
+    assert 'id="acdNext"' in accounts and 'id="chdNext"' in channels and 'id="bdNext"' in bots
     assert "m.default('account'" in opener and "m.default('channel'" in channels
+    assert "m.default('bot'" in bots
     module = open(os.path.join(APP, "object_next.js"), encoding="utf-8").read()
     assert "/api/miniapp/object/" in module
     assert "innerHTML" not in module  # подписи — данные сервера, только textContent

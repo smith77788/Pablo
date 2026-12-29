@@ -8,7 +8,8 @@
 нужна ИМЕННО ЭТОМУ объекту сейчас. Канал без единой публикации и канал на
 десять тысяч подписчиков с автопостингом видят одинаковую стену кнопок.
 
-Здесь по реальному состоянию объекта выбираются до трёх шагов в другие модули,
+Здесь по реальному состоянию объекта (аккаунт, канал или группа, свой бот)
+выбираются до трёх шагов в другие модули,
 каждый — с причиной, взятой из того же состояния («В канале 12 участников»).
 Карточка показывает их блоком «Что дальше» над остальными кнопками.
 
@@ -28,7 +29,7 @@
 не показывается (лучше промолчать, чем позвать «опубликовать первый пост» в
 канал, где их сотни).
 
-``account_steps`` и ``channel_steps`` — чистые функции, проверяются без базы.
+``account_steps``, ``channel_steps`` и ``bot_steps`` — чистые функции, проверяются без базы.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from services.account_status import DEAD_STATUSES
 
 log = logging.getLogger(__name__)
 
-KINDS = ("account", "channel")
+KINDS = ("account", "channel", "bot")
 MAX_STEPS = 3
 
 # Меньше стольких участников канал считается «пустым»: ему нужна аудитория
@@ -145,6 +146,40 @@ def channel_steps(ch_id: int, f: dict) -> list[dict]:
     return out[:MAX_STEPS]
 
 
+def bot_steps(bot_id: int, f: dict) -> list[dict]:
+    """Шаги для своего бота. ``f`` — факты из :func:`bot_facts`.
+
+    Выключенному боту шагов нет: его карточка сначала предлагает включить.
+    Рассылка идёт только тем, кто сам запустил бота (``bot_users``).
+    """
+    if not f.get("is_active"):
+        return []
+    name = f.get("name") or "Бот"
+    subs = f.get("subscribers")
+    out: list[dict] = []
+    if subs == 0:
+        out.append(_step(
+            "bot_links", "🔗 Ссылки для первых подписчиков",
+            "У бота пока нет подписчиков — раздайте ссылку с меткой, откуда пришёл человек",
+            "openDeeplinks", bot_id))
+    if f.get("funnels") == 0:
+        out.append(_step(
+            "bot_funnel", "🔄 Первая воронка",
+            "Бот отвечает на /start без цепочки сообщений — новичок не ведётся к покупке",
+            "openBotFunnels", bot_id, name))
+    if f.get("sales_persona") is False:
+        out.append(_step(
+            "bot_manager", "🧑‍💼 Назначить менеджера продаж",
+            "У бота нет ИИ-менеджера, который отвечает клиентам и ведёт их к заказу",
+            "openSalesManager", bot_id))
+    if isinstance(subs, int) and subs > 0 and f.get("broadcasts_30d") == 0:
+        out.append(_step(
+            "bot_broadcast", f"📢 Рассылка подписчикам · {subs}",
+            "За 30 дней подписчикам бота не ушло ни одной рассылки",
+            "openBcastForBot", bot_id, name, subs))
+    return out[:MAX_STEPS]
+
+
 async def _val(pool, q: str, *args):
     """Значение или None, если запрос не прошёл (неизвестное ≠ 0)."""
     try:
@@ -241,6 +276,29 @@ async def channel_facts(pool, owner_id: int, ch_id: int) -> dict | None:
     return facts
 
 
+async def bot_facts(pool, owner_id: int, bot_id: int) -> dict | None:
+    row = await pool.fetchrow(
+        "SELECT is_active, username, first_name FROM managed_bots "
+        "WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL", bot_id, owner_id)
+    if not row:
+        return None
+    name = "@" + row["username"] if row["username"] else (row["first_name"] or "Бот")
+    return {
+        "is_active": bool(row["is_active"]),
+        "name": name,
+        "subscribers": await _val(
+            pool, "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true", bot_id),
+        "funnels": await _val(
+            pool, "SELECT COUNT(*) FROM funnels WHERE bot_id=$1 AND is_active=true", bot_id),
+        "sales_persona": await _val(
+            pool, "SELECT EXISTS(SELECT 1 FROM bot_sales_personas WHERE owner_id=$1 AND bot_id=$2)",
+            owner_id, bot_id),
+        "broadcasts_30d": await _val(
+            pool, "SELECT COUNT(*) FROM broadcasts WHERE bot_id=$1 "
+            "AND created_at > NOW() - INTERVAL '30 days'", bot_id),
+    }
+
+
 async def steps_for(pool, owner_id: int, kind: str, obj_id: int) -> list[dict] | None:
     """Шаги объекта владельца; None — объекта у владельца нет."""
     if kind == "account":
@@ -249,4 +307,7 @@ async def steps_for(pool, owner_id: int, kind: str, obj_id: int) -> list[dict] |
     if kind == "channel":
         facts = await channel_facts(pool, owner_id, obj_id)
         return None if facts is None else channel_steps(obj_id, facts)
+    if kind == "bot":
+        facts = await bot_facts(pool, owner_id, obj_id)
+        return None if facts is None else bot_steps(obj_id, facts)
     return None

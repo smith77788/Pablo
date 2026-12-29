@@ -5,7 +5,7 @@ from aiohttp import web
 
 from services import object_next
 
-_LIMITS = {"account": (1, 2147483647), "channel": (-(2**63), 2**63 - 1)}
+_LIMITS = {"account": (1, 2147483647), "channel": (-(2**63), 2**63 - 1), "bot": (1, 2**63 - 1)}
 
 
 def parse_ref(kind: str, raw: str) -> int | None:
