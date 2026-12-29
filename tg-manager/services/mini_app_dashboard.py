@@ -771,6 +771,45 @@ async def attention_items(pool, uid: int) -> dict:
                 "Не удалось проверить обещания",
                 "Число не подтверждено. Обновите сводку.", 0)
 
+    async def _blk16(add):
+        # ── Напоминания, у которых срок уже наступил ─────────────────────────
+        # Напоминание приходит сообщением в Telegram (crm_reminders), но
+        # сообщение можно пролистать в потоке — и тогда о нём не напомнит
+        # больше ничто: срок наступил один раз. «Итоги» помнят про него,
+        # пока владелец его не снимет или не перенесёт. Считаем и карточки
+        # воронки, и простые сделки — отбор «⏰ Пора» на доске ровно тот же.
+        try:
+            from services.mini_app_deals_board import (
+                DUE_CARDS_WHERE,
+                DUE_DEALS_WHERE,
+            )
+
+            cards = int(await _safe_fetchval(pool,
+                f"SELECT COUNT(*) FROM contact_crm cc "
+                f" JOIN unified_contacts uc "
+                f"   ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
+                f" WHERE cc.owner_id=$1 AND {DUE_CARDS_WHERE}", uid) or 0)
+            deals = int(await _safe_fetchval(pool,
+                f"SELECT COUNT(*) FROM crm_deals d "
+                f" WHERE d.owner_id=$1 AND {DUE_DEALS_WHERE}", uid) or 0)
+            n = cards + deals
+            if n:
+                # Говорим раздельно: это разные объекты и разные действия.
+                parts = []
+                if cards:
+                    parts.append(f"клиентов {cards}")
+                if deals:
+                    parts.append(f"сделок {deals}")
+                add("reminders_due", "high",
+                    f"Напоминания, которым пора: {n}",
+                    "Срок уже наступил — " + " и ".join(parts) + ". "
+                    "Сообщение о каждом приходило в Telegram один раз; "
+                    "здесь они держатся, пока вы их не снимете или не перенесёте.",
+                    n,
+                    {"label": "⏰ Открыть, кому пора", "screen": "deals_due"})
+        except Exception:
+            log.warning("attention: reminders_due", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -783,7 +822,8 @@ async def attention_items(pool, uid: int) -> dict:
         return got, _add
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
-               _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15)
+               _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
+               _blk16)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
