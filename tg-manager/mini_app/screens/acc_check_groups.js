@@ -31,7 +31,7 @@ async function accCheckPoll() {
   renderAccCheck();
   // Опрос — пока проверка идёт, но не дольше получаса: дальше «Обновить».
   if (!(st.data && st.data.done) && !st.err && Date.now() - st.since < 30 * 60 * 1000)
-    st.timer = setTimeout(accCheckPoll, 4000);
+    st.timer = setTimeout(() => accCheckPoll(), 4000);
 }
 
 function accCheckClose() {

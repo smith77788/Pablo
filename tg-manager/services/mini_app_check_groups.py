@@ -115,7 +115,7 @@ def setup_routes(app: web.Application, pool) -> None:
             where += " AND id = ANY($2::bigint[])"
         try:
             rows = await pool.fetch(
-                "SELECT id, acc_status, is_active, COALESCE(session_str, '') <> '' AS has_session, "
+                "SELECT id, acc_status, is_active, session_str IS DISTINCT FROM '' AS has_session, "
                 "(cooldown_until IS NOT NULL AND cooldown_until > now()) AS in_cooldown "
                 f"FROM tg_accounts WHERE {where} ORDER BY id LIMIT {_MAX_IDS}", *args)
         except Exception:
