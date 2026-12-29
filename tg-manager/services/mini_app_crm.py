@@ -224,7 +224,18 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             days = 30
         try:
-            return _json_resp(await _mf.build(pool, uid, days))
+            out = await _mf.build(pool, uid, days)
+            # Доля мусора в заявках по ссылкам приглашения: рекламщик платит
+            # за подписчиков, а счётчик показывает мусор наравне с людьми.
+            # Падение этого блока не должно уносить воронку денег.
+            try:
+                from services import junk_filter as _jf
+                out["join_junk"] = await _jf.by_campaign(pool, uid, days)
+            except Exception as junk_exc:
+                # Причину называем здесь же: дальше owner_reason разбирает
+                # ошибку ВОРОНКИ, а эта к ней отношения не имеет.
+                log.exception("money_funnel join_junk uid=%s: %s", uid, junk_exc)
+            return _json_resp(out)
         except Exception as exc:
             log.exception("money_funnel uid=%s", uid)
             return _owner_reason.response(

@@ -58,6 +58,15 @@ async def on_join_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool) 
             return
     except Exception:
         log_exc_swallow(log, "join_requests: проверка заявителя")
+    # Приметы мусора: рекламщик платит за подписчиков и видит один счётчик, в
+    # котором накрутка выглядит лучше честной кампании. Заявку это НЕ трогает:
+    # ни одобрения, ни отклонения, только запись примет (services/junk_filter).
+    for owner_id in owners:
+        try:
+            from services import junk_filter
+            await junk_filter.note(pool, bot, owner_id, cjr)
+        except Exception:
+            log_exc_swallow(log, "join_requests: приметы заявки")
     for owner_id in owners:
         try:
             await ben.notify_join_request(pool, bot, owner_id, bot_id=0, cjr=cjr)
