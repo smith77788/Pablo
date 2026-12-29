@@ -456,7 +456,7 @@ function _opLogPrune(panel) {
   clearTimeout(OPLOG_T);
   OPLOG_ROWS = []; OPLOG_COUNTS = {};
   OPLOG_TOTAL = OPLOG_ACC = 0;
-  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = OPLOG_OUTC = '';
   OPLOG_LOADING = false;
   OPLOG_READ_INITIAL.delete(panel);
   notice.innerHTML = '<div class="field-note" role="status" tabindex="-1">Срок хранения журнала истёк.</div>';
