@@ -63,10 +63,8 @@ def test_bot_answers_after_the_attempt(monkeypatch):
 
 
 def test_both_surfaces_use_the_door():
-    bot = (ROOT / "bot/handlers/dm_campaigns.py").read_text(encoding="utf-8")
-    seg = bot[bot.index("async def cb_dm_delete("):]
-    seg = seg[:seg.index("\n@router")]
-    assert "answer_text(" in seg and "DELETE FROM dm_campaigns" not in seg
+    # Кампании в личку из бота убраны 25.12.2026: удаляет только мини-апп.
+    assert not (ROOT / "bot/handlers/dm_campaigns.py").exists()
     app = (ROOT / "services/mini_app_dm.py").read_text(encoding="utf-8")
     aseg = app[app.index("async def dm_campaign_delete("):app.index("app.router.add_post")]
     assert "delete_campaign(pool, uid, campaign_id)" in aseg
