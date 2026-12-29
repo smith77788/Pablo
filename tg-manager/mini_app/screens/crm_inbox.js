@@ -358,6 +358,12 @@ async function openInboxThread(i) {
         '<button class="btn" style="margin-top:6px;width:100%" onclick="sendInboxReply()">Отправить через бота</button>' +
         '</div>';
     }
+    if (!canRelay) {
+      // Быстрые ответы нужны и там, где ответ уходит ИЗ Telegram: шаблон с
+      // подстановками — это та же работа, которую иначе делают руками. Поля
+      // ответа здесь нет, поэтому шаблон копируется в буфер.
+      out += '<div style="padding:0 16px 8px"><div class="preset-row" id="ibQuick"></div></div>';
+    }
     out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div style="display:flex;gap:8px;padding:4px 16px 20px">';
     // Ссылка tg://user?id=… из мини-аппа не открывается, а Telegram владельца
@@ -398,7 +404,7 @@ async function openInboxThread(i) {
         'и второе подключение к той же сессии Telegram оборвёт её — поэтому ответ аккаунтом идёт из самого Telegram.</div>';
     }
     body.innerHTML = out;
-    if (canRelay) _ibQuickReplies();
+    _ibQuickReplies();
   } catch (e) {
     if (_ibThreadIsCurrent(epoch)) body.innerHTML = errHtml(errRu(e), 'refreshInboxThread()');
     else if (epoch === _ibThreadEpoch) _ibShowPaused(body, 'refreshInboxThread()');
@@ -544,17 +550,27 @@ async function _ibQuickReplies() {
     return '<span class="preset-chip" role="button" tabindex="0" onclick="inboxUseTpl(' + k + ')">' + esc(t.name || 'Шаблон') + '</span>';
   }).join('') +
     (_ibTpl.length > head.length ? '<span class="preset-chip" role="button" tabindex="0" onclick="inboxPickTpl()">📝 Все шаблоны · ' + tplCapLabel(_ibTpl.length, _ibTplTotal) + '</span>' : '') +
-    '<span class="preset-chip" role="button" tabindex="0" onclick="inboxSaveTpl()">💾 В шаблоны</span>';
+    (_ibEl('ibReplyText')
+      ? '<span class="preset-chip" role="button" tabindex="0" onclick="inboxSaveTpl()">💾 В шаблоны</span>'
+      : '');
 }
 function _ibFill(text) {
   const t = _ibPeer || {};
   return tplFill(text, {name: t.name, username: t.username});
 }
-function inboxUseTpl(k) {
+async function inboxUseTpl(k) {
   const t = _ibTpl && _ibTpl[k];
+  if (!t) return;
+  const text = _ibFill(t.template && t.template.text);
   const ta = _ibEl('ibReplyText');
-  if (!t || !ta) return;
-  ta.value = _ibFill(t.template && t.template.text);
+  if (!ta) {
+    // Разговор без релея: отвечают из самого Telegram, и единственный путь
+    // от шаблона к человеку — буфер обмена. Молча ничего не делать (как было
+    // до круга 36) — это мёртвый чип.
+    if (await copyToClipboard(text, '📋 Шаблон скопирован')) tplNoteUse(t.id);
+    return;
+  }
+  ta.value = text;
   tplNoteUse(t.id);
   _ibKeepDraft();
   ta.focus();
