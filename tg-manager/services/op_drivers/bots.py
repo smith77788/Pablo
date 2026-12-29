@@ -1691,6 +1691,23 @@ async def _exec_check_bot_geoban(
             "findings": findings[:50], "summary": summary}
 
 
+async def _journal_bot_target(pool, op_id: int, step: int, username: str, status: str,
+                              message: str, acc_id=None) -> None:
+    """Строка журнала по боту (@имя) — вкладки «Цели» и «Исполнители».
+
+    В текст строки токен не попадает никогда: сюда передаются только готовые
+    пояснения без значения токена.
+    """
+    outcome = _outcomes.OK if status == "ok" else _outcomes.classify_message(message)
+    await _w._journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1,$2,$3,$4,$5,$6,$7)",
+        int(op_id), int(step), "@" + str(username).lstrip("@"), status, str(message)[:300],
+        (int(acc_id) if acc_id else None), outcome,
+        log_ctx=f"[bot_journal op={op_id}]", where="bots")
+
+
 async def _exec_connect_discovered_bots(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -1782,6 +1799,11 @@ async def _exec_connect_discovered_bots(
                         timeout=60 + 25 * len(names))
                 except Exception as e:
                     failed.append(f"аккаунт #{acc_id}: {str(e)[:70]}")
+                    for _n in names:
+                        done_n += 1
+                        await _journal_bot_target(
+                            pool, op_id, done_n, _n, "error",
+                            f"BotFather не ответил аккаунту: {str(e)[:120]}", acc_id=acc_id)
                     continue
                 for uname, token in (res.get("tokens") or {}).items():
                     done_n += 1
@@ -1789,6 +1811,8 @@ async def _exec_connect_discovered_bots(
                         info = await bot_api.get_me(_http, token)
                         if not info or not info.get("id"):
                             failed.append(f"@{uname}: токен не принят Telegram")
+                            await _journal_bot_target(pool, op_id, done_n, uname, "error",
+                                                      "токен не принят Telegram", acc_id=acc_id)
                             continue
                         added = await _db.add_bot(
                             pool, token=token, bot_id=int(info["id"]),
@@ -1797,8 +1821,13 @@ async def _exec_connect_discovered_bots(
                             added_by=owner_id)
                         if added == "taken":
                             failed.append(f"@{uname}: бот уже подключён другим владельцем")
+                            await _journal_bot_target(pool, op_id, done_n, uname, "error",
+                                                      "бот уже подключён другим владельцем",
+                                                      acc_id=acc_id)
                             continue
                         connected += 1
+                        await _journal_bot_target(pool, op_id, done_n, uname, "ok",
+                                                  "подключён", acc_id=acc_id)
                         await _w._safe_execute(
                             pool,
                             "UPDATE discovered_bots SET linked_bot_id=$3 "
@@ -1807,9 +1836,15 @@ async def _exec_connect_discovered_bots(
                     except Exception:
                         # Токен в текст ошибки не попадает намеренно.
                         failed.append(f"@{uname}: не удалось подключить")
+                        await _journal_bot_target(pool, op_id, done_n, uname, "error",
+                                                  "не удалось подключить", acc_id=acc_id)
                 for uname, why in (res.get("errors") or {}).items():
                     if uname != "_":
                         failed.append(f"@{uname}: {why}")
+                        done_n += 1
+                        await _journal_bot_target(pool, op_id, done_n, uname, "error",
+                                                  f"токен не получен: {str(why)[:200]}",
+                                                  acc_id=acc_id)
                 await _w._safe_execute(pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
                                     done_n, op_id)
                 await asyncio.sleep(random.uniform(3.0, 6.0))
@@ -2010,6 +2045,11 @@ async def _exec_scan_owned_bots(
                     _w.log.warning("scan_owned_bots: не удалось записать @%s", uname)
             if bots:
                 lines.append(f"✅ {label}: {len(bots)} — " + ", ".join("@" + b for b in bots[:8]))
+            await _w._journal_account_outcome(
+                pool, op_id, idx + 1, acc, ok=not res.get("error"),
+                message=(f"BotFather не ответил: {res['error']}" if res.get("error")
+                         else (f"найдено ботов: {len(bots)}" + (
+                             " — " + ", ".join("@" + b for b in bots[:8]) if bots else ""))))
             await _w._safe_execute(pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
                                 idx + 1, op_id)
             # BotFather не любит частых обращений подряд — разносим аккаунты.
