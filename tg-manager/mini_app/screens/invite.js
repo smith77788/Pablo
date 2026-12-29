@@ -280,7 +280,7 @@ async function openMassInvite() {
   const accsWrapEl = document.getElementById('massInviteAccsWrap');
   if (accsWrapEl) accsWrapEl.innerHTML =
     '<div style="font-size:var(--fs-sm);color:var(--hint)" id="massInviteAccsLoad">Загрузка аккаунтов…</div>';
-  accPickerSearchBox('massInviteAccsWrap', _invLoadAccs);
+  accPickerScoped('massInviteAccsWrap', _invLoadAccs);
   // Аккаунты и история по-прежнему грузятся параллельно: загрузку аккаунтов
   // запускаем, но не ждём — свои ошибки она разбирает сама.
   _invLoadAccs('');
@@ -797,7 +797,14 @@ async function submitMassInvite() {
     }
   }
   const checked = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')].map(c=>parseInt(c.value));
-  if (checked.length) body.account_ids = checked;
+  // Над списком можно выбрать всю экосистему: тогда сервер берёт все её живые
+  // аккаунты (account_select), а отметки ниже не учитываются.
+  const _ecoN = Number(document.getElementById('massInviteAccsWrap')?.dataset.scopeEco)
+    ? accPickerCount('massInviteAccsWrap', checked) : -1;
+  if (_ecoN === null) { errEl.textContent = 'Число аккаунтов экосистемы ещё считается — подождите секунду'; return; }
+  if (_ecoN === 0) { errEl.textContent = 'В выбранной экосистеме нет живых аккаунтов'; return; }
+  if (_ecoN > 0) Object.assign(body, accPickerPayload('massInviteAccsWrap', checked));
+  else if (checked.length) body.account_ids = checked;
   body.pace = document.getElementById('massInvitePace').value;
   const _b = document.getElementById('massInviteBatch').value.trim();
   const _m = document.getElementById('massInviteMax').value.trim();
@@ -866,9 +873,10 @@ async function submitMassInvite() {
   // Без отметок инвайтит ВЕСЬ подходящий флот — его размер знает сервер
   // (INV_ACC_TOTAL), а не чекбоксы на экране: их не больше одной страницы.
   const _allBoxes = document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]');
-  const _accN = checked.length || INV_ACC_TOTAL || _allBoxes.length;
+  const _accN = _ecoN > 0 ? _ecoN : (checked.length || INV_ACC_TOTAL || _allBoxes.length);
   const _accLine = _accN
-    ? '\nАккаунтов-инвайтеров: '+_accN+(checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
+    ? '\nАккаунтов-инвайтеров: '+_accN+(_ecoN > 0 ? ' (все живые аккаунты экосистемы)'
+        : checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
     : '';
   if (!(await askConfirm('Запустить массовый инвайт в «'+group+'»?\nТемп: '+_paceLbl+'.'+_tgtLine+_accLine+_warn+_opWarn+invPrelaunchConfirmLine()+'\n\nСовет: начните с малого лимита на аккаунт, проверьте результат в истории, затем масштабируйте.'))) return;
   const btn = document.getElementById('massInviteBtn');

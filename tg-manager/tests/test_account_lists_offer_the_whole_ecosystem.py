@@ -1,6 +1,7 @@
 """Списки аккаунтов с галочками предлагают всю экосистему (ТЗ 27.05, раздел 05).
 
-Массовое вступление и выход из чатов и разовая рассылка в ЛС брали аккаунты
+Массовое вступление и выход из чатов, разовая рассылка в ЛС и массовый
+инвайт брали аккаунты
 только галочками в списке, который доехал в экран (не больше тысячи строк,
 обычно первые двести). Теперь над списком есть выбор «Все живые аккаунты
 экосистемы», и запуск уходит с account_select: сервер разворачивает его тем же
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PICKER = (ROOT / "mini_app/screens/account_picker.js").read_text(encoding="utf-8")
 PRESENCE = (ROOT / "mini_app/screens/app_presence.js").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app/index.html").read_text(encoding="utf-8")
+INVITE = (ROOT / "mini_app/screens/invite.js").read_text(encoding="utf-8")
 
 
 def _fn(src: str, name: str) -> str:
@@ -86,3 +88,11 @@ def test_the_active_slice_of_an_ecosystem_resolves_through_the_account_list_cond
     assert ids == [3, 4]
     sql, _ = pool.calls[-1]
     assert "ecosystem_members" in sql
+
+
+def test_mass_invite_takes_the_whole_ecosystem_and_says_so_in_the_confirmation():
+    assert "accPickerScoped('massInviteAccsWrap', _invLoadAccs)" in INVITE
+    launch = _fn(INVITE, "submitMassInvite")
+    assert "accPickerPayload('massInviteAccsWrap', checked)" in launch
+    assert "все живые аккаунты экосистемы" in launch
+    assert "accPickerCount('massInviteAccsWrap', checked)" in launch
