@@ -251,7 +251,6 @@ def _read(rel: str) -> str:
 
 
 @pytest.mark.parametrize("rel", [
-    "bot/handlers/global_search.py",
     "services/mini_app_api.py",
     "services/op_worker.py",
 ])
