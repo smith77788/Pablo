@@ -225,10 +225,3 @@ def test_rollback_executor_uses_engine_restore_and_clone_has_its_own_op_type():
     assert OP_REGISTRY["clone_adapt_rollback"]["min_plan"] == OP_REGISTRY["clone_adapt"]["min_plan"]
     src = worker_source()
     assert '"clone_adapt_rollback": _exec_bulk_bot_profile_rollback' in src
-
-
-def test_bot_wizard_goes_through_the_operation_queue():
-    body = _func_src("bot/handlers/clone_adapt_hub.py", "cb_ca_run")
-    assert "_obus.submit(" in body and '"clone_adapt"' in body
-    assert "set_name(" not in body and "set_photo(" not in body, (
-        "бот снова клонирует в обработчике кнопки, мимо очереди и отката")

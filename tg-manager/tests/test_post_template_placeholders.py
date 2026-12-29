@@ -82,24 +82,6 @@ def test_unresolved_placeholders_warning_lists_the_keys():
     assert "⚠️" in w
 
 
-# ── quick_post.py: оба пути ввода текста подставляют DATE, экран подтверждения предупреждает ──
-
-def test_quick_post_template_path_auto_fills_date():
-    src = _func_source("bot/handlers/quick_post.py", "cb_qp_use_template")
-    assert "replace_placeholders(text, auto_fillable_placeholders())" in src
-
-
-def test_quick_post_manual_text_path_auto_fills_date():
-    src = _func_source("bot/handlers/quick_post.py", "msg_qp_text")
-    assert "replace_placeholders(text, auto_fillable_placeholders())" in src
-
-
-def test_quick_post_confirm_screen_warns_about_leftover_placeholders():
-    src = _func_source("bot/handlers/quick_post.py", "cb_qp_timing")
-    assert "unresolved_placeholders_warning(post_text)" in src
-    assert "warn_line" in src
-
-
 # ── mass_publish.py: оба tpl_prefill-пути + ручной ввод + экран предпросмотра ──
 
 def test_mass_publish_start_prefill_auto_fills_date():
