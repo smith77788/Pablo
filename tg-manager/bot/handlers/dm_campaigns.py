@@ -1098,7 +1098,7 @@ async def cb_dm_launch_or_draft(
         mark_handled_error(f"dm_launch insert: {exc}")
         await _edit(
             callback,
-            f"❌ Ошибка создания кампании: <code>{html.escape(str(exc)[:200])}</code>",
+            f"❌ Кампания не создана: {owner_error(exc)}",
             InlineKeyboardBuilder()
             .button(text="◀️ Назад", callback_data=DmCb(action="menu"))
             .as_markup(),
@@ -1158,13 +1158,13 @@ async def cb_dm_launch_or_draft(
                 {"campaign_id": campaign_id},
             )
             await pool.execute(
-                "UPDATE dm_campaigns SET status='running' WHERE id=$1",
+                "UPDATE dm_campaigns SET status='running', started_at=now() WHERE id=$1",
                 campaign_id,
             )
         except Exception as exc:
             await _edit(
                 callback,
-                f"❌ Ошибка постановки кампании в очередь: <code>{html.escape(str(exc)[:200])}</code>",
+                f"❌ Кампания не поставлена в очередь: {owner_error(exc)}",
                 InlineKeyboardBuilder()
                 .button(text="◀️ Назад", callback_data=DmCb(action="menu"))
                 .as_markup(),
