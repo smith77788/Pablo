@@ -348,8 +348,14 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT COUNT(*) FROM dm_campaign_log WHERE campaign_id=$1 "
                 "AND tg_user_id=0 AND username IS NULL", campaign_id):
             legacy_note = LEGACY_LOG_NOTE
+        # Ответили ли вообще: ради ответов рассылку и запускают, а отчёт знал
+        # только судьбу отправки (services/campaign_replies.py). Сбой расчёта
+        # отчёт не роняет — ключа просто нет, и экран о нём молчит.
+        from services import campaign_replies as _cr
+        replies = await _cr.for_campaign(pool, uid, campaign_id)
         return _json_resp({
             "legacy_note": legacy_note,
+            **({"replies": replies} if replies else {}),
             "campaign": dict(row),
             "by_status": by_status,
             "by_account": by_account,

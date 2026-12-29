@@ -1220,6 +1220,10 @@ async function openDmReport(id) {
     </div>`;
     // Кампания, начатая до исправления журнала: часть получателей без id
     // записана без имени — сервер объясняет это словами.
+    // Ответили ли вообще: ради ответов рассылку и запускают. Процент — только
+    // от тех отправок, по которым ответ ВИДЕН: у аккаунта без сбора входящих
+    // мы не знаем, ответили ему или нет, и «нет ответа» было бы враньём.
+    h += _dmrRepliesHtml(d.replies);
     if (d.legacy_note) {
       h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
     }
@@ -1744,4 +1748,18 @@ async function wuSessions(kind, id) {
   } finally {
     delete box.dataset.busy;
   }
+}
+
+function _dmrRepliesHtml(r) {
+  if (!r || !Number(r.sent || 0)) return '';
+  const val = r.share === null || r.share === undefined ? '—' : (r.share + '%');
+  const tone = r.share === null || r.share === undefined ? 'color:var(--hint)'
+    : kpiTone(Number(r.share), 'green');
+  return `<div style="display:flex;gap:10px;padding:0 0 10px">
+      <div class="kpi-card"><div class="kpi-val" style="${tone}">${num(r.replied || 0)}</div>
+        <div class="kpi-lbl">Ответили</div></div>
+      <div class="kpi-card"><div class="kpi-val" style="${tone}">${val}</div>
+        <div class="kpi-lbl">Доля ответов</div></div>
+    </div>
+    <div class="li-sub wrap" style="padding:0 4px 10px">${esc(r.note || '')}</div>`;
 }
