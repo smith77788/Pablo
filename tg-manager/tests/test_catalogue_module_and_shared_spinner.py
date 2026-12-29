@@ -17,6 +17,7 @@ SHARED = (
     "app_bot_people", "presence_avatar", "app_presence", "mailboxes",
     "mp_market", "promises", "resource_activity", "ad_intel",
     "app_mesh_intel", "sales_growth", "integrations", "app_accounts", "geo_os", "infra",
+    "dashboard", "ranking_history", "accounts_list", "account_picker",
 )
 LITERAL = """'<div class="spin-wrap"><div class="spin"></div></div>'"""
 

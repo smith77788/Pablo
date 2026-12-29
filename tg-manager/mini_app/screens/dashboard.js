@@ -480,7 +480,7 @@ function _dashMarkChips() {
 }
 
 async function loadDashboard() {
-  txt('dashKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dashKpi', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/analytics/dashboard');
     const a = d.accounts||{}, o = d.operations_24h||{}, au = d.audience||{}, h = d.health||{};

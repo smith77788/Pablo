@@ -81,7 +81,7 @@ async function pickAccounts(opts) {
     async function _apLoad() {
       if (loading) return;
       loading = true;
-      box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+      box.innerHTML = _spinnerHtml;
       try {
         // Данные берёт ОБЩАЯ дверь пикеров (`accPickerLoad`): она знает про
         // серверный потолок в 200 строк и сама добирает страницы. Свой

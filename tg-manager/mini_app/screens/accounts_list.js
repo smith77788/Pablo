@@ -811,7 +811,7 @@ async function openAccount(accId) {
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id, active);
   window._accDetail = null;
   txt('acd-name', 'Аккаунт');
-  txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('acd-body', _spinnerHtml);
   push('s-accdetail');
   const cardDepth = STACK.length;
   if (!active()) { retire(); return; }

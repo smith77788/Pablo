@@ -72,7 +72,17 @@ def modules(root: str = APP) -> list[str]:
                   for p in glob.glob(os.path.join(root, "screens", "*.js")))
 
 
-def measure(root: str = APP) -> dict[str, int]:
+def measure(root: str | None = None) -> dict[str, int]:
+    # Default is the same build-time representation deployed by Docker, not
+    # a new measurement unit or a lower-fidelity estimate. Explicit roots
+    # remain directly measurable, including the production image smoke probe.
+    if root is None:
+        import tempfile
+        from pathlib import Path
+        from deploy.scripts.miniapp_compact import build
+        with tempfile.TemporaryDirectory(prefix="miniapp-budget-") as target:
+            build(Path(APP), Path(target))
+            return measure(target)
     out = {INDEX: measure_file(INDEX, root)}
     for rel in modules(root):
         out[rel] = measure_file(rel, root)
@@ -145,8 +155,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--shrink-baseline", action="store_true")
     ap.add_argument("--add", metavar="screens/x.js")
+    ap.add_argument("--served-root", help="Measure an already built static directory (read-only)")
     args = ap.parse_args(argv)
-    sizes = measure()
+    if args.served_root and (args.add or args.shrink_baseline):
+        ap.error("--served-root only measures the packaged artifact")
+    sizes = measure(args.served_root)
     budget = load()
     if args.add:
         _save(add_module(args.add, sizes, budget))

@@ -35,7 +35,7 @@ async function rkHistory(id, keyword) {
   RKH_WORD = String(keyword || '');
   RKH_ROWS = [];
   RKH_PAGE = null;
-  _rkhShow('<div class="spin-wrap"><div class="spin"></div></div>');
+  _rkhShow(_spinnerHtml);
   try {
     const d = await api('/api/miniapp/ranking/history/' + RKH_ID
                         + '?limit=' + RKH_PAGE_SIZE + '&offset=0');
@@ -202,8 +202,8 @@ async function openRanking() {
 }
 
 async function loadRanking() {
-  txt('rankingKeywords', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('rankingAlerts', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('rankingKeywords', _spinnerHtml);
+  txt('rankingAlerts', _spinnerHtml);
   // Своим запросом, а не внутри /ranking: раздел листается, и подмешивать
   // его страницы в общую сводку значило бы тянуть всю историю сразу.
   loadRankingSearchEvents();
@@ -332,7 +332,7 @@ async function loadRankingSearchEvents(more) {
   if (!more) { RSE_ROWS = []; RSE_TOTAL = 0; }
   const box = document.getElementById('rankingEvents');
   if (!box) return;
-  if (!RSE_ROWS.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!RSE_ROWS.length) box.innerHTML = _spinnerHtml;
   let d;
   try {
     d = await api('/api/miniapp/ranking/search_events?limit=30&offset=' + RSE_ROWS.length);

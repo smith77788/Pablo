@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INDEX = os.path.join(ROOT, "mini_app", "index.html")
 
 
-def _build_app() -> web.Application:
+def _build_app(project_root=ROOT) -> web.Application:
     """Поднять ровно тот блок отдачи статики, что работает в проде.
 
     Импортировать mini_app_api целиком нельзя (тянет всю платформу), поэтому
@@ -41,7 +41,7 @@ def _build_app() -> web.Application:
     i = src.index("    _static_dir = os.path.join")
     j = src.index('        log.info("Mini App static served')
     block = src[i:j].replace(
-        "os.path.dirname(os.path.dirname(__file__))", repr(ROOT))
+        "os.path.dirname(os.path.dirname(__file__))", repr(str(project_root)))
     ns = {"os": os, "web": web, "log": logging.getLogger("t")}
     app = web.Application()
     exec("def _setup(app):\n" + "\n".join("    " + ln for ln in block.split("\n")), ns)
@@ -317,11 +317,29 @@ def test_accepts_parses_the_header():
     assert not mb.accepts(None)
 
 
-@pytest.mark.asyncio
-async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
-    """Budget the bytes actually offered to gzip clients, with version stamps."""
-    from services import miniapp_gzip
+@pytest.fixture
+async def packaged_client(tmp_path, monkeypatch):
+    # Match Docker's build-time JS overlay; keep the other tests on readable
+    # sources to exercise the unmodified runtime minifier independently.
+    from pathlib import Path
+    import shutil
+    from deploy.scripts.miniapp_compact import build
+    source = Path(ROOT) / "mini_app"
+    packaged = tmp_path / "mini_app"
+    build(source, packaged)
+    for asset in source.iterdir():
+        if asset.is_file() and asset.name != "index.html":
+            shutil.copy2(asset, packaged / asset.name)
+    monkeypatch.setenv("MINIAPP_LAZY", "0")
+    async with TestClient(TestServer(_build_app(tmp_path)), auto_decompress=False) as cli:
+        yield cli, packaged
 
+
+@pytest.mark.asyncio
+async def test_full_page_and_all_screens_fit_existing_wire_budget(packaged_client):
+    """Budget the packaged bytes actually offered to gzip clients, with version stamps."""
+    from services import miniapp_gzip
+    client, packaged = packaged_client
     assert miniapp_gzip.using_native(), "production CI must install libdeflate0"
     headers = {"Accept-Encoding": "gzip"}
     total = 0
@@ -332,9 +350,9 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
         assert "Accept-Encoding" in response.headers["Vary"], path
         wire = await response.read()
         if path.startswith("/miniapp?"):
-            expected = _served(INDEX)
+            expected = _served(packaged / "index.html")
         else:
-            expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
+            expected = _served(packaged / path.removeprefix("/miniapp/"))
         full_html = path.startswith("/miniapp?")
         assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
         total += len(wire)
@@ -343,7 +361,10 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
     # «страницу + все скрипты» наказывал за вынос кода в модули и поднимался
     # десятки раз. Теперь index.html только худеет, у модулей свои потолки,
     # сумма — под потолком слоёв (deploy/scripts/miniapp_layer_budget.py).
-    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load
+    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load, measure
+
+    exact = check(measure(str(packaged)), load())
+    assert not exact, "\n".join(exact)
 
     bad = check(sizes, load(), index_slack=STAMP_SLACK)
     assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)

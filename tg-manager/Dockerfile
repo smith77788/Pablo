@@ -1,4 +1,9 @@
-FROM python:3.12-slim
+# Build-only parser, pinned to the same TypeScript used in CI. The runtime
+# does not ship Node or npm and keeps the original Python serving path.
+FROM mirror.gcr.io/library/node:22-bookworm-slim AS miniapp_node
+RUN npm install --prefix /opt/miniapp-tools --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@5.9.3
+
+FROM python:3.12-slim AS runtime_base
 
 WORKDIR /app
 
@@ -19,3 +24,12 @@ COPY . .
 RUN python -c "from services.miniapp_gzip import using_native; assert using_native()"
 
 CMD ["python", "main.py"]
+
+FROM runtime_base AS miniapp_compiler
+COPY --from=miniapp_node /usr/local/bin/node /usr/local/bin/node
+COPY --from=miniapp_node /opt/miniapp-tools/node_modules/typescript /opt/miniapp-tools/typescript
+RUN INFRAGRAM_TEST_TYPESCRIPT=/opt/miniapp-tools/typescript python deploy/scripts/miniapp_compact.py --out /compiled-miniapp \
+    && python deploy/scripts/miniapp_layer_budget.py --served-root /compiled-miniapp
+
+FROM runtime_base AS runtime
+COPY --from=miniapp_compiler /compiled-miniapp/ /app/mini_app/
