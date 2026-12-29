@@ -90,7 +90,7 @@ def test_экран_показывает_ночь_и_предупреждает_
     assert "c.night === undefined" in js, "о неизвестном времени экран молчит"
     assert "!c.night) return ''" in js, "«день» — шум: владелец и так пишет днём"
     # Палец быстрее глаза: предупреждение на нажатии есть, запрета нет.
-    assert "function dkWrite(nick, night)" in js
+    assert "function dkWrite(nick, night" in js
     assert "У клиента сейчас ночь" in js
     i = js.index("У клиента сейчас ночь")
     assert "return" not in js[i:i + 80], (

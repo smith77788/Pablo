@@ -178,13 +178,14 @@ function _dkMoney(byCur, plain) {
   return parts.map(function (p) { return _dkAmount(p[1]) + ' ' + (plain ? p[0] : esc(p[0])); }).join(' · ');
 }
 
-function _dkControls(name, open, nxt, move, nick, night) {
+function _dkControls(name, open, nxt, move, nick, night, quiet) {
   // Кнопки карточки лежат в один ряд: «Написать» появляется, только когда
   // ник есть, и тогда стрелка «на стадию» не прыгает под неё.
   const acts =
     (_dkNick(nick) ? '<button class="dk-write" aria-label="Написать: ' + esc(name) +
-      (night ? ' (у клиента ночь)' : '') +
-      '" onclick="dkWrite(\'' + escJs(_dkNick(nick)) + '\',' + (night ? 'true' : 'false') + ')">✍️</button>' : '') +
+      (night ? ' (у клиента ночь)' : '') + (quiet ? ' (просил не писать)' : '') +
+      '" onclick="dkWrite(\'' + escJs(_dkNick(nick)) + '\',' + (night ? 'true' : 'false')
+      + ',' + (quiet ? 'true' : 'false') + ')">✍️</button>' : '') +
     (nxt ? '<button class="dk-next" aria-label="На стадию ' + esc(_dkLabel(nxt)) + '" onclick="' + move + '">→</button>' : '');
   return '<button class="dk-open" aria-label="Открыть: ' + esc(name) + '" onclick="' + open + '"></button>' +
     (acts ? '<div class="dk-acts">' + acts + '</div>' : '');
@@ -200,12 +201,14 @@ function _dkNick(raw) {
 
 // Написать клиенту прямо с доски: продавец видит забытую сделку и пишет, не
 // проходя карточку, контакт и поиск в Telegram.
-function dkWrite(nick, night) {
+function dkWrite(nick, night, quiet) {
   const u = _dkNick(nick);
   if (!u) { toast('⚠️ У этого клиента нет ника в Telegram'); return; }
   // Карточка уже сказала про ночь, но палец быстрее глаза: напоминаем и
   // ПРОПУСКАЕМ — запрещать владельцу писать своему клиенту мы не вправе.
   if (night) toast('🌙 У клиента сейчас ночь по его часам');
+  // Отказ — другое дело: человек просил не писать, и об этом говорим громче.
+  if (quiet) toast('🚫 Он просил не писать — рассылки его обходят');
   const url = 'https://t.me/' + u;
   try {
     if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; }
@@ -229,8 +232,8 @@ function _dkCard(c) {
   const wr = _dkNick(c.username);
   return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') +
     ((wr && nxt) ? ' dk-two' : '') + '" id="dk-' + c.contact_id + '">' +
-    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')", wr, !!c.night) +
-    '<div class="dk-name">' + esc(c.name) + _dkNightHtml(c) + '</div>' +
+    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')", wr, !!c.night, !!c.quiet) +
+    '<div class="dk-name">' + esc(c.name) + _dkNightHtml(c) + _dkQuietHtml(c) + '</div>' +
     (sub ? '<div class="dk-sub">' + sub + '</div>' : '') +
     '<div class="dk-val"' + (c.deal_value ? '>' + _dkAmount(c.deal_value) + ' ' + esc(c.currency) : ' hidden>') + '</div>' +
     rem +
@@ -1128,6 +1131,14 @@ async function dkInsights(days) {
 // Пояс знаем по часам его собственных сообщений (services/peer_night.py). Про
 // того, чьё время не набрали, ключа нет вовсе, и мы молчим: выдуманное «у
 // него день» хуже молчания. «День» не показываем — владелец и так пишет днём.
+// Реестр «не писать» обходят рассылки и приглашения, а кнопка «Написать» на
+// карточке о нём не знала: оператор писал руками тому, кто просил этого не
+// делать. Запрета нет — бывает, что человек вернулся сам, — но сказать обязаны.
+function _dkQuietHtml(c) {
+  if (!c || !c.quiet) return '';
+  return ' <span class="dk-night" title="Просил не писать: рассылки его обходят">🚫</span>';
+}
+
 function _dkNightHtml(c) {
   if (!c || c.night === undefined || c.night === null || !c.night) return '';
   return ' <span class="dk-night" title="Время узнали по часам его сообщений">🌙</span>';
