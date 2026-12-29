@@ -363,6 +363,9 @@ async function openInboxThread(i) {
         'id="ibMakeContact" onclick="inboxMakeContact(' + Number(t.peer_user_id) + ')">📇 Завести клиента</button>';
     }
     out += '</div>';
+    // «Не писать» — там, где отказ и приходит. Отметка видна сразу: иначе
+    // оператор отметит второй раз или напишет тому, кто просил не писать.
+    out += _ibOptOutHtml(t.peer_user_id, d.opted_out);
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
     // ждущему, без возврата в список и поиска глазами.
     const nx = inboxNextWaiting(_ibRows, i);
@@ -855,4 +858,42 @@ async function openInboxWith(peerId, name) {
   if (!id) { toast('⚠️ У этого получателя нет номера — переписку не открыть'); return; }
   _ibRows = [{peer_user_id: id, name: name || ''}];
   return openInboxThread(0);
+}
+
+// Реестр «не писать» (services/contact_opt_out) фильтрует ВСЕ будущие
+// кампании, поэтому кнопка говорит это прямо, а не прячет за галочкой.
+function _ibOptOutHtml(pid, on) {
+  const id = Number(pid || 0);
+  if (!id) return '';
+  if (on) {
+    return '<div style="padding:0 16px 16px">'
+      + '<div class="li-sub wrap" style="padding-bottom:6px">🚫 В реестре «не писать»: '
+      + 'рассылки и приглашения его обходят.</div>'
+      + '<button class="btn btn-s" style="width:100%" id="ibOptOut" '
+      + 'onclick="inboxOptOut(' + id + ',false)">↩️ Вернуть в рассылки</button></div>';
+  }
+  return '<div style="padding:0 16px 16px">'
+    + '<button class="btn btn-s" style="width:100%" id="ibOptOut" '
+    + 'onclick="inboxOptOut(' + id + ',true)">🚫 Больше не писать</button></div>';
+}
+
+async function inboxOptOut(pid, on) {
+  if (on && !await askConfirm('Больше не писать этому человеку?\n\n'
+      + 'Он выпадет из всех будущих рассылок и приглашений. Отменить можно тем же тапом.')) return;
+  const btn = document.getElementById('ibOptOut');
+  if (btn) { btn.disabled = true; btn.textContent = on ? '⏳ Записываю…' : '⏳ Возвращаю…'; }
+  try {
+    await api('/api/miniapp/inbox/' + Number(pid) + '/opt_out',
+      {method: 'POST', body: JSON.stringify({on: !!on})});
+    toast(on ? '🚫 Записан в реестр «не писать»' : '↩️ Вернули в рассылки');
+    refreshInboxThread();
+  } catch (e) {
+    // Кнопка возвращается в рабочее состояние: один сбой сети не должен
+    // превращать отказ в тупик до перезахода.
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = on ? '🚫 Больше не писать' : '↩️ Вернуть в рассылки';
+    }
+    toast('⚠️ ' + errRu(e));
+  }
 }
