@@ -1065,3 +1065,19 @@ function renderChLoadMore() {
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
 }
+
+// ── Время получателей ───────────────────────────────────────────
+
+function funTimeNote() {
+  // Чьё время мы знаем по его же сообщениям (services/subscriber_hours).
+  // Молчать о неизвестных нельзя: владелец решил бы, что ночью не пишем
+  // никому, а им шлём по языку клиента — для Владивостока это промах на 7 ч.
+  const h = FUN_HOURS;
+  if (!h || !h.seen) return '';
+  const known = Number(h.known||0), seen = Number(h.seen||0);
+  const unknown = Math.max(0, seen - known);
+  if (!known) return `<div class="hint" style="margin:0 0 8px">🕰 Время получателей пока набирается: пишем по языку клиента. Нужно около дюжины сообщений от человека.</div>`;
+  return `<div class="hint" style="margin:0 0 8px">🕰 Пишем по времени получателя: узнали у ${num(known)} из ${num(seen)}`
+    + (unknown ? ` · остальным ${num(unknown)} — по языку клиента, пока не написали достаточно` : '')
+    + `</div>`;
+}
