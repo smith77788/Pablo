@@ -84,3 +84,14 @@ def test_владельцу_сказано_про_тех_чьё_время_не�
     # означало бы обращение к ней до загрузки модуля.
     assert "dataset.timeHook" in js
     assert "_bsel.addEventListener('change', () => updateBcastTime())" in js
+
+
+def test_счётчик_запросов_не_лежит_на_самой_функции():
+    """`updateBcastTime._t` — ссылка-значение, и нарезка держала бы функцию
+    в странице первого открытия: семьсот байт за место хранения числа."""
+    js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
+    code = "\n".join(ln for ln in js.split("\n") if not ln.strip().startswith("//"))
+    assert "updateBcastTime._t" not in code
+    assert "let _BCAST_TIME_N = 0;" in js
+    # Устаревший ответ по-прежнему отбрасывается: бота могли сменить.
+    assert "token !== _BCAST_TIME_N" in js
