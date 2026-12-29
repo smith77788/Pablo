@@ -103,11 +103,12 @@ def test_исполнитель_сценариев_спрашивает_пояс
 
 def test_владельцу_честно_сказано_про_неизвестных():
     html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
-    assert "function funTimeNote()" in html
-    assert "по языку клиента" in html, (
-        "обещание «пишем по времени получателя» без оговорки — неправда")
-    assert "funTimeNote() + FUN_ROWS.map(" in html
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
+    # Текст живёт в модуле: монолит index.html только худеет.
+    assert "function funTimeNote()" in js
+    assert "по языку клиента" in js, (
+        "обещание «пишем по времени получателя» без оговорки — неправда")
+    assert "_funTimeNote() + FUN_ROWS.map(" in html
     assert "FUN_HOURS = fd.recipient_time||null" in js
     api = (ROOT / "services" / "mini_app_funnels.py").read_text("utf-8")
     assert '"recipient_time": hours' in api

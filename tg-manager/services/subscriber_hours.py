@@ -162,3 +162,68 @@ async def coverage_for_owner(pool, uid: int) -> dict:
         return {"known": 0, "seen": 0, "unknown": 0}
     known, seen = int(row["known"] or 0), int(row["seen"] or 0)
     return {"known": known, "seen": seen, "unknown": max(0, seen - known)}
+
+
+# ── Когда у аудитории утро ──────────────────────────────────────────────────
+# Дневное окно: в него рассылка попадает, из него — будит или теряется в ночи.
+DAY_FROM, DAY_TO = 9, 21
+
+_AUDIENCE_SQL = """
+SELECT user_id, sum(n) AS total, count(*) AS hours
+  FROM bot_user_hours WHERE bot_id = $1 GROUP BY user_id
+"""
+
+
+async def audience_offsets(pool, bot_id: int) -> list[int]:
+    """Смещения тех подписчиков бота, чьё время мы уже знаем."""
+    try:
+        rows = await pool.fetch(_AUDIENCE_SQL, int(bot_id))
+    except Exception:
+        log.warning("subscriber_hours: аудитория не прочитана", exc_info=True)
+        return []
+    out: list[int] = []
+    for r in rows:
+        if int(r["total"]) < MIN_MESSAGES or int(r["hours"]) < MIN_DISTINCT_HOURS:
+            continue
+        hist = await _hist_of(pool, bot_id, int(r["user_id"]))
+        off = offset_from_hours(hist)
+        if off is not None:
+            out.append(off)
+    return out
+
+
+async def _hist_of(pool, bot_id: int, user_id: int) -> dict[int, int]:
+    rows = await pool.fetch(
+        "SELECT hour, n FROM bot_user_hours WHERE bot_id=$1 AND user_id=$2",
+        int(bot_id), int(user_id))
+    return {int(r["hour"]): int(r["n"]) for r in rows}
+
+
+def awake_count(utc_hour: int, offsets, day=(DAY_FROM, DAY_TO)) -> int:
+    """Сколько из них в этот час UTC бодрствует (день по их часам). ЧИСТАЯ."""
+    lo, hi = int(day[0]) % 24, int(day[1]) % 24
+    n = 0
+    for off in offsets or ():
+        h = (int(utc_hour) + int(off)) % 24
+        if (lo <= h < hi) if lo < hi else (h >= lo or h < hi):
+            n += 1
+    return n
+
+
+def best_delay_hours(now_utc_hour: int, offsets, day=(DAY_FROM, DAY_TO)) -> tuple[int, int, int]:
+    """(через сколько часов, скольких застанем, сколько всего). ЧИСТАЯ.
+
+    Перебираем ближайшие сутки по часам и берём час, когда бодрствует больше
+    всего людей. При равенстве — РАНЬШЕ: ждать лишние десять часов ради того
+    же охвата владелец не просил. Ноль значит «сейчас и есть лучшее время».
+    """
+    offsets = list(offsets or ())
+    total = len(offsets)
+    if not total:
+        return 0, 0, 0
+    best_delay, best_n = 0, awake_count(now_utc_hour, offsets, day)
+    for delay in range(1, 24):
+        n = awake_count((int(now_utc_hour) + delay) % 24, offsets, day)
+        if n > best_n:
+            best_delay, best_n = delay, n
+    return best_delay, best_n, total

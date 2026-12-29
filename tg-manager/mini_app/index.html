@@ -9427,12 +9427,14 @@ textarea.ff-control{resize:vertical}
       <label>Когда отправить</label>
       <select id="bcastSchedule">
         <option value="0">Сейчас</option>
+        <option value="" id="bcastBestOpt" hidden></option>
         <option value="60">Через 1 час</option>
         <option value="180">Через 3 часа</option>
         <option value="360">Через 6 часов</option>
         <option value="720">Через 12 часов</option>
         <option value="1440">Через 24 часа</option>
       </select>
+      <div class="field-note" id="bcastTimeNote"></div>
     </div>
     <div class="field-err" id="bcastErr"></div>
     <button class="btn btn-p" data-main id="bcastBtn" onclick="sendBcast()" style="width:100%">📢 Отправить</button>
@@ -14045,25 +14047,16 @@ function renderCmps(items) {
   }).join('');
 }
 
-function funTimeNote() {
-  // Чьё время мы знаем по его же сообщениям (services/subscriber_hours).
-  // Молчать о неизвестных нельзя: владелец решил бы, что ночью не пишем
-  // никому, а им шлём по языку клиента — для Владивостока это промах на 7 ч.
-  const h = FUN_HOURS;
-  if (!h || !h.seen) return '';
-  const known = Number(h.known||0), seen = Number(h.seen||0);
-  const unknown = Math.max(0, seen - known);
-  if (!known) return `<div class="hint" style="margin:0 0 8px">🕰 Время получателей пока набирается: пишем по языку клиента. Нужно около дюжины сообщений от человека.</div>`;
-  return `<div class="hint" style="margin:0 0 8px">🕰 Пишем по времени получателя: узнали у ${num(known)} из ${num(seen)}`
-    + (unknown ? ` · остальным ${num(unknown)} — по языку клиента, пока не написали достаточно` : '')
-    + `</div>`;
+// Текст живёт в модуле screens/app_channels.js; до его загрузки — пусто.
+function _funTimeNote() {
+  return (typeof funTimeNote === 'function') ? funTimeNote() : '';
 }
 
 function renderFuns() {
   const el = document.getElementById('funList');
   if (!el) return;
-  if (!FUN_ROWS.length) { el.innerHTML=funTimeNote()+empty('🔄','Нет воронок'); return; }
-  el.innerHTML = funTimeNote() + FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
+  if (!FUN_ROWS.length) { el.innerHTML=_funTimeNote()+empty('🔄','Нет воронок'); return; }
+  el.innerHTML = _funTimeNote() + FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
     <div class="ava ava-orange">🔄</div>
     <div class="li-body">
       <div class="li-name">${esc(f.name||'Воронка')}</div>
@@ -14143,6 +14136,11 @@ function buildCmpPresets() {
 }
 
 document.getElementById('bcastBot').addEventListener('change', updateBcastRecip);
+// Подсказка о времени аудитории живёт в модуле screens/app_channels.js:
+// монолит index.html только худеет, новый код выносится в модуль.
+document.getElementById('bcastBot').addEventListener('change', function(){
+  if (typeof updateBcastTime === 'function') updateBcastTime();
+});
 
 // ── Operations ─────────────────────────────────────────
 let OPS_FILTER = null;
