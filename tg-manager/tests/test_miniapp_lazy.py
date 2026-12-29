@@ -582,7 +582,10 @@ def test_first_open_budget(real):
     # соответственно): ссылка-значение на функцию монолита и упоминание
     # загрузочного селектора пришпиливают код туда же. Замер: 209 819 байт до
     # улучшения, 209 930 после. Потолок 206 КБ = 210 944, запас 1 014 байт.
-    assert total < 206 * 1024, f"первое открытие {total // 1024} КБ — больше бюджета 206 КБ"
+    # 30.12.2026: historical dashboard moved to its domain module; its metrics
+    # table is lazy too. Exact control 210032 -> 209857 bytes. Restore the
+    # owner-selected 205 KiB ceiling rather than grow the bootstrap again.
+    assert total <= 205 * 1024, f"первое открытие {total} Б — больше бюджета 205 КиБ"
 
 
 # ── Сервер ────────────────────────────────────────────────────────────────
