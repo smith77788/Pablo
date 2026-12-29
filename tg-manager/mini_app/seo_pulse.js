@@ -71,7 +71,7 @@ function render(s, botId, d) {
   };
 }
 
-export async function openSeoPulse(botId) {
+export default async function openSeoPulse(botId) {
   const s = sheet('📈 SEO-пульс бота');
   s.body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {

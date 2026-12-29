@@ -175,7 +175,7 @@ def test_without_starter_nothing_is_checked(monkeypatch):
 
 def test_the_bot_card_opens_the_pulse():
     src = (APP / "screens" / "bot_detail.js").read_text(encoding="utf-8")
-    assert "botSeoPulse(${bid})" in src and "/miniapp/seo_pulse.js" in src
+    assert "m.default(${bid})" in src and "/miniapp/seo_pulse.js" in src
     mod = (APP / "seo_pulse.js").read_text(encoding="utf-8")
-    assert "export async function openSeoPulse" in mod
+    assert "export default async function openSeoPulse" in mod
     assert "/api/miniapp/seo/history?type=bot" in mod and "/check" in mod

@@ -217,7 +217,7 @@ function buildBotDetail(d) {
       {ico:'🔥',lbl:'Активность',     fn:`openEngagement(${bid})`},
       {ico:'💬',lbl:'Что пишут',      fn:`openBotWords(${bid})`},
       {ico:'🔍',lbl:'Позиции',        fn:`openRanking()`},
-      {ico:'📈',lbl:'SEO-пульс',      requiresActive:true, fn:`botSeoPulse(${bid})`},
+      {ico:'📈',lbl:'SEO-пульс',      requiresActive:true, fn:`import('/miniapp/seo_pulse.js').then(m=>m.default(${bid}))`},
       {ico:'🧬',lbl:'ДНК аудит.',     fn:`openAudienceDna()`},
       {ico:'🧠',lbl:'ИИ Память',      fn:`openAiMemory()`},
     ]},
@@ -1227,12 +1227,6 @@ function botStatsCopy() {
     toast('⚠️ Статистика ещё не загружена'); return;
   }
   copyToClipboard(botStatsText(d, BSTATS_BOT_NAME), '📋 Сводка статистики скопирована');
-}
-
-// SEO-пульс бота: проверка как «🔍 SEO» в боте и история с тем, что изменилось.
-async function botSeoPulse(botId) {
-  try { (await import('/miniapp/seo_pulse.js')).openSeoPulse(botId); }
-  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть SEO-пульс')); }
 }
 
 // Применить рекомендацию по переоптимизации бота (имя/краткое описание) в один клик
