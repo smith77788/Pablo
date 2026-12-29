@@ -3570,6 +3570,69 @@
    "title": "Имя, компания, @ник или сделка",
    "depth": 2
   },
+  "control:dlF": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "select",
+   "depth": 1
+  },
+  "control:dlFieldName": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "input",
+   "depth": 1
+  },
+  "control:dlFile": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "input:file",
+   "depth": 1
+  },
+  "control:dlFind": {
+   "kind": "control",
+   "where": "js:data",
+   "control": "input:search",
+   "title": "Поиск по значениям",
+   "depth": 0
+  },
+  "control:dlFind@js:openDocLab": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "input:search",
+   "title": "Поиск по значениям",
+   "depth": 1
+  },
+  "control:dlFmt": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "select",
+   "depth": 1
+  },
+  "control:dlGoal": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "textarea",
+   "title": "Название, цена, количество, сумма и дата поставки",
+   "depth": 1
+  },
+  "control:dlHints": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "input",
+   "depth": 1
+  },
+  "control:dlHow": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "select",
+   "depth": 1
+  },
+  "control:dlMap": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "textarea",
+   "depth": 1
+  },
   "control:dlName": {
    "kind": "control",
    "where": "dlMbg",
@@ -3577,12 +3640,43 @@
    "title": "Напр: Реклама ВК",
    "depth": 0
   },
+  "control:dlOrigin": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "select",
+   "depth": 1
+  },
   "control:dlParam": {
    "kind": "control",
    "where": "dlMbg",
    "control": "input:text",
    "title": "vk_ad_june",
    "depth": 0
+  },
+  "control:dlRule": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "select",
+   "depth": 1
+  },
+  "control:dlText": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "textarea",
+   "title": "Вставьте таблицу или публикации",
+   "depth": 1
+  },
+  "control:dlType": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "select",
+   "depth": 1
+  },
+  "control:dlVal": {
+   "kind": "control",
+   "where": "js:openDocLab",
+   "control": "input",
+   "depth": 1
   },
   "control:ec-bot": {
    "kind": "control",
@@ -10597,6 +10691,7 @@
     "s-parser"
    ],
    "api": [
+    "/api/miniapp/doclab",
     "/api/miniapp/parser/runs"
    ]
   },
