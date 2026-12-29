@@ -28,8 +28,10 @@ CMD ["python", "main.py"]
 FROM runtime_base AS miniapp_compiler
 COPY --from=miniapp_node /usr/local/bin/node /usr/local/bin/node
 COPY --from=miniapp_node /opt/miniapp-tools/node_modules/typescript /opt/miniapp-tools/typescript
+RUN pip install --no-cache-dir --only-binary=:all: zopfli==0.2.3.post1
 RUN INFRAGRAM_TEST_TYPESCRIPT=/opt/miniapp-tools/typescript python deploy/scripts/miniapp_compact.py --out /compiled-miniapp \
     && python deploy/scripts/miniapp_layer_budget.py --served-root /compiled-miniapp
 
 FROM runtime_base AS runtime
 COPY --from=miniapp_compiler /compiled-miniapp/ /app/mini_app/
+COPY --from=miniapp_compiler /compiled-miniapp-packed/ /app/mini_app-packed/

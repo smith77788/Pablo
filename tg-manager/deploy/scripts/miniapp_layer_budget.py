@@ -64,7 +64,7 @@ def measure_file(rel: str, root: str = APP) -> int:
         src = f.read()
     if rel == INDEX:
         return len(miniapp_gzip.compress(mm.minify_html(src).encode(), full_html=True))
-    return len(miniapp_gzip.compress(mm.strip_js(src).encode(), static_js=True))
+    return len(miniapp_gzip.static_asset(os.path.join(root, rel), mm.strip_js(src).encode()))
 
 
 def modules(root: str = APP) -> list[str]:
@@ -81,8 +81,9 @@ def measure(root: str | None = None) -> dict[str, int]:
         from pathlib import Path
         from deploy.scripts.miniapp_compact import build
         with tempfile.TemporaryDirectory(prefix="miniapp-budget-") as target:
-            build(Path(APP), Path(target))
-            return measure(target)
+            artifact = Path(target) / 'mini_app'
+            build(Path(APP), artifact)
+            return measure(str(artifact))
     out = {INDEX: measure_file(INDEX, root)}
     for rel in modules(root):
         out[rel] = measure_file(rel, root)

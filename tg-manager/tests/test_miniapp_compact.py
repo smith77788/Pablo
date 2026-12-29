@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from deploy.scripts import miniapp_compact as compiler
 from deploy.scripts import miniapp_layer_budget as budget
 from services import miniapp_gzip as gz, miniapp_lazy as lazy, miniapp_minify as mm
@@ -73,6 +75,31 @@ def test_compaction_never_creates_legacy_html_comments_or_script_end_tags():
             assert subprocess.check_output(['node', '-e', v], text=True) == expected
     assert compiler._node([('annex-b', cases[0][1],
                            'let y=2;let x=0<!--y;console.log(y,x);')], 'verify') == ['annex-b']
+
+
+def test_layer_measure_cleans_its_sibling_sidecar_directory(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    (source / 'screens').mkdir(parents=True)
+    (source / 'index.html').write_text('<script>const ready=true;</script>')
+    (source / 'screens' / 'x.js').write_text('const value = true;')
+    monkeypatch.setattr(budget, 'APP', str(source))
+    original = compiler.build
+    built = []
+    def record(root, out):
+        original(root, out)
+        packed = out.with_name(out.name + '-packed')
+        assert packed.is_dir()
+        built.extend([out, packed])
+    monkeypatch.setattr(compiler, 'build', record)
+    assert 'screens/x.js' in budget.measure()
+    assert built and not any(p.exists() for p in built)
+
+
+def test_compiler_rejects_sidecar_directory_overlapping_source(tmp_path):
+    source = tmp_path / 'out-packed'
+    source.mkdir()
+    with pytest.raises(ValueError, match='separate non-symlink'):
+        compiler.build(source, tmp_path / 'out')
 
 
 def _first_open(sp, root):

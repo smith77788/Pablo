@@ -42,6 +42,10 @@ def build(root: Path, out: Path) -> None:
     root, out = root.resolve(), out.resolve()
     if root == out or root in out.parents:
         raise ValueError('Compact assets must be built outside the source directory')
+    packed_root = out.with_name(out.name + '-packed')
+    if (packed_root.resolve() != packed_root or packed_root == root or
+            root in packed_root.parents):
+        raise ValueError('Packed assets must use a separate non-symlink build directory')
     files = sorted((root / 'screens').glob('*.js'))
     html = (root / 'index.html').read_text(encoding='utf-8')
     pairs = [(f'screens/{p.name}', p.read_text(encoding='utf-8')) for p in files]
@@ -71,8 +75,27 @@ def build(root: Path, out: Path) -> None:
     if bad := _node(verify, 'verify'):
         raise RuntimeError(f'Compact output changed JS syntax: {bad}')
     (out / 'screens').mkdir(parents=True, exist_ok=True)
+    # Strong gzip runs during image construction, not on a user's cold
+    # request. Store only smaller complete streams and verify their payload.
+    import gzip
+    from importlib.metadata import version
+    import zopfli.gzip
+    if version('zopfli') != '0.2.3.post1':
+        raise RuntimeError('Expected build-only Zopfli 0.2.3.post1')
+    (packed_root / 'screens').mkdir(parents=True, exist_ok=True)
     for name,value in selected.items():
-        (out / name).write_text(value, encoding='utf-8')
+        target = out / name
+        target.write_text(value, encoding='utf-8')
+        data = mm.strip_js(value).encode()
+        candidate = zopfli.gzip.compress(data, numiterations=5)
+        if gzip.decompress(candidate) != data:
+            raise RuntimeError(f'Gzip payload differs: {name}')
+        sidecar = packed_root / (name + '.gz')
+        native = gz.compress(data, static_js=True)
+        if len(candidate) < min(len(data), len(native)):
+            sidecar.write_bytes(candidate)
+        elif sidecar.exists():
+            sidecar.unlink()
     (out / 'index.html').write_text(final_html, encoding='utf-8')
 
 

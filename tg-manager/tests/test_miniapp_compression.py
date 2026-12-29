@@ -347,6 +347,7 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(packaged_clien
     headers = {"Accept-Encoding": "gzip"}
     total = 0
     sizes: dict[str, int] = {}
+    optimized = 0
     for path in ["/miniapp?full=1"] + ["/miniapp/" + rel for rel in _assets() if rel.endswith(".js")]:
         response = await client.get(path, headers=headers)
         assert response.status == 200 and response.headers["Content-Encoding"] == "gzip", path
@@ -357,7 +358,15 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(packaged_clien
         else:
             expected = _served(packaged / path.removeprefix("/miniapp/"))
         full_html = path.startswith("/miniapp?")
-        assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
+        native = miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html)
+        sidecar = packaged.with_name(packaged.name + "-packed") / (path.removeprefix("/miniapp/") + ".gz")
+        if not full_html and sidecar.is_file():
+            assert wire == sidecar.read_bytes(), path
+            assert gzip.decompress(wire) == expected, path
+            assert len(wire) < len(native), path
+            optimized += 1
+        else:
+            assert wire == native, path
         total += len(wire)
         sizes["index.html" if full_html else path.removeprefix("/miniapp/")] = len(wire)
     # Бюджет по слоям (решение владельца 16.12.2026): прежний один потолок на
@@ -372,6 +381,63 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(packaged_clien
     bad = check(sizes, load(), index_slack=STAMP_SLACK)
     assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
     assert total == sum(sizes.values())
+    assert optimized > 0, "packaged gzip routes did not use any precompressed screens"
+    example = next((packaged.with_name(packaged.name + "-packed") / "screens").glob("*.js.gz"))
+    response = await client.get("/miniapp/screens/" + example.name, headers=headers)
+    assert response.status == 404, "sidecars must never be raw public assets"
+
+
+def test_precompressed_static_asset_checks_exact_payload_and_bounds(tmp_path):
+    from services import miniapp_gzip as mgz
+    src = tmp_path / "mini_app" / "screens" / "x.js"
+    data = b"const x = 1;" * 300
+    native = mgz.compress(data, static_js=True)
+    sidecar = tmp_path / "mini_app-packed" / "screens" / "x.js.gz"
+    sidecar.parent.mkdir(parents=True)
+    packed = gzip.compress(data, mtime=0)
+    sidecar.write_bytes(packed)
+    assert mgz.static_asset(str(src), data) == packed
+    for bad in (gzip.compress(b"another version"), packed[:-1],
+                packed + packed, gzip.compress(data * 20), b"not gzip"):
+        sidecar.write_bytes(bad)
+        assert mgz.static_asset(str(src), data) == native
+    sidecar.unlink()
+    assert mgz.static_asset(str(src), data) == native
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_precompressed_sibling_cannot_bypass_encoding_or_version(tmp_path, monkeypatch, stale):
+    from services import miniapp_gzip as mgz
+    root = tmp_path / "mini_app"
+    src = root / "screens" / "sample.js"
+    src.parent.mkdir(parents=True)
+    raw = b"const x = 2;" * 300
+    src.write_bytes(raw)
+    (root / "index.html").write_text('<script src="screens/sample.js"></script>')
+    data = _served(src)
+    hidden = tmp_path / "mini_app-packed" / "screens" / "sample.js.gz"
+    hidden.parent.mkdir(parents=True)
+    packed = gzip.compress(b"const x=1;" * 300 if stale else data, mtime=0)
+    hidden.write_bytes(packed)
+    monkeypatch.setenv("MINIAPP_LAZY", "0")
+    async with TestClient(TestServer(_build_app(tmp_path)), auto_decompress=False) as cli:
+        uri = "/miniapp/screens/sample.js"
+        for ae in ("identity", "gzip;q=0"):
+            r = await cli.get(uri, headers={"Accept-Encoding": ae})
+            assert r.status == 200 and "Content-Encoding" not in r.headers
+            assert await r.read() == raw
+        r = await cli.get(uri, headers={"Accept-Encoding": "gzip"})
+        assert r.status == 200 and r.headers["Content-Encoding"] == "gzip"
+        body = await r.read()
+        assert gzip.decompress(body) == data
+        assert body == (mgz.compress(data, static_js=True) if stale else packed)
+        etag = r.headers["ETag"]
+        r = await cli.get(uri, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+        assert r.status == 304 and not await r.read()
+        for suffix in ("/miniapp/screens/sample.js.gz", "/miniapp/../mini_app-packed/screens/sample.js.gz"):
+            r = await cli.get(suffix, headers={"Accept-Encoding": "identity"})
+            assert r.status == 404
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():

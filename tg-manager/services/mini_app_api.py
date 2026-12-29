@@ -13874,9 +13874,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 def _minify_and_gzip() -> bytes:
                     with open(full, "rb") as _f:
                         _src = _f.read().decode("utf-8")
-                    return _mgz.compress(
-                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
-                        static_js=full.endswith(".js"),
+                    return _mgz.static_asset(
+                        full, _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
                     )
                 # В потоке, как и страница: девяносто скриптов экранов при
                 # первом открытии после выкладки — ещё ~0,4 с CPU подряд.

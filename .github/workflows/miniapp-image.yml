@@ -8,6 +8,7 @@ on:
       - "tg-manager/Dockerfile"
       - "tg-manager/.dockerignore"
       - "tg-manager/requirements.txt"
+      - "tg-manager/requirements-dev.txt"
       - "tg-manager/services/mini_app_api.py"
       - "tg-manager/services/miniapp_*.py"
       - "tg-manager/deploy/scripts/miniapp_compact.*"

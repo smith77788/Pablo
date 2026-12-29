@@ -14,3 +14,6 @@ ruff==0.17.3
 
 # Проверка событий по закреплённой схеме AG-UI.
 jsonschema==4.26.0
+
+# Build-only precompression for the exact static Mini App artifacts.
+zopfli==0.2.3.post1
