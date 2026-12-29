@@ -250,10 +250,10 @@ async function apHostAdd(btn) {
   }
 }
 
-/* spaAbout, не apAbout: тот id занят полем «Bio / О себе» в окне профиля */
-/* аккаунта, и при обоих в разметке getElementById отдавал ЧУЖОЕ поле — */
-/* мастер автопилота читал bio аккаунта вместо того, что ввели здесь. */
-/* Нашлось обходом вёрстки (ДВА УЗЛА С ОДНИМ id). */
+// spaAbout, не apAbout: тот id занят полем «Bio / О себе» в окне профиля
+// аккаунта, и при обоих в разметке getElementById отдавал ЧУЖОЕ поле —
+// мастер автопилота читал bio аккаунта вместо того, что ввели здесь.
+// Нашлось обходом вёрстки (ДВА УЗЛА С ОДНИМ id).
 function _apAgentForm(d) {
   if ((d.agent_hosts || {}).free === false) return _apHosts(d);
   const opt = (d.agent_purposes || []).map(p => `<label class="chk-row">

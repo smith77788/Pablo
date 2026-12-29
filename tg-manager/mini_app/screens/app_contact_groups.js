@@ -835,8 +835,8 @@ function _cloudBytes(n) {
   return (n / 1024 / 1024 / 1024).toFixed(2).replace('.',',') + ' ГБ';
 }
 
-/* Обёртка уже держит боковой отступ 16px, а .sec добавляет свой: */
-/* заголовок секции уезжал вправо на 32px, вдвое дальше остального. */
+// Обёртка уже держит боковой отступ 16px, а .sec добавляет свой:
+// заголовок секции уезжал вправо на 32px, вдвое дальше остального.
 async function openCloud() {
   const same = STACK.at(-1) === 's-cloud';
   const token = TK, previous = same && cloudView?.token === TK ? cloudView.draft?.() : '';
