@@ -38,7 +38,11 @@ _WHY = "проверка образа при сборке, config.py там не
 HOME = Path(os.getenv("INFRAGRAM_STT_HOME", "/opt/infragram-stt"))  # quality-gate: allow-env — см. _WHY
 LANGS = os.getenv("INFRAGRAM_STT_LANGS", "ru,uk,en")  # quality-gate: allow-env — см. _WHY
 MODEL_FILES = ("asr.tzf", "silero_vad.onnx", "tinylid.bin")
-DECODER = Path(__file__).with_name("stt_decode.py")
+# Декодер запускается отдельным процессом по пути файла (python -I), импорт здесь
+# только связывает модули: сам stt_decode при импорте ничего не делает.
+from services import stt_decode as _decoder  # noqa: E402
+
+DECODER = Path(_decoder.__file__)
 MAX_SECONDS = 600
 MAX_BYTES = 20 * 1024 * 1024
 THREADS = 2
