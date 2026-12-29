@@ -61,8 +61,24 @@ async def save(pool, owner_id: int, kind: str, row_id: int, reason: str) -> bool
     return got is not None
 
 
+async def save_for_contact(pool, owner_id: int, contact_id: str, reason: str) -> bool:
+    """То же для карточки воронки, когда под рукой контакт, а не id строки.
+
+    Экран карточки знает контакт, а не внутренний id `contact_crm`: искать его
+    отдельным запросом значило бы два похода в базу ради одной записи.
+    """
+    text = normalize(reason)
+    if not text:
+        return False
+    got = await pool.fetchval(
+        "UPDATE contact_crm SET lost_reason = $3 "
+        " WHERE contact_id = $1::uuid AND owner_id = $2 AND stage = 'lost' RETURNING id",
+        str(contact_id), int(owner_id), text)
+    return got is not None
+
+
 _BREAKDOWN_SQL = """
-WITH both AS (
+WITH closed AS (
     SELECT COALESCE(NULLIF(BTRIM(lost_reason), ''), '') AS reason
       FROM crm_deals
      WHERE owner_id = $1 AND stage = 'lost'
@@ -73,7 +89,7 @@ WITH both AS (
      WHERE owner_id = $1 AND stage = 'lost'
        AND updated_at > NOW() - ($2 || ' days')::interval
 )
-SELECT reason, COUNT(*) AS n FROM both GROUP BY reason ORDER BY n DESC, reason
+SELECT reason, COUNT(*) AS n FROM closed GROUP BY reason ORDER BY n DESC, reason
 """
 
 
