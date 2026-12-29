@@ -97,6 +97,14 @@ class GitHub:
                 break
         return out
 
+    async def recent_closed(self, prefix: str, limit: int = 40) -> list[dict]:
+        """Недавно закрытые и влитые PR из веток с префиксом (свои прошлые задачи)."""
+        data = await self._req("GET", "/pulls?state=closed&sort=updated&direction=desc&per_page=100")
+        out = [{"number": p["number"], "title": p.get("title") or "",
+                "merged": bool(p.get("merged_at"))}
+               for p in data or [] if ((p.get("head") or {}).get("ref") or "").startswith(prefix)]
+        return out[:limit]
+
     async def check_runs(self, sha: str) -> list[dict]:
         data = await self._req("GET", f"/commits/{sha}/check-runs?per_page=100")
         return [{"id": c.get("id"), "name": c.get("name") or "", "status": c.get("status") or "",

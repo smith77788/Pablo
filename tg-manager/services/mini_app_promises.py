@@ -269,6 +269,52 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Обещание не найдено", 404)
         return _json_resp({"ok": True, "status": status})
 
+    async def promise_defer(request):
+        """Перенести срок обещания: оно осталось обещанием, сдвинулся срок.
+
+        Были только «Сделано» и «Снять»: сорванный на день срок владелец
+        закрывал ложным «сделано» или снимал обещание вовсе. И то и другое
+        врёт о том, что он обещал клиенту.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Требуется вход в Infragram", 401)
+        try:
+            pid = int(request.match_info.get("promise_id") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            return _err("Неверное обещание", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        import datetime as _dt
+
+        raw = (body or {}).get("due_at")
+        try:
+            due = _dt.datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return _err("Некорректный срок", 400)
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=_dt.timezone.utc)
+        now = _dt.datetime.now(_dt.timezone.utc)
+        if due <= now:
+            return _err("Этот срок уже прошёл: выберите будущее время", 400)
+        if due > now + _dt.timedelta(days=crm_promises.MAX_DEFER_DAYS):
+            return _err(
+                f"Дальше {crm_promises.MAX_DEFER_DAYS} дней переносить незачем", 400)
+        try:
+            ok = await crm_promises.defer(pool, int(uid), pid, due)
+        except Exception:
+            log.exception("promise_defer uid=%s id=%s", uid, pid)
+            return _err("Не удалось перенести срок обещания.", 500)
+        if not ok:
+            # Закрытое, чужое и несуществующее отвечают одинаково: по ответу
+            # нельзя узнать, есть ли у соседа обещание с таким номером.
+            return _err("Обещание не найдено или уже закрыто", 404)
+        return _json_resp({"ok": True, "due_at": due.isoformat()})
+
     async def wishes_list(request):
         """Желания клиентов по всем клиентам: кто ждёт — первым.
 
@@ -451,3 +497,4 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/wishes.csv", wishes_csv)
     app.router.add_post("/api/miniapp/wishes/{wish_id}/status", wish_status)
     app.router.add_post("/api/miniapp/promises/{promise_id}/status", promise_status)
+    app.router.add_post("/api/miniapp/promises/{promise_id}/defer", promise_defer)

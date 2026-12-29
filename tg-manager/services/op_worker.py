@@ -918,7 +918,10 @@ def _shareable_locked(aid: int, op_id: "int | None") -> bool:
     if op_id is None or aid not in _accounts_in_use or aid in _daily_provisional_leases:
         return False
     n = _op_shares.get(aid, 0)
-    if n <= 0 or n >= _MAX_SHARED_OPS:
+    # Слушатель входящих — пассивная доля: он не шлёт запросов и место
+    # операции не занимает (иначе на слушающем аккаунте шли бы только две).
+    busy = n - (1 if aid in _listener_shares else 0)
+    if n <= 0 or busy >= _MAX_SHARED_OPS:
         return False
     return aid not in _operation_account_locks.get(op_id, set())
 
@@ -3385,7 +3388,7 @@ async def claim_listener_share(acc_id: int, owner_id: "int | None" = None) -> bo
             if aid in _listener_shares:
                 return True
             if (aid in _accounts_in_use and aid not in _daily_provisional_leases
-                    and 0 < _op_shares.get(aid, 0) < _MAX_SHARED_OPS):
+                    and _op_shares.get(aid, 0) > 0):
                 _op_shares[aid] += 1
                 _listener_shares.add(aid)
                 return True
