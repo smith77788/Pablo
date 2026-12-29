@@ -1925,6 +1925,7 @@ POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/market
 POST /api/miniapp/sales/network/label
 POST /api/miniapp/sales/network/posts
+POST /api/miniapp/sales/order/{oid}/payment_reminder
 POST /api/miniapp/sales/persona
 POST /api/miniapp/sales/persona/{pid}/assign
 POST /api/miniapp/sales/persona/{pid}/autofill
