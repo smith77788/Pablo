@@ -1,4 +1,8 @@
-"""Private customer/owner recordings never reach unverified recognition."""
+"""Приватные записи клиентов и владельца не уходят наружу.
+
+Без локального распознавателя (services/local_stt) ничего не скачивается и
+не распознаётся. С ним — только скачивание из Telegram и локальный процесс:
+ни поиска провайдеров, ни квот, ни внешнего STT."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -107,10 +111,110 @@ async def test_owner_morning_handler_has_truthful_refusal(monkeypatch, duration)
 
 
 def test_owner_setting_screen_not_claiming_recognition_ready():
-    for enabled in (True, False):
-        text = owner_voice.screen_text(enabled)
-        assert "локальн" in text.lower() and "недоступн" in text.lower()
-        assert "Пришлите голосовое" not in text
+    text = owner_voice.screen_text(True, ready=False)
+    assert "локальн" in text.lower() and "недоступн" in text.lower()
+    assert "Пришлите голосовое" not in text
+    assert "Пришлите голосовое" not in owner_voice.screen_text(False, ready=True)
+
+
+def test_owner_setting_screen_invites_voice_only_when_ready():
+    text = owner_voice.screen_text(True, ready=True)
+    assert "Пришлите голосовое" in text and "никуда не отправляется" in text
+    assert "недоступн" not in text.lower()
+
+
+@pytest.fixture
+def local_ready(monkeypatch):
+    """Локальный распознаватель есть; сам процесс подменён записью вызовов."""
+    from services import local_stt
+    heard = []
+
+    async def recognize(data, *, max_seconds=local_stt.MAX_SECONDS):
+        heard.append((bytes(data), max_seconds))
+        return "почём медовик"
+
+    monkeypatch.setattr(local_stt, "available", lambda: True)
+    monkeypatch.setattr(local_stt, "recognize", recognize)
+    return heard
+
+
+@pytest.mark.parametrize("kind", ["voice", "audio", "video_note"])
+async def test_hear_with_local_stt_only_downloads_from_telegram(spies, local_ready, kind):
+    said = await sales_senses.hear(None, PRIVATE, OWNER, (kind, PRIVATE, 10), 4)
+    assert said == "почём медовик"
+    assert spies == ["download"], "кроме скачивания из Telegram — ничего: ни провайдеров, ни квот"
+    assert local_ready == [(PRIVATE.encode(), sales_senses.VOICE_MAX_SEC)]
+
+
+async def test_hear_long_voice_not_downloaded_even_when_ready(spies, local_ready):
+    assert await sales_senses.hear(None, PRIVATE, OWNER, MEDIA, sales_senses.VOICE_MAX_SEC + 1) is None
+    assert spies == [] and local_ready == []
+
+
+async def test_owner_voice_with_local_stt_reads_main_token_and_transcribes(monkeypatch, local_ready):
+    import aiohttp
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    got = []
+
+    async def download(http, token, file_id, size=0):
+        got.append((token, file_id))
+        return b"ogg", "voice.oga"
+
+    monkeypatch.setattr(sales_desk, "_main_token", lambda: "main-token")
+    monkeypatch.setattr(aiohttp, "ClientSession", _Session)
+    monkeypatch.setattr(sales_media, "download", download)
+    assert await owner_voice.hear_owner(OWNER, PRIVATE, 10, 4) == "почём медовик"
+    assert got == [("main-token", PRIVATE)]
+    assert await owner_voice.hear_owner(OWNER, PRIVATE, 10, owner_voice.VOICE_MAX_SEC + 1) is None
+    assert len(got) == 1, "длинное голосовое не скачивается"
+
+
+async def test_shelf_voice_prices_recognized_locally(monkeypatch, local_ready):
+    from io import BytesIO
+
+    from bot.handlers import shelf_catalog as handler
+    from services import shelf_catalog
+
+    monkeypatch.setattr(handler, "_persona", AsyncMock(return_value={"id": 7, "owner_id": OWNER}))
+    monkeypatch.setattr(sales_senses, "transcribe", AsyncMock(return_value="медовик 1500"))
+    waiting = AsyncMock(side_effect=[[{"name": "Медовик"}], []])
+    apply = AsyncMock(return_value=1)
+    monkeypatch.setattr(shelf_catalog, "waiting", waiting)
+    monkeypatch.setattr(shelf_catalog, "apply_prices", apply)
+    message = SimpleNamespace(from_user=SimpleNamespace(id=OWNER), text=None, answer=AsyncMock(),
+                              voice=SimpleNamespace(duration=3), audio=None)
+    bot = SimpleNamespace(download=AsyncMock(return_value=BytesIO(b"ogg")))
+    state = SimpleNamespace(clear=AsyncMock())
+    pool = object()
+    await handler.got_prices(message, bot, state, pool=pool)
+    bot.download.assert_awaited_once()
+    sales_senses.transcribe.assert_awaited_once()
+    apply.assert_awaited_once_with(pool, 7, {"Медовик": 150000})
+    assert "Поставил цену: 1" in message.answer.await_args.args[0]
+
+
+async def test_owner_handler_with_local_stt_answers_numbers(monkeypatch, local_ready):
+    from bot.handlers import owner_voice as handler
+
+    monkeypatch.setattr(owner_voice, "enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(owner_voice, "hear_owner", AsyncMock(return_value="что вчера"))
+    monkeypatch.setattr(owner_voice, "numbers", AsyncMock(return_value={
+        "people": 2, "orders": 1, "money": {}, "waiting": 0}))
+    monkeypatch.setattr(owner_voice, "voice_bytes", AsyncMock(return_value=None))
+    message = SimpleNamespace(from_user=SimpleNamespace(id=OWNER),
+                              voice=SimpleNamespace(file_id=PRIVATE, file_size=10, duration=4),
+                              answer=AsyncMock(), answer_voice=AsyncMock())
+    await handler.heard_owner(message, pool=object())
+    owner_voice.hear_owner.assert_awaited_once()
+    owner_voice.numbers.assert_awaited_once()
+    assert "локальн" not in message.answer.await_args.args[0].lower()
 
 
 @pytest.mark.parametrize("kind", ["voice", "audio"])

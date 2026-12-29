@@ -169,8 +169,27 @@ async def numbers(pool, owner_id: int, topic: str, now=None) -> dict:
 
 
 async def hear_owner(owner_id: int, file_id: str, size: int, duration: int) -> Optional[str]:
-    """Локальный STT не подтверждён; не читать токен и не скачивать запись."""
-    return None
+    """Голосовое владельца главному боту → текст, только локально (services/local_stt).
+
+    Без локального распознавателя или дольше VOICE_MAX_SEC — None, и ни токен
+    не читается, ни запись не скачивается."""
+    from services import sales_senses
+    if not file_id or int(duration or 0) > VOICE_MAX_SEC or not sales_senses.speech_ready():
+        return None
+    import aiohttp
+    from services import sales_desk, sales_media
+    token = sales_desk._main_token()
+    if not token:
+        return None
+    try:
+        async with aiohttp.ClientSession() as http:
+            got = await sales_media.download(http, token, file_id, int(size or 0))
+    except Exception:
+        log.warning("owner_voice: голосовое не скачалось")
+        return None
+    if not got:
+        return None
+    return await sales_senses.transcribe(got[0], got[1], int(owner_id))
 
 
 async def voice_bytes(owner_id: int, text: str) -> Optional[tuple[bytes, str]]:
@@ -192,12 +211,21 @@ async def voice_bytes(owner_id: int, text: str) -> Optional[tuple[bytes, str]]:
         return None
 
 
-def screen_text(on: bool) -> str:
-    """Экран владельца. ЧИСТАЯ."""
-    from services.sales_senses import SPEECH_UNAVAILABLE
+def screen_text(on: bool, ready: Optional[bool] = None) -> str:
+    """Экран владельца. ready — есть ли локальное распознавание (по умолчанию
+    спрашивается у services/local_stt); без него экран прямо говорит, что голос
+    сейчас не понимается, а не зовёт присылать голосовые."""
+    from services.sales_senses import SPEECH_UNAVAILABLE, speech_ready
 
+    ready = speech_ready() if ready is None else ready
     head = "<b>Утренний голос</b>\n\n"
-    status = "Настройка включена." if on else "Выключено: ваши голосовые не распознаются."
-    action = "Выключить: /morning off" if on else "Включить настройку: /morning on"
-    return (head + status + " " + SPEECH_UNAVAILABLE
-            + " Не буду отвечать наугад.\n\n" + action)
+    action = "Выключить: /morning off" if on else "Включить: /morning on"
+    if not on:
+        return head + "Выключено: ваши голосовые не распознаются.\n\n" + action
+    if not ready:
+        return (head + "Настройка включена. " + SPEECH_UNAVAILABLE
+                + " Не буду отвечать наугад.\n\n" + action)
+    return (head + "Включено. Пришлите голосовое до минуты: «что вчера?», «что сегодня?», "
+            "«сколько денег?» или «кто ждёт?». Распознаю здесь же, на сервере: запись "
+            "никуда не отправляется. Не узнаю вопрос — так и скажу, наугад не отвечаю.\n\n"
+            + action)
