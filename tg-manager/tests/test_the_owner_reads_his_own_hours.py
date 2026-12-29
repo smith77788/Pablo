@@ -38,8 +38,12 @@ def test_подпись_называет_город_а_не_просто_ваш�
 
 def test_журнал_напоминания_печатает_час_владельца():
     body = _func_src(ROOT / "services" / "mini_app_broadcast.py", "crm_deal_reminder")
-    i = body.index("Напоминание на ")
-    note = body[i:i + 300]
+    # Берём строки сборки записи целиком, а не окно фиксированной длины:
+    # окно промахнулось бы молча, и отрицательная проверка выключилась бы сама
+    # (tests/test_no_silently_disabled_guards.py).
+    note = "\n".join(ln for ln in body.splitlines()
+                     if not ln.strip().startswith("#"))
+    assert "Напоминание на " in note
     assert 'strftime("%d.%m.%Y %H:%M")' not in note and " UTC" not in note, (
         "в журнале был UTC, хотя срок владелец выбирал в своих часах")
     assert "_ot.fmt_local(remind_dt, _zone)" in note and "_ot.zone_hint(_zone)" in note
