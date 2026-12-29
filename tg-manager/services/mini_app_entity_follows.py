@@ -68,6 +68,105 @@ def follow_row(r) -> dict:
     }
 
 
+class FollowRefused(Exception):
+    """Отказ поставить наблюдение: текст для владельца и код ответа."""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+UNKNOWN_HINT = ("Объект ещё не разбирали — сделайте «📋 Полный разбор», "
+                "и после него за ним можно следить")
+
+
+async def _known_entity(pool, owner_id: int, kind: str, value):
+    """Объект, который продукт уже видел: свой журнал проверок, затем общий кэш."""
+    if kind == "id":
+        # Свой журнал проверок (reg_check_views), а не общий кэш:
+        # принимать произвольный номер нельзя — он ничего не значит без
+        # разбора ссылки, и кнопка обещала бы наблюдение за объектом,
+        # которого продукт не видел. Общая колонка `checked_by`
+        # перезаписывается последним проверявшим, поэтому скоуп —
+        # по owner_id.
+        known = await pool.fetchrow(
+            "SELECT v.entity_id, v.entity_type,"
+            "       k.username, k.display_name"
+            "  FROM reg_check_views v"
+            "  LEFT JOIN entity_last_known k ON k.entity_id=v.entity_id"
+            " WHERE v.owner_id=$1 AND v.entity_id=$2"
+            " ORDER BY v.checked_at DESC LIMIT 1", owner_id, value)
+        if known:
+            return known
+        return await pool.fetchrow(
+            "SELECT entity_id, entity_type, username, display_name "
+            "FROM entity_last_known WHERE entity_id=$1", value)
+    return await pool.fetchrow(
+        "SELECT entity_id, entity_type, username, display_name "
+        "FROM entity_last_known WHERE lower(username)=$1 "
+        "ORDER BY last_seen_at DESC LIMIT 1", value)
+
+
+async def follow_known(pool, owner_id: int, entity_id: int, entity_type: str,
+                       label: str | None) -> bool:
+    """Поставить под наблюдение объект с известным номером и типом.
+
+    True — поставлен, False — уже был под наблюдением. FollowRefused — тип,
+    за которым следить нельзя, или список полон."""
+    etype = str(entity_type or "user")
+    # Тип сверяется со списком: CHECK таблицы отбил бы вставку целиком.
+    if etype not in TYPES:
+        raise FollowRefused("За этим объектом следить нельзя")
+    count = await pool.fetchval(
+        "SELECT COUNT(*) FROM entity_follows WHERE owner_id=$1", owner_id)
+    if int(count or 0) >= MAX_FOLLOWS:
+        raise FollowRefused(f"В списке слежения уже {MAX_FOLLOWS} объектов — "
+                            "уберите лишние", 409)
+    from database import db as _db
+    return bool(await _db.follow_entity(pool, owner_id, int(entity_id), etype, label))
+
+
+async def start_follow(pool, owner_id: int, raw_target, label: str | None = None,
+                       *, check_unknown: bool = False) -> dict:
+    """Поставить под наблюдение канал, чат или аккаунт по @username, ссылке или номеру.
+
+    Объект, который уже разбирали, ставится сразу: {"status": "added"} или
+    {"status": "already"}. Незнакомый @username или ссылка при check_unknown
+    уходят на проверку даты регистрации, и она сама поставит объект под
+    наблюдение, когда узнает его номер: {"status": "pending", "op_id": …}.
+    Так наблюдение создаётся с экрана «Наблюдение» и командой /follow, без
+    похода в историю проверок. Номер, который продукт не видел, не угадываем.
+    """
+    target = parse_target(raw_target)
+    if target is None:
+        raise FollowRefused("Укажите @username, ссылку или номер объекта")
+    kind, value = target
+    label = " ".join(str(label or "").split())[:LABEL_LEN] or None
+    known = await _known_entity(pool, owner_id, kind, value)
+    if known:
+        added = await follow_known(pool, owner_id, int(known["entity_id"]),
+                                   known["entity_type"], label)
+        return {"status": "added" if added else "already",
+                "entity_id": int(known["entity_id"])}
+    if not check_unknown:
+        raise FollowRefused(UNKNOWN_HINT, 404)
+    if kind != "username":
+        raise FollowRefused("По номеру незнакомый объект не найти — "
+                            "введите @username или ссылку", 404)
+    count = await pool.fetchval(
+        "SELECT COUNT(*) FROM entity_follows WHERE owner_id=$1", owner_id)
+    if int(count or 0) >= MAX_FOLLOWS:
+        raise FollowRefused(f"В списке слежения уже {MAX_FOLLOWS} объектов — "
+                            "уберите лишние", 409)
+    from services import operation_bus as _obus
+    target_text = f"@{value}"
+    op_id = await _obus.submit(
+        pool, owner_id, "reg_check",
+        {"target": target_text, "follow": True, "follow_label": label},
+        total_items=1, label=f"Проверка и наблюдение: {target_text}")
+    return {"status": "pending", "op_id": op_id}
+
+
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import _err, _get_uid, _json_resp, log
@@ -148,62 +247,36 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Укажите @username или номер объекта", 400)
         # Вкладка «Наблюдение» ставит слежение из истории проверок, где номер
         # объекта уже известен, поэтому цель принимается и как `entity_id`.
-        target = parse_target(body.get("target")
-                              if body.get("target") is not None
-                              else body.get("entity_id"))
-        if target is None:
+        # С `check: true` незнакомый @username или ссылка уходят на проверку,
+        # которая сама поставит объект под наблюдение.
+        raw = body.get("target") if body.get("target") is not None else body.get("entity_id")
+        if parse_target(raw) is None:
             return _err("Укажите @username или номер объекта", 400)
-        label = " ".join(str(body.get("label") or "").split())[:LABEL_LEN] or None
-        kind, value = target
         try:
-            if kind == "id":
-                # Свой журнал проверок (reg_check_views), а не общий кэш:
-                # принимать произвольный номер нельзя — он ничего не значит без
-                # разбора ссылки, и кнопка обещала бы наблюдение за объектом,
-                # которого продукт не видел. Общая колонка `checked_by`
-                # перезаписывается последним проверявшим, поэтому скоуп —
-                # по owner_id.
-                known = await pool.fetchrow(
-                    "SELECT v.entity_id, v.entity_type,"
-                    "       k.username, k.display_name"
-                    "  FROM reg_check_views v"
-                    "  LEFT JOIN entity_last_known k ON k.entity_id=v.entity_id"
-                    " WHERE v.owner_id=$1 AND v.entity_id=$2"
-                    " ORDER BY v.checked_at DESC LIMIT 1", uid, value)
-                if not known:
-                    known = await pool.fetchrow(
-                        "SELECT entity_id, entity_type, username, display_name "
-                        "FROM entity_last_known WHERE entity_id=$1", value)
-            else:
-                known = await pool.fetchrow(
-                    "SELECT entity_id, entity_type, username, display_name "
-                    "FROM entity_last_known WHERE lower(username)=$1 "
-                    "ORDER BY last_seen_at DESC LIMIT 1", value)
-            if not known:
-                return _err("Объект ещё не разбирали — сделайте «📋 Полный разбор», "
-                            "и после него за ним можно следить", 404)
-            etype = str(known["entity_type"] or "user")
-            # Тип сверяется со списком: CHECK таблицы отбил бы вставку целиком.
-            if etype not in TYPES:
-                return _err("За этим объектом следить нельзя", 400)
-            count = await pool.fetchval(
-                "SELECT COUNT(*) FROM entity_follows WHERE owner_id=$1", uid)
-            if int(count or 0) >= MAX_FOLLOWS:
-                return _err(f"В списке слежения уже {MAX_FOLLOWS} объектов — "
-                            "уберите лишние", 409)
-            from database import db as _db
-            added = await _db.follow_entity(pool, uid, int(known["entity_id"]), etype, label)
+            res = await start_follow(pool, uid, raw, body.get("label"),
+                                     check_unknown=body.get("check") is True)
             items = await _list(uid)
+        except FollowRefused as exc:
+            return _err(str(exc), exc.status)
+        except PermissionError as exc:
+            # Отказ по тарифу на проверку — честный 403 с причиной.
+            return _err(str(exc) or "Требуется подписка", 403)
         except Exception as exc:  # noqa: BLE001 — граница маршрута
             log.exception("entity_follow_add uid=%d", uid)
             return _owner_reason.response(exc, fallback="Не удалось добавить в слежение")
+        if res["status"] == "pending":
+            log.info("entity_follow_add uid=%d pending op=%s via=app", uid, res["op_id"])
+            return _json_resp({"ok": True, "added": False, "following": False,
+                               "pending": True, "op_id": res["op_id"],
+                               "total": len(items), "items": items})
+        added = res["status"] == "added"
         log.info("entity_follow_add uid=%d entity=%d added=%s via=app",
-                 uid, int(known["entity_id"]), added)
+                 uid, res["entity_id"], added)
         # `added=False` значит «уже под наблюдением», а не отказ: кнопка
         # идемпотентна, и повторное нажатие не должно выглядеть ошибкой.
         return _json_resp({"ok": True, "added": bool(added), "following": True,
                            "total": len(items),
-                           "entity_id": int(known["entity_id"]), "items": items})
+                           "entity_id": res["entity_id"], "items": items})
 
     async def follow_remove(request: web.Request) -> web.Response:
         """Перестать следить за объектом."""
