@@ -1582,6 +1582,7 @@ POST /api/miniapp/discovery/opened
 POST /api/miniapp/discovery/word
 POST /api/miniapp/dm/adhoc_send
 POST /api/miniapp/dm/preview
+POST /api/miniapp/dm_campaign/{campaign_id}/keep_winner
 POST /api/miniapp/dm_campaign/{campaign_id}/launch
 POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
