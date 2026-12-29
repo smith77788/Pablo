@@ -266,8 +266,8 @@ def test_the_cloud_screen_pages_and_counts():
     assert "${offset + 1}–${offset + rows.length} из ${data.total}" in js, (
         "подпись страницы не называет честный итог: это единственное место, "
         "где владелец читает число файлов")
-    # Пробник: обёртка в монолите всё ещё ведёт в этот модуль.
-    assert "cloudView?.refresh?.()" in source_of("cloudRefreshList")
+    # Пробник: экран облака всё ещё строит список этим модулем.
+    assert "mountCloudCatalog(" in source_of("openCloud")
 
 
 def test_the_rehab_screen_pages_and_counts():
