@@ -576,7 +576,8 @@ async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
         change = policy.extract_json(text) or {}
         result = policy.apply_edits(change.get("edits"), full)
         # Починка может не добавлять новый тест: тест уже есть в PR.
-        errors = [e for e in result.errors if not e.startswith("в правке нет теста")]
+        errors = [e for e in result.errors if not e.startswith(
+            ("в правке нет теста", "правка меняет только существующие тесты"))]
         rec["fixes"] = int(rec.get("fixes") or 0) + 1
         if errors or not result.files:
             outcome = {"fix": pr["number"], "ok": False, "errors": errors[:5] or ["нет правок"]}

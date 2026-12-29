@@ -163,6 +163,25 @@ def rewrites_file(old: str | None, new: str) -> str:
     return ""
 
 
+_ASSERT_RE = re.compile(r"^\s*(assert\b|with pytest\.raises\b|pytest\.fail\b)", re.MULTILINE)
+
+
+def weakens_test(path: str, old: str | None, new: str) -> str:
+    """Причина отказа, если правка ослабляет существующий тест. ЧИСТАЯ.
+
+    PR #1350 (29.12) назвался «изобретением», а на деле в существующем тесте
+    два строгих assert про экран зеркала заменил одним через `or` — проверка
+    перестала что-либо ловить. Агенту нельзя подгонять тесты под код: число
+    проверок в существующем тестовом файле не уменьшается.
+    """
+    if not path.startswith("tg-manager/tests/") or not old:
+        return ""
+    before, after = len(_ASSERT_RE.findall(old)), len(_ASSERT_RE.findall(new))
+    if after < before:
+        return f"ослабляет тест: проверок было {before}, стало {after}"
+    return ""
+
+
 _WORD_RE = re.compile(r"[a-zа-яё0-9_]{4,}", re.IGNORECASE)
 _STOP = {"тесты", "тест", "добавить", "покрыть", "чистой", "чистую", "чистого", "логики",
          "логику", "модуля", "починить", "исправить", "сделать", "автономно", "testy"}
@@ -280,6 +299,14 @@ def apply_edits(edits: Any, originals: dict[str, str | None]) -> EditResult:
         res.errors.append(f"правка слишком большая: {res.changed_lines} строк из {MAX_CHANGED_LINES}")
     if work and not any(p.startswith("tg-manager/tests/") for p in work):
         res.errors.append("в правке нет теста: каждое изменение идёт с тестом, который падает без него")
+    for path, content in res.files.items():
+        why = weakens_test(path, originals.get(path), content)
+        if why:
+            res.errors.append(f"{path}: {why}")
+    if res.files and all(p.startswith("tg-manager/tests/") and originals.get(p) is not None
+                         for p in res.files):
+        res.errors.append("правка меняет только существующие тесты и не трогает продукт: "
+                          "это не задача, а подгонка проверок")
     # Дубли ошибок от повторной проверки одного и того же файла.
     res.errors = list(dict.fromkeys(res.errors))
     return res
