@@ -207,7 +207,10 @@ function _mfJunkHtml(j) {
   const rows = (j && j.campaigns) || [];
   if (!rows.length) return '';
   const min = Number((j && j.min_for_share) || 20);
-  let out = '<div class="sec-row"><div class="sec">Заявки по ссылкам</div></div>'
+  // Файл — чтобы показать рекламной площадке и вернуть деньги: словами в
+  // переписке с площадкой не спорят. Срез берёт тот же, что и экран.
+  let out = '<div class="sec-row"><div class="sec">Заявки по ссылкам</div>'
+    + '<span class="sec-btn" onclick="mfJunkCsv()" role="button" tabindex="0">⬇️ CSV</span></div>'
     + '<div class="lst" style="margin:0 16px">';
   out += rows.map(function (r) {
     const sh = (r.share === null || r.share === undefined) ? null : Number(r.share);
@@ -230,4 +233,14 @@ function _mfJunkHtml(j) {
     + 'ссылке. Мусором считается только совпадение двух примет: свежий аккаунт без аватара бывает и у '
     + 'настоящего покупателя. Заявки мы не отклоняем — решение за вами.</div>';
   return out;
+}
+
+// Заявки по ссылкам файлом — показать рекламной площадке и вернуть деньги:
+// словами с площадкой не спорят. Период берём тот же, что на экране: файл за
+// другой срок разошёлся бы с долями, которые владелец только что прочитал.
+// Собирает файл СЕРВЕР тем же срезом (junk_filter.by_campaign), а не экран из
+// загруженного: вторая сборка разошлась бы с первой.
+function mfJunkCsv() {
+  return openTicketLink('/api/miniapp/join_junk.csv?days=' + _mfDays,
+    '✅ Файл заявок по ссылкам открывается…');
 }
