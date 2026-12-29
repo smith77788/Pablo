@@ -176,3 +176,28 @@ def test_extract_json_survives_prose_braces_and_code_fences():
 
 def test_extract_json_of_cut_answer_is_none():
     assert policy.extract_json('{"title": "Починить паузу", "why": "оборва') is None
+
+
+
+def test_rewriting_a_module_wholesale_is_rejected():
+    old = "\n".join(f"GUARD_{i} = {i}" for i in range(278)) + "\n"
+    new = "\n".join(f"x{i} = {i}" for i in range(124)) + "\n"
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": old, "replace": new},
+        _ok_test_create()], {SVC: old, TEST: None})
+    assert not res.ok
+    assert any("переписывается" in e for e in res.errors)
+
+
+def test_small_edit_in_big_file_is_fine():
+    old = "\n".join(f"v{i} = {i}" for i in range(300)) + "\n"
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "v10 = 10\n", "replace": "v10 = 11\n"},
+        _ok_test_create()], {SVC: old, TEST: None})
+    assert res.ok, res.errors
+
+
+def test_same_task_in_other_words_is_a_repeat():
+    done = ["Автономно: Покрыть тестами чистую логику распада виртуального слоя"]
+    assert policy.is_repeat("Тесты чистой логики распада виртуального слоя", done)
+    assert not policy.is_repeat("Пауза операций теряется при рестарте воркера", done)

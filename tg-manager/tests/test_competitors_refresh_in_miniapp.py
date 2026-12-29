@@ -56,9 +56,7 @@ def test_refresh_moves_last_to_prev_and_scopes_owner(monkeypatch):
 
 
 def test_bot_and_miniapp_share_one_refresh():
-    bot = _read("bot", "handlers", "competitors.py")
-    assert "competitor_watch.refresh(" in bot
-    assert "tgme_page_extra" not in bot, "разбор страницы остался копией в боте"
+    # Раздел конкурентов в боте убран 25.12.2026: обновляет только мини-апп.
     from tests.miniapp_source import api_source
 
     api = api_source()

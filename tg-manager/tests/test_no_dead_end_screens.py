@@ -272,7 +272,6 @@ def test_message_detector_sees_planted_dead_end(tmp_path):
 # SEO бота, «Аналитики инфраструктуры» и /referral выйти можно было только
 # командой.
 _SECTION_MENUS = {
-    "audience_parser.py": "_menu_kb",
     "channel_ops.py": "_main_menu_kb",
     "stars_hub.py": "_main_kb",
     "seo.py": "cb_seo_menu",
