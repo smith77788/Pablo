@@ -156,3 +156,54 @@ def sql_inserts(data: dict[str, list[dict]]) -> str:
             vals = ", ".join(lit(v) for v in row.values())
             out.append(f"INSERT INTO {table}({cols}) VALUES ({vals});")
     return "\n".join(out)
+
+
+# ── Готовые групповые строки (без базы) ───────────────────────────────────────
+def _act(is_cur, category, answered, restrained, server_failed=0, owners=4):
+    return {"is_cur": is_cur, "category": category, "answered": answered,
+            "restrained": restrained, "server_failed": server_failed, "owners": owners}
+
+
+def group_rows() -> dict[str, list[dict]]:
+    """Групповые строки той же формы, что отдают SQL-инструменты Детектива:
+    сдвиги заложены те же, что в generate(). Для тестов без базы."""
+    actions = [
+        _act(False, "messages", 6400, 520, 12), _act(True, "messages", 1950, 335, 3),
+        _act(False, "joins", 6300, 760, 8), _act(True, "joins", 1900, 180, 2),
+        _act(False, "invites", 6500, 680, 10), _act(True, "invites", 1980, 205, 3),
+        # Категория одного клиента флота — не проходит k-анонимность.
+        _act(False, "contacts", 900, 50, owners=1), _act(True, "contacts", 300, 90, owners=1),
+        _act(False, None, 20100, 2010, 30), _act(True, None, 6130, 810, 8),
+    ]
+    pauses = [
+        {"is_cur": False, "category": "messages", "n": 500, "avg_s": 39.4, "long_n": 5, "owners": 4},
+        {"is_cur": True, "category": "messages", "n": 300, "avg_s": 74.2, "long_n": 9, "owners": 4},
+        {"is_cur": False, "category": None, "n": 1500, "avg_s": 42.0, "long_n": 10, "owners": 4},
+        {"is_cur": True, "category": None, "n": 700, "avg_s": 59.0, "long_n": 12, "owners": 4},
+    ]
+    pace = []
+    for is_cur, shares in ((False, (37, 37, 5.5, 5.5, 5.3, 5.1)),
+                           (True, (38, 38, 38, 5.6, 5.4, 5.6))):
+        for bucket, share in enumerate(shares, start=1):
+            n = 1000
+            pace.append({"is_cur": is_cur, "bucket": bucket, "answered": n,
+                         "restrained": int(n * share / 100), "owners": 4})
+    hours = []
+    for is_cur in (False, True):
+        for h in range(24):
+            share = 4 if 6 <= h < 9 else (25 if 19 <= h < 22 else 12)
+            hours.append({"is_cur": is_cur, "hour": h, "answered": 400,
+                          "restrained": share * 4, "server_failed": 1, "owners": 4})
+    segments = []
+    for is_cur in (False, True):
+        for dim, key, share, base_share, acc in (
+                ("account_age", "fresh", 20, 16, 15), ("account_age", "aged", 11, 8, 45),
+                ("account_age", "unknown", 30, 30, 15),
+                ("warmup", "none", 17, 13, 24), ("warmup", "deep", 11, 8, 24),
+                ("phone_region", "RU", 13, 10, 20), ("phone_region", "UZ", 16, 10, 20),
+                ("phone_region", "ZZ", 50, 10, 20)):
+            s = share if is_cur else base_share
+            segments.append({"is_cur": is_cur, "dimension": dim, "key": key, "answered": 2000,
+                             "restrained": s * 20, "accounts": acc, "owners": 4,
+                             "sanctioned": 2 if key == "fresh" else 0})
+    return dict(actions=actions, hours=hours, pace=pace, segments=segments, pauses=pauses)

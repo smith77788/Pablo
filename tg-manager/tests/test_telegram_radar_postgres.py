@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import glob
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -187,6 +188,15 @@ def test_lifecycle_draft_approval_publish_without_duplicates(pool):
     post_id = _run(pool.fetchval("SELECT id FROM telegram_radar_posts WHERE period_end = $1", END))
     snap = _run(pool.fetchval("SELECT snapshot::text FROM telegram_radar_posts WHERE id = $1", post_id))
     assert "99911" not in snap
+    # Журнал конвейера агентов лежит рядом с постом: все четыре агента и итог.
+    steps = json.loads(_run(pool.fetchval(
+        "SELECT pipeline_log::text FROM telegram_radar_posts WHERE id = $1", post_id)))
+    agents = {s["agent"] for s in steps}
+    assert {"detective", "strategist", "editor", "critic", "orchestrator"} <= agents
+    assert {s["action"] for s in steps if s["agent"] == "detective"} >= {
+        "action_restraint", "daily_rhythm", "pace_thresholds", "account_profiles",
+        "pause_lengths", "detect"}
+    assert "99911" not in json.dumps(steps)
     # Два админа жмут «Опубликовать» одновременно — пост выходит один раз.
     pub_bot = FakeBot()
 

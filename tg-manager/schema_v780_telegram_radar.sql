@@ -12,7 +12,8 @@
 -- контейнера посреди прохода не создаст вторую сводку за то же окно, а переходы
 -- статусов идут условным UPDATE (claim) до внешнего действия.
 --
--- snapshot — обезличенный TelegramBehaviorShiftSnapshot (без id, номеров и
+-- Текст готовит конвейер из четырёх агентов (Детектив → Стратег → Редактор ⇄
+-- Критик); snapshot — обезличенный TelegramBehaviorShiftSnapshot (без id, номеров и
 -- текстов), он же источник всех цифр поста.
 CREATE TABLE IF NOT EXISTS telegram_radar_posts (
     id                    BIGSERIAL PRIMARY KEY,
@@ -29,6 +30,9 @@ CREATE TABLE IF NOT EXISTS telegram_radar_posts (
     body_source           TEXT NOT NULL DEFAULT 'template' CHECK (body_source IN ('llm', 'template')),
     review_notes          TEXT,
     regen_count           INT NOT NULL DEFAULT 0,
+    -- Журнал шагов конвейера агентов (services/telegram_radar_agents.StepLog):
+    -- агент, действие, круг правок, мс, итог. Только счётчики и коды замечаний.
+    pipeline_log          JSONB NOT NULL DEFAULT '[]'::jsonb,
     approval_messages     JSONB NOT NULL DEFAULT '[]'::jsonb,
     decided_by            BIGINT,
     decided_at            TIMESTAMPTZ,

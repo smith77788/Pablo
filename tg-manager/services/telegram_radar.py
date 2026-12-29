@@ -1,8 +1,8 @@
 """Telegram Behavior Radar — редакционный цикл и публикация сводок.
 
-Слои: агрегатор (telegram_radar_aggregator) → снимок (telegram_radar_snapshot)
-→ редактор (telegram_radar_editor) → этот модуль: хранение, одобрение,
-публикация, расписание.
+Текст сводки готовит конвейер из четырёх агентов (telegram_radar_agents:
+Детектив → Стратег → Редактор ⇄ Критик); этот модуль — хранение, одобрение,
+публикация, расписание. Журнал шагов агентов лежит в pipeline_log.
 
 Жизненный цикл строки `telegram_radar_posts` (schema_v780):
   draft → pending_approval → publishing → published
@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from services import telegram_radar_aggregator as agg
+from services import telegram_radar_agents as agents
 from services import telegram_radar_editor as editor
 from services import telegram_radar_snapshot as S
 
@@ -172,32 +172,46 @@ async def prepare(pool, st: RadarSettings, end: datetime, *, trigger: str = "sch
         _SELECT + " WHERE kind = $1 AND period_end = $2 AND trigger = $3", *key)
     if existing:
         return existing, False
-    snap = await agg.collect(pool, st.kind, end)
+    result = await agents.Orchestrator(complete=complete, use_llm=st.use_llm).run(
+        pool, st.kind, end)
+    snap = result.report.snapshot
     snapshot_json = snap.to_json()          # падает, если в снимке нашлось похожее на PII
-    status, body, source, notes = "skipped", "", "template", None
-    if snap.coverage.enough_data:
-        body, source, issues = await editor.synthesize(snap, complete=complete,
-                                                       use_llm=st.use_llm)
-        if editor.problems(body, snap):
-            notes = "текст не прошёл проверку: " + "; ".join(editor.problems(body, snap))
-        else:
-            status = "draft"
-            notes = ("текст ИИ отвергнут: " + "; ".join(issues)) if issues else None
-    else:
-        notes = "мало данных: " + ", ".join(snap.coverage.missing or ["actions"])
+    body, source = result.text, (result.draft.source if result.draft else "template")
+    status = "draft" if result.status == "approved" else "skipped"
+    notes = _notes(result)
     row = await pool.fetchrow(
         """INSERT INTO telegram_radar_posts
                (kind, trigger, period_start, period_end, status, mode, snapshot, body,
-                body_source, review_notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)
+                body_source, review_notes, pipeline_log)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11::jsonb)
            ON CONFLICT (kind, period_end, trigger) DO NOTHING
            RETURNING id""",
         st.kind, trigger, snap.window.current_start, end, status, st.mode, snapshot_json,
-        body, source, notes)
+        body, source, notes, _steps_json(result))
     if row is None:
         return await pool.fetchrow(
             _SELECT + " WHERE kind = $1 AND period_end = $2 AND trigger = $3", *key), False
     return await get_post(pool, row["id"]), True
+
+
+def _notes(result) -> Optional[str]:
+    """Коротко для админа: что пришлось поправить по дороге (без текста поста)."""
+    if result.status == "skipped":
+        return "мало данных: " + ", ".join(result.report.snapshot.coverage.missing or ["actions"])
+    parts = []
+    rounds = sum(1 for s in result.steps if s.agent == "editor" and s.action == "revise")
+    if rounds:
+        parts.append(f"критик вернул текст на доработку {rounds} раз")
+    if any(s.action == "fallback" for s in result.steps):
+        parts.append("текст ИИ не прошёл проверку, пост собран шаблоном")
+    if result.status == "rejected_by_critic" and result.verdicts:
+        parts.append("критик не пропустил текст: "
+                     + "; ".join(i.detail for i in result.verdicts[-1].issues)[:300])
+    return "; ".join(parts) or None
+
+
+def _steps_json(result) -> str:
+    return json.dumps([s.model_dump() for s in result.steps], ensure_ascii=False)
 
 
 def _snapshot_of(raw) -> S.TelegramBehaviorShiftSnapshot:
@@ -317,17 +331,18 @@ async def regenerate(pool, post_id: int, actor_id: int, *,
         raise RadarError(_status_refusal(post))
     if int(post["regen_count"]) >= MAX_REGEN:
         raise RadarError(f"Перегенерировать можно не больше {MAX_REGEN} раз: опубликуйте или отклоните.")
-    snap = _snapshot_of(post["snapshot"])
-    body, source, issues = await editor.synthesize(snap, complete=complete, use_llm=use_llm)
-    if editor.problems(body, snap):
-        raise RadarError("Новый текст не прошёл проверку, оставил прежний.")
-    notes = ("текст ИИ отвергнут: " + "; ".join(issues)) if issues else None
+    report = agents.report_from_snapshot(_snapshot_of(post["snapshot"]))
+    result = await agents.Orchestrator(complete=complete, use_llm=use_llm).from_report(report)
+    if result.status != "approved":
+        raise RadarError("Новый текст не прошёл проверку критика, оставил прежний.")
+    body, source, notes = result.text, result.draft.source, _notes(result)
     row = await pool.fetchrow(
         """UPDATE telegram_radar_posts
-              SET body = $3, body_source = $4, review_notes = $5,
+              SET body = $3, body_source = $4, review_notes = $5, pipeline_log = $6::jsonb,
                   regen_count = regen_count + 1, updated_at = now()
             WHERE id = $1 AND status = 'pending_approval' AND regen_count = $2
-        RETURNING id""", int(post_id), int(post["regen_count"]), body, source, notes)
+        RETURNING id""", int(post_id), int(post["regen_count"]), body, source, notes,
+        _steps_json(result))
     if row is None:
         raise RadarError("Сводку уже изменили, обновите сообщение.")
     return await get_post(pool, post_id)

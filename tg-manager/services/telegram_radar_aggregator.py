@@ -285,35 +285,104 @@ def _category_map(names: Iterable[str]) -> tuple[list[str], list[str]]:
     return keys, cats
 
 
-async def collect(pool, kind: str, end: datetime, *,
-                  thresholds: Thresholds = Thresholds()) -> S.TelegramBehaviorShiftSnapshot:
-    """Собрать снимок по базе. Все запросы — в одной читающей транзакции с
-    потолком времени: сводка не должна держать базу под нагрузкой."""
-    win = window_bounds(kind, end)
-    a1, a2, a3 = win.current_start, win.current_end, win.baseline_start
-    answered, restraint = list(ANSWERED_CODES), list(RESTRAINT_CODES)
+# ── Инструменты Детектива ─────────────────────────────────────────────────────
+# Безопасный SQL-инструмент: текст запроса фиксирован (значения — только
+# параметрами), запрос идёт в читающей транзакции с потолком времени, а
+# результат проходит белый список колонок — групповые счётчики и ключи групп.
+# Инструмент, вернувший что-то кроме них (например, id), отвергается целиком.
+SAFE_COLUMNS = frozenset({
+    "is_cur", "category", "answered", "restrained", "server_failed", "owners",
+    "hour", "bucket", "dimension", "key", "accounts", "sanctioned", "n", "avg_s", "long_n",
+})
+
+
+class UnsafeToolOutput(ValueError):
+    """Инструмент вернул колонку вне белого списка."""
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    win: S.RadarWindow
+    op_keys: list[str]
+    op_cats: list[str]
+    flood_keys: list[str]
+    flood_cats: list[str]
+    prefixes: list[tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class SqlTool:
+    name: str
+    purpose: str
+    sql: str
+    args: object        # Callable[[ToolContext], tuple]
+
+
+def _w(ctx: ToolContext) -> tuple:
+    return (ctx.win.current_start, ctx.win.current_end, ctx.win.baseline_start,
+            list(ANSWERED_CODES), list(RESTRAINT_CODES))
+
+
+TOOLS: tuple[SqlTool, ...] = (
+    SqlTool("action_restraint",
+            "доля пауз и ограничений Telegram по категориям действий и сбои его серверов",
+            ACTIONS_SQL, lambda c: _w(c) + (c.op_keys, c.op_cats)),
+    SqlTool("daily_rhythm", "реакции Telegram по часам суток (МСК)",
+            HOURS_SQL, lambda c: _w(c) + (c.op_keys,)),
+    SqlTool("pace_thresholds", "реакции Telegram в зависимости от интервала между действиями",
+            PACE_SQL, lambda c: _w(c) + ([float(b) for b in S.PACE_BOUNDS_S],
+                                         float(S.PACE_BOUNDS_S[-1]), c.op_keys)),
+    SqlTool("account_profiles", "реакции и санкции Telegram по возрасту, прогреву и стране номера",
+            SEGMENTS_SQL, lambda c: _w(c) + ([p for p, _ in c.prefixes],
+                                             [i for _, i in c.prefixes],
+                                             list(SANCTION_STATUSES), c.op_keys)),
+    SqlTool("pause_lengths", "длительность защитных пауз Telegram по категориям",
+            PAUSES_SQL, lambda c: (c.win.current_start, c.win.current_end,
+                                   c.win.baseline_start, c.flood_keys, c.flood_cats,
+                                   LONG_PAUSE_S)),
+)
+TOOL_FIELDS = {"action_restraint": "actions", "daily_rhythm": "hours",
+               "pace_thresholds": "pace", "account_profiles": "segments",
+               "pause_lengths": "pauses"}
+
+
+def safe_rows(tool: str, rows) -> list[dict]:
+    out = [dict(r) for r in rows]
+    for r in out:
+        extra = set(r) - SAFE_COLUMNS
+        if extra:
+            raise UnsafeToolOutput(f"{tool}: колонки вне белого списка: {sorted(extra)}")
+    return out
+
+
+async def run_tools(pool, win: S.RadarWindow) -> tuple[dict[str, list[dict]], dict[str, int]]:
+    """Прогнать все инструменты. (строки по полю build_snapshot, мс по инструменту)."""
+    import time
     prefixes = sorted(_calling_codes(), key=lambda c: -len(c[0]))
+    rows: dict[str, list[dict]] = {}
+    timings: dict[str, int] = {}
     async with pool.acquire() as conn:
         async with conn.transaction(readonly=True):
             await conn.execute(f"SET LOCAL statement_timeout = {int(STATEMENT_TIMEOUT_MS)}")
-            op_types = [r["op_type"] for r in await conn.fetch(_OP_TYPES_SQL, a3)]
+            op_types = [r["op_type"] for r in await conn.fetch(_OP_TYPES_SQL, win.baseline_start)]
             op_keys, op_cats = _category_map(op_types)
-            flood_actions = [r["action"] for r in await conn.fetch(_FLOOD_ACTIONS_SQL, a3)]
-            fl_keys, fl_cats = _category_map(flood_actions)
-            actions = await conn.fetch(ACTIONS_SQL, a1, a2, a3, answered, restraint,
-                                       op_keys, op_cats)
-            hours = await conn.fetch(HOURS_SQL, a1, a2, a3, answered, restraint, op_keys)
-            pace = await conn.fetch(PACE_SQL, a1, a2, a3, answered, restraint,
-                                    [float(b) for b in S.PACE_BOUNDS_S],
-                                    float(S.PACE_BOUNDS_S[-1]), op_keys)
-            segments = await conn.fetch(SEGMENTS_SQL, a1, a2, a3, answered, restraint,
-                                        [p for p, _ in prefixes], [i for _, i in prefixes],
-                                        list(SANCTION_STATUSES), op_keys)
-            pauses = await conn.fetch(PAUSES_SQL, a1, a2, a3, fl_keys, fl_cats, LONG_PAUSE_S)
-    return build_snapshot(win, actions=[dict(r) for r in actions],
-                          hours=[dict(r) for r in hours], pace=[dict(r) for r in pace],
-                          segments=[dict(r) for r in segments],
-                          pauses=[dict(r) for r in pauses], thresholds=thresholds)
+            flood = [r["action"] for r in await conn.fetch(_FLOOD_ACTIONS_SQL, win.baseline_start)]
+            fl_keys, fl_cats = _category_map(flood)
+            ctx = ToolContext(win, op_keys, op_cats, fl_keys, fl_cats, prefixes)
+            for tool in TOOLS:
+                t0 = time.monotonic()
+                raw = await conn.fetch(tool.sql, *tool.args(ctx))
+                rows[TOOL_FIELDS[tool.name]] = safe_rows(tool.name, raw)
+                timings[tool.name] = int((time.monotonic() - t0) * 1000)
+    return rows, timings
+
+
+async def collect(pool, kind: str, end: datetime, *,
+                  thresholds: Thresholds = Thresholds()) -> S.TelegramBehaviorShiftSnapshot:
+    """Снимок по базе (все инструменты Детектива разом)."""
+    win = window_bounds(kind, end)
+    rows, _timings = await run_tools(pool, win)
+    return build_snapshot(win, thresholds=thresholds, **rows)
 
 
 # ── Чистая часть ──────────────────────────────────────────────────────────────

@@ -288,17 +288,20 @@ _PII_PATTERNS = (
 MAX_NUMBER = 7 * 86400          # секунды недели: любое число больше — подозрение на id
 
 
-def assert_zero_pii(value, path: str = "$") -> None:
-    """Пройти JSON снимка и упасть на первой подозрительной строке или числе."""
+def assert_zero_pii(value, path: str = "$", *, max_len: int = 120) -> None:
+    """Пройти JSON снимка и упасть на первой подозрительной строке или числе.
+
+    `max_len` — потолок строки: в снимке только подписи из словарей (120), в
+    отчёте Детектива — ещё и готовые фразы фактов (400)."""
     if isinstance(value, dict):
         for k, v in value.items():
             if not isinstance(k, str) or not re.fullmatch(r"[a-z_0-9]+", k):
                 raise PiiLeak(f"{path}: недопустимый ключ")
-            assert_zero_pii(v, f"{path}.{k}")
+            assert_zero_pii(v, f"{path}.{k}", max_len=max_len)
         return
     if isinstance(value, (list, tuple)):
         for i, v in enumerate(value):
-            assert_zero_pii(v, f"{path}[{i}]")
+            assert_zero_pii(v, f"{path}[{i}]", max_len=max_len)
         return
     if isinstance(value, bool) or value is None:
         return
@@ -312,7 +315,7 @@ def assert_zero_pii(value, path: str = "$") -> None:
         for pattern in _PII_PATTERNS:
             if pattern.search(value):
                 raise PiiLeak(f"{path}: строка похожа на персональные данные")
-        if len(value) > 120:
+        if len(value) > max_len:
             raise PiiLeak(f"{path}: длинный текст в снимке")
         return
     raise PiiLeak(f"{path}: неожиданный тип {type(value).__name__}")
