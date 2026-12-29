@@ -28,6 +28,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
+        _csv_resp,
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
@@ -239,6 +240,32 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(
                 exc, fallback="Не удалось посчитать воронку денег.")
 
+    async def join_junk_csv(request: web.Request) -> web.Response:
+        """Заявки по ссылкам файлом: показать рекламной площадке, вернуть деньги.
+
+        Срез берётся ТОТ ЖЕ, что на экране (junk_filter.by_campaign): вторая
+        сборка разошлась бы с первой, и спорить с площадкой пришлось бы
+        числами, которых владелец не видел.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = int(request.query.get("days") or 30)
+        except ValueError:
+            days = 30
+        try:
+            from services import junk_filter as _jf
+            d = await _jf.by_campaign(pool, uid, days)
+            rows = _jf.csv_rows(d.get("campaigns") or [])
+            if not rows:
+                return _err("Заявок за период нет: собирать нечего", 404)
+            return _csv_resp("infragram-join-requests.csv", _jf.CSV_HEADER, rows)
+        except Exception:
+            # Молчаливая пятисотка — поломка, о которой не узнает никто.
+            log.exception("join_junk_csv uid=%s", uid)
+            return _err("Не удалось собрать файл заявок.", 500)
+
     async def money_funnel_spend(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -327,6 +354,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/contact", inbox_make_contact)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/reply", inbox_reply)
     app.router.add_get("/api/miniapp/money_funnel", money_funnel_get)
+    app.router.add_get("/api/miniapp/join_junk.csv", join_junk_csv)
     app.router.add_post("/api/miniapp/money_funnel/spend", money_funnel_spend)
     app.router.add_get("/api/miniapp/cohorts", cohorts_get)
     app.router.add_get("/api/miniapp/money_settings", money_settings_get)

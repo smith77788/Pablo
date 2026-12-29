@@ -230,3 +230,27 @@ def alarming(campaigns, threshold: int = ALARM_SHARE) -> list[dict]:
            if c.get("named") and (c.get("share") or 0) >= int(threshold)]
     out.sort(key=lambda c: (-int(c.get("share") or 0), -int(c.get("total") or 0)))
     return out
+
+
+CSV_HEADER = ["Ссылка (кампания)", "Заявок", "С приметами",
+              "Доля мусора, %", "Последняя заявка"]
+
+
+def csv_rows(campaigns) -> list[list]:
+    """Строки файла по кампаниям. ЧИСТАЯ.
+
+    Доли, которой нет (заявок меньше MIN_FOR_SHARE), в файле тоже нет: в
+    таблице ноль и пустая клетка читаются по-разному, и «0%» там, где мы
+    ничего не знаем, — это ложь, по которой рекламщик примет решение.
+    """
+    out = []
+    for c in (campaigns or ()):
+        share = c.get("share")
+        out.append([
+            str(c.get("link_name") or ""),
+            int(c.get("total") or 0),
+            int(c.get("junk") or 0),
+            "" if share is None else int(share),
+            str(c.get("last_at") or ""),
+        ])
+    return out

@@ -415,6 +415,7 @@ GET /api/miniapp/invite/reserve_options
 GET /api/miniapp/invite/retention
 GET /api/miniapp/invite/rights_check
 GET /api/miniapp/invite/segment_options
+GET /api/miniapp/join_junk.csv
 GET /api/miniapp/keyword_hits
 GET /api/miniapp/keyword_watchers
 GET /api/miniapp/leads
@@ -1022,6 +1023,7 @@ HEAD /api/miniapp/invite/reserve_options
 HEAD /api/miniapp/invite/retention
 HEAD /api/miniapp/invite/rights_check
 HEAD /api/miniapp/invite/segment_options
+HEAD /api/miniapp/join_junk.csv
 HEAD /api/miniapp/keyword_hits
 HEAD /api/miniapp/keyword_watchers
 HEAD /api/miniapp/leads
