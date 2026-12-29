@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 
 from aiohttp import web
@@ -59,6 +60,31 @@ def card_name(row) -> str:
         return full
     uname = (row.get("username") or "").strip()
     return "@" + uname if uname else "Без имени"
+
+
+# Ник в Telegram: пять-тридцать два знака, буквы, цифры и подчёркивание.
+# Правило одно на продукт (services/mini_app_promises.nick_of): по нему
+# собирается ссылка t.me, и «ник», по которому чат не открывается, — это
+# кнопка в никуда.
+_NICK_RE = re.compile(r"[A-Za-z0-9_]{5,32}")
+
+
+def nick_of(raw) -> str:
+    """Ник из текста: сам ник, «@ник» или строка «@ник, Москва». ЧИСТАЯ.
+
+    У простой сделки клиент записан свободной строкой: туда пишут и ник, и
+    имя, и телефон. Разбирать её на экране нельзя — правило ссылки одно, и
+    жить оно должно там же, где остальные правила карточки.
+
+    Собака обязательна. Латинская фамилия («Sokolov») по виду не отличается
+    от ника, и кнопка «Написать» вела бы в чужой или несуществующий чат —
+    это хуже, чем отсутствие кнопки.
+    """
+    for part in re.split(r"[\s,;/]+", str(raw or "")):
+        part = part.strip()
+        if part.startswith("@") and _NICK_RE.fullmatch(part[1:]):
+            return part[1:]
+    return ""
 
 
 def _iso(v):
@@ -128,6 +154,9 @@ def deal_payload(row, main_currency: str) -> dict:
         "value": float(r.get("value") or 0),
         "currency": (r.get("currency") or main_currency or "RUB").upper(),
         "notes": (r.get("notes") or "")[:200],
+        # Ник клиента, если он есть в строке: с доски можно написать, не
+        # открывая карточку. Разбирает сервер — правило ссылки одно.
+        "nick": nick_of(r.get("contact")),
         # Доска режет текст; правка по обрезанному стёрла бы хвост.
         "cut": len(r.get("contact") or "") > 120 or len(r.get("notes") or "") > 200,
         "updated_at": _iso(r.get("updated_at")),

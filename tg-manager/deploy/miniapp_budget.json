@@ -52,10 +52,11 @@
   "screens/crm_clients.js": 17408,
   "screens/crm_inbox.js": 8034,
   "screens/dashboard.js": 6261,
-  "screens/deals_board.js": 10255,
+  "screens/deals_board.js": 10752,
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
   "screens/direct_invite.js": 9100,
+  "screens/doc_lab.js": 12049,
   "screens/discovery_words.js": 1608,
   "screens/door_moves.js": 2260,
   "screens/eco_overlaps.js": 3564,
@@ -142,5 +143,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1281024
+ "total": 1294000
 }
