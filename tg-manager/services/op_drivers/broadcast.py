@@ -2206,6 +2206,12 @@ async def _exec_run_broadcast(
                 pool, op_id, owner_id, int(bot_id), bot_row["token"], text, total,
                 user_ids if _is_subset else None, buttons, silent,
             )
+        except asyncio.CancelledError:
+            # Our own stop (deploy SIGTERM, queue handoff) also leaves the
+            # receipt unconfirmed: count it, then let cancellation propagate.
+            _w._reliability_metric("infragram_broadcast_pin_write_failures_total",
+                                   op_type="run_broadcast")
+            raise
         except Exception as exc:
             _w.log.warning("run_broadcast op=%s: atomic receipt not confirmed (%s)",
                            op_id, type(exc).__name__)
