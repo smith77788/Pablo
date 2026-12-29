@@ -239,20 +239,20 @@ def test_the_farm_also_stops_on_the_whole_background_share(pool, monkeypatch):
     assert _run(llm_share.refusal("groq", llm_share.FARM)) == llm_share.REFUSED
 
 
-def test_gateway_farm_uses_its_share_and_keeps_crm(gateway, pool, monkeypatch):
-    """Ферма снова ходит к ИИ сама (владелец 29.12.2026), но только в своей доле."""
+def test_gateway_unclassified_farm_input_stops_and_keeps_crm(gateway, pool, monkeypatch):
+    """Unclassified automated input consumes neither provider nor the CRM reserve."""
     monkeypatch.setenv("LLM_BG_FARM_DAILY_OPENROUTER", "1")
     msgs = [{"role": "user", "content": "u"}]
     assert _run(llm_share.refusal("openrouter", llm_share.FARM)) is None
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
-    assert r.model == "f1:free" and gateway == ["f1:free"]
-    assert pool.used["openrouter:bg:farm"] == 1
-    assert _run(llm_share.refusal("openrouter", llm_share.FARM)) == llm_share.REFUSED_LANE[llm_share.FARM]
+    assert r.privacy_blocked and not r.ok and gateway == []
+    assert "openrouter:bg:farm" not in pool.used
     assert _run(llm_share.refusal("openai", llm_share.FARM)) == llm_share.REFUSED_FARM_UNMETERED
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
-    assert not r.ok and gateway == ["f1:free"], "доля фермы исчерпана, платный OpenAI ферме не положен"
+    assert r.privacy_blocked and not r.ok and gateway == []
     r = _run(ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND))
-    assert r.model == "f1:free" and gateway == ["f1:free", "f1:free"]
+    assert r.model == "f1:free" and gateway == ["f1:free"]
+    assert "openrouter:bg:farm" not in pool.used
 
 
 def test_gateway_farm_without_accounting_never_makes_a_provider_call(gateway, monkeypatch):

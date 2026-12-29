@@ -1,13 +1,4 @@
-"""Ферма снова пишет посты ИИ сама — бесплатными моделями и до 50 символов.
-
-28.12.2026 автоматический ИИ фермы выключили совсем: на каждом прогоне от 38
-до 163 постов стояли без текста. Владелец 29.12: «Можешь вернуть, но ограничь
-постов количество в 50 символов». Проверено:
-
-  • запрос фермы доходит до бесплатного провайдера в пределах доли фермы;
-  • в платный Claude ферма не ходит никогда, даже с деньгами на счёте;
-  • пост ИИ не длиннее 50 символов, обрезка по слову, а промпт просит до 50.
-"""
+"""Короткий результат сохраняется, но автоматический непроверенный ввод не уходит наружу."""
 from __future__ import annotations
 
 import asyncio
@@ -76,12 +67,12 @@ def _setup(monkeypatch):
     return pool, calls
 
 
-def test_the_farm_reaches_a_free_model_within_its_share(monkeypatch):
+def test_unclassified_farm_input_never_reaches_a_free_model(monkeypatch):
     pool, calls = _setup(monkeypatch)
     monkeypatch.setattr(ai_claude, "enabled", lambda: False)
     txt = _run(ai_gateway.complete("p", system="s", share=llm_share.FARM))
-    assert txt and calls == ["g1"]
-    assert pool.used["groq:bg"] == 1 and pool.used["groq:bg:farm"] == 1
+    assert txt is None and calls == []
+    assert pool.used == {}
 
 
 def test_the_farm_never_pays(monkeypatch):

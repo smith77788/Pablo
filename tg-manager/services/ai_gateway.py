@@ -399,11 +399,12 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         raise ValueError(f"неизвестная задача ИИ: {task}")
     if local_only:
         return AiReply(privacy_blocked=True, errors=["Локальная модель недоступна; внешняя передача запрещена"])
-    # Ферма (share=FARM) снова ходит к ИИ сама: 28.12.2026 её выключали
-    # совсем, и сотни постов в сутки стояли без текста. Владелец 29.12: «Можешь
-    # вернуть, но ограничь постов количество в 50 символов». Ферма берёт только
-    # бесплатных провайдеров и только в своей дневной доле (llm_share.refusal
-    # для FARM: платный — никогда, неучтённый провайдер или сбой учёта — отказ).
+    # Автоматические вызовы Фермы несут непроверенные title/topic/recent.
+    # Запрет раньше discovery, учёта и fallback. Ручной публичный генератор
+    # использует отдельный подтверждённый маршрут, а не полосу FARM.
+    if share == llm_share.FARM:
+        return AiReply(privacy_blocked=True,
+                       errors=["Автоматические обращения Фермы к ИИ отключены"])
     started = time.monotonic()
     reply = AiReply()
     allowed, info = await check_limit(owner_id, task)
@@ -763,6 +764,8 @@ async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND
     """Один промпт → текст или None. Для генераторов без диалога."""
     if local_only:
         # Fail closed before assembling a dialogue or entering any provider.
+        return None
+    if share == llm_share.FARM:
         return None
     if va_public_catalog:
         if task != TASK_BACKGROUND or owner_id is not None or share:

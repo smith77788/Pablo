@@ -930,28 +930,10 @@ def farm_title_input(requested: int, base: str, profile_topic: str = "") -> tupl
 
 async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None = None,
                      kind: str = "channel") -> list[tuple[str, str]]:
-    """Уникальные названия и описания под тему. ИИ, с запасным генератором."""
+    """Локальный запасной генератор: ввод темы/имени не имеет публичной аттестации."""
+    # Не строим и не передаём сырой ввод внешней модели. Оставляем тот же
+    # локальный fallback, без изменения формата и условий создания ресурсов.
     out: list[tuple[str, str]] = []
-    if topic or base:
-        try:
-            from services import ai_gateway
-            what = {"channel": "Telegram-каналов", "group": "Telegram-чатов",
-                    "bot": "Telegram-ботов"}[kind]
-            txt = await ai_gateway.complete(
-                f"Придумай {min(n, 40)} разных коротких названий для {what} на тему «{topic or base}». "
-                "Для каждого — описание до 120 символов. Формат строк: Название | Описание. "
-                "Без нумерации, без кавычек.",
-                system="Ты — нейминг-редактор. Только список, по-русски.",
-                owner_id=owner_id, max_tokens=1500)
-            for line in (txt or "").splitlines():
-                if "|" not in line:
-                    continue
-                t, a = line.split("|", 1)
-                t = re.sub(r"^[\s\d.\-•*)]+", "", t).strip().strip('"«»')[:64]
-                if 3 <= len(t):
-                    out.append((t, a.strip()[:250]))
-        except Exception:
-            log.warning("resource_farm.gen_titles: ИИ не ответил — запасной генератор", exc_info=True)
     rng = random.Random()
     words = ["Заметки", "Дневник", "Обзор", "Лента", "Клуб", "Полка", "Мастерская",
              "Пространство", "Сводка", "Записки", "Компас", "Маяк"]
