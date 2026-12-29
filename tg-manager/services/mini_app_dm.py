@@ -89,6 +89,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 "dm_campaign_launch: кампания %d висела в 'running' без операции — перезапускаем",
                 campaign_id,
             )
+        # Тот же предохранитель, что в боте: под высоким риском бана или без
+        # живых аккаунтов кампанию не запускаем, а говорим почему. Раньше
+        # мини-апп его пропускал, и запуск отсюда шёл в обход.
+        from services import infra_orchestrator as _infra
+        _ready, _why = await _infra.is_ready_for_op(pool, uid, "dm_campaign")
+        if not _ready:
+            return _err(_why or "Сейчас запускать кампанию небезопасно", 409)
         try:
             label = f"DM-кампания: {row['name']}"
             op_id = await _obus.submit(
