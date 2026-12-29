@@ -35,6 +35,8 @@ import random
 import re
 from typing import Any, Optional
 
+from services import owner_clock as _oc
+
 log = logging.getLogger(__name__)
 
 # ── Темп/пороги ───────────────────────────────────────────────────────────────
@@ -623,7 +625,7 @@ async def _process(pool, r: dict) -> None:
         await _log_event(pool, acc_id, owner_id, "appeal", st or "")
         if rel:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             rel.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _oc.stamp(pool, owner_id, rel))
         return
 
     if phase == "warming":
@@ -699,7 +701,7 @@ async def _process(pool, r: dict) -> None:
             kind = "temp"
             if not release_at or rel != release_at:
                 await _log_event(pool, acc_id, owner_id, "release_date", "",
-                                 rel.strftime("%d.%m.%Y %H:%M UTC"))
+                                 await _oc.stamp(pool, owner_id, rel))
         rel_eff = rel or release_at
         await _log_event(pool, acc_id, owner_id, "recheck",
                          status if status != "spamblock" else (kind or "spamblock"))
@@ -1135,7 +1137,7 @@ async def record_manual_appeal(pool, owner_id: int, acc_id: int, status: str,
         await _log_event(pool, acc_id, owner_id, "manual_appeal", status)
         if release_at is not None:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             release_at.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _oc.stamp(pool, owner_id, release_at))
     except Exception as e:
         log.warning("rehab: ручная аппеляция acc=%s не учтена: %s", acc_id, e)
 
