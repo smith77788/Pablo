@@ -100,3 +100,24 @@ async def night_for(pool, owner_id: int, peer_ids, now=None) -> dict[int, bool]:
         if night is not None:
             out[peer] = night
     return out
+
+
+def order_awake_first(targets, night_ids) -> list:
+    """Цели по порядку: те, у кого сейчас ночь, — в КОНЕЦ. ЧИСТАЯ.
+
+    Хвост, а не отвод: написать человеку всё равно надо, и выбрасывать его из
+    рассылки мы не вправе — пока очередь дойдёт до хвоста, у него может уже
+    настать утро. Порядок внутри каждой части сохраняется: на него опираются
+    и дедуп, и возобновление прогона.
+    """
+    night = {int(x) for x in (night_ids or ())}
+    if not night:
+        return list(targets or ())
+    awake, asleep = [], []
+    for t in (targets or ()):
+        try:
+            uid = int((t or {}).get("user_id") or 0)
+        except (TypeError, ValueError):
+            uid = 0
+        (asleep if uid in night else awake).append(t)
+    return awake + asleep

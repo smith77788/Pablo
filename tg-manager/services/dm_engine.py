@@ -1882,6 +1882,26 @@ async def run_campaign(
                          "аккаунтов в конец ротации", campaign_id, len(_exp))
     except Exception:
         log_exc_swallow(log, "dm_engine: behavioral camouflage ordering failed")
+    # Ночь у ПОЛУЧАТЕЛЯ. Тихие часы выше считаются по гео аккаунта-отправителя:
+    # для адресата в другом поясе это ничего не значит, а сообщение в три ночи
+    # по его часам — это отписка и жалоба, а не продажа. Своё время человек
+    # показал сам, когда писал нам (services/peer_night.py). Хвост, а не отвод:
+    # выбрасывать его из рассылки мы не вправе, а пока очередь дойдёт до
+    # хвоста, у него может уже настать утро.
+    _night_n = 0
+    if _quiet_hours:
+        try:
+            from services import peer_night as _pn
+            _ids = [int(t.get("user_id") or 0) for t in targets]
+            _night = {k for k, v in (await _pn.night_for(
+                pool, owner_id, _ids)).items() if v}
+            if _night and len(_night) < len(targets):
+                targets = _pn.order_awake_first(targets, _night)
+                _night_n = len(_night)
+                log.info("dm_engine campaign=%s: ночь у получателя — %d целей "
+                         "в конец очереди", campaign_id, _night_n)
+        except Exception:
+            log_exc_swallow(log, "dm_engine: ночь получателей не посчитана")
     acc_idx = 0
     sent = 0
     failed = 0
@@ -2325,7 +2345,11 @@ async def run_campaign(
             f"❌ Ошибок: <b>{_fail_total}</b>\n"
             f"📊 Всего целей: <b>{total}</b>"
             + (f"\n🚫 Пропущено по реестру «не писать»: <b>{opt_out_removed}</b>"
-               if opt_out_removed else ""),
+               if opt_out_removed else "")
+            # Отчёт обязан назвать и это: владелец видит, что часть людей
+            # получила сообщение позже остальных, и знает почему.
+            + (f"\n🌙 Писали в конце очереди (у них была ночь): <b>{_night_n}</b>"
+               if _night_n else ""),
             dedup_key=f"dm-done:{campaign_id}",
         )
     except Exception:
