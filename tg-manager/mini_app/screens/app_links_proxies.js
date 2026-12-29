@@ -2189,7 +2189,7 @@ async function mpEcoToggle(scope) {
     document.getElementById('mpEcoNote').textContent = 'Экосистем пока нет. Создайте её в разделе «Экосистемы».';
     return;
   }
-  box.innerHTML = ecos.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('');
+  box.innerHTML = ecos.map(e => `<option value="${esc(String(e.id))}">${esc(e.name)}</option>`).join('');
   mpEcoCount();
 }
 
