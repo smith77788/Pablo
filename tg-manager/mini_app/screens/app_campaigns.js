@@ -1228,6 +1228,8 @@ async function openDmReport(id) {
     // от тех отправок, по которым ответ ВИДЕН: у аккаунта без сбора входящих
     // мы не знаем, ответили ему или нет, и «нет ответа» было бы враньём.
     h += _dmrRepliesHtml(d.replies) + _dmrVariantsHtml(d.variants);
+    h += '<button class="btn btn-s" style="width:100%;margin:0 0 10px"'
+      + ' onclick="dmrReportCsv()">📄 Отчёт файлом (CSV)</button>';
     if (d.legacy_note) {
       h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
     }
@@ -1878,4 +1880,13 @@ function dmrOpenPeer(i) {
     return;
   }
   openInboxWith(r.peer_user_id, r.name);
+}
+
+// Отчёт файлом: на экране его листают, а работают с ним в таблице — вычистить
+// мёртвые контакты, отдать коллеге, сверить с площадкой. Собирает файл сервер
+// тем же журналом, а не экран из загруженной страницы.
+function dmrReportCsv() {
+  if (_DMR_ID == null) { toast('⚠️ Сначала откройте отчёт кампании'); return; }
+  return openTicketLink('/api/miniapp/dm_campaign/' + _DMR_ID + '/report.csv',
+    '✅ Файл отчёта кампании открывается…');
 }

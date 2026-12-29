@@ -43,7 +43,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты кампаний личных сообщений на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _err, _get_uid, _json, _json_resp, _list_limit,
+        _csv_resp, _err, _get_uid, _json, _json_resp, _list_limit,
         _list_offset, _obus, _page_meta, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
@@ -396,6 +396,37 @@ def setup_routes(app: web.Application, pool) -> None:
                 recent_offset, recent_limit, len(recent or []), recent_total),
         })
 
+    async def dm_campaign_report_csv(request: web.Request) -> web.Response:
+        """Отчёт кампании файлом: по строке на получателя (замысел 7).
+
+        На экране отчёт листают, а работают с ним в таблице: вычистить
+        мёртвые контакты, отдать коллеге, сверить с площадкой. Столбец
+        «Ответил» честный: «неизвестно» там, где входящие аккаунта не
+        собираются, а не пустая клетка, которую прочтут как «нет».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT name FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
+            campaign_id, uid)
+        if not own:
+            return _err("Не найдено", 404)
+        from services import campaign_replies as _cr
+        rows = await _cr.csv_for_campaign(pool, uid, campaign_id)
+        if rows is None:
+            log.warning("dm_campaign_report_csv uid=%s cid=%s: не собрано",
+                        uid, campaign_id)
+            return _err("Не удалось собрать файл отчёта.", 500)
+        if not rows:
+            return _err("Отправок по этой кампании ещё не было: собирать нечего", 404)
+        return _csv_resp(f"infragram-campaign-{campaign_id}.csv",
+                         _cr.CSV_HEADER, rows)
+
     async def dm_campaign_replies(request: web.Request) -> web.Response:
         """Кто именно ответил на рассылку — с переходом в саму переписку.
 
@@ -568,6 +599,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report", dm_campaign_report)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report.csv",
+                       dm_campaign_report_csv)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/replies", dm_campaign_replies)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/log", dm_campaign_log_list)
     app.router.add_patch("/api/miniapp/dm_campaign/{campaign_id}", dm_campaign_update)

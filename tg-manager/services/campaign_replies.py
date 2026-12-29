@@ -233,3 +233,76 @@ async def who_replied(pool, owner_id: int, campaign_id: int, *,
             "reply_at": r["reply_at"].isoformat() if r["reply_at"] else None,
         })
     return out
+
+
+# ── Отчёт файлом (замысел 7: на каждую операцию — сообщение, CSV, PDF) ───────
+CSV_HEADER = ["Получатель", "Ник", "Номер", "Исход", "Причина",
+              "Вариант текста", "Отправлено", "Ответил"]
+
+_CSV_SQL = f"""
+SELECT l.tg_user_id, l.username, l.status, l.error_msg, l.variant, l.sent_at,
+       (SELECT min(m.msg_date) FROM inbox_messages m
+         WHERE m.owner_id = $1 AND m.account_id = l.account_id
+           AND m.peer_user_id = l.tg_user_id
+           AND m.msg_date > l.sent_at
+           AND m.msg_date < l.sent_at + INTERVAL '{WINDOW_DAYS} days') AS reply_at,
+       EXISTS (SELECT 1 FROM inbox_messages m
+                WHERE m.owner_id = $1 AND m.account_id = l.account_id) AS covered,
+       (SELECT m.peer_name FROM inbox_messages m
+         WHERE m.owner_id = $1 AND m.account_id = l.account_id
+           AND m.peer_user_id = l.tg_user_id
+         ORDER BY m.msg_date DESC LIMIT 1) AS name
+  FROM dm_campaign_log l
+  JOIN dm_campaigns c ON c.id = l.campaign_id AND c.owner_id = $1
+ WHERE l.campaign_id = $2
+ ORDER BY l.sent_at DESC NULLS LAST, l.id DESC
+ LIMIT $3
+"""
+
+CSV_LIMIT = 50000
+
+
+def csv_cell_reply(status, covered, reply_at) -> str:
+    """Столбец «Ответил»: да, нет или честное «неизвестно».
+
+    Пустая клетка у аккаунта без сбора входящих была бы прочитана как «нет»:
+    сказать «неизвестно» словом дешевле, чем потом спорить с таблицей.
+    """
+    if str(status or "") != "sent":
+        return "не отправлено"
+    if reply_at:
+        return "да"
+    if not covered:
+        return "неизвестно"
+    return "нет"
+
+
+def csv_rows(rows) -> list[list[str]]:
+    from services.dm_variants import label
+
+    out: list[list[str]] = []
+    for r in rows or []:
+        uid_ = int(r.get("tg_user_id") or 0)
+        var = r.get("variant")
+        out.append([
+            (r.get("name") or "").strip() or "без имени",
+            ("@" + str(r["username"]).lstrip("@")) if r.get("username") else "",
+            str(uid_) if uid_ else "",
+            str(r.get("status") or ""),
+            (r.get("error_msg") or "").strip(),
+            "" if var is None else label(int(var)),
+            r["sent_at"].strftime("%d.%m.%Y %H:%M") if r.get("sent_at") else "",
+            csv_cell_reply(r.get("status"), bool(r.get("covered")), r.get("reply_at")),
+        ])
+    return out
+
+
+async def csv_for_campaign(pool, owner_id: int, campaign_id: int,
+                           limit: int = CSV_LIMIT) -> list[list[str]] | None:
+    """Строки файла по кампании. None — сбой запроса (пустой файл не врём)."""
+    try:
+        rows = await pool.fetch(_CSV_SQL, int(owner_id), int(campaign_id), int(limit))
+    except Exception:
+        log.exception("campaign_replies.csv owner=%s campaign=%s", owner_id, campaign_id)
+        return None
+    return csv_rows([dict(r) for r in rows])
