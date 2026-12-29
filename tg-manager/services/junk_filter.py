@@ -186,3 +186,20 @@ async def by_campaign(pool, owner_id: int, days: int = PERIOD_DAYS) -> dict:
             "last_at": r["last_at"].isoformat() if isinstance(r["last_at"], dt.datetime) else None,
         })
     return {"campaigns": out, "days": int(days), "min_for_share": MIN_FOR_SHARE}
+
+
+# Доля, с которой кампанию уже нельзя молча оставлять: половина заявок.
+ALARM_SHARE = 50
+
+
+def alarming(campaigns, threshold: int = ALARM_SHARE) -> list[dict]:
+    """Кампании, о которых пора сказать владельцу. ЧИСТАЯ.
+
+    Только НАЗВАННЫЕ ссылки: «без ссылки» — это прямые заходы, у них нет ни
+    бюджета, ни того, кому о них говорить. Доли, которой нет (заявок мало),
+    тревогой не становятся: порог считает `share`, а не эта функция.
+    """
+    out = [c for c in (campaigns or ())
+           if c.get("named") and (c.get("share") or 0) >= int(threshold)]
+    out.sort(key=lambda c: (-int(c.get("share") or 0), -int(c.get("total") or 0)))
+    return out
