@@ -56,7 +56,7 @@ async function openMpMarket(tab) {
   push('s-mpmarket');
   MP_TAB = tab || 'home';
   MP_DETAIL = null; MPS.item = null; MPS.order = null; MPS.stock = null; MPS.pub = null;
-  txt('mpBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mpBody', _spinnerHtml);
   await loadMpMarket();
 }
 
@@ -131,7 +131,7 @@ function mpSetKind(k) { MP_KIND = (MP_KIND === k) ? '' : k; MP_TAB = 'catalog'; 
 function mpSearch(q) { MP_Q = String(q || '').trim(); MP_TAB = 'catalog'; MPS.item = null; loadMpMarket(); }
 
 async function mpOpenProvider(pid) {
-  txt('mpBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mpBody', _spinnerHtml);
   try {
     MP_DETAIL = await api('/api/miniapp/mp/provider/' + Number(pid));
     _mpRender();
@@ -434,7 +434,7 @@ async function mpAuditLoad(pid, more) {
   if (!more || MP_AUDIT_PID !== Number(pid)) {
     MP_AUDIT = []; MP_AUDIT_TOTAL = 0; MP_AUDIT_PID = Number(pid);
   }
-  if (!MP_AUDIT.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!MP_AUDIT.length) box.innerHTML = _spinnerHtml;
   let d;
   try {
     d = await api('/api/miniapp/mp/provider/' + Number(pid)
@@ -494,7 +494,7 @@ function _mpAdmin() {
 function mpSort(v) { MPS.sort = String(v || 'rating'); loadMpMarket(); }
 
 async function mpOpenItem(sid) {
-  txt('mpBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mpBody', _spinnerHtml);
   try {
     MPS.item = await api('/api/miniapp/mp/item/' + Number(sid));
     MPS.item.qty = Math.max(1, Number((MPS.item.service || {}).min_qty) || 1);
@@ -512,7 +512,7 @@ async function mpOpenItem(sid) {
 // из «ждёт оплаты», и показывает его уже выданным.
 
 async function mpOpenOrder(oid) {
-  txt('mpBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mpBody', _spinnerHtml);
   try {
     MPS.order = (await api('/api/miniapp/mp/order/' + Number(oid))).order;
     _mpRender();
@@ -523,7 +523,7 @@ async function mpOpenOrder(oid) {
 
 // ── Поставщик: склад, выдача, продажи, баланс ───────────────────────────────
 async function mpOpenStock(sid) {
-  txt('mpBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mpBody', _spinnerHtml);
   try {
     MPS.stock = await api('/api/miniapp/mp/service/' + Number(sid) + '/stock');
     _mpRender();
@@ -633,7 +633,7 @@ async function mpShopLoad(pid) {
 // Значки на вкладках (ждёт подтверждения, новые сообщения, заказы к выдаче).
 
 async function mpOpenShop(pid) {
-  txt('mpBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mpBody', _spinnerHtml);
   try {
     MPS.pub = await api('/api/miniapp/mp/shop/' + Number(pid));
     MPS.item = null; MPS.order = null;

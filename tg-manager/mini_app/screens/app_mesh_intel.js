@@ -219,7 +219,7 @@ async function vlSetStage(entityId, value, label) {
 // срезом тех самых людей (принцип проекта), а не оставаться числом.
 async function openVLayerSegment(value) {
   document.querySelectorAll('#vlTabs .chip').forEach(c => c.classList.toggle('on', c.dataset.t === 'overview'));
-  txt('vlayerBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vlayerBody', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/vlayer/segment/' + encodeURIComponent(value));
     const people = d.people || [];
@@ -252,7 +252,7 @@ async function openVLayerSegment(value) {
 // по-разному.
 async function openVLayerEntity(entityType, entityId) {
   document.querySelectorAll('#vlTabs .chip').forEach(c => c.classList.toggle('on', c.dataset.t === 'overview'));
-  txt('vlayerBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vlayerBody', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/vlayer/entity/' + encodeURIComponent(entityType)
       + '/' + encodeURIComponent(entityId));
@@ -387,7 +387,7 @@ async function openNotaryMore() { NOTARY_OFFSET = (NOTARY_WATCHES||[]).length; a
 
 async function openNotary(keep) {
   if (!keep) { NOTARY_WATCHES = []; NOTARY_OFFSET = 0; push('s-notary'); }
-  if (!keep) txt('notaryList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('notaryList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/notary?limit=100&offset='+NOTARY_OFFSET);
     const _page = listOf(d,'watches');
@@ -438,7 +438,7 @@ async function submitNotary() {
 
 async function openNotaryCert(id) {
   push('s-notarycert');
-  txt('notaryCert', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('notaryCert', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/notary/'+id);
     const f = d.facts || {}, w = d.watch || {};
@@ -528,7 +528,7 @@ async function openFoldersMore() { FOLDERS_OFFSET = FOLDERS_ROWS.length; await o
 
 async function openFolders(keep) {
   if (!keep) { FOLDERS_ROWS = []; FOLDERS_OFFSET = 0; push('s-folders'); }
-  if (!keep) txt('foldersList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('foldersList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/chatlist_folders?limit=100&offset='+FOLDERS_OFFSET);
     const _page = listOf(d,'folders');
@@ -583,7 +583,7 @@ async function openFolderCompose(preset){
   FC_SEL = new Set(preset ? preset.ids.map(Number) : []);
   document.getElementById('fcTitle').value = preset ? (preset.title||'') : '';
   document.getElementById('fdErr').textContent='';
-  txt('fcChannels','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fcChannels',_spinnerHtml);
   try {
     // Свои каналы берём из уже существующего списка каналов владельца.
     const d = await api('/api/miniapp/channels');
@@ -630,7 +630,7 @@ function rehabView(v) {
   document.querySelectorAll('#rehabSeg .seg-opt').forEach(o =>
     o.classList.toggle('on', o.dataset.v === RHB_VIEW));
   RHB_ROWS = []; RHB_OFFSET = 0;
-  txt('rehabList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('rehabList',_spinnerHtml);
   openRehab(true);
 }
 
@@ -657,7 +657,7 @@ function rehabFlow(s) {
 async function openRehab(keep) {
   if (!keep) {
     push('s-rehab');
-    txt('rehabStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('rehabStats',_spinnerHtml);
     txt('rehabList','');
     RHB_ROWS = []; RHB_OFFSET = 0; RHB_TOTAL = 0;
   }
@@ -733,7 +733,7 @@ async function openRehab(keep) {
 // Раньше была одна строка «заметка», которую затирал каждый следующий шаг.
 async function rehabDetail(accId) {
   showModal('mo-rehab-detail');
-  txt('rehabDetailBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('rehabDetailBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/rehab/${Number(accId)}/history`);
     const a = d.account||{}, s = a.state||{}, ev = d.events||[];
@@ -890,7 +890,7 @@ async function openWarmupLog(planId, more) {
     push('s-warmuplog');
     _WL_ID = planId; _WL_FAIL_ONLY = false; _WL_ACTS = []; _WL_TOTAL = 0;
     txt('wlogHead','');
-    txt('wlogList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('wlogList',_spinnerHtml);
   }
   try {
     const _off = more ? _WL_ACTS.length : 0;
@@ -990,7 +990,7 @@ async function cancelWarmupPlan(id) {
 // ── A/B Experiments ─────────────────────────────────────────────
 async function openExperiments() {
   push('s-experiments');
-  txt('experimentsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('experimentsList',_spinnerHtml);
   EXP_ROWS = []; EXP_PAGE = null;
   await expLoadPage();
 }
@@ -1038,7 +1038,7 @@ function expRender() {
 async function openExpDetail(id, name) {
   push('s-expdetail');
   txt('expdetail-title','🧪 '+esc(name));
-  txt('expdetailBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('expdetailBody',_spinnerHtml);
   _EXP_CUR = id;
   try {
     const d = await api(`/api/miniapp/experiment/${id}`);
@@ -1362,7 +1362,7 @@ async function submitAdIntelChannel() {
 async function openAdIntel(tab) {
   push('s-adintel');
   if (tab) _adi.tab = tab;
-  txt('adIntelStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adIntelStats',_spinnerHtml);
   txt('adIntelAlert','');
   try {
     const d = await api('/api/miniapp/ad_intel');
@@ -1448,7 +1448,7 @@ async function openRelay(botId, botName, keep) {
     txt('relay-title', '💬 Входящие · '+esc(botName||''));
     push('s-relay');
     txt('relay-toggle','');
-    txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('relayList',_spinnerHtml);
   }
   try {
     // Check relay_enabled status
@@ -1498,7 +1498,7 @@ function retryRelaySession() {
 async function openRelaySession(sessionId, name, keep) {
   _RELAY_ARGS = [sessionId, name];
   if (!keep) { RELAY_ROWS = []; RELAY_OFFSET = 0; txt('relaymsgs-title', '💬 '+esc(name)); push('s-relaymsgs'); }
-  if (!keep) txt('relayMsgBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('relayMsgBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/relay/session/'+sessionId+'/messages?limit=100&offset='+RELAY_OFFSET);
     const _page = listOf(d,'messages');

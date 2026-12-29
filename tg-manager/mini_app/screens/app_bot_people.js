@@ -146,7 +146,7 @@ async function samplesFromMyChats(btn) {
 // правит факты (модель могла записать лишнее) и может стереть всё.
 async function openPersonaMemory(id) {
   const box = document.getElementById('personaMemory'); if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api(`/api/miniapp/persona/${id}/memory`);
     const items = (d.items||[]).map(x=>`<div class="row"><div class="row-body" style="min-width:0">
@@ -258,7 +258,7 @@ async function submitPersona() {
 // ── Phone Checker ───────────────────────────────────────────────
 async function openPhoneChecker() {
   push('s-phonechecker');
-  txt('phoneCheckHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('phoneCheckHistory',_spinnerHtml);
   try {
     // Фильтр по типу считает сервер: раньше брали общую страницу очереди и
     // отбирали свои операции здесь — стоило другим вытеснить последнюю, и
@@ -376,7 +376,7 @@ function _refQuery(offset) {
 
 async function refFilter(st) {
   REF_ST_FILTER = st || '';
-  txt('referralList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('referralList',_spinnerHtml);
   try {
     const d = await api(_refQuery(0));
     REF_ROWS = d.referrals || [];
@@ -397,7 +397,7 @@ async function refLoadMore() {
 
 async function openReferral() {
   push('s-referral');
-  txt('referralStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('referralStats',_spinnerHtml);
   txt('referralCode','');
   txt('referralList','');
   try {
@@ -546,7 +546,7 @@ async function refAskPayout() {
 // ── Журнал попыток зайти в закрытый раздел ──────────────────────
 async function openAdminSecurity(more = false) {
   if (!more) { ADM_SEC_ROWS = []; if (!document.getElementById('s-admin-security').classList.contains('show')) push('s-admin-security');
-    txt('adm-sec-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+    txt('adm-sec-body', _spinnerHtml); }
   try {
     const d = await api('/api/miniapp/admin/security?limit=50&offset=' + ADM_SEC_ROWS.length);
     ADM_SEC_ROWS = ADM_SEC_ROWS.concat(d.violations || []);
@@ -575,7 +575,7 @@ async function openAdminSecurity(more = false) {
 // ── Заявки на выплату: сторона владельца платформы ──────────────
 async function openAdminPayouts(more = false) {
   if (!more) { ADM_PO_ROWS = []; if (!document.getElementById('s-admin-payouts').classList.contains('show')) push('s-admin-payouts');
-    txt('adm-po-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+    txt('adm-po-body', _spinnerHtml); }
   try {
     const d = await api('/api/miniapp/admin/payouts?limit=50&offset=' + ADM_PO_ROWS.length
       + (ADM_PO_FILTER ? '&status=' + encodeURIComponent(ADM_PO_FILTER) : ''));
@@ -730,7 +730,7 @@ async function openCommunityNode(id, title, chatId) {
   _CUR_CNODE = id; _CUR_CNODE_CHAT = chatId;
   push('s-communitynode');
   txt('cnodeTitle','🏛 '+(title||'Сообщество'));
-  txt('cnodeChannels','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cnodeChannels',_spinnerHtml);
   txt('cnodeActions',`
     <button class="btn btn-p" onclick="inviteToCommunity(${id},${chatId})" style="flex:0 0 auto">➕ Пригласить аудиторию</button>
     <button class="btn btn-s" onclick="livenCommunity(${id})" style="flex:0 0 auto">🏛 Оживить флотом</button>
@@ -800,7 +800,7 @@ async function livenCommunity(id) {
 async function openCommunityMembers(id) {
   _CUR_CNODE = id; _CMEMBER_SEL = new Set();
   push('s-communitymembers');
-  txt('cmembersList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cmembersList',_spinnerHtml);
   txt('cmembersStats','');
   try {
     const d = await api('/api/miniapp/community/node/'+id+'/members');
@@ -845,7 +845,7 @@ async function openNodeThreads(nodeId, nodeName) {
 async function loadNodeThreads(nodeId, nodeName) {
   NT_NODE = nodeId; NT_NAME = nodeName || ''; NT_ROWS = []; NT_FILTER = 'open';
   txt('nodethreads-title','🖥 '+esc(nodeName));
-  txt('nodethreadsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('nodethreadsList',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/node/${nodeId}/threads`);
     NT_ROWS = listOf(d,'threads');
@@ -921,7 +921,7 @@ async function giftsSetFilter(only, acc) {
   if (only !== null) GIFT_ONLY = only;
   if (acc !== null) GIFT_ACC = acc || 0;
   GIFT_SEL = new Set();
-  txt('giftsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('giftsList',_spinnerHtml);
   try {
     const d = await api(_giftsQuery(0));
     GIFT_ROWS = listOf(d,'items');
@@ -946,7 +946,7 @@ async function openGifts() {
   push('s-gifts');
   GIFT_SEL = new Set();
   GIFT_ONLY = ''; GIFT_ACC = 0;
-  txt('giftsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('giftsStats',_spinnerHtml);
   txt('giftsList','');
   txt('giftsBar','');
   txt('giftsMore','');

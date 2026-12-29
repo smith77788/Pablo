@@ -23,7 +23,7 @@ async function openResourceActivity() {
 async function loadResourceActivity() {
   const box = document.getElementById('ractList');
   if (!box) return;
-  if (!RACT_ROWS.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!RACT_ROWS.length) box.innerHTML = _spinnerHtml;
   let d;
   try {
     d = await api('/api/miniapp/resource_activity?limit=30&offset=' + RACT_ROWS.length);
@@ -107,7 +107,7 @@ async function ractLog(id) {
   const box = document.getElementById('ractLog' + Number(id));
   if (!box) return;
   const st = RACT_LOG[id] || { rows: [], total: 0 };
-  if (!st.rows.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!st.rows.length) box.innerHTML = _spinnerHtml;
   let d;
   try {
     d = await api('/api/miniapp/resource_activity/' + Number(id)

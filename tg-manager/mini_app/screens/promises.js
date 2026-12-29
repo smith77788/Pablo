@@ -262,7 +262,7 @@ async function wishesWaiting(on) {
 async function loadWishes() {
   const box = document.getElementById('prBody');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/wishes?waiting=' + (_WSH_WAITING ? '1' : '0')
       + '&offset=' + _WSH_OFF + _prQs());
@@ -319,7 +319,7 @@ async function loadWishes() {
 async function loadPromises() {
   const box = document.getElementById('prBody');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     // Срез всегда в одном и том же месте запроса, даже когда он пустой: путь,
     // склеенный по условию, нельзя сопоставить с ручкой — ни глазами, ни

@@ -2,7 +2,7 @@
 async function openMailboxes() {
   push('s-mailboxes');
   const list = document.getElementById('mailboxList');
-  list.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  list.innerHTML = _spinnerHtml;
   try {
     const data = await api('/api/miniapp/mailboxes') || {};
     // Ответ без списков (сбой, старый сервер) не роняет экран: пустой список.

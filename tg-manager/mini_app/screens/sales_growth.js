@@ -120,7 +120,7 @@ async function growthNumbers() {
 async function growthSources() {
   const box = document.getElementById('growthSources');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales_growth/sources');
     const rows = d.sources || [];
@@ -161,7 +161,7 @@ async function growthSources() {
 async function growthHours() {
   const box = document.getElementById('growthHours');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales_growth/hours');
     if (!d.measured) {
@@ -197,7 +197,7 @@ async function growthHours() {
 async function growthBuyers() {
   const box = document.getElementById('growthBuyers');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales_growth/buyers');
     const rows = d.links || [];
@@ -271,7 +271,7 @@ function growthOpenFold(id) {
 async function growthAuthors() {
   const box = document.getElementById('growthAuthors');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales_growth/authors');
     const rows = d.authors || [];
@@ -331,7 +331,7 @@ function growthMorningRow(on) {
 async function growthMorningSet(on) {
   const box = document.getElementById('growthMorning');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/sales_growth/morning',
       {method: 'POST', body: JSON.stringify({on: !!on})});
@@ -346,7 +346,7 @@ async function growthMorningSet(on) {
 
 function openSalesGrowth() {
   push('s-salesgrowth');
-  txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('growthKpi', _spinnerHtml);
   txt('growthList', growthRows());
   growthNumbers();
   // Три тяжёлых отчёта (источники, часы, покупатели) считаются по данным за

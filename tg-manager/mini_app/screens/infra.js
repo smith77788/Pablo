@@ -104,7 +104,7 @@ function _infraPoolRow(p, i) {
 
 async function openInfra() {
   push('s-infra');
-  txt('infraStats', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('infraStats', _spinnerHtml);
   txt('infraPools', '');
   txt('infraAudit', '');
   infraPressure();
@@ -163,7 +163,7 @@ let ICO_ROWS = [], ICO_TOTAL = null, ICO_BY_SEV = null;
 async function infraCopilot(more) {
   if (!more) {
     ICO_ROWS = []; ICO_TOTAL = null;
-    txt('infraCopilot', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('infraCopilot', _spinnerHtml);
   }
   try {
     const d = await api('/api/miniapp/infra/copilot?offset=' + ICO_ROWS.length);
@@ -215,7 +215,7 @@ function _infraCopilotRender() {
 // падению доверия. Три двери к нему были в боте, в мини-аппе — ни одной, и
 // массовые операции запускались вслепую.
 async function infraPressure() {
-  txt('infraPressure', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('infraPressure', _spinnerHtml);
   let d;
   try {
     d = await api('/api/miniapp/infra/pressure');
@@ -279,7 +279,7 @@ let IAD_ROWS = [], IAD_TOTAL = null, IAD_BY_SEV = null;
 async function infraAdvice(more) {
   if (!more) {
     IAD_ROWS = []; IAD_TOTAL = null;
-    txt('infraAdvice', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('infraAdvice', _spinnerHtml);
   }
   try {
     const d = await api('/api/miniapp/infra/advice?offset=' + IAD_ROWS.length);
@@ -612,7 +612,7 @@ let TOPO = {accounts: [], bots: [], q: '', view: 'accounts', open: {},
 
 async function openTopology() {
   push('s-topology');
-  txt('topoStats', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('topoStats', _spinnerHtml);
   txt('topoBody', '');
   try {
     const d = await api('/api/miniapp/topology');
@@ -831,8 +831,8 @@ async function openInfraHealth(keep) {
   if (!keep) {
     IH_REC = [];
     push('s-infrahealth');
-    txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
-    txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ihAlerts',_spinnerHtml);
+    txt('ihRecovery',_spinnerHtml);
     loadImmunity();
   }
   try {

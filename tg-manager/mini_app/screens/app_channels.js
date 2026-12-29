@@ -1064,3 +1064,54 @@ function renderChLoadMore() {
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
 }
+
+
+// Catalog/read-only screen rendering: owned by its domain module.
+function _chFiltered() {
+  return CUR_CHANNELS;
+}
+function renderChannels() {
+  if (CH_LOADED_SCOPE !== _chQuery(0)) return;
+  // Подсветка активного сохранённого вида идёт за фильтром и поиском.
+  if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
+  if (catalogResourceMenus.channel) {
+    bindCatalogResourceActions(document.getElementById('chList'), 'channel', () => CUR_CHANNELS);
+  }
+  const list = _chFiltered();
+  if (!list.length) {
+    txt('chList', (CH_SEARCH || CH_FILTER !== 'all')
+      ? empty('🔍','Ничего не найдено','Ни один канал или чат не подходит под выбранный срез',
+          {label:'Сбросить поиск и срез', fn:'resetChFilters()'})
+      : empty('📡','Нет каналов и чатов','Создайте сеть каналов или импортируйте существующие',
+          {label:'📡 Фабрика каналов', fn:'openChannelFactory()'}));
+    renderChLoadMore();
+    return;
+  }
+  renderChLoadMore();
+  txt('chList', list.map(c=>{
+    const name = chanName(c);
+    const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
+    const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
+    const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
+    const blk = c.tg_block;
+    const blkLine = (blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '')
+      + (c.tg_limits||[]).map(l => `<div class="li-sub" style="color:var(--orange,#f5a524)">${esc(l.label)} · ${esc(l.reason)}</div>`).join('');
+    const sel = CH_SEL.has(Number(c.channel_id));
+    const id = catalogResourceId(c, 'channel');
+    const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel('${escJs(id)}')`;
+    const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
+    const right = CH_SEL_MODE ? '' : `<div class="li-right"><span class="badge b-bl">${num(c.member_count||0)}</span><span class="chev">›</span></div>`;
+    const menuId = !CH_SEL_MODE && catalogResourceMenus.channel ? id : '';
+    return `<div class="li tap ${CH_SEL_MODE&&sel?'sel':''}" ${menuId ? `data-resource-node="${esc(menuId)}"` : ''} onclick="${onclick}">
+      ${checkbox}
+      <div class="ava ava-purple">${isGroup?'💬':'📡'}</div>
+      <div class="li-body">
+        <div class="li-name">${esc(name)}</div>
+        <div class="li-sub">${type}${role}${CH_SEL_MODE?' · '+num(c.member_count||0)+' участников':''}</div>
+        ${blkLine}
+      </div>
+      ${right}
+      ${menuId ? resourceMenuButton() : ''}
+    </div>`;
+  }).join(''));
+}

@@ -39,7 +39,7 @@ async function gpAvatarPreview() {
   // Картинку нельзя взять тегом img: двери мини-аппа требуют initData, а img
   // его не пошлёт. Поэтому PNG приходит data-URI внутри JSON.
   const pat = (document.getElementById('gpNamePattern') || {}).value || '';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/presence/avatar_preview?style='
       + encodeURIComponent(sel.value) + (pat ? '&text=' + encodeURIComponent(pat) : ''));

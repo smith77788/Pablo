@@ -42,7 +42,7 @@ async function openRemovedChannels(channelId = '', more) {
     for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, check, signal);
     document.addEventListener('visibilitychange', check, signal);
     showModal('mo-removed-channels');
-    box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    box.innerHTML = _spinnerHtml;
   }
   const view = box.removalView;
   const current = () => {
@@ -1641,7 +1641,7 @@ async function openAccountContacts(accId) {
   ACC_CONTACTS = [];
   ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
   push('s-acccontacts');
-  txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('accContList', _spinnerHtml);
   const s = document.getElementById('accContSearch'); if (s) s.value = '';
   const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
   try {
@@ -1659,7 +1659,7 @@ async function reloadAccountChat() {
   const active = () => accountChatActive(target) && seq === target.history;
   const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
   const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
     if (!active()) { settle(); return; }
@@ -1691,7 +1691,7 @@ async function openAccountDialogs(accId) {
   ACC_CONSOLE_ID = accId;
   ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
   push('s-accdialogs');
-  txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adlgList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
     if (!active()) { settle(); return; }

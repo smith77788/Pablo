@@ -106,7 +106,7 @@ async function adIntelLoad(append) {
   const box = {channels:'adIntelChannels', advertisers:'adIntelAdv', ads:'adIntelAds'}[tab];
   const el = document.getElementById(box);
   if (!el) return;
-  if (!append) el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!append) el.innerHTML = _spinnerHtml;
   txt('adIntelMore', '');
   const p = new URLSearchParams({limit: ADI_PAGE, offset: _adi.offset});
   if (_adi.q) p.set('q', _adi.q);
@@ -322,7 +322,7 @@ function adIntelAdRow(a, showChannel) {
 async function openAdChannel(username) {
   push('s-adchan');
   txt('adChanTitle', '📺 ' + esc(atName(username) || 'Канал'));
-  txt('adChanBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adChanBody', _spinnerHtml);
   try {
     const c = await api('/api/miniapp/ad_intel/channel/' + encodeURIComponent(username));
     // Запасное имя — то, по которому экран и открыли: без него ответ без
@@ -405,7 +405,7 @@ async function adChannelDelete(username) {
 async function openAdAdvertiser(username) {
   push('s-adadv');
   txt('adAdvTitle', '🏢 ' + esc(oneOf(username, 'Рекламодатель')));
-  txt('adAdvBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adAdvBody', _spinnerHtml);
   try {
     const a = await api('/api/miniapp/ad_intel/advertiser/' + encodeURIComponent(username));
     // Запасной ник — тот, по которому экран открыли (находка соседней ветки);
@@ -474,7 +474,7 @@ function adIntelMarketAllNiches() {
 async function adIntelMarketLoad() {
   const el = document.getElementById('adIntelMarket');
   if (!el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   txt('adIntelFilters', '');
   txt('adIntelMore', '');
   let d;

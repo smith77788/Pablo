@@ -35,7 +35,7 @@ async function openIntegrations() {
     body.outerHTML = body.outerHTML.replace(
       'id="s-integrations-body"', 'id="s-integrations-body" class="sb-pass"');
   }
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     _igData = await api('/api/miniapp/integrations');
     body.innerHTML = _igRender(_igData);
@@ -263,7 +263,7 @@ async function openWebhook(id, focusFilter) {
   _igScreen('s-ig-wh', '📡 Получатель', ()=>openWebhook(_igWhId));
   push('s-ig-wh');
   const body = document.getElementById('s-ig-wh-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/webhooks/' + id + '/deliveries' + (_igRenderWebhook.failedOnly ? '?failed=1' : ''));
     if (seq !== openWebhook.seq) return;
@@ -320,7 +320,7 @@ function _igRenderWebhook(ep, items, total, failedTotal) {
 
 async function igTestWebhook(id) {
   const box = document.getElementById('ig-test-res');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/webhooks/' + id + '/test', { method: 'POST', body: '{}' });
     const html = r.ok
@@ -436,7 +436,7 @@ async function igSheetsDisconnect() {
 
 async function igSheetsCheck() {
   const res = document.getElementById('ig-sheet-res');
-  res.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  res.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/sheets/check', { method: 'POST',
       body: JSON.stringify({ spreadsheet: document.getElementById('ig-sheet').value }) });
@@ -451,7 +451,7 @@ async function igSheetsExport() {
   const res = document.getElementById('ig-sheet-res');
   const btn = document.getElementById('ig-export-btn');
   btn.disabled = true;
-  res.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  res.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/sheets/export', { method: 'POST', body: JSON.stringify({
       spreadsheet: document.getElementById('ig-sheet').value,
@@ -539,7 +539,7 @@ async function openCrm(id) {
   _igScreen('s-ig-crm', '🤝 CRM', ()=>igReloadCrm());
   push('s-ig-crm');
   const body = document.getElementById('s-ig-crm-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinnerHtml;
   try {
     _igCrm = await api('/api/miniapp/crm_connections/' + id);
     body.innerHTML = _igRenderCrm(_igCrm);
@@ -666,7 +666,7 @@ function igCopyCrmInbound() {
 
 async function igTestCrm(id) {
   const box = document.getElementById('ig-crm-res');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinnerHtml;
   try {
     const r = await api('/api/miniapp/webhooks/' + id + '/test', { method: 'POST', body: '{}' });
     const html = r.ok
