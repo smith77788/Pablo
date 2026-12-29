@@ -1845,7 +1845,40 @@ function _dmrVariantsHtml(v) {
   }).join('');
   return '<div class="sec">A/B-варианты</div><div class="lst">' + rows + '</div>'
     + (v.verdict ? '<div class="li-sub wrap" style="padding:6px 4px 10px">'
-        + esc(v.verdict) + '</div>' : '');
+        + esc(v.verdict) + '</div>' : '')
+    + _dmrKeepWinnerHtml(v);
+}
+
+// Победителя мало назвать — на него надо перевести ОСТАВШУЮСЯ аудиторию, и
+// это делалось руками: скопировать текст, стереть варианты, пересоздать
+// кампанию. Кнопка стоит ровно там, где победитель и назван.
+function _dmrKeepWinnerHtml(v) {
+  const has = v.forced !== null && v.forced !== undefined;
+  if (has) {
+    const it = (v.items || []).filter(function (x) { return x.variant === v.forced; })[0];
+    return '<div class="li-sub wrap" style="padding:0 4px 6px">🏆 Всем оставшимся пишем '
+      + 'вариантом ' + esc((it && it.label) || String(v.forced)) + '.</div>'
+      + '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+      + 'onclick="dmrKeepWinner(true)">↩️ Вернуть чередование вариантов</button>';
+  }
+  if (v.winner === null || v.winner === undefined) return '';
+  const it = (v.items || []).filter(function (x) { return x.variant === v.winner; })[0];
+  return '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+    + 'onclick="dmrKeepWinner(false)">🏆 Писать всем оставшимся вариантом '
+    + esc((it && it.label) || '') + '</button>';
+}
+
+async function dmrKeepWinner(off) {
+  if (!off && !await askConfirm('Писать всем оставшимся победившим вариантом?\n\n'
+      + 'Уже отправленным это ничего не меняет, а тексты кампании остаются на '
+      + 'месте: отчёт по вариантам продолжит читаться как раньше. Вернуть '
+      + 'чередование можно тем же тапом.')) return;
+  try {
+    await api('/api/miniapp/dm_campaign/' + _DMR_ID + '/keep_winner',
+      {method: 'POST', body: JSON.stringify({off: !!off})});
+    toast(off ? '↩️ Чередование вариантов вернули' : '🏆 Победивший вариант закреплён');
+    openDmReport(_DMR_ID);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось изменить вариант')); }
 }
 
 // Кто ответил: строка ведёт в саму переписку, а не в ещё один список чисел.
