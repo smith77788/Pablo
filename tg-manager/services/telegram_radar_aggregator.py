@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
+from services import account_status
 from services import outcome_codes as oc
 from services import telegram_radar_snapshot as S
 
@@ -56,8 +57,12 @@ ANSWERED_CODES: tuple[str, ...] = (
 )
 # Telegram сам притормозил аккаунт: пауза или ограничение.
 RESTRAINT_CODES: tuple[str, ...] = (oc.FLOOD_WAIT, oc.PEER_FLOOD)
-# Санкции Telegram на аккаунт (account_status_events.new_status).
-SANCTION_STATUSES: tuple[str, ...] = ("spamblock", "frozen", "banned", "deactivated")
+# Санкции Telegram на аккаунт (account_status_events.new_status): словарь
+# мёртвых статусов без двух, которые выставляет не Telegram за поведение:
+# session_expired (сессию мог отозвать сам владелец) и deleted (аккаунт убрали
+# из Infragram).
+SANCTION_STATUSES: tuple[str, ...] = tuple(sorted(
+    account_status.DEAD_STATUSES - {"session_expired", "deleted"}))
 # Сбой на стороне серверов Telegram: внутренняя ошибка или его таймаут. Имена —
 # из services/telethon_guard._TRANSIENT_NAMES и стандартные тексты RPC 500/503.
 # Шаблон — общее подмножество регулярных выражений Python и Postgres.
