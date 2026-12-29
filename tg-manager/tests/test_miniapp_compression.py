@@ -359,8 +359,9 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(packaged_clien
             expected = _served(packaged / path.removeprefix("/miniapp/"))
         full_html = path.startswith("/miniapp?")
         native = miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html)
-        sidecar = packaged.with_name(packaged.name + "-packed") / (path.removeprefix("/miniapp/") + ".gz")
-        if not full_html and sidecar.is_file():
+        rel = "index.stamped.html.gz" if full_html else path.removeprefix("/miniapp/") + ".gz"
+        sidecar = packaged.with_name(packaged.name + "-packed") / rel
+        if sidecar.is_file():
             assert wire == sidecar.read_bytes(), path
             assert gzip.decompress(wire) == expected, path
             assert len(wire) < len(native), path
@@ -438,6 +439,56 @@ async def test_precompressed_sibling_cannot_bypass_encoding_or_version(tmp_path,
         for suffix in ("/miniapp/screens/sample.js.gz", "/miniapp/../mini_app-packed/screens/sample.js.gz"):
             r = await cli.get(suffix, headers={"Accept-Encoding": "identity"})
             assert r.status == 404
+
+
+
+@pytest.mark.asyncio
+async def test_full_precompressed_page_exact_stamp_and_version_change(tmp_path, monkeypatch):
+    from services import miniapp_assets as ma, miniapp_gzip as mgz, miniapp_minify as mm
+    root = tmp_path / "mini_app"
+    root.mkdir()
+    js = root / "x.js"
+    js.write_text("const x=1;")
+    index = root / "index.html"
+    index.write_text('<script src="x.js"></script><main>' + 'safe text ' * 300 + '</main>')
+    raw = mm.minify_html(index.read_text())
+    data = ma.stamp_versions(raw, ma.versions_for(str(root), raw)).encode()
+    hidden = tmp_path / "mini_app-packed"
+    hidden.mkdir()
+    stamp = hidden / "index.stamped.html.gz"
+    packed = gzip.compress(data, mtime=0)
+    stamp.write_bytes(packed)
+    (hidden / "index.html.gz").write_bytes(gzip.compress(raw.encode(), mtime=0))
+    assert mgz.full_page(str(root), raw.encode(), stamped=False) == (hidden / "index.html.gz").read_bytes()
+    # A valid unversioned stream is not valid for the actual HTTP page.
+    for bad in (gzip.compress(raw.encode()), packed[:-1], packed + packed,
+                gzip.compress(data * 10), b"not gzip"):
+        stamp.write_bytes(bad)
+        assert mgz.full_page(str(root), data, stamped=True) == mgz.compress(data, full_html=True)
+    stamp.write_bytes(packed)
+    monkeypatch.setenv("MINIAPP_LAZY", "0")
+    async with TestClient(TestServer(_build_app(tmp_path)), auto_decompress=False) as cli:
+        uri = "/miniapp?full=1"
+        r = await cli.get(uri, headers={"Accept-Encoding": "gzip"})
+        assert r.status == 200 and await r.read() == packed
+        etag = r.headers["ETag"]
+        for ae in ("identity", "gzip;q=0"):
+            r = await cli.get(uri, headers={"Accept-Encoding": ae})
+            assert r.status == 200 and "Content-Encoding" not in r.headers
+            assert await r.read() == data
+        r = await cli.get(uri, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+        assert r.status == 304 and not await r.read()
+        for name in ("index.stamped.html.gz", "index.html.gz", "../mini_app-packed/index.stamped.html.gz"):
+            r = await cli.get("/miniapp/" + name)
+            assert r.status == 404
+        # A changed asset invalidates the full page without changing index.html.
+        js.write_text("const x=123456;")
+        changed = ma.stamp_versions(raw, ma.versions_for(str(root), raw)).encode()
+        assert changed != data
+        r = await cli.get(uri, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+        assert r.status == 200 and r.headers["ETag"] != etag
+        body = await r.read()
+        assert body == mgz.compress(changed, full_html=True) and gzip.decompress(body) == changed
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():

@@ -70,6 +70,29 @@ def compress(data: bytes, *, static_js: bool = False, full_html: bool = False) -
     return gzip.compress(data, compresslevel=6, mtime=0)
 
 
+def _checked_sidecar(sidecar: str, data: bytes) -> bytes | None:
+    """Accept only a single bounded gzip stream for precisely these bytes."""
+    try:
+        with open(sidecar, "rb") as f:
+            packed = f.read(len(data) + 1)
+        if 0 < len(packed) < len(data):
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            plain = decoder.decompress(packed, len(data) + 1)
+            if (decoder.eof and not decoder.unused_data and
+                    not decoder.unconsumed_tail and plain == data):
+                return packed
+    except (OSError, zlib.error):
+        pass
+    return None
+
+
+def full_page(root: str, data: bytes, *, stamped: bool) -> bytes:
+    """Full HTML only; lazy HTML retains its existing encoder and cache."""
+    name = "index.stamped.html.gz" if stamped else "index.html.gz"
+    sidecar = os.path.join(root + "-packed", name)
+    return _checked_sidecar(sidecar, data) or compress(data, full_html=True)
+
+
 def static_asset(path: str, data: bytes) -> bytes:
     """Use a build-time gzip sidecar only for the exact current JS bytes.
 
@@ -83,15 +106,7 @@ def static_asset(path: str, data: bytes) -> bytes:
         # Mini App tree. FileResponse must never discover them implicitly.
         root = os.path.dirname(os.path.dirname(path))
         sidecar = os.path.join(root + "-packed", "screens", os.path.basename(path) + ".gz")
-        try:
-            with open(sidecar, "rb") as f:
-                packed = f.read(len(data) + 1)
-            if 0 < len(packed) < len(data):
-                decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                plain = decoder.decompress(packed, len(data) + 1)
-                if (decoder.eof and not decoder.unused_data and
-                        not decoder.unconsumed_tail and plain == data):
-                    return packed
-        except (OSError, zlib.error):
-            pass
+        packed = _checked_sidecar(sidecar, data)
+        if packed is not None:
+            return packed
     return compress(data, static_js=path.endswith(".js"))

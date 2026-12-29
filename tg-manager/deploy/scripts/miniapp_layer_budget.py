@@ -63,7 +63,7 @@ def measure_file(rel: str, root: str = APP) -> int:
     with open(os.path.join(root, rel), encoding="utf-8") as f:
         src = f.read()
     if rel == INDEX:
-        return len(miniapp_gzip.compress(mm.minify_html(src).encode(), full_html=True))
+        return len(miniapp_gzip.full_page(root, mm.minify_html(src).encode(), stamped=False))
     return len(miniapp_gzip.static_asset(os.path.join(root, rel), mm.strip_js(src).encode()))
 
 
