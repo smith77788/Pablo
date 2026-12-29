@@ -121,3 +121,47 @@ def test_экран_показывает_ночь_и_не_показывает_�
         "«у него день» — шум: владелец и так пишет днём")
     # Монолит index.html только худеет: метка живёт в модуле.
     assert "_ibNightHtml" not in html
+
+
+def test_часы_из_двух_источников_складываются():
+    """Один и тот же час приходит и из входящих флота, и из счётчиков бота:
+    перезапись выбросила бы половину сообщений человека."""
+    rows = [{"peer_user_id": 9, "hour": 9, "n": 7},
+            {"peer_user_id": 9, "hour": 9, "n": 5}]
+    rows += [{"peer_user_id": 9, "hour": h, "n": 4} for h in (10, 11, 12)]
+    got = peer_night.offsets_from_rows(rows)
+    assert 9 in got, (
+        "двенадцать сообщений в час набрались суммой — перезапись оставила бы пять")
+
+
+@pytest.mark.asyncio
+async def test_падение_второго_источника_не_отменяет_первый():
+    calls = []
+
+    class Half:
+        async def fetch(self, q, *a):
+            calls.append("bot" if "bot_user_hours" in q else "inbox")
+            if "bot_user_hours" in q:
+                raise RuntimeError("нет связи")
+            return _rows(11, 3)
+
+    at = dt.datetime(2026, 12, 29, 1, 0, tzinfo=dt.timezone.utc)
+    got = await peer_night.night_for(Half(), 42, [11], now=at)
+    assert got == {11: True} and calls == ["inbox", "bot"]
+
+
+@pytest.mark.asyncio
+async def test_часы_подписчиков_берутся_только_у_своих_ботов():
+    seen = {}
+
+    class Pool:
+        async def fetch(self, q, *a):
+            if "bot_user_hours" in q:
+                seen["sql"], seen["args"] = q, a
+                return []
+            return []
+
+    await peer_night.night_for(Pool(), 42, [7])
+    assert "mb.added_by = $1" in seen["sql"], (
+        "чужие боты — чужие подписчики: выборка скоупится по владельцу")
+    assert seen["args"][0] == 42 and seen["args"][1] == [7]

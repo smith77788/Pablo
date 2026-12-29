@@ -13,11 +13,17 @@
 подписчиков бота (`subscriber_hours.offset_from_hours`): самое тихое окно из
 шести часов — это сон.
 
+ОТКУДА ЧАСЫ. Из двух мест сразу: входящие аккаунтов флота
+(`inbox_messages.msg_date`, окно 180 дней) и счётчики подписчиков ботов
+владельца (`bot_user_hours`, их копит `services/subscriber_hours`). Это не две
+разные правды, а те же сообщения того же человека, пришедшие в разные двери, —
+поэтому часы СКЛАДЫВАЮТСЯ. Падение одного источника не отменяет второй.
+
 ЧЕГО НЕ ДЕЛАЕМ. Пока сообщений мало, ответа нет вовсе (`None`), и экран не
 говорит о человеке ничего. Выдумать «у него ночь» по трём сообщениям хуже, чем
-промолчать: владелец отложил бы ответ настоящему клиенту. Считаем только по
-входящим аккаунтов флота; про собеседника, писавшего лишь боту или в
-Хранилище, честно не знаем ничего.
+промолчать: владелец отложил бы ответ настоящему клиенту. Про собеседника,
+писавшего только в Хранилище (бизнес-аккаунт), честно не знаем ничего: его
+часов нет ни в одном из двух мест.
 """
 from __future__ import annotations
 
@@ -49,6 +55,19 @@ SELECT peer_user_id,
  GROUP BY peer_user_id, hour
 """
 
+# Второй источник тех же часов: человек мог писать не аккаунту флота, а боту
+# владельца — тогда его часы уже посчитаны (services/subscriber_hours). Это не
+# «ещё одна правда», а те же самые сообщения того же человека, просто пришедшие
+# в другую дверь; складывать их честно, а знать время вдвое большего числа
+# людей — весь смысл.
+_BOT_HIST_SQL = """
+SELECT h.user_id AS peer_user_id, h.hour::int AS hour, sum(h.n) AS n
+  FROM bot_user_hours h
+  JOIN managed_bots mb ON mb.bot_id = h.bot_id AND mb.added_by = $1
+ WHERE h.user_id = ANY($2::bigint[])
+ GROUP BY h.user_id, h.hour
+"""
+
 
 def is_night(utc_hour: int, offset: int | None, day=(DAY_FROM, DAY_TO)) -> bool | None:
     """Ночь ли у человека со смещением `offset` в этот час UTC. ЧИСТАЯ.
@@ -68,7 +87,13 @@ def offsets_from_rows(rows) -> dict[int, int]:
     hist: dict[int, dict[int, int]] = {}
     for r in rows or ():
         peer = int(r["peer_user_id"])
-        hist.setdefault(peer, {})[int(r["hour"])] = int(r["n"])
+        # СКЛАДЫВАЕМ, а не перезаписываем: источников часов два (входящие
+        # аккаунтов флота и счётчики подписчиков ботов), и один и тот же час у
+        # одного человека приходит из обоих. Перезапись выбросила бы половину
+        # его сообщений и могла опустить человека ниже порога доверия.
+        counts = hist.setdefault(peer, {})
+        h = int(r["hour"])
+        counts[h] = counts.get(h, 0) + int(r["n"])
     out: dict[int, int] = {}
     for peer, counts in hist.items():
         if sum(counts.values()) < MIN_MESSAGES or len(counts) < MIN_DISTINCT_HOURS:
@@ -87,11 +112,18 @@ async def night_for(pool, owner_id: int, peer_ids, now=None) -> dict[int, bool]:
     ids = sorted({int(p) for p in (peer_ids or ()) if int(p) > 0})
     if not ids:
         return {}
+    rows: list = []
     try:
-        rows = await pool.fetch(_HIST_SQL, int(owner_id), ids, WINDOW_DAYS)
+        rows = list(await pool.fetch(_HIST_SQL, int(owner_id), ids, WINDOW_DAYS))
     except Exception:
         log.warning("peer_night: часы собеседников не прочитаны", exc_info=True)
         return {}
+    try:
+        # Падение второго источника не отменяет первый: знать время части
+        # людей лучше, чем не знать ничьё.
+        rows += list(await pool.fetch(_BOT_HIST_SQL, int(owner_id), ids))
+    except Exception:
+        log.warning("peer_night: часы подписчиков ботов не прочитаны", exc_info=True)
     at = now or dt.datetime.now(dt.timezone.utc)
     hour = int(at.astimezone(dt.timezone.utc).hour) if at.tzinfo else int(at.hour)
     out: dict[int, bool] = {}

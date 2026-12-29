@@ -22,6 +22,10 @@ pytestmark = pytest.mark.skipif(not DSN, reason="нужен живой Postgres:
 ME, OTHER = 7412345678, 555
 
 _SCHEMA = [
+    """CREATE TABLE managed_bots(bot_id bigint PRIMARY KEY, added_by bigint NOT NULL)""",
+    """CREATE TABLE bot_user_hours(bot_id bigint NOT NULL, user_id bigint NOT NULL,
+           hour smallint NOT NULL CHECK (hour BETWEEN 0 AND 23),
+           n integer NOT NULL DEFAULT 0, PRIMARY KEY (bot_id, user_id, hour))""",
     """CREATE TABLE inbox_messages(id bigserial PRIMARY KEY, owner_id bigint NOT NULL,
            account_id bigint NOT NULL, peer_user_id bigint NOT NULL,
            msg_id bigint NOT NULL, text_enc text,
@@ -97,4 +101,27 @@ def test_ночь_узнаётся_по_входящим_и_только_сво�
 def test_о_тех_кто_ничего_не_писал_запрос_молчит():
     async def body(pool):
         assert await peer_night.night_for(pool, ME, [1, 2, 3]) == {}
+    _run(_with_db(body))
+
+
+def test_часы_подписчика_бота_тоже_дают_пояс():
+    """Человек писал не аккаунту флота, а боту владельца: его часы уже
+    посчитаны, и выбрасывать их значило бы не знать времени половины людей."""
+    async def body(pool):
+        await pool.execute("INSERT INTO managed_bots(bot_id, added_by) VALUES(10, $1)", ME)
+        await pool.execute("INSERT INTO managed_bots(bot_id, added_by) VALUES(11, $1)", OTHER)
+        for hour in range(24):
+            if (hour + 10) % 24 < 6:      # Владивосток: молчит с полуночи до шести
+                continue
+            await pool.execute(
+                """INSERT INTO bot_user_hours(bot_id, user_id, hour, n)
+                   VALUES(10, 900, $1, 3)""", hour)
+            # У чужого бота тот же человек «живёт» в другом поясе: эти часы
+            # в ответ владельцу попадать не должны.
+            await pool.execute(
+                """INSERT INTO bot_user_hours(bot_id, user_id, hour, n)
+                   VALUES(11, 901, $1, 3)""", hour)
+        at = dt.datetime(2031, 3, 10, 16, 0, tzinfo=dt.timezone.utc)   # 2 ночи в +10
+        got = await peer_night.night_for(pool, ME, [900, 901], now=at)
+        assert got == {900: True}, "чужих подписчиков в ответе быть не должно"
     _run(_with_db(body))
