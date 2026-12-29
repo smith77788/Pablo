@@ -27,7 +27,7 @@ MAX_TEMPLATES = 100
 _SPECIAL = frozenset({"deploy_network", "community_publish"})
 
 
-def _params(raw) -> dict:
+def _stored_params(raw) -> dict:
     try:
         p = raw if isinstance(raw, dict) else json.loads(raw or "{}")
     except (TypeError, ValueError):
@@ -77,7 +77,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Не найдено", 404)
             if not can_template(row["op_type"]):
                 return _err("Эту операцию в шаблон не сохранить: у её повтора своя проверка", 400)
-            params = opv.clone_params(row["op_type"], _params(row["params"]), None)
+            params = opv.clone_params(row["op_type"], _stored_params(row["params"]), None)
             count = await pool.fetchval("SELECT COUNT(*) FROM op_templates WHERE owner_id=$1", uid)
             if int(count or 0) >= MAX_TEMPLATES:
                 return _err(f"Шаблонов уже {MAX_TEMPLATES}. Удалите ненужные", 409)
@@ -107,7 +107,7 @@ def setup_routes(app: web.Application, pool) -> None:
         out = []
         for r in rows:
             title = str((obus.OP_REGISTRY.get(r["op_type"]) or {}).get("description") or r["op_type"])
-            rt = opv.retarget_field(_params(r["params"]))
+            rt = opv.retarget_field(_stored_params(r["params"]))
             out.append({"id": r["id"], "name": r["name"], "op_type": r["op_type"], "title": title,
                         "total_items": int(r["total_items"] or 0), "retarget": rt[1] if rt else None,
                         "created_at": r["created_at"].isoformat() if r["created_at"] else None})
@@ -148,7 +148,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if not can_template(row["op_type"]):
                 return _err("Этот тип операций из шаблона больше не запускается", 400)
             try:
-                params = opv.clone_params(row["op_type"], _params(row["params"]), data.get("changes"))
+                params = opv.clone_params(row["op_type"], _stored_params(row["params"]), data.get("changes"))
             except ValueError as exc:
                 return _err(str(exc), 400)
             total = int(row["total_items"] or 0)
