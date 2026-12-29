@@ -613,6 +613,25 @@ function _ibWaitLine(w) {
     + (hot ? ' — дольше суток' : '') + '</div>';
 }
 
+// Отказ в списке ничем не отличался от вопроса о цене, а очередь разбирают
+// именно по списку. Метку ставит СЕРВЕР по той же последней реплике, которую
+// строка и показывает (services/refusal_words), поэтому значок никогда не
+// расходится с видимым текстом. Кто уже в реестре — спокойная метка.
+function _ibRefusalBadge(t) {
+  if (!t) return '';
+  if (t.refusal) {
+    return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+      + 'background:var(--bg-red-16,rgba(255,80,80,.16));color:var(--danger)">'
+      + '🚫 просит не писать</span>';
+  }
+  if (t.opted_out) {
+    return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+      + 'background:var(--sec-bg,rgba(127,127,127,.15));color:var(--hint)">'
+      + '🚫 в реестре</span>';
+  }
+  return '';
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
@@ -627,7 +646,7 @@ function _ibRowsHtml(rows, base) {
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
-          _ibNightHtml(t) + '</div>' +
+          _ibRefusalBadge(t) + _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +

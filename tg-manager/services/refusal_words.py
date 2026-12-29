@@ -21,7 +21,10 @@
 """
 from __future__ import annotations
 
+import logging
 import re
+
+log = logging.getLogger(__name__)
 
 # Прямые просьбы: ищем вхождением в тексте любой длины. Каждая фраза сама по
 # себе не значит ничего другого.
@@ -110,3 +113,34 @@ def note(found: dict | None, opted_out: bool) -> str:
     return ("Похоже, человек просит больше не писать. Пока его нет в реестре "
             "отказов, следующая рассылка уйдёт ему снова — внесите его кнопкой "
             "ниже. Отвечать на само сообщение это не мешает.")
+
+
+async def mark_threads(pool, owner_id: int, threads) -> None:
+    """Проставить строкам списка «просит не писать». Меняет threads на месте.
+
+    В переписке просьбу уже видно, но открывают её не всегда: очередь
+    разбирают по списку, и отказ в ней ничем не отличался от вопроса о цене.
+    Метка ставится по ПОСЛЕДНЕЙ реплике строки (``last_text``) — тому самому
+    тексту, который список и показывает, так что метка никогда не расходится
+    с видимым.
+
+    Кто уже в реестре, тому метка не нужна: там своя, спокойная («🚫 в реестре»).
+    Сбой чтения реестра список не роняет — метку тогда просто не ставим, чтобы
+    не кричать про уже отмеченных.
+    """
+    rows = [t for t in (threads or []) if looks_like_refusal((t or {}).get("last_text"))]
+    if not rows:
+        return
+    try:
+        from services import contact_opt_out as _coo
+        quiet = await _coo.load_opted_out(pool, int(owner_id), strict=True)
+        keys = {_coo.compare_key(x) for x in quiet}
+    except Exception:
+        log.warning("refusal_words: реестр «не писать» не прочитан", exc_info=True)
+        return
+    for t in rows:
+        pid = int(t.get("peer_user_id") or 0)
+        if pid and _coo.compare_key(str(pid)) in keys:
+            t["opted_out"] = True
+        else:
+            t["refusal"] = True

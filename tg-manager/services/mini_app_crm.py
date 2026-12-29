@@ -81,6 +81,15 @@ def setup_routes(app: web.Application, pool) -> None:
             # в unified_inbox типов ещё нет.
             if waiting:
                 out["threads"] = money_first(out.get("threads") or [])
+            # Просьба «больше не пишите» видна и в списке: очередь разбирают по
+            # нему, и отказ в ней ничем не отличался от вопроса о цене
+            # (services/refusal_words). В реестр ничего не пишем.
+            try:
+                from services import refusal_words as _rw
+                await _rw.mark_threads(pool, uid, out.get("threads") or [])
+            except Exception:
+                log.warning("inbox_list: просьбы не писать не проверены",
+                            exc_info=True)
             return _json_resp(out)
         except Exception as exc:
             log.exception("inbox_list uid=%s", uid)
