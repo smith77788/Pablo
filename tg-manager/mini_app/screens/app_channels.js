@@ -655,6 +655,7 @@ async function loadMoreFuns() {
     FUN_ROWS = FUN_ROWS.concat(d.funnels||[]);
     FUN_PAGE = d.page||null;
     renderFuns();
+    funTimePut();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось подгрузить')); }
 }
 
@@ -984,7 +985,9 @@ async function loadBroadcasts() {
     renderCmps(cd.campaigns||[]);
     FUN_ROWS = fd.funnels||[];
     FUN_PAGE = fd.page||null;
+    FUN_HOURS = fd.recipient_time||null;
     renderFuns();
+    funTimePut();
   } catch(e) {
     txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
     txt('bcastChips',''); txt('bcastMore','');
@@ -1063,4 +1066,28 @@ function renderChLoadMore() {
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
+}
+
+// ── Время получателей ───────────────────────────────────────────
+
+function funTimeNote() {
+  // Чьё время мы знаем по его же сообщениям (services/subscriber_hours).
+  // Молчать о неизвестных нельзя: владелец решил бы, что ночью не пишем
+  // никому, а им шлём по языку клиента — для Владивостока это промах на 7 ч.
+  const h = FUN_HOURS;
+  if (!h || !h.seen) return '';
+  const known = Number(h.known||0), seen = Number(h.seen||0);
+  const unknown = Math.max(0, seen - known);
+  if (!known) return `<div class="hint" style="margin:0 0 8px">🕰 Время получателей пока набирается: пишем по языку клиента. Нужно около дюжины сообщений от человека.</div>`;
+  return `<div class="hint" style="margin:0 0 8px">🕰 Пишем по времени получателя: узнали у ${num(known)} из ${num(seen)}`
+    + (unknown ? ` · остальным ${num(unknown)} — по языку клиента, пока не написали достаточно` : '')
+    + `</div>`;
+}
+
+// Подсказку о времени получателей вставляет модуль, а не монолит: index.html
+// только худеет, и даже тернарник в двух местах выбивал его за потолок.
+function funTimePut() {
+  const el = document.getElementById('funList');
+  const html = funTimeNote();
+  if (el && html) el.insertAdjacentHTML('afterbegin', html);
 }
