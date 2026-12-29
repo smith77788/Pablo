@@ -30,7 +30,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _BAD_BODY, _cloud_safe_name, _content_disposition, _err,
         _get_uid, _is_admin, _json_resp, _list_limit, _list_offset, log,
-        read_upload, read_upload_text, bad_body_response,
+        read_upload, read_upload_text, bad_body_response, UploadTooLarge,
     )
 
     async def _read_upload(part, max_bytes: int) -> bytes:
@@ -58,7 +58,7 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
-            from services import tg_cloud
+            from services import tg_cloud, tg_cloud_uploads
             q = await tg_cloud.get_quota(pool, uid)
             limit = await tg_cloud._effective_limit(pool, uid)
             return _json_resp({
@@ -70,6 +70,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 # Потолок ОДНОЙ загрузки: мини-апп обязан отказать до чтения
                 # файла, иначе пользователь ждёт загрузку ради отказа в конце.
                 'max_upload_bytes': tg_cloud.MAX_FILE_BYTES,
+                # Файл крупнее одной части едет частями, и предел у него свой.
+                'part_bytes': tg_cloud_uploads.PART_SIZE,
+                'max_parted_bytes': tg_cloud_uploads.max_upload_bytes(),
             })
         except Exception as exc:
             log.exception("cloud_status")
@@ -118,9 +121,9 @@ def setup_routes(app: web.Application, pool) -> None:
             for f in files:
                 f['min_replicas'] = durability.get(int(f['id']))
                 if f['min_replicas'] is not None:
-                    f['target_replicas'] = tg_cloud.REPLICAS
+                    f['target_replicas'] = tg_cloud.target_replicas()
             return _json_resp({'files': files, 'total': total,
-                               'target_replicas': tg_cloud.REPLICAS,
+                               'target_replicas': tg_cloud.target_replicas(),
                                'page': {'limit': lim, 'offset': off,
                                         'has_more': off + len(files) < total}})
         except Exception as exc:
@@ -139,7 +142,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор файла", 400)
         try:
             from services import tg_cloud
-            if not await tg_cloud.get_file(pool, uid, fid):
+            meta = await tg_cloud.get_file(pool, uid, fid)
+            if not meta or meta['status'] == 'uploading':
                 return _err("файл не найден", 404)
             res = await tg_cloud.heal_file(pool, uid, fid)
             return _json_resp(res)
@@ -248,8 +252,11 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("cloud_upload")
             return _owner_reason.response(exc, fallback="Файл не загружен.")
 
-    async def cloud_download(request: web.Request) -> web.Response:
-        """Скачать файл: собираем куски, расшифровываем, отдаём как поток байт."""
+    async def cloud_download(request: web.Request) -> web.StreamResponse:
+        """Скачать файл или его отрезок (Range): куски читаются по одному.
+
+        Отрезки нужны проигрывателю: он перематывает видео, не скачивая его целиком.
+        """
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
@@ -257,32 +264,59 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор файла", 400)
         try:
-            from services import tg_cloud
+            from services import tg_cloud, tg_cloud_uploads
             meta = await tg_cloud.get_file(pool, uid, fid)
-            if not meta:
+            if not meta or meta['status'] in ('uploading', 'deleting'):
                 return _err("файл не найден", 404)
-            data = await tg_cloud.retrieve_file(pool, uid, fid)
+            size = int(meta['size_bytes'])
+            try:
+                span = tg_cloud_uploads.parse_range(request.headers.get("Range"), size)
+            except ValueError:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+            begin, end = span or (0, size - 1)
+            pieces = tg_cloud_uploads.read_range(pool, uid, fid, begin, end)
+            # Первый кусок читаем ДО заголовков: пока ответ не начат, об отказе
+            # можно сказать словами.
+            piece = await anext(pieces, b"")
             fname = _cloud_safe_name(meta.get('name'))
             # Реальный MIME по расширению: помогает нативному загрузчику Telegram
             # назвать файл и корректно проиграть видео/аудио в предпросмотре.
             import mimetypes
             ctype = mimetypes.guess_type(fname)[0] or "application/octet-stream"
-            return web.Response(
-                body=data,
-                headers={
-                    "Access-Control-Allow-Origin": "*",
-                    "Content-Type": ctype,
-                    # Тип берётся из имени файла, то есть из данных пользователя —
-                    # nosniff не даёт браузеру передумать и исполнить содержимое.
-                    "X-Content-Type-Options": "nosniff",
-                    "Content-Disposition": _content_disposition(fname),
-                })
-        except FileNotFoundError:
-            return _err("файл не найден", 404)
+            headers = {
+                "Access-Control-Allow-Origin": "*",
+                "Content-Type": ctype,
+                # Тип берётся из имени файла, то есть из данных пользователя —
+                # nosniff не даёт браузеру передумать и исполнить содержимое.
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": _content_disposition(fname),
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(end - begin + 1),
+            }
+            if span:
+                headers["Content-Range"] = f"bytes {begin}-{end}/{size}"
+            resp = web.StreamResponse(status=206 if span else 200, headers=headers)
         except Exception as exc:
             log.exception("cloud_download")
             return _owner_reason.response(
                 exc, fallback="Файл не скачан.")
+        await resp.prepare(request)
+        try:
+            while piece:
+                await resp.write(piece)
+                piece = await anext(pieces, b"")
+            await resp.write_eof()
+        except ConnectionError:
+            pass          # человек закрыл проигрыватель или перемотал
+        except Exception:
+            # Заголовки ушли, сказать словами уже нельзя. Рвём соединение: иначе
+            # половина файла выглядела бы скачанной целиком.
+            log.exception("cloud_download: обрыв посреди файла")
+            if request.transport is not None:
+                request.transport.abort()
+        finally:
+            await pieces.aclose()
+        return resp
 
     async def cloud_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -304,7 +338,7 @@ def setup_routes(app: web.Application, pool) -> None:
         """Общая рамка ручек порядка: вход, разбор тела, русский отказ."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
-        from services import tg_cloud_organizer as organizer
+        from services import tg_cloud, tg_cloud_organizer as organizer
         body: dict = {}
         if request.method == "POST":
             try:
@@ -322,6 +356,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(await work(organizer, uid, body, folder_id))
         except organizer.OrganizerError as e:
             return _err(str(e), e.status)
+        except tg_cloud.AccessDenied as e:
+            return _err(str(e), 403)
+        except tg_cloud.QuotaExceeded as e:
+            return _err(str(e), 413)
         except Exception as exc:
             log.exception("cloud organizer")
             return _owner_reason.response(
@@ -330,7 +368,9 @@ def setup_routes(app: web.Application, pool) -> None:
     async def cloud_folders(request: web.Request) -> web.Response:
         """Папки со счётчиками, избранное и корзина."""
         async def work(org, uid, _body, _folder):
-            return await org.overview(pool, uid)
+            from services import tg_cloud_uploads
+            return {**await org.overview(pool, uid),
+                    'uploads': await tg_cloud_uploads.active(pool, uid)}
         return await _organize(request, work)
 
     async def cloud_folder_create(request: web.Request) -> web.Response:
@@ -374,6 +414,79 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, str(action or ''), sorted(set(ids)), folder_id=target)}
         return await _organize(request, work)
 
+    async def cloud_upload_start(request: web.Request) -> web.Response:
+        """Начать загрузку частями или продолжить начатую."""
+        async def work(org, uid, body, _folder):
+            from services import tg_cloud_uploads
+            size, key = _positive_id(body.get('size')), body.get('key')
+            if size is None:
+                raise org.OrganizerError("Файл пустой")
+            if not isinstance(key, str) or not key or len(key) > 400 or "\x00" in key:
+                raise org.OrganizerError("Неверное описание файла")
+            name = body.get('name')
+            return await tg_cloud_uploads.start(
+                pool, uid, _cloud_safe_name(name if isinstance(name, str) else ''), size, key)
+        return await _organize(request, work)
+
+    async def cloud_upload_part(request: web.Request) -> web.Response:
+        """Одна часть файла (multipart, поле `file`)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        fid = _positive_id(request.match_info['upload_id'])
+        try:
+            num = int(request.match_info['part'])
+        except ValueError:
+            num = -1
+        if fid is None or not 0 <= num < 2 ** 31:
+            return _err("Неверный номер части", 400)
+        if not (request.content_type or '').startswith('multipart/'):
+            return _err(_BAD_BODY, 400)
+        from services import tg_cloud_organizer, tg_cloud_uploads
+        try:
+            data = None
+            async for part in await request.multipart():
+                if part.name == 'file':
+                    data = await _read_upload(part, tg_cloud_uploads.PART_SIZE)
+            if data is None:
+                return _err("часть файла не приложена", 400)
+            await tg_cloud_uploads.put_part(pool, uid, fid, num, data)
+            return _json_resp({'received': num})
+        except tg_cloud_organizer.OrganizerError as e:
+            return _err(str(e), e.status)
+        except UploadTooLarge:
+            return _err("Часть файла больше положенного", 413)
+        except Exception as exc:
+            log.exception("cloud_upload_part")
+            return _owner_reason.response(exc, fallback="Часть файла не загружена.")
+
+    async def cloud_upload_finish(request: web.Request) -> web.Response:
+        async def work(org, uid, body, _folder):
+            from services import tg_cloud_uploads
+            fid = _positive_id(request.match_info['upload_id'])
+            if fid is None:
+                raise org.OrganizerError("Загрузка не найдена", 404)
+            f = await tg_cloud_uploads.finish(pool, uid, fid)
+            if f.pop('duplicate', False):
+                return {'file': f, 'duplicate': True}
+            folder = _positive_id(body.get('folder_id'))
+            if folder is not None:
+                try:
+                    await org.apply_action(pool, uid, "move", [fid], folder_id=folder)
+                except org.OrganizerError:
+                    log.info("cloud_upload_finish: папки уже нет, файл остался без папки")
+            return {'file': f}
+        return await _organize(request, work)
+
+    async def cloud_upload_cancel(request: web.Request) -> web.Response:
+        async def work(org, uid, _body, _folder):
+            from services import tg_cloud_uploads
+            fid = _positive_id(request.match_info['upload_id'])
+            if fid is None:
+                raise org.OrganizerError("Загрузка не найдена", 404)
+            await tg_cloud_uploads.cancel(pool, uid, fid)
+            return {'cancelled': True}
+        return await _organize(request, work)
+
     async def cloud_set_paid(request: web.Request) -> web.Response:
         """Выдать/снять платный доступ к облаку другому пользователю. Только
         владелец платформы (админ)."""
@@ -404,6 +517,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cloud/folders", cloud_folder_create)
     app.router.add_post("/api/miniapp/cloud/folders/{folder_id}", cloud_folder_rename)
     app.router.add_post("/api/miniapp/cloud/folders/{folder_id}/delete", cloud_folder_delete)
+    app.router.add_post("/api/miniapp/cloud/uploads", cloud_upload_start)
+    app.router.add_post("/api/miniapp/cloud/uploads/{upload_id}/parts/{part}", cloud_upload_part)
+    app.router.add_post("/api/miniapp/cloud/uploads/{upload_id}/finish", cloud_upload_finish)
+    app.router.add_post("/api/miniapp/cloud/uploads/{upload_id}/cancel", cloud_upload_cancel)
     app.router.add_post("/api/miniapp/cloud/upload", cloud_upload)
     app.router.add_get("/api/miniapp/cloud/file/{file_id}/download", cloud_download)
     app.router.add_post("/api/miniapp/cloud/file/{file_id}/delete", cloud_delete)

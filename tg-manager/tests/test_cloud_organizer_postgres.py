@@ -72,7 +72,7 @@ def test_trash_hides_restores_and_expires():
         assert await _names(pool, view="trash") == [] and await _names(pool) == ["живой.txt"]
         assert await _used(pool) == 5
         assert await pool.fetchval(
-            "SELECT count(*) FROM tg_cloud_blobs WHERE owner_id=$1", OWNER) == tg_cloud.REPLICAS
+            "SELECT count(*) FROM tg_cloud_blobs WHERE owner_id=$1", OWNER) == tg_cloud.target_replicas()
         assert await tg_cloud.retrieve_file(pool, OWNER, keep) == b"alive"
     _run(scenario)
 

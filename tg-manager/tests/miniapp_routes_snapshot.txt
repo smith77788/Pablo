@@ -1540,6 +1540,10 @@ POST /api/miniapp/cloud/folders/{folder_id}
 POST /api/miniapp/cloud/folders/{folder_id}/delete
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
+POST /api/miniapp/cloud/uploads
+POST /api/miniapp/cloud/uploads/{upload_id}/cancel
+POST /api/miniapp/cloud/uploads/{upload_id}/finish
+POST /api/miniapp/cloud/uploads/{upload_id}/parts/{part}
 POST /api/miniapp/community/node
 POST /api/miniapp/community/node/{node_id}/channels
 POST /api/miniapp/community/node/{node_id}/liven

@@ -43,9 +43,22 @@ MAX_FILE_BYTES = max(1, int(os.getenv("INFRAGRAM_CLOUD_MAX_FILE_MB", "50"))) * 1
 REPLICAS = 2
 
 
+def target_replicas(transport: "ChunkTransport | None" = None) -> int:
+    """Норма копий: для переданного транспорта, иначе для активного бэкенда. Две копии в ОДНОЙ базе ни от чего не
+    защищают (пропадёт база — пропадут обе), а места занимают вдвое."""
+    fleet = _backend() == "fleet" if transport is None else not isinstance(transport, DbTransport)
+    return REPLICAS if fleet else 1
+
+
 # ── Чистые помощники: нарезка + шифрование ────────────────────────────────────
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data or b"").hexdigest()
+
+
+def parts_hash(chunk_hashes: list[str]) -> str:
+    """Отпечаток файла, принятого частями: хэш от хэшей кусков по порядку.
+    Хэш целого потребовал бы перечитать весь файл после загрузки."""
+    return "parts:" + sha256_hex("\n".join(chunk_hashes).encode())
 
 
 def iter_chunks(data: bytes, size: int = CHUNK_SIZE):
@@ -106,6 +119,17 @@ class DbTransport(ChunkTransport):
 
     async def delete(self, pool, locator: str) -> None:
         await pool.execute("DELETE FROM tg_cloud_blobs WHERE locator=$1", locator)
+
+
+def _transport_for(transport: ChunkTransport, locator: str, owner_id: int = 0) -> ChunkTransport:
+    """Кто умеет читать этот адрес. Файлы, сохранённые до смены бэкенда, остаются на
+    старом месте: без этого переключение на каналы сделало бы их недоступными."""
+    from services.tg_cloud_fleet import FleetTransport
+    if locator.startswith("db:") and isinstance(transport, FleetTransport):
+        return DbTransport()
+    if locator.startswith("tg:") and isinstance(transport, DbTransport):
+        return FleetTransport(owner_id)
+    return transport
 
 
 # ── Доступ и квоты ────────────────────────────────────────────────────────────
@@ -219,7 +243,8 @@ async def list_files(pool, owner_id: int, *, limit: int = 200,
     """
     rows = await pool.fetch(
         "SELECT id, name, size_bytes, chunk_count, sha256, status, created_at "
-        "FROM tg_cloud_files WHERE owner_id=$1 AND trashed_at IS NULL ORDER BY id DESC "
+        "FROM tg_cloud_files WHERE owner_id=$1 AND trashed_at IS NULL "
+        "AND status<>'uploading' ORDER BY id DESC "
         "LIMIT $2 OFFSET $3",
         owner_id, max(1, min(1000, limit)), max(0, int(offset or 0)))
     return [dict(r) for r in rows]
@@ -228,7 +253,8 @@ async def list_files(pool, owner_id: int, *, limit: int = 200,
 async def count_files(pool, owner_id: int) -> int:
     """Сколько файлов всего — чтобы экран не выдавал длину страницы за их число."""
     return int(await pool.fetchval(
-        "SELECT COUNT(*) FROM tg_cloud_files WHERE owner_id=$1 AND trashed_at IS NULL",
+        "SELECT COUNT(*) FROM tg_cloud_files WHERE owner_id=$1 AND trashed_at IS NULL "
+        "AND status<>'uploading'",
         owner_id) or 0)
 
 
@@ -246,7 +272,7 @@ async def manifest_page(pool, owner_id: int, *, limit: int, offset: int, name_qu
     params: list = [owner_id, limit, offset]
     where = {"all": " AND trashed_at IS NULL",
              "favorites": " AND trashed_at IS NULL AND is_favorite",
-             "trash": " AND trashed_at IS NOT NULL"}[view]
+             "trash": " AND trashed_at IS NOT NULL"}[view] + " AND status<>'uploading'"
     if name_query:
         params.append(name_query)
         where += (f" AND strpos(translate(lower(name), '{upper}', '{lower}'), "
@@ -298,7 +324,7 @@ async def get_file(pool, owner_id: int, file_id: int) -> dict | None:
 # ── Оркестрация: сохранить / достать / удалить ────────────────────────────────
 async def store_file(pool, owner_id: int, name: str, data: bytes,
                      transport: ChunkTransport | None = None,
-                     *, chunk_size: int = CHUNK_SIZE, replicas: int = REPLICAS) -> dict:
+                     *, chunk_size: int = CHUNK_SIZE, replicas: int | None = None) -> dict:
     """Зашифровать, нарезать, разложить транспортом В НЕСКОЛЬКИХ репликах, записать
     манифест. Проверяет доступ и квоту. Квота считает ЛОГИЧЕСКИЙ размер файла, а не
     физические копии: избыточность — расход платформы/флота ради отказоустойчивости,
@@ -311,7 +337,7 @@ async def store_file(pool, owner_id: int, name: str, data: bytes,
         raise QuotaExceeded(
             f"файл больше предела одной загрузки "
             f"({size // (1024 * 1024)} МБ > {MAX_FILE_BYTES // (1024 * 1024)} МБ)")
-    replicas = max(1, int(replicas))
+    replicas = max(1, int(replicas or target_replicas(transport)))
     limit = await _effective_limit(pool, owner_id)
     if limit > 0:
         used = (await get_quota(pool, owner_id))["used_bytes"]
@@ -364,7 +390,7 @@ async def _read_chunk(pool, transport: ChunkTransport, chunk_id: int, sha: str):
     alive = [r["locator"] for r in locs]
     for locator in alive:
         try:
-            blob = await transport.get(pool, locator)
+            blob = await _transport_for(transport, locator).get(pool, locator)
             if not blob:
                 continue
             chunk = unpack_chunk(blob)
@@ -398,7 +424,10 @@ async def retrieve_file(pool, owner_id: int, file_id: int,
                 "(все хранители недоступны/забанены) — запустите восстановление")
         out.extend(chunk)
     res = bytes(out)
-    if f["sha256"] and sha256_hex(res) != f["sha256"]:
+    if f["sha256"].startswith("parts:"):
+        if parts_hash([r["sha256"] for r in rows]) != f["sha256"]:
+            raise ValueError("файл собран, но набор кусков не тот")
+    elif f["sha256"] and sha256_hex(res) != f["sha256"]:
         raise ValueError("файл собран, но хэш целого не сошёлся")
     return res
 
@@ -411,6 +440,7 @@ async def verify_file(pool, owner_id: int, file_id: int,
         return False
     transport = transport or make_transport(owner_id)
     whole = hashlib.sha256()
+    hashes: list[str] = []
     for r in await pool.fetch(
             "SELECT id, sha256 FROM tg_cloud_chunks WHERE file_id=$1 AND owner_id=$2 ORDER BY ord",
             file_id, owner_id):
@@ -418,19 +448,22 @@ async def verify_file(pool, owner_id: int, file_id: int,
         if chunk is None:
             return False
         whole.update(chunk)
+        hashes.append(r["sha256"])
+    if f["sha256"].startswith("parts:"):
+        return parts_hash(hashes) == f["sha256"]
     return whole.hexdigest() == f["sha256"]
 
 
 async def heal_file(pool, owner_id: int, file_id: int,
                     transport: ChunkTransport | None = None,
-                    *, replicas: int = REPLICAS) -> dict:
+                    *, replicas: int | None = None) -> dict:
     """Реконсайлер избыточности: для каждого куска, где живых реплик меньше
     нормы, берём уцелевшую копию и доливаем недостающие на новые слоты. Так файл
     возвращает отказоустойчивость после бана части хранителей. Возвращает отчёт:
     сколько реплик восстановлено и сколько кусков восстановить НЕ удалось (все
     реплики мертвы — файл в опасности, нужен сигнал владельцу)."""
     transport = transport or make_transport(owner_id)
-    replicas = max(1, int(replicas))
+    replicas = max(1, int(replicas or target_replicas(transport)))
     rows = await pool.fetch(
         "SELECT id, ord, sha256 FROM tg_cloud_chunks WHERE file_id=$1 ORDER BY ord",
         file_id)
@@ -465,7 +498,7 @@ async def heal_file(pool, owner_id: int, file_id: int,
     if rows:
         await pool.execute(
             "UPDATE tg_cloud_files SET status=$2, updated_at=now() "
-            "WHERE id=$1 AND status<>'deleting'",
+            "WHERE id=$1 AND status NOT IN ('deleting','uploading')",
             file_id, ("degraded" if unhealable else "stored"))
     return {"restored": restored, "unhealable": unhealable}
 
@@ -519,7 +552,7 @@ async def list_degraded_files(pool, *, target: int = REPLICAS, limit: int = 500)
         """SELECT DISTINCT f.id AS file_id, f.owner_id
              FROM tg_cloud_files f
              JOIN tg_cloud_chunks c ON c.file_id = f.id
-            WHERE f.status<>'deleting'
+            WHERE f.status NOT IN ('deleting','uploading')
               AND EXISTS (SELECT 1 FROM tg_cloud_chunk_locs l0
                            WHERE l0.chunk_id = c.id AND l0.acc_id IS NOT NULL)
               AND (SELECT count(*) FROM tg_cloud_chunk_locs l
@@ -540,12 +573,12 @@ async def file_durability(pool, file_id: int) -> dict:
                      FROM tg_cloud_chunks c WHERE c.file_id=$1) q""",
         file_id)
     return {"min_live": int(row["min_live"]), "total_live": int(row["total_live"]),
-            "chunks": int(row["chunks"]), "target": REPLICAS}
+            "chunks": int(row["chunks"]), "target": target_replicas()}
 
 
 async def delete_file(pool, owner_id: int, file_id: int,
                       transport: ChunkTransport | None = None,
-                      *, only_trashed_before=None) -> bool:
+                      *, only_trashed_before=None, only_uploading: bool = False) -> bool:
     """Стереть файл навсегда.
 
     Сначала файл одним UPDATE помечается 'deleting', и только потом стираются
@@ -554,13 +587,17 @@ async def delete_file(pool, owner_id: int, file_id: int,
 
     `only_trashed_before` — для чистки корзины: стереть, только если файл всё ещё
     лежит там с того же момента (его не вернули, пока очередь до него шла).
+    `only_uploading` — для отмены загрузки: файл, который успел собраться, цел.
+    Недогруженный файл в квоту ещё не вошёл, поэтому его размер обнуляется.
     """
     claimed = await pool.fetchval(
         "UPDATE tg_cloud_files SET status='deleting', "
+        "size_bytes=CASE WHEN status='uploading' THEN 0 ELSE size_bytes END, "
         "trashed_at=COALESCE(trashed_at, now()), updated_at=now() "
         "WHERE id=$1 AND owner_id=$2 "
-        "AND ($3::timestamptz IS NULL OR trashed_at <= $3) RETURNING id",
-        file_id, owner_id, only_trashed_before)
+        "AND ($3::timestamptz IS NULL OR trashed_at <= $3) "
+        "AND (NOT $4::boolean OR status='uploading') RETURNING id",
+        file_id, owner_id, only_trashed_before, only_uploading)
     if not claimed:
         return False
     transport = transport or make_transport(owner_id)
@@ -569,7 +606,7 @@ async def delete_file(pool, owner_id: int, file_id: int,
         "JOIN tg_cloud_chunks c ON c.id=l.chunk_id WHERE c.file_id=$1", file_id)
     for r in rows:
         try:
-            await transport.delete(pool, r["locator"])
+            await _transport_for(transport, r["locator"], owner_id).delete(pool, r["locator"])
         except Exception:
             log.debug("tg_cloud: не удалён blob %s", r["locator"])
     # CASCADE по file_id снесёт tg_cloud_chunks → tg_cloud_chunk_locs.

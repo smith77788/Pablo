@@ -903,7 +903,7 @@ async function openCloud() {
         <input type="file" id="cloudFileInput" multiple style="display:none" onchange="cloudUpload(this)">
       </label>
       <div id="cloudUpMsg" style="font-size:var(--fs-sm);text-align:center;color:var(--hint);min-height:14px;margin-bottom:8px">${
-        _CLOUD_MAX_UPLOAD ? 'Один файл — до ' + _cloudBytes(_CLOUD_MAX_UPLOAD) : ''}</div>
+        _CLOUD_MAX_UPLOAD ? 'Один файл — до ' + _cloudBytes(st.max_parted_bytes || _CLOUD_MAX_UPLOAD) : ''}</div>
       <!-- Обёртка уже держит боковой отступ 16px, а .sec добавляет свой:
            заголовок секции уезжал вправо на 32px, вдвое дальше остального. -->
       <div id="cloudFiles"></div>
@@ -916,7 +916,7 @@ async function openCloud() {
       files: rows => { _CLOUD_FILES = Object.fromEntries(rows.map(f => [f.id,f])); },
       save:id=>cloudSave(id), preview:id=>cloudOpenFile(id),
       ask:(...a)=>askPrompt(...a), confirm:m=>askConfirm(m), toast:m=>toast(m), error:(e,m)=>errRu(e,m), reload:()=>openCloud(),
-      max:_CLOUD_MAX_UPLOAD, session:()=>TK===token, here:()=>STACK.at(-1)==='s-cloud',
+      max:_CLOUD_MAX_UPLOAD, parted:st, ticket:async p=>_withTicket(p, await urlTicket(p)), shut:()=>closeVaultMedia(), session:()=>TK===token, here:()=>STACK.at(-1)==='s-cloud',
     });
     Object.assign(view,catalog);
     await view.refresh();

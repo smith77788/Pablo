@@ -2531,8 +2531,9 @@ async def run_cloud_reconcile_sweep(pool: asyncpg.Pool) -> None:
     await asyncio.sleep(900)  # старт через 15 мин после подъёма
     while True:
         try:
-            from services import tg_cloud, tg_cloud_organizer
+            from services import tg_cloud, tg_cloud_organizer, tg_cloud_uploads
             purged = await tg_cloud_organizer.purge_expired(pool)
+            await tg_cloud_uploads.purge_stale(pool)
             if purged:
                 log.info("cloud trash: стёрто файлов с истёкшим сроком: %s", purged)
             if tg_cloud._backend() == "fleet":
