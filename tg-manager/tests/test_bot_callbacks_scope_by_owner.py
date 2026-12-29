@@ -82,7 +82,6 @@ def test_stars_mutations_are_owner_scoped(monkeypatch):
 # _is_admin в диспетчере), и фоновые помощники над уже отобранными строками.
 _ALLOWED = {
     "bot/handlers/admin.py",
-    "bot/handlers/competitors.py:_refresh_bg",
 }
 _OWN = re.compile(r"owner_id|added_by|user_id|created_by|telegram_id|_owns|_own_|_mine"
                   r"|can_use|_check_owner|_get_owned|belongs|_is_owner|owner="

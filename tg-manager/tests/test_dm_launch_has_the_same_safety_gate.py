@@ -22,7 +22,7 @@ def test_app_launch_asks_the_safety_gate_before_submitting():
     assert gate < submit, "предохранитель должен стоять до постановки в очередь"
 
 
-def test_bot_launch_speaks_plainly_and_records_the_start():
-    bot = (ROOT / "bot/handlers/dm_campaigns.py").read_text(encoding="utf-8")
-    assert "html.escape(str(exc)" not in bot, "бот показывает сырой текст исключения"
-    assert "SET status='running', started_at=now() WHERE id=$1" in bot
+def test_only_the_app_launches_dm_campaigns():
+    """Кампании в личку из бота убраны 25.12.2026: запуск — только мини-апп,
+    и обхода предохранителя через бота больше нет."""
+    assert not (ROOT / "bot/handlers/dm_campaigns.py").exists()
