@@ -810,6 +810,119 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: reminders_due", exc_info=True)
 
+    async def _blk17(add):
+        # ── Флот простаивает по причине, которую можно убрать ───────────────
+        # Дневная сводка (services/fleet_daily) приходит сообщением утром, и
+        # это хорошо ровно до вечера: сообщение пролистали — и простаивающие
+        # аккаунты видны только тому, кто сам откроет экран флота и сосчитает.
+        # «Итоги» держат это, пока причина не убрана. СЧИТАЕМ ТЕМ ЖЕ срезом,
+        # что и сводка: два места не имеют права ответить разными числами.
+        try:
+            from services import fleet_daily
+
+            d = await fleet_daily.gather(pool, uid)
+            total = int(d.get("total") or 0)
+            if not total:
+                return
+            # Чинится руками ровно это: мёртвый прокси и его отсутствие.
+            # «Остывают после флуда» пройдёт само, мёртвый статус не чинится
+            # вовсе — звать за ними владельца значит звать его зря.
+            fixable = int(d.get("dead_proxy") or 0) + int(d.get("no_proxy") or 0)
+            if not fixable:
+                return
+            parts = []
+            if d.get("dead_proxy"):
+                parts.append(f"мёртвый прокси у {d['dead_proxy']}")
+            if d.get("no_proxy"):
+                parts.append(f"без прокси {d['no_proxy']}")
+            idle = max(0, total - int(d.get("worked") or 0))
+            add("fleet_idle", "high" if fixable * 4 >= total else "medium",
+                f"Аккаунты простаивают из-за прокси: {fixable}",
+                "; ".join(parts).capitalize()
+                + f". Всего простояло за сутки {idle} из {total}. "
+                  "Это чинится руками и возвращает аккаунты в работу сегодня же.",
+                fixable,
+                {"label": "🛠 Открыть флот", "screen": "fleet"})
+        except Exception:
+            log.warning("attention: fleet_idle", exc_info=True)
+
+    async def _blk18(add):
+        # ── Кампания приводит мусор, а деньги за неё платятся ───────────────
+        # Доля мусорных заявок видна в воронке денег (улучшение 20), но туда
+        # заходят раз в неделю, а деньги за рекламу уходят каждый день.
+        # «Итоги» держат это, пока доля не упадёт. СЧИТАЕМ ТЕМ ЖЕ срезом, что
+        # и воронка: два места не имеют права ответить разными числами.
+        try:
+            from services import junk_filter
+
+            d = await junk_filter.by_campaign(pool, uid)
+            # Отбор и порядок — в самом сервисе (junk_filter.alarming): доля,
+            # которой нет, тревогой не становится, а прямые заходы — не
+            # кампания.
+            bad = junk_filter.alarming(d.get("campaigns") or [])
+            if not bad:
+                return
+            worst = bad[0]
+            more = f" и ещё {len(bad) - 1}" if len(bad) > 1 else ""
+            add("junk_campaign", "high" if worst["share"] >= 75 else "medium",
+                f"Мусорные заявки съедают кампанию: {worst['share']}%",
+                f"«{worst['link_name']}»{more}: из {worst['total']} заявок "
+                f"{worst['junk']} с приметами накрутки (свежий аккаунт без "
+                "аватара, общая волна). Деньги за таких подписчиков платятся "
+                "как за людей.",
+                len(bad),
+                {"label": "💰 Открыть воронку денег", "screen": "money_funnel"})
+        except Exception:
+            log.warning("attention: junk_campaign", exc_info=True)
+
+    async def _blk19(add):
+        # ── Рассылка ушла, а отвечать некому ────────────────────────────────
+        # Отчёт кампании показывает долю ответов (улучшение 7), но в отчёт
+        # заходят после запуска, а флот тратится каждый час. Нулевая доля при
+        # достаточном числе измеримых отправок — это не «аудитория молчит», а
+        # текст, который не работает: дальше идут жалобы и бан аккаунтов.
+        try:
+            from services import campaign_replies
+
+            bad = await campaign_replies.silent(pool, uid)
+            if not bad:
+                return
+            worst = bad[0]
+            more = f" и ещё {len(bad) - 1}" if len(bad) > 1 else ""
+            add("campaign_silent", "high" if worst["replied"] == 0 else "medium",
+                f"На рассылку не отвечают: {worst['share']}%",
+                f"«{worst['name']}»{more}: из {worst['measured']} отправок, по "
+                f"которым ответ виден, ответили {worst['replied']}. Аккаунты "
+                "тратятся, а разговора нет — проверьте текст и аудиторию, "
+                "попробуйте второй вариант текста.",
+                len(bad),
+                {"label": "✉️ Открыть кампании", "screen": "dm_campaigns"})
+        except Exception:
+            log.warning("attention: campaign_silent", exc_info=True)
+
+    async def _blk20(add):
+        # ── Аккаунту перестали отвечать: похоже на теневой бан ──────────────
+        # Telegram не говорит аккаунту, что его сообщения не доходят. Отправка
+        # «успешна», журнал пишет «дошло», а собеседник не видит ничего.
+        # Единственное доказательство доставки — ответ, и норму задаёт сам
+        # флот: текст у всех рассылок один.
+        try:
+            from services import account_echo
+
+            quiet = await account_echo.quiet_accounts(pool, uid)
+            if not quiet:
+                return
+            worst = quiet[0]
+            more = f" и ещё {len(quiet) - 1}" if len(quiet) > 1 else ""
+            add("acc_no_echo", "high",
+                f"Аккаунту перестали отвечать: {worst['share']}%",
+                f"Аккаунт #{worst['account_id']}{more}. "
+                + account_echo.note(worst),
+                len(quiet),
+                {"label": "🛠 Открыть флот", "screen": "fleet"})
+        except Exception:
+            log.warning("attention: acc_no_echo", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -823,7 +936,7 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16)
+               _blk16, _blk17, _blk18, _blk19, _blk20)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:

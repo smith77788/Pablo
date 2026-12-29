@@ -173,6 +173,8 @@ function _udScreens() {
     // Кому пора: открываем доску сразу с отбором «⏰ Пора», а не всю доску —
     // иначе владелец ищет те же карточки руками.
     deals_due: () => (typeof openDealsDue === 'function') && openDealsDue(),
+    // Флот: ведём на экран аккаунтов — там прокси и назначаются.
+    fleet: () => (typeof openHealth === 'function') && openHealth(),
     contacts: () => (typeof openContacts === 'function') && openContacts(),
     growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
     promises: () => (typeof openPromises === 'function') && openPromises(),
@@ -183,6 +185,11 @@ function _udScreens() {
     promises_today: () => (typeof openPromises === 'function') && openPromises('today'),
     wishes: () => (typeof openPromises === 'function') && openPromises('wishes'),
     wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
+    // Мусорные заявки: ведём в воронку денег — доли по ссылкам считаются там.
+    money_funnel: () => (typeof openMoneyFunnel === 'function') && openMoneyFunnel(),
+    // Молчаливая рассылка: ведём в список кампаний — отчёт с долей ответов
+    // открывается оттуда по самой кампании.
+    dm_campaigns: () => (typeof openDmCampaigns === 'function') && openDmCampaigns(),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')
       ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
   };
@@ -238,7 +245,8 @@ function _udRenderAttention(d) {
   // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
   // аккаунта. Внутри групп порядок прежний — по важности.
   const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
-    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable', 'wishes_waiting']);
+    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable', 'wishes_waiting',
+    'junk_campaign', 'campaign_silent']);
   const parts = [[], []];
   _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
   // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы

@@ -1438,6 +1438,18 @@ async def _process_bot(
                                               int(bot_row["added_by"]), cjr)
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: заявка-лид bot={bot_id}")
+                if bot_row and bot_row.get("added_by"):
+                    # Приметы накрутки — и для заявок подключённого бота: у
+                    # продавцов работают именно они, и без этого доля мусора
+                    # по кампании считалась бы по одному боту из десяти.
+                    try:
+                        from services import junk_filter as _jf
+                        _got = await _jf.note(pool, (http, token),
+                                              int(bot_row["added_by"]), cjr)
+                        if _got.get("reasons"):
+                            cjr["junk_marks"] = _got["reasons"]
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: приметы заявки bot={bot_id}")
                 if main_bot and bot_row and bot_row.get("added_by"):
                     try:
                         await _ben.notify_join_request(
@@ -1617,6 +1629,10 @@ async def _process_bot(
 
             # Track user activity — первый ли это контакт и когда писал до этого.
             is_new_user, _prev_seen = await db.record_user_activity(pool, bot_id, chat_id)
+            # Час этого сообщения: по гистограмме часов узнаём часовой пояс
+            # человека (services/subscriber_hours) и не пишем ему в его ночь.
+            from services import subscriber_hours as _sub_hours
+            await _sub_hours.note(pool, bot_id, chat_id)
 
             # Notify bot owner about new user
             if is_new_user:

@@ -100,6 +100,14 @@ def _patch(monkeypatch, *, dismissed=(), dedup=True):
     async def _sales(pool, owner_id):
         return []
 
+    # Пояс владельца (круг 35, улучшение 23): окно отчёта считается по его
+    # часам, а пул в этих тестах — заглушка, из которой пояс не прочитать.
+    # Здесь важно само окно, поэтому пояс берём нулевой, и MONDAY_9 остаётся
+    # девятью утра владельца.
+    async def _zone(pool, owner_id):
+        return datetime.timezone.utc
+
+    monkeypatch.setattr(wr, "owner_zone", _zone)
     monkeypatch.setattr(spine, "state_get", _state_get)
     monkeypatch.setattr(db, "notify_dedup_ok", _dedup)
     monkeypatch.setattr(db, "notify_dedup_forget", _forget)

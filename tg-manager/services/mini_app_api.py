@@ -7787,6 +7787,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # отправками: раньше на экране было только «0/5000 отправлено», и
             # пользователь не знал, что это недели, а не часы.
             from services.dm_engine import estimate_duration_seconds as _eta
+            # Доля ответов прямо в списке: кампании сравнивают здесь, а не
+            # открывая отчёт каждой по очереди. Один запрос на всю страницу
+            # (services/campaign_replies.py), сбой — просто нет ключа.
+            from services import campaign_replies as _cr
+            _repl = await _cr.for_many(pool, uid, [r["id"] for r in rows])
             out = []
             for r in rows:
                 d = dict(r)
@@ -7807,6 +7812,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 d["remaining"] = _remaining
                 d["eta_seconds"] = _eta(d.get("target_type"), d["pace"], _remaining)
                 d["created_at"] = r["created_at"].isoformat() if r["created_at"] else None
+                _rr = _repl.get(int(r["id"]))
+                if _rr and _rr.get("share") is not None:
+                    d["reply_share"] = _rr["share"]
+                    d["reply_measured"] = _rr["measured"]
                 out.append(d)
             return _json_resp({"campaigns": out, "total": int(total or 0),
                                "status_counts": status_counts,
@@ -7950,6 +7959,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _nf = (body.get("name_fallback") or "").strip()
         if _nf:
             _params["name_fallback"] = _nf[:32]
+        # A/B-варианты текста (services/dm_variants.py): дополнительные тексты
+        # рядом с основным. Их не было — кампания с одним текстом как прежде.
+        from services import dm_variants as _dv
+        _vs = _dv.clean(body.get("variants"))
+        if _vs:
+            _params["variants"] = _vs
         if cohort_type:
             _params["cohort_type"] = cohort_type
         if import_list:
@@ -12095,6 +12110,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # «Держать в сети»: режимы аккаунта и флота (services/mini_app_keep_online).
     from services import mini_app_keep_online
     mini_app_keep_online.setup_routes(app, pool)
+    # Раскладка после проверки аккаунтов (R8, services/mini_app_check_groups).
+    from services import mini_app_check_groups
+    mini_app_check_groups.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
