@@ -109,8 +109,15 @@ def pool():
 
 
 @pytest.fixture(autouse=True)
-def _admins(monkeypatch):
+def _admins(monkeypatch, pool):
     monkeypatch.setenv("ADMIN_IDS", str(ADMIN))
+    # Получатели радара — ADMIN_IDS плюс живые сессии админки
+    # (platform_alert_recipients). Соседний test_admin_session_shared кладёт в
+    # общую базу сессию на 30 дней и греет кэш процесса: без очистки черновик
+    # уходит двоим, и тест падает на верном коде, если они попали в одну часть.
+    _run(pool.execute("DELETE FROM platform_admin_sessions"))
+    import bot.handlers.admin as _adm
+    _adm._session_admins.clear()
 
 
 class FakeBot:
