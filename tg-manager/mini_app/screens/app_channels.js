@@ -234,6 +234,7 @@ async function openChannel(chId) {
     if (returned.title) txt('chd-name', esc(returned.title));
     txt('chd-body', html);
     resourceMenu(returned);
+    import('/miniapp/object_next.js').then(m => m.default('channel', expected, document.getElementById('chdNext'), active)).catch(() => {});
     loadChAutoposts(expected, 'chdAutoposts', {session,matches,active});  // screens/channel_manage.js
     bindChNames(expected, matches, active, session, cardDepth);
   } catch(e) {
@@ -419,6 +420,7 @@ function buildChDetail(d) {
         : numericActions ? `<button class="btn btn-p" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>` : ''}
     </div>` : ''}
 
+    <div id="chdNext"></div>
     ${numericActions ? `<div class="ui-resource-actions" role="group" aria-label="Действия">
       ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})">📝 Опубликовать</button>`}
       ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')">⚙️ Настройки</button>`}
