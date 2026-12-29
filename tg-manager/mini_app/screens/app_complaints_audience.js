@@ -552,6 +552,9 @@ async function openTakedownKit() {
 // ── Audience Parser ─────────────────────────────────────────────
 async function openParser() {
   push('s-parser');
+  // Вторая половина Парсера — документы и публикации (screens/doc_lab.js).
+  if (!document.getElementById('parserDocs')) document.getElementById('parserRunsPane').parentElement.insertAdjacentHTML('afterbegin',
+    '<button class="btn btn-s" id="parserDocs" onclick="openDocLab()" style="width:100%;min-height:44px;margin:4px 0">📑 Разобрать документы и публикации</button>');
   showParserTab('runs');
   loadParserRuns();
 }
