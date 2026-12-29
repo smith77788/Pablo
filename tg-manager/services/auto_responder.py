@@ -2523,14 +2523,18 @@ async def run(pool: asyncpg.Pool, http: aiohttp.ClientSession, main_bot=None) ->
 
 
 async def run_cloud_reconcile_sweep(pool: asyncpg.Pool) -> None:
-    """Фоновое самовосстановление облака (флот-бэкенд): гасим локации забаненных
+    """Фоновая уборка облака: стираем из корзины файлы с истёкшим сроком (на любом
+    бэкенде), затем самовосстановление (флот-бэкенд): гасим локации забаненных
     хранителей и доливаем избыточность на живые аккаунты — доступ к файлам держится
-    сам, без ручных действий после банов. На БД-бэкенде делать нечего (куски не на
-    аккаунтах) — цикл просто спит. Сбой одного прохода не роняет цикл."""
+    сам, без ручных действий после банов. На БД-бэкенде восстанавливать нечего
+    (куски не на аккаунтах). Сбой одного прохода не роняет цикл."""
     await asyncio.sleep(900)  # старт через 15 мин после подъёма
     while True:
         try:
-            from services import tg_cloud
+            from services import tg_cloud, tg_cloud_organizer
+            purged = await tg_cloud_organizer.purge_expired(pool)
+            if purged:
+                log.info("cloud trash: стёрто файлов с истёкшим сроком: %s", purged)
             if tg_cloud._backend() == "fleet":
                 from services import tg_cloud_fleet
                 rep = await tg_cloud_fleet.reconcile(pool)
