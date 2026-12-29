@@ -14045,17 +14045,12 @@ function renderCmps(items) {
   }).join('');
 }
 
-// Текст живёт в модуле screens/app_channels.js; до его загрузки — пусто.
-// Монолит index.html только худеет, новый код выносится в модуль.
-function _funTimeNote() {
-  return (typeof funTimeNote === 'function') ? funTimeNote() : '';
-}
 
 function renderFuns() {
   const el = document.getElementById('funList');
   if (!el) return;
-  if (!FUN_ROWS.length) { el.innerHTML=_funTimeNote()+empty('🔄','Нет воронок'); return; }
-  el.innerHTML = _funTimeNote() + FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
+  if (!FUN_ROWS.length) { el.innerHTML=(typeof funTimeNote==='function'?funTimeNote():'')+empty('🔄','Нет воронок'); return; }
+  el.innerHTML = (typeof funTimeNote==='function'?funTimeNote():'') + FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
     <div class="ava ava-orange">🔄</div>
     <div class="li-body">
       <div class="li-name">${esc(f.name||'Воронка')}</div>

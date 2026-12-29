@@ -109,7 +109,10 @@ def test_владельцу_честно_сказано_про_неизвест�
     assert "function funTimeNote()" in js
     assert "по языку клиента" in js, (
         "обещание «пишем по времени получателя» без оговорки — неправда")
-    assert "_funTimeNote() + FUN_ROWS.map(" in html
+    # Обёртки в монолите быть не должно: tests/test_miniapp_inline_boundary.py
+    # запрещает НОВЫЕ функции в index.html, даже однострочные. Вызов идёт
+    # через проверку прямо на месте — модуль грузится позже монолита.
+    assert "(typeof funTimeNote==='function'?funTimeNote():'') + FUN_ROWS.map(" in html
     assert "FUN_HOURS = fd.recipient_time||null" in js
     api = (ROOT / "services" / "mini_app_funnels.py").read_text("utf-8")
     assert '"recipient_time": hours' in api
