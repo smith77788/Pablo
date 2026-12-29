@@ -75,6 +75,7 @@ from bot.handlers import admin as admin_handler
 from bot.handlers import admin_users as admin_users_handler
 from bot.handlers import botmother_menu as bm_handler
 from bot.handlers import notify_channel_setup as notify_channel_handler
+from bot.handlers import crm_reminder_actions as crm_reminder_actions_handler
 from bot.handlers import lead_actions as lead_actions_handler
 from bot.handlers import bot_factory as bot_factory_handler
 from bot.handlers import group_factory as group_factory_handler
@@ -586,6 +587,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
     dp.include_router(lead_actions_handler.router)
+    # Перенести или снять напоминание CRM прямо из его сообщения.
+    dp.include_router(crm_reminder_actions_handler.router)
     # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
     # FSM ввода имени, цен и ответа посетителю.
     dp.include_router(agent_address_handler.router)
