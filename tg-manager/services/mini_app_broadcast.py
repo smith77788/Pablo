@@ -727,12 +727,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if res == "UPDATE 0":
             return _err("Не найдено", 404)
         # Срок владелец выбирал в своих часах, и журнал обязан назвать тот же
-        # час, а не его UTC-двойника (services/owner_clock.py).
+        # час, а не его UTC-двойника (services/owner_time.py).
         if remind_dt is None:
             _note = "Напоминание снято"
         else:
-            from services import owner_clock as _oc
-            _note = ("Напоминание на " + await _oc.stamp(pool, int(uid), remind_dt)
+            from services import owner_time as _ot
+            _zone = await _ot.owner_zone(pool, int(uid))
+            _note = ("Напоминание на " + _ot.fmt_local(remind_dt, _zone)
+                     + " " + _ot.zone_hint(_zone)
                      + (": " + text if text else ""))
         await _deal_note(int(uid), deal_id, _note)
         return _json_resp({"ok": True, "next_reminder_at":
