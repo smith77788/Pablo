@@ -3032,6 +3032,20 @@
    "title": "Текст личного сообщения… Спинтакс: {Привет|Здравствуйте}, {n",
    "depth": 0
   },
+  "control:cmpVarB": {
+   "kind": "control",
+   "where": "js:cmpVarMount",
+   "control": "textarea",
+   "title": "Вариант B — второй текст",
+   "depth": 2
+  },
+  "control:cmpVarC": {
+   "kind": "control",
+   "where": "js:cmpVarMount",
+   "control": "textarea",
+   "title": "Вариант C — третий текст",
+   "depth": 2
+  },
   "control:compLabel": {
    "kind": "control",
    "where": "compMbg",

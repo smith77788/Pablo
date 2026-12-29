@@ -31,6 +31,7 @@ CREATE TABLE dm_campaign_log (
     account_id BIGINT,
     tg_user_id BIGINT NOT NULL,
     status TEXT DEFAULT 'sent',
+    variant SMALLINT,
     sent_at TIMESTAMPTZ DEFAULT now()
 );
 CREATE TABLE inbox_messages (
@@ -81,11 +82,12 @@ async def _campaign(pool, owner):
         "INSERT INTO dm_campaigns(owner_id, name) VALUES($1,'Рассылка') RETURNING id", owner)
 
 
-async def _sent(pool, cid, acc, user, status="sent", days_ago=1):
+async def _sent(pool, cid, acc, user, status="sent", days_ago=1, variant=None):
     await pool.execute(
-        "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, status, sent_at) "
-        "VALUES($1,$2,$3,$4, now() - ($5::int * interval '1 day'))",
-        cid, acc, user, status, days_ago)
+        "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, status, "
+        "variant, sent_at) "
+        "VALUES($1,$2,$3,$4,$5, now() - ($6::int * interval '1 day'))",
+        cid, acc, user, status, variant, days_ago)
 
 
 async def _incoming(pool, owner, acc, user, days_ago=0):
@@ -159,4 +161,37 @@ def test_не_дошедшее_ответом_не_мерят():
         await _incoming(pool, ME, 1, 1)
         got = await cr.for_campaign(pool, ME, cid)
         assert got["sent"] == 0 and got["note"] == "Отправок ещё не было."
+    _run(_with_db(body))
+
+
+def test_варианты_считаются_каждый_за_себя():
+    """Сравнение A/B опирается на эту группировку (services/dm_variants.py)."""
+    async def body(pool):
+        from services import dm_variants as dv
+        cid = await _campaign(pool, ME)
+        for i in range(40):
+            await _sent(pool, cid, 1, 1000 + i, variant=0)
+        for i in range(40):
+            await _sent(pool, cid, 1, 2000 + i, variant=1)
+        for i in range(20):            # на A отвечают вдвое охотнее
+            await _incoming(pool, ME, 1, 1000 + i)
+        for i in range(8):
+            await _incoming(pool, ME, 1, 2000 + i)
+        rows = await cr.by_variant(pool, ME, cid)
+        cmp = dv.compare(rows)
+        by = {c["variant"]: c for c in cmp}
+        assert by[0]["replied"] == 20 and by[1]["replied"] == 8
+        assert by[0]["share"] == 50.0 and by[1]["share"] == 20.0
+        assert dv.winner(cmp) == 0
+        assert dv.verdict(cmp).startswith("Лучше отвечают на вариант A")
+    _run(_with_db(body))
+
+
+def test_старые_отправки_без_номера_идут_первым_вариантом():
+    async def body(pool):
+        cid = await _campaign(pool, ME)
+        await _sent(pool, cid, 1, 1)                 # variant IS NULL
+        await _sent(pool, cid, 1, 2, variant=0)
+        rows = await cr.by_variant(pool, ME, cid)
+        assert len(rows) == 1 and rows[0]["variant"] == 0 and rows[0]["sent"] == 2
     _run(_with_db(body))

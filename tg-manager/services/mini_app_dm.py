@@ -210,6 +210,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 _p.pop("media_url", None)
             _params_touched = True
 
+        # A/B-варианты текста: дополнительные тексты рядом с основным
+        # (services/dm_variants.py). Пустой список убирает их совсем.
+        if "variants" in body:
+            from services import dm_variants as _dv
+            _vs = _dv.clean(body.get("variants"))
+            if _vs:
+                _p["variants"] = _vs
+            else:
+                _p.pop("variants", None)
+            _params_touched = True
+
         if "name_fallback" in body:
             _nf = (body.get("name_fallback") or "").strip()
             if _nf:
@@ -353,9 +364,19 @@ def setup_routes(app: web.Application, pool) -> None:
         # отчёт не роняет — ключа просто нет, и экран о нём молчит.
         from services import campaign_replies as _cr
         replies = await _cr.for_campaign(pool, uid, campaign_id)
+        # Сравнение вариантов — только когда вариантов больше одного: иначе это
+        # одна и та же строка дважды.
+        variants = None
+        _rows = await _cr.by_variant(pool, uid, campaign_id)
+        if _rows and len(_rows) > 1:
+            from services import dm_variants as _dv
+            _cmp = _dv.compare(_rows)
+            variants = {"items": _cmp, "winner": _dv.winner(_cmp),
+                        "verdict": _dv.verdict(_cmp)}
         return _json_resp({
             "legacy_note": legacy_note,
             **({"replies": replies} if replies else {}),
+            **({"variants": variants} if variants else {}),
             "campaign": dict(row),
             "by_status": by_status,
             "by_account": by_account,

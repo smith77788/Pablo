@@ -1073,6 +1073,10 @@ function _regCheckRow(c) {
 
 // ── DM Campaigns ────────────────────────────────────────────────
 async function openDmCampaigns(more) {
+  // Поля вариантов ставим здесь же: модалка лежит в разметке всегда, а код,
+  // до которого нельзя дойти по вызовам, ленивая нарезка оставляет в странице
+  // первого открытия (services/miniapp_lazy.py).
+  cmpVarMount();
   if (!more) {
     push('s-dmcampaigns');
     txt('dmStats',_spinnerHtml);
@@ -1223,7 +1227,7 @@ async function openDmReport(id) {
     // Ответили ли вообще: ради ответов рассылку и запускают. Процент — только
     // от тех отправок, по которым ответ ВИДЕН: у аккаунта без сбора входящих
     // мы не знаем, ответили ему или нет, и «нет ответа» было бы враньём.
-    h += _dmrRepliesHtml(d.replies);
+    h += _dmrRepliesHtml(d.replies) + _dmrVariantsHtml(d.variants);
     if (d.legacy_note) {
       h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
     }
@@ -1352,6 +1356,7 @@ function editDm(id) {
   const md = document.getElementById('cmpMedia'); if (md) md.value = p.media_url || '';
   const q = document.getElementById('cmpQuiet'); if (q) q.checked = p.quiet_hours !== false;
   const nf = document.getElementById('cmpNameFb'); if (nf) nf.value = p.name_fallback || '';
+  cmpVarFill(p);
   // Аудиторию не трогаем: показываем как есть и блокируем выбор.
   const tt = document.getElementById('cmpTargetType');
   if (tt) {
@@ -1391,6 +1396,7 @@ function copyDm(id) {
   const md = document.getElementById('cmpMedia'); if (md) md.value = p.media_url || '';
   const q = document.getElementById('cmpQuiet'); if (q) q.checked = p.quiet_hours !== false;
   const nf = document.getElementById('cmpNameFb'); if (nf) nf.value = p.name_fallback || '';
+  if (typeof cmpVarFill === 'function') cmpVarFill(p);
   const e = document.getElementById('cmpErr');
   e.textContent = 'Текст и настройки скопированы. Выберите аудиторию: тем, кому уже писала исходная кампания, эта напишет ещё раз.';
   e.style.display = 'block';
@@ -1762,4 +1768,72 @@ function _dmrRepliesHtml(r) {
         <div class="kpi-lbl">Доля ответов</div></div>
     </div>
     <div class="li-sub wrap" style="padding:0 4px 10px">${esc(r.note || '')}</div>`;
+}
+
+// A/B-варианты текста. Поля создаёт модуль, а не монолит index.html: монолиту
+// расти нельзя. Один текст — поля пустые, и кампания ведёт себя как прежде.
+function cmpVarMount() {
+  const nf = document.getElementById('cmpNameFb');
+  if (!nf || document.getElementById('cmpVarB')) return;
+  const box = document.createElement('div');
+  box.style.marginTop = '10px';
+  box.innerHTML = '<label style="font-size:var(--fs-sm);color:var(--hint)">'
+    + 'A/B-варианты текста (необязательно)</label>'
+    + '<textarea id="cmpVarB" rows="3" maxlength="4096" class="ff-control ff-gap"'
+    + ' placeholder="Вариант B — второй текст"></textarea>'
+    + '<textarea id="cmpVarC" rows="3" maxlength="4096" class="ff-control ff-gap"'
+    + ' placeholder="Вариант C — третий текст"></textarea>'
+    + '<div class="li-sub wrap">Кому какой вариант — решает продукт, по одному'
+    + ' и тому же правилу: при перезапуске человек получит тот же текст.'
+    + ' Сравнение по ответам появится в отчёте кампании.</div>';
+  nf.parentNode.insertBefore(box, nf.nextSibling);
+  cmpVarSeen(box);
+}
+
+// Модалку открывают кнопки монолита index.html, которому расти нельзя.
+// Обёртка над openCmpModal не годится (ссылка-значение тянет код в первый
+// экран: +409 Б gzip), и за `#cmpMbg` следить тоже нельзя — это селектор из
+// mini_app/lazy_boot.txt, и упоминание пришпиливает функцию туда же. Поэтому
+// следим за СВОИМ блоком: появился на экране — модалку открыли.
+let _CMP_VAR_FILLED = false;
+
+function cmpVarSeen(box) {
+  if (typeof IntersectionObserver !== 'function') return;
+  new IntersectionObserver(function (es) {
+    if (!es.some(e => e.isIntersecting)) return;
+    // Правка и копия заполняют поля сами, сразу после открытия: их значения
+    // не трогаем, иначе владелец потерял бы свой же текст.
+    if (_CMP_VAR_FILLED) _CMP_VAR_FILLED = false;
+    else cmpVarFill(null);
+  }).observe(box);
+}
+
+function cmpVarFill(p) {
+  cmpVarMount();
+  if (p) _CMP_VAR_FILLED = true;
+  const v = (p && p.variants) || [];
+  const b = document.getElementById('cmpVarB'); if (b) b.value = v[0] || '';
+  const c = document.getElementById('cmpVarC'); if (c) c.value = v[1] || '';
+}
+
+function cmpVarValues() {
+  return [document.getElementById('cmpVarB')?.value || '',
+          document.getElementById('cmpVarC')?.value || ''].map(x => x.trim()).filter(Boolean);
+}
+
+// Сравнение вариантов в отчёте: победителя объявляем, только когда он есть.
+function _dmrVariantsHtml(v) {
+  if (!v || !(v.items || []).length) return '';
+  const rows = v.items.map(function (it) {
+    const val = it.share === null || it.share === undefined ? '—' : (it.share + '%');
+    const win = v.winner !== null && v.winner !== undefined && it.variant === v.winner;
+    return '<div class="li"><div class="row-body"><div class="row-name">'
+      + (win ? '🏆 ' : '') + 'Вариант ' + esc(it.label) + '</div>'
+      + '<div class="li-sub wrap">Ответили ' + num(it.replied || 0) + ' из '
+      + num(it.measured || 0) + ', по которым ответ виден</div></div>'
+      + '<div class="row-right"><span class="badge b-bl">' + esc(val) + '</span></div></div>';
+  }).join('');
+  return '<div class="sec">A/B-варианты</div><div class="lst">' + rows + '</div>'
+    + (v.verdict ? '<div class="li-sub wrap" style="padding:6px 4px 10px">'
+        + esc(v.verdict) + '</div>' : '');
 }

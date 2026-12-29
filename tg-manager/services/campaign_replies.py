@@ -27,7 +27,7 @@ MIN_FOR_SHARE = 20
 
 _SQL = f"""
 WITH s AS (
-    SELECT l.account_id, l.tg_user_id, l.sent_at
+    SELECT l.account_id, l.tg_user_id, l.sent_at, l.variant
       FROM dm_campaign_log l
       JOIN dm_campaigns c ON c.id = l.campaign_id AND c.owner_id = $1
      WHERE l.campaign_id = $2 AND l.status = 'sent'
@@ -50,6 +50,28 @@ SELECT COUNT(*) AS sent,
        ) AS replied
   FROM s
 """
+
+
+_BY_VARIANT_SQL = _SQL.replace(
+    "SELECT COUNT(*) AS sent,",
+    "SELECT COALESCE(s.variant, 0) AS variant, COUNT(*) AS sent,",
+).replace("  FROM s\n", "  FROM s\n GROUP BY COALESCE(s.variant, 0)\n")
+
+
+async def by_variant(pool, owner_id: int, campaign_id: int) -> list[dict] | None:
+    """То же, но по вариантам текста (services/dm_variants.py). None — сбой."""
+    try:
+        rows = await pool.fetch(_BY_VARIANT_SQL, int(owner_id), int(campaign_id))
+    except Exception:
+        log.exception("campaign_replies.by_variant owner=%s campaign=%s",
+                      owner_id, campaign_id)
+        return None
+    out = []
+    for r in rows:
+        sent, unknown = int(r["sent"]), int(r["unknown"])
+        out.append({"variant": int(r["variant"]), "sent": sent, "unknown": unknown,
+                    "replied": int(r["replied"]), "measured": max(sent - unknown, 0)})
+    return out
 
 
 def share(replied: int, measured: int, min_for_share: int = MIN_FOR_SHARE):
