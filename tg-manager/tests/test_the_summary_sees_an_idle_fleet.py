@@ -23,7 +23,7 @@ def test_числа_берутся_из_того_же_среза_что_и_св�
     assert "from services import fleet_daily" in DASH
     assert "fleet_daily.gather(pool, uid)" in DASH, (
         "второй запрос по тем же таблицам разошёлся бы со сводкой")
-    assert "_blk17" in DASH and "_blk16, _blk17)" in DASH, (
+    assert "_blk17" in DASH and ("_blk17," in DASH or "_blk17)" in DASH), (
         "блок не включён в сбор — карточки не будет")
 
 

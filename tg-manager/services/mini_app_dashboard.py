@@ -846,6 +846,35 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: fleet_idle", exc_info=True)
 
+    async def _blk18(add):
+        # ── Кампания приводит мусор, а деньги за неё платятся ───────────────
+        # Доля мусорных заявок видна в воронке денег (улучшение 20), но туда
+        # заходят раз в неделю, а деньги за рекламу уходят каждый день.
+        # «Итоги» держат это, пока доля не упадёт. СЧИТАЕМ ТЕМ ЖЕ срезом, что
+        # и воронка: два места не имеют права ответить разными числами.
+        try:
+            from services import junk_filter
+
+            d = await junk_filter.by_campaign(pool, uid)
+            # Отбор и порядок — в самом сервисе (junk_filter.alarming): доля,
+            # которой нет, тревогой не становится, а прямые заходы — не
+            # кампания.
+            bad = junk_filter.alarming(d.get("campaigns") or [])
+            if not bad:
+                return
+            worst = bad[0]
+            more = f" и ещё {len(bad) - 1}" if len(bad) > 1 else ""
+            add("junk_campaign", "high" if worst["share"] >= 75 else "medium",
+                f"Мусорные заявки съедают кампанию: {worst['share']}%",
+                f"«{worst['link_name']}»{more}: из {worst['total']} заявок "
+                f"{worst['junk']} с приметами накрутки (свежий аккаунт без "
+                "аватара, общая волна). Деньги за таких подписчиков платятся "
+                "как за людей.",
+                len(bad),
+                {"label": "💰 Открыть воронку денег", "screen": "money_funnel"})
+        except Exception:
+            log.warning("attention: junk_campaign", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -859,7 +888,7 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16, _blk17)
+               _blk16, _blk17, _blk18)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
