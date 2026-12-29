@@ -300,6 +300,7 @@ GET /api/miniapp/direct_invites/waiting
 GET /api/miniapp/direct_invites/{invite_id}
 GET /api/miniapp/discovery/words
 GET /api/miniapp/dm_campaign/{campaign_id}/audience
+GET /api/miniapp/dm_campaign/{campaign_id}/followup
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/replies
 GET /api/miniapp/dm_campaign/{campaign_id}/report
@@ -913,6 +914,7 @@ HEAD /api/miniapp/direct_invites/waiting
 HEAD /api/miniapp/direct_invites/{invite_id}
 HEAD /api/miniapp/discovery/words
 HEAD /api/miniapp/dm_campaign/{campaign_id}/audience
+HEAD /api/miniapp/dm_campaign/{campaign_id}/followup
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/replies
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report

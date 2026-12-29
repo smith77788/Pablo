@@ -1231,6 +1231,7 @@ async function openDmReport(id) {
     // от тех отправок, по которым ответ ВИДЕН: у аккаунта без сбора входящих
     // мы не знаем, ответили ему или нет, и «нет ответа» было бы враньём.
     h += _dmrRepliesHtml(d.replies) + _dmrVariantsHtml(d.variants);
+    h += _dmrFollowupHtml(d.replies);
     h += '<button class="btn btn-s" style="width:100%;margin:0 0 10px"'
       + ' onclick="dmrReportCsv()">📄 Отчёт файлом (CSV)</button>';
     if (d.legacy_note) {
@@ -1850,6 +1851,45 @@ function _dmrVariantsHtml(v) {
     + (v.money_verdict ? '<div class="li-sub wrap" style="padding:0 4px 10px">💰 '
         + esc(v.money_verdict) + '</div>' : '')
     + _dmrKeepWinnerHtml(v);
+}
+
+// Самое дешёвое касание — второе по тому, кто первое уже видел. Собрать его
+// руками (выгрузить журнал, вычесть ответивших, вставить список) на тысяче
+// получателей не делает никто, поэтому кнопка стоит прямо в отчёте.
+function _dmrFollowupHtml(r) {
+  if (!r || !Number(r.sent || 0)) return '';
+  return '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+    + 'onclick="dmrFollowup()">📣 Собрать дожим по молчавшим</button>';
+}
+
+async function dmrFollowup() {
+  const id = _DMR_ID;
+  if (id == null) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/dm_campaign/' + id + '/followup');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать молчавших')); return; }
+  // Сколько их — считает база, и только по тем аккаунтам, где ответ вообще
+  // виден. Поэтому и число, и объяснение берём с сервера, а не считаем тут.
+  if (!Number(d.silent || 0) || !(d.targets || []).length) {
+    toast('📭 ' + (d.note || 'Дожимать некого')); return;
+  }
+  if (!await askConfirm('Собрать черновик «' + (d.name || 'Дожим') + '»?\n\n'
+      + (d.note || ''))) return;
+  try {
+    // Создаёт кампанию ОДНА дверь на весь продукт — та же, что и обычную
+    // (ратчет tests/test_dm_campaign_single_create_route.py). Дожим идёт
+    // через неё со своим списком получателей, а не заводит вторую.
+    const r = await api('/api/miniapp/dm_campaigns', {
+      method: 'POST',
+      body: JSON.stringify({name: d.name, text: d.text,
+                            target_type: 'import_list', import_list: d.targets})
+    });
+    const n = Number(r.total_targets || d.targets.length);
+    toast('✅ Черновик собран: ' + num(n) + ' '
+      + plural(n, 'получатель', 'получателя', 'получателей'));
+    openDmCampaigns();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось собрать дожим')); }
 }
 
 // Продают не ответы. Текст, на который охотно спрашивают «сколько стоит?» и
