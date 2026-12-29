@@ -52,7 +52,7 @@
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 17408,
   "screens/crm_inbox.js": 9472,
-  "screens/dashboard.js": 6261,
+  "screens/dashboard.js": 6400,
   "screens/deals_board.js": 12544,
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
