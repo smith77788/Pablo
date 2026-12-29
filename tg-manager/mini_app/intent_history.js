@@ -26,7 +26,7 @@ function fc(f) {
   return '⏱ ~' + f.minutes + ' мин · риск ' + f.risk + '% · успех ' + f.success + '%';
 }
 
-function renderList(s, d) {
+function renderList(s, d, prev) {
   s.setTitle('📜 История целей');
   if (d.locked) {
     s.body.innerHTML = UI.alert({severity:'medium', title:'Цели навигатора — с тарифа Starter',
@@ -34,7 +34,7 @@ function renderList(s, d) {
       buttonHtml: UI.button('Тарифы и оплата', 'openBilling')});
     return;
   }
-  const items = d.items || [];
+  const items = (prev || []).concat(d.items || []);
   if (!items.length) {
     s.body.innerHTML = '<div class="li-sub" style="white-space:normal">Целей пока нет. Опишите задачу словами и соберите план, или поставьте цель в боте.</div>';
     return;
@@ -46,7 +46,10 @@ function renderList(s, d) {
       + '<div class="row-name">' + esc(it.type_label) + ' · ' + esc(it.status_label) + '</div>'
       + '<div class="li-sub" style="white-space:normal">' + esc(it.description.slice(0, 120)) + '</div>'
       + '<div class="li-sub">' + esc(it.strategy_label) + (it.forecast ? ' · ' + esc(fc(it.forecast)) : '')
-      + (it.created_at ? ' · ' + esc(ago(it.created_at)) : '') + '</div></div>').join('');
+      + (it.created_at ? ' · ' + esc(ago(it.created_at)) : '') + '</div></div>').join('')
+    + (d.has_more ? '<button type="button" class="btn btn-s _ihm" style="width:100%;margin-top:8px">Показать ещё</button>' : '');
+  const more = s.body.querySelector('._ihm');
+  if (more) more.onclick = () => loadList(s, items);
   s.body.querySelectorAll('._iho').forEach(el => {
     el.onclick = () => openCard(s, Number(el.dataset.id));
   });
@@ -91,9 +94,10 @@ async function openCard(s, id) {
   catch (e) { s.body.innerHTML = '<div class="li-sub">' + esc(errRu(e, 'Не удалось открыть цель')) + '</div>'; }
 }
 
-async function loadList(s) {
-  s.body.innerHTML = SPIN;
-  try { renderList(s, await api('/api/miniapp/intents?limit=50')); }
+async function loadList(s, prev) {
+  const have = prev || [];
+  if (!have.length) s.body.innerHTML = SPIN;
+  try { renderList(s, await api('/api/miniapp/intents?limit=50&offset=' + have.length), have); }
   catch (e) { s.body.innerHTML = '<div class="li-sub">' + esc(errRu(e, 'Не удалось загрузить цели')) + '</div>'; }
 }
 

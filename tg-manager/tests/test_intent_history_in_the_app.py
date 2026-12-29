@@ -156,4 +156,4 @@ def test_the_plan_screen_opens_the_history():
     assert "openIntentHistory()" in src and "/miniapp/intent_history.js" in src
     mod = (APP / "intent_history.js").read_text(encoding="utf-8")
     assert "export async function openIntentHistory" in mod
-    assert "/api/miniapp/intents?limit=" in mod and "/strategy" in mod
+    assert "/api/miniapp/intents?limit=" in mod and "offset=" in mod and "/strategy" in mod
