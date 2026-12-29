@@ -651,6 +651,13 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
                   peer_name, peer_username, media_type
              FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted
             ORDER BY COALESCE(msg_date, created_at) DESC LIMIT 200""", uid, pid)
+    night = None
+    try:
+        from services import peer_night as _pn
+        got = await _pn.night_for(pool, uid, [pid])
+        night = got.get(int(pid))
+    except Exception:
+        log.warning("unified_inbox: ночь собеседника не посчитана", exc_info=True)
     for r in fleet + vault:
         r["text"] = _decrypt(r.pop("text_enc", None))
     bots = await (_safe if want(SRC_BOT) else _none)(pool,
@@ -695,6 +702,11 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # внутри переписки до сих пор пропадало — оператор открывал забытого
         # со вчера и не отличал его от написавшего минуту назад.
         "waiting": waiting_for(msgs),
+        # Ночь у собеседника. В строке списка это видно по метке, но отвечают
+        # ОТСЮДА: нажатие «Отправить» в три ночи по его часам будит человека
+        # уведомлением. Ключа нет вовсе, когда время не набрали: экран тогда
+        # молчит, а не выдаёт «у него день» за знание (services/peer_night).
+        **({"night": night} if night is not None else {}),
     }
 
 

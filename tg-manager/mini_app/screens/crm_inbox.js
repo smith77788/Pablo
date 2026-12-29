@@ -316,7 +316,7 @@ async function openInboxThread(i) {
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
-    let out = _ibWaitLine(d.waiting);
+    let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -833,4 +833,16 @@ function _ibNightHtml(t) {
   return ' <span class="chip" style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
     + 'background:var(--sec-bg,rgba(127,127,127,.15))" title="Время узнали по часам его собственных сообщений">'
     + '🌙 у него ночь</span>';
+}
+
+// Отвечают ОТСЮДА, и «Отправить» в три ночи по часам человека будит его
+// уведомлением. В строке списка метка уже есть, но открытая переписка — это
+// место решения, и молчать здесь значит промолчать там, где это дороже всего.
+// Запрета нет: писать своему клиенту владелец вправе когда угодно.
+function _ibNightLine(night) {
+  if (night === undefined || night === null || !night) return '';
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
+    + '🌙 У собеседника сейчас ночь по его часам — ответ придёт уведомлением. '
+    + 'Время узнали по часам его собственных сообщений.</div>';
 }

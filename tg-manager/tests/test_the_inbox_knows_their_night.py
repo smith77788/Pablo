@@ -165,3 +165,20 @@ async def test_часы_подписчиков_берутся_только_у_с
     assert "mb.added_by = $1" in seen["sql"], (
         "чужие боты — чужие подписчики: выборка скоупится по владельцу")
     assert seen["args"][0] == 42 and seen["args"][1] == [7]
+
+
+def test_открытая_переписка_тоже_говорит_о_ночи():
+    src = (ROOT / "services" / "unified_inbox.py").read_text("utf-8")
+    i = src.index("async def get_thread")
+    body = src[i:]
+    assert "peer_night" in body and "night_for(pool, uid, [pid])" in body
+    assert '**({"night": night} if night is not None else {})' in body, (
+        "ключ у всех подряд означал бы «у него день» там, где мы не знаем")
+    assert "log.warning" in body[body.index("peer_night"):][:400]
+    js = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text("utf-8")
+    assert "function _ibNightLine(night)" in js and "_ibNightLine(d.night)" in js
+    assert "night === undefined" in js and "!night) return ''" in js
+    # Запрета нет: писать своему клиенту владелец вправе когда угодно.
+    assert "disabled" not in js[js.index("function _ibNightLine"):][:600]
+    html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
+    assert "_ibNightLine" not in html
