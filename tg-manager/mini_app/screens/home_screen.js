@@ -153,3 +153,24 @@ function homeActivityWeek(activities, now = new Date()) {
   }
   return week;
 }
+
+function renderMiniChart(acts) {
+  const el = document.getElementById('miniChart');
+  if (!el) return;
+  const days = homeActivityWeek(acts);
+  const total = days.reduce((sum, day) => sum + day.count, 0);
+  if (!total) {
+    el.innerHTML = empty('📅', 'Нет недавних операций', 'В полученной ленте нет операций за последние 7 календарных дней.');
+    return;
+  }
+  const max = Math.max(...days.map(day => day.count));
+  const label = days.map(day => day.date.toLocaleDateString('ru-RU') + ': ' + day.count).join(', ');
+  el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:8px">
+    <span style="font-size:var(--fs-sm);font-weight:600;color:var(--hint)">Из последних 10 операций, не полная статистика</span>
+    <span class="badge b-bl">${total} в срезе</span>
+  </div>
+  <div class="mini-bars" role="img" aria-label="${esc(label)}">${days.map(({date,count})=>`<div class="mini-bar-col">
+    <div class="mini-bar-item" style="height:${Math.max(3,Math.round(count/max*48))}px;background:${count>0?'linear-gradient(to top,var(--btn),rgba(96,165,250,.45))':'rgba(var(--fg-rgb),.06)'}"></div>
+    <div class="mini-bar-lbl">${date.toLocaleDateString('ru-RU',{weekday:'short'})}</div>
+  </div>`).join('')}</div>`;
+}

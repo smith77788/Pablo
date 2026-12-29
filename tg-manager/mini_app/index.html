@@ -439,7 +439,7 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
 /* ─── Header ─────────────────────────────────────────────────── */
 .hdr{padding:calc(var(--safe-t) + 8px) 14px 10px;background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border);display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:50}
 .back{width:40px;height:40px;border-radius:50%;background:var(--bg2);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:16px;color:var(--text);flex-shrink:0;border:1px solid var(--border);transition:transform .15s var(--spring),opacity .12s}
-.back:active{opacity:.6;transform:scale(.88)}
+.back:active{opacity:.6}
 /* Кнопка «назад» Telegram показана — своя стрелка в шапке не нужна (см. _syncBackButton). */
 html.tg-back .hdr > .back{display:none}
 /* flex:1 означает основу 0: заголовок не претендовал на место вообще и первым
@@ -650,16 +650,14 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 /* ─── Tabbar ─────────────────────────────────────────────────── */
 #tabbar{position:fixed;bottom:0;left:0;right:0;height:calc(var(--tab-h) + var(--safe-b));padding-bottom:var(--safe-b);background:var(--glass);backdrop-filter:saturate(150%) blur(20px);-webkit-backdrop-filter:saturate(150%) blur(20px);border-top:1px solid var(--glass-border);display:flex;z-index:100}
 .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;user-select:none;transition:transform .15s var(--spring)}
-.tab:active{transform:scale(.88)}
-.tab-ico{font-size:22px;line-height:1;position:relative;color:var(--hint);display:flex;align-items:center;justify-content:center;padding:5px 15px;border-radius:13px;transition:color .2s var(--ease),background .2s var(--ease),transform .2s var(--spring)}
+.tab-ico{font-size:22px;line-height:1;position:relative;color:var(--hint);display:flex;align-items:center;justify-content:center;padding:5px 15px;border-radius:13px}
 .tab-ico svg{width:23px;height:23px;display:block}
 .tab.on .tab-ico{color:var(--accent);background:var(--accent-soft)}
-.tab:active .tab-ico{transform:scale(.9)}
 .tab-lbl{font-size:var(--fs-xs);color:var(--hint);font-weight:600;transition:color .2s}
 .tab.on .tab-lbl{color:var(--accent)}
 
 /* ─── Section ────────────────────────────────────────────────── */
-.sec{padding:12px 16px 4px;font-size:var(--fs-xs);font-weight:700;color:var(--hint);text-transform:uppercase;letter-spacing:.08em;display:flex;align-items:center;gap:6px}
+.sec{padding:12px 16px 4px;display:flex;align-items:center;gap:6px}
 .sec-row{display:flex;align-items:center;justify-content:space-between;padding:9px 16px 4px}
 .sec-row .sec{padding:0}
 /* Строка «что здесь делают» под заголовком раздела каталога. Отступ слева —
@@ -678,7 +676,7 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 
 /* ─── Cards ──────────────────────────────────────────────────── */
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
-.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease),border-color .2s;min-height:72px;box-shadow:var(--shadow)}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;min-height:72px}
 .card-ico{font-size:20px;margin-bottom:4px}
 .card-val{font-size:22px;font-weight:700;letter-spacing:-.5px}
 .card-lbl{font-size:var(--fs-sm);color:var(--hint);margin-top:3px;line-height:1.3}
@@ -688,7 +686,7 @@ body.wide .ib-row.on{background:var(--accent-soft)}
    .card и .lst она есть, у панелей, собранных инлайном, не было. Рамка —
    стандарт; инлайновая рамка, если задана, перебивает это правило сама. */
 div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
-.lst{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;margin:0 16px;box-shadow:var(--shadow)}
+.lst{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;margin:0 16px}
 /* Пустой список — это рамка с нулевой высотой, на экране серая полоска
    непонятно откуда. Пока в нём ничего нет, его не видно. */
 .lst:empty{display:none}
@@ -840,7 +838,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 
 /* ─── Progress ───────────────────────────────────────────────── */
 .prog{height:4px;background:var(--sep);border-radius:2px;margin-top:6px;overflow:hidden}
-.prog-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--accent-3),var(--accent));transition:width .5s var(--ease)}
+.prog-fill{height:100%;border-radius:2px;transition:width .5s var(--ease)}
 
 /* ─── Empty / Error ──────────────────────────────────────────── */
 .empty{text-align:center;padding:24px 20px;color:var(--hint)}
@@ -954,7 +952,6 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .field{margin-bottom:12px}
 .field label{display:block;font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin-bottom:5px;letter-spacing:.03em}
 .field textarea,.field input,.field select{width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 12px;font-size:var(--fs-base);color:var(--text);font-family:inherit;resize:none;outline:none;-webkit-appearance:none;appearance:none;transition:border-color .2s,box-shadow .2s}
-.field textarea:focus,.field input:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.12)}
 /* Поле формы, лежащее ПРЯМО в теле экрана (без обёртки с отступом), упиралось в
    край: рамка ввода вплотную к границе экрана — визуально «кривое окно». 16px —
    канонический отступ приложения (тот же, что у .sec). Правило узкое, только для
@@ -1093,7 +1090,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;flex:0 0 auto}
 
 /* ─── Inline → utility classes (replace hardcoded rgba(var(--fg-rgb),...)) ── */
 .inp{width:100%;min-width:0;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-base)}
-.inp:focus{border-color:var(--accent)}
+
 /* Поиск и срезы над длинным списком (боты, каналы). Списки рисовались целиком:
    после «Фабрики» это сотни карточек, и нужную можно было найти только
    прокруткой. Высота чипа — 34px: меньше не попасть пальцем на телефоне. */
@@ -1191,8 +1188,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .sel-bar-link{color:var(--accent);cursor:pointer;font-weight:600}
 .sel-bar-acts{display:flex;gap:6px;flex-wrap:wrap}
 .sel-bar-acts .mini-btn{flex:1;min-width:calc(50% - 3px);text-align:center;padding:8px 6px}
-.acc-row.sel{background:rgba(var(--accent-rgb),.08)}
-.li.tap.sel{background:rgba(var(--accent-rgb),.08)}
+.acc-row.sel,.li.tap.sel{background:rgba(var(--accent-rgb),.08)}
 .acc-check{width:20px;height:20px;border-radius:6px;border:2px solid var(--hint);display:flex;align-items:center;justify-content:center;font-size:var(--fs-sm);color:var(--text);flex-shrink:0;margin-right:2px;transition:all .15s var(--spring)}
 .acc-check.on{background:var(--accent);border-color:var(--accent);box-shadow:0 0 8px rgba(var(--accent-rgb),.3)}
 
@@ -1204,7 +1200,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    и уезжала за экран вместе со своей строкой. Потолок в 100% возвращает
    её в границы, а перенос внутри кнопки разрешён и так. */
 .profile-hdr > *{max-width:100%}
-.profile-ava{width:76px;height:76px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:var(--text);margin-bottom:10px;flex-shrink:0}
+.profile-ava{width:76px;height:76px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;margin-bottom:10px;flex-shrink:0}
 .pava-blue{background:linear-gradient(135deg,#5bcbe3,#359ad4)}
 .pava-green{background:linear-gradient(135deg,#9ad164,#46ba43)}
 .pava-orange{background:linear-gradient(135deg,#febb5b,#f68136)}
@@ -1235,14 +1231,13 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:var(--fs-md);color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
-.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
+.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center;min-height:68px;justify-content:flex-start}
 .mgmt-tile:active{border-color:var(--border-strong)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
-.mgmt-tile-ico{position:relative;font-size:21px;line-height:1;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;color:var(--c-teal)}
-.mgmt-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
+.mgmt-tile-ico,.qa-tile-ico{position:relative;font-size:21px;line-height:1;display:flex;align-items:center;justify-content:center}
+.mgmt-tile-ico{width:46px;height:46px;border-radius:14px;color:var(--c-teal)}
 .mgmt-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
-.mgmt-tile-ico>*:not(svg){position:relative;z-index:1}
 .mgmt-tile-lbl{font-size:var(--fs-xs);font-weight:600;color:var(--text);opacity:.9;line-height:1.22;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
 .mgmt-tile-val{font-size:var(--fs-xs);color:var(--accent);font-weight:700;min-height:12px;line-height:1;font-variant-numeric:tabular-nums}
 /* Слот значения есть у каждой плитки, но счётчик приходит далеко не всем:
@@ -1485,10 +1480,10 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .qa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:0 16px 4px}
 .qa-tile{background:var(--bg2);border-radius:var(--radius-lg);padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:transform .12s,opacity .12s;text-align:center}
 .qa-tile:active{opacity:.7}
-.qa-tile-ico{position:relative;font-size:21px;line-height:1;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:13px;margin:0 auto;color:var(--c-teal)}
-.qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
+.qa-tile-ico{width:44px;height:44px;border-radius:13px;margin:0 auto;color:var(--c-teal)}
+.mgmt-tile-ico::after,.qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
-.qa-tile-ico>*:not(svg){position:relative;z-index:1}
+.mgmt-tile-ico>*:not(svg),.qa-tile-ico>*:not(svg){position:relative;z-index:1}
 .qa-tile-lbl{font-size:var(--fs-xs);font-weight:600;color:var(--hint);line-height:1.2;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
 /* Copilot «Что делать дальше» */
 .copilot-card{display:flex;align-items:flex-start;gap:11px;background:var(--bg2);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius-lg);padding:12px 12px 12px 13px;margin-bottom:8px;cursor:pointer;box-shadow:var(--shadow);transition:transform .12s,opacity .12s;position:relative}
@@ -13570,27 +13565,6 @@ function renderCards(d) {
   renderMiniChart(d.recent_activity||[]);
 }
 
-function renderMiniChart(acts) {
-  const el = document.getElementById('miniChart');
-  if (!el) return;
-  const days = homeActivityWeek(acts);
-  const total = days.reduce((sum, day) => sum + day.count, 0);
-  if (!total) {
-    el.innerHTML = empty('📅', 'Нет недавних операций', 'В полученной ленте нет операций за последние 7 календарных дней.');
-    return;
-  }
-  const max = Math.max(...days.map(day => day.count));
-  const label = days.map(day => day.date.toLocaleDateString('ru-RU') + ': ' + day.count).join(', ');
-  el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:8px">
-    <span style="font-size:var(--fs-sm);font-weight:600;color:var(--hint)">Из последних 10 операций, не полная статистика</span>
-    <span class="badge b-bl">${total} в срезе</span>
-  </div>
-  <div class="mini-bars" role="img" aria-label="${esc(label)}">${days.map(({date,count})=>`<div class="mini-bar-col">
-    <div class="mini-bar-item" style="height:${Math.max(3,Math.round(count/max*48))}px;background:${count>0?'linear-gradient(to top,var(--btn),rgba(96,165,250,.45))':'rgba(var(--fg-rgb),.06)'}"></div>
-    <div class="mini-bar-lbl">${date.toLocaleDateString('ru-RU',{weekday:'short'})}</div>
-  </div>`).join('')}</div>`;
-}
-
 function renderAct(items) {
   const el = document.getElementById('actList');
   if (!items.length) { el.innerHTML=empty('📭','Нет активности','Действия появятся здесь'); return; }
@@ -13929,9 +13903,7 @@ function _chCurrent(generation, scope) {
 // Срез и поиск применяет СЕРВЕР (см. _chQuery): фильтровать здесь ещё раз
 // значило бы отбрасывать строки, которые сервер уже отобрал, и снова показывать
 // только загруженное.
-function _chFiltered() {
-  return CUR_CHANNELS;
-}
+
 // Смена поиска или среза — это НОВЫЙ запрос с первой страницы, а не фильтр по
 // уже загруженному: иначе видно только то, что успело приехать.
 async function reloadChannels() {
@@ -13956,51 +13928,7 @@ async function reloadChannels() {
     txt('chList', errHtml(errRu(e), 'reloadChannels()'));
   }
 }
-function renderChannels() {
-  if (CH_LOADED_SCOPE !== _chQuery(0)) return;
-  // Подсветка активного сохранённого вида идёт за фильтром и поиском.
-  if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
-  if (catalogResourceMenus.channel) {
-    bindCatalogResourceActions(document.getElementById('chList'), 'channel', () => CUR_CHANNELS);
-  }
-  const list = _chFiltered();
-  if (!list.length) {
-    txt('chList', (CH_SEARCH || CH_FILTER !== 'all')
-      ? empty('🔍','Ничего не найдено','Ни один канал или чат не подходит под выбранный срез',
-          {label:'Сбросить поиск и срез', fn:'resetChFilters()'})
-      : empty('📡','Нет каналов и чатов','Создайте сеть каналов или импортируйте существующие',
-          {label:'📡 Фабрика каналов', fn:'openChannelFactory()'}));
-    renderChLoadMore();
-    return;
-  }
-  renderChLoadMore();
-  txt('chList', list.map(c=>{
-    const name = chanName(c);
-    const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
-    const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
-    const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
-    const blk = c.tg_block;
-    const blkLine = (blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '')
-      + (c.tg_limits||[]).map(l => `<div class="li-sub" style="color:var(--orange,#f5a524)">${esc(l.label)} · ${esc(l.reason)}</div>`).join('');
-    const sel = CH_SEL.has(Number(c.channel_id));
-    const id = catalogResourceId(c, 'channel');
-    const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel('${escJs(id)}')`;
-    const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
-    const right = CH_SEL_MODE ? '' : `<div class="li-right"><span class="badge b-bl">${num(c.member_count||0)}</span><span class="chev">›</span></div>`;
-    const menuId = !CH_SEL_MODE && catalogResourceMenus.channel ? id : '';
-    return `<div class="li tap ${CH_SEL_MODE&&sel?'sel':''}" ${menuId ? `data-resource-node="${esc(menuId)}"` : ''} onclick="${onclick}">
-      ${checkbox}
-      <div class="ava ava-purple">${isGroup?'💬':'📡'}</div>
-      <div class="li-body">
-        <div class="li-name">${esc(name)}</div>
-        <div class="li-sub">${type}${role}${CH_SEL_MODE?' · '+num(c.member_count||0)+' участников':''}</div>
-        ${blkLine}
-      </div>
-      ${right}
-      ${menuId ? resourceMenuButton() : ''}
-    </div>`;
-  }).join(''));
-}
+
 
 // ── Режим выбора каналов и массовые действия ────────────
 let CH_SEL_MODE = false;
@@ -16429,155 +16357,6 @@ async function askOwnerPin(locked, inactive) {
 }
 
 // ── Секретное слово против фишинга (services/owner_safeword) ───────────────
-
-// ── Сводка: цифры за сутки и ряды по дням ─────────────────────────────
-// Модуль analytics_dashboard считает это давно (аккаунты, операции, аудитория,
-// здоровье, оценка выручки), но ни один экран его не открывал.
-let DASH_METRIC = 'operations';
-let DASH_DAYS = 30;
-
-const DASH_METRICS = {
-  operations: {t:'Операции',  key:'total',      lbl:'операций за день',
-               src:'журнал операций'},
-  accounts:   {t:'Аккаунты',  key:'total',      lbl:'аккаунтов',
-               src:'снимки здоровья аккаунтов'},
-  audience:   {t:'Аудитория', key:'new_users',  lbl:'новых человек за день',
-               src:'первое касание в ваших ботах'},
-  health:     {t:'Здоровье',  key:'avg_health', lbl:'средний балл здоровья',
-               src:'снимки здоровья аккаунтов'},
-};
-
-// Метрика и период графика помнятся: владелец смотрит обычно одно и то же,
-// а экран каждый раз открывался на «Операции · 30 дней».
-function openDashboard() {
-  push('s-dashboard');
-  const p = loadFormPrefs('dash');
-  if (DASH_METRICS[p.metric]) DASH_METRIC = p.metric;
-  if ([7,30,90].includes(Number(p.days))) DASH_DAYS = Number(p.days);
-  _dashMarkChips();
-  loadDashboard();
-}
-function _dashMarkChips() {
-  document.querySelectorAll('#dashMetricChips .chip').forEach(c =>
-    c.classList.toggle('on', (c.getAttribute('onclick')||'').includes("'"+DASH_METRIC+"'")));
-  document.querySelectorAll('#dashDayChips .chip').forEach(c =>
-    c.classList.toggle('on', (c.getAttribute('onclick')||'').includes('('+DASH_DAYS+',')));
-}
-
-async function loadDashboard() {
-  txt('dashKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
-  try {
-    const d = await api('/api/miniapp/analytics/dashboard');
-    const a = d.accounts||{}, o = d.operations_24h||{}, au = d.audience||{}, h = d.health||{};
-    // Панель — первое, что видит владелец, и каждое её число отвечает на
-    // вопрос «а какие именно?». Раньше это был просто текст: чтобы увидеть те
-    // самые упавшие операции или забаненные аккаунты, надо было уйти в другой
-    // раздел и повторить срез руками. Переходы существовали, панель ими не
-    // пользовалась.
-    const card = (val, lbl, color, go) =>
-      `<div class="kpi-card${go?' tap-card':''}" style="min-width:64px;text-align:center"`
-      + (go?` onclick="${go}" role="button" tabindex="0" aria-label="${lbl}: открыть"`:'')
-      + `><div class="kpi-val"${color?` style="color:${color}"`:''}>${val}</div>`
-      + `<div class="kpi-lbl">${lbl}${go?' ›':''}</div></div>`;
-    let html = card(num(a.active||0)+' / '+num(a.total||0), 'Аккаунты в строю', '',
-                    "healthGoAccounts('active')");
-    // Бан и спам-блок были одной цифрой на два разных среза: открыть можно
-    // только один из них, то есть честного перехода у такой плитки нет.
-    if (a.banned) html += card(num(a.banned), 'Забанены', 'var(--red)',
-                               "healthGoAccounts('banned')");
-    if (a.spamblock) html += card(num(a.spamblock), 'Спамблок', 'var(--orange)',
-                                  "healthGoAccounts('spamblock')");
-    html += card(num(o.total||0), 'Операций за сутки', '', "opsGo(null)");
-    if (o.failed) html += card(num(o.failed), 'С ошибкой', 'var(--red)', "opsGo('failed')");
-    if (o.running) html += card(num(o.running), 'Сейчас в работе', 'var(--blue)', "opsGo('running')");
-    html += card(num(au.total_users||0), 'Аудитория', '', "openNewUsers()");
-    html += card('+'+num(au.new_7d||0), 'За неделю', 'var(--green)', "openNewUsers()");
-    html += card(h.avg_trust != null ? String(h.avg_trust).replace('.',',') : '—', 'Средний траст', '',
-                 "openHealth()");
-    if (h.accounts_at_risk) html += card(num(h.accounts_at_risk), 'Под риском', 'var(--orange)',
-                                         "openHealth()");
-    txt('dashKpi', html);
-  } catch(e) {
-    // Нули вместо цифр — утверждение, которого мы не проверяли.
-    txt('dashKpi', errHtml(errRu(e), 'loadDashboard()'));
-  }
-  loadDashboardSeries();
-}
-
-async function loadDashboardSeries() {
-  const meta = DASH_METRICS[DASH_METRIC] || DASH_METRICS.operations;
-  txt('dashSeriesNote', 'Источник: ' + meta.src + ' · ' + meta.lbl);
-  const box = document.getElementById('dashSeriesEmpty');
-  const cv = document.getElementById('dashChart');
-  if (box) { box.style.display = 'block'; box.textContent = 'Считаю…'; }
-  if (cv) cv.style.display = 'none';
-  try {
-    const d = await api('/api/miniapp/analytics/historical?metric=' + encodeURIComponent(DASH_METRIC)
-                        + '&days=' + DASH_DAYS);
-    const rows = d.data || [];
-    const pts = rows.map(r => ({ date: r.date, value: Number(r[meta.key] || 0) }));
-    if (!pts.length) {
-      // Пусто по-разному: за период замеров нет — это не поломка и не ноль.
-      if (box) { box.textContent = 'За выбранный период записей нет.'; box.style.display = 'block'; }
-      txt('dashSeriesSum', '');
-      return;
-    }
-    if (box) box.style.display = 'none';
-    dashDrawChart(pts);
-    const sum = pts.reduce((s,p)=>s+p.value, 0);
-    const last = pts[pts.length-1];
-    txt('dashSeriesSum', DASH_METRIC === 'health'
-      ? `Последний замер: ${last.value} · дней с замерами: ${num(pts.length)}`
-      : `Всего за период: ${num(Math.round(sum))} · дней с записями: ${num(pts.length)}`);
-  } catch(e) {
-    // Ошибку — в слот пустого состояния, а не во всю обёртку: обёртка держит
-    // canvas, и после её перезаписи «Повторить» находило null и график
-    // пропадал до перезапуска приложения.
-    if (cv) cv.style.display = 'none';
-    if (box) { box.style.display = 'block'; box.innerHTML = errHtml(errRu(e), 'loadDashboardSeries()'); }
-    txt('dashSeriesSum', '');
-  }
-}
-
-// Простой линейный график по дням. Без библиотеки: одна метрика, один ряд.
-function dashDrawChart(pts) {
-  const canvas = document.getElementById('dashChart');
-  if (!canvas) return;
-  canvas.style.display = 'block';
-  const ctx = canvas.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.parentElement.getBoundingClientRect();
-  const W = rect.width - 24, H = 150;
-  canvas.width = W * dpr; canvas.height = H * dpr;
-  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, W, H);
-  const vals = pts.map(p => p.value);
-  const max = Math.max(...vals, 1), min = Math.min(...vals, 0);
-  const span = (max - min) || 1;
-  const x = i => pts.length > 1 ? (i / (pts.length - 1)) * (W - 30) + 20 : W / 2;
-  const y = v => H - 22 - ((v - min) / span) * (H - 40);
-  // Ось: минимум и максимум подписаны, иначе линия — украшение без масштаба.
-  ctx.strokeStyle = 'rgba(128,128,128,.25)'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(20, y(max)); ctx.lineTo(W - 6, y(max));
-  ctx.moveTo(20, y(min)); ctx.lineTo(W - 6, y(min)); ctx.stroke();
-  ctx.fillStyle = 'rgba(128,128,128,.85)'; ctx.font = '10px -apple-system, sans-serif';
-  ctx.fillText(String(max), 0, y(max) + 3);
-  ctx.fillText(String(min), 0, y(min) + 3);
-  ctx.beginPath(); ctx.strokeStyle = (getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#4a98ea'); ctx.lineWidth = 2;
-  pts.forEach((p, i) => { i ? ctx.lineTo(x(i), y(p.value)) : ctx.moveTo(x(i), y(p.value)); });
-  ctx.stroke();
-  ctx.fillStyle = (getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#4a98ea');
-  pts.forEach((p, i) => { ctx.beginPath(); ctx.arc(x(i), y(p.value), 2.5, 0, 6.3); ctx.fill(); });
-  // Крайние даты — чтобы график читался без легенды.
-  const shortDate = s => String(s || '').slice(5).split('-').reverse().join('.');
-  ctx.fillStyle = 'rgba(128,128,128,.85)';
-  ctx.fillText(shortDate(pts[0].date), 14, H - 5);
-  if (pts.length > 1) {
-    const t = shortDate(pts[pts.length-1].date);
-    ctx.fillText(t, W - 6 - ctx.measureText(t).width, H - 5);
-  }
-}
 
 // ── Группы контактов ──────────────────────────────────────────────────
 // Сервер умел группы (создать, переименовать, удалить, набрать состав), но

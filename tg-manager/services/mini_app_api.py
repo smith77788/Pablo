@@ -13784,9 +13784,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 from services import miniapp_gzip as _mgz
 
                 def _stamp_and_gzip() -> bytes:
-                    return _mgz.compress(
-                        _ma.stamp_versions(_page_html, versions).encode("utf-8"),
-                        full_html=(_variant == "full"))
+                    data = _ma.stamp_versions(_page_html, versions).encode("utf-8")
+                    if _variant == "full":
+                        return _mgz.full_page(_static_dir, data, stamped=True)
+                    return _mgz.compress(data)
 
                 def _remember_body(body: bytes) -> None:
                     _bodies[etag] = body
@@ -13874,9 +13875,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 def _minify_and_gzip() -> bytes:
                     with open(full, "rb") as _f:
                         _src = _f.read().decode("utf-8")
-                    return _mgz.compress(
-                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
-                        static_js=full.endswith(".js"),
+                    return _mgz.static_asset(
+                        full, _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
                     )
                 # В потоке, как и страница: девяносто скриптов экранов при
                 # первом открытии после выкладки — ещё ~0,4 с CPU подряд.

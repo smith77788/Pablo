@@ -36,7 +36,7 @@ function goAddr(value) {
 function goBtn(label, cls, fn, ...args) {
   return `<button type="button" class="${cls}" onclick="${UI.call(fn, ...args)}">${label}</button>`;
 }
-function goWait() { return '<div class="spin-wrap"><div class="spin"></div></div>'; }
+function goWait() { return _spinnerHtml; }
 function goCount(n, one, few, many) { return `${UI.num(n)} ${plural(n, one, few, many)}`; }
 
 function _goScreen(sid, title, bar) {

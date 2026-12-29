@@ -63,8 +63,12 @@ async def _verify() -> None:
     # общим потолком слоёв. Описание и числа — deploy/scripts/miniapp_layer_budget.py
     # и deploy/miniapp_budget.json. Отдача страницы несёт отметки версий
     # `?v=…`, которых нет в исходнике, — на них допуск STAMP_SLACK.
-    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load
+    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load, measure
 
+    # Without version stamps the packaged image must meet the exact cap
+    # using its own native encoder; the existing slack only covers stamps.
+    exact = check(measure(str(Path("mini_app").resolve())), load())
+    assert not exact, "\n".join(exact)
     bad = check(sizes, load(), index_slack=STAMP_SLACK)
     assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")

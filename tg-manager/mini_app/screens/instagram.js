@@ -19,7 +19,8 @@ function igEnsureStyles() {
   if (document.getElementById('igStyles')) return;
   const style=document.createElement('style');
   style.id='igStyles';
-  style.textContent=`/* Instagram: формы, список контактов и переписка используют общие токены. */
+  /* Instagram: формы, список контактов и переписка используют общие токены. */
+  style.textContent=`
 .ig-form{display:flex;flex-direction:column;gap:var(--ui-s2);min-width:0}
 .ig-form label{font-size:var(--ui-fs-sm);color:var(--ui-muted)}
 .ig-form .inp{box-sizing:border-box;max-width:100%;min-width:0;width:100%}

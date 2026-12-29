@@ -15,8 +15,8 @@ async function openPpDetail(packId, packName) {
   push('s-pp-detail');
   document.getElementById('ppDetail-name').textContent = '📦 ' + packName;
   txt('ppDetailErr','');
-  txt('ppDetailBot','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('ppDetailChannels','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ppDetailBot',_spinnerHtml);
+  txt('ppDetailChannels',_spinnerHtml);
   txt('ppDetailGroups','');
   try {
     const [pack, botsD, chD] = await Promise.all([
@@ -107,7 +107,7 @@ async function promotePresencePack() {
 // ── Global Presence ─────────────────────────────────────────────
 async function openPresenceMap() {
   push('s-presencemap');
-  txt('pmGeo','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('pmGeo',_spinnerHtml);
   txt('pmGaps',''); txt('pmTotals','');
   try {
     const d = await api('/api/miniapp/presence/map');
@@ -589,7 +589,7 @@ async function dmPreview() {
   errEl.textContent = '';
   const text = (document.getElementById('daText')?.value || '').trim();
   if (!text) { errEl.textContent = 'Введите текст сообщения'; return; }
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   let r;
   try { r = await _dmRender(text); }
   catch(e) { box.innerHTML = ''; errEl.textContent = errRu(e,'Ошибка'); return; }
@@ -984,7 +984,7 @@ async function ecoLoadRecs() {
 
 async function openEcosystems() {
   push('s-ecosystems');
-  txt('ecoList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ecoList',_spinnerHtml);
   ecoLoadRecs();
   ecoLoadSnooze();
   try {
@@ -1126,13 +1126,17 @@ async function ecoEdit() {
   } catch(err) { toast('⚠️ ' + errRu(err, 'Не удалось сохранить')); }
 }
 
+// Авто-управление: opt-in флаг, который читает фоновый цикл
+// ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
+// то есть из приложения нельзя было ни включить его, ни узнать, включён
+// ли он. Подпись честно называет, что именно цикл делает.
 async function openEcoDetail(ecoId, ecoName, more) {
   CUR_ECO_ID = ecoId;
   if (!more) {
     push('s-ecodetail');
     ECO_MEMBERS = [];
     document.getElementById('ecodetail-name').textContent = ecoName||'Экосистема';
-    txt('ecodetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ecodetail-body',_spinnerHtml);
   }
   try {
     const _off = more ? ECO_MEMBERS.length : 0;
@@ -1158,10 +1162,7 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
-      <!-- Авто-управление: opt-in флаг, который читает фоновый цикл
-           ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
-           то есть из приложения нельзя было ни включить его, ни узнать, включён
-           ли он. Подпись честно называет, что именно цикл делает. -->
+      
       <div class="lst" style="margin:8px 16px 0"><div class="row"><div class="row-body">
         <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-base)">
           <input type="checkbox" id="ecoAutoManage" ${d.auto_manage ? 'checked' : ''}
@@ -1268,7 +1269,7 @@ async function ecoResync(mode) {
   if (!CUR_ECO_ID) return;
   if (mode === 'members' && !await askConfirm('Сверить состав экосистемы?\n\nОбъекты, которых в базе больше нет, выпадут из экосистемы. Сами аккаунты, каналы и прокси не удаляются — только их связь с этой экосистемой.')) return;
   const box = document.getElementById('ecoResyncBox');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/ecosystem/' + CUR_ECO_ID + '/resync',
       {method: 'POST', body: JSON.stringify({mode: mode})});
@@ -1311,7 +1312,7 @@ async function ecoDnaPick(append) {
   const box = document.getElementById('ecoDnaBox');
   if (!box) return;
   if (!append) ECO_DNA_OFFSET = 0;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_PAGE + '&offset=' + ECO_DNA_OFFSET);
     const rows = listOf(d, 'items');
@@ -1382,7 +1383,7 @@ async function ecoClone() {
 // приходят с сервера — список один для бота и мини-аппа.
 async function ecoDrift() {
   if (!CUR_ECO_ID) return;
-  txt('ecoDrift', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ecoDrift', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/drift`);
     const items = listOf(d, 'items'), hist = (d && d.history) || [];

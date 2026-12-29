@@ -251,23 +251,6 @@ async function revokeDevice(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-// ── Сводка: цифры за сутки и ряды по дням ───────────────────────
-function dashSetMetric(m, el) {
-  DASH_METRIC = m;
-  saveFormPrefs('dash', {metric: m});
-  document.querySelectorAll('#dashMetricChips .chip').forEach(c=>c.classList.remove('on'));
-  if (el) el.classList.add('on');
-  loadDashboardSeries();
-}
-
-function dashSetDays(n, el) {
-  DASH_DAYS = n;
-  saveFormPrefs('dash', {days: n});
-  document.querySelectorAll('#dashDayChips .chip').forEach(c=>c.classList.remove('on'));
-  if (el) el.classList.add('on');
-  loadDashboardSeries();
-}
-
 // ── Группы контактов ────────────────────────────────────────────
 async function openContactGroups() {
   push('s-contactgroups');
@@ -852,6 +835,8 @@ function _cloudBytes(n) {
   return (n / 1024 / 1024 / 1024).toFixed(2).replace('.',',') + ' ГБ';
 }
 
+// Обёртка уже держит боковой отступ 16px, а .sec добавляет свой:
+// заголовок секции уезжал вправо на 32px, вдвое дальше остального.
 async function openCloud() {
   const same = STACK.at(-1) === 's-cloud';
   const token = TK, previous = same && cloudView?.token === TK ? cloudView.draft?.() : '';
@@ -904,8 +889,7 @@ async function openCloud() {
       </label>
       <div id="cloudUpMsg" style="font-size:var(--fs-sm);text-align:center;color:var(--hint);min-height:14px;margin-bottom:8px">${
         _CLOUD_MAX_UPLOAD ? 'Один файл — до ' + _cloudBytes(_CLOUD_MAX_UPLOAD) : ''}</div>
-      <!-- Обёртка уже держит боковой отступ 16px, а .sec добавляет свой:
-           заголовок секции уезжал вправо на 32px, вдвое дальше остального. -->
+      
       <div id="cloudFiles"></div>
     </div>`;
     txt('cloudBody', head);

@@ -159,6 +159,48 @@ def test_text_reads_on_the_background_it_stands_on(theme):
     assert not bad, f"Нечитаемый текст темы {theme}:\n" + "\n".join(sorted(set(bad)))
 
 
+def _unique_selector_rule(css: str, selector: str) -> str:
+    # The same declarations may serve several selectors. Match a complete
+    # selector in the list, not a prefix or a substring of a different rule.
+    rules = [body for group, body in re.findall(r"([^{}]+)\{([^{}]+)\}", css)
+             if selector in {one.strip() for one in group.split(",")}]
+    assert len(rules) == 1, (selector, rules)
+    return rules[0]
+
+
+@pytest.mark.parametrize("group", [".mgmt-tile-ico::after", ".mgmt-tile-ico::after,.qa-tile-ico::after",
+                                   ".qa-tile-ico::after, .mgmt-tile-ico::after"])
+def test_backdrop_rule_matches_complete_grouped_selector(group):
+    css = ".other-mgmt-tile-ico::after{opacity:.9}" + group + "{background:currentColor;opacity:.15}"
+    assert _unique_selector_rule(css, ".mgmt-tile-ico::after") == "background:currentColor;opacity:.15"
+
+
+def test_backdrop_rule_rejects_missing_or_ambiguous_selector():
+    with pytest.raises(AssertionError):
+        _unique_selector_rule(".other-mgmt-tile-ico::after{opacity:.15}", ".mgmt-tile-ico::after")
+    with pytest.raises(AssertionError):
+        _unique_selector_rule(".mgmt-tile-ico::after{opacity:.15}.mgmt-tile-ico::after{opacity:.9}",
+                              ".mgmt-tile-ico::after")
+
+
+def test_icon_hue_cascade_is_preserved():
+    # modernizeIcons adds a hue class to both icon families. Both selectors
+    # have equal specificity, but the existing quick-action default comes
+    # after the hue rules, unlike the management tile default.
+    css = _styles()
+    def color_for(*selectors):
+        result = None
+        for group, body in re.findall(r"([^{}]+)\{([^{}]+)\}", css):
+            if not set(selectors).intersection(one.strip() for one in group.split(",")):
+                continue
+            color = re.search(r"(?<![-\w])color\s*:\s*([^;!]+)", body)
+            if color:
+                result = color.group(1).strip()
+        return result
+    assert color_for(".mgmt-tile-ico", ".ico-amber") == "var(--c-amber)"
+    assert color_for(".qa-tile-ico", ".ico-amber") == "var(--c-teal)"
+
+
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_a_module_icon_reads_on_the_backdrop_it_draws_itself(theme):
     """Значок плитки модуля сам рисует себе подложку — своим же цветом.
@@ -175,8 +217,7 @@ def test_a_module_icon_reads_on_the_backdrop_it_draws_itself(theme):
     """
     css = _styles()
     table = _table(css, theme)
-    i = css.index(".mgmt-tile-ico::after{")
-    rule = css[i:css.index("}", i)]
+    rule = _unique_selector_rule(css, ".mgmt-tile-ico::after")
     assert "background:currentColor" in rule, (
         "плитка больше не рисует подложку своим цветом — правило ниже "
         "считает не то")

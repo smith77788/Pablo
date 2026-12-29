@@ -155,7 +155,11 @@ const api = path => new Promise(resolve => pending.push({path, resolve}));
   assert.doesNotMatch(box.innerHTML, /data-restore-channel=/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    subprocess.run([node, "-"], input=js_function("openRemovedChannels") + "\n" + script,
+    # The real classic-script dependency is an inert shared loading string.
+    # Import only that declaration, keeping this isolated scope/race probe intact.
+    shell = (Path(__file__).resolve().parents[1] / "mini_app/screens/app_shell.js").read_text()
+    spinner = next(line for line in shell.splitlines() if line.startswith("const _spinnerHtml = "))
+    subprocess.run([node, "-"], input=spinner + "\n" + js_function("openRemovedChannels") + "\n" + script,
                    text=True, check=True)
 
 
