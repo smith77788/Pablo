@@ -112,3 +112,14 @@ def test_lists_keep_one_gutter_and_icon_buttons_stay_narrow():
     width = int(re.search(r"min-width:(\d+)px", icon).group(1))
     assert 34 <= width < 88
     assert "padding:0 16px" in body("#botList.bc-grid")
+
+
+def test_open_dialog_is_not_covered_and_card_sections_stack():
+    """Партия 4: полоса хода операции (z-index 400) лежала поверх открытого окна
+    (200) и закрывала его поля и кнопку; заголовок раздела карточки бота или
+    аккаунта ломался на две строки рядом с подсказкой."""
+    rules = [(", ".join(sels), b) for sels, b in _rules(DENSITY)]
+    assert any("#opLiveBar" in s and ".mbg.show" in s and "display:none" in b for s, b in rules)
+    assert re.search(r"\.op-live\{[^}]*z-index:400", HTML), "проверка устарела: поменялся слой полосы"
+    assert any("details.ui-resource-fold > summary" in s and "display:grid" in b for s, b in rules)
+    assert any(s.strip() == ".modal > .lst" and "margin-left:0" in b for s, b in rules)

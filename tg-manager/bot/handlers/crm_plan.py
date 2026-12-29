@@ -60,6 +60,31 @@ async def crm_reply_nudge_toggle(callback: CallbackQuery, pool: asyncpg.Pool) ->
         pass
 
 
+@router.callback_query(F.data.in_({"fleetday:off", "fleetday:on"}))
+async def fleet_daily_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Не присылать сводку» под дневной сводкой флота (services/fleet_daily)."""
+    from services.fleet_daily import set_enabled
+
+    on = callback.data == "fleetday:on"
+    try:
+        await set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("fleet_daily_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback,
+                      "Сводка по флоту снова будет приходить" if on
+                      else "Сводка по флоту больше не придёт")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Не присылать сводку" if on else "Присылать сводку снова",
+        callback_data="fleetday:off" if on else "fleetday:on")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        # Кнопку не перерисовали — настройка уже сохранена, и это главное.
+        pass
+
+
 @router.callback_query(F.data.in_({"crmplan:weekoff", "crmplan:weekon"}))
 async def crm_weekly_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     """«Не присылать сводку» под недельной сводкой CRM (services/crm_weekly)."""

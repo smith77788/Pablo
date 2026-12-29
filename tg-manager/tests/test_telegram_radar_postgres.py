@@ -111,6 +111,14 @@ def pool():
 @pytest.fixture(autouse=True)
 def _admins(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", str(ADMIN))
+    # Получатели радара — ADMIN_IDS плюс живые сессии админки из БД
+    # (platform_alert_recipients). База у тестов общая, и сессия, которую
+    # оставил tests/test_admin_session_shared.py (id 999, со сроком), здесь
+    # становилась вторым получателем: тест ждал одного ADMIN и падал в
+    # зависимости от порядка. Радару здесь важен ровно ADMIN.
+    async def _no_sessions(pool):
+        return set()
+    monkeypatch.setattr("bot.handlers.admin.live_session_admins", _no_sessions)
 
 
 class FakeBot:

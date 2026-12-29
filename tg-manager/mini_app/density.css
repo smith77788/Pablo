@@ -186,3 +186,19 @@ div:has(> #audHeatmapEmpty:not([style*="none"])) > #audHeatmap{display:none}
 #expdetailBody > .li{margin-left:16px;margin-right:16px}
 /* Заметка бота: текст ошибки прижимался к левому краю экрана. */
 #noteErr{padding:0 16px}
+
+/* Партия 4 (25.12.2026). Разделы карточек бота, аккаунта и канала
+   («Ресурсы аккаунта», «Последняя активность»…) задуманы как заголовок и
+   подсказка под ним, но общее правило details > summary ставило их в строку:
+   заголовок ломался на две строки, подсказка жалась справа. */
+.screen details.ui-resource-fold > summary{display:grid;align-items:normal;gap:2px}
+/* Полоса хода операции (z-index 400) лежала поверх открытого окна (z-index 200)
+   и закрывала его поля и кнопку внизу («Добавить бота», «Пакетная регистрация»,
+   «Новая рассылка»). Пока окно открыто, полоса прячется; закрыли — вернулась. */
+body:has(.mbg.show, dialog[open]) #opLiveBar{display:none}
+/* Окно «План изменений описаний каналов»: подписи полей были обычным текстом
+   14 px, как абзацы, и сливались с ними. */
+#channelDescriptionPlanDialog :is(legend, fieldset > label, form > label){font-size:var(--fs-sm);color:var(--hint);font-weight:600}
+/* Список прямо в окне (каналы «Нарратив-кампании» и подобные) брал свои 16 px
+   поверх отступа окна и стоял вдвое глубже полей над ним. */
+.modal > .lst{margin-left:0;margin-right:0}
