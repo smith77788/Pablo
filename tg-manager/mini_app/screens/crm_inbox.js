@@ -336,6 +336,11 @@ async function openInboxThread(i) {
     const cid = d.contact_id || t.contact_id;
     if (cid) {
       out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
+    } else {
+      // Без карточки разговор был тупиком: ни воронки, ни обещаний, ни
+      // напоминаний — всё это ключуется по контакту. Заводим отсюда.
+      out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" ' +
+        'id="ibMakeContact" onclick="inboxMakeContact(' + Number(t.peer_user_id) + ')">📇 Завести клиента</button>';
     }
     out += '</div>';
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
@@ -355,6 +360,25 @@ async function openInboxThread(i) {
   } catch (e) {
     if (_ibThreadIsCurrent(epoch)) body.innerHTML = errHtml(errRu(e), 'refreshInboxThread()');
     else if (epoch === _ibThreadEpoch) _ibShowPaused(body, 'refreshInboxThread()');
+  }
+}
+
+// Завести клиента из разговора и сразу открыть его карточку: дальше в ней
+// и стадия, и сумма, и обещания. Имя с ником берёт сервер из самой переписки.
+async function inboxMakeContact(pid) {
+  const btn = document.getElementById('ibMakeContact');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Завожу…'; }
+  try {
+    const r = await api('/api/miniapp/inbox/' + Number(pid) + '/contact', {method: 'POST'});
+    const cid = r && r.contact_id;
+    if (!cid) throw new Error('Клиент не заведён');
+    toast(r.created ? '✅ Клиент заведён' : '✅ Карточка уже была — открываю');
+    openContactTimeline(String(cid));
+  } catch (e) {
+    // Кнопка возвращается в рабочее состояние: иначе один сбой сети
+    // превращал разговор в тупик до перезахода.
+    if (btn) { btn.disabled = false; btn.textContent = '📇 Завести клиента'; }
+    toast('⚠️ ' + errRu(e, 'Не удалось завести клиента'));
   }
 }
 

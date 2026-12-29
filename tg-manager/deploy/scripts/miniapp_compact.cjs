@@ -13,7 +13,17 @@ function same(a, b, pa, pb) {
   return l.length === r.length && (!l.length ? a.getText(pa) === b.getText(pb)
     : l.every((n, i) => same(n, r[i], pa, pb)));
 }
+// TypeScript does not model all browser script-data and Annex B comment
+// boundaries. Do not create new markup/comment spellings while removing gaps.
+function markupSpellings(s) { return s.match(/<!--|-->|<\/?script/gi) || []; }
 function valid(a, b) {
+  const before = markupSpellings(a.text), after = markupSpellings(b.text);
+  const remaining = [...before];
+  for (const spelling of after) {
+    const i = remaining.indexOf(spelling);
+    if (i < 0) return false;
+    remaining.splice(i, 1);
+  }
   return !a.parseDiagnostics.length && !b.parseDiagnostics.length && same(a, b, a, b);
 }
 function leaves(p) {
@@ -27,11 +37,11 @@ function leaves(p) {
   visit(p); return out;
 }
 const word = c => c && /[\p{ID_Continue}$]/u.test(c);
-const punct = /[+\-<>=!&|?*/%:^.]/;
+const compoundPunctuation = new Set(['++','--','=>','==','!=','<=','>=','<<','>>','**','&&','||','??','?.','+=','-=','*=','/=','%=','&=','|=','^=','//','/*','..','<!','!-','->','</']);
 function needsSep(a, b) {
   const x=a.t.slice(-1), y=b.t[0];
   return (word(x) && word(y)) || (/[0-9]/.test(x) && y === '.') ||
-    (x === '.' && /[0-9]/.test(y)) || (punct.test(x) && punct.test(y)) ||
+    (x === '.' && /[0-9]/.test(y)) || compoundPunctuation.has(x+y) ||
     (a.k === ts.SyntaxKind.RegularExpressionLiteral && word(y));
 }
 function transform(s, accept) {
@@ -62,7 +72,7 @@ if (process.argv[3] === 'verify') {
     const variants=[source];
     for (const mode of modes) {
       const candidate=transform(current,mode);
-      if (candidate!==current && valid(start,parse(candidate))) {current=candidate;variants.push(candidate);}
+      if (candidate!==current && markupSpellings(source).join("\0") === markupSpellings(candidate).join("\0") && valid(start,parse(candidate))) {current=candidate;variants.push(candidate);}
     }
     result.push([name,variants]);
   }

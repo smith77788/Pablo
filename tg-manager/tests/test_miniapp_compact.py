@@ -43,6 +43,38 @@ console.log(JSON.stringify(f()));'''
     assert '<main> a  b </main>' in (out/'index.html').read_text()
 
 
+def test_compound_punctuation_keeps_token_boundaries_and_removes_safe_gaps():
+    js = """function sample(){
+      const a = !false, b = true ? +7 : -3;
+      let n = 2; const joined = n + ++n;
+      const ratio = 4 / /a/.test('a');
+      return [a,b,joined,ratio];
+    }
+    console.log(JSON.stringify(sample()));"""
+    variants = dict(compiler._node([('punctuation', js, mm.strip_js(js))]))['punctuation']
+    assert any('a=!false' in v and '?+7:-3' in v for v in variants)
+    assert compiler._node([('variant', js, v) for v in variants], 'verify') == []
+    expected = subprocess.check_output(['node', '-e', js], text=True)
+    for v in variants:
+        assert subprocess.check_output(['node', '-e', v], text=True) == expected
+
+
+def test_compaction_never_creates_legacy_html_comments_or_script_end_tags():
+    cases = [
+        ("open", "let y=2; let x=0 < ! --y; console.log(y,x);"),
+        ("close", "let y=2; console.log(y-- > 0, y);"),
+        ("end", "let x=1; console.log(x < /script/.test('a'));"),
+    ]
+    for name, js in cases:
+        variants = dict(compiler._node([(name, js, mm.strip_js(js))]))[name]
+        expected = subprocess.check_output(['node', '-e', js], text=True)
+        for v in variants:
+            assert not any(spelling in v.lower() for spelling in ('<!--', '-->', '</script'))
+            assert subprocess.check_output(['node', '-e', v], text=True) == expected
+    assert compiler._node([('annex-b', cases[0][1],
+                           'let y=2;let x=0<!--y;console.log(y,x);')], 'verify') == ['annex-b']
+
+
 def _first_open(sp, root):
     total = len(gz.compress(sp.html.encode()))
     for rel, transform in (('telegram-web-app.js', mm.strip_js), ('ui_kit.css',mm.strip_css)):

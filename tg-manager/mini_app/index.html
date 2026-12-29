@@ -1235,8 +1235,8 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .mgmt-tile:active{border-color:var(--border-strong)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
-.mgmt-tile-ico,.qa-tile-ico{position:relative;font-size:21px;line-height:1;display:flex;align-items:center;justify-content:center;color:var(--c-teal)}
-.mgmt-tile-ico{width:46px;height:46px;border-radius:14px}
+.mgmt-tile-ico,.qa-tile-ico{position:relative;font-size:21px;line-height:1;display:flex;align-items:center;justify-content:center}
+.mgmt-tile-ico{width:46px;height:46px;border-radius:14px;color:var(--c-teal)}
 .mgmt-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
 .mgmt-tile-lbl{font-size:var(--fs-xs);font-weight:600;color:var(--text);opacity:.9;line-height:1.22;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
 .mgmt-tile-val{font-size:var(--fs-xs);color:var(--accent);font-weight:700;min-height:12px;line-height:1;font-variant-numeric:tabular-nums}
@@ -1480,7 +1480,7 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .qa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:0 16px 4px}
 .qa-tile{background:var(--bg2);border-radius:var(--radius-lg);padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:transform .12s,opacity .12s;text-align:center}
 .qa-tile:active{opacity:.7}
-.qa-tile-ico{width:44px;height:44px;border-radius:13px;margin:0 auto}
+.qa-tile-ico{width:44px;height:44px;border-radius:13px;margin:0 auto;color:var(--c-teal)}
 .mgmt-tile-ico::after,.qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
 .mgmt-tile-ico>*:not(svg),.qa-tile-ico>*:not(svg){position:relative;z-index:1}
