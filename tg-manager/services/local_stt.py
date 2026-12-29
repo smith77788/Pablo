@@ -31,8 +31,12 @@ from typing import Optional
 
 log = logging.getLogger(__name__)
 
-HOME = Path(os.getenv("INFRAGRAM_STT_HOME", "/opt/infragram-stt"))
-LANGS = os.getenv("INFRAGRAM_STT_LANGS", "ru,uk,en")
+# Настройки читаются здесь, а не в config.py: модуль запускается и при сборке
+# образа (Dockerfile проверяет распознавание), где config.py без токена бота
+# не импортируется.
+_WHY = "проверка образа при сборке, config.py там не импортируется"
+HOME = Path(os.getenv("INFRAGRAM_STT_HOME", "/opt/infragram-stt"))  # quality-gate: allow-env — см. _WHY
+LANGS = os.getenv("INFRAGRAM_STT_LANGS", "ru,uk,en")  # quality-gate: allow-env — см. _WHY
 MODEL_FILES = ("asr.tzf", "silero_vad.onnx", "tinylid.bin")
 DECODER = Path(__file__).with_name("stt_decode.py")
 MAX_SECONDS = 600
@@ -42,7 +46,7 @@ THREADS = 2
 
 def _parallel() -> int:
     try:
-        return max(1, min(4, int(os.getenv("INFRAGRAM_STT_PARALLEL", "1"))))
+        return max(1, min(4, int(os.getenv("INFRAGRAM_STT_PARALLEL", "1"))))  # quality-gate: allow-env — см. _WHY
     except ValueError:
         return 1
 

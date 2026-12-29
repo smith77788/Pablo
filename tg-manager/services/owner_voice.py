@@ -221,7 +221,8 @@ def screen_text(on: bool, ready: Optional[bool] = None) -> str:
     head = "<b>Утренний голос</b>\n\n"
     action = "Выключить: /morning off" if on else "Включить: /morning on"
     if not on:
-        return head + "Выключено: ваши голосовые не распознаются.\n\n" + action
+        return (head + "Выключено: ваши голосовые не распознаются. Включите — и спросите голосом "
+                "«что вчера?». Не узнаю вопрос — так и скажу, наугад не отвечаю.\n\n" + action)
     if not ready:
         return (head + "Настройка включена. " + SPEECH_UNAVAILABLE
                 + " Не буду отвечать наугад.\n\n" + action)

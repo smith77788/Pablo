@@ -16,6 +16,14 @@ PRIVATE = "SYNTHETIC_PRIVATE_MEDIA_0730"
 MEDIA = ("voice", PRIVATE, 10)
 
 
+@pytest.fixture(autouse=True)
+def no_local_stt(monkeypatch):
+    """По умолчанию локального распознавателя нет — как в CI. Тесты с ним
+    включают его сами (фикстура local_ready)."""
+    from services import local_stt
+    monkeypatch.setattr(local_stt, "available", lambda: False)
+
+
 @pytest.fixture
 def spies(monkeypatch):
     import openai
