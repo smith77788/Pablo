@@ -1438,6 +1438,18 @@ async def _process_bot(
                                               int(bot_row["added_by"]), cjr)
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: заявка-лид bot={bot_id}")
+                if bot_row and bot_row.get("added_by"):
+                    # Приметы накрутки — и для заявок подключённого бота: у
+                    # продавцов работают именно они, и без этого доля мусора
+                    # по кампании считалась бы по одному боту из десяти.
+                    try:
+                        from services import junk_filter as _jf
+                        _got = await _jf.note(pool, (http, token),
+                                              int(bot_row["added_by"]), cjr)
+                        if _got.get("reasons"):
+                            cjr["junk_marks"] = _got["reasons"]
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: приметы заявки bot={bot_id}")
                 if main_bot and bot_row and bot_row.get("added_by"):
                     try:
                         await _ben.notify_join_request(

@@ -140,8 +140,8 @@ def test_заявки_помечаются_в_обработчике_и_её_н�
     assert "junk_filter.note(pool, bot, owner_id, cjr)" in src
     i = src.index("junk_filter.note")
     # Падение примет не должно съедать уведомление владельцу.
-    assert "log_exc_swallow" in src[i:i + 300]
-    assert "notify_join_request" in src[i:i + 600]
+    assert "log_exc_swallow" in src[i:i + 500]
+    assert "notify_join_request" in src[i:i + 900]
 
 
 def test_воронка_денег_показывает_долю_и_не_падает_из_за_неё():

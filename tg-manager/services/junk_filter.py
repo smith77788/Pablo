@@ -108,9 +108,23 @@ async def wave_size(pool, owner_id: int, link_name: str) -> int | None:
 
 
 async def has_photo(bot, user_id: int) -> bool | None:
-    """Есть ли аватар. None — не узнали (закрытый профиль, ошибка сети)."""
+    """Есть ли аватар. None — не узнали (закрытый профиль, ошибка сети).
+
+    `bot` — либо объект aiogram (главный бот), либо пара (сессия, токен) для
+    подключённого бота владельца: у них один и тот же метод Bot API, но
+    разные способы его позвать, а примета нужна обоим.
+    """
     try:
-        got = await bot.get_user_profile_photos(user_id=int(user_id), limit=1)
+        if isinstance(bot, tuple):
+            session, token = bot
+            from services import bot_api
+            got = await bot_api._call(session, token, "getUserProfilePhotos",
+                                      user_id=int(user_id), limit=1)
+            if not (got or {}).get("ok"):
+                return None
+            got = (got.get("result") or {})
+        else:
+            got = await bot.get_user_profile_photos(user_id=int(user_id), limit=1)
     except Exception:
         log.info("junk_filter: аватар не проверен user=%s", user_id, exc_info=True)
         return None
@@ -118,6 +132,19 @@ async def has_photo(bot, user_id: int) -> bool | None:
     if total is None and isinstance(got, dict):
         total = got.get("total_count")
     return None if total is None else bool(int(total) > 0)
+
+
+def note_text(reasons) -> str:
+    """Строка о приметах для карточки владельцу. ЧИСТАЯ.
+
+    Про заявку без примет не говорим ничего: «примет нет» на каждой карточке
+    — шум, из-за которого перестают читать и настоящие.
+    """
+    good = [r for r in (reasons or ()) if r in REASONS]
+    if not good:
+        return ""
+    head = "⚠️ Похоже на накрутку" if is_junk(good) else "Примета"
+    return f"{head}: {', '.join(good)}"
 
 
 async def note(pool, bot, owner_id: int, cjr: dict) -> dict:
