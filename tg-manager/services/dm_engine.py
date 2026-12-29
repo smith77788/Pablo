@@ -1732,6 +1732,10 @@ async def run_campaign(
     # одного элемента, и кампания ведёт себя ровно как прежде.
     from services import dm_variants as _dv
     _texts = _dv.texts(template, campaign.get("params") or {}) or [template]
+    # Победителя A/B владелец может «оставить» одной кнопкой: тексты при этом
+    # не переписываются, меняется только номер, которым пишут всем — иначе
+    # номера в журнале поменяли бы смысл и отчёт смешал бы старый B с новым A.
+    _forced = _dv.forced(campaign.get("params") or {}, len(_texts))
 
     _delay_min, _delay_max = _DELAYS_BY_TARGET_TYPE.get(
         campaign.get("target_type", ""), _DEFAULT_DELAY_RANGE
@@ -2056,7 +2060,7 @@ async def run_campaign(
         # группу из одного варианта и подставит голое слово «name».
         # Кому какой вариант — по остатку от id, а не случайно: при
         # перезапуске человек получит тот же текст, а не второе письмо.
-        _vi = _dv.pick(user_id, len(_texts))
+        _vi = _forced if _forced is not None else _dv.pick(user_id, len(_texts))
         _vlog = _vi if len(_texts) > 1 else None
         text = expand_spintax(personalize(_texts[_vi], target, _name_fallback))
         # Метка ДО отправки: см. _premark_dm_target. Не подтвердилась — ЛС не

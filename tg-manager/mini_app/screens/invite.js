@@ -996,6 +996,21 @@ let INV_OPTOUT = [], INV_OPTOUT_TOTAL = 0;
 // Отдельной функцией, а не setTimeout прямо в onclick: сторож
 // tests/test_no_dead_onclick_handlers требует именованную открывашку, и он
 // прав — по имени видно, что делает кнопка.
+// Дверь в реестр ОТТУДА, где отказ и ставят. Реестр живёт раскрывашкой на
+// экране массового инвайта, и это было его единственное место: экран лидов
+// обещал «снять отметку можно в разделе отказов», а раздела, который можно
+// открыть, не было вовсе — оператор искал его глазами по восьмидесяти
+// разделам. Отказ же ставят из переписки, из доски и из лидов.
+async function openOptOutRegistry() {
+  await openMassInvite();
+  const box = document.getElementById('invOptoutList');
+  const det = box && box.closest('details');
+  if (!det) { toast('⚠️ Реестр отказов не найден на экране инвайта'); return; }
+  det.open = true;
+  loadInviteOptout();
+  det.scrollIntoView({block: 'center'});
+}
+
 function invOptoutOpen() {
   setTimeout(loadInviteOptout, 0);
 }

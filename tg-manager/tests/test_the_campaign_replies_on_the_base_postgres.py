@@ -272,3 +272,55 @@ def test_доли_по_списку_кампаний_считаются_одни
         assert got[b]["share"] is None, "пять отправок — это не доля"
         assert alien not in got, "чужой кампании в ответе быть не должно"
     _run(_with_db(body))
+
+
+def test_происхождение_разговора_берёт_последнюю_удачную_отправку():
+    """services/campaign_origin: откуда человек пришёл, на настоящей схеме."""
+    from services import campaign_origin as co
+
+    async def body(pool):
+        first = await _campaign(pool, ME)
+        second = await _campaign(pool, ME)
+        await _sent(pool, first, 1, 900, days_ago=20, variant=1)
+        await _sent(pool, second, 1, 900, days_ago=3, variant=0)
+        # Неудачная попытка новее всех — происхождением она не является.
+        await _sent(pool, second, 1, 900, status="failed", days_ago=0)
+        got = await co.for_peer(pool, ME, 900)
+        assert got["campaign_id"] == second, "берём последнюю УДАЧНУЮ"
+        assert got["campaigns"] == 2, "два разных касания этого человека"
+        assert got["variant"] == "A"
+
+        # Чужая рассылка чужому владельцу в нашу переписку не попадает.
+        alien = await _campaign(pool, OTHER)
+        await _sent(pool, alien, 1, 901, days_ago=0)
+        assert await co.for_peer(pool, ME, 901) is None
+        assert await co.for_peer(pool, ME, 404) is None, "нетронутый человек — без строки"
+    _run(_with_db(body))
+
+
+def test_молчащий_аккаунт_виден_на_настоящей_базе():
+    """services/account_echo: кому из аккаунтов перестали отвечать."""
+    from services import account_echo as ae
+
+    async def body(pool):
+        cid = await _campaign(pool, ME)
+        # Три живых аккаунта: пишут и получают ответы.
+        for acc in (1, 2, 3):
+            for i in range(40):
+                user = acc * 1000 + i
+                await _sent(pool, cid, acc, user, days_ago=2)
+                if i < 10:
+                    await _incoming(pool, ME, acc, user, days_ago=1)
+        # Четвёртый пишет столько же, а ответов нет вовсе. Входящие у него
+        # собираются — иначе «ответов нет» значило бы «мы не смотрим».
+        for i in range(40):
+            await _sent(pool, cid, 4, 4000 + i, days_ago=2)
+        await _incoming(pool, ME, 4, 999999, days_ago=6)
+
+        got = await ae.quiet_accounts(pool, ME)
+        assert [x["account_id"] for x in got] == [4], got
+        assert got[0]["sent"] == 40 and got[0]["replied"] == 0
+        assert got[0]["fleet_share"] == 25.0
+        # Чужому владельцу этот флот не виден.
+        assert await ae.quiet_accounts(pool, OTHER) == []
+    _run(_with_db(body))

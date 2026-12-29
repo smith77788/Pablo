@@ -657,6 +657,12 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         opted_out = await _coo.is_opted_out(pool, uid, str(int(pid)))
     except Exception:
         log.warning("unified_inbox: реестр «не писать» не прочитан", exc_info=True)
+    origin = None
+    try:
+        from services import campaign_origin as _co
+        origin = await _co.for_peer(pool, uid, pid)
+    except Exception:
+        log.warning("unified_inbox: происхождение разговора не прочитано", exc_info=True)
     night = None
     try:
         from services import peer_night as _pn
@@ -737,6 +743,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # уведомлением. Ключа нет вовсе, когда время не набрали: экран тогда
         # молчит, а не выдаёт «у него день» за знание (services/peer_night).
         **({"night": night} if night is not None else {}),
+        **({"origin": origin} if origin else {}),
         # Человек в реестре «не писать»: экран обязан это показать, иначе
         # оператор отметит отказ второй раз или напишет тому, кто просил не
         # писать (services/contact_opt_out).

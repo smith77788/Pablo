@@ -51,6 +51,91 @@ def setup_routes(app: web.Application, pool) -> None:
         is_safe_public_url, validate_string,
     )
 
+    async def dm_campaign_keep_winner(request: web.Request) -> web.Response:
+        """Оставить победивший вариант текста для ОСТАВШЕЙСЯ аудитории.
+
+        body: {"off": true} — вернуть обычное чередование вариантов.
+
+        Текст кампании при этом не переписывается: меняется только номер
+        варианта, которым пишут всем. Перепиши мы сам текст — номера в журнале
+        отправок поменяли бы смысл, и отчёт смешал бы старый B с новым A.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        off = bool(body.get("off"))
+        row = await _safe_fetchrow(
+            pool, "SELECT id, text_template, params FROM dm_campaigns "
+            "WHERE id=$1 AND owner_id=$2", campaign_id, uid)
+        if not row:
+            return _err("Не найдено", 404)
+        from services import campaign_replies as _cr
+        from services import dm_variants as _dv
+        if off:
+            try:
+                await pool.execute(
+                    "UPDATE dm_campaigns SET params = COALESCE(params,'{}'::jsonb) "
+                    "- 'force_variant' WHERE id=$1 AND owner_id=$2",
+                    campaign_id, uid)
+            except Exception as exc:
+                log.exception("dm_campaign_keep_winner off uid=%d cid=%d", uid, campaign_id)
+                return _owner_reason.response(
+                    exc, fallback="Не удалось вернуть чередование вариантов.")
+            return _json_resp({"ok": True, "forced": None})
+        texts_n = len(_dv.texts(row.get("text_template") or "", row.get("params") or {}))
+        if texts_n < 2:
+            return _err("У кампании один текст — оставлять нечего", 409)
+        rows = await _cr.by_variant(pool, uid, campaign_id)
+        items = _dv.compare(rows) if rows else []
+        win = _dv.winner(items)
+        if win is None:
+            # Назвать победителем шум — хуже, чем не назвать никого.
+            return _err(_dv.verdict(items)
+                        or "Победителя ещё нет: данных слишком мало", 409)
+        try:
+            await pool.execute(
+                "UPDATE dm_campaigns SET params = "
+                "COALESCE(params,'{}'::jsonb) || jsonb_build_object('force_variant', $3::int) "
+                "WHERE id=$1 AND owner_id=$2", campaign_id, uid, int(win))
+        except Exception as exc:
+            log.exception("dm_campaign_keep_winner uid=%d cid=%d", uid, campaign_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось закрепить победивший вариант.")
+        return _json_resp({"ok": True, "forced": int(win),
+                           "label": _dv.label(int(win))})
+
+    async def dm_campaign_audience(request: web.Request) -> web.Response:
+        """Кого тронет запуск: получатели, отказы, прошлые прогоны, срок."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            from services import dm_audience as _da
+            got = await _da.preview(pool, uid, campaign_id)
+        except Exception as exc:
+            log.exception("dm_campaign_audience uid=%d cid=%d", uid, campaign_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать аудиторию кампании.")
+        if got is None:
+            # Ноль на этом месте читался бы как «рассылка никого не тронет».
+            return _json_resp({"ok": False,
+                               "reason": "Аудиторию посчитать не удалось"})
+        return _json_resp({"ok": True, **got})
+
     async def dm_campaign_launch(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -371,8 +456,29 @@ def setup_routes(app: web.Application, pool) -> None:
         if _rows and len(_rows) > 1:
             from services import dm_variants as _dv
             _cmp = _dv.compare(_rows)
+            _texts_n = len(_dv.texts(row.get("text_template") or "",
+                                     row.get("params") or {}))
+            # Деньги по вариантам: продают не ответы (services/campaign_money).
+            _money = _cm = None
+            try:
+                from services import campaign_money as _cm
+                _money = await _cm.by_variant(pool, uid, campaign_id)
+            except Exception:
+                log.warning("dm_campaign_report: деньги по вариантам", exc_info=True)
+            if _money:
+                _by_var = {int(m["variant"]): m for m in _money}
+                for _it in _cmp:
+                    _m = _by_var.get(int(_it["variant"]))
+                    if _m and (_m.get("buyers") or _m.get("revenue")):
+                        _it["buyers"] = _m["buyers"]
+                        _it["revenue"] = _m["revenue"]
             variants = {"items": _cmp, "winner": _dv.winner(_cmp),
-                        "verdict": _dv.verdict(_cmp)}
+                        "verdict": _dv.verdict(_cmp),
+                        **({"money_verdict": _cm.verdict(_money)}
+                           if _cm and _money and _cm.verdict(_money) else {}),
+                        **({"forced": _dv.forced(row.get("params") or {}, _texts_n)}
+                           if _dv.forced(row.get("params") or {}, _texts_n) is not None
+                           else {})}
         return _json_resp({
             "legacy_note": legacy_note,
             **({"replies": replies} if replies else {}),
@@ -596,6 +702,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(
                 exc, fallback="Кампания не удалена.")
 
+    app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/keep_winner",
+                        dm_campaign_keep_winner)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/audience",
+                       dm_campaign_audience)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report", dm_campaign_report)

@@ -1429,7 +1429,7 @@ async function launchDm(id, status) {
     : retrying
       ? 'Повторить запуск? Уже отправленным получателям повторно не пойдёт — движок пропускает их по журналу.'
       : 'Запустить кампанию?';
-  if (!await askConfirm(msg)) return;
+  if (!await askConfirm(msg + await _dmAudienceNote(id))) return;
   try {
     await api(`/api/miniapp/dm_campaign/${id}/launch`,{method:'POST'});
     toast(resuming ? '▶️ Кампания возобновлена' : retrying ? '↻ Запуск повторён' : '▶️ Кампания запущена');
@@ -1840,12 +1840,63 @@ function _dmrVariantsHtml(v) {
     return '<div class="li"><div class="row-body"><div class="row-name">'
       + (win ? '🏆 ' : '') + 'Вариант ' + esc(it.label) + '</div>'
       + '<div class="li-sub wrap">Ответили ' + num(it.replied || 0) + ' из '
-      + num(it.measured || 0) + ', по которым ответ виден</div></div>'
+      + num(it.measured || 0) + ', по которым ответ виден'
+      + _dmrVariantMoney(it) + '</div></div>'
       + '<div class="row-right"><span class="badge b-bl">' + esc(val) + '</span></div></div>';
   }).join('');
   return '<div class="sec">A/B-варианты</div><div class="lst">' + rows + '</div>'
     + (v.verdict ? '<div class="li-sub wrap" style="padding:6px 4px 10px">'
-        + esc(v.verdict) + '</div>' : '');
+        + esc(v.verdict) + '</div>' : '')
+    + (v.money_verdict ? '<div class="li-sub wrap" style="padding:0 4px 10px">💰 '
+        + esc(v.money_verdict) + '</div>' : '')
+    + _dmrKeepWinnerHtml(v);
+}
+
+// Продают не ответы. Текст, на который охотно спрашивают «сколько стоит?» и
+// никто не покупает, выигрывал A/B и проигрывал кассе. Суммы печатаются ПО
+// ВАЛЮТАМ: рубли с евро в одно число не складываются.
+function _dmrVariantMoney(it) {
+  const rev = it.revenue || [];
+  if (!it.buyers && !rev.length) return '';
+  const money = rev.map(function (r) {
+    return num(Math.round((r.total_cents || 0) / 100)) + ' ' + esc(r.currency || '');
+  }).join(' + ');
+  const who = it.buyers
+    ? num(it.buyers) + ' ' + plural(it.buyers, 'покупатель', 'покупателя', 'покупателей')
+    : '';
+  return '<br>💰 ' + [who, money].filter(Boolean).join(' · ');
+}
+
+// Победителя мало назвать — на него надо перевести ОСТАВШУЮСЯ аудиторию, и
+// это делалось руками: скопировать текст, стереть варианты, пересоздать
+// кампанию. Кнопка стоит ровно там, где победитель и назван.
+function _dmrKeepWinnerHtml(v) {
+  const has = v.forced !== null && v.forced !== undefined;
+  if (has) {
+    const it = (v.items || []).filter(function (x) { return x.variant === v.forced; })[0];
+    return '<div class="li-sub wrap" style="padding:0 4px 6px">🏆 Всем оставшимся пишем '
+      + 'вариантом ' + esc((it && it.label) || String(v.forced)) + '.</div>'
+      + '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+      + 'onclick="dmrKeepWinner(true)">↩️ Вернуть чередование вариантов</button>';
+  }
+  if (v.winner === null || v.winner === undefined) return '';
+  const it = (v.items || []).filter(function (x) { return x.variant === v.winner; })[0];
+  return '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+    + 'onclick="dmrKeepWinner(false)">🏆 Писать всем оставшимся вариантом '
+    + esc((it && it.label) || '') + '</button>';
+}
+
+async function dmrKeepWinner(off) {
+  if (!off && !await askConfirm('Писать всем оставшимся победившим вариантом?\n\n'
+      + 'Уже отправленным это ничего не меняет, а тексты кампании остаются на '
+      + 'месте: отчёт по вариантам продолжит читаться как раньше. Вернуть '
+      + 'чередование можно тем же тапом.')) return;
+  try {
+    await api('/api/miniapp/dm_campaign/' + _DMR_ID + '/keep_winner',
+      {method: 'POST', body: JSON.stringify({off: !!off})});
+    toast(off ? '↩️ Чередование вариантов вернули' : '🏆 Победивший вариант закреплён');
+    openDmReport(_DMR_ID);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось изменить вариант')); }
 }
 
 // Кто ответил: строка ведёт в саму переписку, а не в ещё один список чисел.
@@ -1898,4 +1949,29 @@ function dmrReportCsv() {
 function _dmReplyTxt(c) {
   if (!c || c.reply_share === null || c.reply_share === undefined) return '';
   return ' · 💬 ' + c.reply_share + '% ответов из ' + num(c.reply_measured || 0);
+}
+
+// Кого рассылка тронет НА САМОМ ДЕЛЕ — до запуска, а не в отчёте, когда
+// аккаунты уже писали. Аудиторию считает тем же чтением, что и движок:
+// получатели, отсев реестра «не писать», прошлые прогоны, срок по темпу.
+// Сбой подсчёта не блокирует запуск (решать владельцу), но и не рисует ноль:
+// ноль здесь читался бы как «рассылка никого не тронет».
+async function _dmAudienceNote(id) {
+  try {
+    const d = await api('/api/miniapp/dm_campaign/' + Number(id) + '/audience');
+    if (!d || !d.ok) return '\n\nАудиторию посчитать не удалось — запуск покажет её в отчёте.';
+    const n = Number(d.targets || 0);
+    if (!n) {
+      return '\n\n⚠️ Получателей сейчас НЕТ: всем из этой аудитории уже писали, '
+        + 'либо они в реестре «не писать». Запуск закончится ничем.';
+    }
+    let s = '\n\nПолучит сообщение: ' + num(n) + ' '
+      + plural(n, 'человек', 'человека', 'человек');
+    if (d.eta_seconds) s += ' · займёт ~' + humanDur(d.eta_seconds);
+    if (d.opted_out) s += '\nПропустим по реестру «не писать»: ' + num(d.opted_out);
+    if (d.already) s += '\nУже обработано в прошлых прогонах: ' + num(d.already);
+    return s;
+  } catch (e) {
+    return '\n\nАудиторию посчитать не удалось (' + errRu(e) + ').';
+  }
 }
