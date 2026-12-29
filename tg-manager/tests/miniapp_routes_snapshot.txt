@@ -187,6 +187,7 @@ GET /api/miniapp/bots
 GET /api/miniapp/bots/bulk_profile_rollback/preview
 GET /api/miniapp/bots/discovered
 GET /api/miniapp/bots/mass/preview
+GET /api/miniapp/broadcast/best_time
 GET /api/miniapp/broadcast/recipients
 GET /api/miniapp/broadcast/{bc_id}/analytics
 GET /api/miniapp/broadcasts
@@ -252,6 +253,7 @@ GET /api/miniapp/clone_adapt/history
 GET /api/miniapp/clone_adapt/profile
 GET /api/miniapp/cloud/file/{file_id}/download
 GET /api/miniapp/cloud/files
+GET /api/miniapp/cloud/folders
 GET /api/miniapp/cloud/status
 GET /api/miniapp/cohorts
 GET /api/miniapp/community/node/{node_id}/channels
@@ -297,8 +299,11 @@ GET /api/miniapp/direct_invites/channels
 GET /api/miniapp/direct_invites/waiting
 GET /api/miniapp/direct_invites/{invite_id}
 GET /api/miniapp/discovery/words
+GET /api/miniapp/dm_campaign/{campaign_id}/audience
 GET /api/miniapp/dm_campaign/{campaign_id}/log
+GET /api/miniapp/dm_campaign/{campaign_id}/replies
 GET /api/miniapp/dm_campaign/{campaign_id}/report
+GET /api/miniapp/dm_campaign/{campaign_id}/report.csv
 GET /api/miniapp/dm_campaigns
 GET /api/miniapp/doclab
 GET /api/miniapp/doclab/{pid}
@@ -414,6 +419,7 @@ GET /api/miniapp/invite/reserve_options
 GET /api/miniapp/invite/retention
 GET /api/miniapp/invite/rights_check
 GET /api/miniapp/invite/segment_options
+GET /api/miniapp/join_junk.csv
 GET /api/miniapp/keyword_hits
 GET /api/miniapp/keyword_watchers
 GET /api/miniapp/leads
@@ -794,6 +800,7 @@ HEAD /api/miniapp/bots
 HEAD /api/miniapp/bots/bulk_profile_rollback/preview
 HEAD /api/miniapp/bots/discovered
 HEAD /api/miniapp/bots/mass/preview
+HEAD /api/miniapp/broadcast/best_time
 HEAD /api/miniapp/broadcast/recipients
 HEAD /api/miniapp/broadcast/{bc_id}/analytics
 HEAD /api/miniapp/broadcasts
@@ -859,6 +866,7 @@ HEAD /api/miniapp/clone_adapt/history
 HEAD /api/miniapp/clone_adapt/profile
 HEAD /api/miniapp/cloud/file/{file_id}/download
 HEAD /api/miniapp/cloud/files
+HEAD /api/miniapp/cloud/folders
 HEAD /api/miniapp/cloud/status
 HEAD /api/miniapp/cohorts
 HEAD /api/miniapp/community/node/{node_id}/channels
@@ -903,8 +911,11 @@ HEAD /api/miniapp/direct_invites/channels
 HEAD /api/miniapp/direct_invites/waiting
 HEAD /api/miniapp/direct_invites/{invite_id}
 HEAD /api/miniapp/discovery/words
+HEAD /api/miniapp/dm_campaign/{campaign_id}/audience
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
+HEAD /api/miniapp/dm_campaign/{campaign_id}/replies
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
+HEAD /api/miniapp/dm_campaign/{campaign_id}/report.csv
 HEAD /api/miniapp/dm_campaigns
 HEAD /api/miniapp/doclab
 HEAD /api/miniapp/doclab/{pid}
@@ -1020,6 +1031,7 @@ HEAD /api/miniapp/invite/reserve_options
 HEAD /api/miniapp/invite/retention
 HEAD /api/miniapp/invite/rights_check
 HEAD /api/miniapp/invite/segment_options
+HEAD /api/miniapp/join_junk.csv
 HEAD /api/miniapp/keyword_hits
 HEAD /api/miniapp/keyword_watchers
 HEAD /api/miniapp/leads
@@ -1532,6 +1544,10 @@ POST /api/miniapp/clone_adapt/submit
 POST /api/miniapp/cloud/file/{file_id}/delete
 POST /api/miniapp/cloud/file/{file_id}/heal
 POST /api/miniapp/cloud/files
+POST /api/miniapp/cloud/files/action
+POST /api/miniapp/cloud/folders
+POST /api/miniapp/cloud/folders/{folder_id}
+POST /api/miniapp/cloud/folders/{folder_id}/delete
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
 POST /api/miniapp/community/node
@@ -1665,6 +1681,7 @@ POST /api/miniapp/import_sessions
 POST /api/miniapp/inbox/{peer_user_id}/ai-draft
 POST /api/miniapp/inbox/{peer_user_id}/ai-summary
 POST /api/miniapp/inbox/{peer_user_id}/contact
+POST /api/miniapp/inbox/{peer_user_id}/opt_out
 POST /api/miniapp/inbox/{peer_user_id}/read
 POST /api/miniapp/inbox/{peer_user_id}/reply
 POST /api/miniapp/inbox/{peer_user_id}/telegram-compose

@@ -12,6 +12,11 @@ bot_sales_product_photos; бот отправляет его в Telegram фай�
 есть постоянная публичная ссылка /media/p/{id}/{подпись}. Подпись — HMAC от
 номера товара на ключе бота: адрес нельзя подобрать перебором номеров, а
 убранное владельцем фото по старой ссылке больше не отдаётся.
+
+Telegram запоминает превью ссылки по её адресу. Поэтому у каждого загруженного
+снимка есть отпечаток (attributes.photo_v, начало SHA-256 байтов), и он стоит в
+ссылке как ?v=…: после «Заменить фото» адрес новый, и покупатель видит новое
+фото, а не то, что Telegram показал по старому адресу.
 """
 from __future__ import annotations
 
@@ -24,6 +29,7 @@ MAX_URL = 500
 MAX_UPLOAD = 5 * 1024 * 1024
 UPLOADED = "upload"
 SIG_LEN = 32
+VERSION_LEN = 12
 
 
 def clean_url(value) -> str:
@@ -67,6 +73,26 @@ def photo_of(product: dict) -> str:
     return clean_url(attrs.get("photo"))
 
 
+def version_of(data: bytes) -> str:
+    """Отпечаток снимка для адреса: меняется вместе с самим фото. ЧИСТАЯ."""
+    return hashlib.sha256(data).hexdigest()[:VERSION_LEN]
+
+
+def _version(product: dict) -> str:
+    """attributes.photo_v, если это отпечаток (hex нужной длины), иначе ''. ЧИСТАЯ."""
+    attrs = product.get("attributes") or {}
+    if isinstance(attrs, str):
+        import json
+        try:
+            attrs = json.loads(attrs or "{}")
+        except ValueError:
+            return ""
+    v = attrs.get("photo_v") if isinstance(attrs, dict) else None
+    if isinstance(v, str) and len(v) == VERSION_LEN and all(c in "0123456789abcdef" for c in v):
+        return v
+    return ""
+
+
 def _secret() -> bytes:
     """Ключ подписи — токен главного бота (config.BOT_TOKEN), b'' без него."""
     try:
@@ -105,7 +131,8 @@ def buyer_url(product: dict, public_base: str) -> str:
     base = clean_url(public_base)
     if not sig or not base:
         return ""
-    return f"{base.rstrip('/')}/media/p/{pid}/{sig}"
+    v = _version(product)
+    return f"{base.rstrip('/')}/media/p/{pid}/{sig}" + (f"?v={v}" if v else "")
 
 
 def server_base() -> str:
@@ -127,7 +154,10 @@ async def load_public(pool, product_id, sig) -> tuple[str, bytes] | None:
 
 
 async def save_upload(pool, product_id: int, owner_id: int, data: bytes) -> str:
-    """Сохранить загруженное фото товара владельца. '' — сохранено, иначе причина."""
+    """Сохранить загруженное фото товара владельца. '' — сохранено, иначе причина.
+
+    Вместе с фото в attributes.photo_v пишется его отпечаток (version_of): по нему
+    ссылка покупателя меняется при каждой замене снимка."""
     if len(data) > MAX_UPLOAD:
         return "Фото больше 5 МБ"
     mime = sniff(data)
@@ -137,8 +167,9 @@ async def save_upload(pool, product_id: int, owner_id: int, data: bytes) -> str:
         async with conn.transaction():
             ok = await conn.fetchval(
                 "UPDATE bot_sales_products SET attributes = attributes || "
-                "jsonb_build_object('photo', $3::text), updated_at=now() "
-                "WHERE id=$1 AND owner_id=$2 RETURNING id", int(product_id), int(owner_id), UPLOADED)
+                "jsonb_build_object('photo', $3::text, 'photo_v', $4::text), updated_at=now() "
+                "WHERE id=$1 AND owner_id=$2 RETURNING id",
+                int(product_id), int(owner_id), UPLOADED, version_of(data))
             if not ok:
                 return "Товар не найден"
             await conn.execute(

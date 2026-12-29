@@ -14,8 +14,8 @@
   "screens/app_accounts.js": 24324,
   "screens/app_bot_people.js": 15501,
   "screens/app_bot_tools.js": 25624,
-  "screens/app_campaigns.js": 22669,
-  "screens/app_channels.js": 14113,
+  "screens/app_campaigns.js": 23680,
+  "screens/app_channels.js": 14592,
   "screens/app_complaints_audience.js": 23642,
   "screens/app_contact_groups.js": 20099,
   "screens/app_contacts.js": 24120,
@@ -50,9 +50,9 @@
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 17408,
-  "screens/crm_inbox.js": 8448,
+  "screens/crm_inbox.js": 9472,
   "screens/dashboard.js": 6261,
-  "screens/deals_board.js": 12288,
+  "screens/deals_board.js": 12544,
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
   "screens/direct_invite.js": 9100,
@@ -92,7 +92,7 @@
   "screens/main_button.js": 1928,
   "screens/mimvox.js": 4978,
   "screens/module_panel.js": 4168,
-  "screens/money_funnel.js": 4271,
+  "screens/money_funnel.js": 4900,
   "screens/more_focus.js": 2174,
   "screens/mp_market.js": 19454,
   "screens/net_schemes.js": 3892,
@@ -144,5 +144,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1297024
+ "total": 1302528
 }

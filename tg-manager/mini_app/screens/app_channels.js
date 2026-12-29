@@ -655,6 +655,7 @@ async function loadMoreFuns() {
     FUN_ROWS = FUN_ROWS.concat(d.funnels||[]);
     FUN_PAGE = d.page||null;
     renderFuns();
+    funTimePut();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось подгрузить')); }
 }
 
@@ -679,6 +680,14 @@ function openBcastPick() {
     _bsel.addEventListener('change', () => loadBcastTagOptions());
   }
   loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
+  // Утро аудитории: у другого бота другая аудитория и другое утро, поэтому
+  // подсказка пересчитывается и при СМЕНЕ бота.
+  funTimeMount();
+  if (_bsel && !_bsel.dataset.timeHook) {
+    _bsel.dataset.timeHook = '1';
+    _bsel.addEventListener('change', () => updateBcastTime());
+  }
+  updateBcastTime();
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -984,7 +993,9 @@ async function loadBroadcasts() {
     renderCmps(cd.campaigns||[]);
     FUN_ROWS = fd.funnels||[];
     FUN_PAGE = fd.page||null;
+    FUN_HOURS = fd.recipient_time||null;
     renderFuns();
+    funTimePut();
   } catch(e) {
     txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
     txt('bcastChips',''); txt('bcastMore','');
@@ -1063,4 +1074,88 @@ function renderChLoadMore() {
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
+}
+
+// ── Время получателей ───────────────────────────────────────────
+
+function funTimeNote() {
+  // Чьё время мы знаем по его же сообщениям (services/subscriber_hours).
+  // Молчать о неизвестных нельзя: владелец решил бы, что ночью не пишем
+  // никому, а им шлём по языку клиента — для Владивостока это промах на 7 ч.
+  const h = FUN_HOURS;
+  if (!h || !h.seen) return '';
+  const known = Number(h.known||0), seen = Number(h.seen||0);
+  const unknown = Math.max(0, seen - known);
+  if (!known) return `<div class="hint" style="margin:0 0 8px">🕰 Время получателей пока набирается: пишем по языку клиента. Нужно около дюжины сообщений от человека.</div>`;
+  return `<div class="hint" style="margin:0 0 8px">🕰 Пишем по времени получателя: узнали у ${num(known)} из ${num(seen)}`
+    + (unknown ? ` · остальным ${num(unknown)} — по языку клиента, пока не написали достаточно` : '')
+    + `</div>`;
+}
+
+// Счётчик запросов лежит в переменной модуля, а НЕ на самой функции:
+// `updateBcastTime._t` — ссылка-значение, и из-за неё ленивая нарезка держала
+// всю функцию в странице первого открытия (services/miniapp_lazy.py,
+// tests/test_miniapp_lazy.py). Семьсот с лишним байт на каждом открытии
+// мини-аппа — дорогая цена за место хранения одного числа.
+let _BCAST_TIME_N = 0;
+
+async function updateBcastTime() {
+  // Рассылка в 23:00 по владельцу — это ночь получателя, и человек
+  // просыпается от неё с мыслью отписаться. Время получателей знаем по часам
+  // их собственных сообщений (services/subscriber_hours); про тех, чьё время
+  // ещё не набрали, говорим прямо, а не делаем вид, что посчитали всех.
+  const note = document.getElementById('bcastTimeNote');
+  const opt = document.getElementById('bcastBestOpt');
+  const botId = document.getElementById('bcastBot')?.value;
+  if (!note || !opt) return;
+  note.textContent = ''; opt.hidden = true; opt.value = '';
+  if (!botId) return;
+  const token = (_BCAST_TIME_N = (_BCAST_TIME_N || 0) + 1);
+  let d;
+  try {
+    d = await api('/api/miniapp/broadcast/best_time?bot_id='+encodeURIComponent(botId));
+  } catch(e) { note.textContent = 'Время аудитории посчитать не вышло: ' + errRu(e); return; }
+  if (token !== _BCAST_TIME_N) return;   // устаревший ответ — бота уже сменили
+  const known = Number(d.known||0);
+  if (!known) {
+    note.textContent = 'Время получателей ещё набирается: нужно около дюжины сообщений от человека.';
+    return;
+  }
+  const awake = Number(d.awake_now||0), delay = Number(d.best_delay_hours||0);
+  const best = Number(d.best_covered||0);
+  if (!delay) {
+    note.textContent = `Сейчас день у ${num(awake)} из ${num(known)}, чьё время мы знаем — лучше момента в ближайшие сутки нет.`;
+    return;
+  }
+  opt.value = String(delay * 60);
+  opt.textContent = `🌅 Когда у большинства утро · через ${String(delay)} ч`;
+  opt.hidden = false;
+  note.textContent = `Сейчас день у ${num(awake)} из ${num(known)}, чьё время мы знаем; через ${String(delay)} ч — у ${num(best)}.`;
+}
+
+// Подсказку о времени получателей вставляет модуль, а не монолит: index.html
+// только худеет, и даже тернарник в двух местах выбивал его за потолок.
+function funTimePut() {
+  const el = document.getElementById('funList');
+  const html = funTimeNote();
+  if (el && html) el.insertAdjacentHTML('afterbegin', html);
+}
+
+// Пункт «утро аудитории» и подпись под выбором времени создаёт модуль:
+// монолит index.html только худеет (tests/test_miniapp_layer_budget.py), и
+// даже эта разметка выбивала его за потолок.
+function funTimeMount() {
+  const sc = document.getElementById('bcastSchedule');
+  if (!sc) return;
+  if (!document.getElementById('bcastBestOpt')) {
+    const opt = document.createElement('option');
+    opt.id = 'bcastBestOpt';
+    opt.hidden = true;
+    opt.value = '';
+    sc.appendChild(opt);
+  }
+  if (!document.getElementById('bcastTimeNote')) {
+    sc.insertAdjacentHTML('afterend',
+      '<div class="field-note" id="bcastTimeNote"></div>');
+  }
 }
