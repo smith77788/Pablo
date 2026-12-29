@@ -65,15 +65,18 @@ function fwRender() {
     + `<div class="seg-opt${FW_TAB === 'changes' ? ' on' : ''}" role="button" tabindex="0" onclick="fwSetTab('changes')">Изменения ${num(FW_CHANGES_TOTAL)}</div>`
     + `<div class="seg-opt${FW_TAB === 'list' ? ' on' : ''}" role="button" tabindex="0" onclick="fwSetTab('list')">Под наблюдением ${num(FW_TOTAL)}</div>`
     + '</div>';
-  txt('fwBody', seg + (FW_TAB === 'changes' ? fwChangesHtml() : fwListHtml()));
+  // Наблюдение ставится прямо здесь: раньше только из истории проверок даты
+  // регистрации, и с пустого экрана поставить его было нельзя.
+  const add = '<div style="margin:0 16px 12px"><button class="btn btn-p" style="width:100%"'
+    + ' onclick="fwAddPrompt()">＋ Поставить под наблюдение</button></div>';
+  txt('fwBody', seg + add + (FW_TAB === 'changes' ? fwChangesHtml() : fwListHtml()));
 }
 
 function fwChangesHtml() {
   if (!FW_CHANGES.length) {
     return empty('🔔', 'Изменений пока не было',
                  FW_TOTAL ? 'Следим за ' + num(FW_TOTAL) + ' — сообщим, как только что-то изменится'
-                          : 'Поставьте объект под наблюдение в истории проверок даты регистрации',
-                 FW_TOTAL ? null : {label: '📅 История проверок', fn: 'openRegCheck()'});
+                          : 'Нажмите «Поставить под наблюдение» и введите канал, чат или аккаунт');
   }
   return '<div class="lst" style="margin:0 16px">' + FW_CHANGES.map(c => {
     const was = [], now = [];
@@ -99,8 +102,7 @@ function fwChangesHtml() {
 function fwListHtml() {
   if (!FW_ROWS.length) {
     return empty('👀', 'Под наблюдением никого',
-                 'Проверьте объект по дате регистрации и нажмите «Следить» в его строке',
-                 {label: '📅 История проверок', fn: 'openRegCheck()'});
+                 'Нажмите «Поставить под наблюдение» и введите @username или ссылку');
   }
   return '<div class="lst" style="margin:0 16px">' + FW_ROWS.map(r =>
     '<div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">'
@@ -144,5 +146,29 @@ async function fwFollow(entityId, name) {
       ? '👀 Уже под наблюдением'
       : '📌 Следим: сообщим при смене имени или юзернейма');
     FW_ROWS = []; FW_CHANGES = [];
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить наблюдение')); }
+}
+
+// Новое наблюдение с этого экрана: @username, ссылка t.me или номер. Объект,
+// который уже проверяли, ставится сразу. Незнакомый уходит на проверку даты
+// регистрации, и она сама ставит его под наблюдение, когда узнает объект.
+async function fwAddPrompt() {
+  const raw = await askPrompt('За кем следить', {
+    placeholder: '@username или ссылка t.me/…', type: 'text'});
+  const target = String(raw || '').trim();
+  if (!target) return;
+  try {
+    const r = await api('/api/miniapp/follows', {
+      method: 'POST', body: JSON.stringify({target: target, check: true})});
+    if (r && r.pending) {
+      toast('🔍 Проверяю объект — поставлю под наблюдение, как только узнаю его');
+    } else {
+      toast(r && r.added === false
+        ? '👀 Уже под наблюдением'
+        : '📌 Следим: сообщим при смене имени или юзернейма');
+    }
+    FW_ROWS = []; FW_CHANGES = [];
+    FW_TAB = 'list';
+    await loadFollows();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить наблюдение')); }
 }
