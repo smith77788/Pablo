@@ -33,6 +33,7 @@ NOT_FUNCTIONS = {
     "clearTimeout", "setInterval", "parseInt", "parseFloat", "Number",
     "String", "Boolean", "Array", "Object", "JSON", "Math", "Date",
     "encodeURIComponent", "decodeURIComponent", "require",
+    "import",  # import(...) — загрузка модуля по требованию, часть языка
 }
 
 
