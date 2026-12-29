@@ -66,8 +66,11 @@ function _dkStyles() {
     '.dk-val{font-size:var(--fs-md);font-weight:600;margin-top:4px}' +
     '.dk-rem{font-size:var(--fs-xs);margin-top:4px;color:var(--hint)}' +
     '.dk-rem.due{color:var(--red);font-weight:600}' +
-    '.dk-next{position:absolute;top:5px;right:5px;width:44px;height:44px;border-radius:50%;border:1px solid var(--border);' +
+    '.dk-acts{position:absolute;top:5px;right:5px;display:flex;gap:4px;z-index:1}' +
+    '.dk-next,.dk-write{width:44px;height:44px;border-radius:50%;border:1px solid var(--border);' +
       'background:var(--bg2);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:var(--fs-base);cursor:pointer}' +
+    '.dk-write:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}' +
+    '.dk-card.dk-two .dk-name{padding-right:92px}' +
     '.dk-empty{font-size:var(--fs-sm);color:var(--hint);text-align:center;padding:14px 6px}' +
     '.dk-stagebtn{display:block;width:100%;margin:0 0 8px;text-align:left}';
   document.head.appendChild(st);
@@ -98,7 +101,9 @@ function _dkScreen() {
       '<div class="dk-filter" style="display:flex;gap:6px;align-items:center;padding:0 16px 8px">' +
         '<input type="search" id="dkQ" class="inp" style="flex:1 1 auto;min-width:0" ' +
           'placeholder="🔍 Имя, компания, @ник или сделка" oninput="dkSetQuery(this.value)">' +
-        '<span class="chip" id="dkDueChip" role="button" tabindex="0" onclick="dkToggleDue()">⏰ Пора</span>' +
+        '<span class="chip' + (_DK_DUE ? ' on' : '') + '" id="dkDueChip" role="button" tabindex="0" ' +
+          'aria-pressed="' + _DK_DUE + '" onclick="dkToggleDue()">⏰ Пора' +
+          (_dkDueTotal() ? ' · ' + num(_dkDueTotal()) : '') + '</span>' +
       '</div>' +
       '<div id="dkBody">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
@@ -128,10 +133,22 @@ function _dkScreen() {
 // все сделки, а не вчерашний отбор, про который забыл.
 async function openDeals(stale) {
   _DK_STALE = !!stale;
+  _DK_DUE = false;   // отбор живёт одно открытие, как и прочие
   _dkScreen();
   push('s-deals');
   try { crmAct('look', 's-deals'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   await loadDealsBoard();
+}
+
+// Открыть доску сразу с отбором «⏰ Пора»: из «Итогов» владелец приходит
+// именно за этими карточками, и искать их руками не должен.
+async function openDealsDue() {
+  await openDeals(false);
+  if (_DK_DUE) return;
+  _DK_DUE = true;
+  const chip = document.getElementById('dkDueChip');
+  if (chip) chip.classList.add('on');
+  return loadDealsBoard();
 }
 
 async function loadDealsBoard() {
@@ -144,6 +161,7 @@ async function loadDealsBoard() {
     // свежими сверху, и отбор по загруженным карточкам показывал бы пустоту
     // рядом с «забытых 7» на той же колонке.
     _DK = await api('/api/miniapp/crm/board?stale=' + (_DK_STALE ? '1' : '0')
+      + '&due=' + (_DK_DUE ? '1' : '0')
       + '&q=' + encodeURIComponent(_DK_Q));
     _dkRender();
   } catch (e) {
@@ -160,9 +178,35 @@ function _dkMoney(byCur, plain) {
   return parts.map(function (p) { return _dkAmount(p[1]) + ' ' + (plain ? p[0] : esc(p[0])); }).join(' · ');
 }
 
-function _dkControls(name, open, nxt, move) {
-  return '<button class="dk-open" aria-label="Открыть: ' + esc(name) + '" onclick="' + open + '"></button>' +
+function _dkControls(name, open, nxt, move, nick) {
+  // Кнопки карточки лежат в один ряд: «Написать» появляется, только когда
+  // ник есть, и тогда стрелка «на стадию» не прыгает под неё.
+  const acts =
+    (_dkNick(nick) ? '<button class="dk-write" aria-label="Написать: ' + esc(name) +
+      '" onclick="dkWrite(\'' + escJs(_dkNick(nick)) + '\')">✍️</button>' : '') +
     (nxt ? '<button class="dk-next" aria-label="На стадию ' + esc(_dkLabel(nxt)) + '" onclick="' + move + '">→</button>' : '');
+  return '<button class="dk-open" aria-label="Открыть: ' + esc(name) + '" onclick="' + open + '"></button>' +
+    (acts ? '<div class="dk-acts">' + acts + '</div>' : '');
+}
+
+// Ник, по которому реально откроется чат. Правило то же, что на сервере
+// (mini_app_deals_board.nick_of) и в обещаниях: кнопка «Написать» в никуда
+// — это дохлая кнопка, а их в продукте нет.
+function _dkNick(raw) {
+  const u = String(raw || '').replace(/^@+/, '');
+  return /^[A-Za-z0-9_]{5,32}$/.test(u) ? u : '';
+}
+
+// Написать клиенту прямо с доски: продавец видит забытую сделку и пишет, не
+// проходя карточку, контакт и поиск в Telegram.
+function dkWrite(nick) {
+  const u = _dkNick(nick);
+  if (!u) { toast('⚠️ У этого клиента нет ника в Telegram'); return; }
+  const url = 'https://t.me/' + u;
+  try {
+    if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; }
+  } catch (_) { /* старый клиент Telegram: откроем ссылкой */ }
+  window.open(url, '_blank', 'noopener');
 }
 
 function _dkCard(c) {
@@ -178,8 +222,10 @@ function _dkCard(c) {
     rem = '<div class="dk-rem">💬 ' + esc(c.last_message_preview) + '</div>';
   }
   const when = c.last_interaction_at || c.updated_at;
-  return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') + '" id="dk-' + c.contact_id + '">' +
-    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')") +
+  const wr = _dkNick(c.username);
+  return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') +
+    ((wr && nxt) ? ' dk-two' : '') + '" id="dk-' + c.contact_id + '">' +
+    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')", wr) +
     '<div class="dk-name">' + esc(c.name) + '</div>' +
     (sub ? '<div class="dk-sub">' + sub + '</div>' : '') +
     '<div class="dk-val"' + (c.deal_value ? '>' + _dkAmount(c.deal_value) + ' ' + esc(c.currency) : ' hidden>') + '</div>' +
@@ -194,11 +240,18 @@ function _dkDealCard(d) {
   const id = parseInt(d.deal_id, 10);
   if (!(id > 0)) return '';
   const nxt = DK_NEXT[d.stage];
-  return '<div class="dk-card' + (_DK_BUSY['d' + id] ? ' busy' : '') + '" id="dkd-' + id + '">' +
-    _dkControls(d.title, 'dkOpenDeal(' + id + ')', nxt, "dkMoveDeal(" + id + ",'" + nxt + "')") +
+  const wr = _dkNick(d.nick);
+  return '<div class="dk-card' + (_DK_BUSY['d' + id] ? ' busy' : '') +
+    ((wr && nxt) ? ' dk-two' : '') + '" id="dkd-' + id + '">' +
+    _dkControls(d.title, 'dkOpenDeal(' + id + ')', nxt, "dkMoveDeal(" + id + ",'" + nxt + "')", wr) +
     '<div class="dk-name">💼 ' + esc(d.title) + '</div>' +
     (d.contact ? '<div class="dk-sub">' + esc(d.contact) + '</div>' : '') +
     (d.value ? '<div class="dk-val">' + _dkAmount(d.value) + ' ' + esc(d.currency) + '</div>' : '') +
+    (d.next_reminder_at
+      ? '<div class="dk-rem' + (new Date(d.next_reminder_at) <= new Date() ? ' due' : '') + '">⏰ ' +
+        (new Date(d.next_reminder_at) <= new Date() ? 'Пора: ' : '') +
+        esc(d.next_reminder_text || 'напоминание') + '</div>'
+      : '') +
     (d.updated_at ? '<div class="dk-rem">' + esc(ago(d.updated_at)) + '</div>' : '') +
     (Number(d.stale) > 0 ? '<div class="dk-rem" style="color:var(--danger)">⏳ ' +
       num(d.stale) + ' дн. без движения</div>' : '') +
@@ -207,10 +260,12 @@ function _dkDealCard(d) {
 
 function _dkFiltering() { return !!(_DK_Q.trim() || _DK_DUE || _DK_STALE); }
 
-// Подходит ли карточка под отбор. isDeal — простая сделка: у неё нет
-// напоминания, поэтому в «⏰ Пора» она не попадает.
+// Подходит ли карточка под отбор. Напоминание есть у обеих: и у карточки
+// контакта, и у простой сделки (schema_v695), поэтому «⏰ Пора» отбирает их
+// одинаково.
 function _dkMatch(c, isDeal) {
-  if (_DK_DUE && (isDeal || !c.next_reminder_at || new Date(c.next_reminder_at) > new Date())) return false;
+  // По «⏰ Пора» отбирает СЕРВЕР: повторный отбор здесь прятал бы карточки,
+  // которые он прислал, и список снова расходился бы с числом на чипе.
   // «Забытые» — про простые сделки: срок без движения считает сервер, и
   // только у них. Карточке контакта такой метки не выдают, поэтому под этим
   // отбором её не показывают, а не выдают за свежую.
@@ -234,11 +289,19 @@ function dkSetQuery(v) {
   _dkQTimer = setTimeout(function () { _dkQTimer = null; loadDealsBoard(); }, 400);
 }
 
+// Сколько карточек ждут действия прямо сейчас — ТОЧНО, по всей базе: считает
+// сервер и по контактам воронки, и по простым сделкам.
+function _dkDueTotal() { return Number((_DK || {}).due_total || 0); }
+
+// Переключение «⏰ Пора» — новое чтение доски, а не перерисовка: под отбором
+// сервер отдаёт ровно тех, у кого срок наступил, и самых просроченных вперёд.
+// Раньше экран отбирал загруженные карточки, и «пора троим» означало «троим
+// среди первой страницы колонки».
 function dkToggleDue() {
   _DK_DUE = !_DK_DUE;
   const chip = document.getElementById('dkDueChip');
   if (chip) chip.classList.toggle('on', _DK_DUE);
-  _dkRender();
+  return loadDealsBoard();
 }
 
 // Сколько сделок стоят без движения — ТОЧНО, по всей базе: счёт даёт
@@ -301,12 +364,19 @@ function _dkRender() {
     : '';
   // Под отбором доска говорит, что в ней сейчас лежит: иначе пропавшие
   // карточки воронки читались бы как «контактов в работе нет».
+  // Под «⏰ Пора» доска называет, что в ней лежит, и с какого конца: самые
+  // просроченные сверху — иначе порядок читается как «свежие сверху».
+  const dueNote = _DK_DUE
+    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">'
+      + '⏰ Показаны те, у кого срок напоминания уже наступил, — всего ' + num(_dkDueTotal())
+      + '. Сверху те, кто ждёт дольше всех. Отбирает сервер по всей базе, а не по загруженной странице.</div>'
+    : '';
   const staleNote = _DK_STALE
     ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">'
       + '⏳ Показаны сделки без движения, самые старые сверху — всего ' + num(_dkStaleTotal())
       + '. Карточки воронки под этим отбором не показываются: срок без движения считается только у сделок.</div>'
     : '';
-  body.innerHTML = staleNote + searchNote + '<div class="dk-board">' + cols.map(function (col) {
+  body.innerHTML = dueNote + staleNote + searchNote + '<div class="dk-board">' + cols.map(function (col) {
     col.deals = col.deals || [];
     const cards = col.cards.filter(function (c) { return _dkMatch(c, false); });
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
@@ -355,6 +425,7 @@ function _dkRender() {
 // постоянных местах — ссылка не собирается по условию.
 function dkBoardCsv() {
   return openTicketLink('/api/miniapp/crm/board.csv?stale=' + (_DK_STALE ? '1' : '0')
+    + '&due=' + (_DK_DUE ? '1' : '0')
     + '&q=' + encodeURIComponent(_DK_Q),
   '✅ Файл доски сделок открывается…');
 }
@@ -498,9 +569,10 @@ async function dkAnalytics(days) {
       (a.stuck_total > a.stuck.length ? '<div class="field-note">Показаны ' + num(a.stuck.length) + ' из ' + num(a.stuck_total) + '</div>' : '') +
       '</div>';
   }
-  // Динамика, потери по стадиям, источники и брошенные сделки — dkInsights ниже
-  h += '<div id="dkIns"></div>';
+  // Разбор причин проигрыша и ниже — динамика, потери по стадиям, источники.
+  h += '<div id="dkLossBox"></div><div id="dkIns"></div>';
   box.innerHTML = h;
+  dkLossBreakdown(_DK_AN_DAYS);
   dkInsights(_DK_AN_DAYS);
 }
 
@@ -658,6 +730,9 @@ async function dkMove(cid, stage) {
     await api('/api/miniapp/uch/contacts/' + cid + '/crm', {method: 'POST', body: JSON.stringify({stage: stage})});
     try { tg.HapticFeedback?.notificationOccurred(stage === 'lost' ? 'warning' : 'success'); } catch (_) {}
     toast((stage === 'won' ? '🎉 ' : '✅ ') + card.name + ' → ' + to.label);
+    // Вопрос о причине — только после удавшегося перевода: иначе он спросил бы
+    // о проигрыше, которого нет.
+    if (stage === 'lost') _dkAskLoss('contact', cid, card.name);
   } catch (e) {
     card.stage = prevStage;
     shift(to, from);
@@ -679,6 +754,163 @@ function _dkFindDeal(id) {
   return null;
 }
 
+// Напоминание по сделке прямо в её окне: доска показывала «без движения» и
+// давала написать, но назначить возврат было нечем. Срок уходит в UTC-ISO:
+// наивная локальная строка легла бы как UTC и сдвинула срок на пояс.
+function _dkRemindHtml(id, d) {
+  const cur = d.next_reminder_at
+    ? '<div style="font-size:var(--fs-md);margin:0 0 6px">⏰ ' + esc(dt(d.next_reminder_at)) +
+      (d.next_reminder_text ? ' · ' + esc(d.next_reminder_text) : '') + '</div>'
+    : '';
+  return '<div style="margin-top:12px">' +
+    '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Напоминание</div>' +
+    cur +
+    '<input id="dkRemindAt" class="inp" type="datetime-local" style="width:100%" value="' +
+      (d.next_reminder_at ? esc(toLocalInput(new Date(d.next_reminder_at))) : '') + '">' +
+    '<input id="dkRemindText" class="inp" type="text" maxlength="300" style="width:100%;margin-top:6px" ' +
+      'placeholder="О чём напомнить" value="' + esc(d.next_reminder_text || '') + '">' +
+    '<div class="preset-row" style="margin-top:6px">' +
+      '<span class="chip" role="button" tabindex="0" onclick="dkRemindIn(1)">Завтра 10:00</span> ' +
+      '<span class="chip" role="button" tabindex="0" onclick="dkRemindIn(3)">Через 3 дня</span> ' +
+      '<span class="chip" role="button" tabindex="0" onclick="dkRemindIn(7)">Через неделю</span>' +
+    '</div>' +
+    '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkSaveRemind(' + id + ')">' +
+      '⏰ Напомнить</button>' +
+    (d.next_reminder_at ? '<button class="btn btn-s" style="width:100%;margin-top:6px" ' +
+      'onclick="dkDropRemind(' + id + ')">Снять напоминание</button>' : '') +
+  '</div>';
+}
+
+// Разбор причин за тот же период, что и аналитика. Отдельным запросом: доска
+// не должна ждать его, а пустой разбор — честно говорить, что причин пока нет.
+async function dkLossBreakdown(days) {
+  const box = document.getElementById('dkLossBox');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/crm/loss_reasons?days=' + Number(days || 90));
+  } catch (e) {
+    box.innerHTML = '<div class="field-note" style="padding:0 16px 8px">' +
+      'Разбор причин не загрузился: ' + esc(errRu(e, 'попробуйте обновить')) + '</div>';
+    return;
+  }
+  if (!d || !d.lost_total) {
+    box.innerHTML = '<div class="sec-hdr" style="padding:4px 16px">😔 Почему проигрываем</div>' +
+      '<div class="field-note" style="padding:0 16px 8px">За период проигранных сделок нет.</div>';
+    return;
+  }
+  const top = (d.items || [])[0] || {};
+  box.innerHTML = '<div class="sec-hdr" style="padding:4px 16px">😔 Почему проигрываем</div>' +
+    '<div style="padding:0 16px 8px">' +
+    (d.items || []).map(function (it) {
+      const pct = d.lost_total ? Math.round(100 * it.count / d.lost_total) : 0;
+      const label = it.reason ? it.reason : (it.label || 'Причина не указана');
+      return '<div class="li" style="margin-bottom:6px;display:block">' +
+        '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md);font-weight:600">' +
+          '<span' + (it.reason ? '' : ' style="color:var(--hint)"') + '>' + esc(label) + '</span>' +
+          '<span>' + num(it.count) + '</span></div>' +
+        '<div style="height:6px;background:var(--bg-input);border-radius:3px;margin:5px 0">' +
+          '<div style="height:6px;width:' + pct + '%;background:var(--orange);border-radius:3px"></div></div>' +
+        '</div>';
+    }).join('') +
+    '<div class="field-note" style="padding-top:4px">Причину указали ' + num(d.named || 0) +
+      ' из ' + num(d.lost_total) + ' проигранных' +
+      (top.reason ? '. Чаще всего — «' + esc(top.reason) + '»' : '') + '.</div>' +
+    '</div>';
+}
+
+// ── Почему проиграли ──────────────────────────────────────────────────────────
+// Сделку закрывали одним движением, и доска говорила «3 из 10» — а почему ушли
+// семеро, не знал никто. Спрашиваем ПОСЛЕ перевода: вопрос не должен держать
+// карточку, а отказ отвечать — возвращать её назад. Причина необязательна,
+// «не указана» честно считается отдельной строкой разбора.
+var _DK_LOSS_PRESETS = ['Дорого', 'Выбрали другого', 'Не сейчас',
+                        'Перестал отвечать', 'Не наш клиент'];
+
+function _dkAskLoss(kind, key, name) {
+  const t = document.getElementById('dkCardTitle');
+  const b = document.getElementById('dkCardBody');
+  if (!t || !b) return;
+  t.textContent = '😔 Почему проиграли?';
+  b.innerHTML =
+    '<div style="font-size:var(--fs-md);margin:0 0 8px">' + esc(name || 'Сделка') +
+      ' → Проиграно.</div>' +
+    '<div class="preset-row" style="margin-bottom:6px">' +
+      _DK_LOSS_PRESETS.map(function (r) {
+        return '<span class="chip" role="button" tabindex="0" onclick="dkPickLoss(this)">' +
+          esc(r) + '</span>';
+      }).join(' ') +
+    '</div>' +
+    '<input id="dkLossWhy" class="inp" type="text" maxlength="120" style="width:100%" ' +
+      'placeholder="Или своими словами">' +
+    '<button class="btn btn-s" style="width:100%;margin-top:8px" ' +
+      'onclick="dkSaveLoss(\'' + esc(kind) + '\',\'' + esc(String(key)) + '\')">Сохранить причину</button>' +
+    '<button class="btn btn-s btn-ghost" style="width:100%;margin-top:6px" ' +
+      'onclick="closeModal(\'mo-dk-card\')">Пропустить</button>' +
+    '<div class="field-note" style="padding-top:6px">Причина нужна не для отчёта: ' +
+      '«дорого» лечится рассрочкой, «выбрали другого» — сравнением, ' +
+      '«не сейчас» — возвратом через месяц. Это три разных решения.</div>';
+  showModal('mo-dk-card');
+  const el = document.getElementById('dkLossWhy');
+  if (el) el.focus();
+}
+
+function dkPickLoss(chip) {
+  const el = document.getElementById('dkLossWhy');
+  if (el && chip) { el.value = chip.textContent.trim(); el.focus(); }
+}
+
+async function dkSaveLoss(kind, key) {
+  const why = ((document.getElementById('dkLossWhy') || {}).value || '').trim();
+  if (!why) { toast('⚠️ Напишите причину или пропустите вопрос'); return; }
+  const url = kind === 'deal'
+    ? '/api/miniapp/crm/deal/' + Number(key) + '/lost_reason'
+    : '/api/miniapp/uch/contacts/' + encodeURIComponent(key) + '/crm/lost_reason';
+  try {
+    await api(url, {method: 'PUT', body: JSON.stringify({reason: why})});
+    toast('✅ Причина сохранена');
+    closeModal('mo-dk-card');
+  } catch (e) {
+    // Окно остаётся открытым: причина не сохранена, и это должно быть видно
+    // там же, где её писали.
+    toast('⚠️ ' + errRu(e, 'Причина не сохранилась'));
+  }
+}
+
+function dkRemindIn(days) {
+  const el = document.getElementById('dkRemindAt');
+  if (!el) return;
+  const d = new Date();
+  d.setDate(d.getDate() + Number(days || 1));
+  d.setHours(10, 0, 0, 0);
+  el.value = toLocalInput(d);
+}
+
+async function dkSaveRemind(id) {
+  const at = (document.getElementById('dkRemindAt') || {}).value || '';
+  const text = ((document.getElementById('dkRemindText') || {}).value || '').trim();
+  if (!at) { toast('⚠️ Укажите дату и время'); return; }
+  return _dkPutRemind(id, localToUtcIso(at), text, '⏰ Напомню в срок');
+}
+
+function dkDropRemind(id) {
+  return _dkPutRemind(id, '', '', '⏰ Напоминание снято');
+}
+
+async function _dkPutRemind(id, at, text, okMsg) {
+  try {
+    await api('/api/miniapp/crm/deal/' + Number(id) + '/reminder',
+      {method: 'PUT', body: JSON.stringify({remind_at: at, text: text})});
+    toast('✅ ' + okMsg);
+    closeModal('mo-dk-card');
+    return loadDealsBoard();
+  } catch (e) {
+    // Окно остаётся открытым: срок не сохранён, и человек должен это видеть
+    // там же, где его ставил.
+    toast('⚠️ ' + errRu(e, 'Напоминание не сохранилось'));
+  }
+}
+
 function dkOpenDeal(id) {
   id = parseInt(id, 10);
   const f = _dkFindDeal(id);
@@ -695,6 +927,7 @@ function dkOpenDeal(id) {
     (facts ? '<div style="margin:0 0 12px">' + facts + '</div>' : '') +
     '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages +
+    _dkRemindHtml(id, d) +
     '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkEditDeal(' + id + ')">✏️ Изменить</button>' +
     '<button class="btn btn-d" style="width:100%;margin-top:6px" onclick="dkDeleteDeal(' + id + ', this)">🗑 Удалить сделку</button>' +
     '<div id="dkHist" data-deal="' + id + '" style="margin-top:12px"></div>';
@@ -783,6 +1016,7 @@ async function dkMoveDeal(id, stage) {
     await api('/api/miniapp/crm/deal/' + id + '/stage', {method: 'PUT', body: JSON.stringify({stage: stage})});
     try { tg.HapticFeedback?.notificationOccurred(stage === 'lost' ? 'warning' : 'success'); } catch (_) {}
     toast((stage === 'won' ? '🎉 ' : '✅ ') + deal.title + ' → ' + to.label);
+    if (stage === 'lost') _dkAskLoss('deal', id, deal.title);
   } catch (e) {
     deal.stage = prevStage;
     shift(to, from);

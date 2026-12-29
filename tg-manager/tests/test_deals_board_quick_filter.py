@@ -35,7 +35,14 @@ def test_query_matches_contact_fields_and_deal_title():
                  [False, True], [False, False], False]
 
 
-def test_due_chip_keeps_only_reached_reminders():
+def test_due_chip_is_a_read_filter_now():
+    """«⏰ Пора» отбирает СЕРВЕР, и экран не отбирает второй раз.
+
+    Пока отбирал экран, «пора троим» означало «троим среди первой страницы
+    колонки»: колонка грузится свежими сверху, а просроченное напоминание как
+    раз у давних карточек. Теперь сервер присылает ровно отобранных, и
+    повторный отбор здесь прятал бы присланное.
+    """
     r = _run(
         "_DK_DUE=true;const past=new Date(Date.now()-3600e3).toISOString();"
         "const fut=new Date(Date.now()+3600e3).toISOString();"
@@ -43,7 +50,9 @@ def test_due_chip_keeps_only_reached_reminders():
         "_dkMatch({name:'b',next_reminder_at:fut},false),_dkMatch({name:'c'},false),"
         "_dkMatch({title:'d'},true),_dkFiltering()]))"
     )
-    assert r == [True, False, False, False, True]
+    assert r == [True, True, True, True, True], "экран показывает то, что прислал сервер"
+    assert "return loadDealsBoard();" in SRC[SRC.index("function dkToggleDue()"):][:400], \
+        "переключение отбора — новое чтение доски"
 
 
 def test_board_renders_filtered_cards_and_explains_empty_column():

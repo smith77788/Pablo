@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+_APP = "https://app.example/miniapp/"
+
 
 class _Pool:
     def __init__(self, row, fetched=None):
@@ -40,7 +42,7 @@ def _fleet(total, paused, limited, expired):
             "session_expired": expired, "lost": 0, "off": 0}
 
 
-def _open(monkeypatch, key, row, fetched=None):
+def _open(monkeypatch, key, row, fetched=None, app_url=""):
     from bot.handlers import botmother_menu as bm
 
     if key == "accounts" and isinstance(row, dict) and "paused" in row:
@@ -60,11 +62,13 @@ def _open(monkeypatch, key, row, fetched=None):
     monkeypatch.setattr(bm, "_edit", fake_edit)
     monkeypatch.setattr(bm, "safe_answer", fake_answer)
     monkeypatch.setattr(bm, "_get_user_plan", fake_plan)
+    monkeypatch.setattr(bm, "_APP_URL", app_url)
     cb = SimpleNamespace(from_user=SimpleNamespace(id=99189001))
     asyncio.run(bm.cb_section(cb, bm.BmCb(action="section", sub=key), _Pool(row, fetched)))
     assert len(shown) == 1
     text, markup = shown[0]
-    btns = [(b.text, b.callback_data or "") for r in markup.inline_keyboard for b in r]
+    btns = [(b.text, b.callback_data or (b.web_app.url if b.web_app else ""))
+            for r in markup.inline_keyboard for b in r]
     return text, btns
 
 
@@ -109,11 +113,21 @@ def test_messages_section_shows_running_sends_as_buttons(monkeypatch):
             "total_users": 1200, "status": "running"}]
     dms = [{"id": 9, "name": "Осенняя акция для старых клиентов", "sent_count": 5,
             "fail_count": 0, "total_targets": 50, "status": "paused"}]
-    text, btns = _open(monkeypatch, "messages", None, [bcs, dms])
+    text, btns = _open(monkeypatch, "messages", None, [bcs, dms], app_url=_APP)
     assert "Сейчас идёт: 📢 1 рассылка через бота · ⏸ 1 на паузе" in text
     assert btns[0] == ("📢 Рассылка идёт: 340 из 1200", "bc:detail:555:7:")
+    # Кампании в личку живут в мини-аппе (с 25.12.2026): кнопка — дверь туда.
     assert btns[1][0] == "⏸ «Осенняя акция для стары…» на паузе"
-    assert btns[1][1].startswith("dm:detail:9:")
+    assert btns[1][1].startswith(_APP) and "open=section:messages" in btns[1][1]
+
+
+def test_paused_campaign_without_the_app_still_counts(monkeypatch):
+    """Без адреса мини-аппа кнопки кампании нет, но строка о ней остаётся."""
+    dms = [{"id": 9, "name": "Акция", "sent_count": 5, "fail_count": 0,
+            "total_targets": 50, "status": "paused"}]
+    text, btns = _open(monkeypatch, "messages", None, [[], dms])
+    assert "Сейчас идёт: ⏸ 1 на паузе" in text
+    assert "Сейчас ничего не отправляется." not in text
 
 
 def test_quiet_messages_section_says_so(monkeypatch):
@@ -128,14 +142,15 @@ def test_quiet_messages_section_says_so(monkeypatch):
 def test_audience_section_offers_to_invite_the_last_collected(monkeypatch):
     row = {"people": 4200, "running": 1, "last_run_id": 31,
            "last_source": "cryptochat", "last_saved": 1350}
-    text, btns = _open(monkeypatch, "audience", row)
+    text, btns = _open(monkeypatch, "audience", row, app_url=_APP)
     assert "Сейчас: 4 200 человек в базе · 🔄 1 сбор идёт" in text
-    assert btns[0][0] == "🔄 Идёт сбор аудитории: 1" and btns[0][1].startswith("prs:runs:")
+    # Сбор аудитории (парсер) — в мини-аппе: ход сбора открывается там.
+    assert btns[0][0] == "🔄 Идёт сбор аудитории: 1" and "open=section:audience" in btns[0][1]
     assert btns[1] == ("📨 Пригласить собранных из @cryptochat: 1 350", "inv:from_run:31")
 
 
 def test_empty_audience_offers_to_collect_first(monkeypatch):
     row = {"people": 0, "running": 0, "last_run_id": None, "last_source": None, "last_saved": None}
-    text, btns = _open(monkeypatch, "audience", row)
+    text, btns = _open(monkeypatch, "audience", row, app_url=_APP)
     assert "Базы пока нет" in text
-    assert btns[0][0] == "👥 Собрать первую аудиторию" and btns[0][1].startswith("prs:menu:")
+    assert btns[0][0] == "👥 Собрать первую аудиторию" and "open=section:audience" in btns[0][1]

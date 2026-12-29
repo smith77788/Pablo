@@ -8931,8 +8931,6 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-s" onclick="showParserTab('audience')" id="parserTabAudience">👥 Аудитория</button>
     </div>
     <div id="parserRunsPane" class="sb-pass">
-      <!-- Операции над базами: объединить / вычесть / снять дубли. Умение было
-           только в боте, хотя сами базы видны здесь. -->
       <button class="btn btn-s" onclick="toggleAudOps()" style="margin:0 0 8px;font-size:var(--fs-md);padding:10px 6px">🧮 Собрать новую базу из этих</button>
       <div id="audOpsBox" style="display:none;margin:0 0 10px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2)"></div>
       <div class="lst" id="parserRunList"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -14192,6 +14190,7 @@ const OP_CREATE_CATS = [
   ]},
   {title:'👥 Аудитория', items:[
     {ico:'🔍', name:'Парсер аудитории', sub:'Сбор участников', fn:'openParser'},
+    {ico:'📑', name:'Парсер материалов', sub:'Документы и публикации', fn:'openDocLab'},
     {ico:'👥', name:'Масс-инвайт', sub:'Приглашение в группу', fn:'openMassInvite'},
     {ico:'🤝', name:'Прямые приглашения', sub:'Тем, кто ждёт', fn:'openDirectInvites'},
     {ico:'📨', name:'Кампании в ЛС', sub:'Личные сообщения', fn:'openDmCampaigns'},
@@ -16374,32 +16373,6 @@ const INTENT_STAGE_LABELS = {lead:'Лид',contact:'Контакт',proposal:'П
 async function openIntentSensor() {
   push('s-intent');
   loadIntentRules();
-}
-async function loadIntentRules() {
-  const box = document.getElementById('intentRules');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
-  try {
-    const d = await api('/api/miniapp/uch/intent/rules');
-    const rules = d.rules || [];
-    CUR_INTENT_RULES = rules;   // правка берёт правило отсюда, а не из атрибута
-    document.getElementById('intentSeedBox').style.display = rules.length ? 'none' : 'block';
-    if (!rules.length) { box.innerHTML = empty('🎯','Правил пока нет','Добавьте своё или включите рекомендованные'); return; }
-    box.innerHTML = rules.map(r=>{
-      const act = [r.stage?('→ '+(INTENT_STAGE_LABELS[r.stage]||r.stage)):'', r.tag?('🏷 '+esc(r.tag)):''].filter(Boolean).join(' · ');
-      return `<div class="li" style="opacity:${r.is_active?'1':'.5'}">
-        <div class="li-body">
-          <div class="li-name">«${esc(r.phrase)}» ${r.notify?'🔔':''}</div>
-          <div class="li-sub">${act||'— без действия —'} · сработ.: ${r.hits||0}</div>
-        </div>
-        <div class="li-right" style="display:flex;gap:8px;align-items:center">
-          ${r.hits ? `<span class="icon-tap" style="font-size:var(--fs-lg)" onclick="openIntentHits(${r.id})" title="Показать, на что сработало" role="button" tabindex="0" aria-label="Показать, на что сработало">📜</span>` : ''}
-          <span class="icon-tap" style="font-size:var(--fs-lg)" onclick="editIntentRule(${r.id})" title="Изменить" role="button" tabindex="0" aria-label="Изменить">✏️</span>
-          <span class="icon-tap" style="font-size:var(--fs-lg)" onclick="toggleIntentRule(${r.id})" title="Вкл/выкл" role="button" tabindex="0" aria-label="Включить или выключить">${r.is_active?'⏸':'▶️'}</span>
-          <span class="icon-tap" style="font-size:var(--fs-lg);color:var(--red)" onclick="deleteIntentRule(${r.id}, this)" title="Удалить" role="button" tabindex="0" aria-label="Удалить">🗑</span>
-        </div>
-      </div>`;
-    }).join('');
-  } catch(e){ box.innerHTML = errHtml(errRu(e),'loadIntentRules()'); }
 }
 let CUR_INTENT_RULES = [];
 let INTENT_EDIT_ID = null;
@@ -20013,234 +19986,6 @@ const ADM_UA_KINDS = ['bots', 'channels', 'accounts'];
 let ADM_UA_KIND = 'bots';
 
 // ══════════════════════════════════════════════════════════════════════
-// ── RANKING ENGINE ───────────────────────────────────────────────────
-// ══════════════════════════════════════════════════════════════════════
-let _rankingFilter = 'all';
-
-async function openRanking() {
-  push('s-ranking');
-  loadRanking();
-}
-
-async function loadRanking() {
-  txt('rankingKeywords', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('rankingAlerts', '<div class="spin-wrap"><div class="spin"></div></div>');
-  // Своим запросом, а не внутри /ranking: раздел листается, и подмешивать
-  // его страницы в общую сводку значило бы тянуть всю историю сразу.
-  loadRankingSearchEvents();
-  try {
-    const d = await api('/api/miniapp/ranking');
-    const kw = d.keywords || [];
-    const alerts = d.alerts || [];
-
-    document.getElementById('rk-total').textContent = kw.length;
-    document.getElementById('rk-top3').textContent = kw.filter(k => k.position != null && k.position <= 3).length;
-    document.getElementById('rk-top10').textContent = kw.filter(k => k.position != null && k.position <= 10).length;
-    const rkAl = document.getElementById('rk-alerts');
-    rkAl.textContent = alerts.length;
-    rkAl.style.color = alerts.length ? 'var(--orange)' : '';
-
-    renderRankingChecker(d.checker, kw);
-    renderRankingList(kw);
-    renderRankingAlerts(alerts);
-    renderRankingChart(kw);
-  } catch(e) {
-    txt('rankingKeywords', errHtml(errRu(e), 'loadRanking()'));
-    txt('rankingAlerts', '');
-  }
-}
-
-// Подпись о состоянии автопроверки. Молчит, когда проверять есть чем и
-// проверка идёт: лишняя строка под рабочим списком учит её не читать.
-function renderRankingChecker(checker, kw) {
-  const host = document.getElementById('rankingChecker');
-  if (!host) return;
-  if (!kw || !kw.length) { host.innerHTML = ''; return; }
-  const c = checker || {};
-  if (c.ok === false) {
-    host.innerHTML = `<div class="card" style="padding:12px;margin-bottom:8px;background:var(--bg-orange-16)">
-      <b>Позиции сейчас не проверяются</b>
-      <div style="font-size:var(--fs-md);color:var(--hint);margin-top:4px">Позицию в поиске
-      смотрят вашим аккаунтом Telegram, а свободного аккаунта нет: он не подключён
-      или занят операцией. Пока так, «не проверено» у слова не изменится само.</div>
-      <button class="btn btn-s" style="margin-top:8px" onclick="goTab('accounts')">Подключить аккаунт</button>
-    </div>`;
-    return;
-  }
-  if (c.ok === null || c.ok === undefined) { host.innerHTML = ''; return; }
-  // Проверять есть чем: показываем, как часто идёт обход, и даём проверить
-  // сейчас — в боте такая кнопка была, а здесь приходилось ждать часа.
-  const every = Number(c.interval_hours) || 1;
-  const bots = [...new Set(kw.map(k => Number(k.bot_id)).filter(Boolean))];
-  const btn = bots.length === 1
-    ? `<button class="btn btn-s" style="margin-top:8px" onclick="rkCheckNow(${bots[0]})">Проверить сейчас</button>`
-    : '';
-  host.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:8px">
-    <div style="font-size:var(--fs-md);color:var(--hint)">Позиции проверяются сами
-    ${every === 1 ? 'каждый час' : 'каждые ' + every + ' ч'} — вашим аккаунтом Telegram.</div>
-    ${btn}</div>`;
-}
-
-function renderRankingList(kw) {
-  let filtered = kw;
-  if (_rankingFilter === 'improved') filtered = kw.filter(k => k.trend > 0);
-  else if (_rankingFilter === 'dropped') filtered = kw.filter(k => k.trend < 0);
-  else if (_rankingFilter === 'top3') filtered = kw.filter(k => k.position != null && k.position <= 3);
-
-  if (!filtered.length) {
-    txt('rankingKeywords', empty('🏆', 'Нет ключевых слов', 'Нажмите + для добавления'));
-    return;
-  }
-  txt('rankingKeywords', filtered.map(k => {
-    const pos = k.position;
-    const posStr = pos != null ? '#' + pos : '—';
-    const pc = pos != null ? (pos <= 3 ? 'b-gr' : pos <= 10 ? 'b-bl' : pos <= 30 ? 'b-or' : 'b-gy') : 'b-gy';
-    const trend = k.trend > 0 ? '📈 +' + k.trend : k.trend < 0 ? '📉 ' + k.trend : '';
-    const trendColor = k.trend > 0 ? 'var(--green)' : k.trend < 0 ? 'var(--red)' : 'var(--hint)';
-    const region = k.region || 'ru';
-    const regionFlags = { ru: '🇷🇺', ua: '🇺🇦', kz: '🇰🇿', global: '🌍' };
-    return `<div class="li">
-      <div class="ava ava-teal">🏆</div>
-      <div class="li-body">
-        <div class="li-name">${esc(k.keyword)}</div>
-        <div class="li-sub">${regionFlags[region] || ''} ${esc(k.bot_username || '—')} · ${k.last_checked ? ago(k.last_checked) : 'не проверено'}</div>
-      </div>
-      <div class="li-right col end">
-        <span class="badge ${pc}">${posStr}</span>
-        <span style="font-size:var(--fs-xs);color:${trendColor}">${trend}</span>
-      </div>
-      <span class="icon-tap" onclick="rkHistory(${Number(k.id)},'${escJs(k.keyword)}')" role="button" tabindex="0" aria-label="История позиций и запись замера" title="История позиций · записать замер">📈</span>
-      <span class="icon-tap" onclick="untrackRankingKeyword(${Number(k.id)},this)" role="button" tabindex="0" aria-label="Снять слово с отслеживания" title="Снять с отслеживания">🗑</span>
-    </div>`;
-  }).join(''));
-}
-
-function renderRankingAlerts(alerts) {
-  if (!alerts.length) {
-    txt('rankingAlerts', '<div class="empty-inline">Нет оповещений</div>');
-    return;
-  }
-  txt('rankingAlerts', alerts.map(a => {
-    const type = a.type === 'improved' ? '📈' : a.type === 'dropped' ? '📉' : '🔔';
-    const color = a.type === 'improved' ? 'var(--green)' : a.type === 'dropped' ? 'var(--red)' : 'var(--orange)';
-    return `<div class="li">
-      <div class="ava" style="background:${color}22;color:${color}">${type}</div>
-      <div class="li-body">
-        <div class="li-name">${esc(a.keyword)}</div>
-        <div class="li-sub" style="color:${color}">${esc(a.message||'')}</div>
-      </div>
-      <div class="li-right"><span style="font-size:var(--fs-xs);color:var(--hint)">${ago(a.created_at)}</span></div>
-    </div>`;
-  }).join(''));
-}
-
-// Подтверждённые изменения в поиске Telegram.
-//
-// В продукте два ряда оповещений, и экран показывал только ХУДШИЙ.
-// `ranking_engine` пишет `ranking_alerts` по ОДНОМУ наблюдению: выдача
-// Telegram дрожит, бот то виден, то нет, и оповещение приходит на каждое
-// дрожание. `services/search_observer` — конвейер с окном подтверждения:
-// событие становится правдой только после второго независимого наблюдения в
-// течение шести часов. Эти подтверждённые события уходили одним сообщением в
-// Telegram и не показывались больше НИГДЕ — пропустил сообщение, и картину
-// не восстановить.
-//
-// Подпись события приходит С СЕРВЕРА (_SEARCH_EVENT_RU): в схеме CHECK на
-// три значения, и четвёртое экран назвал бы машинным словом.
-let RSE_ROWS = [], RSE_TOTAL = 0;
-
-async function loadRankingSearchEvents(more) {
-  if (!more) { RSE_ROWS = []; RSE_TOTAL = 0; }
-  const box = document.getElementById('rankingEvents');
-  if (!box) return;
-  if (!RSE_ROWS.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
-  let d;
-  try {
-    d = await api('/api/miniapp/ranking/search_events?limit=30&offset=' + RSE_ROWS.length);
-  } catch (e) {
-    box.innerHTML = errHtml(errRu(e, 'Изменения не загрузились'), 'loadRankingSearchEvents()');
-    return;
-  }
-  RSE_ROWS = RSE_ROWS.concat(listOf(d, 'items'));
-  RSE_TOTAL = totalOf(d, RSE_ROWS);
-  if (!RSE_ROWS.length) {
-    // Пусто здесь — это ОТВЕТ, а не отсутствие данных: подтверждённых
-    // изменений не было, то есть позиции держатся. Так и говорим.
-    box.innerHTML = '<div class="empty-inline">Подтверждённых изменений не было — позиции держатся</div>';
-    return;
-  }
-  box.innerHTML = RSE_ROWS.map(e => {
-    const color = e.event_type === 'APPEARED' ? 'var(--green)'
-      : e.event_type === 'DISAPPEARED' ? 'var(--red)' : 'var(--orange)';
-    const move = (e.old_rank != null || e.new_rank != null)
-      ? ' · ' + (e.old_rank != null ? '#' + num(e.old_rank) : 'нет')
-        + ' → ' + (e.new_rank != null ? '#' + num(e.new_rank) : 'нет')
-      : '';
-    return '<div class="li"><div class="li-body">'
-      + '<div class="li-name">' + esc(e.keyword || '')
-      + (e.bot_username ? ' · @' + esc(e.bot_username) : '') + '</div>'
-      + '<div class="li-sub" style="color:' + color + '">'
-      + esc(e.event_label || '') + esc(move) + '</div></div>'
-      + '<div class="li-right"><span style="font-size:var(--fs-xs);color:var(--hint)">'
-      + ago(e.confirmed_at || e.occurred_at) + '</span></div></div>';
-  }).join('')
-    + moreBtn(RSE_ROWS.length, RSE_TOTAL, 'loadRankingSearchEvents(true)');
-}
-
-function renderRankingChart(kw) {
-  const canvas = document.getElementById('rankingChart');
-  const emptyEl = document.getElementById('rankingChartEmpty');
-  // Пустой холст в 160px оставался на экране вместе с надписью «добавьте
-  // слова»: карточка графика зияла пустотой в две трети экрана. Нет данных —
-  // нет холста.
-  if (!canvas || !kw.length) { if (emptyEl) emptyEl.style.display = 'block'; if (canvas) canvas.style.display = 'none'; return; }
-  if (emptyEl) emptyEl.style.display = 'none';
-  canvas.style.display = 'block';
-  const ctx = canvas.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.parentElement.getBoundingClientRect();
-  canvas.width = rect.width * dpr;
-  canvas.height = 160 * dpr;
-  canvas.style.height = '160px';
-  ctx.scale(dpr, dpr);
-  const W = rect.width, H = 160;
-  ctx.clearRect(0, 0, W, H);
-
-  const withPos = kw.filter(k => k.history && k.history.length > 1);
-  if (!withPos.length) {
-    // Причина пустого графика бывает разной, и валить всё на «добавьте слова»
-    // нечестно: слова могут быть, а замеров ещё нет.
-    if (emptyEl) {
-      emptyEl.textContent = kw.length
-        ? 'Замеров пока мало: график появится после второй проверки позиций.'
-        : 'Добавьте ключевые слова для отслеживания';
-      emptyEl.style.display = 'block';
-    }
-    canvas.style.display = 'none';
-    return;
-  }
-  const maxPos = Math.max(...withPos.flatMap(k => k.history.map(h => h.position)), 1);
-  const colors = ['#5fb6ca', '#4a98ea', '#e8ad51', '#b16de8', '#e47272', '#76c45e', '#5e84e9'];
-
-  withPos.slice(0, 7).forEach((k, idx) => {
-    const hist = k.history;
-    ctx.beginPath();
-    ctx.strokeStyle = colors[idx % colors.length];
-    ctx.lineWidth = 2;
-    hist.forEach((h, i) => {
-      const x = (i / (hist.length - 1)) * (W - 20) + 10;
-      const y = (h.position / maxPos) * (H - 30) + 15;
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    const last = hist[hist.length - 1];
-    ctx.fillStyle = colors[idx % colors.length];
-    ctx.font = '10px -apple-system, sans-serif';
-    ctx.fillText(k.keyword.substring(0, 10), (W - 20) + 12, (last.position / maxPos) * (H - 30) + 19);
-  });
-}
-
-// ══════════════════════════════════════════════════════════════════════
 // ── NETWORK BUILDER ──────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════
 let _currentNetId = null, _netInventoryView = null;
@@ -20478,21 +20223,6 @@ function renderAudHeatmap(heatmap) {
   });
 }
 
-function renderAudSegChart(segments) {
-  const el = document.getElementById('audSegChart');
-  if (!segments.length) { el.innerHTML = '<div class="empty-inline">Нет данных</div>'; return; }
-  const maxCount = Math.max(...segments.map(s => s.count || 0), 1);
-  el.innerHTML = segments.slice(0, 8).map(s => {
-    const pct = ((s.count || 0) / maxCount * 100).toFixed(0);
-    return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0">
-      <span style="font-size:var(--fs-xs);color:var(--hint);min-width:70px;text-align:right">${esc(s.name)}</span>
-      <div style="flex:1;height:18px;background:var(--bg);border-radius:4px;overflow:hidden">
-        <div style="height:100%;width:${pct}%;background:${s.color || 'var(--accent)'};border-radius:4px;transition:width .5s"></div>
-      </div>
-      <span style="font-size:var(--fs-xs);font-weight:600;min-width:40px">${num(s.count || 0)}</span>
-    </div>`;
-  }).join('');
-}
 
 </script>
 <script src="screens/app_shell.js"></script>
@@ -20533,6 +20263,7 @@ function renderAudSegChart(segments) {
 <script src="screens/fleet_live.js"></script>
 <script src="screens/invite.js"></script>
 <script src="screens/direct_invite.js"></script>
+<script src="screens/doc_lab.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
 <script src="screens/sales_autopilot.js"></script>
