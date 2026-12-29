@@ -98,6 +98,9 @@ def pool():
                 await conn.execute(open(f, encoding="utf-8").read())
             except Exception:
                 pass
+        # Получатели сводки — ADMIN_IDS и живые сессии админки из БД. Сессию,
+        # оставленную другим тестом той же базы, сводка не должна получать.
+        await conn.execute("DELETE FROM platform_admin_sessions")
         await conn.close()
         p = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
         await _seed(p)
