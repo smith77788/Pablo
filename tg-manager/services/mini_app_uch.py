@@ -2055,7 +2055,17 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await request.json()
             from services.contacts_hub.crm_engine import ContactNotFound, upsert_crm
             crm = await upsert_crm(pool, uid, cid, data)
-            return _json_resp({'ok': True, 'crm': crm})
+            # Причина проигрыша — отдельным шагом ПОСЛЕ смены стадии: запрос
+            # требует stage='lost', иначе он молча не нашёл бы строку.
+            # Необязательна: отказ отвечать не должен мешать закрыть сделку.
+            reason_saved = False
+            if str(data.get('stage') or '') == 'lost' and str(data.get('reason') or '').strip():
+                from services import crm_loss_reasons as _loss
+                row_id = (crm or {}).get('id')
+                if row_id:
+                    reason_saved = await _loss.save(
+                        pool, uid, 'c', int(row_id), data.get('reason'))
+            return _json_resp({'ok': True, 'crm': crm, 'reason_saved': reason_saved})
         except ContactNotFound as nf:
             return _err(str(nf), 404)
         except ValueError as ve:
@@ -2072,6 +2082,32 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _bad
             log.exception("uch_crm_upsert uid=%s", uid)
             return _owner_reason.response(exc, fallback="Не удалось сохранить CRM")
+
+    async def uch_crm_lost_reason(request: web.Request) -> web.Response:
+        """Причина проигрыша по карточке воронки — вторым запросом.
+
+        Карточку уже перетащили в «Проиграно», вопрос появляется следом, и
+        отказ отвечать не должен её возвращать. Пишем только проигранной.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            cid = request.match_info['contact_id']
+            data = await request.json()
+            reason = str(data.get('reason') or '')
+        except Exception:
+            return _err("Неверный запрос", 400)
+        from services import crm_loss_reasons as _loss
+        if not _loss.normalize(reason):
+            return _err("Напишите причину или пропустите вопрос", 400)
+        try:
+            if not await _loss.save_for_contact(pool, uid, cid, reason):
+                return _err("Карточка не найдена или сделка не проиграна", 404)
+        except Exception:
+            log.exception("uch_crm_lost_reason uid=%s", uid)
+            return _err("Не удалось сохранить причину: попробуйте ещё раз", 500)
+        return _json_resp({'ok': True, 'reason': _loss.normalize(reason)})
 
     async def uch_crm_activity(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2898,6 +2934,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_get)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_upsert)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/activity", uch_crm_activity)
+    app.router.add_put("/api/miniapp/uch/contacts/{contact_id}/crm/lost_reason",
+                       uch_crm_lost_reason)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/reminder", uch_crm_reminder)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step/used", uch_crm_next_step_used)
