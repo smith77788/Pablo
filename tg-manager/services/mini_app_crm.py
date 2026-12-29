@@ -144,7 +144,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, int(uid), pid, username=nick or None,
                 display_name=name or None)
             if not cid:
-                return _err("Не удалось завести клиента: попробуйте ещё раз", 502)
+                # Не 502: фронт подменяет такой ответ на «Сервис временно
+                # недоступен», и владелец читает поломку одной кнопки как
+                # падение всего мини-аппа (tests/test_miniapp_no_gateway_status).
+                return _err("Не удалось завести клиента: попробуйте ещё раз", 409)
             return _json_resp({"ok": True, "contact_id": str(cid), "created": True})
         except Exception as exc:
             log.exception("inbox_make_contact uid=%s", uid)
