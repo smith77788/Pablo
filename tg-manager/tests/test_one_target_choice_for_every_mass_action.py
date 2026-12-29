@@ -177,6 +177,17 @@ def test_launches_without_a_choice_pass_untouched():
     assert status == 200 and seen == [{"account_ids": [5]}]
 
 
+def test_a_large_body_is_left_to_its_own_size_guard():
+    # Большое тело не читается здесь: его встречает предохранитель размера
+    # приложения с русским отказом (tests/test_miniapp_cloud_upload.py).
+    import inspect
+    from services import mini_app_targets
+
+    src = inspect.getsource(mini_app_targets.make_middleware)
+    assert src.index("MAX_SELECT_BODY") < src.index("await request.read()")
+    assert mini_app_targets.MAX_SELECT_BODY <= 256 * 1024
+
+
 def test_the_middleware_is_on_the_mini_app_and_the_count_route_exists():
     src = open("services/mini_app_api.py", encoding="utf-8").read()
     assert "_targets.make_middleware(pool, _err, _get_uid)" in src

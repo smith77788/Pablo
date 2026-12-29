@@ -11,6 +11,7 @@ import json
 from aiohttp import web
 
 SAMPLE = 5
+MAX_SELECT_BODY = 256 * 1024
 # Поле запуска → вид целей. Запуск, который читает account_ids или
 # channel_ids, получает общий выбор без единой правки в своём обработчике.
 SELECT_FIELDS = (("account_select", "account", "account_ids"),
@@ -32,6 +33,12 @@ def make_middleware(pool, error_response, get_uid):
     async def target_select_middleware(request: web.Request, handler):
         if request.method != "POST" or not request.path.startswith("/api/miniapp/") \
                 or request.content_type != "application/json":
+            return await handler(request)
+        # Тело читаем, только если оно небольшое и длина известна заранее:
+        # большое и потоковое тело встречает свой предохранитель размера
+        # (с русским отказом) раньше нас, а выбор целей — это сотня байт.
+        size = request.content_length
+        if size is None or size > MAX_SELECT_BODY:
             return await handler(request)
         raw = await request.read()
         if not any(f'"{key}"'.encode() in raw for key, _, _ in SELECT_FIELDS):
@@ -61,9 +68,11 @@ def make_middleware(pool, error_response, get_uid):
                 return error_response("В выборе нет ни одной цели", 400)
             body[field] = ids
             del body[key]
-        new = request.clone()
-        new._read_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        return await handler(new)
+        # Тело уже прочитано, поэтому clone() недоступен (aiohttp запрещает
+        # клонировать прочитанный запрос). Подменяем закешированные байты —
+        # request.json()/text()/read() обработчика берут их отсюда.
+        request._read_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        return await handler(request)
 
     return target_select_middleware
 
