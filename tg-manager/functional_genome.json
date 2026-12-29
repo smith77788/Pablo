@@ -3570,6 +3570,19 @@
    "title": "Имя, компания, @ник или сделка",
    "depth": 2
   },
+  "control:dkRemindAt": {
+   "kind": "control",
+   "where": "js:_dkRemindHtml",
+   "control": "input",
+   "depth": 5
+  },
+  "control:dkRemindText": {
+   "kind": "control",
+   "where": "js:_dkRemindHtml",
+   "control": "input:text",
+   "title": "О чём напомнить",
+   "depth": 5
+  },
   "control:dlF": {
    "kind": "control",
    "where": "js:openDocLab",
@@ -9033,8 +9046,6 @@
     "/api/miniapp/profile_setter/status",
     "/api/miniapp/promo",
     "/api/miniapp/proxies",
-    "/api/miniapp/ranking",
-    "/api/miniapp/ranking/search_events",
     "/api/miniapp/referral",
     "/api/miniapp/referral/detail",
     "/api/miniapp/self_promo",

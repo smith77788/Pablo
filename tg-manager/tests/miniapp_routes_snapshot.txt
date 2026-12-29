@@ -1662,6 +1662,7 @@ POST /api/miniapp/host_server/rental/{rental_id}/status
 POST /api/miniapp/import_sessions
 POST /api/miniapp/inbox/{peer_user_id}/ai-draft
 POST /api/miniapp/inbox/{peer_user_id}/ai-summary
+POST /api/miniapp/inbox/{peer_user_id}/contact
 POST /api/miniapp/inbox/{peer_user_id}/read
 POST /api/miniapp/inbox/{peer_user_id}/reply
 POST /api/miniapp/inbox/{peer_user_id}/telegram-compose
@@ -1856,6 +1857,7 @@ POST /api/miniapp/preset_library/clone
 POST /api/miniapp/profile_setter
 POST /api/miniapp/profile_setter/preview
 POST /api/miniapp/profile_setter/twofa
+POST /api/miniapp/promises/{promise_id}/defer
 POST /api/miniapp/promises/{promise_id}/status
 POST /api/miniapp/promo/order
 POST /api/miniapp/promo/order/{order_id}/boost
@@ -2104,6 +2106,7 @@ PUT /api/miniapp/content_mesh/target/{target_id}/toggle
 PUT /api/miniapp/content_mesh/{mesh_id}
 PUT /api/miniapp/content_mesh/{mesh_id}/toggle
 PUT /api/miniapp/crm/deal/{deal_id}
+PUT /api/miniapp/crm/deal/{deal_id}/reminder
 PUT /api/miniapp/crm/deal/{deal_id}/stage
 PUT /api/miniapp/ecosystem/{eco_id}
 PUT /api/miniapp/editorial/policy

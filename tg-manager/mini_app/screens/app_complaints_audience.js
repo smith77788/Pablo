@@ -1829,3 +1829,20 @@ async function openSwarm(keep) {
 
 // ── Presence Packs ──────────────────────────────────────────────
 async function openPresencePacksMore() { PP_OFFSET = PP_ROWS.length; await openPresencePacks(true); }
+
+// Диаграмма сегментов аудитории (вынесена из index.html: монолит только худеет).
+function renderAudSegChart(segments) {
+  const el = document.getElementById('audSegChart');
+  if (!segments.length) { el.innerHTML = '<div class="empty-inline">Нет данных</div>'; return; }
+  const maxCount = Math.max(...segments.map(s => s.count || 0), 1);
+  el.innerHTML = segments.slice(0, 8).map(s => {
+    const pct = ((s.count || 0) / maxCount * 100).toFixed(0);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0">
+      <span style="font-size:var(--fs-xs);color:var(--hint);min-width:70px;text-align:right">${esc(s.name)}</span>
+      <div style="flex:1;height:18px;background:var(--bg);border-radius:4px;overflow:hidden">
+        <div style="height:100%;width:${pct}%;background:${s.color || 'var(--accent)'};border-radius:4px;transition:width .5s"></div>
+      </div>
+      <span style="font-size:var(--fs-xs);font-weight:600;min-width:40px">${num(s.count || 0)}</span>
+    </div>`;
+  }).join('');
+}

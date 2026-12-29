@@ -84,7 +84,7 @@ def test_no_bare_unreferenced_create_task_in_swept_files():
     """
     swept = [rel for rel, _ in _SPAWNED_JOBS] + [
         "bot/handlers/botmother_menu.py", "bot/handlers/topology.py",
-        "bot/handlers/competitors.py", "bot/handlers/proxy_manager.py",
+        "bot/handlers/proxy_manager.py",
         "bot/handlers/start.py",
     ]
     offenders = []

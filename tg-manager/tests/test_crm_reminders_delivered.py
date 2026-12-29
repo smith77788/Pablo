@@ -41,7 +41,10 @@ class _Pool:
         self.executed = []
 
     async def fetch(self, q, *a):
-        return self.rows
+        # Обход забирает и напоминания по простым сделкам (crm_deals): пул,
+        # который на любой запрос отдаёт одни и те же строки карточек,
+        # отправил бы их дважды и проверял бы не то.
+        return [] if "crm_deals" in q else self.rows
 
     async def execute(self, q, *a):
         self.executed.append((q, a))
