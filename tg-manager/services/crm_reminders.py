@@ -112,17 +112,42 @@ def reminder_text(row) -> str:
     return "\n".join(lines)
 
 
-def _markup(contact_id: str):
+def _action_markup(kind: str, row_id: int, markup=None):
+    """Дописать к напоминанию кнопки «перенести» и «снять».
+
+    Без них сообщение только сообщает: закрыть напоминание можно было лишь в
+    мини-аппе, а пролистанное сообщение не повторится — срок наступает один
+    раз. Кнопки ничего не разрешают сами по себе: владелец проверяется
+    запросом в services/crm_reminder_actions.
+    """
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+        from services.crm_reminder_actions import button_rows
+        rows = [[InlineKeyboardButton(text=text, callback_data=data)
+                 for text, data in row]
+                for row in button_rows(kind, int(row_id))]
+        if not rows:
+            return markup
+        old = list(markup.inline_keyboard) if markup is not None else []
+        return InlineKeyboardMarkup(inline_keyboard=[*old, *rows])
+    except Exception:
+        log.debug("crm_reminders: кнопки действий недоступны", exc_info=True)
+        return markup
+
+
+def _markup(contact_id: str, row_id: int = 0):
     try:
         from config import MINI_APP_URL
         from services.lead_desk import _crm_reminder_markup
-        return _crm_reminder_markup(MINI_APP_URL, str(contact_id))
+        return _action_markup("c", row_id, _crm_reminder_markup(
+            MINI_APP_URL, str(contact_id)))
     except Exception:
         log.debug("crm_reminders: кнопка карточки недоступна", exc_info=True)
-        return None
+        return _action_markup("c", row_id)
 
 
-def _deal_markup():
+def _deal_markup(row_id: int = 0):
     """Кнопка «Доска сделок»: у простой сделки своей карточки клиента нет."""
     try:
         from aiogram.types import (
@@ -135,12 +160,13 @@ def _deal_markup():
         if not MINI_APP_URL:
             return None
         from services.app_links import app_route
-        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="💼 Доска сделок",
-            web_app=WebAppInfo(url=app_route(MINI_APP_URL, "deals")))]])
+        return _action_markup("d", row_id, InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(
+                text="💼 Доска сделок",
+                web_app=WebAppInfo(url=app_route(MINI_APP_URL, "deals")))]]))
     except Exception:
         log.debug("crm_reminders: кнопка доски недоступна", exc_info=True)
-        return None
+        return _action_markup("d", row_id)
 
 
 async def deliver_due(pool) -> int:
@@ -153,7 +179,7 @@ async def deliver_due(pool) -> int:
         row = dict(r)
         ok = await notify_outbox.enqueue(
             pool, int(row["owner_id"]), PREF, reminder_text(row),
-            _markup(str(row["contact_id"])))
+            _markup(str(row["contact_id"]), int(row["id"])))
         if ok:
             sent += 1
             continue
@@ -184,7 +210,7 @@ async def _deliver_due_deals(pool) -> int:
         row = dict(r)
         if await notify_outbox.enqueue(
                 pool, int(row["owner_id"]), PREF, deal_reminder_text(row),
-                _deal_markup()):
+                _deal_markup(int(row["id"]))):
             sent += 1
             continue
         try:
