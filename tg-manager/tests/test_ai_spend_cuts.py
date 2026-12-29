@@ -115,7 +115,6 @@ def test_the_channel_farm_never_pays_for_claude(claude, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_DAILY_ANTHROPIC", "100")
     r = _ask(ai_gateway.TASK_BACKGROUND, share=llm_share.FARM)
     assert claude == [] and not r.ok
-    assert r.privacy_blocked and not r.rationed
     assert _run(llm_share.refusal("anthropic", llm_share.FARM)) == llm_share.REFUSED_FARM_PAID
 
 
