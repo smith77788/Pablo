@@ -102,17 +102,19 @@ def test_исполнитель_сценариев_спрашивает_пояс
 
 
 def test_владельцу_честно_сказано_про_неизвестных():
-    html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
-    # Текст живёт в модуле: монолит index.html только худеет, и храповик
-    # tests/test_miniapp_layer_budget.py это стережёт.
+    html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
     assert "function funTimeNote()" in js
     assert "по языку клиента" in js, (
         "обещание «пишем по времени получателя» без оговорки — неправда")
-    # Обёртки в монолите быть не должно: tests/test_miniapp_inline_boundary.py
-    # запрещает НОВЫЕ функции в index.html, даже однострочные. Вызов идёт
-    # через проверку прямо на месте — модуль грузится позже монолита.
-    assert "(typeof funTimeNote==='function'?funTimeNote():'') + FUN_ROWS.map(" in html
+    # Вставляет подсказку САМ модуль: монолит index.html только худеет, и даже
+    # тернарник в двух местах выбивал его за потолок
+    # (tests/test_miniapp_layer_budget.py). Обе точки отрисовки воронок живут
+    # в этом же модуле, так что монолит трогать не пришлось вовсе.
+    assert "funTimeNote" not in html, "подсказка полезла в монолит"
+    assert js.count("    funTimePut();") == 2, (
+        "подсказка вставляется не на всех отрисовках списка воронок")
+    assert "function funTimePut()" in js and "insertAdjacentHTML('afterbegin'" in js
     assert "FUN_HOURS = fd.recipient_time||null" in js
     api = (ROOT / "services" / "mini_app_funnels.py").read_text("utf-8")
     assert '"recipient_time": hours' in api

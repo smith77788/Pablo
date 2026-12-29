@@ -14021,7 +14021,7 @@ let _chCardSeq = 0;
 const BCAST_PAGE = 30;
 let BCAST_ROWS = [], BCAST_TOTAL = 0, BCAST_COUNTS = {}, BCAST_FILTER = '', BCAST_LOADING = false;
 let PAY_ROWS = [], PAY_PAGE = null;   // история оплат: страницы и конверт
-let FUN_ROWS = [], FUN_PAGE = null, FUN_HOURS = null;   // воронки: страницы, конверт, охват по времени
+let FUN_ROWS = [], FUN_PAGE = null;   // воронки: страницы и конверт
 let ECO_ROWS = [], ECO_PAGE = null;   // экосистемы: страницы и конверт
 let EXP_ROWS = [], EXP_PAGE = null;   // эксперименты: страницы и конверт
 let SCH_ROWS = [], SCH_PAGE = null;   // расписание бота: страницы и конверт
@@ -14045,12 +14045,11 @@ function renderCmps(items) {
   }).join('');
 }
 
-
 function renderFuns() {
   const el = document.getElementById('funList');
   if (!el) return;
-  if (!FUN_ROWS.length) { el.innerHTML=(typeof funTimeNote==='function'?funTimeNote():'')+empty('🔄','Нет воронок'); return; }
-  el.innerHTML = (typeof funTimeNote==='function'?funTimeNote():'') + FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
+  if (!FUN_ROWS.length) { el.innerHTML=empty('🔄','Нет воронок'); return; }
+  el.innerHTML = FUN_ROWS.map(f=>`<div class="li tap" onclick="openFunnelDetail(${Number(f.id)},'${escJs(f.name||'Воронка')}')">
     <div class="ava ava-orange">🔄</div>
     <div class="li-body">
       <div class="li-name">${esc(f.name||'Воронка')}</div>
