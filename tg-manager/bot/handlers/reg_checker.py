@@ -37,18 +37,12 @@ import asyncpg
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (
-    CallbackQuery,
-    Message,
-    MessageOriginChannel,
-    MessageOriginChat,
-    MessageOriginHiddenUser,
-    MessageOriginUser,
-)
+from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import BmCb, RegCb
 from bot.states import RegCheckFSM
+from bot.utils.forward_entity import forward_entity
 from services import registration_checker as rc
 from services.logger import log_exc_swallow
 from bot.utils.op_helpers import safe_answer
@@ -610,63 +604,9 @@ async def fsm_reg_text(
 
 # ── Core logic ────────────────────────────────────────────────────────────────
 
-async def _handle_forwarded(
-    message: Message, state: FSMContext, pool: asyncpg.Pool
-) -> None:
-    origin = message.forward_origin
-    if origin is None:
-        return
-
-    entity_id: int | None = None
-    entity_type: str | None = None
-    name: str | None = None
-    username: str | None = None
-
-    if isinstance(origin, MessageOriginUser):
-        user = origin.sender_user
-        entity_id = user.id
-        entity_type = "bot" if user.is_bot else "user"
-        name = user.full_name or ""
-        username = user.username
-
-    elif isinstance(origin, MessageOriginChannel):
-        chat = origin.chat
-        entity_id = chat.id
-        entity_type = "channel"
-        name = chat.title or ""
-        username = chat.username
-
-    elif isinstance(origin, MessageOriginChat):
-        chat = origin.sender_chat
-        entity_id = chat.id
-        ctype = chat.type
-        if ctype == "supergroup":
-            entity_type = "supergroup"
-        elif ctype == "group":
-            entity_type = "group"
-        else:
-            entity_type = "channel"
-        name = chat.title or ""
-        username = getattr(chat, "username", None)
-
-    elif isinstance(origin, MessageOriginHiddenUser):
-        await message.answer(
-            f"🔒 <b>{html.escape(origin.sender_user_name or 'Скрытый пользователь')}</b>\n\n"
-            "Этот пользователь скрыл свой профиль — "
-            "Telegram не передаёт его ID в пересланных сообщениях.\n\n"
-            "Попробуй найти его по @username если знаешь его.",
-            parse_mode="HTML",
-            reply_markup=_waiting_kb(),
-        )
-        return
-
-    if entity_id is None or entity_type is None:
-        await message.answer(
-            "❓ Не удалось извлечь данные из пересланного сообщения.",
-            reply_markup=_waiting_kb(),
-        )
-        return
-
+async def show_entity(message: Message, pool: asyncpg.Pool, state: FSMContext, ent: dict) -> None:
+    """Дата создания по автору пересланного (forward_entity)."""
+    entity_id, entity_type, username = ent["id"], ent["type"], ent.get("username")
     # For channels/groups: prefer resolving by username for full info
     peer = username or rc.canonical_peer_id(entity_id)
     if isinstance(peer, int) and entity_type in ("channel", "supergroup", "group"):
@@ -681,9 +621,35 @@ async def _handle_forwarded(
             pass
 
     await _show_result(
-        message, pool, state, entity_id, entity_type, name, username,
+        message, pool, state, entity_id, entity_type, ent.get("name"), username,
         auto_resolve_peer=peer,
     )
+
+
+async def _handle_forwarded(
+    message: Message, state: FSMContext, pool: asyncpg.Pool
+) -> None:
+    origin = message.forward_origin
+    if origin is None:
+        return
+    ent = forward_entity(origin)
+    if ent and "hidden" in ent:
+        await message.answer(
+            f"🔒 <b>{html.escape(ent['hidden'])}</b>\n\n"
+            "Этот пользователь скрыл свой профиль — "
+            "Telegram не передаёт его ID в пересланных сообщениях.\n\n"
+            "Попробуй найти его по @username если знаешь его.",
+            parse_mode="HTML",
+            reply_markup=_waiting_kb(),
+        )
+        return
+    if not ent:
+        await message.answer(
+            "❓ Не удалось извлечь данные из пересланного сообщения.",
+            reply_markup=_waiting_kb(),
+        )
+        return
+    await show_entity(message, pool, state, ent)
 
 
 async def _handle_text_entity(
