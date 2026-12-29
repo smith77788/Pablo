@@ -127,6 +127,7 @@ async function openMoneyFunnel(days) {
       '</div>';
     }).join('');
     out += '</div>';
+    out += _mfJunkHtml(d.join_junk);
     out += '<div style="margin:8px 16px 20px;font-size:var(--fs-xs);color:var(--hint);line-height:1.45">' +
       'Событие засчитывается последней кампании, написавшей человеку не раньше чем за ' + num(d.window_days || 30) +
       ' дней до него. Лид — человек, который ответил. «Без рассылки» — подписки, ответы и покупки людей, которым кампании не писали.</div>';
@@ -195,4 +196,38 @@ function mfExportCsv() {
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   toast('⬇️ Таблица выгружена');
+}
+
+// Мусорные подписчики по ссылкам приглашения. Кампания, где восемь заявок из
+// десяти — накрутка, в счётчике подписчиков выглядит ЛУЧШЕ честной: мусора
+// всегда больше. Приметы — без аватара, свежий аккаунт, общая волна; мусором
+// считается только совпадение примет (services/junk_filter.py). Заявки мы не
+// отклоняем и не советуем отклонить: это решение владельца.
+function _mfJunkHtml(j) {
+  const rows = (j && j.campaigns) || [];
+  if (!rows.length) return '';
+  const min = Number((j && j.min_for_share) || 20);
+  let out = '<div class="sec-row"><div class="sec">Заявки по ссылкам</div></div>'
+    + '<div class="lst" style="margin:0 16px">';
+  out += rows.map(function (r) {
+    const sh = (r.share === null || r.share === undefined) ? null : Number(r.share);
+    // Доли нет вовсе, пока заявок мало: «100% мусора» из одной заявки — это
+    // не измерение, а повод закрыть работающую кампанию.
+    const val = sh === null
+      ? '<span style="color:var(--hint)">заявок мало</span>'
+      : '<b style="color:' + (sh >= 50 ? 'var(--red)' : sh >= 25 ? 'var(--orange,#f59e0b)' : 'var(--green)') + '">'
+        + sh + '% мусора</b>';
+    return '<div class="row" style="display:block">'
+      + '<div class="row-body"><div class="row-name">' + (r.named ? '🔗 ' : '')
+        + esc(r.link_name || '') + '</div><div class="row-val">' + val + '</div></div>'
+      + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">'
+        + 'заявок ' + num(r.total || 0) + ' · с приметами ' + num(r.junk || 0)
+        + (sh === null ? ' · доля считается от ' + num(min) : '') + '</div>'
+      + '</div>';
+  }).join('');
+  out += '</div><div style="margin:6px 16px 0;font-size:var(--fs-xs);color:var(--hint);line-height:1.45">'
+    + 'Приметы заявки: нет аватара, аккаунт свежий (оценка по номеру), пришёл в общей волне по той же '
+    + 'ссылке. Мусором считается только совпадение двух примет: свежий аккаунт без аватара бывает и у '
+    + 'настоящего покупателя. Заявки мы не отклоняем — решение за вами.</div>';
+  return out;
 }

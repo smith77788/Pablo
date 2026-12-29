@@ -92,7 +92,7 @@
   "screens/main_button.js": 1928,
   "screens/mimvox.js": 4978,
   "screens/module_panel.js": 4168,
-  "screens/money_funnel.js": 4271,
+  "screens/money_funnel.js": 4900,
   "screens/more_focus.js": 2174,
   "screens/mp_market.js": 19454,
   "screens/net_schemes.js": 3892,
@@ -144,5 +144,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1298176
+ "total": 1298816
 }
