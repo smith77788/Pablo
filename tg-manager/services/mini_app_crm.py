@@ -232,8 +232,10 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 from services import junk_filter as _jf
                 out["join_junk"] = await _jf.by_campaign(pool, uid, days)
-            except Exception:
-                log.exception("money_funnel join_junk uid=%s", uid)
+            except Exception as junk_exc:
+                # Причину называем здесь же: дальше owner_reason разбирает
+                # ошибку ВОРОНКИ, а эта к ней отношения не имеет.
+                log.exception("money_funnel join_junk uid=%s: %s", uid, junk_exc)
             return _json_resp(out)
         except Exception as exc:
             log.exception("money_funnel uid=%s", uid)
