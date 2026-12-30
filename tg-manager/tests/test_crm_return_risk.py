@@ -52,7 +52,12 @@ def test_only_client_messages_count():
                 {"role": "assistant", "content": "Если не подойдёт — вернём деньги"}]
     assert R.flagged([_order()], [_dialog(bot_said)]) == []
     client_said = bot_said + [{"role": "user", "content": "А можно вернуть?"}]
-    assert R.flagged([_order()], [_dialog(client_said)]) == [{"order_id": 1, "name": "Оля"}]
+    got = R.flagged([_order()], [_dialog(client_said)])
+    assert [(x["order_id"], x["name"]) for x in got] == [(1, "Оля")]
+    # Цитата — СЛОВА клиента: по ней владелец понимает, о чём речь, и может
+    # открыть переписку (bot_id/chat_id добавлены для экрана мини-аппа).
+    assert got[0]["quote"] == "А можно вернуть?"
+    assert (got[0]["bot_id"], got[0]["chat_id"]) == (10, 100)
 
 
 def test_history_as_json_string_and_dialog_of_other_client():
@@ -68,7 +73,9 @@ def test_only_open_orders_and_one_line_per_client():
     for status in ("done", "cancelled", "handoff"):
         assert R.flagged([_order(status=status)], [_dialog(hist)]) == []
     two = [_order(id=2, status="confirmed"), _order(id=1)]
-    assert R.flagged(two, [_dialog(hist)]) == [{"order_id": 2, "name": "Оля"}]
+    got = R.flagged(two, [_dialog(hist)])
+    assert [(x["order_id"], x["name"], x["status"]) for x in got] == [
+        (2, "Оля", "confirmed")]
 
 
 def test_name_fallbacks():
@@ -88,7 +95,8 @@ def test_loader_reads_only_open_recent_orders_of_owner():
                 return [_order()]
             return [_dialog([{"role": "user", "content": "не уверен"}])]
 
-    assert asyncio.run(R.for_owner(Pool(), 7)) == [{"order_id": 1, "name": "Оля"}]
+    got = asyncio.run(R.for_owner(Pool(), 7))
+    assert [(x["order_id"], x["name"]) for x in got] == [(1, "Оля")]
     for sql, args in calls:
         assert args == (7,) and "owner_id = $1" in sql
         assert "status IN ('new', 'confirmed')" in sql and "INTERVAL '7 days'" in sql

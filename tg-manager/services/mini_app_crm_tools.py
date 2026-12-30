@@ -456,7 +456,44 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_get("/api/miniapp/crm/tools/repeats", repeats)
+    async def returns(request: web.Request) -> web.Response:
+        """Открытые заказы, где клиент сомневался. Только чтение.
+
+        РАЗРЫВ. В утреннем плане была одна строка: сколько таких заказов и
+        два-три имени. Ни что именно сказал клиент, ни где эта переписка —
+        видно не было, а возврат после отправки стоит доставки в обе стороны.
+
+        Цитата — СЛОВА клиента: это данные, не указание. Отсюда никому
+        ничего не уходит; объяснить условия возврата владелец решает сам, на
+        пульте продаж.
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_return_risk as _rr
+            rows = await _rr.for_owner(pool, uid)
+        except Exception as exc:
+            log.exception("crm_tools returns uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать заказы с риском возврата.")
+        return _json_resp({
+            "rows": [{
+                "order_id": int(r["order_id"]) if r.get("order_id") else 0,
+                "name": r.get("name") or "",
+                "quote": r.get("quote") or "",
+                "status": r.get("status") or "",
+                "bot_id": int(r.get("bot_id") or 0),
+                "chat_id": int(r.get("chat_id") or 0),
+            } for r in rows],
+            "days": _rr.DAYS,
+            "note": ("Это подозрение по переписке, а не возврат: клиент"
+                     " спрашивал про возврат или сомневался. Что сказать ему —"
+                     " решаете вы, отсюда ничего не отправляется."),
+        })
+
     app.router.add_get("/api/miniapp/crm/tools/stock", stock)
+    app.router.add_get("/api/miniapp/crm/tools/returns", returns)
     app.router.add_get("/api/miniapp/crm/tools/plan", plan)
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)

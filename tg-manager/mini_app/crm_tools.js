@@ -133,6 +133,27 @@ async function stock() {
   s.body.innerHTML = h + text(d.note || '');
 }
 
+// Заказы, где клиент сомневался. В утреннем плане была одна строка: число и
+// два-три имени. Цитата — СЛОВА клиента, в разметку только через esc().
+async function returns() {
+  const d = await load('/api/miniapp/crm/tools/returns');
+  if (!d) return;
+  const s = sheet('↩️ Могут вернуть');
+  const rows = d.rows || [];
+  if (!rows.length) {
+    s.body.innerHTML = text('За ' + num(d.days || 7) + ' дней таких заказов нет: '
+      + 'ни в одной переписке по открытым заказам клиент не спрашивал про возврат '
+      + 'и не сомневался.');
+    return;
+  }
+  s.body.innerHTML = rows.map(r => '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + esc(r.name)
+      + (r.order_id ? ' · заказ №' + num(r.order_id) : '') + '</div>'
+      + (r.quote ? '<div class="row-val">«' + esc(r.quote) + '»</div>' : '')
+      + '</div></div>').join('')
+    + text(d.note || '');
+}
+
 async function passport() {
   const s = await showText('📊 Паспорт бизнеса', '/api/miniapp/crm/tools/passport',
     d => d.has_file ? button('_ctpf', '⬇️ Помесячная выручка (CSV)', true) : '');
@@ -226,7 +247,7 @@ export async function openCrmTools() {
   const d = await load('/api/miniapp/crm/tools');
   if (!d) return;
   const s = sheet('🧰 Сводка, файлы, QR и сайт');
-  const items = [['plan', '🌅 План на сегодня'], ['repeats', '🛠 Что повторяется в жалобах'], ['stock', '📦 Что скоро закончится'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
+  const items = [['plan', '🌅 План на сегодня'], ['repeats', '🛠 Что повторяется в жалобах'], ['stock', '📦 Что скоро закончится'], ['returns', '↩️ Могут вернуть'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
     ['passport', '📊 Паспорт бизнеса за год'], ['export', '🗂 Все данные CRM (архив)'],
     ['qr', '🧾 QR для кассы'], ['site', '🌐 Сайт из CRM'], ['toggles', '🔔 Что присылать в бот']];
   s.body.innerHTML = items.map(([k, l]) => '<button type="button" class="btn btn-s _cti" data-k="' + k
@@ -237,6 +258,7 @@ export async function openCrmTools() {
       if (k === 'plan') return todayPlan();
       if (k === 'repeats') return repeats();
       if (k === 'stock') return stock();
+      if (k === 'returns') return returns();
       if (k === 'weekly') return weekly();
       if (k === 'book') return book(d.months);
       if (k === 'passport') return passport();

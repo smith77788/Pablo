@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 OPEN = ("new", "confirmed")
 DAYS = 7
 MAX_ORDERS = 200
+QUOTE_MAX = 200
 
 # Сомнение или вопрос о возврате/обмене. Русский, немного украинского и
 # английского. Текст заранее в нижнем регистре и с «ё» → «е».
@@ -78,22 +79,41 @@ def _name(order: dict) -> str:
     return f"@{user}" if user else "без имени"
 
 
+def _doubt_quote(history) -> str:
+    """Первая реплика клиента с сомнением, его СЛОВАМИ. ЧИСТАЯ.
+
+    Это цитата клиента, а не указание боту: наружу она идёт как данные и на
+    экране экранируется. Длинную режем — в карточке нужна суть, а не
+    переписка.
+    """
+    for m in _history(history):
+        if isinstance(m, dict) and m.get("role") == "user" and doubts(m.get("content")):
+            return str(m.get("content") or "").strip()[:QUOTE_MAX]
+    return ""
+
+
 def flagged(orders: list[dict], dialogs: list[dict]) -> list[dict]:
-    """Открытые заказы, где клиент сомневался: [{order_id, name}], по одному
-    на клиента (самый свежий заказ первым из списка). ЧИСТАЯ."""
+    """Открытые заказы, где клиент сомневался: [{order_id, name, quote,
+    bot_id, chat_id}], по одному на клиента (самый свежий заказ первым из
+    списка). ЧИСТАЯ.
+
+    Цитата и адрес диалога добавлены для экрана мини-аппа: в утреннем плане
+    было только число и несколько имён, и открыть переписку было неоткуда.
+    """
     client_said = {}
     for d in dialogs:
         key = (d.get("bot_id"), d.get("customer_chat_id"))
-        client_said[key] = any(
-            isinstance(m, dict) and m.get("role") == "user" and doubts(m.get("content"))
-            for m in _history(d.get("history")))
+        client_said[key] = _doubt_quote(d.get("history"))
     out, seen = [], set()
     for o in orders:
         key = (o.get("bot_id"), o.get("customer_chat_id"))
         if o.get("status") not in OPEN or key in seen or not client_said.get(key):
             continue
         seen.add(key)
-        out.append({"order_id": o.get("id"), "name": _name(o)})
+        out.append({"order_id": o.get("id"), "name": _name(o),
+                    "quote": client_said[key],
+                    "bot_id": o.get("bot_id"), "chat_id": o.get("customer_chat_id"),
+                    "status": o.get("status")})
     return out
 
 
