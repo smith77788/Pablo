@@ -58,7 +58,7 @@ class AuthKeyDuplicatedError(Exception):
 
 
 class GetUsersRequest:
-    pass
+    """Запрос get_me: по имени класса общее подключение решает, чтение это или запись."""
 
 
 class _Me:
@@ -78,7 +78,7 @@ class _VLoop(asyncio.SelectorEventLoop):
         super().__init__()
         self.vt = 1000.0
 
-    def time(self) -> float:  # noqa: D401 - интерфейс цикла
+    def time(self) -> float:
         return self.vt
 
 
@@ -102,7 +102,7 @@ class _Clock:
 class Gate:
     kind: str            # connect | close | req | cmd
     who: str             # кто ждёт (имя задачи)
-    client: "FakeClient | None"
+    client: FakeClient | None
     fut: asyncio.Future
     outcomes: tuple
 
@@ -112,7 +112,7 @@ class Gate:
 
 
 class _Sender:
-    def __init__(self, client: "FakeClient") -> None:
+    def __init__(self, client: FakeClient) -> None:
         self._client = client
 
     async def _disconnect(self, error=None):
@@ -122,7 +122,7 @@ class _Sender:
 class FakeClient:
     """Telegram-клиент с поведением Telethon там, где на нём держится мьютекс."""
 
-    def __init__(self, world: "World") -> None:
+    def __init__(self, world: World) -> None:
         self.w = world
         self.n = next(world.client_no)
         self._user_connected = False
@@ -182,10 +182,10 @@ class FakeClient:
         return await self._call(self._sender, GetUsersRequest())
 
     def add_event_handler(self, *a, **k):
-        pass
+        return None   # обработчики событий модели не нужны
 
     def remove_event_handler(self, *a, **k):
-        pass
+        return None
 
     def drop(self) -> None:
         """Сеть оборвалась, автопереподключение Telethon не удалось."""
@@ -243,7 +243,7 @@ class World:
         return g.fut
 
     # ── цикл событий ────────────────────────────────────────────────────────
-    def _next_timer(self) -> "float | None":
+    def _next_timer(self) -> float | None:
         whens = [h.when() for h in self.loop._scheduled if not h.cancelled()]
         return min(whens) if whens else None
 
@@ -284,8 +284,7 @@ class World:
                     continue
                 try:
                     await asyncio.wait_for(h.get_me(), timeout=CALL_TIMEOUT_S)
-                except (ConnectionError, OSError, asyncio.TimeoutError,
-                        AuthKeyDuplicatedError):
+                except (TimeoutError, ConnectionError, OSError, AuthKeyDuplicatedError):
                     pass
         finally:
             await am.safe_disconnect(h)
@@ -372,7 +371,7 @@ class World:
         from services import shared_sessions as ss
         canon: dict[int, int] = {}
 
-        def cid(c) -> "int | None":
+        def cid(c) -> int | None:
             if c is None:
                 return None
             return canon.setdefault(id(c), len(canon))
@@ -560,7 +559,7 @@ def run(cfg: Config, path: tuple, *, drain: bool = True) -> Outcome:
 class Report:
     states: int
     paths: int
-    counterexample: "tuple | None" = None
+    counterexample: tuple | None = None
     violations: list = field(default_factory=list)
 
 
@@ -603,7 +602,7 @@ if __name__ == "__main__":  # pragma: no cover - ручной глубокий �
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    import tests.conftest as _ct  # noqa: F401 - заглушки telethon
+    import tests.conftest as _ct
     _ct._install_telethon_stubs()
     ap = argparse.ArgumentParser()
     ap.add_argument("--depth", type=int, default=10)

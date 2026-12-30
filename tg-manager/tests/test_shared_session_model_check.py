@@ -17,8 +17,8 @@ Telethon снимает `is_connected()` в НАЧАЛЕ отключения, �
 from __future__ import annotations
 
 import pytest
-
 from services import account_manager as am
+
 from tests import session_model as m
 
 
