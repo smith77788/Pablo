@@ -10467,7 +10467,8 @@
     "/api/miniapp/sales/ai-usage",
     "/api/miniapp/sales/home",
     "/api/miniapp/sales/persona",
-    "/api/miniapp/sales/personas"
+    "/api/miniapp/sales/personas",
+    "/api/miniapp/sales/shops"
    ]
   },
   "tile:Модель поведения": {

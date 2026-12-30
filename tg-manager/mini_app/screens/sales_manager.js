@@ -2263,10 +2263,14 @@ async function spHome(arg) {
   const body = document.getElementById('s-sales-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, bots] = await Promise.all([
+    const [d, bots, shops] = await Promise.all([
       api('/api/miniapp/sales/home'),
       api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
+      // Магазины до сих пор жили только в боте: витрина есть, а ссылки на неё
+      // в приложении не было. Сбой списка магазинов не роняет весь экран.
+      api('/api/miniapp/sales/shops').catch(() => null),
     ]);
+    window._spShops = shops;
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
     if (!(d.personas || []).length) {
@@ -2334,6 +2338,7 @@ async function spHome(arg) {
         (o.total_cents ? ' · ' + money(o.total_cents, o.currency) : '') +
         (o.bot ? ' · @' + esc(o.bot) : '') + '</div></div><span class="chev">›</span></div>').join('');
     }
+    h += spShopsHtml(window._spShops);
     h += '<div class="sec">Менеджеры</div>' + d.personas.map(p =>
       '<div class="row tap" onclick="openPersonaEditor(' + p.id + ')"><div class="row-ico">' +
       esc(p.avatar_emoji || '🧑‍💼') + '</div><div class="row-body"><div class="row-name">' + esc(p.name) +
@@ -2357,6 +2362,46 @@ async function spHome(arg) {
   }
 }
 
+// ── Магазины владельца (services/sales_shop.py) ───────────────────────────────
+// Состояние канала приходит с сервера: экран ничего не решает сам, поэтому
+// «канал не подтверждён» на витрине и здесь всегда одно и то же.
+function spShopsHtml(data) {
+  if (data === null) return '<div class="sec">Магазины</div>' + '<div class="row"><div class="row-body">'
+    + '<div class="row-val">Список магазинов не прочитался. Откройте экран заново.</div></div></div>';
+  const rows = (data && data.shops) || [];
+  if (!rows.length) return '';
+  return '<div class="sec">Магазины</div>' + rows.map(sh =>
+    '<div class="row"><div class="row-ico">🛍</div><div class="row-body">'
+    + '<div class="row-name">' + esc(sh.title) + '</div>'
+    + '<div class="row-val">товаров: ' + num(sh.goods) + ' · заказов: ' + num(sh.orders)
+    + ' · открытий: ' + num(sh.opens) + '</div>'
+    + '<div class="row-val">' + (sh.channel
+        ? ('@' + esc(sh.channel) + ' · ' + (sh.channel_ok
+            ? '<span style="color:var(--green)">канал подтверждён</span>'
+            : '<span style="color:var(--red)">канал не подтверждён: покупатель видит предупреждение</span>'))
+        : 'канал не указан') + '</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'
+    + '<a class="btn btn-s" style="flex:1 1 45%;text-align:center" href="' + esc(sh.link)
+    + '" target="_blank" rel="noopener">🛒 Открыть витрину</a>'
+    + (sh.channel && !sh.channel_ok
+        ? UI.button('🔄 Проверить канал', 'spShopRecheck', sh.persona_id) : '')
+    + '</div></div></div>').join('');
+}
+async function spShopRecheck(personaId) {
+  try {
+    const r = await api('/api/miniapp/sales/shop/' + Number(personaId) + '/recheck',
+                        {method: 'POST'});
+    const parts = [];
+    if (r.added) parts.push('добавлено: ' + r.added);
+    if (r.repriced) parts.push('цены: ' + r.repriced);
+    if (r.hidden) parts.push('снято: ' + r.hidden);
+    if (r.shown) parts.push('вернулось: ' + r.shown);
+    toast(r.channel_ok
+      ? ('✅ Канал подтверждён' + (parts.length ? ' · ' + parts.join(', ') : ''))
+      : ('🔎 Ссылки на магазин в канале пока нет' + (parts.length ? ' · ' + parts.join(', ') : '')));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Канал не прочитался')); }
+  spHome();
+}
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
 // 0 — имя и бот; 1 — о бизнесе своими словами; 2 — прайс списком; 3 — доставка
 // и оплата; 4 — кто принимает заказы; 5 — проверка и включение. Каждый шаг

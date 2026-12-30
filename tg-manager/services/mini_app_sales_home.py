@@ -148,9 +148,83 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as e:
             return _err(str(e), 400)
 
+    async def shops(request):
+        """Магазины владельца: ссылка, состояние канала, товары и заказы.
+
+        Магазин (`/shop` в боте) до сих пор жил ТОЛЬКО в боте: главный экран
+        продаж знал о нём одно булево поле `shop` у продавца и не показывал ни
+        ссылки, ни состояния. Владелец, который ведёт продажи в мини-аппе, не
+        мог ни открыть свою витрину, ни узнать, почему она пишет покупателю
+        «канал не подтверждён».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_shop as _shop
+        try:
+            rows = await _shop.of_owner(pool, uid)
+        except Exception as exc:
+            log.exception("sales shops owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать магазины.")
+        return _json_resp({"shops": [{
+            "persona_id": int(r["persona_id"]),
+            "title": r.get("title") or "Магазин",
+            "channel": r.get("channel") or "",
+            "channel_ok": bool(r.get("channel_ok")),
+            "link": _shop.link(r["token"]),
+            "goods": int(r.get("goods") or 0),
+            "orders": int(r.get("orders") or 0),
+            "opens": int(r.get("opens") or 0),
+        } for r in rows]})
+
+    async def shop_recheck(request):
+        """Прочитать канал магазина сейчас, не дожидаясь обхода.
+
+        Подтверждение канала и подхват новых товаров случались только в обходе
+        раз в несколько часов: владелец ставил ссылку в канал и всё это время
+        видел предупреждение. Правило проверки — то же самое
+        (`sales_shop.recheck`), владелец лишь выбирает время.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            persona_id = int(request.match_info["persona_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор магазина", 400)
+        from services import sales_shop as _shop
+        from services import sales_source as _src
+        shop = await _shop.of_persona(pool, persona_id)
+        if not shop or int(shop.get("owner_id") or 0) != int(uid):
+            return _err("Магазин не найден", 404)
+        try:
+            done = await _shop.recheck(pool, shop)
+        except _src.SourceError as exc:
+            # Причина от самого Telegram («канал закрыт», «нет постов») — это
+            # не сбой сервера: владелец должен прочитать её словами.
+            return _err(str(exc) or "Канал не прочитался", 409)
+        except Exception as exc:
+            log.exception("sales shop recheck owner=%s persona=%s", uid, persona_id)
+            return _owner_reason.response(
+                exc, fallback="Канал не прочитался, попробуйте позже.")
+        return _json_resp({
+            "ok": True,
+            "channel_ok": bool(done.get("channel_ok")),
+            "verified": bool(done.get("verified")),
+            # Ключи — те же, что считает сам обход (`plan_sync`): добавлено,
+            # цена поправлена, снято с продажи, возвращено в продажу.
+            "added": int(done.get("add") or 0),
+            "repriced": int(done.get("price") or 0),
+            "hidden": int(done.get("hide") or 0),
+            "shown": int(done.get("show") or 0),
+        })
+
     app.router.add_get("/api/miniapp/sales/market", market)
     app.router.add_post("/api/miniapp/sales/market", market_set)
     app.router.add_get("/api/miniapp/sales/home", home)
+    app.router.add_get("/api/miniapp/sales/shops", shops)
+    app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)
     app.router.add_post("/api/miniapp/sales/team/invite", team_invite)
     app.router.add_delete("/api/miniapp/sales/team/{member}", team_remove)
