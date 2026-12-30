@@ -9,7 +9,12 @@ import {serveSyntheticMiniApp} from './_synthetic_miniapp.mjs';
 // Actual full/lazy assets, synthetic GET responses only. No webhook sends.
 const folder=mkdtempSync(join(tmpdir(),'infr-integrations-read-'));
 const endpoint=id=>({id,kind:'http',name:'Fixture '+id,url:'https://fixture.invalid/'+id,is_active:true,events:[],consecutive_failures:0});
-const webhook=id=>({ok:true,endpoint:endpoint(id),deliveries:[],total:0,failed:0});
+const webhook=(id,only)=>{
+ const all=id===2?['failed','skipped','delivered','pending'].map((status,i)=>({
+  id:200+i,summary:'fixture-delivery-'+status,status,attempts:1,created_at:'2026-12-30T00:00:00Z'
+ })):[];const failed=all.filter(it=>['failed','skipped'].includes(it.status));
+ return {ok:true,endpoint:endpoint(id),deliveries:only?failed:all,total:all.length,failed:failed.length};
+};
 let browser;
 try {
  for (const mode of ['full','lazy']) execFileSync(process.env.PYTHON||'python3',['-c',
@@ -33,10 +38,10 @@ try {
    return r.fulfill({json:{endpoint:bridgeEndpoint,protocol_version:'2025-06-18'}});
   });
   await page.route('**/api/miniapp/webhooks/*/deliveries*',async r=>{
-   assert.equal(r.request().method(),'GET');const id=Number(new URL(r.request().url()).pathname.split('/')[4]);reads.push('webhook'+id);
+   assert.equal(r.request().method(),'GET');const u=new URL(r.request().url()),id=Number(u.pathname.split('/')[4]),only=u.searchParams.get('failed')==='1';reads.push('webhook'+id+u.search);
    if(failWebhook)return r.fulfill({status:503,json:{error:'synthetic unavailable'}});
    if(holdWebhook){holdWebhook=false;await new Promise(resolve=>{releaseWebhook=resolve});}
-   return r.fulfill({json:webhook(id)});
+   return r.fulfill({json:webhook(id,only)});
   });
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>{
@@ -79,8 +84,26 @@ try {
   await page.evaluate(()=>window.__oldWebhook);
   assert.match(await page.locator('#s-ig-wh-body').innerText(),/Fixture 2/);
   assert.doesNotMatch(await page.locator('#s-ig-wh-body').innerText(),/Fixture 1/);
+  // Реальные строки: переключения фильтра, сброс при смене ID и только GET.
+  const filter=page.locator('#s-ig-wh-body [aria-pressed]');
+  assert.equal(await filter.getAttribute('aria-pressed'),'false');
+  assert.equal(reads.at(-1),'webhook2');
+  for(const status of ['failed','skipped','delivered','pending'])
+   await page.getByText('fixture-delivery-'+status,{exact:true}).waitFor();
+  await filter.click();await page.locator('#s-ig-wh-body [aria-pressed="true"]').waitFor();
+  assert.equal(reads.at(-1),'webhook2?failed=1');
+  for(const status of ['failed','skipped'])await page.getByText('fixture-delivery-'+status,{exact:true}).waitFor();
+  for(const status of ['delivered','pending'])assert.equal(await page.getByText('fixture-delivery-'+status,{exact:true}).count(),0);
+  await page.getByRole('button',{name:'Повторить сбои из списка'}).waitFor();
+  await filter.click();await page.locator('#s-ig-wh-body [aria-pressed="false"]').waitFor();
+  assert.equal(reads.at(-1),'webhook2');
+  await page.getByText('fixture-delivery-delivered',{exact:true}).waitFor();
+  await filter.click();await page.locator('#s-ig-wh-body [aria-pressed="true"]').waitFor();
+  await page.evaluate(()=>openWebhook(1));await page.getByText('Доставок пока не было',{exact:false}).waitFor();
+  assert.equal(await page.locator('#s-ig-wh-body [aria-pressed]').getAttribute('aria-pressed'),'false');
+  assert.equal(reads.at(-1),'webhook1');
   assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
-  console.log(JSON.stringify({mode,width,reads:reads.length,staleBridge:true,staleWebhook:true,zeroWrites:true}));
+  console.log(JSON.stringify({mode,width,reads:reads.length,staleBridge:true,staleWebhook:true,readFilter:true,zeroWrites:true}));
   await browser.close();browser=null;
  }
 }finally{await browser?.close();rmSync(folder,{recursive:true,force:true});}

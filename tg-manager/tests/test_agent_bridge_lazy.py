@@ -14,7 +14,7 @@ def test_agent_bridge_open_is_deferred():
     html = mm.minify_html(read("index.html"))
     page = lz.split_page(html, read,
                          lambda text, _label: mm.strip_js(text), boot=lz.read_boot(str(root)))
-    for name in ("openAgentBridge", "openWebhook"):
+    for name in ("openAgentBridge", "openWebhook", "_igRenderWebhook"):
         assert name not in page.kept, page.kept.get(name)
         assert any(name in chunk.names for chunk in page.chunks)
     assert "/api/miniapp/agent-bridge/config" not in page.html
@@ -50,4 +50,4 @@ def test_integrations_read_paths_full_and_lazy_mobile():
     assert {(r["mode"], r["width"]) for r in receipts} == {
         (mode, width) for mode in ("lazy", "full") for width in (320, 390)
     }
-    assert all(r["staleBridge"] and r["staleWebhook"] and r["zeroWrites"] for r in receipts)
+    assert all(r["staleBridge"] and r["staleWebhook"] and r["readFilter"] and r["zeroWrites"] for r in receipts)
