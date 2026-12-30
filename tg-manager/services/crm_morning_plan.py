@@ -22,6 +22,8 @@ import logging
 
 log = logging.getLogger(__name__)
 
+from services.unpaid_invoices import OLD_DAYS as UNPAID_OLD_DAYS
+
 SWEEP_EVERY_S = 600.0
 HOUR_FROM, HOUR_TO = 9, 12
 PREF = "lead_reminder"
@@ -44,6 +46,15 @@ WITH due AS (
                     UNION
                     SELECT DISTINCT owner_id FROM bot_sales_orders
                      WHERE created_at > NOW() - INTERVAL '22 days'
+                    UNION
+                    -- Забытый счёт — ровно тот случай, когда другой работы у
+                    -- владельца может не быть вовсе: заказ старше 22 дней, и
+                    -- без этой ветки план про него молчал бы навсегда. Условие
+                    -- то же, что в services/unpaid_invoices.
+                    SELECT DISTINCT owner_id FROM bot_sales_orders
+                     WHERE invoice_sent_at IS NOT NULL AND paid_at IS NULL
+                       AND status <> 'cancelled'
+                       AND invoice_sent_at > NOW() - INTERVAL '{UNPAID_OLD_DAYS} days'
                     UNION
                     SELECT DISTINCT owner_id FROM crm_aftercare_marks
                      WHERE kind = 'unhappy' AND created_at > NOW() - INTERVAL '1 day') x
@@ -182,6 +193,15 @@ async def gather(pool, owner_id: int) -> dict:
         out["wait_price"] = (len(wp), [crm_wait_price.label(x) for x in wp[:NAMES]])
     except Exception:
         log.debug("crm_morning_plan: цена ожидания недоступна", exc_info=True)
+    # Счета без оплаты (services/unpaid_invoices): деньги уже обещаны и ещё не
+    # пришли — дороже этого в плане нет ничего. Суммы ПО ВАЛЮТАМ.
+    try:
+        from services import unpaid_invoices as _ui
+        got = await _ui.waiting(pool, owner_id)
+        if got:
+            out["unpaid"] = got
+    except Exception:
+        log.debug("crm_morning_plan: счета без оплаты недоступны", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -204,6 +224,18 @@ def plan_text(data: dict) -> str | None:
     открытые заказы с риском возврата (успокоить насчёт возврата до отправки),
     остывающие сделки (самые крупные первыми)."""
     rows = []
+    # Счёт без оплаты — деньги, которые уже обещаны и ещё не пришли, поэтому
+    # строка идёт первой. Дату ставим ТОЛЬКО когда она есть: «самый старый с —»
+    # хуже, чем строка без даты.
+    unpaid = data.get("unpaid") or None
+    if unpaid and int(unpaid.get("count") or 0):
+        from services import unpaid_invoices as _ui
+        money = _ui.money_text(unpaid.get("money"))
+        old_at = unpaid.get("oldest")
+        rows.append("💳 Счета без оплаты — " + str(int(unpaid["count"]))
+                    + (f" на {html.escape(money)}" if money else "")
+                    + (f"; самый старый с {old_at:%d.%m}"
+                       if hasattr(old_at, "strftime") else ""))
     spec = (("ours", "🔴 Наши обещания, срок прошёл"),
             ("unhappy", "😟 Недовольны после покупки"),
             ("waiting", "💬 Ждут вашего ответа"),
@@ -246,6 +278,12 @@ def plan_door(data: dict) -> tuple[str, str]:
     theirs = (data.get("theirs") or (0, []))[0]
     if ours or theirs:
         return "🤝 Открыть обещания", "#promises"
+    # Неоплаченный счёт чинят в «Менеджере продаж»: там у заказа и напоминание
+    # об оплате, и переписка с покупателем. Дверь ведёт в раздел «Продажи», где
+    # этот экран и стоит: отдельного маршрута к нему из бота нет, и обещать
+    # его мы не вправе.
+    if int((data.get("unpaid") or {}).get("count") or 0):
+        return "💳 Открыть продажи", "#section:sales"
     groups = data.get("wish_groups") or []
     if any(int(g.get("waiting") or 0) for g in groups):
         return "🧾 Кому сообщить о товаре", "#wishes:waiting"

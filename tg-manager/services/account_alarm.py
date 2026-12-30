@@ -209,16 +209,26 @@ def password_events(acc: dict, pw: dict | None, *, settings_email: str | None = 
     return out
 
 
-def _when(ts: int) -> str:
+def _when(ts: int, zone=None) -> str:
+    """Час события в поясе владельца; без пояса — UTC с пометкой (owner_time).
+
+    Тревогу «код входа пришёл в 03:12» владелец сверяет со своей ночью, а не с
+    UTC: в чужих часах безобидный вечерний вход выглядит ночным взломом.
+    """
     if not ts:
         return "время неизвестно"
     try:
-        return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+        at = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+        if zone is None:
+            return at.strftime("%d.%m.%Y %H:%M UTC")
+        from services import owner_time as _ot
+        return _ot.fmt_local(at, zone) + " " + _ot.zone_hint(zone)
     except (TypeError, ValueError, OverflowError, OSError):
         return "время неизвестно"
 
 
-def build_alert(label: str, ev: dict, *, twofa_on: bool | None, declined: bool = False) -> str:
+def build_alert(label: str, ev: dict, *, twofa_on: bool | None,
+                declined: bool = False, zone=None) -> str:
     """Тревога владельцу по одному событию: что случилось и что делать."""
     k = ev["kind"]
     name = html.escape(label)
@@ -227,7 +237,7 @@ def build_alert(label: str, ev: dict, *, twofa_on: bool | None, declined: bool =
     if k == KIND_LOGIN_ATTEMPT:
         lines = ["⚠️ <b>Кто-то пытался войти в аккаунт</b>", "",
                  f"Аккаунт: <b>{name}</b>",
-                 f"Telegram прислал код входа {_when(ev.get('at', 0))}, но новый вход "
+                 f"Telegram прислал код входа {_when(ev.get('at', 0), zone)}, но новый вход "
                  "не появился. Если входили не вы — кто-то знает номер и пробует "
                  "забрать аккаунт.", ""]
         if twofa_on is True:
@@ -240,21 +250,21 @@ def build_alert(label: str, ev: dict, *, twofa_on: bool | None, declined: bool =
         return "\n".join([
             "🚨 <b>Вход на my.telegram.org</b>", "",
             f"Аккаунт: <b>{name}</b>",
-            f"Telegram прислал код для my.telegram.org {_when(ev.get('at', 0))}. "
+            f"Telegram прислал код для my.telegram.org {_when(ev.get('at', 0), zone)}. "
             "Там можно удалить аккаунт целиком. Если это не вы — закройте чужие "
             "сеансы и проверьте пароль 2FA.", "", never])
     if k == KIND_DELETE_REQUEST:
         return "\n".join([
             "🚨 <b>Запрошено удаление аккаунта</b>", "",
             f"Аккаунт: <b>{name}</b>",
-            f"Служебное сообщение Telegram {_when(ev.get('at', 0))} говорит о запросе "
+            f"Служебное сообщение Telegram {_when(ev.get('at', 0), zone)} говорит о запросе "
             "на удаление. Если это не вы — закройте чужие сеансы немедленно.", "", never])
     if k == KIND_RESET_REQUESTED:
         head = ("🛡 <b>Чужой сброс пароля 2FA отменён</b>" if declined
                 else "🚨 <b>Кто-то сбрасывает пароль 2FA</b>")
         body = ("Infragram сам отменил сброс. Тот, кто его запросил, знает номер "
                 "и получил код — закройте чужие сеансы." if declined else
-                f"Сброс сработает {_when(ev.get('until', 0))}, и тогда пароль "
+                f"Сброс сработает {_when(ev.get('until', 0), zone)}, и тогда пароль "
                 "перестанет защищать аккаунт. Если сброс просили не вы — отмените "
                 "его кнопкой ниже.")
         return "\n".join([head, "", f"Аккаунт: <b>{name}</b>", body])
@@ -538,7 +548,9 @@ async def record(pool, acc: dict, found: dict, bot=None, *, confirmed_revision: 
             # Секретное слово в хвост (services/owner_safeword): тревога без
             # него — подделка.
             from services import owner_safeword
-            text = (build_alert(label, e, twofa_on=twofa_on, declined=declined)
+            from services import owner_time as _ot
+            text = (build_alert(label, e, twofa_on=twofa_on, declined=declined,
+                                zone=await _ot.owner_zone(pool, owner))
                     + await owner_safeword.line(pool, owner))
             # Reserve only for an owned, still-current snapshot. A positive
             # acknowledgment identifies this exact reservation for cleanup.
@@ -573,11 +585,11 @@ async def add_event(pool, owner_id: int, account_id: int | None, kind: str,
         log.warning("account_alarm.add_event owner=%s kind=%s: %s", owner_id, kind, exc)
 
 
-def describe_event(kind: str, detail: dict | None) -> str:
+def describe_event(kind: str, detail: dict | None, zone=None) -> str:
     d = detail or {}
     title = KIND_TITLES.get(kind, kind)
     if kind == KIND_RESET_REQUESTED and d.get("until"):
-        return f"{title} — сработает {_when(int(d['until']))}"
+        return f"{title} — сработает {_when(int(d['until']), zone)}"
     if kind == KIND_RECOVERY_EMAIL and d.get("email"):
         return f"{title}: {d['email']}"
     return title
@@ -598,6 +610,9 @@ async def recent_events(pool, owner_id: int, account_id: int | None = None,
     except Exception as exc:
         log.warning("account_alarm.recent_events owner=%s: %s", owner_id, exc)
         return []
+    # Пояс читаем один раз на весь список, а не на строку.
+    from services import owner_time as _ot
+    _zone = await _ot.owner_zone(pool, owner_id)
     out = []
     for r in rows:
         try:
@@ -610,7 +625,7 @@ async def recent_events(pool, owner_id: int, account_id: int | None = None,
             "account": acc_label(dict(r)) if r["account_id"] else "",
             "kind": r["kind"],
             "critical": r["kind"] in CRITICAL_KINDS,
-            "text": describe_event(r["kind"], detail),
+            "text": describe_event(r["kind"], detail, _zone),
             "at": r["created_at"].isoformat() if r["created_at"] else None,
         })
     return out

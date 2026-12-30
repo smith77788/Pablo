@@ -295,6 +295,13 @@ def _verdict(total: int, c: dict) -> str:
 # заканчивался словами «новых нет». Ключ каждой строки здесь строится ровно как
 # у исполнителя (`op_worker._row_to_ref` + `contact_opt_out.compare_key`).
 
+# Тот же источник, выбранный числовым id: по нему и ищется переписка.
+_ID_SQL = {
+    "parsed": "tg_user_id",
+    "crm": "tg_user_id",
+    "bot_users": "bu.user_id",
+}
+
 _KEY_SQL = {
     "parsed": ("CASE WHEN COALESCE(username,'')<>'' THEN '@'||lower(ltrim(username,'@')) "
                "WHEN tg_user_id IS NOT NULL THEN tg_user_id::text END"),
@@ -329,13 +336,17 @@ async def audience_breakdown(pool, owner_id: int, source: str, group: str = "",
             where += " AND parse_run_id=$2"
         fsql, fp = parsed_audience_filters(aud_filters or {}, base_params_count=len(args))
         args.extend(fp)
-        src = f"SELECT {key} AS k FROM parsed_audiences WHERE {where}{fsql}"
+        src_t = "SELECT {expr} AS k FROM parsed_audiences WHERE " + where + fsql
     elif source == "crm":
         from services.contacts_hub.legacy_crm import CRM_ROWS
-        src = f"SELECT {key} AS k FROM {CRM_ROWS} c WHERE owner_id=$1"
+        src_t = "SELECT {expr} AS k FROM " + CRM_ROWS + " c WHERE owner_id=$1"
     else:
-        src = (f"SELECT {key} AS k FROM bot_users bu JOIN managed_bots mb "
-               "ON mb.bot_id = bu.bot_id WHERE mb.added_by=$1 AND bu.is_active=TRUE")
+        src_t = ("SELECT {expr} AS k FROM bot_users bu JOIN managed_bots mb "
+                 "ON mb.bot_id = bu.bot_id WHERE mb.added_by=$1 AND bu.is_active=TRUE")
+    # Тот же источник, но выбранный ЧИСЛОВЫМ id: ключ аудитории предпочитает
+    # @username, и по нему переписку не найти. Параметры те же, поэтому запрос
+    # собирается из одной заготовки — разойтись отбору двух запросов нельзя.
+    src = src_t.format(expr=key)
     try:
         opted = sorted({compare_key(t) for t in await load_opted_out(pool, owner_id)})
         gk = parse_group_ref(group) if group else ""
@@ -354,5 +365,37 @@ async def audience_breakdown(pool, owner_id: int, source: str, group: str = "",
         return None
     rows, uniq = int(row["rows"] or 0), int(row["uniq"] or 0)
     opt, already = int(row["opted"] or 0), int(row["already"] or 0)
-    return {"rows": rows, "unique": uniq, "repeats": rows - uniq, "opted_out": opt,
-            "already": already, "fresh": max(0, uniq - opt - already)}
+    out = {"rows": rows, "unique": uniq, "repeats": rows - uniq, "opted_out": opt,
+           "already": already, "fresh": max(0, uniq - opt - already)}
+    out.update(await _asked_stop(pool, owner_id, src_t.format(expr=_ID_SQL[source]),
+                                 args))
+    return out
+
+
+async def _asked_stop(pool, owner_id: int, id_src: str, args: list) -> dict:
+    """Кто из аудитории уже просил больше не писать (services/refusal_words).
+
+    Инвайт — самая баноопасная операция продукта, и приглашение тому, кто
+    прямо просил его не трогать, — прямая дорога к жалобе. Реестр таких не
+    отсекает: туда вносит тап оператора, а просьба осталась словами в
+    переписке.
+
+    Пустой словарь — проверить не вышло: экран тогда ничего не обещает.
+    """
+    from services import refusal_words as _rw
+    try:
+        rows = await pool.fetch(
+            f"SELECT DISTINCT k FROM ({id_src}) t WHERE k IS NOT NULL "
+            f"LIMIT {_rw.MAX_SCAN + 1}", *args)
+    except Exception:
+        log.warning("audience_breakdown: числовые id аудитории не прочитаны",
+                    exc_info=True)
+        return {}
+    ids = [int(r["k"]) for r in (rows or []) if r["k"] is not None]
+    found = await _rw.among_peers(pool, owner_id, ids)
+    # found is None — проверить не вышло, и строка об этом говорит сама:
+    # молчание здесь читалось бы как «таких нет».
+    note = _rw.warning(found)
+    return {"asked_stop": len((found or {}).get("ids") or ()),
+            "asked_stop_note": note.replace("Рассылка к ним пойдёт.",
+                                            "Приглашение к ним пойдёт.")}

@@ -26,6 +26,11 @@ class _Pool:
     async def fetchrow(self, sql, *a):
         return self.settings
 
+    async def fetchval(self, sql, *a):
+        # Пояс владельца (круг 35, улучшение 23): окно отчёта считается по его
+        # часам, и читает его одна дверь — services/owner_time.py.
+        return self.settings.get("tz") if "tz" in sql else None
+
     async def fetch(self, sql, *a):
         if "SELECT DISTINCT" in sql:
             return [{"held_uid": 7, **self.settings}] if self.held else []

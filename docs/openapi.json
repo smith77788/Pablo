@@ -1,0 +1,86 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Infragram public liveness API",
+    "version": "1.0.0",
+    "description": "Minimal public, unauthenticated health checks. This specification intentionally documents liveness only, not the authenticated management surface or any account, customer, operation or internal diagnostic data. A successful check does not demonstrate readiness or the outcome of user operations."
+  },
+  "servers": [
+    {
+      "url": "https://infragram.up.railway.app",
+      "description": "Verified Infragram production HTTPS origin"
+    }
+  ],
+  "security": [],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "operationId": "getInfrastructureStatus",
+        "summary": "Check Infragram REST API liveness",
+        "description": "Use to check whether the public REST API process responds. No credentials or query arguments are required. The successful response is a fixed status and service label. It does not verify database readiness, account health, project availability, or operation completion. Do not use as a proxy for those conditions.",
+        "security": [],
+        "x-openai-isConsequential": false,
+        "responses": {
+          "200": {
+            "description": "REST API is responding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ok"
+                    },
+                    "service": {
+                      "type": "string",
+                      "const": "Infragram REST API v1"
+                    }
+                  }
+                },
+                "example": {
+                  "status": "ok",
+                  "service": "Infragram REST API v1"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request did not yield a verified liveness result; do not infer readiness or operation status from the failure."
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getProcessLiveness",
+        "summary": "Check basic process liveness",
+        "description": "Use as a minimal public process check. The successful response is the plain-text value OK. No credentials or query arguments are required. A responding process can still be unready; do not infer database availability or successful operations.",
+        "security": [],
+        "x-openai-isConsequential": false,
+        "responses": {
+          "200": {
+            "description": "Process is responding.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "const": "OK"
+                },
+                "example": "OK"
+              }
+            }
+          },
+          "default": {
+            "description": "No verified process-liveness response."
+          }
+        }
+      }
+    }
+  }
+}
