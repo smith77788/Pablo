@@ -1641,6 +1641,7 @@ POST /api/miniapp/doclab/{pid}/twin
 POST /api/miniapp/door_moves/outcome
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/alerts_snooze
+POST /api/miniapp/ecosystem/{eco_id}/archive
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
 POST /api/miniapp/ecosystem/{eco_id}/auto_manage
 POST /api/miniapp/ecosystem/{eco_id}/clone

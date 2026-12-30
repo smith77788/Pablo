@@ -1041,12 +1041,13 @@ function openEcosystemsRender() {
       <div class="row tap" onclick="openEcoDetail(${r.id},'${escJs(r.name)}')">
         <div class="row-ico" style="background:var(--bg-green-16)">${[...(ECO_TYPES[r.ecosystem_type]||'🌐')][0]}</div>
         <div class="row-body">
-          <div class="row-name">${esc(r.name)}</div>
+          <div class="row-name">${esc(r.name)}${ecoArch(r)?' <span class="badge b-gy">в архиве</span>':''}</div>
           <div class="row-val">${ECO_TYPES[r.ecosystem_type]||r.ecosystem_type||'—'} · ${RISK_LABEL[r.risk_level]||r.risk_level||'—'}</div>
           <div class="row-val">Участников: ${r.member_count||0} · Здоровье: ${((r.health_score||1)*100).toFixed(0)}%</div>
           ${r.region?`<div class="row-val" style="color:var(--hint)">📍 ${esc(r.region)}</div>`:''}
         </div>
         <div class="row-right" style="display:flex;gap:6px;align-items:center">
+          ${ecoArchBtn(r)}
           <button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);color:var(--red)" onclick="event.stopPropagation();deleteEcosystem(${r.id},this)" aria-label="Удалить">✕</button>
           <span class="chev">›</span>
         </div>
@@ -1063,6 +1064,33 @@ function openEcosystemsRender() {
 // Догрузка экосистем. Кнопка UI.more звала ecoMore, а функции не было:
 // нажатие бросало ReferenceError и не делало НИЧЕГО — то есть «Загрузить ещё»
 // был нарисованной кнопкой. Поймал сторож кнопок без функции.
+// Архив экосистемы. На экране была ровно одна дверь на выход — крестик,
+// который стирает сеть вместе со связями насовсем; обратимое «в архив»
+// умел только бот. Статус база отдавала и раньше, но его никто не показывал:
+// архивная сеть выглядела как живая.
+function ecoArch(r) { return String((r && r.status) || '') === 'archived'; }
+
+function ecoArchBtn(r) {
+  const on = ecoArch(r);
+  return '<button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm)"'
+    + ' aria-label="' + (on ? 'Вернуть из архива' : 'В архив') + '"'
+    + ' onclick="event.stopPropagation();ecoArchSet(' + Number(r.id) + ','
+    + (on ? 'false' : 'true') + ')">' + (on ? '↩︎' : '🗄') + '</button>';
+}
+
+async function ecoArchSet(id, archived) {
+  if (archived && !await askConfirm('Убрать экосистему в архив?',
+      'Активы останутся на месте, связи сохранятся. Вернуть сеть можно в любой момент — это не удаление.')) return;
+  try {
+    const r = await api('/api/miniapp/ecosystem/' + Number(id) + '/archive',
+      {method:'POST', body: JSON.stringify({archived: !!archived})});
+    toast(r.message || 'Готово');
+    const row = ECO_ROWS.find(x => Number(x.id) === Number(id));
+    if (row) row.status = r.status || (archived ? 'archived' : 'active');
+    openEcosystemsRender();
+  } catch(e) { toast('❗ ' + errRu(e, 'Не удалось изменить состояние экосистемы')); }
+}
+
 async function ecoMore() {
   try {
     const d = await api('/api/miniapp/ecosystems?limit=30&offset=' + ECO_ROWS.length);
