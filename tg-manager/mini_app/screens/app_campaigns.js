@@ -1958,7 +1958,10 @@ async function loadDmRepliesPage(p) {
       return;
     }
     txt('dmrlBody', '<div class="lst">' + _DMR_LOG.map(function (r, i) {
-      const nm = r.name || (r.username ? '@' + r.username : 'ID ' + r.peer_user_id);
+      // Номера может не быть вовсе: «ID undefined» читается как поломка.
+      const _pid = Number(r.peer_user_id || 0);
+      const nm = r.name || (r.username ? '@' + r.username
+                : (_pid ? 'ID ' + _pid : 'Без имени'));
       const when = r.reply_at ? dt(r.reply_at) : '';
       const vr = r.variant === null || r.variant === undefined ? ''
         : ' · вариант ' + esc(String.fromCharCode(65 + Number(r.variant)));

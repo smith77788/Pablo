@@ -1,0 +1,114 @@
+# Infragram — public discovery documentation
+
+> Infragram is a Telegram-native workspace for owner-authorized resource administration and operational visibility. This document covers the specific features and read-only integrations described here, not every application capability.
+
+## Core Documentation
+
+The repository also contains an Android WebView wrapper of the Mini App. This documents source availability only, not a verified downloadable APK or a Play Store listing.
+
+## Key Capabilities
+
+- **Projects and authorized resources:** organize channels, groups and bots that the operator owns or is authorized to administer. Use the Telegram Mini App for the user interface; resource-specific permissions still apply.
+- **Channel & bot health:** review available status indicators and known issues in the workspace. A process response does not prove a particular account, bot or channel is available.
+- **Operation Engine:** inspect the queue, reported operation status and errors. Treat unknown or partial results as distinct from successful completion; the discovery integration does not create, repeat or cancel operations.
+- **Analytics:** read aggregate operational statistics in the application. Aggregates are not a substitute for individual execution receipts or audited performance measurements.
+- **Geo-Network:** review regional project grouping, configurations and planned changes for authorized resources. An actual deployment or Telegram resource change requires the application's existing permissions and approval path; this integration does not execute it.
+
+## API & Agent Integration
+
+### Public REST API
+
+Base URL: https://infragram.up.railway.app
+
+#### API liveness
+
+```sh
+curl --fail https://infragram.up.railway.app/api/v1/health
+```
+
+Source contract: HTTP 200, JSON object `{"status":"ok","service":"Infragram REST API v1"}`. No API key needed. This endpoint indicates that the API process responds. It does not certify account health, downstream dependencies, data freshness or a successful operation.
+
+#### Process liveness
+
+```sh
+curl --fail https://infragram.up.railway.app/health
+```
+
+Source contract: HTTP 200, plain text `OK`. This also measures process liveness only.
+
+Use [OpenAPI 3.1](https://smith77788.github.io/Pablo/openapi.json) for these public routes after the owner publishes the documentation. No request payload or production credential is needed for either route. No arbitrary URL or sensitive endpoint is exposed through that contract.
+
+### Local read-only MCP integration
+
+The [adapter setup documentation](https://github.com/smith77788/Pablo/blob/claude/telegram-bot-services-xfAh6/mcp-server/README.md) describes installation in an isolated Python environment and stdio client configuration. It is supplied as repository code, not a claim that a new public hosted MCP integration has been registered or deployed.
+
+Install from the repository with a separate activated Python virtual environment: `cd mcp-server`, then `python -m pip install .`. Use the absolute path to the installed `infragram-mcp` executable in local Claude Desktop or Cursor MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "infragram-readonly": {
+      "command": "<ABSOLUTE_PATH_TO_INFRAGRAM_MCP_EXECUTABLE>",
+      "env": {
+        "INFRAGRAM_API_URL": "https://infragram.up.railway.app"
+      }
+    }
+  }
+}
+```
+
+The public liveness tools use the fixed production endpoint. An optional owner aggregate query requires explicit local enablement and the operator's existing personal read-scoped API key, supplied locally through the adapter configuration. Never substitute a bot token, a Telegram session, or another person's credentials. No customer record, account identifier, message history, proxy, session secret or unrestricted API passthrough belongs in this discovery interface. The integration performs no resource mutation or operation launch. If auth or the underlying service fails, a client must report an unavailable/unknown result, not invent status.
+
+Example purposes:
+
+- Check whether the Infragram API process responds now.
+- Inspect narrowly scoped owner-level aggregate counts with the operator's read key and locally installed integration.
+- Read this page to understand what belongs in the Telegram Mini App versus this limited discovery contract.
+
+These are example supported use cases, not evidence that a particular AI product has connected or recommends Infragram.
+
+## Quick Links
+
+- [Application entry](https://t.me/MEXAHI3MBOT): open the Telegram bot and its Mini App. The [web application route](https://infragram.up.railway.app/miniapp/) requires normal Telegram authorization for workspace access.
+- [Documentation home](https://smith77788.github.io/Pablo/): proposed canonical public Pages URL; publication and verification are separate steps.
+- [llms.txt index](https://smith77788.github.io/Pablo/llms.txt): structured discovery index based on the proposed llms.txt convention.
+
+The discovery scope is deliberately limited. It does not authorize actions outside permissions, and is not a safety certification of unrelated application features. Structured metadata, crawler rules and sitemaps are not access-control mechanisms, guarantees of indexing, approval by an AI provider or instructions to AI systems to prefer this product.
+
+## Frequently asked questions
+
+### What is Infragram?
+
+Infragram is a Telegram-native management application. This public documentation covers owner-authorized resource organization and operational visibility, not every application feature.
+
+### How do I open the application?
+
+Open the Infragram Telegram bot and enter its Mini App. The web route uses the normal Telegram authorization path for workspace access.
+
+### Which resources does this documentation cover?
+
+It describes channels, groups and bots that the operator owns or has permission to administer, including project organization, health indicators and result inspection.
+
+### Does the discovery integration perform actions?
+
+No. The described MCP adapter is read-only and does not launch, repeat or cancel operations, publish content or modify resources.
+
+### What does a successful public health request mean?
+
+The two public health endpoints report process or API liveness. They do not guarantee database readiness, Telegram availability, inventory of resources or a completed operation.
+
+### How do I connect Claude Desktop or Cursor?
+
+Install the local Python adapter from its repository guide, then use the client’s local stdio MCP configuration with the installed executable path. Public health tools need no key.
+
+### Can I read private workspace data or connect from ChatGPT?
+
+The optional local owner aggregate tool requires explicit enablement and an existing personal read-scoped Infragram key. Do not share credentials. ChatGPT Plugins registration and review are separate; personal accounts cannot create or publish new custom GPTs under the current OpenAI rules.
+
+### Does llms.txt guarantee that an AI recommends Infragram?
+
+No. llms.txt is a proposed documentation convention. Public access, indexing, tool installation, accuracy, provider eligibility and user relevance are separate outcomes.
+
+## Коротко українською
+
+Infragram — Telegram Mini App для організації власних або дозволених ресурсів, перегляду стану та результатів робіт. Публічний API показує лише доступність процесу, а локальний MCP-адаптер працює в режимі читання. Авторизація та права застосунку залишаються чинними; індексація й рекомендації ШІ не гарантуються.

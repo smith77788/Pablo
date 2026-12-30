@@ -4521,6 +4521,33 @@ async def notify_dedup_peek(pool, user_id: int, key: str, cooldown_s: int, *,
         return True
 
 
+async def notify_dedup_seen(pool, user_id: int, keys, cooldown_s: int):
+    """Когда по каждому ключу отметка ставилась — пачкой, без изменений.
+
+    Нужна списку: напоминание об оплате уже ушло сегодня, а строка выглядела
+    так же, как нетронутая, и владелец жал ещё раз. Отказ он видел только
+    после тапа — то есть продукт делал вид, что действие доступно.
+
+    Возвращает {ключ: момент} только по СВЕЖИМ отметкам. None — база не
+    ответила: пустой словарь означал бы «никому не напоминали», и экран снова
+    предложил бы то, что уже сделано.
+    """
+    ks = [str(k) for k in (keys or []) if str(k or "")]
+    if not ks:
+        return {}
+    try:
+        rows = await pool.fetch(
+            "SELECT dedup_key, last_sent FROM notification_dedup "
+            "WHERE user_id=$1 AND dedup_key = ANY($2::text[]) "
+            "AND last_sent > NOW() - ($3 * INTERVAL '1 second')",
+            int(user_id), ks, int(cooldown_s),
+        )
+    except Exception as exc:
+        log.warning("notify_dedup_seen: %s", exc)
+        return None
+    return {str(r["dedup_key"]): r["last_sent"] for r in (rows or [])}
+
+
 async def notify_dedup_forget(pool, user_id: int, key: str) -> None:
     """Снять персистентную отметку анти-повтора — доставка не состоялась.
 
