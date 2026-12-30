@@ -68,6 +68,17 @@ async def preview(pool, owner_id: int, campaign_id: int) -> dict | None:
     except Exception:
         log.warning("dm_audience: прошлые прогоны не посчитаны", exc_info=True)
 
+    # Кто из оставшихся уже просил больше не писать (services/refusal_words).
+    # Реестр их не отсёк: туда вносит тап оператора, а просьба осталась словами
+    # в переписке. Запрета здесь нет — решать владельцу, — но сказать обязаны
+    # ДО запуска, а не в отчёте.
+    asked_stop = None
+    try:
+        from services import refusal_words as _rw
+        asked_stop = await _rw.among_peers(
+            pool, int(owner_id), [t.get("user_id") for t in targets])
+    except Exception:
+        log.warning("dm_audience: просьбы не писать не проверены", exc_info=True)
     params = campaign.get("params") if isinstance(campaign.get("params"), dict) else {}
     pace = (params or {}).get("pace")
     n = len(targets)
@@ -77,4 +88,17 @@ async def preview(pool, owner_id: int, campaign_id: int) -> dict | None:
         "already": done,
         "eta_seconds": _de.estimate_duration_seconds(
             campaign.get("target_type") or "", pace, n),
+        # Ключ есть всегда: пустая строка — «проверили, таких нет», и это
+        # другое сообщение, чем «проверить не вышло».
+        "asked_stop": len((asked_stop or {}).get("ids") or ()),
+        "asked_stop_note": _rw_warning(asked_stop),
     }
+
+
+def _rw_warning(found):
+    try:
+        from services import refusal_words as _rw
+        return _rw.warning(found)
+    except Exception:
+        log.warning("dm_audience: текст предупреждения не собран", exc_info=True)
+        return ""
