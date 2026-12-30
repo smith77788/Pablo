@@ -1057,12 +1057,9 @@ def setup_routes(app: web.Application, pool) -> None:
             )
             from services import audience_dna as dna_svc, owner_time
             zone = await owner_time.owner_zone(pool, uid)
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["peak_local"] = dna_svc.local_hours(d.get("peak_hours"), zone)
-                out.append(d)
-            return _json_resp(out)
+            return _json_resp([
+                {**dict(r), "peak_local": dna_svc.local_hours(r["peak_hours"], zone)}
+                for r in rows])
         except Exception as exc:
             log.exception("audience_dna_list uid=%d", uid)
             return _owner_reason.response(exc)
