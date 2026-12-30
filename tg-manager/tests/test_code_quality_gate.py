@@ -285,3 +285,143 @@ def test_staged_python_in_git_subdirectory_reads_the_index(tmp_path, monkeypatch
     git("add", "tg-manager/services/nested.py")
     source.write_text(healthy, encoding="utf-8")
     assert _rules(gate.run(None, staged=True, sizes_only=False)) == ["os.getenv вне config.py"]
+
+
+def _mini_budget(tmp_path, total=1307648, index=246470):
+    p = tmp_path / "deploy" / "miniapp_budget.json"
+    p.write_text(json.dumps({"total": total, "index_html": index}), encoding="utf-8")
+    return p
+
+
+def test_existing_miniapp_budget_debt_never_increases(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path)
+    git("add", "-A")
+    git("commit", "-qm", "existing debt")
+    assert _push_violations(monkeypatch, tmp_path, ["deploy"]) == []
+    _mini_budget(tmp_path, total=1307649)
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+    _mini_budget(tmp_path, index=246471)
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+    _mini_budget(tmp_path, total=1281024, index=245000)
+    assert _push_violations(monkeypatch, tmp_path, ["deploy"]) == []
+    git("add", str(p))
+    git("commit", "-qm", "repay debt")
+    _mini_budget(tmp_path, total=1281025, index=245000)
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+
+
+def test_miniapp_budget_staged_increase_and_removal_are_refused(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path)
+    git("add", "-A")
+    git("commit", "-qm", "existing debt")
+    monkeypatch.setattr(gate, "PROJECT", tmp_path)
+    monkeypatch.setattr(gate, "BASELINE", tmp_path / "deploy" / "monolith_sizes.json")
+    _mini_budget(tmp_path, total=1307649)
+    git("add", str(p))
+    _mini_budget(tmp_path)  # staged violation must not be masked by working copy
+    assert "бюджет Mini App растёт" in _rules(gate.run(None, staged=True, sizes_only=False))
+    git("rm", "-f", str(p))
+    assert "бюджет Mini App отсутствует" in _rules(gate.run(None, staged=True, sizes_only=False))
+
+
+def test_miniapp_budget_invalid_limit_fails_closed(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path)
+    git("add", "-A")
+    git("commit", "-qm", "existing debt")
+    for invalid in ('{"total": null, "index_html": 100}', '{"total": true, "index_html": 100}', '{}', '{'):
+        p.write_text(invalid, encoding="utf-8")
+        assert "бюджет Mini App некорректен" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+
+
+def test_upstream_unchanged_ratio_does_not_blame_existing_debt(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path, total=1307000)
+    git("add", "-A")
+    git("commit", "-qm", "before")
+    git("checkout", "-qb", "feature")
+    (tmp_path / "services" / "own.py").write_text("Y = 2\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "own work")
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "deploy")
+    _mini_budget(tmp_path, total=1307648)
+    git("commit", "-qam", "upstream grandfathered debt")
+    git("checkout", "-q", "feature")
+    git("merge", "-q", "--no-edit", "deploy")
+    assert _push_violations(monkeypatch, tmp_path, [before, "deploy"]) == []
+    _mini_budget(tmp_path, total=1307649)
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, [before, "deploy"]))
+
+
+def test_canonical_push_cannot_mask_its_own_budget_increase(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path, total=1281024)
+    git("add", "-A")
+    git("commit", "-qm", "owner ceiling")
+    before = git("rev-parse", "HEAD")
+    _mini_budget(tmp_path, total=1281025)
+    git("commit", "-qam", "unapproved increase")
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, [before, "deploy"]))
+
+
+def test_old_feature_cannot_restore_larger_cap_after_canonical_shrinks(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_budget(tmp_path, total=1307648)
+    git("add", "-A")
+    git("commit", "-qm", "debt")
+    git("checkout", "-qb", "feature")
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "deploy")
+    _mini_budget(tmp_path, total=1281024)
+    git("commit", "-qam", "restore owner ceiling")
+    git("checkout", "-q", "feature")
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, [before, "deploy"]))
+
+
+def test_branch_cannot_replenish_its_own_previous_reduction(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_budget(tmp_path, total=1307648, index=246470)
+    git("add", "-A")
+    git("commit", "-qm", "legacy debt")
+    git("checkout", "-qb", "feature")
+    _mini_budget(tmp_path, total=1281024, index=245000)
+    git("commit", "-qam", "decrease")
+    before = git("rev-parse", "HEAD")
+    _mini_budget(tmp_path, total=1307648, index=246470)
+    git("commit", "-qam", "restore older cap")
+    found = _push_violations(monkeypatch, tmp_path, [before, "deploy"])
+    assert _rules(found).count("бюджет Mini App растёт") == 2
+
+
+def test_upstream_merge_cannot_overwrite_a_deliberate_branch_shrink(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path, total=1307000, index=246400)
+    git("add", "-A")
+    git("commit", "-qm", "legacy debt")
+    git("checkout", "-qb", "feature")
+    _mini_budget(tmp_path, total=1281024, index=245000)
+    git("commit", "-qam", "decrease")
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "deploy")
+    _mini_budget(tmp_path, total=1307648, index=246470)
+    git("commit", "-qam", "upstream increase")
+    git("checkout", "-q", "feature")
+    import subprocess
+    try:
+        git("merge", "-q", "--no-edit", "deploy")
+    except subprocess.CalledProcessError:
+        # Simulate a conflict resolution that discards the prior reduction.
+        _mini_budget(tmp_path, total=1307648, index=246470)
+        git("add", str(p))
+        git("commit", "-qm", "incorrect conflict resolution")
+    found = _push_violations(monkeypatch, tmp_path, [before, "deploy"])
+    assert _rules(found).count("бюджет Mini App растёт") == 2
+
+
+def test_new_budget_cannot_have_index_larger_than_total(tmp_path, monkeypatch):
+    _git_repo(tmp_path)
+    _mini_budget(tmp_path, total=1281024, index=2**31)
+    assert "бюджет Mini App некорректен" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
