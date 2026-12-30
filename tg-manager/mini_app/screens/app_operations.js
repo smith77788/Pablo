@@ -1581,6 +1581,41 @@ function bcastFromAudience() {
 async function openAudience(botId, botName) {
   push('s-audience');
   await loadAudience(botId, botName);
+  audScanMount(botId, botName);
+}
+
+// Кнопка сбора аудитории создаётся из JS: монолиту index.html расти нельзя.
+// Экран только ПОКАЗЫВАЛ базу — пополнить её теми, кто уже написал боту,
+// было нечем, хотя бот это умеет.
+function audScanMount(botId, botName) {
+  const body = document.getElementById('aud-body');
+  if (!body || document.getElementById('audScanBox')) return;
+  const d = document.createElement('div');
+  d.id = 'audScanBox';
+  d.style.cssText = 'padding:8px 16px 4px';
+  d.innerHTML = '<button class="btn" onclick="audScan(' + Number(botId) + ','
+    + JSON.stringify(String(botName || '')) + ')">🔄 Собрать аудиторию из обновлений</button>'
+    + '<div id="audScanMsg" style="font-size:var(--fs-sm);color:var(--hint);padding:4px 0"></div>';
+  body.parentNode.insertBefore(d, body);
+}
+
+async function audScan(botId, botName) {
+  const msg = document.getElementById('audScanMsg');
+  if (msg) { msg.style.color = 'var(--hint)'; msg.textContent = 'Читаю обновления…'; }
+  try {
+    const r = await api('/api/miniapp/bot/' + Number(botId) + '/audience/scan', {method:'POST'});
+    if (!r.scanned) {
+      if (msg) { msg.style.color = 'var(--red)'; msg.textContent = '⚠️ ' + (r.reason || 'Сбор недоступен'); }
+      return;
+    }
+    if (msg) msg.textContent = 'Просмотрено людей: ' + num(r.seen)
+      + ' · новых: +' + num(r.added) + ' · всего активных: ' + num(r.total);
+    tg.HapticFeedback?.notificationOccurred?.('success');
+    await loadAudience(botId, botName);
+    audScanMount(botId, botName);
+  } catch(e) {
+    if (msg) { msg.style.color = 'var(--red)'; msg.textContent = '⚠️ ' + errRu(e,'Сбор не удался'); }
+  }
 }
 
 // Повтор после сбоя вызывает ЗАГРУЗКУ, а не открытие: push() ещё раз положил

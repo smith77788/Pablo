@@ -1439,6 +1439,7 @@ POST /api/miniapp/autoreg
 POST /api/miniapp/autoreg/device
 POST /api/miniapp/boost
 POST /api/miniapp/bot/add
+POST /api/miniapp/bot/{bot_id}/audience/scan
 POST /api/miniapp/bot/{bot_id}/auto_reply
 POST /api/miniapp/bot/{bot_id}/automation
 POST /api/miniapp/bot/{bot_id}/automation/{rule_id}/active
