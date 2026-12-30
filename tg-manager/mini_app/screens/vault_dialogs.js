@@ -295,8 +295,8 @@ function telegramAiOpen(context) {
   const host = context === 'vault' ? document.getElementById('vaultTgAi') : _ibEl('inboxTgAi');
   if (!host) return;
   const editor = context === 'vault' ? document.getElementById('vchatInput') : _ibEl('ibReplyText');
-  host.innerHTML = `<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px">Текст отправляется в Telegram ИИ через ваш личный аккаунт из раздела «Аккаунты». Результат не отправляется собеседнику.</div>
-    ${editor && editor.offsetParent !== null ? '' : `<textarea id="${context}TgAiDraft" class="inp" rows="3" maxlength="4096" placeholder="Введите черновик для Telegram ИИ"></textarea>`}
+  host.innerHTML = `<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px">Черновики личных диалогов не передаются внешнему ИИ. Тоны Telegram доступны без текста.</div>
+    ${editor && editor.offsetParent !== null ? '' : `<textarea id="${context}TgAiDraft" class="inp" rows="3" maxlength="4096" placeholder="Введите черновик"></textarea>`}
     <div style="display:flex;gap:4px;flex-wrap:wrap">
     <button class="btn btn-s" onclick="telegramAiRun('${context}','proofread')">Исправить</button>
     <button class="btn btn-s" onclick="telegramAiRun('${context}','emojify')">Эмодзи</button>
@@ -319,28 +319,21 @@ async function telegramAiRun(context, action) {
   const state = telegramAiContext(context), {el, draft, peer} = state;
   const status = el(context + 'TgAiStatus'), result = el(context + 'TgAiResult'), apply = el(context + 'TgAiApply');
   if (!status || !draft || !peer) return;
-  const text = draft.value;
-  if (action !== 'tones' && (!text.trim() || text.length > 4096)) { status.textContent = 'Введите от 1 до 4096 символов черновика'; return; }
-  _telegramAiBusy = true;
   _telegramAiPreview = null;
   result.style.display = apply.style.display = 'none';
-  status.textContent = '⏳ Запрос к Telegram ИИ…';
+  if (action !== 'tones') { status.textContent = 'Передача черновиков личных диалогов внешнему ИИ запрещена.'; return; }
+  _telegramAiBusy = true;
+  status.textContent = '⏳ Запрос списка тонов Telegram…';
   const path = context === 'vault' ? vaultPath('/api/miniapp/vault/chat/' + peer + '/telegram-compose') : '/api/miniapp/inbox/' + peer + '/telegram-compose';
   try {
-    const d = await api(path, {method:'POST', body: JSON.stringify({action, text,
-      language: el(context + 'TgAiLang').value.trim(), tone: el(context + 'TgAiTone').value})});
+    const d = await api(path, {method:'POST', body: JSON.stringify({action})});
     const now = telegramAiContext(context);
     if (now.peer !== peer || now.draft !== draft || el(context + 'TgAiStatus') !== status) return;
-    if (draft.value !== text) { status.textContent = 'Черновик изменился. Повторите запрос для нового текста.'; return; }
-    if (action === 'tones') {
-      el(context + 'TgAiTone').innerHTML = (d.tones || []).map(t => `<option value="${esc(t.key)}">${esc(t.title)}</option>`).join('');
-      status.textContent = d.tones && d.tones.length ? 'Выберите тон и нажмите «Применить тон».' : 'Telegram не вернул доступных тонов.';
-      return;
+    if (d.provider !== 'telegram' || d.preview_only !== true || !Array.isArray(d.tones)) {
+      status.textContent = 'Не удалось подтвердить получение тонов Telegram.'; return;
     }
-    result.value = d.text;
-    result.style.display = apply.style.display = '';
-    _telegramAiPreview = {context, peer, draft, text, result: d.text, status};
-    status.textContent = 'Предпросмотр готов. Проверьте текст перед вставкой.';
+    el(context + 'TgAiTone').innerHTML = d.tones.map(t => `<option value="${esc(t.key)}">${esc(t.title)}</option>`).join('');
+    status.textContent = d.tones.length ? 'Тоны доступны только для просмотра.' : 'Telegram не вернул доступных тонов.';
   } catch (e) {
     const now = telegramAiContext(context);
     if (now.peer === peer && el(context + 'TgAiStatus') === status) status.textContent = errRu(e, 'Telegram ИИ недоступен');

@@ -12,8 +12,11 @@ import { LAUNCH, chromiumOf } from './_chrome.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accounts-navigation-'));
-execFileSync(process.env.PYTHON || 'python3', ['-c', 'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1], sys.argv[2])', process.env.ACCOUNTS_SOURCE_DIR || path.join(root, 'mini_app'), dir], { cwd: root });
-assert.match(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), /__lazyLoadAll/);
+const full = process.env.ACCOUNTS_FULL === '1';
+const aiOnly = process.env.ACCOUNTS_AI_ONLY === '1';
+const mobileWidth = Number(process.env.ACCOUNTS_MOBILE_WIDTH || 390);
+execFileSync(process.env.PYTHON || 'python3', ['-c', 'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1], sys.argv[2], lazy=sys.argv[3]!="1")', process.env.ACCOUNTS_SOURCE_DIR || path.join(root, 'mini_app'), dir, full?'1':'0'], { cwd: root });
+if (!full) assert.match(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), /__lazyLoadAll/);
 const empty = { ok: true, accounts: [], bots: [], channels: [], items: [], rows: [],
   stats: {}, total: 0, count: 0, suggestions: [], steps: [], recent_activity: [], sessions: [] };
 const rows = [
@@ -22,18 +25,31 @@ const rows = [
   {id:2,first_name:'На паузе',phone:'+79990000002',is_active:true,
    verdict:{level:'pause',label:'Пауза',reason:'Отдых после лимита',ready_in_sec:600}},
 ];
-let pending = [], calls = [], careful = true, rejectAccounts = false;
+let pending = [], calls = [], composePayloads = [], careful = true, rejectAccounts = false;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname.startsWith('/api/')) {
     calls.push(url.pathname);
+    if(url.pathname.endsWith('/auth')) {
+      res.writeHead(200, {'Content-Type':'application/json'});
+      return res.end(JSON.stringify({token:'fixture-token',user_id:1}));
+    }
+    if(url.pathname.endsWith('/vault/status')) {
+      res.writeHead(200, {'Content-Type':'application/json'});
+      return res.end(JSON.stringify({connected:true,can_reply:true,owner_id:1,viewer_id:1,read_only:false}));
+    }
+    if(url.pathname.endsWith('/vault/dialogs')) {
+      res.writeHead(200, {'Content-Type':'application/json'});
+      return res.end(JSON.stringify({chats:[{chat_id:123,peer_name:'Тестовый диалог'}],counts:{all:1}}));
+    }
     if(url.pathname.endsWith('/telegram-compose')) {
       let body=''; req.on('data',chunk=>body+=chunk);
       req.on('end',()=>{
-        const payload=JSON.parse(body);
-        res.writeHead(200,{'Content-Type':'application/json'});
-        res.end(JSON.stringify(payload.action==='tones'?{tones:[{key:'default:formal',title:'Деловой'}]}:
-          {text:'Отредактированный текст <img src=x>',provider:'telegram',preview_only:true}));
+        const payload=JSON.parse(body); composePayloads.push(payload);
+        res.writeHead(payload.action==='tones'?200:403,{'Content-Type':'application/json'});
+        res.end(JSON.stringify(payload.action==='tones'?
+          {tones:[{key:'default:formal',title:'Деловой <img src=x>'}],provider:'telegram',preview_only:true}:
+          {error:'Передача черновиков личных диалогов внешнему ИИ запрещена.'}));
       });return;
     }
     if (url.pathname === '/api/miniapp/accounts') {
@@ -69,9 +85,9 @@ const server = http.createServer((req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await (await chromiumOf()).launch(LAUNCH);
 try {
-  for (const scenario of ['empty', 'rows', 'error', 'late-tab', 'late-detail', 'wide', 'vault-ai', 'inbox-ai']) {
-    calls=[]; careful=true; rejectAccounts=false;
-    const context = await browser.newContext({ viewport: { width: scenario==='wide'?1280:390, height: 844 }, isMobile: scenario!=='wide' });
+  for (const scenario of aiOnly ? ['vault-ai', 'inbox-ai'] : ['empty', 'rows', 'error', 'late-tab', 'late-detail', 'wide', 'vault-ai', 'inbox-ai']) {
+    calls=[]; composePayloads=[]; careful=true; rejectAccounts=false;
+    const context = await browser.newContext({ viewport: { width: scenario==='wide'?1280:mobileWidth, height: 844 }, isMobile: scenario!=='wide' });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
@@ -92,13 +108,13 @@ try {
       try { localStorage.setItem('infragram_session_token', 'stub'); } catch (_) {}
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
-    await page.waitForFunction(() => window.loadHome?.lastData).catch(error => {
+    await page.waitForFunction(() => TK && _deviceProof === _editorProof() && document.querySelector('#s-home.show')).catch(error => {
       console.error(JSON.stringify({ errors })); throw error;
     });
     if(scenario.endsWith('-ai')) {
       const contextName=scenario==='vault-ai'?'vault':'inbox';
       await page.evaluate(async c=>{
-        if(c==='vault'){VAULT_READ_ONLY=false;VAULT_CAN_REPLY=true;await openVaultChat(123);}
+        if(c==='vault'){await openVault();await openVaultChat(123);}
         else {_ibRows=[{peer_user_id:123,name:'Тестовый диалог',channels:[]}];await openInboxThread(0);}
       },contextName);
       const panel=page.locator('#'+contextName+'TgAi');
@@ -107,16 +123,27 @@ try {
       await draft.fill('Исходный черновик');
       await panel.getByRole('button',{name:'Исправить',exact:true}).click();
       const result=panel.locator('#'+contextName+'TgAiResult');
-      await result.waitFor({state:'visible'});
-      assert.equal(await draft.inputValue(),'Исходный черновик','Получение предпросмотра не меняет черновик');
-      assert.equal(await result.inputValue(),'Отредактированный текст <img src=x>');
-      assert.equal(await panel.locator('img').count(),0,'Ответ ИИ не становится HTML');
-      await panel.getByRole('button',{name:'Вставить в черновик'}).click();
-      assert.equal(await draft.inputValue(),'Отредактированный текст <img src=x>');
-      assert.equal(calls.some(x=>x.endsWith('/reply')||x.endsWith('/send')),false,'Применение не отправляет сообщение');
+      await result.waitFor({state:'hidden'});
+      const status=panel.locator('#'+contextName+'TgAiStatus');
+      assert.equal(await status.textContent(),'Передача черновиков личных диалогов внешнему ИИ запрещена.');
+      assert.equal(await draft.inputValue(),'Исходный черновик');
+      assert.deepEqual(composePayloads,[],'Приватный черновик не покидает клиент');
+      await panel.getByRole('button',{name:'Тоны Telegram'}).click();
+      await page.waitForFunction(id=>document.getElementById(id)?.textContent==='Тоны доступны только для просмотра.',contextName+'TgAiStatus');
+      assert.deepEqual(composePayloads,[{action:'tones'}],'Только метаданные, без текста');
+      assert.equal(await panel.locator('option').textContent(),'Деловой <img src=x>');
+      assert.equal(await panel.locator('img').count(),0,'Тон не становится HTML');
+      assert.equal(await draft.inputValue(),'Исходный черновик');
+      await panel.getByRole('button',{name:'Применить тон'}).click();
+      assert.equal(await status.textContent(),'Передача черновиков личных диалогов внешнему ИИ запрещена.');
+      assert.deepEqual(composePayloads,[{action:'tones'}]);
+      assert.equal(await result.isVisible(),false);
+      assert.equal(await panel.getByRole('button',{name:'Вставить в черновик'}).isVisible(),false);
+      assert.equal(await draft.inputValue(),'Исходный черновик');
+      assert.equal(calls.some(x=>x.endsWith('/reply')||x.endsWith('/send')),false,'Нет отправки сообщения');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
       assert.deepEqual(errors,[]);
-      console.log(JSON.stringify({scenario,preview:true,apply:true,noSend:true,errors}));
+      console.log(JSON.stringify({scenario,privateDraftBlocked:true,tonesOnly:true,noSend:true,errors}));
       await context.close();continue;
     }
     if(scenario==='wide') await page.evaluate(()=>goTab('accounts'));
@@ -135,7 +162,7 @@ try {
     response.end(JSON.stringify(scenario==='error'?{error:'Проверочная ошибка'}:
       {accounts:scenario==='empty'?[]:rows,stats:{total:scenario==='empty'?0:3},
        page:{has_more:scenario!=='empty',filtered_total:scenario==='empty'?0:3}}));
-    if(scenario==='error') await page.waitForFunction(()=>document.getElementById('accList').textContent.trim().length>0);
+    if(scenario==='error') await page.waitForFunction(()=>document.getElementById('accListStatus')?.textContent.includes('Список недоступен'));
     else await page.waitForTimeout(500);
     const after = await page.evaluate(() => ({ shown: [...document.querySelectorAll('.screen.show')].map(x => x.id),
       stack: [...STACK], tab: getComputedStyle(document.getElementById('tabbar')).display }));
@@ -148,7 +175,11 @@ try {
     assert.equal(calls.includes('/api/miniapp/fleet/pulse'),false,'Дублирующий запрос пульса удалён');
     assert.equal(await page.locator('#fpList,#fpStats').count(),0);
     if(scenario==='empty') assert.match(await page.locator('#accList').innerText(),/Добавьте первый аккаунт/);
-    else if(scenario==='error') assert.ok((await page.locator('#accList').innerText()).length>0);
+    else if(scenario==='error') {
+      assert.match(await page.locator('#accListStatus').innerText(),/Список недоступен/);
+      assert.equal(await page.locator('#accListStatus').getByRole('button',{name:'Повторить обновление'}).isVisible(),true);
+      assert.equal(await page.locator('#accList .acc-row').count(),0);
+    }
     else {
       assert.match(await page.locator('#accList').innerText(),/Доверие ниже порога инвайта/);
       assert.match(await page.locator('#accList').innerText(),/Отдых после лимита/);
