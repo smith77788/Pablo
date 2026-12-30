@@ -88,11 +88,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services import refusal_words as _rw
                 await _rw.mark_threads(pool, uid, out.get("threads") or [])
             except Exception:
-                log.warning("inbox_list: просьбы не писать не проверены",
-                            exc_info=True)
+                log.warning("inbox_list: просьбы не писать не проверены")
             return _json_resp(out)
         except Exception as exc:
-            log.exception("inbox_list uid=%s", uid)
+            log.error("inbox_list failed (%s)", _owner_reason.classify(exc).code)
             return _owner_reason.response(
                 exc, fallback="Не удалось прочитать входящие.")
 
@@ -112,7 +111,7 @@ def setup_routes(app: web.Application, pool) -> None:
                               client=pid, what=_cal.VIEW)
             return _json_resp(data)
         except Exception as exc:
-            log.exception("inbox_thread uid=%s", uid)
+            log.error("inbox_thread failed (%s)", _owner_reason.classify(exc).code)
             return _owner_reason.response(
                 exc, fallback="Не удалось прочитать переписку.")
 

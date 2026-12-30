@@ -146,8 +146,7 @@ async def load_opted_out(pool, owner_id: int, *, strict: bool = False) -> set[st
                 # Одна попытка про запас: пустой набор здесь означает, что
                 # реестр «не писать» на этот прогон перестал существовать, а
                 # сетевой блип до базы — самая частая причина сбоя.
-                log.warning("реестр «не писать» не прочитался (owner=%s), повторяю",
-                            owner_id)
+                log.warning("реестр «не писать» не прочитался, повторяю")
                 await asyncio.sleep(0.5)
                 continue
             # ЗДЕСЬ ЛОМАЕТСЯ НЕ УЧЁТ, А ОБЕЩАНИЕ ЧЕЛОВЕКУ. Пустой набор
@@ -155,8 +154,8 @@ async def load_opted_out(pool, owner_id: int, *, strict: bool = False) -> set[st
             # прямо просил больше не писать. Fail-open оставлен сознательно
             # (сбой реестра не срывает операцию целиком), но раньше он был
             # ещё и беззвучным: log_exc_swallow, то есть никто.
-            log.error("реестр «не писать» НЕ ПРОЧИТАН (owner=%s) — фильтр на "
-                      "этом прогоне не действует", owner_id, exc_info=True)
+            log.error("реестр «не писать» НЕ ПРОЧИТАН — %s",
+                      "отправка отложена" if strict else "фильтр чтения недоступен")
             try:
                 from services import metrics as _m
 
@@ -165,7 +164,7 @@ async def load_opted_out(pool, owner_id: int, *, strict: bool = False) -> set[st
                 log.debug("contact_opt_out: счётчик сбоя чтения недоступен")
             if strict:
                 raise OptOutUnreadable(
-                    "реестр «не писать» недоступен, отправка отложена до повтора")
+                    "реестр «не писать» недоступен, отправка отложена до повтора") from None
     return set()
 
 

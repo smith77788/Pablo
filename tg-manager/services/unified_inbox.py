@@ -299,7 +299,8 @@ async def _safe(pool, q, *a):
     try:
         return [dict(r) for r in (await pool.fetch(q, *a) or [])]
     except Exception:
-        log.debug("unified_inbox: источник недоступен: %s", q[:60], exc_info=True)
+        # Database exceptions may include customer data; keep only a fixed diagnostic.
+        log.debug("unified_inbox: источник недоступен")
         return []
 
 
@@ -397,7 +398,7 @@ def search_threads(threads: list[dict], query: str, decrypt=None) -> list[dict]:
             try:
                 hay.append(str(decrypt(enc) or ""))
             except Exception:  # noqa: BLE001 — сломанный шифр не ломает поиск
-                log.warning("поиск входящих: текст не расшифрован", exc_info=True)
+                log.warning("поиск входящих: текст не расшифрован")
         if needle in fold(" ".join(hay)):
             out.append(t)
     return out
@@ -428,7 +429,7 @@ def filter_by_intent(threads: list[dict], intent: str, decrypt=None,
             try:
                 text = str(decrypt(enc) or "")
             except Exception:  # noqa: BLE001 — сломанный шифр не ломает отбор
-                log.warning("отбор входящих по типу: текст не расшифрован", exc_info=True)
+                log.warning("отбор входящих по типу: текст не расшифрован")
                 text = ""
         if classify(text) == intent:
             out.append(t)
@@ -586,7 +587,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         from services import peer_night as _pn
         night = await _pn.night_for(pool, uid, [t["peer_user_id"] for t in threads])
     except Exception:
-        log.warning("unified_inbox: ночь собеседников не посчитана", exc_info=True)
+        log.warning("unified_inbox: ночь собеседников не посчитана")
         night = {}
     for t in threads:
         # Ключа нет вовсе, когда время человека ещё не набрали: экран тогда
@@ -656,20 +657,20 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         from services import contact_opt_out as _coo
         opted_out = await _coo.is_opted_out(pool, uid, str(int(pid)))
     except Exception:
-        log.warning("unified_inbox: реестр «не писать» не прочитан", exc_info=True)
+        log.warning("unified_inbox: реестр «не писать» не прочитан")
     origin = None
     try:
         from services import campaign_origin as _co
         origin = await _co.for_peer(pool, uid, pid)
     except Exception:
-        log.warning("unified_inbox: происхождение разговора не прочитано", exc_info=True)
+        log.warning("unified_inbox: происхождение разговора не прочитано")
     night = None
     try:
         from services import peer_night as _pn
         got = await _pn.night_for(pool, uid, [pid])
         night = got.get(int(pid))
     except Exception:
-        log.warning("unified_inbox: ночь собеседника не посчитана", exc_info=True)
+        log.warning("unified_inbox: ночь собеседника не посчитана")
     for r in fleet + vault:
         r["text"] = _decrypt(r.pop("text_enc", None))
     bots = await (_safe if want(SRC_BOT) else _none)(pool,
@@ -724,7 +725,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
                                           or None,
                 }
         except Exception:
-            log.warning("unified_inbox: карточка CRM не прочитана", exc_info=True)
+            log.warning("unified_inbox: карточка CRM не прочитана")
 
     # Что человек у нас покупал. Стадия сделки из карточки не говорит ни про
     # оплаченные заказы, ни про висящий счёт: покупателю с неоплаченным счётом
@@ -742,7 +743,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
                       "note": _co.note(orders),
                       "overdue": _co.overdue(orders)}
     except Exception:
-        log.warning("unified_inbox: заказы покупателя не прочитаны", exc_info=True)
+        log.warning("unified_inbox: заказы покупателя не прочитаны")
 
     msgs = merge_messages(fleet, vault, bots, limit=limit, relay=relay)
     # Просьба больше не писать приходит текстом в ЛС, в очереди из сотен
@@ -757,7 +758,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
             refusal = {**refusal, "at": _iso_v(refusal.get("at")),
                        "note": _rw.note(refusal, opted_out)}
     except Exception:
-        log.warning("unified_inbox: просьба не писать не проверена", exc_info=True)
+        log.warning("unified_inbox: просьба не писать не проверена")
     return {
         "peer_user_id": pid, "name": name, "username": username, "contact_id": cid,
         "messages": [{**m, "at": _iso_v(m["at"])} for m in msgs],
