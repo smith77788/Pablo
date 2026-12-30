@@ -92,6 +92,7 @@ def test_счётчик_запросов_не_лежит_на_самой_фун�
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
     code = "\n".join(ln for ln in js.split("\n") if not ln.strip().startswith("//"))
     assert "updateBcastTime._t" not in code
-    assert "let _BCAST_TIME_N = 0;" in js
+    # И не в переменной модуля: он живёт на самом элементе.
+    assert "note.dataset.seq = token;" in js
     # Устаревший ответ по-прежнему отбрасывается: бота могли сменить.
-    assert "token !== _BCAST_TIME_N" in js
+    assert "token !== note.dataset.seq" in js

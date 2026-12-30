@@ -217,13 +217,23 @@ def test_shared_link_shows_the_checkup_and_credits_the_sharer(pool, monkeypatch)
     async def clear():
         return None
 
+    steps = []
+
+    async def set_state(step):
+        steps.append(step)
+
+    async def update_data(**kw):
+        return kw
+
+    state = SimpleNamespace(clear=clear, set_state=set_state, update_data=update_data)
     msg = SimpleNamespace(from_user=SimpleNamespace(id=FRIEND, username="friend", first_name="Друг"),
                           answer=answer, bot=_Bot())
     for _ in range(2):
         _run(door.open_shared(msg, SimpleNamespace(args="ck_" + c["token"]),
-                              SimpleNamespace(clear=clear), pool))
+                              state, pool))
+    assert steps and set(steps) == {door.CheckupFSM.waiting}, "после разбора бот ждёт @имя канала"
     assert "Разбор канала «Мебель»" in out[0] and "@имя" in out[1]
     assert _run(pool.fetchval("SELECT count(*) FROM platform_referrals WHERE referrer_id=$1 AND referred_id=$2",
                               USER, FRIEND)) == 1
-    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), SimpleNamespace(clear=clear), pool))
+    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), state, pool))
     assert "уже удалён" in out[-1]
