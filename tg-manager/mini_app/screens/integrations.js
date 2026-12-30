@@ -5,7 +5,7 @@
 // область с index.html, поэтому имена — с приставкой _ig.
 
 let _igData = null;
-let _igWhId = null;
+let _igWhId = null, _igWhSeq = 0;
 let _igCrm = null;
 const _IG_CRM_KINDS = ['amocrm', 'bitrix24'];
 
@@ -259,18 +259,18 @@ async function igSaveWebhook() {
 async function openWebhook(id, focusFilter) {
   if (_igWhId !== id) _igRenderWebhook.failedOnly = false;
   _igWhId = id;
-  const seq = openWebhook.seq = (openWebhook.seq || 0) + 1;
+  const seq = ++_igWhSeq;
   _igScreen('s-ig-wh', '📡 Получатель', ()=>openWebhook(_igWhId));
   push('s-ig-wh');
   const body = document.getElementById('s-ig-wh-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api('/api/miniapp/webhooks/' + id + '/deliveries' + (_igRenderWebhook.failedOnly ? '?failed=1' : ''));
-    if (seq !== openWebhook.seq) return;
+    if (seq !== _igWhSeq) return;
     body.innerHTML = _igRenderWebhook(d.endpoint, d.deliveries || [], d.total || 0, d.failed || 0);
     if (focusFilter && body.closest('.show')) body.querySelector('[aria-pressed]').focus();
   } catch (e) {
-    if (seq === openWebhook.seq) body.innerHTML = errHtml(errRu(e), 'openWebhook(' + id + ')');
+    if (seq === _igWhSeq) body.innerHTML = errHtml(errRu(e), 'openWebhook(' + id + ')');
   }
 }
 
