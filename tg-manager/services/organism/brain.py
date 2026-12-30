@@ -441,6 +441,67 @@ async def pulse(pool, owner_id: int) -> dict:
     }
 
 
+def silenced(snap: dict, dismissed=(), snoozed=None,
+             now: float | None = None) -> list[dict]:
+    """Что сейчас молчит: заглушённые до срока и отклонённые навсегда. ЧИСТАЯ.
+
+    Поле называется `how`, а не `kind`: `kind` в этом модуле означает вид
+    ДЕЙСТВИЯ подсказки, и сторож покрытия действий (tests/test_pulse_action_
+    coverage.py) справедливо принял бы «snoozed» за новое действие без кнопки.
+
+    Названия берём из ТОГО ЖЕ построителя подсказок, собранного без глушилок:
+    второй таблицы заголовков у нас нет, и выдумывать её нельзя. Если условие
+    подсказки сейчас не выполняется, названия у неё и не может быть — тогда
+    отдаём один id и прямо говорим, что условие не выполняется, вместо
+    придуманного текста.
+    """
+    if now is None:
+        import time as _t
+        now = _t.time()
+    titles = {s["id"]: s.get("title") or ""
+              for s in build_suggestions(snap, (), {}, now)}
+    out: list[dict] = []
+    for sid, until in sorted(active_snoozes(snoozed, now).items(),
+                             key=lambda kv: kv[1]):
+        out.append({"id": sid, "title": titles.get(sid, ""),
+                    "how": "snoozed", "until": float(until)})
+    for sid in list(dismissed or ()):
+        out.append({"id": str(sid), "title": titles.get(str(sid), ""),
+                    "how": "dismissed", "until": 0.0})
+    return out
+
+
+async def unmute(pool, owner_id: int, suggestion_id: str = "") -> int:
+    """Вернуть подсказку (или все). Возвращает, сколько вернулось.
+
+    Возврат одной — не «новая логика»: это тот же список, что чистит `/unmute`
+    в боте, просто без «всё или ничего». Без него «больше не напоминать»
+    оставалось ловушкой: вернуть важный сигнал можно было, только вернув разом
+    и те подсказки, которые владелец заглушил осознанно.
+    """
+    import time as _t
+    from services.organism import spine
+    now = _t.time()
+    snoozed = await spine.state_get(pool, owner_id, SNOOZE_KEY, {}) or {}
+    dismissed = await spine.state_get(pool, owner_id, "dismissed", []) or []
+    fresh = active_snoozes(snoozed, now)
+    sid = str(suggestion_id or "")
+    if sid:
+        back = int(sid in fresh) + int(sid in dismissed)
+        if not back:
+            return 0
+        fresh.pop(sid, None)
+        dismissed = [x for x in dismissed if str(x) != sid]
+    else:
+        back = len(fresh) + len(dismissed)
+        if not back:
+            return 0
+        fresh, dismissed = {}, []
+    await spine.state_set(pool, owner_id, SNOOZE_KEY, fresh)
+    await spine.state_set(pool, owner_id, "dismissed", dismissed)
+    return back
+
+
 SNOOZE_KEY = "snoozed"
 
 

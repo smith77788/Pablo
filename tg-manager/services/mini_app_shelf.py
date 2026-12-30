@@ -26,14 +26,17 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import shelf_catalog as _shelf
     from services.mini_app_api import _err, _get_uid, _json_resp, log
 
-    async def _persona(uid: int, request: web.Request):
+    async def _persona(uid, request: web.Request):
         """Персона владельца или None. Чужая персона не отличается от «нет»."""
         try:
             persona_id = int(request.match_info["persona_id"])
         except (KeyError, ValueError):
             return None, None
+        # Владелец — в САМОМ запросе: проверка после чтения оставляла бы
+        # чужую строку в руках у кода (tests/test_every_query_with_an_url_id…).
         row = await pool.fetchrow(
-            "SELECT id, owner_id FROM bot_sales_personas WHERE id=$1", persona_id)
+            "SELECT id, owner_id FROM bot_sales_personas"
+            " WHERE id=$1 AND owner_id=$2", persona_id, uid)
         if not row or int(row["owner_id"]) != int(uid):
             return None, None
         return persona_id, row

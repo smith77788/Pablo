@@ -640,7 +640,10 @@ async function openDigest() {
           <button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:9px 6px" onclick="openOps()">📋 Очередь операций</button>
         </div>`;
     }
-    el.innerHTML = h;
+    // Место под заглушённые подсказки создаёт сам экран: index.html — худеющая
+    // оболочка, и новый контейнер ей не нужен.
+    el.innerHTML = h + '<div id="digestSilenced"></div>';
+    loadSilencedHints();
   } catch(e) { el.innerHTML = errHtml(errRu(e),'openDigest()'); }
 }
 
@@ -1089,6 +1092,45 @@ async function dismissPulse(id) {
     toast('🔕 Заглушено на ' + d.label + ' — ' + d.until_text);
     loadOrganismPulse();
   } catch(e){ toast('⚠️ Не удалось заглушить: ' + errRu(e,'ошибка связи')); }
+}
+
+// ── Заглушённые подсказки: путь назад ────────────────────────────────────────
+// Экрана восстановления в мини-аппе не было вовсе: вернуть уведомления можно
+// было только командой бота /unmute и только ВСЕ разом. «Больше не напоминать»
+// оставалось ловушкой — важный сигнал возвращался лишь вместе с теми
+// подсказками, которые владелец заглушил осознанно.
+async function loadSilencedHints() {
+  const box = document.getElementById('digestSilenced');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/organism/silenced');
+    const items = (d && d.items) || [];
+    // Молчит ничего — раздела нет: пустой блок владельцу не нужен.
+    if (!items.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="sec" style="margin-top:6px">Заглушённые подсказки</div>'
+      + items.map(i =>
+        '<div class="row"><div class="row-ico">🔕</div><div class="row-body">'
+        + '<div class="row-name">' + esc(i.title || i.id) + '</div>'
+        + '<div class="row-val">' + esc(i.kind === 'dismissed'
+            ? 'больше не напоминать' : 'заглушено ' + (i.until_text || ''))
+        + (i.note ? ' · ' + esc(i.note) : '') + '</div></div>'
+        + UI.button('🔔 Вернуть', 'unmuteHint', i.id) + '</div>').join('')
+      + '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="unmuteHint()">🔔 Вернуть все</button>';
+  } catch (e) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 2px">'
+      + esc(errRu(e, 'Не удалось прочитать заглушённые подсказки')) + '</div>';
+  }
+}
+
+async function unmuteHint(id) {
+  if (!id && !await askConfirm('Вернуть все заглушённые подсказки? Они снова начнут приходить.')) return;
+  try {
+    const d = await api('/api/miniapp/organism/unmute',
+      { method: 'POST', body: JSON.stringify(id ? { id } : {}) });
+    toast('🔔 Вернул подсказок: ' + d.restored);
+    loadSilencedHints();
+    loadOrganismPulse();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось вернуть')); }
 }
 
 // ── Copilot: контекстные подсказки «Что делать дальше» ──────────

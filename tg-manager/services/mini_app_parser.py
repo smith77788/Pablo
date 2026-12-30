@@ -267,6 +267,71 @@ def setup_routes(app: web.Application, pool) -> None:
             "until_text": _until_text(float(until), zone),
         })
 
+    async def organism_silenced(request: web.Request) -> web.Response:
+        """Что сейчас молчит: заглушённые до срока и отклонённые навсегда.
+
+        РАЗРЫВ. Экрана восстановления в мини-аппе не было вовсе — об этом
+        прямо написано в боте (`bot/handlers/organism_nudge.py`): вернуть
+        уведомления можно было только командой `/unmute`, и только ВСЕ разом.
+        «Больше не напоминать» оставалось ловушкой: важный сигнал возвращался
+        лишь вместе с теми подсказками, что владелец заглушил осознанно.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.organism import brain as _brain
+        from services.organism import spine as _spine
+        from services.organism import world as _world
+        try:
+            snap = await _world.snapshot(pool, uid)
+            dismissed = await _spine.state_get(pool, uid, "dismissed", []) or []
+            snoozed = await _spine.state_get(pool, uid, _brain.SNOOZE_KEY, {}) or {}
+            rows = _brain.silenced(snap, dismissed, snoozed)
+        except Exception as exc:
+            log.exception("organism_silenced uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать заглушённые подсказки.")
+        from services import owner_time as _ot
+        try:
+            zone = await _ot.owner_zone(pool, uid)
+        except Exception:
+            log.debug("organism_silenced: пояс владельца uid=%s", uid,
+                      exc_info=True)
+            zone = None
+        from bot.handlers.organism_nudge import format_until as _until_text
+        return _json_resp({"items": [{
+            "id": r["id"],
+            "title": r["title"],
+            "kind": r["how"],
+            "until_text": (_until_text(r["until"], zone) if r["until"] else ""),
+            # Названия нет — значит условие подсказки сейчас не выполняется.
+            # Придумывать текст вместо него нельзя.
+            "note": ("" if r["title"] else
+                     "Условие этой подсказки сейчас не выполняется."),
+        } for r in rows]})
+
+    async def organism_unmute(request: web.Request) -> web.Response:
+        """Вернуть подсказку или все. body: {id} либо {} — вернуть все."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        sid = str((body or {}).get("id") or "").strip()[:64]
+        from services.organism import brain as _brain
+        try:
+            back = await _brain.unmute(pool, uid, sid)
+        except Exception as exc:
+            log.exception("organism_unmute uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось вернуть уведомления.")
+        if not back:
+            # Ничего не вернулось — «вернул» писать нельзя.
+            return _err("Возвращать нечего: эта подсказка и так приходит.", 409)
+        return _json_resp({"ok": True, "restored": int(back)})
+
     async def organism_pending_open(request: web.Request) -> web.Response:
         """Куда вёл последний нудж — спасательный путь для «Открыть».
 
@@ -1044,6 +1109,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/organism/daily", organism_daily_toggle)
     app.router.add_post("/api/miniapp/organism/dismiss", organism_dismiss)
     app.router.add_post("/api/miniapp/organism/snooze", organism_snooze)
+    app.router.add_get("/api/miniapp/organism/silenced", organism_silenced)
+    app.router.add_post("/api/miniapp/organism/unmute", organism_unmute)
     app.router.add_post("/api/miniapp/organism/pending_open", organism_pending_open)
     app.router.add_get("/api/miniapp/parser/runs", parser_runs)
     app.router.add_get("/api/miniapp/parser/audience", parsed_audience)
