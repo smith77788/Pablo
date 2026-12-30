@@ -10463,6 +10463,7 @@
     "/api/miniapp/ai/forecast",
     "/api/miniapp/best_answers",
     "/api/miniapp/bots",
+    "/api/miniapp/link_watch",
     "/api/miniapp/sales/ai-journal",
     "/api/miniapp/sales/ai-quality",
     "/api/miniapp/sales/ai-usage",

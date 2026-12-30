@@ -454,6 +454,7 @@ GET /api/miniapp/lifecycle/lab
 GET /api/miniapp/lifecycle/overview
 GET /api/miniapp/lifecycle/profiles/{pid}/history
 GET /api/miniapp/lifecycle/resources/{origin}/{ref}
+GET /api/miniapp/link_watch
 GET /api/miniapp/links
 GET /api/miniapp/mailboxes
 GET /api/miniapp/mass_ops
@@ -1091,6 +1092,7 @@ HEAD /api/miniapp/lifecycle/lab
 HEAD /api/miniapp/lifecycle/overview
 HEAD /api/miniapp/lifecycle/profiles/{pid}/history
 HEAD /api/miniapp/lifecycle/resources/{origin}/{ref}
+HEAD /api/miniapp/link_watch
 HEAD /api/miniapp/links
 HEAD /api/miniapp/mailboxes
 HEAD /api/miniapp/mass_ops
@@ -1829,6 +1831,7 @@ POST /api/miniapp/lifecycle/resources/{origin}/{ref}/restore
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/settings
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/verify
 POST /api/miniapp/lifecycle/verify
+POST /api/miniapp/link_watch/ai/{persona_id}/check
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
 POST /api/miniapp/links/qr

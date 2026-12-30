@@ -148,3 +148,71 @@ def setup_rival_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_post("/api/miniapp/rival_offer", rival_answer)
+
+
+def setup_link_watch_routes(app: web.Application, pool) -> None:
+    """«Сторож подключений» (№30) — связи и их цена прямо сейчас.
+
+    Сторож (services/link_watch) жил только в команде бота `/links`: владелец,
+    у которого отозвали токен бота или кончился ключ ИИ, узнавал об этом из
+    бота или из письма, а в мини-аппе — главном интерфейсе — видел продажи
+    без единого слова о том, что продавец отвечает клиентам дежурной фразой.
+
+    Состояние НЕ считается заново: боты берутся у `bot_health`, аккаунты у
+    `infra_memory`, ИИ — по следу в диалогах; настоящая проверка провайдера
+    делается только по нажатию, потому что стоит запроса.
+    """
+    from services import link_watch as _lw
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
+
+    async def links_get(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            rows = await _lw.links(pool, uid)
+        except Exception as exc:
+            log.exception("link watch owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние связей.")
+        return _json_resp({"links": [{
+            "kind": str(r.get("kind") or ""),
+            "id": int(r.get("id") or 0),
+            "name": str(r.get("name") or ""),
+            "ok": bool(r.get("ok")),
+            "label": str(r.get("label") or ""),
+            "hint": str(r.get("hint") or ""),
+            # Цена поломки — не оценка, а счёт: сколько клиентов ждут ответа
+            # именно на этой связи. Для здоровой связи его не считают.
+            "waiting": int(r.get("waiting") or 0),
+            "fix": str(r.get("fix") or ""),
+        } for r in rows]})
+
+    async def links_check_ai(request: web.Request) -> web.Response:
+        """Спросить провайдера по-настоящему. Только по нажатию владельца."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            persona_id = int(request.match_info["persona_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор продавца", 400)
+        try:
+            res = await _lw.check_ai(pool, uid, persona_id)
+        except Exception as exc:
+            log.exception("link watch ai owner=%s persona=%s", uid, persona_id)
+            return _owner_reason.response(
+                exc, fallback="Проверка не выполнена.")
+        if not res.get("ok") and str(res.get("error") or "") == "Эта персона не ваша.":
+            return _err("Продавец не найден", 404)
+        return _json_resp({
+            "ok": bool(res.get("ok")),
+            "provider": str(res.get("provider") or ""),
+            # Ответ провайдера — причина для владельца, а не наш вывод.
+            "error": " ".join(str(res.get("error") or "").split())[:400],
+        })
+
+    app.router.add_get("/api/miniapp/link_watch", links_get)
+    app.router.add_post("/api/miniapp/link_watch/ai/{persona_id}/check",
+                        links_check_ai)

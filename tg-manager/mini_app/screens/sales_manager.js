@@ -2263,7 +2263,7 @@ async function spHome(arg) {
   const body = document.getElementById('s-sales-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, bots, shops, rules, best] = await Promise.all([
+    const [d, bots, shops, rules, best, links] = await Promise.all([
       api('/api/miniapp/sales/home'),
       api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
       // Магазины до сих пор жили только в боте: витрина есть, а ссылки на неё
@@ -2273,10 +2273,13 @@ async function spHome(arg) {
       api('/api/miniapp/word_rules').catch(() => null),
       // Ответы, после которых клиент купил (изобретение №26) — тоже только в боте.
       api('/api/miniapp/best_answers').catch(() => null),
+      // Сторож подключений (№30): что сломано и сколько клиентов на этом ждёт.
+      api('/api/miniapp/link_watch').catch(() => null),
     ]);
     window._spShops = shops;
     window._spRules = rules;
     window._spBest = best;
+    window._spLinks = links;
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
     if (!(d.personas || []).length) {
@@ -2305,6 +2308,7 @@ async function spHome(arg) {
       h += '<div class="ui-alert"><div class="ui-alert-body"><div class="ui-alert-title">' +
         '✅ Всё под контролем: срочного ничего нет</div></div></div>';
     }
+    h += spLinksHtml(window._spLinks);
     h += '<div class="sec">Заказы сейчас</div><div class="ui-stats">' +
       tile('🆕 Новые', num(n.new || 0), 'бот собирает данные', 'orders:new') +
       tile('✅ Подтверждены', num(n.confirmed || 0), n.stuck ? n.stuck + ' без движения' : 'ждут отправки', 'orders:confirmed') +
@@ -2533,6 +2537,35 @@ function spRivalHtml(r) {
     + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px">'
     + 'Отправляете вы: бот клиенту ничего не писал.</div>'
     + '</div></div>';
+}
+// ── Сторож подключений (services/link_watch.py, №30) ──────────────────────────
+// Показываем ТОЛЬКО поломки и только с их ценой: сколько клиентов ждёт ответа
+// именно на этой связи. Здоровые связи экран не перечисляет — это шум.
+function spLinksHtml(data) {
+  if (data === null) return '';
+  const bad = ((data && data.links) || []).filter(l => !l.ok);
+  if (!bad.length) return '';
+  return '<div class="sec">Связи, из-за которых клиент не получает ответ</div>'
+    + bad.map(l =>
+      '<div class="ui-alert is-high"><div class="ui-alert-body">'
+      + '<div class="ui-alert-title">' + esc(l.name) + ' · ' + esc(l.label)
+      + (l.waiting ? ' · ждут: ' + num(l.waiting) : '') + '</div>'
+      + (l.hint ? '<div class="row-val" style="white-space:normal">' + esc(l.hint) + '</div>' : '')
+      + (l.fix === 'ai'
+          ? '<div style="margin-top:4px">' + UI.button('Проверить ИИ', 'spLinkCheckAi', l.id) + '</div>'
+          : '')
+      + '</div></div>').join('');
+}
+async function spLinkCheckAi(personaId) {
+  toast('Спрашиваю провайдера…');
+  try {
+    const r = await api('/api/miniapp/link_watch/ai/' + Number(personaId) + '/check',
+                        {method: 'POST'});
+    toast(r.ok
+      ? ('🟢 Провайдер ответил' + (r.provider ? ': ' + r.provider : '')
+         + ' — дежурные фразы были не из-за него')
+      : ('🔴 Провайдер не ответил' + (r.error ? ': ' + r.error : '')));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Проверка не выполнена')); }
 }
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
 // 0 — имя и бот; 1 — о бизнесе своими словами; 2 — прайс списком; 3 — доставка

@@ -1031,6 +1031,8 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import mini_app_best_answers
     mini_app_best_answers.setup_routes(app, pool)
     mini_app_best_answers.setup_rival_routes(app, pool)
+    # «Сторож подключений» (services/link_watch): что сломано и кто ждёт.
+    mini_app_best_answers.setup_link_watch_routes(app, pool)
     # «Сеть Infragram»: показ в поиске, открытая история, заявки-лиды.
     from services import mini_app_sales_network
     mini_app_sales_network.setup_routes(app, pool)
