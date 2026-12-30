@@ -86,12 +86,20 @@ def test_владельцу_сказано_про_тех_чьё_время_не�
     assert "_bsel.addEventListener('change', () => updateBcastTime())" in js
 
 
-def test_счётчик_запросов_не_лежит_на_самой_функции():
+def test_счётчик_запросов_не_лежит_ни_на_функции_ни_в_модуле():
     """`updateBcastTime._t` — ссылка-значение, и нарезка держала бы функцию
-    в странице первого открытия: семьсот байт за место хранения числа."""
+    в странице первого открытия: семьсот байт за место хранения числа.
+
+    Модульная переменная `_BCAST_TIME_N` была первым лечением, но она тоже
+    живёт в модуле ради одного числа. Счётчик переехал в сам узел подсказки
+    (`note.dataset.seq`): число лежит там, где оно и нужно, а функция
+    остаётся в ленивом куске.
+    """
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
     code = "\n".join(ln for ln in js.split("\n") if not ln.strip().startswith("//"))
     assert "updateBcastTime._t" not in code
-    assert "let _BCAST_TIME_N = 0;" in js
+    assert "_BCAST_TIME_N" not in code, (
+        "счётчик вернулся в модуль — место хранения числа снова стоит байтов")
+    assert "note.dataset.seq = token;" in js
     # Устаревший ответ по-прежнему отбрасывается: бота могли сменить.
-    assert "token !== _BCAST_TIME_N" in js
+    assert "token !== note.dataset.seq" in js
