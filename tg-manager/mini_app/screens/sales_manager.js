@@ -2572,7 +2572,9 @@ async function spTeam(act, arg) {
       'Если на смене никого нет, заявки приходят вам.</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" onclick="spHome(\'go:desk\')">🙋 Пульт: смена и диалоги</button>';
     h += (d.members || []).length ? d.members.map(m =>
-      '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
+      // Номера может не быть вовсе: «ID undefined» читается как поломка.
+      '<div class="row"><div class="row-body"><div class="row-name">'
+      + esc(m.name || (Number(m.user_id || 0) ? 'ID ' + Number(m.user_id) : 'Без имени')) +
       '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
       '</div></div><button class="btn btn-s" onclick="spTeam(\'rm\',' + m.user_id + ')">Убрать</button></div>').join('')
       : '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">Пока в команде только вы.</div>';

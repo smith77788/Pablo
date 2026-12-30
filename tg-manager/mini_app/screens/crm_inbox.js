@@ -286,7 +286,11 @@ async function openInboxThread(i) {
   if (!t) return;
   const epoch = ++_ibThreadEpoch;
   _ibPeer = t;
-  const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+  // Номера может не быть вовсе: «ID undefined» человек читает как поломку,
+  // а не как безымянного собеседника.
+  const _pid = Number(t.peer_user_id || 0);
+  const nm = t.name || (t.username ? '@' + t.username
+            : (_pid ? 'ID ' + _pid : 'Без имени'));
   const pane = document.getElementById('s-inbox-pane');
   const inList = pane && document.getElementById('s-inbox')?.classList.contains('show');
   let body;
@@ -636,7 +640,11 @@ function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
     const i = from + k;
-    const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+    // Номера может не быть вовсе: «ID undefined» человек читает как поломку,
+    // а не как безымянного собеседника.
+    const _pid = Number(t.peer_user_id || 0);
+    const nm = t.name || (t.username ? '@' + t.username
+              : (_pid ? 'ID ' + _pid : 'Без имени'));
     const ch = (t.channels || []).map(function (c) {
       return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
     }).join(' · ');
