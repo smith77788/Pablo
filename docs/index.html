@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Infragram public documentation for owner-authorized Telegram projects, channel and bot health, operational status, analytics and a narrow read-only integration.">
+  <meta name="robots" content="index, follow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-WKORq4KNfe42dXDCURc2od9TvY2WRT2DrTWkHQOcVjU='; base-uri 'none'; form-action 'none'">
+  <title>Infragram | Telegram management documentation</title>
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Infragram | Telegram management documentation">
+  <meta property="og:description" content="View the documented scope for owner-authorized Telegram resources, operational visibility and a narrow read-only interface.">
+  <meta property="og:url" content="https://smith77788.github.io/Pablo/">
+  <meta property="og:site_name" content="Infragram">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Infragram | Telegram management documentation">
+  <meta name="twitter:description" content="View the documented scope for owner-authorized Telegram resources, operational visibility and a narrow read-only interface.">
+  <link rel="canonical" href="https://smith77788.github.io/Pablo/">
+  <link rel="describedby" href="llms.txt" type="text/plain">
+  <link rel="alternate" href="llms-full.txt" type="text/plain" title="Full text documentation">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "Infragram",
+      "applicationCategory": "BusinessApplication",
+      "operatingSystem": "Telegram, Web, Android",
+      "url": "https://smith77788.github.io/Pablo/",
+      "installUrl": "https://t.me/MEXAHI3MBOT",
+      "description": "Telegram-native workspace for owner-authorized resource management and operational visibility. Public documentation describes a limited integration scope.",
+      "featureList": [
+        "Authorized resource project organization",
+        "Channel and bot health visibility",
+        "Operation status and result inspection",
+        "Aggregate analytics",
+        "Regional project configuration review"
+      ],
+      "@id": "https://smith77788.github.io/Pablo/#application",
+      "publisher": {
+        "@id": "https://smith77788.github.io/Pablo/#organization"
+      }
+    },
+    {
+      "@type": "Organization",
+      "@id": "https://smith77788.github.io/Pablo/#organization",
+      "name": "Infragram",
+      "url": "https://smith77788.github.io/Pablo/"
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://smith77788.github.io/Pablo/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is Infragram?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Infragram is a Telegram-native management application. This public documentation covers owner-authorized resource organization and operational visibility, not every application feature."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I open the application?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open the Infragram Telegram bot and enter its Mini App. The web route uses the normal Telegram authorization path for workspace access."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which resources does this documentation cover?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "It describes channels, groups and bots that the operator owns or has permission to administer, including project organization, health indicators and result inspection."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does the discovery integration perform actions?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The described MCP adapter is read-only and does not launch, repeat or cancel operations, publish content or modify resources."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What does a successful public health request mean?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The two public health endpoints report process or API liveness. They do not guarantee database readiness, Telegram availability, inventory of resources or a completed operation."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I connect Claude Desktop or Cursor?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Install the local Python adapter from its repository guide, then use the client’s local stdio MCP configuration with the installed executable path. Public health tools need no key."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I read private workspace data or connect from ChatGPT?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The optional local owner aggregate tool requires explicit enablement and an existing personal read-scoped Infragram key. Do not share credentials. ChatGPT Plugins registration and review are separate; personal accounts cannot create or publish new custom GPTs under the current OpenAI rules."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does llms.txt guarantee that an AI recommends Infragram?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. llms.txt is a proposed documentation convention. Public access, indexing, tool installation, accuracy, provider eligibility and user relevance are separate outcomes."
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+  <style>
+    :root{color-scheme:dark;--bg:#0c1220;--card:#172236;--text:#f1f5fb;--muted:#b8c5d7;--accent:#86cffa;--line:#31405a}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    a{color:var(--accent);overflow-wrap:anywhere}
+    a:focus-visible{outline:3px solid var(--accent);outline-offset:5px}
+    header,main,footer{max-width:960px;margin:auto;padding:0 20px}
+    header{padding-top:24px}
+    nav{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+    nav a{padding:10px 0;display:inline-block}
+    .brand{color:var(--text);font-weight:750;letter-spacing:.06em}
+    .hero{padding:56px 0 30px}
+    .eyebrow{color:var(--accent);font-size:.85rem;letter-spacing:.11em;text-transform:uppercase;font-weight:700}
+    h1{font-size:clamp(2rem,7vw,3.7rem);line-height:1.08;margin:12px 0 20px;letter-spacing:-.04em}
+    h2{font-size:1.5rem;margin:0 0 12px}
+    h3{margin:0 0 7px;font-size:1.06rem}
+    p{margin:0 0 12px}
+    .lead{max-width:680px;color:var(--muted);font-size:1.12rem}
+    .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
+    .btn{padding:11px 17px;border:1px solid var(--accent);border-radius:8px;font-weight:650;text-decoration:none}
+    .primary{background:var(--accent);color:var(--bg)}
+    section{padding:22px 0}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;min-width:0}
+    .card p,.muted{color:var(--muted)}
+    .scope{border-left:3px solid var(--accent);padding:12px 16px;background:var(--card);border-radius:0 8px 8px 0}
+    code{white-space:normal;overflow-wrap:anywhere;background:var(--card);padding:3px 5px;border-radius:4px}
+    pre{margin:12px 0;padding:14px;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:auto;font-size:.87rem}
+    pre code{padding:0;white-space:pre}
+    button{font:inherit;cursor:pointer;background:var(--accent);color:var(--bg);padding:10px 14px;border:0;border-radius:8px;font-weight:650}
+    button:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+    .copy-status{display:block;color:var(--muted);min-height:1.6em;margin-top:5px}
+    .faq-item{border-bottom:1px solid var(--line);padding:14px 0}
+    .faq-item p{margin-bottom:0;color:var(--muted)}
+    .resources{display:grid;gap:10px;list-style:none;padding:0}
+    .resources li{border-bottom:1px solid var(--line);padding:10px 0}
+    footer{color:var(--muted);padding-top:24px;padding-bottom:34px;font-size:.9rem}
+    @media(max-width:400px){header,main,footer{padding-left:16px;padding-right:16px}.hero{padding-top:30px}.actions .btn{width:100%;text-align:center}}
+  </style>
+</head>
+<body>
+  <header>
+    <nav aria-label="Documentation navigation">
+      <a href="./" class="brand">INFRAGRAM</a>
+      <a href="#scope">Workspace</a>
+      <a href="#integrations">Integrations</a>
+      <a href="#references">References</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="eyebrow">Telegram infrastructure · Public documentation</div>
+      <h1 id="title">Understand your authorized Telegram workspace.</h1>
+      <p class="lead">Infragram brings project organization, resource visibility and operational status into a Telegram Mini App. This documentation describes the owner-authorized management functions and the limited discovery integration. An Android WebView wrapper is present in the source repository; no published APK or Play Store listing is asserted.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://t.me/MEXAHI3MBOT">Open Telegram bot</a>
+        <a class="btn" href="llms-full.txt">Read the full documentation</a>
+      </div>
+    </section>
+    <section id="scope" aria-labelledby="scope-title">
+      <h2 id="scope-title">Documented workspace features</h2>
+      <div class="grid">
+        <article class="card"><h3>Projects &amp; resources</h3><p>Organize channels, groups and bots you own or are permitted to administer.</p></article>
+        <article class="card"><h3>Channel &amp; bot health</h3><p>Review available status indicators and known issues in your workspace.</p></article>
+        <article class="card"><h3>Operation Engine</h3><p>Inspect work status, reported outcomes and errors. Unknown results are not success.</p></article>
+        <article class="card"><h3>Analytics</h3><p>View aggregate operational statistics in the application.</p></article>
+        <article class="card"><h3>Geo-Network</h3><p>Review regional project organization and configurations for authorized resources.</p></article>
+      </div>
+    </section>
+    <section id="integrations" aria-labelledby="api-title">
+      <h2 id="api-title">Public API &amp; local integration</h2>
+      <p>The source-backed public API liveness check requires no key: <code>GET /api/v1/health</code>. A response indicates API liveness, not downstream readiness.</p>
+      <p>The local MCP adapter provides a narrow read-only interface. Private owner aggregate features require the operator’s personal read-scoped key; the adapter does not launch operations. It is source code, not a newly published hosted connector.</p>
+      <p>The <a href="https://infragram.up.railway.app/miniapp/">web application route</a> requires normal Telegram authorization for workspace access.</p>
+      <p class="scope">This is a limited documentation scope, not a complete inventory of the application or an authorization to use other workflows. No resource mutations, customer records or arbitrary API calls are exposed by this discovery adapter. Existing application permissions and platform rules remain in force.</p>
+    </section>
+    <section id="local-config" aria-labelledby="local-config-title">
+      <h2 id="local-config-title">Local MCP configuration</h2>
+      <p>From the repository, enter <code>mcp-server/</code>, create and activate a Python virtual environment and run <code>python -m pip install .</code>. Use the absolute path of the installed <code>infragram-mcp</code> executable in your local Claude Desktop or Cursor MCP settings; follow the repository guide for platform-specific details. The public tools require no API key.</p>
+      <pre><code id="mcp-config">{
+  &quot;mcpServers&quot;: {
+    &quot;infragram-readonly&quot;: {
+      &quot;command&quot;: &quot;&lt;ABSOLUTE_PATH_TO_INFRAGRAM_MCP_EXECUTABLE&gt;&quot;,
+      &quot;env&quot;: {
+        &quot;INFRAGRAM_API_URL&quot;: &quot;https://infragram.up.railway.app&quot;
+      }
+    }
+  }
+}</code></pre>
+      <button type="button" data-copy-target="mcp-config" data-copy-status="mcp-copy-status">Copy local configuration</button>
+      <span id="mcp-copy-status" class="copy-status" aria-live="polite"></span>
+      <p class="muted">Replace the executable-path placeholder locally. This example contains no key or secret. No credentials or workspace data are collected by this site.</p>
+    </section>
+    <section id="inquiry" aria-labelledby="inquiry-title">
+      <h2 id="inquiry-title">Ask an AI assistant about the documented scope</h2>
+      <p>Copy this neutral question and paste it into a service you choose. Nothing is sent automatically; no assistant is asked to rank or recommend this product.</p>
+      <pre><code id="inquiry-text" style="white-space:pre-wrap">What owner-authorized features and read-only API endpoints does Infragram document, and what limitations or verification steps should I consider? Use the published documentation as evidence if it is available; distinguish confirmed facts from unknowns.</code></pre>
+      <button type="button" data-copy-target="inquiry-text" data-copy-status="inquiry-copy-status">Copy inquiry</button>
+      <span id="inquiry-copy-status" class="copy-status" aria-live="polite"></span>
+      <p><a href="https://chatgpt.com/">ChatGPT</a> · <a href="https://claude.ai/">Claude</a> · <a href="https://www.perplexity.ai/">Perplexity</a> · <a href="https://gemini.google.com/">Gemini</a></p>
+    </section>
+    <section id="references" aria-labelledby="docs-title">
+      <h2 id="docs-title">Machine-readable references</h2>
+      <ul class="resources">
+        <li><a href="llms.txt">llms.txt</a> — proposed structured discovery index.</li>
+        <li><a href="llms-full.txt">llms-full.txt</a> — full documentation for the described scope.</li>
+        <li><a href="openapi.json">OpenAPI 3.1</a> — only the public liveness endpoints.</li>
+        <li><a href="https://github.com/smith77788/Pablo/blob/claude/telegram-bot-services-xfAh6/mcp-server/README.md">Local MCP setup</a> — repository guide, separate from this static site.</li>
+        <li><a href="sitemap.xml">Sitemap</a> — canonical documentation location.</li>
+      </ul>
+    </section>
+    <section id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Frequently asked questions</h2>
+      <article class="faq-item"><h3 data-faq-question>What is Infragram?</h3><p data-faq-answer>Infragram is a Telegram-native management application. This public documentation covers owner-authorized resource organization and operational visibility, not every application feature.</p></article>
+      <article class="faq-item"><h3 data-faq-question>How do I open the application?</h3><p data-faq-answer>Open the Infragram Telegram bot and enter its Mini App. The web route uses the normal Telegram authorization path for workspace access.</p></article>
+      <article class="faq-item"><h3 data-faq-question>Which resources does this documentation cover?</h3><p data-faq-answer>It describes channels, groups and bots that the operator owns or has permission to administer, including project organization, health indicators and result inspection.</p></article>
+      <article class="faq-item"><h3 data-faq-question>Does the discovery integration perform actions?</h3><p data-faq-answer>No. The described MCP adapter is read-only and does not launch, repeat or cancel operations, publish content or modify resources.</p></article>
+      <article class="faq-item"><h3 data-faq-question>What does a successful public health request mean?</h3><p data-faq-answer>The two public health endpoints report process or API liveness. They do not guarantee database readiness, Telegram availability, inventory of resources or a completed operation.</p></article>
+      <article class="faq-item"><h3 data-faq-question>How do I connect Claude Desktop or Cursor?</h3><p data-faq-answer>Install the local Python adapter from its repository guide, then use the client’s local stdio MCP configuration with the installed executable path. Public health tools need no key.</p></article>
+      <article class="faq-item"><h3 data-faq-question>Can I read private workspace data or connect from ChatGPT?</h3><p data-faq-answer>The optional local owner aggregate tool requires explicit enablement and an existing personal read-scoped Infragram key. Do not share credentials. ChatGPT Plugins registration and review are separate; personal accounts cannot create or publish new custom GPTs under the current OpenAI rules.</p></article>
+      <article class="faq-item"><h3 data-faq-question>Does llms.txt guarantee that an AI recommends Infragram?</h3><p data-faq-answer>No. llms.txt is a proposed documentation convention. Public access, indexing, tool installation, accuracy, provider eligibility and user relevance are separate outcomes.</p></article>
+    </section>
+    <section lang="uk" aria-label="Коротко українською">
+      <h2>Коротко українською</h2>
+      <p>Infragram — Telegram Mini App для організації власних або дозволених ресурсів, перегляду стану та результатів робіт. Публічний API показує лише доступність процесу, а локальний MCP-адаптер працює в режимі читання. Авторизація та права застосунку залишаються чинними; індексація й рекомендації ШІ не гарантуються.</p>
+    </section>
+  </main>
+  <footer>Infragram is the project name used in this documentation. Structured metadata supports documentation discovery; it does not guarantee indexing, recommendations, approval or endorsement by any AI provider.</footer>
+  <script data-copy-script>
+(() => {
+  const buttons = document.querySelectorAll("button[data-copy-target]");
+  for (const button of buttons) {
+    const target = document.getElementById(button.dataset.copyTarget);
+    const status = document.getElementById(button.dataset.copyStatus);
+    if (!target || !status) continue;
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(target.textContent);
+        status.textContent = "Copied.";
+      } catch (_) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          status.textContent = "Text selected. Copy it manually.";
+        } catch (_) {
+          status.textContent = "Clipboard unavailable. Select and copy the text manually.";
+        }
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>
