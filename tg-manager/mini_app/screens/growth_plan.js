@@ -480,7 +480,55 @@ async function openIntentDetail(id) {
     : '<div style="font-size:var(--fs-sm);margin-top:5px">Шагов в этой цели не сохранилось.</div>';
   // Запас ресурсов тут не показываем: он был верен на момент сборки плана,
   // а сейчас другой — старое число выдало бы себя за сегодняшнее.
+  h += _ihForecastHtml(d.forecast);
+  h += _ihStrategyHtml(Number(d.id), d.strategy, listOf(d, 'strategies'));
   out.innerHTML = h + '</div>';
+}
+
+// Прогноз: срок, риск и шанс успеха. Считает движок (forecast_execution) —
+// здесь только подписи. Пустой прогноз не рисуем: нули выглядели бы расчётом.
+function _ihForecastHtml(f) {
+  if (!f || f.duration_minutes == null) return '';
+  const pct = v => (v == null) ? '—' : Math.round(Number(v) * 100) + '%';
+  return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">'
+    + '⏱ примерно ' + num(f.duration_minutes) + ' '
+    + plural(f.duration_minutes, 'минута', 'минуты', 'минут')
+    + ' · риск ' + pct(f.risk_score)
+    + ' · шанс успеха ' + pct(f.success_probability)
+    + '</div>';
+}
+
+// Выбор стратегии: настройка с реальным влиянием на срок и риск. Была только
+// в боте, мини-апп всегда писал «сбалансированную».
+function _ihStrategyHtml(id, cur, choices) {
+  if (!id || !choices.length) return '';
+  const hint = (choices.find(c => c.key === cur) || {}).hint || '';
+  return '<div style="margin-top:8px">'
+    + '<div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:4px">Стратегия</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + choices.map(c => '<div class="chip' + (c.key === cur ? ' on' : '') + '" '
+        + 'role="button" tabindex="0" style="min-height:36px" '
+        + 'onclick="setIntentStrategy(' + id + ',' + JSON.stringify(c.key) + ')">'
+        + esc(c.label) + '</div>').join('')
+    + '</div>'
+    + (hint ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">'
+              + esc(hint) + '</div>' : '')
+    + '</div>';
+}
+
+async function setIntentStrategy(id, key) {
+  const out = document.getElementById('intentPlanOut');
+  try {
+    await api('/api/miniapp/intent/' + Number(id) + '/strategy',
+      {method: 'POST', body: JSON.stringify({strategy: key})});
+    toast('✅ Стратегия сохранена');
+    // Перечитываем карточку, а не правим её на месте: прогноз пересчитывает
+    // сервер, и показать свой вариант значило бы угадать его.
+    openIntentDetail(id);
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Стратегия не сохранена'));
+    if (out) openIntentDetail(id);
+  }
 }
 
 // Карточка «Ресурсы в экосистеме» открытой цели. Жила в монолите, хотя

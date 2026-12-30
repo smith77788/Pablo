@@ -1731,6 +1731,7 @@ POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
 POST /api/miniapp/intent/plan
+POST /api/miniapp/intent/{iid}/strategy
 POST /api/miniapp/invite/consent/campaign
 POST /api/miniapp/invite/consent/import
 POST /api/miniapp/invite/consent/import_bot

@@ -75,7 +75,7 @@
   "screens/geo_os_design.js": 8942,
   "screens/geo_os_plan.js": 7013,
   "screens/geo_picker.js": 7974,
-  "screens/growth_plan.js": 7424,
+  "screens/growth_plan.js": 7808,
   "screens/home_screen.js": 2968,
   "screens/host_market.js": 6761,
   "screens/infra.js": 15509,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1309696
+ "total": 1310208
 }

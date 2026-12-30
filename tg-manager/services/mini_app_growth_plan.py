@@ -17,6 +17,10 @@ def setup_routes(app: web.Application, pool) -> None:
     import json as _json
 
     from database import db
+
+    # Стратегия по умолчанию — та же, что рекомендует движок
+    # (services/intent_planner.STRATEGY_DESCRIPTIONS: «Рекомендуется»).
+    DEFAULT_STRATEGY = "balanced"
     from services import growth_plan as gp
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
@@ -24,6 +28,14 @@ def setup_routes(app: web.Application, pool) -> None:
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
     from services.security import validate_string
+
+    def _strategy_choices() -> list[dict]:
+        """Стратегии с подписями и описаниями — из движка, а не копией в JS:
+        вторая копия списка разойдётся с первой на первой же правке."""
+        from services import intent_planner as _ip
+        return [{"key": k, "label": v,
+                 "hint": _ip.STRATEGY_DESCRIPTIONS.get(k, "")}
+                for k, v in _ip.STRATEGY_LABELS.items()]
 
     def _as_plan(raw) -> dict:
         """plan из jsonb: драйвер отдаёт dict или строку — важны оба случая."""
@@ -174,7 +186,8 @@ def setup_routes(app: web.Application, pool) -> None:
         saved_id = None
         try:
             saved_id = await db.create_intent(
-                pool, uid, intent_type, desc, plan, "balanced", {})
+                pool, uid, intent_type, desc, plan, DEFAULT_STRATEGY,
+                _ip.forecast_execution(plan, DEFAULT_STRATEGY))
         except Exception as save_exc:
             log.warning("intent_plan: цель не записана в историю uid=%s: %s",
                         uid, save_exc, exc_info=True)
@@ -242,7 +255,50 @@ def setup_routes(app: web.Application, pool) -> None:
             # `account_ids` наружу не отдаём — по той же причине, что и выше.
             "plan": {k: v for k, v in plan.items() if k != "account_ids"},
             "steps": list(plan.get("steps") or ()),
+            "strategy": row["strategy"],
+            "forecast": _as_plan(row["forecast"]),
+            "strategies": _strategy_choices(),
         })
+
+    async def intent_strategy(request: web.Request) -> web.Response:
+        """Сменить стратегию цели и пересчитать прогноз. body: {strategy}.
+
+        Выбор стратегии (безопасная / сбалансированная / быстрая /
+        масштабируемая) был только в боте (`cb_intent_strategy`), а мини-апп
+        всегда записывал «сбалансированную» и прогноза не показывал вовсе:
+        настройка с реальным влиянием на срок и риск для владельца не
+        существовала.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            iid = int(request.match_info["iid"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Цель не найдена", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        strategy = str(body.get("strategy") or "")
+        from services import intent_planner as _ip
+        if strategy not in _ip.STRATEGY_LABELS:
+            return _err("Неизвестная стратегия", 400)
+        try:
+            # Владельца сверяет сам запрос get_intent: update_intent_strategy
+            # о чужой строке молчит, и «сохранено» было бы неправдой.
+            row = await db.get_intent(pool, iid, uid)
+            if not row:
+                return _err("Цель не найдена", 404)
+            plan = _as_plan(row["plan"])
+            forecast = _ip.forecast_execution(plan, strategy)
+            await db.update_intent_strategy(pool, iid, uid, strategy, forecast)
+        except Exception as exc:
+            log.exception("intent_strategy uid=%s id=%s", uid, iid)
+            return _owner_reason.response(exc, fallback="Стратегия не сохранена.")
+        return _json_resp({"strategy": strategy, "forecast": forecast})
 
     app.router.add_get("/api/miniapp/growth/goals", growth_goals)
     app.router.add_post("/api/miniapp/growth/goal", growth_goal_create)
@@ -251,4 +307,5 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/growth/goal/{gid}/delete", growth_goal_delete)
     app.router.add_post("/api/miniapp/intent/plan", intent_plan)
     app.router.add_get("/api/miniapp/intent/history", intent_history)
+    app.router.add_post("/api/miniapp/intent/{iid}/strategy", intent_strategy)
     app.router.add_get("/api/miniapp/intent/{iid}", intent_detail)

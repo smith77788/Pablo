@@ -83,3 +83,37 @@ def test_чужая_цель_не_открывается_и_в_чужой_спи
             await pool.close()
 
     _run(body())
+
+
+def test_смена_стратегии_меняет_прогноз_и_не_трогает_чужое():
+    from database import db
+    from services import intent_planner as ip
+
+    async def body():
+        pool = await _pool()
+        try:
+            plan = {"steps": ["раз"], "n_targets": 80, "n_accounts_selected": 2}
+            did = await db.create_intent(
+                pool, _OWNER, "growth", "рост", plan, "balanced",
+                ip.forecast_execution(plan, "balanced"))
+            safest = ip.forecast_execution(plan, "safest")
+            await db.update_intent_strategy(pool, did, _OWNER, "safest", safest)
+            row = await db.get_intent(pool, did, _OWNER)
+            assert row["strategy"] == "safest"
+            got = row["forecast"]
+            if isinstance(got, str):
+                import json
+                got = json.loads(got)
+            # Безопасная стратегия обязана быть дольше и менее рискованной.
+            fast = ip.forecast_execution(plan, "fastest")
+            assert got["duration_minutes"] > fast["duration_minutes"]
+            assert got["risk_score"] < fast["risk_score"]
+            # Чужими руками — ничего: запрос молчит, значит владельца
+            # проверяет ручка через get_intent (см. unit-набор).
+            assert await db.get_intent(pool, did, _OTHER) is None
+        finally:
+            await pool.execute("DELETE FROM intents WHERE owner_id = ANY($1::bigint[])",
+                               [_OWNER, _OTHER])
+            await pool.close()
+
+    _run(body())
