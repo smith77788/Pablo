@@ -69,10 +69,12 @@ def test_дверь_заведена_в_проде():
     main = (ROOT / "main.py").read_text(encoding="utf-8")
     assert "shelf_catalog_handler.router" in main, "/shelf не включён в бота"
     h = (ROOT / "bot" / "handlers" / "shelf_catalog.py").read_text(encoding="utf-8")
-    # No verified local STT: the price handler keeps the text-entry path.
+    # Цены голосом распознаются только локально (services/local_stt), текстом — как раньше.
     price = h[h.index("async def got_prices"): ]
-    assert "SPEECH_UNAVAILABLE" in price and "voice_prices(said" in price
-    assert "bot.download" not in price and "transcribe(" not in price
+    assert "_heard_prices(message, bot)" in price and "voice_prices(said" in price
+    heard = h[h.index("async def _heard_prices"): h.index("async def got_prices")]
+    assert "speech_ready()" in heard and "SPEECH_UNAVAILABLE" in heard
+    assert heard.index("speech_ready()") < heard.index("bot.download"), "без распознавателя не скачивать"
     src = (ROOT / "services" / "shelf_catalog.py").read_text(encoding="utf-8")
     assert "Не пиши цены" in src or "не пиши цены" in src, "модель должна быть прямо предупреждена про цены"
 
