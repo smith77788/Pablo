@@ -4,8 +4,8 @@
  "checked_on": "2026-12-30",
  "untraced_sections": {},
  "floor": {
-  "done": 13,
-  "partial": 12
+  "done": 14,
+  "partial": 11
  },
  "items": [
   {
@@ -291,15 +291,19 @@
   {
    "section": "User-facing concepts",
    "requirement": "Timing Adjusted",
-   "status": "partial",
+   "status": "done",
    "ru": "«Темп изменён»",
    "anchors": [
     {
      "file": "services/op_worker.py",
      "has": "\"flood\": \"Telegram попросил паузу\""
+    },
+    {
+     "file": "services/op_screen.py",
+     "has": "На паузе Telegram аккаунтов"
     }
    ],
-   "note": "Когда вся операция откладывается надолго по просьбе Telegram, владелец получает сообщение, через сколько она продолжится. Отдых отдельных аккаунтов и замедление движком внутри идущей операции человеку не называются."
+   "note": "Долгую отсрочку всей операции владелец получает сообщением; в карточке идущей операции «Факты системы» говорят, что действует ограничение Telegram и до какого времени, сколько аккаунтов на паузе и сколько пауз было."
   },
   {
    "section": "If hard platform limits happen",
