@@ -227,7 +227,10 @@
    "requirement": "what to do next",
    "status": "missing",
    "ru": "Что делать дальше",
-   "note": "Отчёт перечисляет итог, но не советует следующий шаг."
+   "note": "Отчёт перечисляет итог, но не советует следующий шаг.",
+   "open_pr": [
+    1456
+   ]
   },
   {
    "section": "Human errors",
@@ -520,7 +523,10 @@
    "requirement": "whether it can be undone",
    "status": "missing",
    "ru": "Можно ли отменить",
-   "note": "Подтверждения не говорят, обратимо ли действие."
+   "note": "Подтверждения не говорят, обратимо ли действие.",
+   "open_pr": [
+    1370
+   ]
   },
   {
    "section": "User guidance rule",
