@@ -130,3 +130,23 @@ def test_обращение_без_ответа_считается_отдель�
         got = await rs.measure(pool, ME)
         assert got["cases"] == 5 and got["unanswered"] == 3
     _run(_with_db(body))
+
+
+def test_observed_at_distinguishes_current_waiting_overdue_and_late():
+    async def body(pool):
+        for i in range(5):
+            await _vault(pool, ME, 10 + i, "in", 600)
+            await _vault(pool, ME, 10 + i, "out", 590)
+        await _vault(pool, ME, 50, "in", 30)
+        await _vault(pool, ME, 51, "in", 5000)
+        await _vault(pool, ME, 52, "in", 5000)
+        await _vault(pool, ME, 52, "out", 10)
+        await _vault(pool, OTHER, 53, "in", 5000)
+        got = await rs.measure(pool, ME)
+        assert got["cases"] == 5 and got["median_minutes"] == 10.0
+        assert got["unanswered"] == 3
+        assert got["waiting_within_limit"] == 1
+        assert got["waiting_overdue"] == 1
+        assert got["late_answered"] == 1
+        assert got["waiting_age_unknown"] == 0
+    _run(_with_db(body))

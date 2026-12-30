@@ -110,3 +110,36 @@ def test_дашборд_молчит_пока_отвечают_быстро():
     assert "_blk22)" in src, "блок вне набора не считается никогда"
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "'reply_slow'" in js, "скорость ответа — беда про деньги, а не про технику"
+
+
+def test_report_distinguishes_current_waiting_overdue_and_late_answers():
+    observed = T0 + dt.timedelta(hours=rs.ANSWER_LIMIT_H + 1)
+    rows = [_case(5)] * 5
+    rows += [
+        {**_case(None, "fresh"), "at": observed - dt.timedelta(minutes=30), "observed_at": observed},
+        {**_case(None, "exact"), "at": observed - dt.timedelta(hours=rs.ANSWER_LIMIT_H), "observed_at": observed},
+        {**_case(None, "overdue"), "observed_at": observed},
+        {**_case(rs.ANSWER_LIMIT_H * 60 + 1, "late"), "observed_at": observed},
+        _case(None, "unknown"),
+    ]
+    stat = rs.summarize(rows)
+    assert stat["cases"] == 5 and stat["median_minutes"] == 5.0
+    # Legacy exclusion count is preserved; only the report distinguishes reasons.
+    assert stat["unanswered"] == 5
+    assert stat["waiting_within_limit"] == 2
+    assert stat["waiting_overdue"] == 1
+    assert stat["late_answered"] == 1
+    assert stat["waiting_age_unknown"] == 1
+    said = rs.note(stat)
+    assert "ещё ждут ответа до 48 ч: 2" in said
+    assert "без ответа более 48 ч: 1" in said
+    assert "ответ уже получен позже 48 ч: 1" in said
+    assert "давность ожидания неизвестна: 1" in said
+    assert "5 обращений остались без ответа" not in said
+
+
+def test_legacy_aggregate_does_not_claim_every_excluded_case_is_overdue():
+    stat = {"cases": 5, "median_minutes": 10, "fast_share": 100, "unanswered": 3}
+    said = rs.note(stat)
+    assert "Обращений вне медианы: 3" in said
+    assert "остались без ответа дольше" not in said
