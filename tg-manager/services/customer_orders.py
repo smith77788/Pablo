@@ -122,7 +122,26 @@ async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
     except Exception:
         log.warning("customer_orders.for_peer owner=%s", owner_id, exc_info=True)
         return None
-    return summary([dict(r) for r in (rows or [])])
+    d = summary([dict(r) for r in (rows or [])])
+    if d and d.get("waiting_order_id"):
+        # Напоминание по этому счёту уже уходило сегодня? Иначе переписка
+        # предлагала бы тап, который сервер всё равно отклонит.
+        try:
+            from database import db as _db
+            from services.sales_orders import REMIND_EVERY_S
+
+            key = f"pay_remind:{int(d['waiting_order_id'])}"
+            seen = await _db.notify_dedup_seen(pool, int(owner_id), [key],
+                                               REMIND_EVERY_S)
+            if seen is None:
+                # Не знаем — значит не предлагаем: тап всё равно отклонят.
+                d = {**d, "reminded_at": None, "remind_unknown": True}
+            elif seen.get(key) is not None:
+                d = {**d, "reminded_at": seen[key]}
+        except Exception:
+            log.warning("customer_orders: отметка напоминания не прочитана",
+                        exc_info=True)
+    return d
 
 
 def note(d) -> str:

@@ -738,6 +738,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
             orders = {**orders,
                       "last_paid_at": _iso_v(orders.get("last_paid_at")),
                       "oldest_invoice_at": _iso_v(orders.get("oldest_invoice_at")),
+                      "reminded_at": _iso_v(orders.get("reminded_at")),
                       "note": _co.note(orders),
                       "overdue": _co.overdue(orders)}
     except Exception:
