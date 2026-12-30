@@ -83,7 +83,10 @@ function _ldRender(d) {
     : '👩‍💼 Менеджер не назначен.';
   const stats = `За 7 дней: пришло <b>${st.total || 0}</b> (запустили бота ${st.starts || 0}, вступили ${st.joins || 0}, заявок ${st.requests || 0}), в CRM ${st.in_crm || 0}, ответов менеджеру <b>${st.replies || 0}</b>.`;
   const leads = (d.leads || []).map(l => {
-    const who = l.username ? '@' + l.username : (l.name || 'ID ' + l.tg_user_id);
+    // Номера может не быть вовсе: «ID undefined» читается как поломка.
+    const _lid = Number(l.tg_user_id || 0);
+    const who = l.username ? '@' + l.username
+              : (l.name || (_lid ? 'ID ' + _lid : 'Без имени'));
     const tail = [l.source + (l.source_title ? ' · ' + l.source_title : ''), l.status,
       l.replies ? `ответов: ${l.replies}` : '', l.in_crm ? 'в CRM' : ''].filter(Boolean).join(' · ');
     return `<div class="tap" role="button" tabindex="0" onclick="_ldLead(${Number(l.id)})" style="padding:8px 0;border-top:1px solid var(--sep)">
