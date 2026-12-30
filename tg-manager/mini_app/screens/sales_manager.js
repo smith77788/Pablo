@@ -1899,7 +1899,13 @@ async function spOrders(pid, keep) {
         // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
         // отработал. Кнопка только на таких заказах, чтобы её наличие само
         // отвечало на вопрос «ждём ли мы по нему оплату».
-        (_spAwaitsPayment(o)
+        // Напоминание уже уходило сегодня — вместо кнопки время: сервер
+        // второй раз его не отправит, и живая кнопка была бы обещанием.
+        (_spAwaitsPayment(o) && o.reminded_at
+          ? '<div class="li-sub wrap" style="padding:4px 0 0">✅ Напомнили об оплате '
+            + esc(dt(o.reminded_at)) + ' · следующее напоминание можно завтра</div>'
+          : '') +
+        (_spAwaitsPayment(o) && !o.reminded_at
           ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
             + '⏰ Напомнить об оплате</button>'
           : '') +
@@ -2572,7 +2578,9 @@ async function spTeam(act, arg) {
       'Если на смене никого нет, заявки приходят вам.</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" onclick="spHome(\'go:desk\')">🙋 Пульт: смена и диалоги</button>';
     h += (d.members || []).length ? d.members.map(m =>
-      '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
+      // Номера может не быть вовсе: «ID undefined» читается как поломка.
+      '<div class="row"><div class="row-body"><div class="row-name">'
+      + esc(m.name || (Number(m.user_id || 0) ? 'ID ' + Number(m.user_id) : 'Без имени')) +
       '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
       '</div></div><button class="btn btn-s" onclick="spTeam(\'rm\',' + m.user_id + ')">Убрать</button></div>').join('')
       : '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">Пока в команде только вы.</div>';

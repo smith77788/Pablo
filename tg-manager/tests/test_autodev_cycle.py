@@ -385,3 +385,38 @@ async def test_planner_sees_owner_requirement_and_open_inventions(env):
     assert "Главное требование: изобретения" in ask.calls[0]
     assert "Покупки из любого чата" in ask.calls[0]
     assert "изобретения, а не мелкие правки" in autodev.PLAN_SYSTEM
+
+
+
+# ── правило владельца 30.12: тупик — не повод останавливаться ────────────────
+
+BAD = dict(CHANGE, edits=CHANGE["edits"][:1])   # без теста — рамки отвергнут
+OTHER = dict(PLAN, title="Пауза операций не теряется при рестарте")
+
+
+async def test_three_different_approaches_before_giving_up(env):
+    gh = FakeGitHub()
+    ask = scripted(PLAN, BAD, BAD, BAD)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert len(out["attempts"]) == autodev.CODE_ATTEMPTS == 3
+    assert "Попытка 1:" in ask.calls[2] and "Попытка 2:" in ask.calls[3]
+    assert "другим путём" in ask.calls[3]
+    text = autodev.outcome_message(out)
+    assert "разными подходами" in text and "1)" in text and "3)" in text and "Дальше:" in text
+
+
+async def test_failed_task_is_followed_by_another_in_the_same_run(env):
+    store, _notes = env
+    gh = FakeGitHub()
+    ask = scripted(PLAN, BAD, BAD, BAD, OTHER, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out.get("pr") == 501
+    assert out["earlier"][0]["title"] == "Починить f"
+    assert any(h["title"] == "Починить f" and h["result"] == "не вышло"
+               for h in store["state"]["history"])
+
+
+def test_owner_rule_is_verbatim_in_both_prompts():
+    quote = "даде если ты упрешься в технологический тупик"
+    assert quote in autodev.PLAN_SYSTEM and quote in autodev.CODE_SYSTEM
+    assert "проверяются кодом и остаются" in autodev.OWNER_DEAD_END_RULE
