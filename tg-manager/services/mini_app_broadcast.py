@@ -967,18 +967,27 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if raw.isdigit():
                 legacy_id = int(raw)
-                await pool.execute(
+                mirror = await pool.fetchval(
                     "DELETE FROM unified_contacts WHERE owner_id=$1 "
-                    "AND custom_fields->>'legacy_crm_id' = $2::text", uid, str(legacy_id))
-                await forget_legacy_row(pool, uid, legacy_id)
+                    "AND custom_fields->>'legacy_crm_id' = $2::text RETURNING id",
+                    uid, str(legacy_id))
+                gone = await forget_legacy_row(pool, uid, legacy_id)
+                if mirror is None and not gone:
+                    # Ни зеркала, ни старой строки: либо уже удалён, либо чужой.
+                    # «Удалено» здесь было бы ложью — список перезагрузится и
+                    # покажет человека на месте.
+                    return _err("Клиент не найден", 404)
                 return _json_resp({"ok": True})
             try:
                 cid = _uuid.UUID(raw)
             except ValueError:
                 return _err("Неверный идентификатор контакта", 400)
-            legacy = await pool.fetchval(
+            row = await pool.fetchrow(
                 "DELETE FROM unified_contacts WHERE id=$1 AND owner_id=$2 "
-                "RETURNING custom_fields->>'legacy_crm_id'", cid, uid)
+                "RETURNING id, custom_fields->>'legacy_crm_id' AS legacy", cid, uid)
+            if row is None:
+                return _err("Клиент не найден", 404)
+            legacy = row["legacy"]
             if legacy and str(legacy).isdigit():
                 await forget_legacy_row(pool, uid, int(legacy))
             return _json_resp({"ok": True})
@@ -995,8 +1004,14 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор шаблона", 400)
         try:
-            await pool.execute(
-                "DELETE FROM asset_templates WHERE id=$1 AND owner_id=$2", tpl_id, uid)
+            # Та же таблица, что у asset_template_delete, и ответ обязан быть
+            # таким же честным: без RETURNING «удалено» приходило и на чужой,
+            # и на уже удалённый шаблон.
+            gone = await pool.fetchval(
+                "DELETE FROM asset_templates WHERE id=$1 AND owner_id=$2 RETURNING id",
+                tpl_id, uid)
+            if gone is None:
+                return _err("Шаблон не найден", 404)
             return _json_resp({"ok": True})
         except Exception:
             log.exception("delete_template")
