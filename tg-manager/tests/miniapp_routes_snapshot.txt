@@ -607,6 +607,7 @@ GET /api/miniapp/sales/personas
 GET /api/miniapp/sales/quarter
 GET /api/miniapp/sales/shelf/{persona_id}
 GET /api/miniapp/sales/shift
+GET /api/miniapp/sales/shift_plan
 GET /api/miniapp/sales/shops
 GET /api/miniapp/sales/team
 GET /api/miniapp/sales_growth/authors
@@ -1249,6 +1250,7 @@ HEAD /api/miniapp/sales/personas
 HEAD /api/miniapp/sales/quarter
 HEAD /api/miniapp/sales/shelf/{persona_id}
 HEAD /api/miniapp/sales/shift
+HEAD /api/miniapp/sales/shift_plan
 HEAD /api/miniapp/sales/shops
 HEAD /api/miniapp/sales/team
 HEAD /api/miniapp/sales_growth/authors

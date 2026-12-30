@@ -103,6 +103,22 @@ def _runs(rows: list[dict]) -> list[dict]:
     return out
 
 
+def runs(rows: list[dict]) -> list[dict]:
+    """Отрезки смены (публичное имя для `_runs`). ЧИСТАЯ.
+
+    Мини-аппу нужны те же отрезки, что бот печатает словами: склеит часы сам
+    экран — и два интерфейса начнут предлагать разные смены.
+    """
+    return _runs(rows)
+
+
+def span_text(run: dict) -> str:
+    """«09:00–13:00» или «09:00». ЧИСТАЯ: подпись одна на бота и мини-апп."""
+    if int(run.get("to", 0)) > int(run.get("from", 0)):
+        return f"{int(run['from']):02d}:00–{int(run['to']) + 1:02d}:00"
+    return f"{int(run['from']):02d}:00"
+
+
 def plan_text(rows: list[dict], capacity: Optional[float], team: int,
               weeks: int = WEEKS) -> str:
     """Расписание словами управляющего."""

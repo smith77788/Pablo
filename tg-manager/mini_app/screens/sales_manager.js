@@ -2378,6 +2378,37 @@ async function spHome(arg) {
   }
 }
 
+// ── Смена по прогнозу (services/shift_plan.py, №34) ──────────────────────────
+// Отрезки смены и подписи часов считает сервис: склеит часы экран — и бот с
+// мини-аппом начнут предлагать разные смены. Предел человека тут ИЗМЕРЕННЫЙ,
+// а не норма из воздуха, и нехватка людей говорится прямо.
+function spShiftPlanHtml(data) {
+  if (data === null) return '';
+  const days = (data && data.days) || [];
+  let h = '<div class="sec">Смена по прогнозу</div>';
+  if (!days.length) {
+    if (!data.reason) return '';
+    return h + '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+      + esc(data.reason) + '</div>';
+  }
+  h += '<div style="color:var(--hint);font-size:var(--fs-sm);margin:0 2px 6px">'
+    + 'Считаю по ' + num(data.weeks) + ' прошлым неделям. Один человек у вас '
+    + 'вытягивал до ' + num(data.capacity) + ' диалогов в час — это ваш же '
+    + 'измеренный предел, не норма из воздуха.</div>';
+  h += days.map(d => '<div class="row"><div class="row-body">'
+    + '<div class="row-name">' + esc(d.name) + '</div>'
+    + d.spans.map(sp => '<div class="row-val">' + esc(sp.span) + ' — '
+        + num(sp.need) + ' чел.'
+        + (sp.short ? '<span style="color:var(--red)"> (не хватает '
+            + num(sp.short) + ')</span>' : '') + '</div>').join('')
+    + '</div></div>').join('');
+  if (data.short_hours) h += '<div style="color:var(--hint);font-size:var(--fs-sm);margin:6px 2px 0">'
+    + 'В команде ' + num(data.team) + ' чел., и в ' + num(data.short_hours)
+    + ' часах недели этого по прогнозу мало. Людей поровну я не делю, чтобы не '
+    + 'прятать нехватку.</div>';
+  return h + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:6px 2px 0">'
+    + esc(data.note) + '</div>';
+}
 // ── Прайс по фото полки (services/shelf_catalog.py, №11) ─────────────────────
 // Модель называет ТОЛЬКО предметы: цены она не выдумывает. Позиции заводятся
 // выключенными и с нулевой ценой — такой товар не продаётся ни при каком
@@ -2992,12 +3023,14 @@ async function spTeam(act, arg) {
   const body = document.getElementById('s-salesteam-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, shift, leaks] = await Promise.all([
+    const [d, shift, leaks, plan] = await Promise.all([
       api('/api/miniapp/sales/team'),
       // Нагрузка смены (№24) — чтение; её сбой не прячет состав команды.
       api('/api/miniapp/sales/shift').catch(() => null),
       // Чужие контакты в ответах (№32) — тоже чтение, тоже не прячет состав.
       api('/api/miniapp/sales/leaks').catch(() => null),
+      // Смена по прогнозу (№34) — предложение управляющему, не назначение.
+      api('/api/miniapp/sales/shift_plan').catch(() => null),
     ]);
     const desc = { admin: 'настройки точек, одобрения, приглашает людей',
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
@@ -3018,6 +3051,7 @@ async function spTeam(act, arg) {
       '<span class="chev">➕</span></div>').join('') + '<div id="spTeamLink" style="margin:10px 0 20px"></div>';
     h += spShiftHtml(shift);
     h += spLeaksHtml(leaks);
+    h += spShiftPlanHtml(plan);
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spTeam(\'re\')');

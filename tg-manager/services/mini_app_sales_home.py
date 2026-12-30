@@ -303,7 +303,63 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_get("/api/miniapp/sales/shift", shift)
+    async def shift_plan(request):
+        """Смена по прогнозу (изобретение №34). Только чтение, ничего не ставит.
+
+        РАЗРЫВ. Расписание считалось только для команды бота `/plan`. В
+        мини-аппе, где владелец и зовёт людей в команду, его не было вовсе —
+        смены ставили «как привыкли», и в чужие часы сидели лишние люди, а в
+        свои не было никого.
+
+        Честность та же, что в боте, и она здесь важнее красоты экрана:
+        прогноз назван прогнозом, предел человека ИЗМЕРЕН (норм из воздуха
+        нет), нехватка людей сказана прямо, а не спрятана делением поровну, и
+        расписание ничего не назначает само.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import shift_plan as _sp
+        try:
+            data = await _sp.report(pool, uid)
+        except Exception as exc:
+            log.exception("sales shift_plan owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать смену по прогнозу.")
+        rows = data.get("rows") or []
+        capacity = data.get("capacity")
+        days: list[dict] = []
+        for run in _sp.runs(rows):
+            dow = int(run["dow"])
+            if not days or days[-1]["dow"] != dow:
+                days.append({"dow": dow, "name": _sp.DOW[dow], "spans": []})
+            days[-1]["spans"].append({
+                "span": _sp.span_text(run),
+                "need": int(run["need"]),
+                "short": int(run["short"]),
+            })
+        short_hours = len([r for r in rows if r.get("short")])
+        return _json_resp({
+            "weeks": int(_sp.WEEKS),
+            "team": int(data.get("team") or 0),
+            # Предел измерен, а не назначен: нечего измерять — расписания нет.
+            "capacity": (round(float(capacity), 1) if capacity else None),
+            "days": days,
+            "short_hours": short_hours,
+            "reason": ("" if days else (
+                "Пока не из чего считать: ни один диалог не был закреплён за "
+                "человеком, и сколько диалогов ваш человек вытягивает за час, "
+                "я не знаю. Норму из воздуха не возьму."
+                if capacity is None else
+                "За прошлые недели клиентов было слишком мало, чтобы ставить "
+                "смены по часам.")),
+            "note": ("Это прогноз по прошлым неделям, а не обещание: праздник, "
+                     "реклама или вирусный пост его ломают. Расписание ничего "
+                     "не назначает само — ставить смены вам."),
+        })
+
     app.router.add_get("/api/miniapp/sales/leaks", leaks)
+    app.router.add_get("/api/miniapp/sales/shift_plan", shift_plan)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)
     app.router.add_post("/api/miniapp/sales/team/invite", team_invite)
