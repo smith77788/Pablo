@@ -371,7 +371,9 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
     pending = true;
     paint();
     try {
-      if (!await confirm(`Сохранить ${picked.size} пар город → канал? Изменений в Telegram не будет.`)) return;
+      // Нативного confirm() внутри Telegram WebView может не быть вовсе: он
+      // возвращал undefined, и кнопка «Сохранить» молча не срабатывала.
+      if (!await askConfirm(`Сохранить ${picked.size} пар город → канал? Изменений в Telegram не будет.`)) return;
       if (!unchanged() || !current()) return;
       const label = name.value.trim() || 'Гео-сеть из своих каналов';
       const assignments = cities.map(city=>({...city.ref,managed_id:picked.get(city.id).managed_id}));

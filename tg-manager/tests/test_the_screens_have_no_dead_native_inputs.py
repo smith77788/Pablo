@@ -20,7 +20,11 @@ from __future__ import annotations
 
 import re
 
+from pathlib import Path
+
 from tests.miniapp_source import screen_files
+
+_ROOT = Path(__file__).resolve().parents[1] / "mini_app"
 
 # «prompt(» без префикса ask/_; то же для confirm и alert.
 _NATIVE = re.compile(r"(?<![\w.$])(prompt|confirm|alert)\s*\(")
@@ -33,9 +37,21 @@ def _code(text: str) -> str:
         ln for ln in text.splitlines() if not ln.lstrip().startswith("//"))
 
 
+def _front_files() -> list[Path]:
+    """Весь фронт, а не только нарезанные экраны: немой ввод одинаково мёртв
+    и в `mini_app/*.js` (подборщики, карты), и в `index.html`."""
+    seen = {p.resolve() for p in screen_files()}
+    out = list(screen_files())
+    for p in sorted(_ROOT.rglob("*.js")):
+        if p.resolve() not in seen:
+            out.append(p)
+    out.append(_ROOT / "index.html")
+    return out
+
+
 def test_ни_один_экран_не_зовёт_нативный_ввод() -> None:
     bad: list[str] = []
-    for path in screen_files():
+    for path in _front_files():
         src = _code(path.read_text("utf-8"))
         for m in _NATIVE.finditer(src):
             before = src[max(0, m.start() - 12):m.start()]
@@ -43,12 +59,29 @@ def test_ни_один_экран_не_зовёт_нативный_ввод() ->
             # предупреждения, а не нативное окно) вызовом не является.
             if before.rstrip().endswith("function"):
                 continue
+            # Своей сборки карточки с именем браузерного окна быть не должно:
+            # `const alert = (txt, …) =>` в mini_app/shop_network.js заставлял
+            # читателя гадать, окно это или разметка. Переименовано в uiAlert.
             line = src[:m.start()].count("\n") + 1
             bad.append(f"{path.name}:{line} — {m.group(0)}")
     assert not bad, (
         "нативный prompt/confirm/alert в экране: внутри Telegram WebView он "
         "может не показаться вовсе, и ввод будет немым. Берите askPrompt / "
         "askConfirm.\n  " + "\n  ".join(bad))
+
+
+def test_своя_разметка_не_носит_имя_браузерного_окна() -> None:
+    src = (_ROOT / "shop_network.js").read_text("utf-8")
+    assert "const uiAlert = (txt" in src
+    assert "const alert = (" not in src
+
+
+def test_подборщик_гео_сети_спрашивает_своей_модалкой() -> None:
+    """Кнопка «Сохранить» в подборе каналов молча не срабатывала: нативный
+    confirm() возвращал undefined, и сохранение прерывалось на первой строке."""
+    src = (_ROOT / "geo_existing_picker.js").read_text("utf-8")
+    assert "await askConfirm(" in src
+    assert "await confirm(" not in src
 
 
 def test_замена_сохранила_значения_по_умолчанию() -> None:
