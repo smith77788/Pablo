@@ -34,20 +34,22 @@ MIN_CASES = 5             # меньше — это не медиана, а па
 # уже не нам. Быстрее — продукту сказать нечего, и он молчит.
 SLOW_MEDIAN_MINUTES = 60
 
+# One gap of timing-only lookback lets LAG distinguish a continuation
+# across the lower window boundary. Only asks in WINDOW_DAYS are counted.
 _SQL = f"""
 WITH m AS (
     SELECT 'vault:' || v.chat_id::text AS conv, v.direction,
            COALESCE(v.msg_date, v.created_at) AS at
       FROM vault_messages v
      WHERE v.owner_id = $1 AND NOT v.is_deleted
-       AND COALESCE(v.msg_date, v.created_at) > now() - INTERVAL '{WINDOW_DAYS} days'
+       AND COALESCE(v.msg_date, v.created_at) > now() - INTERVAL '{WINDOW_DAYS} days' - INTERVAL '{GAP_MINUTES} minutes'
     UNION ALL
     SELECT 'relay:' || s.id::text AS conv, r.direction, r.created_at AS at
       FROM relay_messages r
       JOIN relay_sessions s ON s.id = r.session_id
       JOIN managed_bots b ON b.bot_id = s.bot_id
      WHERE b.added_by = $1
-       AND r.created_at > now() - INTERVAL '{WINDOW_DAYS} days'
+       AND r.created_at > now() - INTERVAL '{WINDOW_DAYS} days' - INTERVAL '{GAP_MINUTES} minutes'
 ), seq AS (
     SELECT conv, direction, at,
            LAG(at) OVER (PARTITION BY conv ORDER BY at) AS prev_at
@@ -56,6 +58,7 @@ WITH m AS (
     SELECT conv, at
       FROM seq
      WHERE direction = 'in'
+       AND at > now() - INTERVAL '{WINDOW_DAYS} days'
        AND (prev_at IS NULL
             OR at - prev_at > INTERVAL '{GAP_MINUTES} minutes')
 )
