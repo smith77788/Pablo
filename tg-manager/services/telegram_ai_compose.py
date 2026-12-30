@@ -123,7 +123,10 @@ async def handle(request, pool, *, vault: bool):
         known = await pool.fetchval('SELECT 1 FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 LIMIT 1', uid, peer)
     else:
         from services import unified_inbox
-        known = (await unified_inbox.get_thread(pool, uid, peer, limit=1)).get('messages')
+        try:
+            known = (await unified_inbox.get_thread(pool, uid, peer, limit=1)).get('messages')
+        except unified_inbox.ThreadReadUnavailable:
+            return _err('Не удалось проверить переписку. Повторите позже.', 503)
     if not known:
         return _err('Диалог не найден в вашей переписке', 404)
     try:
