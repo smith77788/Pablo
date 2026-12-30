@@ -21,10 +21,14 @@ def _fn(name: str, span: int = 2000) -> str:
 def test_кнопка_есть_только_при_карточке_клиента():
     # Напоминание ключуется по контакту: без карточки ставить его некуда, и
     # кнопка была бы ложью. Там разговор предлагает ЗАВЕСТИ карточку.
+    # Имя у куска своё (`area`, не `body`): ниже `body` — это тело функции
+    # целиком, и сторож отрицательных проверок в окне фиксированной длины
+    # (tests/test_no_silently_disabled_guards.py) иначе читает два разных
+    # среза как один. Здесь проверки только положительные — окна достаточно.
     i = JS.index("const cid = d.contact_id || t.contact_id;")
-    body = JS[i:i + 1400]
-    assert "inboxRemindLater(" in body
-    assert body.index("inboxRemindLater(") < body.index("inboxMakeContact("), \
+    area = JS[i:i + 1400]
+    assert "inboxRemindLater(" in area
+    assert area.index("inboxRemindLater(") < area.index("inboxMakeContact("), \
         "кнопка возврата должна стоять в ветке с карточкой"
 
 
