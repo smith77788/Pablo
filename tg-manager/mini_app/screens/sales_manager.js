@@ -1458,6 +1458,42 @@ function _spOrdQuery() {
     + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : '');
 }
 
+// Напоминание по одному счёту стоит на карточке заказа, но забытых счетов
+// бывает десяток, и обойти их по одному — работа, которую никто не делает.
+// Предпросмотр считает СЕРВЕР: сколько ждёт, скольким сегодня уже напоминали
+// и скольким уйдёт сейчас. Сообщения уходят живым людям, поэтому цифры
+// показываются ДО отправки, а не после.
+async function spRemindAllUnpaid() {
+  let d;
+  try {
+    d = await api('/api/miniapp/sales/orders/payment_reminders');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать счета')); return; }
+  const will = Number(d.will_send || 0);
+  if (!will) {
+    toast('ℹ️ ' + (Number(d.reminded_today || 0)
+      ? 'По забытым счетам уже напоминали сегодня'
+      : 'Забытых счетов нет — напоминать не о чем'));
+    return;
+  }
+  let msg = 'Напомнить об оплате ' + num(will) + ' '
+    + plural(will, 'покупателю', 'покупателям', 'покупателям') + '?\n\n'
+    + 'Сообщение уйдёт от того же бота, что вёл заказ.';
+  if (d.reminded_today) {
+    msg += '\nЕщё ' + num(d.reminded_today) + ' пропустим: им сегодня уже напоминали.';
+  }
+  if (d.left) msg += '\nОстанется на следующий раз: ' + num(d.left) + '.';
+  if (!await askConfirm(msg)) return;
+  try {
+    const r = await api('/api/miniapp/sales/orders/payment_reminders',
+                        {method: 'POST', body: JSON.stringify({})});
+    const parts = ['✅ Напомнили: ' + num(r.sent || 0)];
+    if (r.failed) parts.push('не ушло: ' + num(r.failed));
+    if (r.left) parts.push('осталось: ' + num(r.left));
+    toast(parts.join(' · '));
+    spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминания не ушли')); }
+}
+
 async function spExportOrdersCsv() {
   const out = document.getElementById('spCsvOut');
   const slice = (SP_ORD_FILTER ? (SP_ORD_STATUSES[SP_ORD_FILTER] || SP_ORD_FILTER) : '')
@@ -1827,6 +1863,8 @@ async function spOrders(pid, keep) {
       + num(SP_ORD_TOTAL) + sumLine + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
+      'onclick="spRemindAllUnpaid()">💳 Напомнить об оплате по забытым счетам</button>' +
       '<div id="spCsvOut"></div>' + orders.map(o => {
       let contact = o.contact;
       if (typeof contact === 'string') { try { contact = JSON.parse(contact); } catch (_) { contact = {}; } }
@@ -1858,6 +1896,13 @@ async function spOrders(pid, keep) {
         '</div>' +
         // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
         '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
+        // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
+        // отработал. Кнопка только на таких заказах, чтобы её наличие само
+        // отвечало на вопрос «ждём ли мы по нему оплату».
+        (_spAwaitsPayment(o)
+          ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
+            + '⏰ Напомнить об оплате</button>'
+          : '') +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -2682,4 +2727,23 @@ async function spMarket(act) {
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spMarket(\'re\')');
   }
+}
+
+// Ждём ли мы оплату по этому заказу: счёт выставлен, денег нет, заказ не
+// закрыт. Те же три условия, что у двери (services/sales_orders), иначе
+// кнопка обещала бы то, на что сервер ответит отказом.
+function _spAwaitsPayment(o) {
+  if (!o || !o.invoice_sent_at || o.paid_at) return false;
+  return o.status !== 'cancelled' && o.status !== 'done';
+}
+
+async function spOrdRemindPayment(oid) {
+  if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '?\n\n'
+      + 'Сообщение придёт ему от того же бота, что вёл заказ. Чаще одного раза '
+      + 'в сутки напоминание не уходит: это была бы не вежливость, а давление.')) return;
+  try {
+    await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
+      {method: 'POST'});
+    toast('⏰ Напоминание отправлено покупателю');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминание не ушло')); }
 }

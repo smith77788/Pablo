@@ -385,8 +385,9 @@ async def _morning_report_carries(pool, uid: int, now_utc: dt.datetime) -> bool:
     если отчёт не дошёл. Сбой чтения — «не принесёт»: сводка уйдёт как обычно."""
     try:
         from services import weekly_report
-        return (now_utc.hour < weekly_report.window_end_hour()
-                and await weekly_report.morning_report_on(pool, uid, now_utc))
+        # Час окна — по часам ВЛАДЕЛЬЦА: по UTC утро владельца в Алматы уже
+        # прошло, и сводка уходила отдельным сообщением за час до отчёта.
+        return await weekly_report.morning_report_pending(pool, uid, now_utc)
     except Exception:
         return False
 

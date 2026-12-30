@@ -140,7 +140,6 @@
  "fetchT",
  "fillPersonaAccounts",
  "fillPersonaModels",
- "filterAcc",
  "getCached",
  "goTab",
  "growthHubDaysRender",

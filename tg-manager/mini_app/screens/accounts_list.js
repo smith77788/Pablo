@@ -716,6 +716,14 @@ function accRowHtml(a) {
     </div>`;
 }
 
+// Срез по плитке-фильтру над списком (жил в index.html).
+function filterAcc(mode, btn) {
+  ACC_FILTER = mode;
+  document.querySelectorAll('#accKpi .acc-kpi-card').forEach(x=>x.classList.remove('on'));
+  btn.classList.add('on');
+  reloadAccounts();
+}
+
 function accSelAll() {
   if (!_accListCurrent(_accListState) || _accListState.pending || _accListState.firstFailed) return;
   ACC_SEL_ALL_FILTERED = false;
