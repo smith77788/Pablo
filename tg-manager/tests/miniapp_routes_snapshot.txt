@@ -299,6 +299,7 @@ GET /api/miniapp/crm/tools/passport.csv
 GET /api/miniapp/crm/tools/plan
 GET /api/miniapp/crm/tools/qr
 GET /api/miniapp/crm/tools/repeats
+GET /api/miniapp/crm/tools/stock
 GET /api/miniapp/crm/tools/weekly
 GET /api/miniapp/crm_connections/{wh_id}
 GET /api/miniapp/crosspost/links
@@ -952,6 +953,7 @@ HEAD /api/miniapp/crm/tools/passport.csv
 HEAD /api/miniapp/crm/tools/plan
 HEAD /api/miniapp/crm/tools/qr
 HEAD /api/miniapp/crm/tools/repeats
+HEAD /api/miniapp/crm/tools/stock
 HEAD /api/miniapp/crm/tools/weekly
 HEAD /api/miniapp/crm_connections/{wh_id}
 HEAD /api/miniapp/crosspost/links

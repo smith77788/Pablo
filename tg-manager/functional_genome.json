@@ -11204,6 +11204,7 @@
     "s-mpmarket"
    ],
    "api": [
+    "/api/miniapp/crm/tools/stock",
     "/api/miniapp/mp/admin/providers",
     "/api/miniapp/mp/admin/shop",
     "/api/miniapp/mp/cart",

@@ -100,6 +100,39 @@ async function repeats() {
   });
 }
 
+// Закупка под прогноз. В сводке называлось не больше ТРЁХ товаров: четвёртый,
+// который кончится послезавтра, владелец не видел. Остаток CRM сама не
+// уменьшает — это то, что указано в каталоге, и экран говорит это прямо.
+async function stock() {
+  const d = await load('/api/miniapp/crm/tools/stock');
+  if (!d) return;
+  const s = sheet('📦 Что скоро закончится');
+  const items = d.items || [];
+  let h = '';
+  if (!items.length) {
+    h += text(d.tracked
+      ? 'Ни один товар не кончается в ближайшие ' + num(d.warn_days || 14) + ' дней: '
+        + 'прогноз считается по ' + num(d.tracked) + ' товарам с указанным остатком, '
+        + 'и только для тех, где за месяц продано от ' + num(d.min_sold || 5) + ' шт.'
+      : 'Остаток не указан ни у одного товара, поэтому прогнозировать нечего. '
+        + 'Проставьте остаток в каталоге — и прогноз появится сам.');
+  } else {
+    h += items.map(x => '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + esc(x.name) + '</div>'
+      + '<div class="row-val">' + (x.stock === 0 ? 'уже нет'
+        : 'осталось ' + num(x.stock) + ' шт., хватит '
+          + (x.days < 1 ? 'меньше чем на день' : 'дней на ' + num(x.days)))
+      + ' · продаётся около ' + num(x.per_week) + ' шт. в неделю</div>'
+      + '<div class="row-val">на месяц докупить ~' + num(x.buy) + ' шт.</div>'
+      + '</div></div>').join('');
+  }
+  if (d.untracked) {
+    h += text('У ' + num(d.untracked) + ' активных товаров остаток не указан — '
+      + 'они в прогноз не попадают вовсе.');
+  }
+  s.body.innerHTML = h + text(d.note || '');
+}
+
 async function passport() {
   const s = await showText('📊 Паспорт бизнеса', '/api/miniapp/crm/tools/passport',
     d => d.has_file ? button('_ctpf', '⬇️ Помесячная выручка (CSV)', true) : '');
@@ -193,7 +226,7 @@ export async function openCrmTools() {
   const d = await load('/api/miniapp/crm/tools');
   if (!d) return;
   const s = sheet('🧰 Сводка, файлы, QR и сайт');
-  const items = [['plan', '🌅 План на сегодня'], ['repeats', '🛠 Что повторяется в жалобах'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
+  const items = [['plan', '🌅 План на сегодня'], ['repeats', '🛠 Что повторяется в жалобах'], ['stock', '📦 Что скоро закончится'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
     ['passport', '📊 Паспорт бизнеса за год'], ['export', '🗂 Все данные CRM (архив)'],
     ['qr', '🧾 QR для кассы'], ['site', '🌐 Сайт из CRM'], ['toggles', '🔔 Что присылать в бот']];
   s.body.innerHTML = items.map(([k, l]) => '<button type="button" class="btn btn-s _cti" data-k="' + k
@@ -203,6 +236,7 @@ export async function openCrmTools() {
       const k = b.dataset.k;
       if (k === 'plan') return todayPlan();
       if (k === 'repeats') return repeats();
+      if (k === 'stock') return stock();
       if (k === 'weekly') return weekly();
       if (k === 'book') return book(d.months);
       if (k === 'passport') return passport();

@@ -425,7 +425,38 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_get("/api/miniapp/crm/tools/weekly", weekly)
+    async def stock(request: web.Request) -> web.Response:
+        """Закупка под прогноз: что скоро закончится. Только чтение.
+
+        РАЗРЫВ. Прогноз жил ОДНОЙ строкой в недельной сводке и называл не
+        больше ТРЁХ товаров. Закупаются не по тройке: четвёртый товар,
+        который кончится послезавтра, владелец не видел вовсе, а в мини-аппе
+        прогноза не было совсем.
+
+        Остаток CRM сама НЕ уменьшает — это то, что владелец указал в
+        каталоге. Товар без указанного остатка в прогноз не попадает никогда,
+        и сколько таких, здесь сказано прямо: иначе пустой прогноз не
+        отличить от «всё хорошо».
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_stock as _cs
+            data = await _cs.report(pool, uid)
+        except Exception as exc:
+            log.exception("crm_tools stock uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать прогноз закупки.")
+        return _json_resp({
+            **data,
+            "note": ("Остаток — тот, что вы указали в каталоге: CRM его сама"
+                     " не уменьшает. Скорость продаж — по неотменённым"
+                     " заказам за месяц. Заказ поставщику оформляете вы."),
+        })
+
     app.router.add_get("/api/miniapp/crm/tools/repeats", repeats)
+    app.router.add_get("/api/miniapp/crm/tools/stock", stock)
     app.router.add_get("/api/miniapp/crm/tools/plan", plan)
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)
