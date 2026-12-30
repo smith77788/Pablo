@@ -62,6 +62,49 @@ def get_snooze_remaining(owner_id: int) -> str:
     return f"{mins}м"
 
 
+MAX_SNOOZE_HOURS = 72
+
+
+async def snooze(pool: asyncpg.Pool, owner_id: int, hours: float) -> float:
+    """Отложить уведомления аналитика И ЗАПОМНИТЬ это в базе.
+
+    `snooze_alerts` пишет только в память процесса. Бот дописывал
+    platform_settings отдельной строкой у себя в обработчике: два места
+    помнят об одном, и любой третий вызов (мини-апп) легко забудет про базу —
+    тогда снуз переживает ровно до перезапуска, а владелец считает, что
+    выключил уведомления надолго.
+
+    Возвращает момент окончания (unix).
+    """
+    import time
+
+    from database import db as _db
+
+    h = max(0.0, min(float(hours or 0), float(MAX_SNOOZE_HOURS)))
+    snooze_alerts(int(owner_id), h)
+    exp = _snooze_until.get(int(owner_id), time.time() + h * 3600)
+    try:
+        await _db.set_platform_setting(
+            pool, f"copilot_snooze_{int(owner_id)}", str(exp))
+    except Exception:
+        log.warning("infra_copilot: снуз не записан в базу owner=%s",
+                    owner_id, exc_info=True)
+    return float(exp)
+
+
+async def unsnooze(pool: asyncpg.Pool, owner_id: int) -> None:
+    """Вернуть уведомления аналитика: и в памяти, и в базе."""
+    from database import db as _db
+
+    _snooze_until.pop(int(owner_id), None)
+    try:
+        await _db.set_platform_setting(
+            pool, f"copilot_snooze_{int(owner_id)}", "0")
+    except Exception:
+        log.warning("infra_copilot: снятие снуза не записано owner=%s",
+                    owner_id, exc_info=True)
+
+
 async def reload_snoozes_from_db(pool: asyncpg.Pool) -> None:
     """Загружает снуз-состояния из БД в оперативный словарь (вызывать при старте цикла)."""
     import time

@@ -175,6 +175,58 @@ async function infraCopilot(more) {
     return;
   }
   _infraCopilotRender();
+  window['icoSnoozeLoad'] && window['icoSnoozeLoad']();
+}
+
+// Выключатель предупреждений аналитика. Разбор в мини-аппе есть, а управлять
+// его уведомлениями было нечем: кнопки «😴 1ч / 6ч / 24ч» жили только под
+// сообщением бота. Состояние — в `window._ICS`.
+async function icoSnoozeLoad() {
+  const box = document.getElementById('infraCopilot');
+  if (!box) return;
+  let row = document.getElementById('icoSnooze');
+  if (!row) {
+    row = document.createElement('div');
+    row.id = 'icoSnooze';
+    row.style.cssText = 'padding:4px 16px 10px';
+    box.parentNode.insertBefore(row, box.nextSibling);
+  }
+  try {
+    window._ICS = await api('/api/miniapp/infra/copilot/snooze');
+    icoSnoozeRender();
+  } catch (e) {
+    row.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">'
+      + esc(errRu(e, 'Состояние уведомлений неизвестно')) + '</div>';
+  }
+}
+
+function icoSnoozeRender() {
+  const row = document.getElementById('icoSnooze');
+  const d = window._ICS || {};
+  if (!row) return;
+  if (d.snoozed) {
+    row.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding-bottom:4px">'
+      + '🔕 Предупреждения аналитика молчат ещё ' + esc(d.remaining || '') + '</div>'
+      + '<button class="mini-btn" onclick="icoSnoozeSet(0)">🔔 Присылать снова</button>';
+    return;
+  }
+  row.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding-bottom:4px">'
+    + '🔔 Предупреждения аналитика приходят</div>'
+    + (d.options || [{hours:1,label:'1 час'}]).map(o =>
+        '<button class="mini-btn" style="margin-right:6px" onclick="icoSnoozeSet('
+        + Number(o.hours) + ')">😴 ' + esc(o.label) + '</button>').join('');
+}
+
+async function icoSnoozeSet(hours) {
+  try {
+    const r = await api('/api/miniapp/infra/copilot/snooze',
+      {method:'POST', body: JSON.stringify({hours: Number(hours)})});
+    toast(r.message || 'Готово');
+    const st = window._ICS || {};
+    st.snoozed = !!r.snoozed; st.remaining = r.remaining || '';
+    window._ICS = st;
+    icoSnoozeRender();
+  } catch (e) { toast('❗ ' + errRu(e, 'Не удалось изменить уведомления')); }
 }
 function _infraCopilotRender() {
   const sev = ICO_BY_SEV || {};

@@ -1128,17 +1128,12 @@ async def cb_copilot_snooze(
 ) -> None:
     """Отложить уведомления ИИ-аналитика на N часов."""
     from services import infra_copilot as _cop
-    from database import db as _db
 
     hours = callback_data.page or 1
-    _cop.snooze_alerts(callback.from_user.id, float(hours))
-    exp = _cop._snooze_until.get(callback.from_user.id, 0.0)
-    try:
-        await _db.set_platform_setting(
-            pool, f"copilot_snooze_{callback.from_user.id}", str(exp)
-        )
-    except Exception as e:
-        log.warning('handler error in cb_copilot_snooze: %s', e)
+    # Память и база — одним вызовом подсистемы: раньше обработчик помнил о
+    # записи в platform_settings сам, и об этом мог забыть любой другой
+    # интерфейс.
+    await _cop.snooze(pool, callback.from_user.id, float(hours))
 
     kb = InlineKeyboardBuilder()
     kb.button(text="🔄 Снять снуз", callback_data=InfraCb(action="snooze_clear"))
@@ -1156,15 +1151,8 @@ async def cb_copilot_snooze(
 async def cb_copilot_snooze_clear(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     """Снять снуз — вернуть уведомления ИИ-аналитика."""
     from services import infra_copilot as _cop
-    from database import db as _db
 
-    _cop._snooze_until.pop(callback.from_user.id, None)
-    try:
-        await _db.set_platform_setting(
-            pool, f"copilot_snooze_{callback.from_user.id}", "0"
-        )
-    except Exception as e:
-        log.warning('handler error in cb_copilot_snooze_clear: %s', e)
+    await _cop.unsnooze(pool, callback.from_user.id)
 
     kb = InlineKeyboardBuilder()
     kb.button(text="😴 1ч", callback_data=InfraCb(action="snooze", page=1))
