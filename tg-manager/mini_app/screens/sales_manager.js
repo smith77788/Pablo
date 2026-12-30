@@ -2374,6 +2374,7 @@ async function spHome(arg) {
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuarter()">🏪 Торговый квартал</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuality()">🔎 Контролёр качества</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spSecret()">🤫 Мои тайные круги</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spVoice()">🎧 Голосовые клиентов</button>'
       + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
@@ -2416,6 +2417,50 @@ function spQualityHtml(d) {
       + (r.fix ? '<div class="row-val">' + esc(r.fix) + '</div>' : '')
       + '</div></div>').join('');
 }
+// ── Голос клиента в работу (services/voice_to_work.py, №21) ──────────────────
+// Выключатель жил ОДНОЙ кнопкой в меню продавца в боте: узнать в мини-аппе,
+// расшифровываются ли голосовые, было негде. Расход распознавания идёт в счёт
+// тарифа, и экран говорит это прямо, а не мелким шрифтом.
+async function spVoice(act) {
+  if (!act) {
+    _spScreen('s-voice', '🎧 Голосовые клиентов', () => spVoice('re'));
+    push('s-voice');
+  }
+  const body = document.getElementById('s-voice-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/voice');
+    body.innerHTML = spVoiceHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spVoice(\'re\')');
+  }
+}
+
+async function spVoiceSet(on) {
+  const body = document.getElementById('s-voice-body');
+  if (body) body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/voice',
+      {method: 'POST', body: JSON.stringify({on: !!on})});
+    if (body) body.innerHTML = spVoiceHtml(d);
+    toast(on ? '🎧 Голосовые будут расшифровываться' : 'Расшифровка выключена');
+  } catch (e) {
+    if (body) body.innerHTML = errHtml(errRu(e, 'Не сохранилось'), 'spVoice(\'re\')');
+  }
+}
+
+function spVoiceHtml(d) {
+  const on = !!(d && d.enabled);
+  return '<div class="row"><div class="row-ico">' + (on ? '🟢' : '⚪') + '</div>'
+    + '<div class="row-body"><div class="row-name">'
+    + (on ? 'Расшифровка включена' : 'Расшифровка выключена')
+    + '</div><div class="row-val">' + esc((d && d.note) || '') + '</div></div></div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + esc((d && d.cost) || '') + '</div></div></div>'
+    + '<button class="btn btn-s" style="width:100%;margin-top:12px" onclick="spVoiceSet('
+    + (on ? 'false' : 'true') + ')">' + (on ? '⏸ Выключить' : '▶️ Включить') + '</button>';
+}
+
 // ── Вечерняя распродажа остатков (services/evening_sale.py, №13) ─────────────
 // В боте она включалась одной кнопкой: час начала не спрашивали (всегда 19:00
 // по UTC), а ушло ли хоть одно предложение, владелец не узнавал нигде. Цену

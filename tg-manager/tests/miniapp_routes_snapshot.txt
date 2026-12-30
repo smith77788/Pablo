@@ -593,6 +593,7 @@ GET /api/miniapp/sales/ai-usage
 GET /api/miniapp/sales/autopilot
 GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/desk/queue
+GET /api/miniapp/sales/desk/{bot_id}/{chat_id}/draft
 GET /api/miniapp/sales/evening/{persona_id}
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/infragram
@@ -615,6 +616,7 @@ GET /api/miniapp/sales/shift
 GET /api/miniapp/sales/shift_plan
 GET /api/miniapp/sales/shops
 GET /api/miniapp/sales/team
+GET /api/miniapp/sales/voice
 GET /api/miniapp/sales_growth/authors
 GET /api/miniapp/sales_growth/buyers
 GET /api/miniapp/sales_growth/hours
@@ -1242,6 +1244,7 @@ HEAD /api/miniapp/sales/ai-usage
 HEAD /api/miniapp/sales/autopilot
 HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/desk/queue
+HEAD /api/miniapp/sales/desk/{bot_id}/{chat_id}/draft
 HEAD /api/miniapp/sales/evening/{persona_id}
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/infragram
@@ -1264,6 +1267,7 @@ HEAD /api/miniapp/sales/shift
 HEAD /api/miniapp/sales/shift_plan
 HEAD /api/miniapp/sales/shops
 HEAD /api/miniapp/sales/team
+HEAD /api/miniapp/sales/voice
 HEAD /api/miniapp/sales_growth/authors
 HEAD /api/miniapp/sales_growth/buyers
 HEAD /api/miniapp/sales_growth/hours
@@ -2062,6 +2066,7 @@ POST /api/miniapp/sales/shelf/{persona_id}/photo
 POST /api/miniapp/sales/shelf/{persona_id}/prices
 POST /api/miniapp/sales/shop/{persona_id}/recheck
 POST /api/miniapp/sales/team/invite
+POST /api/miniapp/sales/voice
 POST /api/miniapp/sales_growth/morning
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template

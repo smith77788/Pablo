@@ -41,6 +41,7 @@ function card(d, i) {
     + '<button type="button" class="btn btn-p _sdsend" data-i="' + i + '" style="flex:1 1 auto">Отправить</button>'
     + (d.mine ? '' : '<button type="button" class="btn btn-s _sdtake" data-i="' + i + '" style="flex:1 1 auto">🙋 Взять</button>')
     + '<button type="button" class="btn btn-s _sdback" data-i="' + i + '" style="flex:1 1 auto">↩️ Вернуть боту</button>'
+    + '<button type="button" class="btn btn-s _sddraft" data-i="' + i + '" style="flex:1 1 auto">🎧 Черновик ответа</button>'
     + '</div></div>';
 }
 
@@ -106,6 +107,24 @@ async function render(s) {
       if (!text) { toast('⚠️ Напишите ответ клиенту'); return; }
       try { await post(dialogPath(at(b)) + '/reply', {text}); toast('✅ Ответ ушёл клиенту'); if (s.open()) await render(s); }
       catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось отправить')); }
+    });
+  });
+  // Черновик по последней реплике клиента (services/voice_to_work.py, №21).
+  // Раньше он приходил карточкой ТОЛЬКО в бот: человек за пультом в мини-аппе
+  // слушал голосовое и писал ответ заново. Ручка ничего не отправляет —
+  // черновик встаёт в поле ответа, а отправляет его человек сам.
+  s.body.querySelectorAll('._sddraft').forEach(b => {
+    b.onclick = () => busy(b, async () => {
+      try {
+        const d2 = await api(dialogPath(at(b)) + '/draft');
+        if (d2.reason) { toast(d2.reason); return; }
+        const box = s.body.querySelector('._sdtxt[data-i="' + b.dataset.i + '"]');
+        if (box && d2.draft) {
+          box.value = d2.draft;
+          box.focus();
+        }
+        toast(d2.gist ? '🎧 ' + d2.gist : '🎧 Черновик готов — проверьте перед отправкой');
+      } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось собрать черновик')); }
     });
   });
   s.body.querySelectorAll('._sdtake').forEach(b => {
