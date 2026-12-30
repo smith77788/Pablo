@@ -49,6 +49,41 @@ from bot.utils.op_helpers import cancel_kb
 router = Router(name="intent_engine")
 
 
+@router.inline_query()
+async def inline_catalog_query(query: types.InlineQuery) -> None:
+    from aiogram.types import InlineQueryResultArticle, InputTextMessageContent
+    from services.product_catalog import SECTIONS, section_text
+
+    text_query = (query.query or "").strip().lower()
+    results = []
+    for idx, s in enumerate(SECTIONS):
+        if text_query and text_query not in s.title.lower() and text_query not in s.summary.lower():
+            continue
+        content = section_text(s)
+        results.append(
+            InlineQueryResultArticle(
+                id=f"cat_{idx}",
+                title=f"{s.icon} {s.title}",
+                description=s.summary,
+                input_message_content=InputTextMessageContent(
+                    message_text=content, parse_mode="HTML"
+                ),
+            )
+        )
+    if not results:
+        results.append(
+            InlineQueryResultArticle(
+                id="cat_empty",
+                title="Infragram: сеть ресурсов и ботов",
+                description="Поиск по каталогу Infragram",
+                input_message_content=InputTextMessageContent(
+                    message_text="✨ Infragram — рабочее место для управления сетью Telegram-ресурсов.", parse_mode="HTML"
+                ),
+            )
+        )
+    await query.answer(results[:50], cache_time=1, is_personal=True)
+
+
 _PRESET_LABELS: dict[str, tuple[str, str]] = {
     "presence": ("🌍", "Гео-присутствие"),
     "sync": ("🔁", "Синхронизация контента"),
