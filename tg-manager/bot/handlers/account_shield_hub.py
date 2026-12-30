@@ -457,7 +457,7 @@ async def cb_owner_session_view(callback: CallbackQuery, callback_data: OwnSessC
         if row is None:
             text = "Сеанс не найден или принадлежит другому владельцу."
         else:
-            text = owner_sessions.session_details(row, callback.from_user.id)
+            text = await owner_sessions.details_for(pool, row, callback.from_user.id)
             if not row.get("revoked_at"):
                 kb.button(text="🚫 Это не я — завершить вход",
                           callback_data=OwnSessCb(action="kill", session_id=int(row["id"])))

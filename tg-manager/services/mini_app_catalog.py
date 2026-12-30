@@ -55,7 +55,9 @@ _COUNTERS: tuple[tuple[str, str], ...] = (
     ("links", """SELECT COUNT(*) AS total, COALESCE(SUM(clicks),0) AS clicks
                    FROM short_links WHERE owner_id=$1 AND NOT disabled"""),
     ("cloud", """SELECT COUNT(*) AS files, COALESCE(SUM(size_bytes),0) AS bytes
-                   FROM tg_cloud_files WHERE owner_id=$1 AND status='ready'"""),
+                   FROM tg_cloud_files
+                  WHERE owner_id=$1 AND status IN ('stored','degraded')
+                    AND trashed_at IS NULL"""),
     ("workflows", """SELECT COUNT(*) AS total,
                             COUNT(*) FILTER (WHERE is_active) AS active
                        FROM workflow_definitions WHERE owner_id=$1"""),
