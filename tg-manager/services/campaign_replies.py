@@ -328,14 +328,6 @@ def csv_rows(rows) -> list[list[str]]:
     return out
 
 
-def csv_with_notice(rows: list[list[str]], limit: int = CSV_LIMIT) -> list[list[str]]:
-    """Обрезанный файл говорит об этом первой строкой, а не выдаёт себя за полный."""
-    if len(rows) <= limit:
-        return rows
-    note = f"Файл неполный: здесь последние {limit} отправок, у кампании их больше"
-    return [[note] + [""] * (len(CSV_HEADER) - 1)] + rows[:limit]
-
-
 async def csv_for_campaign(pool, owner_id: int, campaign_id: int,
                            limit: int = CSV_LIMIT) -> list[list[str]] | None:
     """Строки файла по кампании. None — сбой запроса (пустой файл не врём)."""
