@@ -2010,6 +2010,10 @@ async function _dmAudienceNote(id) {
     if (d.eta_seconds) s += ' · займёт ~' + humanDur(d.eta_seconds);
     if (d.opted_out) s += '\nПропустим по реестру «не писать»: ' + num(d.opted_out);
     if (d.already) s += '\nУже обработано в прошлых прогонах: ' + num(d.already);
+    // Просил не писать, но в реестре его нет: реестр наполняет тап оператора, а
+    // просьба осталась словами в переписке. Запрета нет — решает владелец, — но
+    // сказать об этом надо ДО запуска, а не в отчёте.
+    if (d.asked_stop_note) s += '\n\n⚠️ ' + d.asked_stop_note;
     return s;
   } catch (e) {
     return '\n\nАудиторию посчитать не удалось (' + errRu(e) + ').';
