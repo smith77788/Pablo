@@ -84,7 +84,12 @@ def test_дашборд_говорит_суммой_и_ведёт_в_заказ�
     assert '"screen": "sales_orders"' in block, "беде нужна дверь"
     assert "по валютам" in block
     assert "owner_time" in block, "дату счёта печатаем по часам владельца"
-    assert "_blk20, _blk21)" in src, "блок вне набора не считается никогда"
+    # Блок вне набора не считается никогда. Проверяем ИМЕНЕМ, а не соседом:
+    # следующий блок дописывается в тот же кортеж, и привязка к «_blk21)»
+    # падала бы на каждом новом блоке, ничего не говоря о нашем.
+    blocks = src[src.index("_blk1, _blk2"):]
+    blocks = blocks[:blocks.index(")")]
+    assert "_blk21" in blocks, "блок вне набора не считается никогда"
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "sales_orders:" in js and "spOrders(" in js
     assert "'orders_unpaid'" in js, "неоплаченный счёт — беда про деньги, а не про технику"
