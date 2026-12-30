@@ -11065,6 +11065,7 @@
     "s-salesgrowth"
    ],
    "api": [
+    "/api/miniapp/evening",
     "/api/miniapp/forgotten",
     "/api/miniapp/sales_growth/authors",
     "/api/miniapp/sales_growth/buyers",

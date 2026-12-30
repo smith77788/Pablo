@@ -344,6 +344,75 @@ async function growthMorningSet(on) {
   }
 }
 
+// ── Итог дня: сегодняшние цифры и выключатель вечерней сводки ─────
+// Итог жил только в боте: одно сообщение в 20–23 по Москве и кнопка «🔕 Не
+// присылать итог». Выключатель был ОДНОСТОРОННИМ — вернуть сводку было
+// нечем. Блок строится из JS, состояние в `window._EV`.
+function evMount() {
+  const box = document.querySelector('#s-salesgrowth .sub-sb');
+  if (!box || document.getElementById('evBox')) return;
+  const d = document.createElement('div');
+  d.id = 'evBox';
+  d.innerHTML = '<div class="sec">🌙 Итог дня</div>'
+    + '<div id="evBody" style="padding:0 16px 12px"></div>';
+  const fm = document.getElementById('fmBox');
+  if (fm) box.insertBefore(d, fm); else box.appendChild(d);
+}
+
+async function evLoad() {
+  evMount();
+  const body = document.getElementById('evBody');
+  if (body) body.innerHTML = _spinnerHtml;
+  try {
+    window._EV = await api('/api/miniapp/evening');
+    evRender();
+  } catch(e) {
+    if (body) body.innerHTML = errHtml(errRu(e, 'Итог дня не загрузился'), 'evLoad()');
+  }
+}
+
+function evRender() {
+  const d = window._EV || {};
+  const body = document.getElementById('evBody');
+  if (!body) return;
+  // Валюты НЕ складываем: каждая своей строкой, как и в сообщении бота.
+  const money = (d.sums || []).map(s =>
+    Math.floor((s.cents || 0) / 100) + ' ' + esc(s.currency || '')
+    + ' (' + num(s.orders) + ')').join(' · ');
+  const lines = [];
+  if (money) lines.push('💰 Заказов: ' + num(d.orders) + ' на ' + money);
+  else if (d.talks) lines.push('💬 Писали: ' + num(d.talks) + ', заказов сегодня нет');
+  if (d.waiting) lines.push('⏳ Ждут вашего подтверждения: ' + num(d.waiting));
+  if ((d.missing || []).length) lines.push('🔎 Спрашивали, а в прайсе нет: '
+    + d.missing.map(m => esc(m.phrase) + (m.people > 1 ? ' (' + num(m.people) + ')' : '')).join(', '));
+  if (d.forgotten) lines.push('💸 Без ответа в переписке: ' + num(d.forgotten));
+  const said = lines.length
+    ? '<div class="lst"><div class="row"><div class="row-body">'
+      + lines.map(l => '<div class="row-val">' + l + '</div>').join('')
+      + '</div></div></div>'
+    : '<div class="lst"><div class="row"><div class="row-body"><div class="row-val">'
+      + 'За сутки считать нечего — такой день бот и не присылает.'
+      + '</div></div></div></div>';
+  const mutedNote = d.muted
+    ? 'Вечерний итог выключен.'
+    : 'Итог приходит вечером' + (d.sent_on ? ', последний раз ' + esc(String(d.sent_on)) : '') + '.';
+  body.innerHTML = said
+    + '<div class="row" style="padding-top:8px"><div class="row-body">'
+    + '<div class="row-val" style="color:var(--hint)">' + mutedNote + '</div></div>'
+    + '<button class="btn btn-s" onclick="evMute(' + (d.muted ? 'false' : 'true') + ')">'
+    + (d.muted ? '🔔 Присылать снова' : '🔕 Не присылать итог') + '</button></div>';
+}
+
+async function evMute(muted) {
+  try {
+    const r = await api('/api/miniapp/evening/mute',
+      {method:'POST', body: JSON.stringify({muted: !!muted})});
+    toast(r.message || 'Готово');
+    if (window._EV) window._EV.muted = !!r.muted;
+    evRender();
+  } catch(e) { toast('❗ ' + errRu(e, 'Не удалось изменить вечерний итог')); }
+}
+
 // ── Забытые деньги: кто спрашивал о покупке и не получил ответа ───
 // Блок строится из JS: странице первого открытия расти нельзя. Состояние
 // лежит в `window._FM`, а не в переменной модуля — объявление верхнего
@@ -558,6 +627,7 @@ function openSalesGrowth() {
   growthFold('growthAuthors');
   growthMorning();
   // Через `window`, а не голой ссылкой: см. урок о карте кусков.
+  try { window['evLoad'] && window['evLoad'](); } catch(_) {}
   try { window['fmLoad'] && window['fmLoad'](); } catch(_) {}
   try { window['stLoad'] && window['stLoad'](); } catch(_) {}
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)

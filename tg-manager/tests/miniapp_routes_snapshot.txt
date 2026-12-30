@@ -330,6 +330,7 @@ GET /api/miniapp/ecosystem_recommendations
 GET /api/miniapp/ecosystems
 GET /api/miniapp/editorial/policy
 GET /api/miniapp/error_reports
+GET /api/miniapp/evening
 GET /api/miniapp/events
 GET /api/miniapp/experiment/{exp_id}
 GET /api/miniapp/experiments
@@ -961,6 +962,7 @@ HEAD /api/miniapp/ecosystem_recommendations
 HEAD /api/miniapp/ecosystems
 HEAD /api/miniapp/editorial/policy
 HEAD /api/miniapp/error_reports
+HEAD /api/miniapp/evening
 HEAD /api/miniapp/events
 HEAD /api/miniapp/experiment/{exp_id}
 HEAD /api/miniapp/experiments
@@ -1656,6 +1658,7 @@ POST /api/miniapp/ecosystem/{eco_id}/resync
 POST /api/miniapp/editorial/review
 POST /api/miniapp/entity_analysis
 POST /api/miniapp/error_report
+POST /api/miniapp/evening/mute
 POST /api/miniapp/experiment
 POST /api/miniapp/experiment/{exp_id}/status
 POST /api/miniapp/experiment/{exp_id}/winner
