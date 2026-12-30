@@ -11203,7 +11203,7 @@ async function _apiRaw(path, opts={}) {
   // FormData (загрузка файла) — НЕ ставим Content-Type: браузер сам выставит
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
-  const {editorScope,editorActive,noAuthReplay,..._req}=opts;
+  const {editorScope,editorActive,noAuthReplay,noReplay,..._req}=opts;
   const _inactive=()=>TK===false || editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
@@ -11240,7 +11240,7 @@ async function _apiRaw(path, opts={}) {
   }
   if (r.status === 401) {
     _checkScope();
-    if (noAuthReplay) {
+    if (noAuthReplay || noReplay) {
       const error = new Error('Вход истёк. Обновите экран и проверьте результат действия.');
       error.status=401;
       throw error;
@@ -11268,7 +11268,7 @@ async function _apiRaw(path, opts={}) {
   // отбивает 403 с need_pin. Как и авто-релог на 401, спрашиваем код здесь —
   // один раз — и повторяем запрос, чтобы каждая опасная ручка получила это
   // даром, без правки своих вызовов. Отмена ввода = обычный отказ.
-  if (r.status === 403 && !_isForm && !opts._pinTried) {
+  if (!noReplay && r.status === 403 && !_isForm && !opts._pinTried) {
     let _pj = null;
     try { _pj = await r.clone().json(); } catch(_) {}
     if (_pj && _pj.need_pin) {
@@ -11286,7 +11286,7 @@ async function _apiRaw(path, opts={}) {
   // Сервер перезапускается после деплоя: пока идёт старт, порт держит
   // временный сервер. Запрос до приложения не дошёл и ничего не изменил, так
   // что его безопасно повторить — ждём старта молча, а не показываем ошибку.
-  for (let _i = 0; _i < BOOT_RETRY_MAX && await _serverBooting(r); _i++) {
+  for (let _i = 0; !noReplay && _i < BOOT_RETRY_MAX && await _serverBooting(r); _i++) {
     await new Promise(res => setTimeout(res, BOOT_RETRY_MS));
     try {
       r = await _send();
@@ -11316,6 +11316,7 @@ async function _apiRaw(path, opts={}) {
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
     const error = new Error(msg);
     error.status = r.status;
+    if (noReplay && typeof _j?.code === 'string') error.code = _j.code;
     throw error;
   }
   if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();

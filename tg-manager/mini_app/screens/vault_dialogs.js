@@ -434,20 +434,32 @@ function liveDictationMountVault() {
 
 // Drafts live in this Mini App tab only. Never put private text in localStorage.
 let _vaultChatView = null, _vaultDraftToken = null;
-const _vaultDrafts = new Map(), _vaultSending = new Set();
+const _vaultDrafts = new Map(), _vaultSending = new Set(), _vaultUncertain = new Set();
 function vaultSession() { return tg.initData || TK; }
+function vaultReplyScope(view) {
+  const scope = view?.scope, receipt = view?.receipt;
+  return TK && scope && scope === _editorScope && scope.token === TK &&
+    scope.proof && scope.proof === _deviceProof && scope.proof === _editorProof() &&
+    receipt && receipt === _vaultExportReceipt && receipt.scope === scope &&
+    receipt.revision === _vaultOwnerRevision && receipt.owner === view.owner &&
+    receipt.owner === VAULT_OWNER_ID && receipt.viewer === VAULT_VIEWER_ID &&
+    receipt.owner === receipt.viewer && VAULT_CAN_REPLY && !VAULT_READ_ONLY;
+}
 function vaultViewCurrent(view) {
   return !!view && view === _vaultChatView && view.owner === VAULT_OWNER_ID &&
-    view.token === vaultSession() && view.chat === String(VAULT_CHAT) &&
-    !!document.getElementById('s-vaultchat')?.classList.contains('show');
+    view.scope === _editorScope && view.scope?.token === TK &&
+    view.scope?.proof === _editorProof() && view.scope?.proof === _deviceProof &&
+    view.chat === String(VAULT_CHAT) && !!document.getElementById('s-vaultchat')?.classList.contains('show');
 }
 function vaultDraftKey(view) {
-  if (_vaultDraftToken !== vaultSession()) {
-    _vaultDraftToken = vaultSession();
+  const scope = _editorAuth();
+  if (_vaultDraftToken !== scope) {
+    _vaultDraftToken = scope;
     _vaultDrafts.clear();
     _vaultSending.clear();
+    _vaultUncertain.clear();
   }
-  return vaultViewCurrent(view) && VAULT_CAN_REPLY && !VAULT_READ_ONLY
+  return vaultViewCurrent(view) && vaultReplyScope(view)
     ? JSON.stringify([view.owner, view.chat]) : null;
 }
 function vaultRememberDraft(key, value) {
@@ -464,7 +476,7 @@ async function openVaultChat(chatId) {
   if (typeof liveDictationCancel === 'function') liveDictationCancel();
   closeVaultMedia();
   VAULT_CHAT = chatId;
-  const view = _vaultChatView = {owner:VAULT_OWNER_ID, token:vaultSession(), chat:String(chatId)};
+  const view = _vaultChatView = {owner:VAULT_OWNER_ID, scope:_editorAuth(), receipt:_vaultExportReceipt, chat:String(chatId)};
   VAULT_FILTER = 'all';
   document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === 'all'));
   txt('vchat-title', esc(VAULT_NAMES[chatId] || 'Диалог'));
@@ -637,12 +649,20 @@ async function sendVaultReply() {
   const inp = document.getElementById('vchatInput');
   const text = inp.value.trim();
   if (!key || !text || _vaultSending.has(key)) return;
-  const draft = vaultRememberDraft(key, inp.value);
+  const draft = vaultRememberDraft(key, inp.value), scope = view.scope, nav = STACK_REV;
+  const current = () => vaultReplyScope(view) && _vaultDraftToken === scope;
   _vaultSending.add(key);
   inp.disabled = true;
   try {
-    await api(vaultPath('/api/miniapp/vault/chat/'+view.chat+'/reply'), {method:'POST', body:JSON.stringify({text})});
-    if (view.token !== vaultSession()) return;
+    if (_vaultUncertain.has(key) && !await askConfirm('Предыдущая отправка не подтверждена. Проверьте диалог в Telegram. Вы проверили результат и хотите отправить ответ?')) return;
+    if (!current() || STACK_REV !== nav || !vaultViewCurrent(view) || inp.value !== draft.value) return;
+    _vaultUncertain.add(key);
+    const r = await api(vaultPath('/api/miniapp/vault/chat/'+view.chat+'/reply'), {
+      method:'POST', body:JSON.stringify({text}), editorScope:scope, editorActive:current,
+      noAuthReplay:true, noReplay:true});
+    if (!current()) return;
+    if (r?.ok !== true || !Number.isSafeInteger(r.message_id) || r.message_id <= 0) throw new Error();
+    _vaultUncertain.delete(key);
     if (_vaultDrafts.get(key) === draft) {
       _vaultDrafts.delete(key);
       if (vaultDraftKey(_vaultChatView) === key && inp.value === draft.value) {
@@ -650,14 +670,22 @@ async function sendVaultReply() {
         autoGrowInput(inp);
       }
     }
-    if (vaultDraftKey(_vaultChatView) === key) {
+    const sameChat = vaultDraftKey(_vaultChatView) === key;
+    if (r.archive_recorded === false) toast('✅ '+(sameChat?'':'Предыдущий ответ: ')+
+      'Telegram подтвердил отправку. Запись в хранилище не подтверждена — не повторяйте ответ.');
+    else if (sameChat) toast('✅ Ответ отправлен');
+    if (sameChat) {
       reloadVaultChat();
       reloadVaultDialogs().then(() => { if (vaultViewCurrent(view)) vaultChatSubtitle(); }).catch(() => {});
     }
   } catch(e) {
-    if (view.token === vaultSession()) toast('⚠️ '+errRu(e,'Не отправлено'));
+    if (!current()) return;
+    if (['reply_rejected','reply_forbidden','reply_rate_limited','reply_lookup_failed','reply_bot_unavailable'].includes(e.code)) {
+      _vaultUncertain.delete(key);
+      toast('⚠️ '+errRu(e,'Ответ не отправлялся'));
+    } else toast('⚠️ Отправка не подтверждена. Проверьте диалог в Telegram, не повторяйте вслепую.');
   } finally {
-    if (view.token === vaultSession()) {
+    if (_vaultDraftToken === scope) {
       _vaultSending.delete(key);
       if (vaultDraftKey(_vaultChatView) === key) inp.disabled = false;
     }
