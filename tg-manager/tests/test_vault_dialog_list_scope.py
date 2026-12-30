@@ -1,11 +1,11 @@
 """Use the production screen in Node with synthetic deferred API responses."""
-from pathlib import Path
 import shutil
 import subprocess
-
-from tests.miniapp_source import shared_helpers_js
+from pathlib import Path
 
 import pytest
+
+from tests.miniapp_source import shared_helpers_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -77,7 +77,7 @@ const response = n => ({chats: [n], counts:{all:n}});
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
     result = subprocess.run(["node", "-e", js, "", shared_helpers_js()], cwd=ROOT, text=True,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
 
 
@@ -92,16 +92,21 @@ const note = {value:'synthetic note'};
 let shown = true;
 const calls = [], notices = [];
 let callback;
+const scope = {token:'token', proof:'fixture-proof'};
 const c = {
   document:{getElementById: id => ({
     vaultInfoBody:info, vaultNote:note,
     'mo-vault-info':{classList:{contains:()=>shown}},
   })[id]},
   VAULT_CHAT: 20, VAULT_OWNER_ID: 1, VAULT_READ_ONLY:false, VAULT_INFO:null,
-  tg:{initData:'fixture'}, TK:'token',
+  tg:{initData:'fixture'}, TK:'token', _editorScope:scope, _deviceProof:scope.proof,
+  _editorAuth:()=>scope, _editorProof:()=>scope.proof, _vaultOwnerRevision:0, STACK_REV:0,
   api: (path, opt) => {
     calls.push({path,opt});
-    if (!opt) return Promise.resolve({peer_name:'Fixture',chat_id:20});
+    if (!opt?.method) {
+      assert.equal(opt.editorScope,scope); assert.equal(opt.editorActive(),true);
+      return Promise.resolve({peer_name:'Fixture',chat_id:20});
+    }
     return new Promise(res => { callback = res; });
   },
   vaultPath: path => path, showModal:()=>{}, esc: v=>String(v), num: p=>p||0,
@@ -131,5 +136,5 @@ vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c)
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
     result = subprocess.run(["node", "-e", js, "", shared_helpers_js()], cwd=ROOT, text=True,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr

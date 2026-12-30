@@ -182,11 +182,14 @@ function _vaultDur(mins) {
 }
 
 let _vaultInfoRequest = null;
-function vaultInfoCurrent(request, cid) {
+function vaultInfoAttached(request, cid) {
   return !!request && request === _vaultInfoRequest && request.cid === String(cid) &&
-    request.owner === VAULT_OWNER_ID && request.token === vaultSession() &&
+    request.owner === VAULT_OWNER_ID &&
     request.box === document.getElementById('vaultInfoBody') &&
     !!document.getElementById('mo-vault-info')?.classList.contains('show');
+}
+function vaultInfoCurrent(request, cid) {
+  return vaultInfoAttached(request, cid) && request.token === vaultSession();
 }
 async function openVaultDialogInfo(cid) {
   cid = cid || VAULT_CHAT;
@@ -194,12 +197,16 @@ async function openVaultDialogInfo(cid) {
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   showModal('mo-vault-info');
-  const request = _vaultInfoRequest = {owner:VAULT_OWNER_ID, token:vaultSession(),
+  const request = _vaultInfoRequest = {owner:VAULT_OWNER_ID, token:vaultSession(), scope:_editorAuth(),
                                        cid:String(cid), box, ready:false};
-  const current = () => vaultInfoCurrent(request, cid);
+  const scope = request.scope, revision = _vaultOwnerRevision, nav = STACK_REV;
+  const current = () => vaultInfoAttached(request, cid) && revision === _vaultOwnerRevision &&
+    nav === STACK_REV && TK && scope === _editorScope && scope.token === TK &&
+    scope.proof && scope.proof === _deviceProof && scope.proof === _editorProof();
   try {
-    const i = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info'));
+    const i = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info'), {editorScope:scope,editorActive:current});
     if (!current()) return;
+    request.token = vaultSession();
     if (String(VAULT_CHAT) === String(cid)) VAULT_INFO = i;
     const when = s => dt(s, '', '—');
     const cell = (v, l) => `<div class="vinfo-c"><div class="vinfo-v">${v}</div><div class="vinfo-l">${l}</div></div>`;

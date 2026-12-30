@@ -135,3 +135,60 @@ function _vcOnReturn() {
 }
 try { document.addEventListener('visibilitychange', _vcOnReturn); } catch (_) {}
 try { tg && tg.onEvent && tg.onEvent('activated', _vcOnReturn); } catch (_) {}
+
+// Вход в архив, подтверждённый текущим сеансом и владельцем.
+async function openVault(refreshOnly, folder) {
+  if (!refreshOnly) push('s-vault');
+  VAULT_FOLDER = folder || 'all';
+  document.getElementById('vaultConnect').style.display = 'none';
+  const s = document.getElementById('vaultSearch'); if (s) s.value = '';
+  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  const owner = VAULT_OWNER_ID, scope = _editorAuth();
+  const revision = _vaultOwnerRevision, receipt = _vaultExportReceipt = {};
+  const current = () => owner === VAULT_OWNER_ID && revision === _vaultOwnerRevision &&
+    receipt === _vaultExportReceipt && TK && scope === _editorScope &&
+    scope.proof && scope.proof === _deviceProof && scope.proof === _editorProof() && scope.token === TK;
+  if (!current()) { txt('vaultList', errHtml('Сеанс изменился. Откройте хранилище заново.', 'openVault()')); return; }
+  try {
+    const st = await api(vaultPath('/api/miniapp/vault/status'), {editorScope:scope,editorActive:current});
+    if (!current()) return;
+    VAULT_VIEWER_ID = Number(st.viewer_id || 0) || null;
+    VAULT_OWNER_ID = Number(st.owner_id || st.viewer_id || 0) || null;
+    VAULT_READ_ONLY = !!st.read_only;
+    VAULT_CAN_REPLY = !!st.can_reply;
+    Object.assign(receipt, {scope, owner:VAULT_OWNER_ID, viewer:VAULT_VIEWER_ID, revision});
+    const settingsBtn = document.getElementById('vaultSettingsBtn');
+    if (settingsBtn) settingsBtn.style.display = VAULT_READ_ONLY ? 'none' : '';
+    const mode = document.getElementById('vaultOwnerMode');
+    if (mode) mode.textContent = VAULT_READ_ONLY
+      ? 'Режим администратора: только просмотр, без ответов и изменения настроек.'
+      : 'Просматривается ваше хранилище.';
+    if (st.is_admin) loadVaultOwners();
+    else { const bar = document.getElementById('vaultOwnerBar'); if (bar) bar.style.display = 'none'; }
+    const diag = st.diagnostics || {};
+    // Диагностика «зависания»: если давно нет свежих сообщений или подключение
+    // отвалилось — показываем понятный баннер с причиной и как переподключить.
+    if (!st.connected || diag.health === 'disabled' || diag.health === 'never') {
+      renderVaultConnect(st.bot_username, diag);
+    } else if (diag.health === 'stale') {
+      renderVaultStale(st.bot_username, diag);
+    }
+    await reloadVaultDialogs();
+  } catch(e) { if (!current()) return; txt('vaultList', errHtml(errRu(e),'openVault()')); }
+  loadVaultAnalytics();
+}
+
+// Разрешение на выдачу файла живёт только в исходном контексте.
+function vaultExportScope(chatId) {
+  const scope = _editorAuth(), nav = STACK_REV, owner = VAULT_OWNER_ID, viewer = VAULT_VIEWER_ID;
+  const revision = _vaultOwnerRevision, screen = STACK.at(-1);
+  const info = chatId != null ? _vaultInfoRequest : null, receipt = _vaultExportReceipt;
+  return () => TK && scope === _editorScope && scope.token === TK &&
+    scope.proof && scope.proof === _deviceProof && scope.proof === _editorProof() && owner && viewer &&
+    receipt && receipt === _vaultExportReceipt && receipt.scope === scope &&
+    receipt.owner === owner && receipt.viewer === viewer && receipt.revision === revision &&
+    owner === VAULT_OWNER_ID && viewer === VAULT_VIEWER_ID && revision === _vaultOwnerRevision &&
+    nav === STACK_REV && screen === STACK.at(-1) &&
+    (chatId == null ? screen === 's-vault' && document.getElementById(screen)?.classList.contains('show')
+      : info?.ready && !VAULT_READ_ONLY && info.scope === scope && vaultInfoAttached(info, chatId));
+}
