@@ -65,7 +65,7 @@ async def _verify() -> None:
     # `?v=…`, которых нет в исходнике, — на них допуск STAMP_SLACK.
     from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load
 
-    bad = check(sizes, load(), index_slack=STAMP_SLACK)
+    bad = check(sizes, load(), index_slack=STAMP_SLACK, total_slack=0)
     assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")
 
