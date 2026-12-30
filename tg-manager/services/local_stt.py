@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -93,13 +94,13 @@ def _semaphore() -> asyncio.Semaphore:
 
 def _bare_env() -> dict:
     """Окружение дочернего процесса: без токенов, ключей и адресов прокси."""
-    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/tmp"}
+    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": tempfile.gettempdir()}
 
 
 async def _run(argv: list[str], data: bytes, timeout: float) -> tuple[int, bytes]:
     proc = await asyncio.create_subprocess_exec(
         *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, env=_bare_env(), cwd="/tmp")
+        stderr=asyncio.subprocess.DEVNULL, env=_bare_env(), cwd=tempfile.gettempdir())
     try:
         out, _ = await asyncio.wait_for(proc.communicate(data), timeout)
     except asyncio.TimeoutError:
