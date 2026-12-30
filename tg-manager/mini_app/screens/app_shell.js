@@ -1062,9 +1062,33 @@ function runPulseActionById(key) {
   runPulseAction(a);
 }
 
+// «✕» у подсказки Пульса раньше отклоняла её НАВСЕГДА одним тапом, без
+// подтверждения: человек гасил важный сигнал и узнавал об этом, только когда
+// проблема выстреливала. Заглушить на срок можно было лишь кнопкой под
+// сообщением бота — то есть тому, кто нашёл то самое сообщение в переписке.
+// Сроки те же, что в боте (services/organism/brain.py: SNOOZE_PRESETS).
 async function dismissPulse(id) {
-  try { await api('/api/miniapp/organism/dismiss', {method:'POST', body:JSON.stringify({id})}); loadOrganismPulse(); }
-  catch(e){ toast('⚠️ Не удалось скрыть: ' + errRu(e,'ошибка связи')); }
+  const pick = await askChoice('Скрыть подсказку', [
+    {value:'6h',  label:'Заглушить на 6 часов'},
+    {value:'24h', label:'Заглушить на сутки'},
+    {value:'3d',  label:'Заглушить на 3 дня'},
+    {value:'7d',  label:'Заглушить на неделю'},
+    {value:'off', label:'Больше не напоминать',
+     sub:'Эта подсказка не вернётся. Остальные уведомления продолжат приходить.'},
+  ]);
+  if (!pick) return;
+  if (pick === 'off') {
+    try { await api('/api/miniapp/organism/dismiss', {method:'POST', body:JSON.stringify({id})}); loadOrganismPulse(); }
+    catch(e){ toast('⚠️ Не удалось скрыть: ' + errRu(e,'ошибка связи')); }
+    return;
+  }
+  try {
+    const d = await api('/api/miniapp/organism/snooze',
+      {method:'POST', body:JSON.stringify({id, code: pick})});
+    // Срок говорит сервер в поясе владельца: сами время не считаем.
+    toast('🔕 Заглушено на ' + d.label + ' — ' + d.until_text);
+    loadOrganismPulse();
+  } catch(e){ toast('⚠️ Не удалось заглушить: ' + errRu(e,'ошибка связи')); }
 }
 
 // ── Copilot: контекстные подсказки «Что делать дальше» ──────────

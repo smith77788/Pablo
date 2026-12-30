@@ -1932,6 +1932,7 @@ POST /api/miniapp/operations/{op_id}/cleanup
 POST /api/miniapp/organism/daily
 POST /api/miniapp/organism/dismiss
 POST /api/miniapp/organism/pending_open
+POST /api/miniapp/organism/snooze
 POST /api/miniapp/osint_search
 POST /api/miniapp/owner/guard/remove
 POST /api/miniapp/owner/guard/set

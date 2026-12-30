@@ -27,7 +27,7 @@
   "screens/app_operations.js": 25472,
   "screens/app_presence.js": 22413,
   "screens/app_settings.js": 20864,
-  "screens/app_shell.js": 19200,
+  "screens/app_shell.js": 19712,
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
   "screens/bot_detail.js": 15648,
