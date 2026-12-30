@@ -23,6 +23,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup, ReplyKeyboardRemove, SwitchInlineQueryChosenChat,
 )
 
+from bot.utils import fresh_step
 from bot.utils.op_helpers import cancel_kb, terminal_kb
 from bot.utils.owner_error import owner_error
 from services import sales_shop as shop_svc
@@ -107,6 +108,7 @@ async def on_staff_reply(message: Message, bot: Bot, note: dict, pool=None) -> N
 
 async def ask_source(message: Message, state: FSMContext) -> None:
     await state.set_state(ShopFSM.source)
+    await fresh_step.mark(state)
     await message.answer(ask_source_text(), parse_mode="HTML", reply_markup=cancel_kb())
 
 
@@ -135,7 +137,7 @@ async def _ready(message: Message, pool, shop: dict) -> None:
                          link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
-@router.message(ShopFSM.source, NOT_COMMAND)
+@router.message(ShopFSM.source, NOT_COMMAND, fresh_step.fresh)
 async def on_source(message: Message, bot: Bot, state: FSMContext, pool=None) -> None:
     uid, text = message.from_user.id, (message.text or message.caption or "").strip()
     fwd = getattr(getattr(message, "forward_origin", None), "chat", None)
@@ -206,12 +208,13 @@ async def cb_edit(callback: CallbackQuery, state: FSMContext, pool=None) -> None
     await callback.answer()
     await state.set_state(ShopFSM.edit)
     await state.update_data(shop=shop["token"])
+    await fresh_step.mark(state)
     await callback.message.answer(
         "Пришлите строки «название — цена». Товар с таким названием получит новую цену, остальные добавятся.",
         reply_markup=cancel_kb())
 
 
-@router.message(ShopFSM.edit, F.text, NOT_COMMAND)
+@router.message(ShopFSM.edit, F.text, NOT_COMMAND, fresh_step.fresh)
 async def on_edit(message: Message, state: FSMContext, pool=None) -> None:
     shop = await shop_svc.by_token(pool, str((await state.get_data()).get("shop") or ""))
     if not shop or shop["owner_id"] != message.from_user.id:
@@ -226,6 +229,30 @@ async def on_edit(message: Message, state: FSMContext, pool=None) -> None:
     await state.clear()
     await message.answer(f"✅ Добавлено: {int(res['added'])}, новая цена: {int(res['updated'])}.",
                          reply_markup=_kb(shop_svc.owner_buttons(shop)))
+
+
+@router.message(StateFilter(ShopFSM.source, ShopFSM.edit), NOT_COMMAND, fresh_step.stale)
+async def on_stale_step(message: Message, state: FSMContext) -> None:
+    """Шаг магазина брошен давно: сообщение уже не ответ ему (bot/utils/fresh_step)."""
+    from bot.handlers import inbox_choice
+    await inbox_choice.after_stale_step(message, state)
+
+
+async def open_shop(message: Message, pool, uid: int, *, channel: str = "", text: str = "",
+                    title: str = "") -> None:
+    """Открыть магазин по каналу или прайсу из выбора действий (bot/handlers/inbox_choice)."""
+    wait = await message.answer("Собираю витрину…")
+    try:
+        shop = (await shop_svc.from_channel(pool, uid, channel) if channel
+                else await shop_svc.from_text(pool, uid, text, title or "Магазин"))
+    except shop_svc.ShopError as e:
+        await wait.edit_text(f"⚠️ {owner_error(e)}", reply_markup=cancel_kb())
+        return
+    except Exception:
+        log.warning("sales_shop: магазин не открыт")
+        await wait.edit_text("⚠️ Не получилось открыть магазин. Попробуйте ещё раз чуть позже.", reply_markup=cancel_kb())
+        return
+    await _ready(message, pool, shop)
 
 
 @router.callback_query(F.data.startswith("sh:l:"))
