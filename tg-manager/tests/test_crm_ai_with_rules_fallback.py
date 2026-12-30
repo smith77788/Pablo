@@ -56,24 +56,24 @@ def test_next_step_stays_private_and_uses_rules(monkeypatch):
     assert result['privacy_blocked'] is True
 
 
-def test_next_step_asks_the_model_when_the_owner_allows(monkeypatch):
-    """Решение владельца 27.12 «Пускать ИИ снова»: модель спрашивают, а не
-    отказывают ей молча. Не ответила — подсказка по правилам с причиной."""
+def test_next_step_keeps_raw_contact_context_private_when_global_crm_ai_is_enabled(monkeypatch):
+    """Общее разрешение CRM не открывает внешним моделям личную переписку."""
     calls = no_providers(monkeypatch)
     from services import crm_step_templates
     async def no_template(*a, **k):
         return None
     monkeypatch.setattr(crm_step_templates, 'find', no_template)
     monkeypatch.setattr(ns, '_cache', {})
-    assert ai_gateway.DIALOG_AI_EXTERNAL is True
-    ctx = {'name': 'Тим', 'crm': {'stage': 'contact'}, 'transcript': 'Кл: Сколько стоит?'}
+    monkeypatch.setattr(ai_gateway, 'DIALOG_AI_EXTERNAL', True)
+    monkeypatch.setattr(ai_gateway, 'local_model_available', lambda: False)
+    ctx = {'name': SENTINEL, 'crm': {'stage': 'contact'}, 'transcript': 'Кл: Сколько стоит? ' + SENTINEL}
     result = asyncio.run(ns._suggest(None, 12, 'synthetic-contact', ctx, NOW, True))
-    assert calls, 'модель не спросили'
-    assert result['by'] == 'rules' and not result.get('privacy_blocked')
-    assert 'Локальная модель' not in result['note'] and 'по правилам' in result['note']
+    assert not calls, 'личная переписка ушла внешней модели'
+    assert result['by'] == 'rules' and result['privacy_blocked'] is True
+    assert 'Локальная модель' in result['note'] and 'по правилам' in result['note']
 
 
-def test_promises_ask_model_then_use_rules(monkeypatch):
+def test_promises_keep_private_transcript_local_and_use_rules(monkeypatch):
     calls = no_providers(monkeypatch)
     from zoneinfo import ZoneInfo
     writes = []
@@ -98,8 +98,9 @@ def test_promises_ask_model_then_use_rules(monkeypatch):
         return 1
     monkeypatch.setattr(cp, 'add', add)
     result = asyncio.run(cp.scan_contact(Pool(), 12, '00000000-0000-0000-0000-000000000012', now=NOW, only_new=True))
-    assert calls, 'модель не спросили'
+    assert not calls, 'полная переписка не должна доходить до внешнего провайдера'
     assert result['by'] == 'rules' and result['found'] == 1 and result['added'] == 1
+    assert 'Локальный разбор по правилам' in result['note']
     assert any('crm_promise_scans' in w[0] for w in writes), 'разобранное не отмечено'
 
 

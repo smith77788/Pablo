@@ -24,14 +24,14 @@
 посчитаны программой (`dialog_facts`) и поданы модели отдельной строкой, а
 строку «цен не было» при цифрах в переписке `guard_brief` выбрасывает.
 
-ПЕРЕПИСКА И ВНЕШНИЕ МОДЕЛИ — решение владельца (ai_gateway.DIALOG_AI_EXTERNAL,
-27.12.2026: «Пускать ИИ снова»). Пока оно в силе, подсказку пишет модель
-шлюза; иначе промпт не строится вовсе и подсказка идёт по правилам.
+ЛИЧНАЯ ПЕРЕПИСКА — только подтверждённая локальная модель. Общий флаг
+ai_gateway.DIALOG_AI_EXTERNAL для CRM не разрешает передавать имена,
+заметки и произвольный текст клиента. Без подтверждённого локального
+маршрута промпт не строится: остаются правила и шаблоны владельца.
 
-ДОРОГАЯ МОДЕЛЬ — ТОЛЬКО ДЛЯ ЦЕННЫХ (план CRM, п. 9). Надёжная платная модель
-идёт первой для клиента, чья сделка не меньше средней у владельца, или кто
-с первого сообщения просил крупный заказ (crm_big_leads). Остальным —
-сперва бесплатные модели (`ai_task`), платная остаётся в запасе.
+Классификация задачи по ценности клиента (ai_task, план CRM п. 9)
+сохраняется для маршрута шлюза, но здесь local_only не позволяет
+переходить к внешним провайдерам, включая платные и бесплатные модели.
 """
 from __future__ import annotations
 
@@ -917,18 +917,25 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
                     "message": tpl.fill(t["message"], ctx.get("name") or ""),
                     "remind_days": rule.get("remind_days"), "brief": rule_brief(ctx, now),
                     "by": "template", "situation": sit}
-    # Контекст уже нужен локальным правилам и шаблону. Не строим из него
-    # модельный промпт и не возвращаем кэш модели без подтверждения локальности.
-    try:
-        allowed = ai_gateway.dialog_ai_allowed() is True
-    except Exception:
-        allowed = False
-        log.warning("crm_next_step: разрешение на модель не подтверждено")
-    if not allowed:
+    # В контексте произвольная личная переписка, имена, заметки и реквизиты.
+    # Разрешение внешнего ИИ для CRM не разрешает передачу этих данных.
+    # Удаляем прежний кэш без доказанной локальности; новый принадлежит
+    # конкретному владельцу, контакту и только локальному маршруту.
+    identity = (int(owner_id), str(contact_id))
+    _cache.pop(identity, None)
+    key = (*identity, "local-only")
+
+    def local_ready() -> bool:
+        try:
+            return ai_gateway.local_model_available() is True
+        except Exception:
+            log.warning("crm_next_step: локальная модель не подтверждена")
+            return False
+
+    if not local_ready():
+        _cache.pop(key, None)
         return _private_rules(rule, ctx, now)
-    private = not ai_gateway.DIALOG_AI_EXTERNAL
     system, user = build_prompt(ctx, now)
-    key = (int(owner_id), str(contact_id))
     fp = hashlib.sha256((system + user).encode("utf-8")).hexdigest()
     hit = _cache.get(key)
     if hit and hit[0] == fp and not fresh and time.monotonic() - hit[1] < CACHE_TTL_S:
@@ -941,12 +948,16 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
         reply = await ai_gateway.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             task=ai_task(ctx), owner_id=owner_id, max_tokens=800,
-            temperature=0.4, timeout=30.0, local_only=private)
+            temperature=0.4, timeout=30.0, local_only=True)
     except Exception:
         log.warning("crm_next_step: шлюз ИИ недоступен")
     # Готовность могла измениться между проверкой и вызовом шлюза.
-    if getattr(reply, "privacy_blocked", False):
+    if getattr(reply, "privacy_blocked", False) or not local_ready():
+        _cache.pop(key, None)
         return _private_rules(rule, ctx, now)
+    if getattr(reply, "text", None) and getattr(reply, "provider", None) != "local":
+        _cache.pop(key, None)
+        return _private_rules(rule, ctx, now, unverified_reply=True)
     step = parse_step(getattr(reply, "text", None))
     if not step:
         log.warning("crm_next_step: ответ модели не получен или не разобран")
@@ -967,9 +978,11 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
         return out
-    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply, local_only=private)}
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply, local_only=True)}
 
 
-def _private_rules(rule: dict, ctx: dict, now: datetime) -> dict:
+def _private_rules(rule: dict, ctx: dict, now: datetime, *, unverified_reply: bool = False) -> dict:
+    reason = ("Локальность ответа модели не подтверждена" if unverified_reply
+              else "Локальная модель недоступна")
     return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "privacy_blocked": True,
-            "note": "Локальная модель недоступна; внешняя передача запрещена" + _RULES}
+            "note": reason + "; внешняя передача запрещена" + _RULES}

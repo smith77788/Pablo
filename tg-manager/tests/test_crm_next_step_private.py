@@ -19,13 +19,14 @@ SECRET = "1:synthetic-next-step-test"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["false", "truthy", "probe_error", "secondary_error", "local", "blocked_race", "provider_error", "reply_error"])
-async def test_signed_next_step_privacy(monkeypatch, migrated_local_dsn, mode, caplog):
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("mode", ["false", "truthy", "probe_error", "secondary_error", "local", "blocked_race", "provider_error", "reply_error", "remote_reply", "revoked_reply"])
+async def test_signed_next_step_privacy(monkeypatch, migrated_local_dsn, mode, external, caplog):
     monkeypatch.setattr(mini_app_api, "_bot_token", lambda: SECRET)
     monkeypatch.setenv("BOT_TOKEN", SECRET)
     monkeypatch.setattr(ns, "_cache", {})
-    # Локальный контур: владелец может вернуть его одной точкой (ai_gateway).
-    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+    # CRM-wide permission does not authorize raw private contact fields.
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", external)
     caplog.set_level(logging.DEBUG)
     prompts, calls = [], []
     original = ns.build_prompt
@@ -47,8 +48,12 @@ async def test_signed_next_step_privacy(monkeypatch, migrated_local_dsn, mode, c
             return ai_gateway.AiReply(privacy_blocked=True, errors=[PRIVATE], text='{"action":"must not be used"}')
         if mode == "reply_error":
             return ai_gateway.AiReply(errors=[PRIVATE], providers=["local"])
+        if mode == "remote_reply":
+            return ai_gateway.AiReply(text='{"action":"must not be used"}', provider="openrouter")
+        if mode == "revoked_reply":
+            monkeypatch.setattr(ai_gateway, "local_model_available", lambda: False)
         return ai_gateway.AiReply(text='{"action":"Синтетическая локальная подсказка","message":"","brief":[]}',
-                                  providers=["local"])
+                                  provider="local", providers=["local"])
 
     if mode == "secondary_error":
         async def fail_history(*a, **kw):
@@ -104,8 +109,10 @@ async def test_signed_next_step_privacy(monkeypatch, migrated_local_dsn, mode, c
             else:
                 assert out["by"] == "rules" and out["action"] == "Ответить на последнее сообщение"
                 assert "по правилам" in out["note"]
-                if mode in ("false","truthy","probe_error","secondary_error","blocked_race"):
+                if mode in ("false","truthy","probe_error","secondary_error","blocked_race","revoked_reply"):
                     assert out["privacy_blocked"] is True and "Локальная модель" in out["note"]
+                if mode == "remote_reply":
+                    assert out["privacy_blocked"] is True and "Локальность ответа" in out["note"]
             assert PRIVATE not in caplog.text and FOREIGN not in caplog.text
             assert await pool.fetch("SELECT owner_id,history FROM bot_sales_dialogs ORDER BY owner_id") == before
             assert await pool.fetch("SELECT owner_id,stage FROM contact_crm ORDER BY owner_id") == before_crm
