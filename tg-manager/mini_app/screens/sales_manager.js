@@ -469,6 +469,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px">' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spPrice(0)">📋 Прайс списком</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spShelf()">📷 Прайс по фото полки</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spCopy(0)">📑 Копия точки</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spNetwork(_spCurrent)">🌐 Сеть магазинов</button></div>';
   }
@@ -2377,6 +2378,91 @@ async function spHome(arg) {
   }
 }
 
+// ── Прайс по фото полки (services/shelf_catalog.py, №11) ─────────────────────
+// Модель называет ТОЛЬКО предметы: цены она не выдумывает. Позиции заводятся
+// выключенными и с нулевой ценой — такой товар не продаётся ни при каком
+// стечении обстоятельств, пока цену не поставит владелец.
+async function spShelf(act) {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) { toast('Сначала сохраните менеджера'); return; }
+  if (act === 'pick') {
+    const inp = document.getElementById('spShelfFile');
+    if (inp) inp.click();
+    return;
+  }
+  if (act === 'prices') return _spShelfPrices(pid);
+  if (!act) {
+    _spScreen('s-shelf', '📷 Прайс по фото полки', () => spShelf('re'));
+    push('s-shelf');
+  }
+  const body = document.getElementById('s-shelf-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/shelf/' + pid);
+    body.innerHTML = spShelfHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spShelf(\'re\')');
+  }
+}
+
+function spShelfHtml(d, reason) {
+  const rows = (d && d.waiting) || [];
+  let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">'
+    + 'Снимите полку или витрину одним кадром. ИИ назовёт только товары — цены он '
+    + 'не выдумывает. Позиции заведутся выключенными, пока вы не поставите цену: '
+    + 'товар без цены клиентам не показывается.</div>'
+    + '<input type="file" id="spShelfFile" accept="image/*" style="display:none" '
+    + 'onchange="spShelfSend(this)">'
+    + '<button class="btn btn-p" style="width:100%" onclick="spShelf(\'pick\')">📷 Выбрать фото полки</button>'
+    + '<div id="spShelfOut"></div>';
+  if (reason) h += '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + esc(reason) + '</div>';
+  if (!rows.length) return h;
+  h += '<div class="sec">Ждут цену: ' + num(rows.length) + '</div>'
+    + rows.map((r, i) => '<div class="row"><div class="row-body"><div class="row-name">'
+      + esc(r.name) + '</div></div>'
+      + '<input type="number" class="inp sp-shelf-price" data-name="' + esc(r.name)
+      + '" placeholder="Цена" style="width:92px" min="0" step="1"></div>').join('')
+    + '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="spShelf(\'prices\')">'
+    + 'Поставить цены и включить</button>';
+  return h;
+}
+
+async function spShelfSend(input) {
+  const f = input && input.files && input.files[0];
+  if (input) input.value = '';
+  if (!f) return;
+  if (f.size > 8 * 1024 * 1024) { toast('Фото больше 8 МБ'); return; }
+  const pid = _spCurrent && _spCurrent.id;
+  const out = document.getElementById('spShelfOut');
+  if (out) out.innerHTML = _spinnerHtml;
+  const fd = new FormData();
+  fd.append('file', f, f.name || 'shelf.jpg');
+  try {
+    const d = await api('/api/miniapp/sales/shelf/' + pid + '/photo',
+      { method: 'POST', body: fd });
+    const box = document.getElementById('s-shelf-body');
+    if (box) box.innerHTML = spShelfHtml(d, d.reason);
+    if ((d.added || []).length) toast('Новых позиций: ' + d.added.length);
+  } catch (e) {
+    if (out) out.innerHTML = errHtml(errRu(e, 'Фото не разобрано'), 'spShelf(\'re\')');
+  }
+}
+
+async function _spShelfPrices(pid) {
+  const prices = [...document.querySelectorAll('.sp-shelf-price')]
+    .map(el => ({ name: el.dataset.name, price_cents: Math.round(Number(el.value || 0) * 100) }))
+    .filter(p => p.price_cents > 0);
+  if (!prices.length) { toast('Поставьте цену хотя бы одной позиции'); return; }
+  if (!await askConfirm('Включить позиций: ' + prices.length + '? Они станут видны клиентам.')) return;
+  try {
+    const d = await api('/api/miniapp/sales/shelf/' + pid + '/prices',
+      { method: 'POST', body: JSON.stringify({ prices: prices }) });
+    toast('Включено позиций: ' + d.priced);
+    const box = document.getElementById('s-shelf-body');
+    if (box) box.innerHTML = spShelfHtml(d);
+  } catch (e) { toast(errRu(e, 'Цены не поставились')); }
+}
 // ── Чужие контакты в ответах (services/leak_guard.py, №32) ───────────────────
 // Сторож НИЧЕГО не блокирует: сообщения клиентам уходили как обычно, а
 // сотрудники о правиле предупреждены заранее. Поэтому экран говорит прямо, что

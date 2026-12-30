@@ -7871,6 +7871,12 @@
    "title": "Пицца Маргарита — 450&#10;Кофе латте — 180",
    "depth": 3
   },
+  "control:spShelfFile": {
+   "kind": "control",
+   "where": "js:spShelfHtml",
+   "control": "input:file",
+   "depth": 4
+  },
   "control:spStyle": {
    "kind": "control",
    "where": "mo-self-promo",

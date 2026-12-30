@@ -603,6 +603,7 @@ GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
 GET /api/miniapp/sales/personas
 GET /api/miniapp/sales/quarter
+GET /api/miniapp/sales/shelf/{persona_id}
 GET /api/miniapp/sales/shift
 GET /api/miniapp/sales/shops
 GET /api/miniapp/sales/team
@@ -1242,6 +1243,7 @@ HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
 HEAD /api/miniapp/sales/personas
 HEAD /api/miniapp/sales/quarter
+HEAD /api/miniapp/sales/shelf/{persona_id}
 HEAD /api/miniapp/sales/shift
 HEAD /api/miniapp/sales/shops
 HEAD /api/miniapp/sales/team
@@ -2035,6 +2037,8 @@ POST /api/miniapp/sales/product/{prid}/photo
 POST /api/miniapp/sales/quarter/join
 POST /api/miniapp/sales/quarter/leave
 POST /api/miniapp/sales/quarter/search
+POST /api/miniapp/sales/shelf/{persona_id}/photo
+POST /api/miniapp/sales/shelf/{persona_id}/prices
 POST /api/miniapp/sales/shop/{persona_id}/recheck
 POST /api/miniapp/sales/team/invite
 POST /api/miniapp/sales_growth/morning

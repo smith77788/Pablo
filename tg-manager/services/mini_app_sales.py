@@ -1033,6 +1033,9 @@ def setup_routes(app: web.Application, pool) -> None:
     mini_app_best_answers.setup_rival_routes(app, pool)
     # «Сторож подключений» (services/link_watch): что сломано и кто ждёт.
     mini_app_best_answers.setup_link_watch_routes(app, pool)
+    # «Каталог по фото полки» (services/shelf_catalog): прайс за минуты, №11.
+    from services import mini_app_shelf
+    mini_app_shelf.setup_routes(app, pool)
     # «Торговый квартал» (services/trade_quarter): сосед с товаром, №50.
     from services import mini_app_quarter
     mini_app_quarter.setup_routes(app, pool)
