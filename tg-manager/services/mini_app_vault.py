@@ -269,18 +269,57 @@ def setup_routes(app: web.Application, pool) -> None:
         if request.method == "POST" and owner_id != uid:
             return _err("Чужое хранилище доступно только для просмотра", 403)
         from services import vault_service as _v
+        writing = False
+        deleted = edited = None
         if request.method == "POST":
             try:
                 body = await request.json()
             except Exception:
                 return _err("Неверный запрос", 400)
-            await _v.set_notify_prefs(
-                pool, owner_id,
-                notify_deleted=body.get("notify_deleted"),
-                notify_edited=body.get("notify_edited"))
-        prefs = await _v.get_notify_prefs(pool, owner_id)
-        return _json_resp({"notify_deleted": prefs["notify_deleted"],
-                           "notify_edited": prefs["notify_edited"]})
+            if not isinstance(body, dict):
+                return _err("Неверный запрос", 400)
+            deleted, edited = body.get("notify_deleted"), body.get("notify_edited")
+            if any(value is not None and not isinstance(value, bool)
+                   for value in (deleted, edited)):
+                return _err("Настройки уведомлений должны быть логическими значениями", 400)
+            writing = deleted is not None or edited is not None
+            if writing:
+                try:
+                    await _v.set_notify_prefs(pool, owner_id, notify_deleted=deleted,
+                                              notify_edited=edited)
+                except Exception as exc:
+                    # An exception could follow a committed UPDATE. Do not invite
+                    # a blind retry or log the private contents of the exception.
+                    log.error("vault_settings_write reason=%s", _owner_reason.classify(exc).code)
+                    return _json_resp({"error": "Не удалось проверить сохранение настроек. "
+                                       "Обновите данные хранилища.",
+                                       "code": "settings_write_unknown"}, 500)
+        try:
+            prefs = await _v.get_notify_prefs(pool, owner_id)
+            if writing:
+                # Disabled/missing connections produce default prefs, not a saved
+                # receipt. A concurrent edit may also supersede the requested values.
+                reason = None
+                if not prefs["active_connection"]:
+                    reason = "no_active_connection"
+                elif (deleted is not None and prefs["notify_deleted"] is not deleted
+                      or edited is not None and prefs["notify_edited"] is not edited):
+                    reason = "mismatch"
+                if reason:
+                    log.warning("vault_settings_readback reason=%s", reason)
+                    return _json_resp({"error": "Не удалось проверить сохранение настроек. "
+                                       "Обновите данные хранилища.",
+                                       "code": "settings_write_unknown"}, 409)
+            return _json_resp({"notify_deleted": prefs["notify_deleted"],
+                               "notify_edited": prefs["notify_edited"]})
+        except Exception as exc:
+            log.error("vault_settings_read reason=%s", _owner_reason.classify(exc).code)
+            if writing:
+                return _json_resp({"error": "Не удалось проверить сохранение настроек. "
+                                   "Обновите данные хранилища.",
+                                   "code": "settings_write_unknown"}, 500)
+            return _json_resp({"error": "Не удалось прочитать настройки уведомлений.",
+                               "code": "settings_read_failed"}, 500)
 
     async def vault_export(request: web.Request) -> web.Response:
         """Экспорт архива (весь или ?chat_id=) в файл: format=json|html."""
