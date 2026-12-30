@@ -46,7 +46,6 @@ def setup_routes(app: web.Application, pool) -> None:
         _list_offset,
         _page_meta,
         _resolve_bot_username,
-        _text,
         _vault_export_html,
         log, deny_admin,
     )
@@ -439,7 +438,9 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        text = _text(body.get("text"))
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return _err("Введите текст сообщения", 400)
+        text = body["text"].strip()
         if not text:
             return _err("Введите текст сообщения", 400)
         from services import vault_service as _v
@@ -447,21 +448,31 @@ def setup_routes(app: web.Application, pool) -> None:
         if not token:
             return _err("Бот не настроен", 500)
         from aiogram import Bot as _Bot
-        _b = _Bot(token=token)
+        try:
+            _b = _Bot(token=token)
+        except Exception as exc:
+            log.error("vault reply bot unavailable (%s)", _owner_reason.classify(exc).code)
+            return _json_resp({"error": "Бот недоступен. Ответ не отправлялся.",
+                               "code": "reply_bot_unavailable"}, 503)
         try:
             res = await _v.send_reply(pool, _b, owner_id, chat_id, text)
         except Exception as exc:
-            log.exception("vault_reply uid=%s chat=%s", uid, chat_id)
-            return _owner_reason.response(
-                exc, fallback="Ответ не отправлен.")
+            log.error("vault_reply outcome unknown (%s)", _owner_reason.classify(exc).code)
+            res = _v.reply_unknown()
         finally:
             try:
                 await _b.session.close()
             except Exception:
                 pass
+        res = _v.reply_receipt(res)
         if not res.get("ok"):
+            if res.get("code"):
+                return _json_resp({"error": res["error"], "code": res["code"]}, res["status"])
             return _err(res.get("error") or "Не отправлено", 400)
-        return _json_resp({"ok": True, "message_id": res.get("message_id")})
+        response = {"ok": True, "message_id": res.get("message_id")}
+        if res.get("archive_recorded") is False:
+            response["archive_recorded"] = False
+        return _json_resp(response)
 
     async def vault_dialogs(request: web.Request) -> web.Response:
         """Список диалогов как в Telegram: папки, непрочитанные, ждущие ответа.

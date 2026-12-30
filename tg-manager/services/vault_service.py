@@ -725,10 +725,25 @@ async def fetch_media(pool, bot, owner_id: int, chat_id: int, msg_id: int) -> di
 
 # ── Ответ из хранилища (от имени пользователя) ───────────────────────────────
 
+def reply_unknown() -> dict:
+    return {"ok": False, "status": 409, "code": "reply_unknown",
+            "error": "Отправка не подтверждена. Проверьте диалог и не повторяйте ответ вслепую."}
+
+
+def reply_receipt(result) -> dict:
+    """Consumers may only report a positive, typed provider receipt as sent."""
+    if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+        return reply_unknown()
+    if result["ok"] and (type(result.get("message_id")) is not int
+                         or not 0 < result["message_id"] <= 2**63 - 1):
+        return reply_unknown()
+    return result
+
+
 async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
     """Отправить сообщение собеседнику ОТ ИМЕНИ пользователя через business-
     соединение (нужно право can_reply). Возвращает {ok, error?}."""
-    text = (text or "").strip()
+    text = text.strip() if isinstance(text, str) else ""
     if not text:
         return {"ok": False, "error": "Пустое сообщение"}
     # The vault dialog is keyed by owner+peer, not by the most recently
@@ -737,19 +752,26 @@ async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
     # current peer-level permission at delivery; never retry on another link.
     if type(chat_id) is not int or not 0 < chat_id <= 2**63 - 1:
         return {"ok": False, "error": "Не удалось подтвердить личный диалог для ответа."}
-    links = await pool.fetch(
-        """SELECT c.connection_id, c.can_reply
-           FROM business_connections c
-           WHERE c.owner_id=$1 AND c.is_enabled=TRUE
-             AND EXISTS (
-                 SELECT 1 FROM vault_messages m
-                 WHERE m.owner_id=c.owner_id AND m.chat_id=$2
-                   AND m.connection_id=c.connection_id
-                   AND m.direction='in' AND m.peer_user_id=$2
-             )
-           ORDER BY c.connection_id LIMIT 2""",
-        owner_id, chat_id,
-    )
+    from services.owner_reason import classify
+
+    try:
+        links = await pool.fetch(
+            """SELECT c.connection_id, c.can_reply
+               FROM business_connections c
+               WHERE c.owner_id=$1 AND c.is_enabled=TRUE
+                 AND EXISTS (
+                     SELECT 1 FROM vault_messages m
+                     WHERE m.owner_id=c.owner_id AND m.chat_id=$2
+                       AND m.connection_id=c.connection_id
+                       AND m.direction='in' AND m.peer_user_id=$2
+                 )
+               ORDER BY c.connection_id LIMIT 2""",
+            owner_id, chat_id,
+        )
+    except Exception as exc:
+        log.error("vault reply lookup failed (%s)", classify(exc).code)
+        return {"ok": False, "status": 503, "code": "reply_lookup_failed",
+                "error": "Не удалось проверить бизнес-подключение. Ответ не отправлялся."}
     if len(links) != 1:
         return {"ok": False, "error": "Не удалось однозначно связать диалог с действующим бизнес-подключением."}
     conn = links[0]
@@ -759,20 +781,52 @@ async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
         sent = await bot.send_message(chat_id, text[:4096],
                                       business_connection_id=conn["connection_id"])
     except Exception as exc:
-        log.warning("vault send_reply owner=%s chat=%s failed: %s", owner_id, chat_id, exc)
-        return {"ok": False, "error": f"Не отправлено: {str(exc)[:120]}"}
+        from aiogram.exceptions import (
+            TelegramBadRequest, TelegramForbiddenError, TelegramNotFound,
+            TelegramRetryAfter, TelegramUnauthorizedError,
+        )
+
+        # Только однозначный ответ Telegram — отказ. Обрыв транспорта может
+        # произойти после доставки; ни повтор, ни утверждение «не отправлено»
+        # здесь недопустимы. Исключение может содержать текст/ключ/идентификатор.
+        if isinstance(exc, TelegramRetryAfter):
+            result = {"ok": False, "status": 429, "code": "reply_rate_limited",
+                      "error": "Telegram отклонил отправку из-за ограничения частоты. Дождитесь разрешённого времени."}
+        elif isinstance(exc, (TelegramForbiddenError, TelegramUnauthorizedError)):
+            result = {"ok": False, "status": 403, "code": "reply_forbidden",
+                      "error": "Telegram не разрешил отправить ответ. Проверьте права подключения."}
+        elif isinstance(exc, (TelegramBadRequest, TelegramNotFound)):
+            result = {"ok": False, "status": 400, "code": "reply_rejected",
+                      "error": "Telegram отклонил ответ. Проверьте диалог и сообщение."}
+        else:
+            result = reply_unknown()
+        log.warning("vault send_reply failed (%s)", result["code"])
+        return result
+    msg_id = getattr(sent, "message_id", None)
+    reported_chat = getattr(getattr(sent, "chat", None), "id", None)
+    reported_link = getattr(sent, "business_connection_id", None)
+    if (type(msg_id) is not int or not 0 < msg_id <= 2**63 - 1
+            or type(reported_chat) is not int or reported_chat != chat_id
+            or reported_link not in (None, conn["connection_id"])):
+        log.warning("vault send_reply invalid receipt")
+        return reply_unknown()
     # Своё же исходящее тоже кладём в архив (business_message-эхо может не прийти).
     try:
-        await pool.execute(
+        stored = await pool.execute(
             """INSERT INTO vault_messages
                    (owner_id, connection_id, chat_id, msg_id, direction, text_enc, msg_date)
                VALUES ($1,$2,$3,$4,'out',$5, now())
                ON CONFLICT (owner_id, chat_id, msg_id) DO NOTHING""",
-            owner_id, conn["connection_id"], chat_id, getattr(sent, "message_id", 0),
+            owner_id, conn["connection_id"], chat_id, msg_id,
             encrypt_token(text[:4096]))
-    except Exception:
-        log.debug("vault send_reply: локальное эхо не записано")
-    return {"ok": True, "message_id": getattr(sent, "message_id", None)}
+    except Exception as exc:
+        log.warning("vault reply archive receipt unavailable (%s)", classify(exc).code)
+        return {"ok": True, "message_id": msg_id, "archive_recorded": False}
+    if stored != "INSERT 0 1":
+        # Конфликт мог быть штатным business_message-эхом, но именно эту
+        # запись мы не подтвердили. Доставленный ответ повторять нельзя.
+        return {"ok": True, "message_id": msg_id, "archive_recorded": False}
+    return {"ok": True, "message_id": msg_id}
 
 
 # ── внутреннее ────────────────────────────────────────────────────────────────
