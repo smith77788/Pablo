@@ -87,9 +87,9 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 from services import refusal_words as _rw
                 await _rw.mark_threads(pool, uid, out.get("threads") or [])
-            except Exception:
+            except Exception as mark_exc:
                 log.warning("inbox_list: просьбы не писать не проверены",
-                            exc_info=True)
+                            exc_info=mark_exc)
             return _json_resp(out)
         except Exception as exc:
             log.exception("inbox_list uid=%s", uid)
