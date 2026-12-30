@@ -269,6 +269,46 @@ def setup_routes(app: web.Application, pool) -> None:
             int(bot_id), *_seg_args)
         return _json_resp({"count": int(total or 0), "segment": segment})
 
+    async def broadcast_best_time(request: web.Request) -> web.Response:
+        """Когда у аудитории этого бота утро.
+
+        Рассылка в 23:00 по владельцу — это ночь получателя, и человек
+        просыпается от неё с мыслью отписаться. Считаем по тем, чьё время мы
+        узнали по их же сообщениям (services/subscriber_hours), и честно
+        говорим, скольких ещё не знаем: обещать «попадём в день всем» на
+        четверти аудитории нельзя.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        bot_id = tg_id(request.rel_url.query.get("bot_id"), positive=True)
+        if not bot_id:
+            return _err("Нужен идентификатор бота", 400)
+        owns = await _safe_fetchrow(
+            pool, "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 "
+                  "AND is_active=TRUE", int(bot_id), uid)
+        if not owns:
+            return _err("Бот не найден", 404)
+        try:
+            from datetime import datetime, timezone
+
+            from services import subscriber_hours
+
+            offsets = await subscriber_hours.audience_offsets(pool, int(bot_id))
+            hour = datetime.now(timezone.utc).hour
+            delay, covered, known = subscriber_hours.best_delay_hours(hour, offsets)
+            return _json_resp({
+                "known": known,
+                "awake_now": subscriber_hours.awake_count(hour, offsets),
+                "best_delay_hours": delay,
+                "best_covered": covered,
+                "day_from": subscriber_hours.DAY_FROM,
+                "day_to": subscriber_hours.DAY_TO,
+            })
+        except Exception:
+            log.exception("broadcast_best_time uid=%d bot=%s", uid, bot_id)
+            return _err("Не удалось посчитать время аудитории", 500)
+
     async def broadcast_resend(request: web.Request) -> web.Response:
         """Повторная отправка рассылки только НЕдоставленным получателям."""
         uid = _get_uid(request)
@@ -686,10 +726,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 exc, fallback="Не удалось поставить напоминание по сделке.")
         if res == "UPDATE 0":
             return _err("Не найдено", 404)
-        await _deal_note(int(uid), deal_id,
-                         "Напоминание снято" if remind_dt is None else
-                         "Напоминание на " + remind_dt.strftime("%d.%m.%Y %H:%M") + " UTC"
-                         + (": " + text if text else ""))
+        # Срок владелец выбирал в своих часах, и журнал обязан назвать тот же
+        # час, а не его UTC-двойника (services/owner_time.py).
+        if remind_dt is None:
+            _note = "Напоминание снято"
+        else:
+            from services import owner_time as _ot
+            _zone = await _ot.owner_zone(pool, int(uid))
+            _note = ("Напоминание на " + _ot.fmt_local(remind_dt, _zone)
+                     + " " + _ot.zone_hint(_zone)
+                     + (": " + text if text else ""))
+        await _deal_note(int(uid), deal_id, _note)
         return _json_resp({"ok": True, "next_reminder_at":
                            remind_dt.isoformat() if remind_dt else None})
 
@@ -1320,6 +1367,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/campaign/plan", campaign_plan)
     app.router.add_post("/api/miniapp/broadcast", create_broadcast)
     app.router.add_get("/api/miniapp/broadcast/recipients", broadcast_recipients)
+    app.router.add_get("/api/miniapp/broadcast/best_time", broadcast_best_time)
     app.router.add_post("/api/miniapp/broadcast/{bc_id}/resend", broadcast_resend)
     app.router.add_post("/api/miniapp/broadcast/ab_test", broadcast_ab_test)
     app.router.add_get("/api/miniapp/broadcast/{bc_id}/analytics", broadcast_analytics)

@@ -5,7 +5,8 @@
 одной ветки не отменялись, и прогон деплойной ветки ждал раннера 83 минуты.
 Ветка автодеплойная, так что тесты деплойной ветки приходили к уже уехавшему
 в прод коду. Здесь закреплено, что разгрузка не задела главного: деплойная
-ветка проверяется всегда и по каждому коммиту, а сбой проверки «есть ли PR»
+ветка проверяется всегда (идущий прогон не отменяется, из ожидающих
+остаётся самый новый — он содержит и все коммиты перед ним), а сбой проверки «есть ли PR»
 ведёт к прогону, а не к пропуску.
 """
 from __future__ import annotations
@@ -71,7 +72,13 @@ def test_api_failure_runs_rather_than_skips(tmp_path):
 
 
 def test_deploy_branch_runs_are_never_cancelled():
+    """Идущий прогон деплойной ветки не отменяется: cancel-in-progress для
+    неё ложен. Ожидающие сворачиваются до самого нового — одна группа на
+    ветку, а не на SHA (29.12.2026 очередь из 29 прогонов прода)."""
     wf = _wf()
     conc = wf[wf.index("concurrency:"):wf.index("permissions:")]
-    assert "github.ref_name == github.event.repository.default_branch && github.sha" in conc
     assert "github.ref_name != github.event.repository.default_branch" in conc
+    group = conc[conc.index("group:"):conc.index("cancel-in-progress:")]
+    assert "github.sha" not in group, (
+        "группа по SHA — каждый коммит прода ставит свой прогон, очередь растёт без предела")
+    assert "github.ref" in group

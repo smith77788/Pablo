@@ -33,7 +33,9 @@ async def owner_zone(pool, owner_id: int) -> ZoneInfo:
             "SELECT tz FROM notification_settings WHERE user_id=$1", int(owner_id))
     except Exception:
         log.debug("owner_time: пояс владельца не прочитан uid=%s", owner_id, exc_info=True)
-    return tz_or_default(name)
+    # В колонке может лежать что угодно (чужая запись, заглушка в тесте):
+    # tz_or_default зовёт .strip(), и не-строка роняла бы тревогу целиком.
+    return tz_or_default(name if isinstance(name, str) else None)
 
 
 def zone_name(zone: ZoneInfo) -> str:

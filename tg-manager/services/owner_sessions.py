@@ -143,11 +143,19 @@ def is_revoked(sid: str | None) -> bool:
     return bool(sid) and sid in _REVOKED
 
 
-def _when(dt) -> str:
+def _when(dt, zone=None) -> str:
+    """Час входа в поясе владельца: «это я в 03:00?» решают по своим часам.
+
+    Пояса нет (фон без базы) — UTC с пометкой, чтобы не выдать чужой час за
+    свой. Дверь к поясу одна — services/owner_time.py.
+    """
     if not dt:
         return ""
     try:
-        return dt.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+        if zone is None:
+            return dt.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+        from services import owner_time as _ot
+        return _ot.fmt_local(dt, zone) + " " + _ot.zone_hint(zone)
     except (AttributeError, ValueError, OverflowError):
         return ""
 
@@ -161,17 +169,24 @@ def owner_identity(owner_id: int | None) -> list[str]:
     return lines
 
 
-def session_details(row: dict, owner_id: int) -> str:
+def session_details(row: dict, owner_id: int, zone=None) -> str:
     """Public session fields only; never reveal sid or pairing credentials."""
     lines = ["🔎 <b>Сведения о входе в Infragram</b>", *owner_identity(owner_id), "",
              f"Сеанс: <b>№{int(row['id'])}</b>",
              f"Устройство: {html.escape(row.get('device_label') or 'Неизвестное устройство')}",
              f"Способ: {html.escape(KIND_RU.get(row.get('kind'), 'Неизвестно'))}",
              f"Откуда: {html.escape(' · '.join(str(row.get(k) or '') for k in ('country', 'ip')).strip(' ·') or 'неизвестно')}",
-             f"Первый вход: {_when(row.get('created_at')) or 'неизвестно'}",
-             f"Последняя активность: {_when(row.get('last_seen_at')) or 'неизвестно'}",
+             f"Первый вход: {_when(row.get('created_at'), zone) or 'неизвестно'}",
+             f"Последняя активность: {_when(row.get('last_seen_at'), zone) or 'неизвестно'}",
              "Состояние: " + ("завершён" if row.get('revoked_at') else "не завершён")]
     return "\n".join(lines)
+
+
+async def details_for(pool, row: dict, owner_id: int) -> str:
+    """То же, но пояс владельца читает сама: обработчику не за чем знать про
+    часовые пояса, а монолиту bot/handlers нельзя расти (code_quality_gate)."""
+    from services import owner_time as _ot
+    return session_details(row, owner_id, await _ot.owner_zone(pool, owner_id))
 
 
 async def get_session(pool, owner_id: int, session_id: int) -> dict | None:
@@ -182,7 +197,8 @@ async def get_session(pool, owner_id: int, session_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def build_alert(meta: dict, kind: str, why: str, at=None, *, owner_id: int | None = None) -> str:
+def build_alert(meta: dict, kind: str, why: str, at=None, *,
+                owner_id: int | None = None, zone=None) -> str:
     where = " · ".join(x for x in (meta.get("country"), meta.get("ip")) if x)
     head = ("🔐 <b>Вход в Infragram с нового устройства</b>" if why == "device"
             else "🌍 <b>Вход в Infragram из новой страны</b>")
@@ -191,7 +207,7 @@ def build_alert(meta: dict, kind: str, why: str, at=None, *, owner_id: int | Non
              f"Способ: {html.escape(KIND_RU.get(kind, kind))}"]
     if where:
         lines.append(f"Откуда: {html.escape(where)}")
-    lines.append(f"Когда: {_when(at or datetime.now(timezone.utc))}")
+    lines.append(f"Когда: {_when(at or datetime.now(timezone.utc), zone)}")
     lines += ["", "Если это вы — ничего делать не нужно.",
               "Если нет — нажмите «Это не я». Вход через Telegram значит, что "
               "кто-то открыл ваш Telegram: завершите чужие сеансы и там — "
@@ -275,7 +291,10 @@ async def _alert(pool, owner_id: int, sid: str, kind: str, meta: dict, why: str)
         # Секретное слово в хвост (services/owner_safeword): тревога без него —
         # подделка, по ссылке переходить нельзя.
         from services import owner_safeword
-        text = build_alert(meta, kind, why, owner_id=owner_id) + await owner_safeword.line(pool, owner_id)
+        from services import owner_time as _ot
+        text = (build_alert(meta, kind, why, owner_id=owner_id,
+                            zone=await _ot.owner_zone(pool, owner_id))
+                + await owner_safeword.line(pool, owner_id))
         await db.notify_if_enabled(pool, bot, owner_id, "restriction", text,
                                    reply_markup=kb.as_markup(),
                                    dedup_key=f"owner_login:{sid}")
