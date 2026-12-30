@@ -2372,6 +2372,7 @@ async function spHome(arg) {
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spRivalAsk()">🧾 «А там дешевле»</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuarter()">🏪 Торговый квартал</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuality()">🔎 Контролёр качества</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spSecret()">🤫 Мои тайные круги</button>'
       + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
@@ -2414,6 +2415,48 @@ function spQualityHtml(d) {
       + (r.fix ? '<div class="row-val">' + esc(r.fix) + '</div>' : '')
       + '</div></div>').join('');
 }
+// ── Мои тайные круги (services/sales_secret.py) ──────────────────────────────
+// Круг запускается строкой «@бот тихо …» в ЧУЖОМ чате: ушли из того чата — и
+// судьба круга терялась. Здесь видно ровно то, что видит сам чат: сколько
+// ответило и чем кончилось. Чей-либо ответ не показывается НИКОГДА, и для
+// «тайного совпадения» — тоже: его знают только двое.
+async function spSecret(act) {
+  if (!act) {
+    _spScreen('s-secret', '🤫 Мои тайные круги', () => spSecret('re'));
+    push('s-secret');
+  }
+  const body = document.getElementById('s-secret-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/secret');
+    body.innerHTML = spSecretHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spSecret(\'re\')');
+  }
+}
+
+function spSecretHtml(d) {
+  const rows = (d && d.rows) || [];
+  const when = iso => { const t = new Date(iso); return isNaN(t) ? '' :
+    String(t.getDate()).padStart(2, '0') + '.' + String(t.getMonth() + 1).padStart(2, '0'); };
+  if (!rows.length) return '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + 'Вы ещё не запускали кругов. Наберите в любом чате «@' + esc((d && d.bot) || 'бот')
+    + ' тихо ужин: пицца 800, суши 1500» — каждый ответит боту лично, а чат увидит '
+    + 'только то, что подошло всем.</div>';
+  return rows.map(r => '<div class="row"><div class="row-ico">'
+      + (r.kind === 'match' ? '🤐' : '🤫') + '</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.title) + '</div>'
+      + '<div class="row-val">' + esc(r.kind_label) + ' · ' + esc(when(r.at))
+      + ' · ответили: ' + num(r.answered)
+      + (r.open && !r.enough ? ' (итог — от ' + num(d.min_people) + ')' : '') + '</div>'
+      + '<div class="row-val">' + (r.open
+        ? 'Идёт' + (r.closes_at ? ', закроется ' + esc(when(r.closes_at)) : '')
+        : esc(r.outcome)) + '</div>'
+      + '</div></div>').join('')
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:10px">'
+    + esc(d.note || '') + '</div>';
+}
+
 // ── Смена по прогнозу (services/shift_plan.py, №34) ──────────────────────────
 // Отрезки смены и подписи часов считает сервис: склеит часы экран — и бот с
 // мини-аппом начнут предлагать разные смены. Предел человека тут ИЗМЕРЕННЫЙ,

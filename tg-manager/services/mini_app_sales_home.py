@@ -398,7 +398,42 @@ def setup_routes(app: web.Application, pool) -> None:
                        for k in _qc.KINDS if counts.get(k)],
         })
 
+    async def secret_rounds(request):
+        """Мои тайные круги («тихо», «если», «тайно»). Только чтение.
+
+        РАЗРЫВ. Круги запускаются строкой «@бот тихо …» в ЧУЖОМ чате. Автор
+        уходит из того чата — и больше нигде не видит ни сколько человек
+        ответило, ни чем всё кончилось. В мини-аппе этого не было вовсе.
+
+        ЧТО ТУТ НЕ ПОКАЗЫВАЕТСЯ И НЕ БУДЕТ: чей-либо ответ. Ответы стёрты при
+        подведении итога, а совпадение в «тайном» знают только двое — автор
+        круга тоже видит лишь то, что видит чат.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_secret as _ss
+        try:
+            rows = await _ss.mine(pool, uid)
+        except Exception as exc:
+            log.exception("sales secret rounds owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать ваши круги.")
+        try:
+            bot_username = await _resolve_bot_username()
+        except Exception:
+            # Имя бота — только для подсказки; без него экран всё равно нужен.
+            bot_username = ""
+        return _json_resp({
+            "rows": rows,
+            "bot": bot_username,
+            "min_people": _ss.MIN_PEOPLE,
+            "note": ("Видно только то, что видит сам чат: сколько ответило и"
+                     " чем кончилось. Чей-либо ответ не показывается никогда."),
+        })
+
     app.router.add_get("/api/miniapp/sales/shift_plan", shift_plan)
+    app.router.add_get("/api/miniapp/sales/secret", secret_rounds)
     app.router.add_get("/api/miniapp/sales/quality", quality)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)

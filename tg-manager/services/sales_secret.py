@@ -455,6 +455,70 @@ async def finish(pool, round_id: int, *, by_time: bool = False) -> Optional[dict
     return done
 
 
+KIND_LABEL = {"choice": "Тихое согласие", "if": "Договор через «если»",
+              "match": "Тайное совпадение"}
+
+
+def outcome(r: dict) -> str:
+    """Чем кончился круг — ТОЛЬКО то, что и так видит чат. ЧИСТАЯ.
+
+    Ничьего ответа здесь нет и быть не может: ответы стёрты при подведении
+    итога, а в «тайном совпадении» итога нет вовсе — совпадение знают лишь
+    двое, и создатель круга не исключение.
+    """
+    if r.get("status") == "open":
+        return ""
+    if r.get("kind") == "match":
+        return "Круг закрыт. Кто с кем совпал, не знает никто, кроме них двоих."
+    res = r.get("result") or {}
+    if res.get("few"):
+        return f"Время вышло: ответили меньше {MIN_PEOPLE}, поэтому итога нет."
+    if r.get("kind") == "choice":
+        return (f"Подошло всем: {_opt(res['option'])}" if res.get("option")
+                else "Варианта, который подошёл бы всем, среди этих не нашлось.")
+    return (f"Сошлось: {', '.join(res['names'])}" if res.get("names")
+            else "Условия не сошлись: состава, где всем подходит, не нашлось.")
+
+
+async def mine(pool, creator_id: int, limit: int = 20) -> list[dict]:
+    """Круги, которые человек сам запустил. Только чтение.
+
+    РАЗРЫВ. Круг живёт в чужом чате: запустил, ушёл — и больше нигде не
+    видно ни сколько ответило, ни чем кончилось. Неиспользованные черновики
+    (used_at IS NULL) сюда не идут: это строки меню, а не круги.
+    """
+    rows = await pool.fetch(
+        "SELECT r.id, r.kind, r.title, r.status, r.result, r.closes_at,"
+        "       r.closed_at, r.created_at,"
+        "       (SELECT COUNT(*) FROM secret_answers a"
+        "         WHERE a.round_id=r.id AND (a.done OR r.kind='match')) AS answered"
+        "  FROM secret_rounds r"
+        " WHERE r.creator_id=$1 AND r.used_at IS NOT NULL"
+        " ORDER BY r.created_at DESC LIMIT $2",
+        int(creator_id), int(max(1, limit)))
+    out = []
+    for row in rows:
+        r = dict(row)
+        if isinstance(r["result"], str):
+            try:
+                r["result"] = json.loads(r["result"])
+            except ValueError:
+                r["result"] = {}
+        out.append({
+            "kind": r["kind"],
+            "kind_label": KIND_LABEL.get(r["kind"], r["kind"]),
+            "title": _clip(str(r["title"] or ""), 80),
+            "open": r["status"] == "open",
+            "answered": int(r["answered"] or 0),
+            "enough": r["kind"] == "match" or int(r["answered"] or 0) >= MIN_PEOPLE,
+            "outcome": outcome(r),
+            "closes_at": r["closes_at"].isoformat() if r.get("closes_at") else "",
+            "closed_at": r["closed_at"].isoformat() if r.get("closed_at") else "",
+            "at": r["created_at"].isoformat() if r.get("created_at") else "",
+        })
+    return out
+
+
 def telegram_rows(rows: list[list[dict]]) -> list[list[dict]]:
     """Кнопки в виде Bot API. ЧИСТАЯ."""
     return [[{"text": b["text"][:64], **({"callback_data": b["callback"]} if b.get("callback")
