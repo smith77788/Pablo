@@ -142,11 +142,12 @@ def test_observed_at_distinguishes_current_waiting_overdue_and_late():
         await _vault(pool, ME, 52, "in", 5000)
         await _vault(pool, ME, 52, "out", 10)
         await _vault(pool, OTHER, 53, "in", 5000)
+        await _vault(pool, ME, 54, "in", -5000)  # impossible future clock
         got = await rs.measure(pool, ME)
         assert got["cases"] == 5 and got["median_minutes"] == 10.0
-        assert got["unanswered"] == 3
+        assert got["unanswered"] == 4
         assert got["waiting_within_limit"] == 1
         assert got["waiting_overdue"] == 1
         assert got["late_answered"] == 1
-        assert got["waiting_age_unknown"] == 0
+        assert got["waiting_age_unknown"] == 1
     _run(_with_db(body))

@@ -73,6 +73,15 @@ def _minutes(a, b) -> float | None:
         return None
 
 
+def _waiting_age(at, observed_at) -> float | None:
+    """An impossible/future or missing time is not evidence of a fresh wait."""
+    try:
+        age = (observed_at - at).total_seconds() / 60.0
+    except Exception:
+        return None
+    return age if age >= 0 else None
+
+
 def summarize(rows) -> dict | None:
     """Строки «обращение → первый ответ» → медиана, доля быстрых, без ответа.
 
@@ -87,7 +96,7 @@ def summarize(rows) -> dict | None:
         at, answered = r.get("at"), r.get("answered_at")
         if answered is None:
             unanswered += 1
-            age = _minutes(at, r.get("observed_at"))
+            age = _waiting_age(at, r.get("observed_at"))
             if age is None:
                 waiting_age_unknown += 1
             elif age > ANSWER_LIMIT_H * 60:

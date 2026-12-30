@@ -143,3 +143,17 @@ def test_legacy_aggregate_does_not_claim_every_excluded_case_is_overdue():
     said = rs.note(stat)
     assert "Обращений вне медианы: 3" in said
     assert "остались без ответа дольше" not in said
+
+
+def test_future_inbound_does_not_invent_a_zero_wait():
+    observed = T0
+    rows = [_case(5)] * 5 + [{
+        **_case(None, "future"),
+        "at": observed + dt.timedelta(hours=72),
+        "observed_at": observed,
+    }]
+    stat = rs.summarize(rows)
+    assert stat["waiting_within_limit"] == 0
+    assert stat["waiting_overdue"] == 0
+    assert stat["waiting_age_unknown"] == 1
+    assert "давность ожидания неизвестна: 1" in rs.note(stat)
