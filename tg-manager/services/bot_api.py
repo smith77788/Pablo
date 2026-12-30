@@ -466,6 +466,39 @@ async def delete_my_photo(session: aiohttp.ClientSession, token: str) -> bool:
 # ── Webhooks ──────────────────────────────────────────────────────────────
 
 
+async def close_forum_topic(session: aiohttp.ClientSession, token: str,
+                             chat_id: int, thread_id: int) -> dict:
+    """Закрыть тему форума. Ответ Telegram отдаётся как есть."""
+    return await _call(session, token, "closeForumTopic",
+                       chat_id=chat_id, message_thread_id=int(thread_id))
+
+
+async def reopen_forum_topic(session: aiohttp.ClientSession, token: str,
+                             chat_id: int, thread_id: int) -> dict:
+    """Открыть тему форума заново."""
+    return await _call(session, token, "reopenForumTopic",
+                       chat_id=chat_id, message_thread_id=int(thread_id))
+
+
+def topic_is_gone(data: dict | None) -> bool:
+    """Телеграм говорит, что темы больше нет (а не что ему плохо).
+
+    Это разные вещи: темы нет — запись о ней честно уходит в архив; «не
+    смог» — запись остаётся открытой, иначе журнал обещает закрытую тему,
+    которая в супергруппе открыта.
+    """
+    if not isinstance(data, dict) or data.get("ok"):
+        return False
+    if data.get("outcome_unknown"):
+        return False
+    if int(data.get("error_code") or 0) not in (400, 403):
+        return False
+    text = str(data.get("description") or "").lower()
+    return any(mark in text for mark in (
+        "topic_not_modified", "topic not found", "topic_id_invalid",
+        "message thread not found", "chat not found"))
+
+
 async def set_webhook(session: aiohttp.ClientSession, token: str, url: str) -> dict:
     return await _call(
         session,

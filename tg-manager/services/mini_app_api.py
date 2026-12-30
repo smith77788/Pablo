@@ -12425,7 +12425,51 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_post("/api/miniapp/node", node_create)
     app.router.add_delete("/api/miniapp/node/{node_id}", node_delete)
     app.router.add_post("/api/miniapp/node/{node_id}/active", node_active)
+    async def node_thread_state(request: web.Request) -> web.Response:
+        """Закрыть отработавшую ветку узла или открыть её снова.
+
+        Список веток в мини-аппе был только для чтения: номер видно, перейти
+        в переписку можно, а закрыть — нечем; это умел лишь бот.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            thread_id = int(request.match_info["thread_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор ветки", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        closed = bool(body.get("closed", True))
+        import aiohttp as _http_lib
+
+        from services import nodes_engine as _ne
+        try:
+            async with asyncio.timeout(30), _http_lib.ClientSession() as http:
+                out = await _ne.set_thread_state(pool, http, thread_id, uid, closed)
+        except asyncio.TimeoutError:
+            return _json_resp({"ok": False,
+                               "reason": "Telegram не ответил вовремя"})
+        except Exception as exc:
+            log.exception("node_thread_state uid=%d thread=%d", uid, thread_id)
+            return _owner_reason.response(exc)
+        if not out.get("found"):
+            return _err(out.get("reason") or "Ветка не найдена", 404)
+        if not out.get("ok"):
+            # Телеграм отказал — это причина словами, а не выдуманный успех.
+            return _json_resp({"ok": False, "reason": out.get("reason") or ""})
+        return _json_resp({
+            "ok": True, "status": out.get("status"),
+            "message": out.get("reason") or ("Ветка закрыта." if closed
+                                             else "Ветка снова открыта."),
+        })
+
     app.router.add_get("/api/miniapp/node/{node_id}/threads", node_threads)
+    app.router.add_post("/api/miniapp/node/thread/{thread_id}/state", node_thread_state)
     # Ноды-комьюнити: mini-Discord для аудитории — вынесено в свой модуль.
     mini_app_community.setup_routes(app, pool)
     mini_app_funnels.setup_routes(app, pool)
