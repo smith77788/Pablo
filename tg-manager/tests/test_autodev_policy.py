@@ -258,6 +258,25 @@ def test_new_function_with_a_call_site_is_fine():
 def test_new_decorated_handler_counts_as_wired():
     res = policy.apply_edits([
         {"path": VL, "action": "replace", "search": "X = 1\n",
-         "replace": "X = 1\n\n\n@router.message()\nasync def on_text(msg):\n    return None\n"},
+         "replace": "X = 1\n\n\n@router.message(F.text == \"/x\")\nasync def on_text(msg):\n    return None\n"},
         _ok_test_create()], {VL: "X = 1\n", TEST: None})
+    assert res.ok, res.errors
+
+
+
+def test_catch_all_handler_is_rejected():
+    # Как PR #1471: инлайн-обработчик без фильтра перехватил бы все запросы.
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "X = 1\n",
+         "replace": "X = 1\n\n\n@router.inline_query()\nasync def inline_catalog_query(q):\n    return None\n"},
+        _ok_test_create()], {VL: "X = 1\n", TEST: None})
+    assert not res.ok
+    assert any("без фильтра" in e for e in res.errors)
+
+
+def test_old_catch_all_handler_does_not_block_unrelated_edit():
+    orig = "@router.inline_query()\nasync def old(q):\n    return None\n\n\nX = 1\n"
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "X = 1", "replace": "X = 2"},
+        _ok_test_create()], {VL: orig, TEST: None})
     assert res.ok, res.errors
