@@ -328,6 +328,22 @@ def csv_rows(rows) -> list[list[str]]:
     return out
 
 
+def cap_csv_rows(rows: list[list[str]], cap: int) -> list[list[str]]:
+    """Обрезать файл до `cap` строк и сказать об этом в самом файле.
+
+    `rows` берутся с запасом в одну строку: лишняя строка и есть признак, что
+    отправок больше. Тогда последней строкой идёт пояснение — владелец, который
+    считает по таблице, должен видеть, что в ней не все.
+    """
+    rows = list(rows or [])
+    if len(rows) <= cap:
+        return rows
+    width = len(CSV_HEADER)
+    note = (f"Файл неполный: сохранены {cap} самых новых отправок, "
+            "более ранние в него не вошли.")
+    return rows[:cap] + [[note] + [""] * (width - 1)]
+
+
 async def csv_for_campaign(pool, owner_id: int, campaign_id: int,
                            limit: int = CSV_LIMIT) -> list[list[str]] | None:
     """Строки файла по кампании. None — сбой запроса (пустой файл не врём)."""

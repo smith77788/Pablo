@@ -86,3 +86,11 @@ def test_про_обрезанный_список_говорят_вслух():
     said = cf.note({"silent": cf.MAX_TARGETS + 10, "unknown": 0})
     assert str(cf.MAX_TARGETS) in said and "следующим" in said
     assert str(cf.MAX_TARGETS) not in cf.note({"silent": 3, "unknown": 0})
+
+
+def test_потолок_дожима_назван_в_обработчике():
+    """Потолок списка тот же, о котором говорит note(): виден в ручке, а не
+    только в подписи функции (tests/test_a_ceiling_hides_in_a_callees_signature.py)."""
+    from tests.miniapp_source import api_function
+    body = api_function("dm_campaign_followup")
+    assert "_cf.targets(pool, uid, campaign_id, limit=_cf.MAX_TARGETS)" in body

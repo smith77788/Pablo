@@ -84,3 +84,20 @@ def test_кнопка_есть_на_экране_отчёта():
     assert "_DMR_ID == null" in js[js.index("function dmrReportCsv"):][:400]
     html = (ROOT / "mini_app" / "index.html").read_text("utf-8")
     assert "dmrReportCsv" not in html
+
+
+def test_обрезанный_файл_говорит_об_этом_в_себе():
+    """Потолок файла не прячется: лишняя строка запроса — признак обрезки,
+    и тогда последней строкой файла идёт пояснение."""
+    row = ["Имя", "", "1", "sent", "", "", "", "да"]
+    assert cr.cap_csv_rows([row] * 3, 3) == [row] * 3, "полный файл не трогаем"
+    out = cr.cap_csv_rows([row] * 4, 3)
+    assert out[:3] == [row] * 3 and len(out) == 4
+    assert out[-1][0].startswith("Файл неполный: сохранены 3 ")
+    assert len(out[-1]) == len(cr.CSV_HEADER), "пояснение не ломает столбцы"
+
+
+def test_ручка_берёт_строку_сверх_потолка_и_помечает_обрезку():
+    body = _func(ROOT / "services" / "mini_app_dm.py", "dm_campaign_report_csv")
+    assert "limit=_cr.CSV_LIMIT + 1" in body
+    assert "_cr.cap_csv_rows(rows, _cr.CSV_LIMIT)" in body
