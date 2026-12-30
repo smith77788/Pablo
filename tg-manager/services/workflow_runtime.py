@@ -309,9 +309,9 @@ _zone = _rtime.zone
 
 
 def contact_tz(fields: dict | None, language_code: str | None,
-               step_tz: str | None = None) -> str:
+               step_tz: str | None = None, learned_tz: str | None = None) -> str:
     """IANA-зона человека для умной задержки. ЧИСТАЯ."""
-    return _rtime.contact_tz(fields, language_code, step_tz)
+    return _rtime.contact_tz(fields, language_code, step_tz, learned_tz)
 
 
 def next_window(now_utc: datetime, at: str, weekdays_only: bool,
@@ -1619,6 +1619,16 @@ async def advance(pool, http, run: dict, main_bot=None) -> None:
     steps = _as_list(run.get("steps_snapshot"))
     token = await _bot_token(pool, run.get("bot_id"))
     contact, fields = await _contact(pool, run.get("bot_id"), run.get("chat_id"))
+    # Пояс по часам его сообщений — один запрос на прогон, а не на шаг:
+    # внутри цикла он повторялся бы на каждом шаге без всякой пользы.
+    learned_tz = None
+    try:
+        from services import subscriber_hours
+
+        learned_tz = await subscriber_hours.zone_for(pool, run.get("bot_id"),
+                                                     run.get("chat_id"))
+    except Exception:
+        log.debug("workflow_runtime: пояс по часам сообщений", exc_info=True)
     window = None
     cap = None
     try:
@@ -1671,7 +1681,8 @@ async def advance(pool, http, run: dict, main_bot=None) -> None:
             now = datetime.now(timezone.utc)
             seen = contact.get("last_seen")
             awake = bool(seen) and seen > now - timedelta(seconds=_AWAKE_SECONDS)
-            tz_name = contact_tz(fields, contact.get("language_code"))
+            tz_name = contact_tz(fields, contact.get("language_code"),
+                                 learned_tz=learned_tz)
             when = None if awake else window_wait(now, window, tz_name)
             if when is not None:
                 # Шаг не исполняется — прогон просто ждёт утра. Условие по
@@ -1690,7 +1701,8 @@ async def advance(pool, http, run: dict, main_bot=None) -> None:
         if stype == "delay":
             now = datetime.now(timezone.utc)
             if step.get("until_field"):
-                tz_name = contact_tz(fields, contact.get("language_code"))
+                tz_name = contact_tz(fields, contact.get("language_code"),
+                                     learned_tz=learned_tz)
                 name = step["until_field"]
                 raw = fields.get(name, run_vars.get(name))
                 target = parse_field_datetime(raw, now, tz_name)
@@ -1705,7 +1717,7 @@ async def advance(pool, http, run: dict, main_bot=None) -> None:
                         + (" (уже прошло)" if when == now else "")
             elif step.get("until_time"):
                 tz_name = contact_tz(fields, contact.get("language_code"),
-                                     step.get("tz"))
+                                     step.get("tz"), learned_tz=learned_tz)
                 try:
                     when = next_window(now, step["until_time"],
                                        bool(step.get("weekdays_only")), tz_name)
