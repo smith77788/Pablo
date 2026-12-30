@@ -1772,15 +1772,22 @@ def setup_routes(app: web.Application, pool) -> None:
             bot_id = int(request.match_info["bot_id"])
             body = await request.json()
             role = str(body.get("role", "general")).strip()
-            cluster = str(body.get("cluster", "default")).strip()[:64]
+            raw_cluster = body.get("cluster")
         except Exception:
             return _err("Неверный запрос", 400)
         valid_roles = ("entry", "conversion", "retention", "general")
         if role not in valid_roles:
             return _err("Роль бота: вход, конверсия, удержание или общая", 400)
+        # Кластер МЕНЯЕТСЯ ТОЛЬКО когда его прислали. Раньше отсутствующий
+        # кластер подставлялся значением по умолчанию, а экран сети шлёт одну
+        # роль — и смена роли молча сбрасывала группу бота: он выпадал из
+        # сетевых рассылок своего кластера, и нигде об этом не говорилось.
+        cluster = (str(raw_cluster).strip()[:64]
+                   if isinstance(raw_cluster, str) and raw_cluster.strip() else None)
         try:
             res = await pool.execute(
-                "UPDATE managed_bots SET bot_role=$1, cluster=$2 WHERE bot_id=$3 AND added_by=$4 AND deleted_at IS NULL",
+                "UPDATE managed_bots SET bot_role=$1, cluster=COALESCE($2, cluster) "
+                "WHERE bot_id=$3 AND added_by=$4 AND deleted_at IS NULL",
                 role, cluster, bot_id, uid,
             )
             if res == "UPDATE 0":

@@ -23,11 +23,11 @@
   "screens/app_content_graph.js": 27078,
   "screens/app_engines.js": 22383,
   "screens/app_links_proxies.js": 26752,
-  "screens/app_mesh_intel.js": 22622,
+  "screens/app_mesh_intel.js": 23808,
   "screens/app_operations.js": 24832,
   "screens/app_presence.js": 22413,
   "screens/app_settings.js": 20864,
-  "screens/app_shell.js": 19146,
+  "screens/app_shell.js": 19200,
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
   "screens/bot_detail.js": 15648,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1317248
+ "total": 1318528
 }

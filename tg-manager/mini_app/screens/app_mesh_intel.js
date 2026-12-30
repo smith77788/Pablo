@@ -1410,12 +1410,131 @@ async function openAdIntel(tab) {
 }
 
 // ── Network role modal ──────────────────────────────────────────
-function openNetRoleModal(botId, botName, curRole) {
+// ── Кластеры ботов: имена групп, их размеры и уборка ───
+// Список, размеры и создание жили только в боте («Мои кластеры»), а мини-апп
+// давал вписать имя вслепую: опечатка делала «кластер» из одного бота.
+// Блок строится из JS, состояние — в `window._CL`.
+function clMount() {
+  const anchor = document.getElementById('networkClusters');
+  if (!anchor || document.getElementById('clBox')) return;
+  const d = document.createElement('div');
+  d.id = 'clBox';
+  d.innerHTML = '<div class="sec">🔗 Кластеры</div>'
+    + '<div style="display:flex;gap:6px;padding:0 16px 6px">'
+    + '<input type="text" id="clName" class="inp" placeholder="Имя нового кластера" style="flex:1;min-width:0">'
+    + '<button class="btn btn-p" onclick="clCreate()">Создать</button></div>'
+    + '<div id="clMsg" style="font-size:var(--fs-sm);color:var(--hint);padding:0 16px 4px"></div>'
+    + '<div id="clList" style="padding:0 16px 12px"></div>';
+  anchor.parentNode.insertBefore(d, anchor.nextSibling);
+}
+
+async function clLoad() {
+  clMount();
+  const list = document.getElementById('clList');
+  if (list) list.innerHTML = _spinnerHtml;
+  try {
+    window._CL = await api('/api/miniapp/clusters');
+    clRender();
+  } catch(e) {
+    if (list) list.innerHTML = errHtml(errRu(e,'Кластеры не прочитались'), 'clLoad()');
+  }
+}
+
+function clRender() {
+  const list = document.getElementById('clList');
+  if (!list) return;
+  const rows = ((window._CL || {}).clusters) || [];
+  if (!rows.length) {
+    list.innerHTML = '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
+      + 'Кластеров пока нет. Создайте имя и назначьте его ботам кнопкой «Роль».</div>';
+    return;
+  }
+  list.innerHTML = rows.map(c => '<div class="row">'
+    + '<div class="row-ico" style="background:var(--bg-blue-16)">🔗</div>'
+    + '<div class="row-body"><div class="row-name">' + esc(c.name) + '</div>'
+    + '<div class="row-sub">' + num(c.bots) + ' '
+    + plural(c.bots, 'бот', 'бота', 'ботов') + ' · ' + num(c.people) + ' '
+    + plural(c.people, 'человек', 'человека', 'человек')
+    + (c.declared ? '' : ' · имени нет в списке — похоже на опечатку') + '</div></div>'
+    + '<button class="btn" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="clDelete('
+    + JSON.stringify(c.name) + ',' + Number(c.bots) + ')">Убрать</button></div>').join('');
+}
+
+function clNote(text, bad) {
+  const el = document.getElementById('clMsg');
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function clCreate() {
+  const name = ((document.getElementById('clName') || {}).value || '').trim();
+  if (!name) { clNote('Впишите имя кластера', true); return; }
+  try {
+    const r = await api('/api/miniapp/cluster', {method:'POST',
+      body:JSON.stringify({name})});
+    clNote(r.created ? '✅ Создан: ' + r.name : 'Такой кластер уже был', false);
+    const f = document.getElementById('clName');
+    if (f) f.value = '';
+    await clLoad();
+  } catch(e) {
+    clNote('⚠️ ' + errRu(e,'Не создался'), true);
+  }
+}
+
+async function clDelete(name, bots) {
+  if (!await askConfirm('Убрать кластер «' + name + '»?',
+      bots ? ('Боты (' + bots + ') останутся, но потеряют эту группу: сетевые рассылки по ней их больше не возьмут.')
+           : 'Ботов в нём нет — уйдёт только имя.')) return;
+  try {
+    const r = await api('/api/miniapp/cluster/' + encodeURIComponent(name), {method:'DELETE'});
+    clNote('✅ Убран. Отвязано ботов: ' + Number(r.detached || 0), false);
+    await clLoad();
+  } catch(e) {
+    clNote('⚠️ ' + errRu(e,'Не убрался'), true);
+  }
+}
+
+function openNetRoleModal(botId, botName, curRole, curCluster) {
   NET_ROLE_BOT_ID = botId;
   document.getElementById('netRoleBotName').textContent = '@'+botName;
   document.getElementById('netRoleSel').value = curRole||'general';
   document.getElementById('netRoleErr').textContent = '';
   document.getElementById('netRoleMbg').classList.add('show');
+  nrClusterMount(curCluster || '');
+}
+
+// Поле кластера создаётся из JS: монолиту index.html расти нельзя. Раньше
+// окно меняло только роль, а сервер в той же правке ставил кластер
+// «default» — группа бота молча терялась. Теперь кластер виден и выбирается
+// из уже существующих имён, а не вписывается вслепую.
+async function nrClusterMount(cur) {
+  const sel = document.getElementById('netRoleSel');
+  if (!sel) return;
+  let box = document.getElementById('nrClusterField');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'nrClusterField';
+    box.className = 'field';
+    box.innerHTML = '<label>Кластер</label><select id="nrClusterSel" class="sel"></select>';
+    const field = sel.closest('.field');
+    if (field && field.parentNode) field.parentNode.insertBefore(box, field.nextSibling);
+  }
+  const pick = document.getElementById('nrClusterSel');
+  if (!pick) return;
+  pick.innerHTML = '<option value="">— оставить как есть —</option>'
+    + (cur ? '<option value="' + esc(cur) + '">' + esc(cur) + ' (сейчас)</option>' : '');
+  try {
+    const d = await api('/api/miniapp/clusters');
+    (d.clusters || []).forEach(c => {
+      if (c.name === cur) return;
+      const o = document.createElement('option');
+      o.value = c.name;
+      o.textContent = c.name + ' (' + c.bots + ')';
+      pick.appendChild(o);
+    });
+  } catch(_) { /* список кластеров — подсказка; роль меняется и без него */ }
+  pick.value = cur || '';
 }
 
 function closeNetRoleModal() { document.getElementById('netRoleMbg').classList.remove('show'); }
@@ -1424,8 +1543,10 @@ async function saveNetRole() {
   const role = document.getElementById('netRoleSel').value;
   const errEl = document.getElementById('netRoleErr');
   if (!NET_ROLE_BOT_ID) return;
+  const cluster = (document.getElementById('nrClusterSel') || {}).value || '';
+  const body = cluster ? {role, cluster} : {role};
   try {
-    await api('/api/miniapp/bot/'+NET_ROLE_BOT_ID+'/role', {method:'PUT', body:JSON.stringify({role})});
+    await api('/api/miniapp/bot/'+NET_ROLE_BOT_ID+'/role', {method:'PUT', body:JSON.stringify(body)});
     toast('✅ Роль изменена');
     closeNetRoleModal();
     openNetwork();

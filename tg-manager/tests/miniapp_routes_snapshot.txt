@@ -21,6 +21,7 @@ DELETE /api/miniapp/cb/community/{cid}/kb/{aid}
 DELETE /api/miniapp/cb/template/{key}
 DELETE /api/miniapp/channel/{ch_id}
 DELETE /api/miniapp/chatlist_folders/{folder_id}
+DELETE /api/miniapp/cluster/{name}
 DELETE /api/miniapp/community/node/{node_id}
 DELETE /api/miniapp/competitor/{comp_id}
 DELETE /api/miniapp/content_mesh/target/{target_id}
@@ -262,6 +263,7 @@ GET /api/miniapp/cloud/file/{file_id}/download
 GET /api/miniapp/cloud/files
 GET /api/miniapp/cloud/folders
 GET /api/miniapp/cloud/status
+GET /api/miniapp/clusters
 GET /api/miniapp/cohorts
 GET /api/miniapp/community/node/{node_id}/channels
 GET /api/miniapp/community/node/{node_id}/invite_link
@@ -891,6 +893,7 @@ HEAD /api/miniapp/cloud/file/{file_id}/download
 HEAD /api/miniapp/cloud/files
 HEAD /api/miniapp/cloud/folders
 HEAD /api/miniapp/cloud/status
+HEAD /api/miniapp/clusters
 HEAD /api/miniapp/cohorts
 HEAD /api/miniapp/community/node/{node_id}/channels
 HEAD /api/miniapp/community/node/{node_id}/invite_link
@@ -1587,6 +1590,7 @@ POST /api/miniapp/cloud/folders/{folder_id}
 POST /api/miniapp/cloud/folders/{folder_id}/delete
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
+POST /api/miniapp/cluster
 POST /api/miniapp/community/node
 POST /api/miniapp/community/node/{node_id}/channels
 POST /api/miniapp/community/node/{node_id}/liven

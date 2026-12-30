@@ -2730,6 +2730,13 @@
    "title": "канал или ссылка",
    "depth": 2
   },
+  "control:clName": {
+   "kind": "control",
+   "where": "js:clMount",
+   "control": "input:text",
+   "title": "Имя нового кластера",
+   "depth": 2
+  },
   "control:clSrc": {
    "kind": "control",
    "where": "mo-clone",
@@ -6628,6 +6635,12 @@
    "where": "s-niche-assets",
    "control": "input:number",
    "depth": 4
+  },
+  "control:nrClusterSel": {
+   "kind": "control",
+   "where": "js:nrClusterMount",
+   "control": "select",
+   "depth": 3
   },
   "control:nrGeo": {
    "kind": "control",
@@ -11105,7 +11118,10 @@
    "search_words": "задачи между ботами связки бот каналы пакет mesh рой кластер",
    "entry": "openBotNet()",
    "opener": "openBotNet",
-   "depth": 0
+   "depth": 0,
+   "api": [
+    "/api/miniapp/clusters"
+   ]
   },
   "tile:Схемы и экземпляры": {
    "kind": "catalogue_tile",
