@@ -144,3 +144,81 @@ async def mark_threads(pool, owner_id: int, threads) -> None:
             t["opted_out"] = True
         else:
             t["refusal"] = True
+
+
+# Сколько получателей просматриваем перед запуском. Предпросмотр нажимают и
+# ждут ответа, поэтому ищем по первым MAX_SCAN адресатам, а не по всей базе; о
+# том, что список осмотрен не целиком, предпросмотр говорит вслух.
+MAX_SCAN = 2000
+SCAN_DAYS = 180
+
+_PEERS_SQL = f"""
+SELECT peer_user_id, text_enc FROM (
+    SELECT DISTINCT ON (m.peer_user_id) m.peer_user_id, m.text_enc, m.msg_date
+      FROM inbox_messages m
+     WHERE m.owner_id = $1 AND m.peer_user_id = ANY($2::bigint[])
+       AND m.msg_date > now() - INTERVAL '{SCAN_DAYS} days'
+     ORDER BY m.peer_user_id, m.msg_date DESC) f
+UNION ALL
+SELECT chat_id AS peer_user_id, text_enc FROM (
+    SELECT DISTINCT ON (v.chat_id) v.chat_id, v.text_enc,
+           COALESCE(v.msg_date, v.created_at) AS at
+      FROM vault_messages v
+     WHERE v.owner_id = $1 AND v.chat_id = ANY($2::bigint[])
+       AND NOT v.is_deleted AND v.direction = 'in'
+       AND COALESCE(v.msg_date, v.created_at) > now() - INTERVAL '{SCAN_DAYS} days'
+     ORDER BY v.chat_id, COALESCE(v.msg_date, v.created_at) DESC) t
+"""
+
+
+async def among_peers(pool, owner_id: int, peer_ids) -> dict | None:
+    """Кто из этих людей уже просил больше не писать. None — проверить не вышло.
+
+    Возвращает {"ids": [...], "scanned": N, "whole": bool}: кого нашли, сколько
+    адресатов осмотрели и целиком ли список. Реестр отказов здесь НЕ читаем:
+    кто в нём, того движок отсечёт сам, и предпросмотр считает их отдельной
+    строкой — задача этой мерки ровно в том, чтобы назвать остальных.
+
+    None, а не пустой список, при любом сбое: «никто не просил» — это
+    обещание, и выдавать за него непрочитанную базу нельзя.
+    """
+    ids = []
+    for x in peer_ids or ():
+        try:
+            n = int(x)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            ids.append(n)
+    if not ids:
+        return {"ids": [], "scanned": 0, "whole": True}
+    whole = len(ids) <= MAX_SCAN
+    ids = ids[:MAX_SCAN]
+    try:
+        rows = await pool.fetch(_PEERS_SQL, int(owner_id), ids)
+    except Exception:
+        log.exception("refusal_words.among_peers owner=%s", owner_id)
+        return None
+    from services.unified_inbox import _decrypt
+    found = []
+    for r in rows or []:
+        if looks_like_refusal(_decrypt(dict(r).get("text_enc"))):
+            pid = int(dict(r).get("peer_user_id") or 0)
+            if pid and pid not in found:
+                found.append(pid)
+    return {"ids": found, "scanned": len(ids), "whole": whole}
+
+
+def warning(found: dict | None) -> str:
+    """Строка предупреждения для предпросмотра запуска. ЧИСТАЯ, по-русски."""
+    if found is None:
+        return ("Проверить, не просил ли кто-то из получателей больше не "
+                "писать, не удалось.")
+    n = len(found.get("ids") or ())
+    if not n:
+        return ""
+    tail = "" if found.get("whole") else (
+        f" Осмотрены первые {found.get('scanned') or 0} адресатов, "
+        "остальных эта проверка не касалась.")
+    return (f"Похоже, {n} из получателей уже просили больше не писать, и в "
+            "реестре отказов их нет. Рассылка к ним пойдёт." + tail)
