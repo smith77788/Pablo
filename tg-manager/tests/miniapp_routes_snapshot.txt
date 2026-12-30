@@ -1984,6 +1984,7 @@ POST /api/miniapp/resource_activity
 POST /api/miniapp/resource_activity/{session_id}/status
 POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
+POST /api/miniapp/rival_offer
 POST /api/miniapp/sales/agent-address
 POST /api/miniapp/sales/agent-address/{aid}/pause
 POST /api/miniapp/sales/agent-hosts

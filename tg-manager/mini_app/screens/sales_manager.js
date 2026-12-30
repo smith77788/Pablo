@@ -2363,7 +2363,9 @@ async function spHome(arg) {
       tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
       tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
       tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть магазинов', 'network') +
-      tool('🔎', 'Сеть Infragram', 'infragram') + '</div>';
+      tool('🔎', 'Сеть Infragram', 'infragram') +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spRivalAsk()">🧾 «А там дешевле»</button>'
+      + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');
@@ -2492,6 +2494,45 @@ async function spBestPromote(dialogId) {
     toast('⭐ Ответ в образцах менеджера');
   } catch (e) { toast('⚠️ ' + errRu(e, 'Образец не сохранён')); }
   spHome();
+}
+// ── Ответ на чужое предложение (services/rival_offer.py, №17) ─────────────────
+// Считает сервер по прайсу и потолку скидки владельца; ничего никому не
+// отправляет — слова отправляет сам владелец.
+async function spRivalAsk() {
+  const text = await askPrompt('Что прислал клиент',
+    {multiline: true, placeholder: 'кроссовки Nike 2500'});
+  if (!text) return;
+  const box = document.getElementById('sp-rival');
+  if (box) box.innerHTML = _spinnerHtml;
+  let r;
+  try {
+    r = await api('/api/miniapp/rival_offer',
+                  {method: 'POST', body: JSON.stringify({text})});
+  } catch (e) {
+    if (box) box.innerHTML = errHtml(errRu(e, 'Сравнить не вышло'), 'spRivalAsk()');
+    return;
+  }
+  if (box) box.innerHTML = spRivalHtml(r);
+}
+function spRivalHtml(r) {
+  const cur = r.currency || '';
+  const money = c => num(Math.round((c || 0) / 100)) + (cur ? ' ' + esc(cur) : '');
+  if (!r.ok) return '<div class="sec">Чужое предложение</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val" style="white-space:normal">'
+    + esc(r.reason || 'Сравнить не вышло') + '</div></div></div>';
+  const verdict = r.kind === 'cheaper' ? '✅ У нас не дороже'
+    : r.kind === 'match' ? '✅ Можно дать ' + money(r.offer_cents) + ' — это в пределах вашего потолка'
+    : '🚫 Ниже вашего потолка опускаться нельзя';
+  return '<div class="sec">Чужое предложение: ' + esc(r.product) + '</div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-val">у них: ' + money(r.rival_cents) + ' · у нас: ' + money(r.own_cents) + '</div>'
+    + '<div class="row-val">ваш потолок скидки: ' + num(r.cap_percent) + '% → не ниже '
+    + money(r.floor_cents) + '</div>'
+    + '<div class="row-val" style="white-space:normal;margin-top:4px">' + verdict + '</div>'
+    + '<div class="row-val" style="white-space:normal;margin-top:4px"><i>«' + esc(r.reply) + '»</i></div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px">'
+    + 'Отправляете вы: бот клиенту ничего не писал.</div>'
+    + '</div></div>';
 }
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
 // 0 — имя и бот; 1 — о бизнесе своими словами; 2 — прайс списком; 3 — доставка
