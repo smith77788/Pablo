@@ -69,6 +69,71 @@ class RecoveryAction:
     status: str = "pending"
 
 
+# ─── Слова для владельца ──────────────────────────────────────────────────────
+#
+# Коды самопочинок владелец видеть не должен: у него в журнале стояли
+# английские «resume», «fail», «report_unavailable» — словарь экрана знал лишь
+# часть кодов, а остальные падали в запасной вариант «как есть». Слова живут
+# здесь, рядом с кодами, чтобы бот и мини-апп говорили одно и то же, а новый
+# код было видно сразу (tests/test_no_english_recovery_words.py).
+
+TYPE_RU = {
+    "account": "аккаунт",
+    "proxy": "прокси",
+    "session": "сессия",
+    "queue": "очередь",
+    "operation": "операция",
+}
+
+ACTION_RU = {
+    "cooldown": "поставлено на охлаждение",
+    "reassign": "переназначено",
+    "escalate": "передано владельцу",
+    "retry": "перезапущено",
+    "pause": "приостановлено",
+    "resume": "снято с паузы",
+    "fail": "помечено неудачей",
+    "exclude": "выведено из работы",
+    "restart": "перезапущено",
+    "report_unfinished": "требует проверки, не восстановлено",
+    "report_unavailable": "проверить не удалось",
+}
+
+
+def action_ru(action: str) -> str:
+    """Действие словами. ЧИСТАЯ. Незнакомый код — честно «неизвестно»."""
+    code = str(action or "")
+    return ACTION_RU.get(code) or (f"неизвестное действие ({code})" if code
+                                   else "действие не записано")
+
+
+def type_ru(kind: str) -> str:
+    """Что чинили, словами. ЧИСТАЯ."""
+    code = str(kind or "")
+    return TYPE_RU.get(code) or (f"неизвестный узел ({code})" if code else "узел")
+
+
+def about(row) -> str:
+    """Про ЧТО именно запись: имя из подробностей, иначе номер. ЧИСТАЯ.
+
+    В журнале мини-аппа стояли только вид и действие: «операция ·
+    перезапущено» — а какая именно, видно не было. Бот имя показывает, и
+    расхождение приходилось держать в голове.
+    """
+    d = row.get("details") if isinstance(row, dict) else None
+    if isinstance(d, str):
+        try:
+            d = json.loads(d)
+        except ValueError:
+            d = None
+    if isinstance(d, dict):
+        label = str(d.get("label") or d.get("op_type") or "").strip()
+        if label:
+            return label[:120]
+    tid = (row or {}).get("target_id")
+    return f"№{int(tid)}" if isinstance(tid, int) else ""
+
+
 # ─── Основной оркестратор ─────────────────────────────────────────────────────
 
 

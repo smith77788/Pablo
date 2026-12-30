@@ -10958,8 +10958,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("infra_health_overview anomalies uid=%d", uid)
         try:
             recovery = await pool.fetch(
-                "SELECT id, recovery_type, target_type, trigger, action, status, "
-                "severity, created_at, completed_at "
+                "SELECT id, recovery_type, target_type, target_id, trigger, action, "
+                "status, severity, created_at, completed_at, details "
                 "FROM recovery_events WHERE owner_id=$1 "
                 "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
                 uid, rec_limit, rec_offset,
@@ -11004,10 +11004,26 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:
                 log.exception("infra_health_overview health uid=%d", uid)
                 health = {}
+        # Слова даёт движок: в журнале у владельца стояли английские коды
+        # («resume», «fail», «report_unavailable»), потому что словарь экрана
+        # знал лишь часть, а остальное показывал как есть. И про ЧТО запись,
+        # тоже не было видно: бот имя показывает, экран — нет.
+        from services import recovery_engine as _rec_words
+
+        def _rec_row(r) -> dict:
+            d = dict(r)
+            d["type_ru"] = _rec_words.type_ru(d.get("recovery_type"))
+            d["action_ru"] = _rec_words.action_ru(d.get("action"))
+            d["about"] = _rec_words.about(d)
+            # Подробности читаются ради имени и наружу не идут: там внутренние
+            # поля движка, экрану они не нужны.
+            d.pop("details", None)
+            return d
+
         return _json_resp({
             "alerts": alerts,
             "health": health,
-            "recovery": [dict(r) for r in recovery],
+            "recovery": [_rec_row(r) for r in recovery],
             "recovery_total": rec_total,
             "recovery_page": _page_meta(rec_offset, rec_limit,
                                         len(recovery), rec_total),

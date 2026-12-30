@@ -965,7 +965,8 @@ async function openInfraHealth(keep) {
       txt('ihRecovery', recovery.map(r=>`
         <div class="row">
           <div class="row-body">
-            <div class="row-name">${esc(ihRecoveryRu(r.recovery_type))} · ${esc(ihActionRu(r.action))}</div>
+            <div class="row-name">${esc(r.type_ru || ihRecoveryRu(r.recovery_type))} · ${esc(r.action_ru || ihActionRu(r.action))}</div>
+            ${r.about ? `<div class="row-val">${esc(r.about)}</div>` : ''}
             <div class="row-val"><span class="badge ${sevCls[r.severity]||'b-gy'}">${esc(sevRu(r.severity))}</span> · ${r.status==='observed'?'Не восстановлена':stb(r.status)[1]}</div>
             <div class="row-val" style="color:var(--hint)">${ago(r.created_at)}</div>
           </div>
