@@ -1463,6 +1463,18 @@ function _spOrdQuery() {
 // Предпросмотр считает СЕРВЕР: сколько ждёт, скольким сегодня уже напоминали
 // и скольким уйдёт сейчас. Сообщения уходят живым людям, поэтому цифры
 // показываются ДО отправки, а не после.
+// Переписка живёт в своём модуле, и он грузится позже этого: честнее сказать
+// «ещё не загрузилось», чем молча ничего не сделать по тапу.
+function spOrdChat(chatId, name) {
+  const id = Number(chatId || 0);
+  if (!id) return;
+  if (typeof openInboxWith !== 'function') {
+    toast('⚠️ Переписки ещё не загрузились — попробуйте ещё раз');
+    return;
+  }
+  openInboxWith(id, name || '');
+}
+
 async function spRemindAllUnpaid() {
   let d;
   try {
@@ -1894,6 +1906,13 @@ async function spOrders(pid, keep) {
           '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:var(--fs-sm);min-width:0"'
           + ' onclick="spOrdNote(' + Number(o.id) + ')">📝 Заметка</button>' +
         '</div>' +
+        // Из заказа — в саму переписку с покупателем. Обратная дверь (из
+        // переписки в заказы) уже есть, а назад пути не было: оператор видел
+        // «#412 · Пётр», и чтобы ответить, искал Петра в очереди глазами.
+        (Number(o.customer_chat_id || 0)
+          ? '<button class="ui-btn" onclick="spOrdChat(' + Number(o.customer_chat_id)
+            + ',' + JSON.stringify(String(o.customer_name || '')) + ')">💬 Переписка</button>'
+          : '') +
         // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
         '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
         // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
