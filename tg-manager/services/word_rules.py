@@ -282,6 +282,22 @@ async def route_order(pool, owner_id: int, order: dict) -> Optional[int]:
     return None
 
 
+async def remove(pool, owner_id: int, index: int) -> Optional[dict]:
+    """Убрать ОДНО правило по его месту в списке. Возвращает убранное или None.
+
+    Раньше существовало только `forget` — «убрать все»: владелец, у которого
+    девять правил работают и одно мешает, мог лишь стереть всё и набрать
+    заново. Порядок правил — тот же, что показан на экране и в боте
+    (`screen_text`), поэтому номер в списке и есть адрес правила.
+    """
+    rules = await load(pool, owner_id)
+    if not isinstance(index, int) or index < 0 or index >= len(rules):
+        return None
+    gone = rules.pop(index)
+    await save(pool, owner_id, rules)
+    return gone
+
+
 async def forget(pool, owner_id: int) -> int:
     """Убрать все правила владельца. Возвращает, сколько было."""
     rules = await load(pool, owner_id)

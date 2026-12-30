@@ -2263,14 +2263,17 @@ async function spHome(arg) {
   const body = document.getElementById('s-sales-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, bots, shops] = await Promise.all([
+    const [d, bots, shops, rules] = await Promise.all([
       api('/api/miniapp/sales/home'),
       api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
       // Магазины до сих пор жили только в боте: витрина есть, а ссылки на неё
       // в приложении не было. Сбой списка магазинов не роняет весь экран.
       api('/api/miniapp/sales/shops').catch(() => null),
+      // Правила словами (изобретение №27) жили только в скрытой команде бота.
+      api('/api/miniapp/word_rules').catch(() => null),
     ]);
     window._spShops = shops;
+    window._spRules = rules;
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
     if (!(d.personas || []).length) {
@@ -2339,6 +2342,7 @@ async function spHome(arg) {
         (o.bot ? ' · @' + esc(o.bot) : '') + '</div></div><span class="chev">›</span></div>').join('');
     }
     h += spShopsHtml(window._spShops);
+    h += spRulesHtml(window._spRules);
     h += '<div class="sec">Менеджеры</div>' + d.personas.map(p =>
       '<div class="row tap" onclick="openPersonaEditor(' + p.id + ')"><div class="row-ico">' +
       esc(p.avatar_emoji || '🧑‍💼') + '</div><div class="row-body"><div class="row-name">' + esc(p.name) +
@@ -2400,6 +2404,58 @@ async function spShopRecheck(personaId) {
       ? ('✅ Канал подтверждён' + (parts.length ? ' · ' + parts.join(', ') : ''))
       : ('🔎 Ссылки на магазин в канале пока нет' + (parts.length ? ' · ' + parts.join(', ') : '')));
   } catch (e) { toast('⚠️ ' + errRu(e, 'Канал не прочитался')); }
+  spHome();
+}
+// ── Настройка словами (services/word_rules.py, изобретение №27) ───────────────
+// Правило пишется фразой: «Заказы из Киева — Оле, крупные — мне». Разбор и
+// проверка на прошлых заказах — на сервере; экран ничего не разбирает сам.
+function spRulesHtml(data) {
+  if (data === null) return '<div class="sec">Правила словами</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + 'Правила не прочитались. Откройте экран заново.</div></div></div>';
+  if (!data) return '';
+  const rows = data.rules || [];
+  let h = '<div class="sec">Правила словами · ' + num(rows.length) + ' из '
+    + num(data.max_rules) + '</div>';
+  if (!rows.length) {
+    h += '<div class="row"><div class="row-body"><div class="row-val">'
+      + 'Правил нет. Напишите фразой, кому передавать заказы: '
+      + '«заказы из Киева — Оле, крупные — мне».</div></div></div>';
+  } else {
+    h += rows.map(r =>
+      '<div class="row"><div class="row-ico">📜</div><div class="row-body">'
+      + '<div class="row-val" style="white-space:normal">' + r.line + '</div>'
+      + '<div class="row-val">на прошлых заказах поймало бы ' + num(r.hits)
+      + ' из ' + num(r.orders) + '</div>'
+      + '<div>' + UI.button('Убрать', 'spRuleDel', r.index) + '</div>'
+      + '</div></div>').join('');
+  }
+  if (rows.length < data.max_rules) {
+    h += '<button class="btn btn-s" style="width:100%;margin:6px 0 4px" '
+      + 'onclick="spRuleAdd()">➕ Правило словами</button>';
+  }
+  return h;
+}
+async function spRuleAdd() {
+  const text = await askPrompt('Правило словами',
+    {multiline: true, placeholder: 'заказы из Киева — Оле, крупные — мне'});
+  if (!text) return;
+  try {
+    const r = await api('/api/miniapp/word_rules',
+                        {method: 'POST', body: JSON.stringify({text})});
+    // Непонятое не выдаём за сохранённое: сервер сказал, что именно не разобрал.
+    if (!r.ok) toast('⚠️ ' + ((r.skipped || []).join('; ') || 'Правило не разобрано'));
+    else toast('✅ Сохранено правил: ' + r.saved
+               + ((r.skipped || []).length ? ' · не разобрано: ' + r.skipped.join('; ') : ''));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не сохранилось')); }
+  spHome();
+}
+async function spRuleDel(index) {
+  if (!await askConfirm('Убрать это правило? Остальные останутся на месте, вернуть можно, написав его заново.')) return;
+  try {
+    await api('/api/miniapp/word_rules/' + Number(index), {method: 'DELETE'});
+    toast('Правило убрано');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не убрано')); }
   spHome();
 }
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────

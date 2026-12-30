@@ -10468,7 +10468,8 @@
     "/api/miniapp/sales/home",
     "/api/miniapp/sales/persona",
     "/api/miniapp/sales/personas",
-    "/api/miniapp/sales/shops"
+    "/api/miniapp/sales/shops",
+    "/api/miniapp/word_rules"
    ]
   },
   "tile:Модель поведения": {

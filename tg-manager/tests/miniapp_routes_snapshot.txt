@@ -86,6 +86,7 @@ DELETE /api/miniapp/views/{view_id}
 DELETE /api/miniapp/warmup/sessions/{sid}
 DELETE /api/miniapp/warmup/{plan_id}
 DELETE /api/miniapp/webhooks/{wh_id}
+DELETE /api/miniapp/word_rules/{index}
 DELETE /api/miniapp/workflow/{wf_id}
 DELETE /api/miniapp/workflows/{wf_id}
 DELETE /api/miniapp/workflows/{wf_id}/steps/{idx}
@@ -704,6 +705,7 @@ GET /api/miniapp/widgets
 GET /api/miniapp/widgets/templates
 GET /api/miniapp/wishes
 GET /api/miniapp/wishes.csv
+GET /api/miniapp/word_rules
 GET /api/miniapp/workflow/run/{run_id}/log
 GET /api/miniapp/workflow/{wf_id}/status
 GET /api/miniapp/workflows
@@ -1337,6 +1339,7 @@ HEAD /api/miniapp/widgets
 HEAD /api/miniapp/widgets/templates
 HEAD /api/miniapp/wishes
 HEAD /api/miniapp/wishes.csv
+HEAD /api/miniapp/word_rules
 HEAD /api/miniapp/workflow/run/{run_id}/log
 HEAD /api/miniapp/workflow/{wf_id}/status
 HEAD /api/miniapp/workflows
@@ -2159,6 +2162,7 @@ POST /api/miniapp/widgets/{wid}/broadcast
 POST /api/miniapp/widgets/{wid}/delete
 POST /api/miniapp/widgets/{wid}/edit
 POST /api/miniapp/wishes/{wish_id}/status
+POST /api/miniapp/word_rules
 POST /api/miniapp/workflow/run/{run_id}/cancel
 POST /api/miniapp/workflow/run/{run_id}/retry
 POST /api/miniapp/workflow/{wf_id}/execute
