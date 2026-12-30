@@ -250,7 +250,54 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_post("/api/miniapp/sales/desk/shift", shift)
     app.router.add_get("/api/miniapp/sales/order/{oid}/invoice.docx", invoice)
+    async def desk_queue(request: web.Request) -> web.Response:
+        """Очередь по сгорающим деньгам (изобретение №19). Только чтение.
+
+        РАЗРЫВ. Порядок «сначала самые дорогие минуты» считался только для
+        команды бота `/queue` и часового напоминания. На пульте продаж в
+        мини-аппе диалоги шли как придётся, и человек брал верхний, а не тот,
+        где деньги горят быстрее всего.
+
+        Ни расчёт, ни подписи здесь не повторяются: и порядок, и «сгорает за
+        минуту», и «оценка по среднему заказу» даёт services/money_queue —
+        иначе бот и мини-апп на новой валюте сказали бы разное. Ручка ничего
+        не пишет и никому не отправляет.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import money_queue as _mq
+        try:
+            rows = await _mq.queue(pool, uid)
+        except Exception as exc:
+            log.exception("desk queue uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать очередь по деньгам.")
+        out = []
+        for r in rows[:int(_mq.TOP)]:
+            lab = _mq.labels(r)
+            out.append({
+                "bot_id": int(r["bot_id"]),
+                "chat_id": int(r["chat_id"]),
+                "currency": r["currency"],
+                "summary": (r.get("summary") or "")[:120],
+                "taken_by": int(r.get("assigned_user_id") or 0),
+                "unknown": r["source"] == "unknown",
+                "wait": lab["wait"],
+                "burn": lab["burn"],
+                "value": lab["value"],
+                "source": lab["source"],
+            })
+        return _json_resp({
+            "rows": out,
+            # Суммы НЕ складываются между валютами: общего «итого» здесь нет.
+            "note": ("Порядок — по деньгам, которые сгорают с каждой минутой "
+                     "ожидания. Это оценка, а не прогноз: суммы считаются "
+                     "по валютам, общего итога нет."),
+        })
+
     app.router.add_get("/api/miniapp/sales/desk", desk)
+    app.router.add_get("/api/miniapp/sales/desk/queue", desk_queue)
     app.router.add_post("/api/miniapp/sales/desk/{bot_id}/{chat_id}/take", take)
     app.router.add_post("/api/miniapp/sales/desk/{bot_id}/{chat_id}/return", back)
     app.router.add_post("/api/miniapp/sales/desk/{bot_id}/{chat_id}/reply", reply)

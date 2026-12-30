@@ -220,6 +220,25 @@ def _source_ru(source: str) -> str:
             "unknown": "сумма неизвестна"}.get(source, "")
 
 
+def labels(row: dict) -> dict:
+    """Подписи строки очереди: деньги, ожидание, откуда сумма. ЧИСТАЯ.
+
+    Нужна, чтобы мини-апп НЕ собирал эти подписи сам: соберёт экран — и на
+    новой валюте или новом источнике суммы бот и мини-апп скажут разное, а
+    «оценка по среднему заказу» легко превратится в обещание.
+    """
+    unknown = row.get("source") == "unknown"
+    return {
+        "wait": _wait_ru(float(row.get("minutes") or 0)),
+        "source": _source_ru(str(row.get("source") or "")),
+        # У неизвестной суммы денег не печатаем вовсе: число придумывать нельзя.
+        "burn": "" if unknown else _money(int(row.get("burn_cents") or 0),
+                                          str(row.get("currency") or "")),
+        "value": "" if unknown else _money(int(row.get("value_cents") or 0),
+                                           str(row.get("currency") or "")),
+    }
+
+
 def row_text(row: dict, n: int) -> str:
     who = f"<code>{int(row['chat_id'])}</code>"
     head = f"{n}. {who} · ждёт {_wait_ru(row['minutes'])}"

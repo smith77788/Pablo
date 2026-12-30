@@ -44,10 +44,34 @@ function card(d, i) {
     + '</div></div>';
 }
 
+// Очередь по сгорающим деньгам (services/money_queue.py, №19). Порядок и все
+// подписи приходят с сервера: соберёт их экран — и «оценка по среднему заказу»
+// легко превратится в обещание, а на новой валюте бот и мини-апп скажут разное.
+function queueBlock(q) {
+  const rows = (q && q.rows) || [];
+  if (!rows.length) return '';
+  return '<div class="card" style="padding:10px;margin:8px 0">'
+    + '<div style="font-weight:600">💸 Сначала самые дорогие минуты</div>'
+    + '<div class="li-sub" style="white-space:normal;margin:2px 0 6px">' + esc(q.note) + '</div>'
+    + rows.map((r, i) => '<div class="li-sub" style="white-space:normal;margin:4px 0">'
+        + (i + 1) + '. ждёт ' + esc(r.wait)
+        + (r.unknown
+            ? ' · сумма неизвестна — в конце очереди, число не придумываем'
+            : ' · сгорает ≈ ' + esc(r.burn) + ' за минуту · заказ ' + esc(r.value)
+              + ' (' + esc(r.source) + ')')
+        + (r.taken_by ? ' · 🙋 у человека' : '')
+        + (r.summary ? '<div style="opacity:.8">«' + esc(r.summary) + '»</div>' : '')
+        + '</div>').join('')
+    + '</div>';
+}
+
 async function render(s) {
   s.body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   let d;
   try { d = await api('/api/miniapp/sales/desk'); } catch (e) { if (s.open()) s.body.innerHTML = '<div class="li-sub">⚠️ ' + esc(errRu(e)) + '</div>'; return; }
+  if (!s.open()) return;
+  // Очередь не обязана сойтись с пультом: её сбой не прячет сами диалоги.
+  const q = await api('/api/miniapp/sales/desk/queue').catch(() => null);
   if (!s.open()) return;
   const rows = d.dialogs || [];
   const sh = d.shift || {};
@@ -57,9 +81,11 @@ async function render(s) {
     + '<button type="button" class="btn btn-s _sdshift" style="width:100%;margin-top:6px">'
     + (sh.on ? '⏸ Уйти со смены' : '▶️ Выйти на смену') + '</button></div>' : '';
   if (!rows.length) {
-    s.body.innerHTML = shift + '<div class="li-sub" style="white-space:normal">✅ Сейчас никто не ждёт живого человека: '
+    s.body.innerHTML = shift + queueBlock(q)
+      + '<div class="li-sub" style="white-space:normal">✅ Сейчас никто не ждёт живого человека: '
       + 'все диалоги ведёт бот.</div>';
-  } else s.body.innerHTML = shift + '<div class="li-sub" style="white-space:normal">Бот молчит, пока диалог у человека. '
+  } else s.body.innerHTML = shift + queueBlock(q)
+    + '<div class="li-sub" style="white-space:normal">Бот молчит, пока диалог у человека. '
     + 'Без ответа диалог вернётся боту сам через ' + esc(String(d.auto_return_hours)) + ' ч.</div>'
     + rows.map(card).join('');
   const sb = s.body.querySelector('._sdshift');
