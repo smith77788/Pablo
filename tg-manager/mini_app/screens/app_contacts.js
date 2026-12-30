@@ -46,6 +46,7 @@ function openContacts() { CONTACT_SEGMENT = null; push('s-contacts'); txt('conta
 async function changeVaultOwner(select) {
   const ownerId = Number(select && select.value);
   if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || ownerId === VAULT_OWNER_ID) return;
+  closeModal('mo-vault-settings');
   VAULT_OWNER_ID = ownerId;
   VAULT_NAMES = {};
   _VAULT_CHATS = [];
@@ -83,44 +84,6 @@ function renderVaultChats(list) {
   }
   txt('vaultList', vaultReadAllBar(_VAULT_CHATS) + _VAULT_CHATS.map(vaultRowHtml).join(''));
   vaultBindLongPress(document.getElementById('vaultList'));
-}
-
-function fmtBytes(n) {
-  n = Number(n)||0;
-  if (n < 1024) return n + ' Б';
-  if (n < 1024*1024) return Math.round(n/1024) + ' КБ';
-  return (n/1024/1024).toFixed(1).replace('.',',') + ' МБ';
-}
-
-// Файл тянем авторизованным запросом и показываем прямо в приложении: прямая
-// ссылка Telegram содержит токен бота, а наш эндпоинт требует Bearer — простой
-// ссылкой его не открыть. Картинки/видео/голосовые смотрим на месте, остальное
-// отдаём файлом.
-// Строка вложения вынесена из vaultBubble: та должна оставаться компактной,
-// иначе теряется из виду экранирование текста сообщения. Вложение теперь
-// кликабельно — раньше была только подпись «📷 Фото», а файла не отдавал ни
-// один экран, и для удалённых собеседником сообщений хранилище было пустым.
-function vaultMediaLine(m) {
-  if (!m.media_label) return '';
-  const size = m.media_size ? ' · ' + fmtBytes(m.media_size) : '';
-  const label = esc(m.media_label) + (m.media_name ? ' · ' + esc(m.media_name) : '') + size;
-  return m.has_media
-    ? `<div class="tap link-tap" onclick="openVaultMedia(${m.msg_id})" style="opacity:.95;font-size:var(--fs-sm);margin-bottom:2px;text-decoration:underline">${label} ↗</div>`
-    : `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${label}</div>`;
-}
-
-function vaultBubble(m) {
-  const out = m.direction === 'out';
-  const media = vaultMediaLine(m);
-  const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word${m.deleted?';text-decoration:line-through;opacity:.6':''}">${esc(m.text)}</div>` : '';
-  const time = m.date ? dt(m.date, {hour:'2-digit', minute:'2-digit'}) : '';
-  const marks = [m.edited?'✏️ изменено':'', m.deleted?'🗑 удалено':''].filter(Boolean).join(' · ');
-  const markHtml = marks ? `<div style="font-size:var(--fs-xs);color:${m.deleted?'var(--red)':'var(--hint)'};margin-top:2px">${marks}</div>` : '';
-  return `<div style="display:flex;${out?'justify-content:flex-end':''}">
-    <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
-      ${media}${text||(m.media_label?'':'<i style="opacity:.5">пустое</i>')}${markHtml}
-      <div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${m.edited?'изм. ':''}${time}${out?' ✓':''}</div>
-    </div></div>`;
 }
 
 function vaultSearchDebounced() {
@@ -198,49 +161,58 @@ async function openVaultRecent(kind, more) {
 }
 
 async function openVaultSettings() {
-  if (VAULT_READ_ONLY) { toast('Чужое хранилище доступно только для просмотра'); return; }
-  // Тумблеры остаются ЗАБЛОКИРОВАНЫ, пока не пришло состояние с сервера. Иначе
-  // упавший запрос оставлял оба в «выключено», а любое касание вызывало
-  // saveVaultSettings(), который пишет ОБА значения разом — то есть выключал на
-  // сервере то, что там было включено. Провал чтения превращался в неверную
-  // запись, молча.
-  const del = document.getElementById('vsetDel');
-  const edit = document.getElementById('vsetEdit');
-  const err = document.getElementById('vsetErr');
-  del.disabled = edit.disabled = true;
-  del.dataset.loaded = edit.dataset.loaded = '';
-  if (err) err.innerHTML = '';
+  const owner = VAULT_OWNER_ID, proof = _editorProof(), rev = STACK_REV;
+  if (VAULT_READ_ONLY || !owner || owner !== VAULT_VIEWER_ID || !TK || !proof || proof !== _deviceProof) {
+    toast('Обновите хранилище'); return;
+  }
+  const modal = document.getElementById('mo-vault-settings'), scope = _editorAuth();
+  const del = document.getElementById('vsetDel'), edit = document.getElementById('vsetEdit');
+  // A view owns its read and write receipts, even across a legitimate same-proof token renewal.
+  const same = ()=>modal.isConnected && modal.classList.contains('show') && modal.vsetView===view;
+  const view = modal.vsetView = {scope, active:()=>same() &&
+    rev===STACK_REV && owner===VAULT_OWNER_ID && owner===VAULT_VIEWER_ID && !VAULT_READ_ONLY &&
+    scope.proof===_deviceProof && scope===_editorAuth(),
+    report:(message='Обновите настройки.')=>{
+      if(same()) txt('vsetErr',errHtml(message,'openVaultSettings()'));
+    }, lock:()=>{del.disabled = edit.disabled = true; del.dataset.loaded = edit.dataset.loaded = '';}};
+  view.lock();
+  txt('vsetErr','');
   showModal('mo-vault-settings');
-  const owner = VAULT_OWNER_ID, token = vaultSession();
+  if(modal.vsetPending) return view.report('Дождитесь сохранения');
   try {
-    const st = await api(vaultPath('/api/miniapp/vault/status'));
-    if (owner !== VAULT_OWNER_ID || token !== TK) return;
-    del.checked = !!st.notify_deleted;
-    edit.checked = !!st.notify_edited;
+    const st = await api(vaultPath('/api/miniapp/vault/status'), {editorScope:scope,editorActive:view.active});
+    if (!view.active()) return view.report();
+    if (!st.connected || st.read_only || st.owner_id!==owner || st.viewer_id!==owner ||
+        typeof st.notify_deleted!=='boolean' || typeof st.notify_edited!=='boolean')
+      return view.report('Нет настроек');
+    del.checked = st.notify_deleted; edit.checked = st.notify_edited;
     del.disabled = edit.disabled = false;
     del.dataset.loaded = edit.dataset.loaded = '1';
   } catch(e) {
-    if (err) err.innerHTML =
-      '<div style="font-size:var(--fs-sm);color:var(--red);padding:6px 0">⚠️ Не удалось загрузить настройки: '
-      + esc(errRu(e,'ошибка связи'))
-      + '. Переключатели отключены, чтобы не затереть то, что стоит на сервере.'
-      + '</div><button class="btn btn-s" style="font-size:var(--fs-sm)" onclick="openVaultSettings()">↺ Повторить</button>';
+    view.report(view.active()?errRu(e,'Ошибка чтения'):undefined);
   }
 }
 
 async function saveVaultSettings() {
-  const del = document.getElementById('vsetDel');
-  const edit = document.getElementById('vsetEdit');
-  if (!del.dataset.loaded || !edit.dataset.loaded) {
-    toast('⚠️ Настройки ещё не загрузились — сохранение затёрло бы серверные');
-    return;
+  const modal = document.getElementById('mo-vault-settings'), view = modal.vsetView;
+  const del = document.getElementById('vsetDel'), edit = document.getElementById('vsetEdit');
+  if (!view?.active()) {
+    view?.lock(); view?.report(); return;
   }
-  const notify_deleted = del.checked;
-  const notify_edited = edit.checked;
+  if (modal.vsetPending || !del.dataset.loaded || !edit.dataset.loaded) return;
+  const notify_deleted = del.checked, notify_edited = edit.checked;
+  modal.vsetPending=1; view.lock();
   try {
-    await api(vaultPath('/api/miniapp/vault/settings'), {method:'POST', body: JSON.stringify({notify_deleted, notify_edited})});
+    const saved = await api(vaultPath('/api/miniapp/vault/settings'), {method:'POST',
+      body:JSON.stringify({notify_deleted,notify_edited}),editorScope:view.scope,editorActive:view.active,noAuthReplay:true});
+    if (!view.active()) return view.report();
+    if (saved.notify_deleted !== notify_deleted || saved.notify_edited !== notify_edited) throw new Error();
+    del.dataset.loaded = edit.dataset.loaded = '1';
+    del.disabled = edit.disabled = false;
     toast('✅ Сохранено');
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    view.report(view.active()?'Сохранение не подтверждено. Обновите настройки.':undefined);
+  } finally {modal.vsetPending=0;}
 }
 
 // Экспорт: эндпоинт под Bearer-токеном → качаем через fetch+blob (window.open не шлёт заголовок).
