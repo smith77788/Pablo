@@ -30,6 +30,13 @@ CREATE TABLE vault_messages (
     msg_id BIGINT NOT NULL DEFAULT 1, direction TEXT NOT NULL DEFAULT 'in',
     text_enc TEXT, is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
     msg_date TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE managed_bots (
+    bot_id BIGINT PRIMARY KEY, added_by BIGINT NOT NULL, username TEXT);
+CREATE TABLE relay_sessions (
+    id BIGSERIAL PRIMARY KEY, bot_id BIGINT NOT NULL, user_id BIGINT NOT NULL);
+CREATE TABLE relay_messages (
+    id BIGSERIAL PRIMARY KEY, session_id BIGINT NOT NULL, direction TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 """
 
 
@@ -115,4 +122,58 @@ def test_старая_просьба_за_окном_не_всплывает():
         await _in(pool, ME, 301, "больше не пишите", days_ago=rw.SCAN_DAYS + 10)
         got = await rw.among_peers(pool, ME, [301])
         assert got["ids"] == [], "за окном просмотра просьбы уже нет"
+    _run(_with_db(body))
+
+
+async def _relay(pool, owner, bot, user, text, direction="in", days_ago=1):
+    await pool.execute(
+        "INSERT INTO managed_bots(bot_id, added_by) VALUES($1,$2) "
+        "ON CONFLICT DO NOTHING", bot, owner)
+    sid = await pool.fetchval(
+        "INSERT INTO relay_sessions(bot_id, user_id) VALUES($1,$2) RETURNING id",
+        bot, user)
+    await pool.execute(
+        "INSERT INTO relay_messages(session_id, direction, text, created_at) "
+        "VALUES($1,$2,$3, now() - ($4::int * interval '1 day'))",
+        sid, direction, text, days_ago)
+
+
+def test_просьбу_релею_бота_тоже_находят():
+    """Аудитория «подписчики бота» пишет именно релею.
+
+    Без этой ветки проверка молчала там, где нужнее всего: человек просил бота
+    больше не писать, а рассылка по подписчикам шла ему снова.
+    """
+    async def body(pool):
+        await _relay(pool, ME, 900, 401, "больше не пишите", days_ago=1)
+        await _relay(pool, ME, 900, 402, "а сколько стоит?", days_ago=1)
+        await _relay(pool, OTHER, 901, 403, "не пишите мне", days_ago=1)  # чужой бот
+        await _relay(pool, ME, 900, 404, "стоп", direction="out")         # наша реплика
+        got = await rw.among_peers(pool, ME, [401, 402, 403, 404])
+        assert got["ids"] == [401], got
+    _run(_with_db(body))
+
+
+def test_текст_релея_приходит_отдельной_колонкой(monkeypatch):
+    """Открытый текст не проходит через расшифровку, иначе пропадёт совсем.
+
+    Расшифровку здесь ЛОМАЕМ: ветка релея обязана обойтись без неё.
+    """
+    def _boom(_enc):
+        raise AssertionError("открытый текст расшифровывать нельзя")
+
+    async def body(pool):
+        await _relay(pool, ME, 900, 501, "отписаться", days_ago=1)
+        monkeypatch.setattr("services.unified_inbox._decrypt", _boom)
+        got = await rw.among_peers(pool, ME, [501])
+        assert got["ids"] == [501], got
+    _run(_with_db(body))
+
+
+def test_последняя_реплика_релея_берётся_по_всем_сессиям():
+    async def body(pool):
+        await _relay(pool, ME, 900, 601, "больше не пишите", days_ago=9)
+        await _relay(pool, ME, 900, 601, "передумал, расскажите", days_ago=1)
+        got = await rw.among_peers(pool, ME, [601])
+        assert got["ids"] == [], "человек сам вернулся — это уже не отказ"
     _run(_with_db(body))

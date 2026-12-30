@@ -153,14 +153,14 @@ MAX_SCAN = 2000
 SCAN_DAYS = 180
 
 _PEERS_SQL = f"""
-SELECT peer_user_id, text_enc FROM (
+SELECT peer_user_id, text_enc, NULL::text AS text_plain FROM (
     SELECT DISTINCT ON (m.peer_user_id) m.peer_user_id, m.text_enc, m.msg_date
       FROM inbox_messages m
      WHERE m.owner_id = $1 AND m.peer_user_id = ANY($2::bigint[])
        AND m.msg_date > now() - INTERVAL '{SCAN_DAYS} days'
      ORDER BY m.peer_user_id, m.msg_date DESC) f
 UNION ALL
-SELECT chat_id AS peer_user_id, text_enc FROM (
+SELECT chat_id AS peer_user_id, text_enc, NULL::text AS text_plain FROM (
     SELECT DISTINCT ON (v.chat_id) v.chat_id, v.text_enc,
            COALESCE(v.msg_date, v.created_at) AS at
       FROM vault_messages v
@@ -168,11 +168,30 @@ SELECT chat_id AS peer_user_id, text_enc FROM (
        AND NOT v.is_deleted AND v.direction = 'in'
        AND COALESCE(v.msg_date, v.created_at) > now() - INTERVAL '{SCAN_DAYS} days'
      ORDER BY v.chat_id, COALESCE(v.msg_date, v.created_at) DESC) t
+UNION ALL
+-- Релей бота. Без этой ветки проверка была слабее всего там, где нужнее
+-- всего: аудитория «подписчики бота» пишет именно релею, и просьбу от
+-- такого человека мы бы не увидели вовсе. Текст релея лежит открытым.
+SELECT user_id AS peer_user_id, NULL::text AS text_enc, text_plain FROM (
+    SELECT DISTINCT ON (s.user_id) s.user_id, m.text AS text_plain,
+           m.created_at AS at
+      FROM relay_messages m
+      JOIN relay_sessions s ON s.id = m.session_id
+      JOIN managed_bots b ON b.bot_id = s.bot_id AND b.added_by = $1
+     WHERE s.user_id = ANY($2::bigint[]) AND m.direction = 'in'
+       AND m.created_at > now() - INTERVAL '{SCAN_DAYS} days'
+     ORDER BY s.user_id, m.created_at DESC) r
 """
 
 
 async def among_peers(pool, owner_id: int, peer_ids) -> dict | None:
     """Кто из этих людей уже просил больше не писать. None — проверить не вышло.
+
+    Смотрим последнюю реплику человека в переписке аккаунтов, в Хранилище и в
+    релее бота. Диалоги бота-продавца сюда НЕ входят: их история лежит одним
+    JSON-полем, и доставать из него последнюю реплику запросом по массиву
+    получателей — другая работа; там просьбу ловит сам автоответчик
+    (стоп-слово и отписка — его сигналы).
 
     Возвращает {"ids": [...], "scanned": N, "whole": bool}: кого нашли, сколько
     адресатов осмотрели и целиком ли список. Реестр отказов здесь НЕ читаем:
@@ -202,8 +221,13 @@ async def among_peers(pool, owner_id: int, peer_ids) -> dict | None:
     from services.unified_inbox import _decrypt
     found = []
     for r in rows or []:
-        if looks_like_refusal(_decrypt(dict(r).get("text_enc"))):
-            pid = int(dict(r).get("peer_user_id") or 0)
+        row = dict(r)
+        # Текст приходит из разных хранилищ: переписка аккаунтов и Хранилище
+        # лежат зашифрованными, релей — открытым. Прогнать открытый текст
+        # через расшифровку значит потерять его совсем.
+        said = row.get("text_plain") or _decrypt(row.get("text_enc"))
+        if looks_like_refusal(said):
+            pid = int(row.get("peer_user_id") or 0)
             if pid and pid not in found:
                 found.append(pid)
     return {"ids": found, "scanned": len(ids), "whole": whole}
