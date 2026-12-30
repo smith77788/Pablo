@@ -1018,6 +1018,42 @@ async def recompute_cascade(pool, owner_id: int, parent_type: str, parent_id,
 # которой каскад до сих пор катился только на уровень всей аудитории владельца.
 _BOT_SOURCE = re.compile(r"^bot_(\d+)$")
 
+# Источник состояния для каскада ботов к кампании: кампания агрегирует ботов.
+_CAMPAIGN_SOURCE = re.compile(r"^bot_(\d+)$")
+
+
+async def recompute_campaign_cascade(pool, owner_id: int, campaign_id: int,
+                                      *, state_key: str = "funnel",
+                                      hot_at: str = "hot",
+                                      min_count: int = 1,
+                                      min_share: float = 0.1,
+                                      now: datetime | None = None,
+                                      **kw) -> str | None:
+    """Свернуть состояния ботов в состояние КАМПАНИИ.
+
+    Кампания агрегирует статусы ботов (entity_type=BOT). Если достаточное
+    количество ботов горячие, кампания становится горячей.
+    """
+    rows = await pool.fetch(
+        "SELECT value, (expires_at IS NOT NULL "
+        "               AND expires_at <= COALESCE($4::timestamptz, now())) AS expired, "
+        "COUNT(*) AS c FROM virtual_states "
+        "WHERE owner_id=$1 AND entity_type=$2 AND state_key=$3 "
+        "GROUP BY value, expired", owner_id, BOT, state_key, now)
+    counts: dict[str, int] = {}
+    live: dict[str, int] = {}
+    for r in rows:
+        expired = bool(r["expired"])
+        val = effective_value(r["value"], expired)
+        counts[val] = counts.get(val, 0) + int(r["c"])
+        if not expired:
+            live[val] = live.get(val, 0) + int(r["c"])
+    verdict = cascade_from_counts(counts, hot_at=hot_at, min_count=min_count, min_share=min_share, live=live, **kw)
+    if verdict is None:
+        return await _cool_down(pool, owner_id, CAMPAIGN, campaign_id, state_key)
+    return await _apply_cascade_verdict(
+        pool, owner_id, CAMPAIGN, campaign_id, state_key, verdict)
+
 # Рунг, с которого человек считается «горячим» ДЛЯ КАСКАДА БОТА.
 #
 # Он обязан быть достижим сигналами, которые бот в принципе наблюдает. Бот
