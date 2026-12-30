@@ -57,6 +57,26 @@ def pick(user_id, count: int) -> int:
         return 0
 
 
+def forced(params, count: int) -> int | None:
+    """Номер варианта, на который кампанию перевели вручную. None — нет.
+
+    Победителя A/B нельзя «оставить», переписав сам текст кампании: номера
+    вариантов в журнале отправок тогда поменяли бы смысл, и отчёт смешал бы
+    старый B с новым A. Поэтому тексты остаются на месте, а в params живёт
+    номер того, которым теперь пишут всем: журнал читается как раньше.
+    """
+    if not isinstance(params, dict):
+        return None
+    raw = params.get("force_variant")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        i = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return i if 0 <= i < int(count or 0) else None
+
+
 def label(i: int) -> str:
     return LETTERS[i] if 0 <= i < len(LETTERS) else str(int(i) + 1)
 

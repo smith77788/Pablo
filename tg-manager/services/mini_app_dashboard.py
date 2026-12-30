@@ -900,6 +900,80 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: campaign_silent", exc_info=True)
 
+    async def _blk20(add):
+        # ── Аккаунту перестали отвечать: похоже на теневой бан ──────────────
+        # Telegram не говорит аккаунту, что его сообщения не доходят. Отправка
+        # «успешна», журнал пишет «дошло», а собеседник не видит ничего.
+        # Единственное доказательство доставки — ответ, и норму задаёт сам
+        # флот: текст у всех рассылок один.
+        try:
+            from services import account_echo
+
+            quiet = await account_echo.quiet_accounts(pool, uid)
+            if not quiet:
+                return
+            worst = quiet[0]
+            more = f" и ещё {len(quiet) - 1}" if len(quiet) > 1 else ""
+            add("acc_no_echo", "high",
+                f"Аккаунту перестали отвечать: {worst['share']}%",
+                f"Аккаунт #{worst['account_id']}{more}. "
+                + account_echo.note(worst),
+                len(quiet),
+                {"label": "🛠 Открыть флот", "screen": "fleet"})
+        except Exception:
+            log.warning("attention: acc_no_echo", exc_info=True)
+
+    async def _blk21(add):
+        # ── Счета выставлены и не оплачены ──────────────────────────────────
+        # Неоплаченный счёт был виден только в карточке конкретного клиента:
+        # чтобы узнать, сколько их всего и на какую сумму, надо было открыть
+        # каждого по очереди. Это деньги, которые лежат на столе.
+        try:
+            from services import unpaid_invoices
+
+            got = await unpaid_invoices.waiting(pool, uid)
+            if not got:
+                return
+            money = unpaid_invoices.money_text(got["money"])
+            when = got.get("oldest")
+            tail = ""
+            if when is not None:
+                from services import owner_time
+                tail = (" Самый старый — от "
+                        + await owner_time.show(pool, uid, when, year=False) + ".")
+            add("orders_unpaid", "medium",
+                f"Счета не оплачены: {got['count']}"
+                + (f" на {money}" if money else ""),
+                "Счёт выставлен, а денег нет — и напомнить об этом некому: "
+                "бот своё отработал, а заказ остался висеть." + tail
+                + " Суммы показаны по валютам: складывать их между собой нельзя.",
+                got["count"],
+                {"label": "📦 Открыть заказы", "screen": "sales_orders"})
+        except Exception:
+            log.warning("attention: orders_unpaid", exc_info=True)
+
+    async def _blk22(add):
+        # ── Сколько мы заставляем клиента ждать ─────────────────────────────
+        # Продукт знал, кто ждёт ответа сейчас, но не знал, насколько быстро
+        # отвечают вообще. А это то число, которое решает продажу: человек,
+        # написавший «сколько стоит?», через час пишет конкуренту.
+        try:
+            from services import reply_speed
+
+            stat = await reply_speed.measure(pool, uid)
+            if not stat:
+                return
+            slow = stat["median_minutes"] > reply_speed.SLOW_MEDIAN_MINUTES
+            if not slow:
+                return
+            add("reply_slow", "medium",
+                f"Клиенты ждут первого ответа {reply_speed.human(stat['median_minutes'])}",
+                reply_speed.note(stat),
+                stat["cases"],
+                {"label": "📥 Открыть ждущих", "screen": "inbox_waiting"})
+        except Exception:
+            log.warning("attention: reply_slow", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -913,7 +987,8 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16, _blk17, _blk18, _blk19)
+               _blk16, _blk17, _blk18, _blk19, _blk20, _blk21,
+               _blk22)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:

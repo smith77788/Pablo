@@ -80,7 +80,9 @@ def test_отправки_без_номера_считаются_первым_в
 def test_движок_шлёт_свой_вариант_и_пишет_его_в_журнал():
     body = _func(ROOT / "services" / "dm_engine.py", "run_campaign")
     assert "_dv.texts(template, campaign.get(\"params\") or {}) or [template]" in body
-    assert "_vi = _dv.pick(user_id, len(_texts))" in body
+    # Закреплённый вариант (круг 35, улучшение 20) побеждает чередование, но
+    # чередование обязано остаться тем же: номер по остатку от id, не случайно.
+    assert "_dv.pick(user_id, len(_texts))" in body
     assert "personalize(_texts[_vi]" in body
     assert "_vlog = _vi if len(_texts) > 1 else None" in body, (
         "у кампании с одним текстом номера варианта быть не должно")

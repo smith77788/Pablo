@@ -12107,6 +12107,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # «Держать в сети»: режимы аккаунта и флота (services/mini_app_keep_online).
     from services import mini_app_keep_online
     mini_app_keep_online.setup_routes(app, pool)
+    # Раскладка после проверки аккаунтов (R8, services/mini_app_check_groups).
+    from services import mini_app_check_groups
+    mini_app_check_groups.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
