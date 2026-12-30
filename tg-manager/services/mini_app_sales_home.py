@@ -359,7 +359,47 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_get("/api/miniapp/sales/leaks", leaks)
+    async def quality(request):
+        """Журнал Контролёра качества. Только чтение.
+
+        РАЗРЫВ. Таблицу выводов `bot_sales_qc_findings` до сих пор не читал
+        НИКТО: Контролёр складывал туда разбор каждого диалога, слал одно
+        утреннее сообщение — и на этом история заканчивалась. Открыл мини-апп
+        днём или на другой неделе — и узнать, что именно теряло продажи,
+        негде.
+
+        Разбор не повторяется: сюда приходят уже записанные выводы. Судьба
+        исправления берётся у Куратора — «ждёт одобрения» не выдаётся за
+        «исправлено».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_qc as _qc
+        try:
+            rows = await _qc.recent(pool, uid)
+        except Exception as exc:
+            log.exception("sales quality owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать журнал контролёра.")
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+        return _json_resp({
+            "rows": [{
+                "label": r["label"],
+                "reason": r["reason"],
+                # Весь номер клиента владельцу тут не нужен: хвост.
+                "client": str(r["chat_id"])[-6:],
+                "at": r["at"].isoformat() if r.get("at") else "",
+                "fix": _qc.fix_label(r["fix"]),
+            } for r in rows],
+            "counts": [{"label": _qc.KIND_LABEL[k], "n": counts[k]}
+                       for k in _qc.KINDS if counts.get(k)],
+        })
+
     app.router.add_get("/api/miniapp/sales/shift_plan", shift_plan)
+    app.router.add_get("/api/miniapp/sales/quality", quality)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)
     app.router.add_post("/api/miniapp/sales/team/invite", team_invite)

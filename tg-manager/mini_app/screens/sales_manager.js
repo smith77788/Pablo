@@ -2371,6 +2371,7 @@ async function spHome(arg) {
       tool('🔎', 'Сеть Infragram', 'infragram') +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spRivalAsk()">🧾 «А там дешевле»</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuarter()">🏪 Торговый квартал</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuality()">🔎 Контролёр качества</button>'
       + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
@@ -2378,6 +2379,41 @@ async function spHome(arg) {
   }
 }
 
+// ── Журнал контролёра качества (services/sales_qc.py) ────────────────────────
+// Выводы складывались в базу и не читались НИКЕМ: уходило одно утреннее
+// сообщение, и история пропадала. Судьба исправления приходит с сервера:
+// «ждёт одобрения» — это не «исправлено».
+async function spQuality(act) {
+  if (!act) {
+    _spScreen('s-quality', '🔎 Контролёр качества', () => spQuality('re'));
+    push('s-quality');
+  }
+  const body = document.getElementById('s-quality-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/quality');
+    body.innerHTML = spQualityHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spQuality(\'re\')');
+  }
+}
+
+function spQualityHtml(d) {
+  const rows = (d && d.rows) || [];
+  const when = iso => { const t = new Date(iso); return isNaN(t) ? '' :
+    String(t.getDate()).padStart(2, '0') + '.' + String(t.getMonth() + 1).padStart(2, '0'); };
+  if (!rows.length) return '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + 'За две недели контролёр проблем не нашёл. Разбор идёт раз в сутки по '
+    + 'закончившимся диалогам.</div>';
+  return '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:8px">'
+    + (d.counts || []).map(c => esc(c.label) + ': ' + num(c.n)).join(' · ') + '</div>'
+    + rows.map(r => '<div class="row"><div class="row-ico">🔎</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.label) + '</div>'
+      + '<div class="row-val">' + esc(when(r.at)) + ' · клиент ' + esc(r.client)
+      + (r.reason ? ' · ' + esc(r.reason) : '') + '</div>'
+      + (r.fix ? '<div class="row-val">' + esc(r.fix) + '</div>' : '')
+      + '</div></div>').join('');
+}
 // ── Смена по прогнозу (services/shift_plan.py, №34) ──────────────────────────
 // Отрезки смены и подписи часов считает сервис: склеит часы экран — и бот с
 // мини-аппом начнут предлагать разные смены. Предел человека тут ИЗМЕРЕННЫЙ,

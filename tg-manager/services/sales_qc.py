@@ -230,6 +230,45 @@ async def save(pool, owner_id: int, d: dict, v: dict) -> dict:
             "question": v["question"], "answer": v["answer"]}
 
 
+async def recent(pool, owner_id: int, days: int = 14,
+                 limit: int = 30) -> list[dict]:
+    """Журнал выводов Контролёра за последние дни.
+
+    Журнал `bot_sales_qc_findings` до сих пор никто НЕ читал: выводы уходили
+    одним утренним сообщением и исчезали. Вместе с выводом отдаём судьбу
+    исправления у Куратора: «ждёт одобрения» — это не «исправлено», и путать
+    одно с другим нельзя.
+    """
+    rows = await pool.fetch(
+        "SELECT f.kind, f.reason, f.customer_chat_id, f.dialog_last_at,"
+        "       f.created_at, c.status AS cand_status"
+        "  FROM bot_sales_qc_findings f"
+        "  LEFT JOIN bot_sales_kb_candidates c ON c.id = f.candidate_id"
+        " WHERE f.owner_id=$1 AND f.kind <> 'ok'"
+        "   AND f.created_at > now() - make_interval(days => $2)"
+        " ORDER BY f.created_at DESC LIMIT $3",
+        int(owner_id), int(max(1, days)), int(max(1, limit)))
+    out = []
+    for r in rows:
+        data = dict(r)
+        out.append({
+            "kind": data["kind"],
+            "label": KIND_LABEL.get(data["kind"], data["kind"]),
+            "reason": str(data.get("reason") or ""),
+            "chat_id": int(data["customer_chat_id"]),
+            "at": data.get("created_at"),
+            "fix": str(data.get("cand_status") or ""),
+        })
+    return out
+
+
+def fix_label(status: str) -> str:
+    """Судьба исправления словами. ЧИСТАЯ: «ждёт» — это не «исправлено»."""
+    return {"proposed": "исправление ждёт вашего одобрения",
+            "approved": "исправление в базе знаний",
+            "rejected": "исправление вы отклонили"}.get(str(status or ""), "")
+
+
 async def run_owner(pool, http, owner_id: int) -> dict:
     """Суточный разбор одного владельца и сводка ему."""
     await pool.execute(
