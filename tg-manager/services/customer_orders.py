@@ -139,6 +139,7 @@ async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
             elif seen.get(key) is not None:
                 d = {**d, "reminded_at": seen[key]}
         except Exception:
+            d = {**d, "reminded_at": None, "remind_unknown": True}
             log.warning("customer_orders: отметка напоминания не прочитана",
                         exc_info=True)
     return d

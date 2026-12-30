@@ -64,11 +64,13 @@ def test_перед_отправкой_спрашивают():
     assert body.index("askConfirm(") < body.index("api(")
 
 
-def test_отказ_сервера_возвращает_кнопку_и_говорит_словами():
+def test_неизвестный_итог_просит_обновить_и_не_разрешает_повтор():
     i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
-    assert "errRu(e)" in body, "причину отказа читает человек, а не консоль"
-    assert "btn.disabled = false" in body, "после отказа тап должен быть возможен"
+    body = JS[i:JS.index("function _ibOrdersLine(", i)]
+    assert "errRu(e," in body, "причину отказа читает человек, а не консоль"
+    assert "btn.disabled = false" in body[:body.index("const r = await api")]
+    assert "btn.disabled = false" not in body[body.index("const r = await api"):]
+    assert "Обновите данные" in body and "noAuthReplay: true" in body
 
 
 def test_экран_не_заводит_своих_предохранителей():

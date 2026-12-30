@@ -993,20 +993,30 @@ async function inboxOptOut(pid, on) {
 // словами, а не сразу отправка. Дверь — уже существующая, та же, что на экране
 // заказов: своих предохранителей экран не заводит.
 async function inboxRemindPayment(oid) {
-  const id = Number(oid || 0);
-  if (!id) return;
-  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему '
-      + 'сам. Чаще одного раза в сутки напоминание не уходит.')) return;
-  const btn = _ibEl('ibPayRemind');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
+  const id = Number(oid || 0), btn = _ibEl('ibPayRemind');
+  if (!id || !btn || btn.disabled || Number(btn.dataset.oid) !== id) return;
+  const scope = _editorAuth(), epoch = _ibThreadEpoch;
+  const current = () => !!scope.token && scope === _editorAuth()
+    && _ibThreadIsCurrent(epoch) && btn.isConnected && btn === _ibEl('ibPayRemind');
+  if (!current()) return;
+  btn.disabled = true;
+  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему сам. Защита от повтора действует сутки.').catch(() => false)) {
+    if (current()) btn.disabled = false;
+    return;
+  }
+  if (!current()) return;
+  btn.textContent = '⏳ Отправка…';
   try {
-    await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
-      {method: 'POST'});
-    toast('💳 Напоминание отправлено');
-    if (btn) btn.textContent = '✅ Напоминание отправлено';
+    const r = await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
+      {method: 'POST', editorScope: scope, editorActive: current, noAuthReplay: true});
+    if (!current()) return;
+    if (r?.sent !== true) throw new Error('Результат не подтверждён');
+    btn.textContent = '✅ Отправка подтверждена';
+    toast(btn.textContent);
   } catch (e) {
-    toast('⚠️ ' + errRu(e));
-    if (btn) { btn.disabled = false; btn.textContent = '💳 Напомнить об оплате'; }
+    if (!current()) return;
+    btn.textContent = 'Обновите данные';
+    toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
   }
 }
 function _ibOrdersLine(o) {
@@ -1023,16 +1033,15 @@ function _ibOrdersLine(o) {
     // свои предохранители (счёт не оплачен, заказ владельца, не чаще раза в
     // сутки), поэтому двойной тап не превращается в давление на человека.
     + (Number(o.waiting_order_id || 0) && !o.reminded_at && !o.remind_unknown
-        ? '<button class="btn btn-p" id="ibPayRemind" '
+        ? '<button class="btn btn-p" id="ibPayRemind" data-managed-disabled data-oid="' + Number(o.waiting_order_id) + '" '
           + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0;'
           + 'margin-right:6px" onclick="inboxRemindPayment('
           + Number(o.waiting_order_id) + ')">💳 Напомнить об оплате</button>'
         : '')
-    // Напоминание уже уходило сегодня: вместо живой кнопки — когда именно.
-    // Кнопка, которую сервер всё равно отклонит, это обещание, а не действие.
-    + (o.reminded_at
-        ? '<span style="font-size:var(--fs-sm);color:var(--hint);'
-          + 'margin-right:6px">✅ Напомнили ' + esc(dt(o.reminded_at)) + '</span>'
+    // Отметка — защита от повтора, а не квитанция отправки.
+    + (o.remind_unknown || o.reminded_at
+        ? '<span style="font-size:var(--fs-sm);color:var(--hint);margin-right:6px">'
+          + (o.remind_unknown ? 'Защита не проверена' : 'Защита от повтора · ' + esc(dt(o.reminded_at))) + '</span>'
         : '')
     + '<button class="btn btn-s" '
     + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '

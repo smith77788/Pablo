@@ -1897,14 +1897,13 @@ async function spOrders(pid, keep) {
         // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
         // отработал. Кнопка только на таких заказах, чтобы её наличие само
         // отвечало на вопрос «ждём ли мы по нему оплату».
-        // Напоминание уже уходило сегодня — вместо кнопки время: сервер
-        // второй раз его не отправит, и живая кнопка была бы обещанием.
-        (_spAwaitsPayment(o) && o.reminded_at
-          ? '<div class="li-sub wrap" style="padding:4px 0 0">✅ Напомнили об оплате '
-            + esc(dt(o.reminded_at)) + ' · следующее напоминание можно завтра</div>'
+        // Отметка — защита от повтора, а не квитанция отправки.
+        (_spAwaitsPayment(o) && (o.remind_unknown || o.reminded_at)
+          ? '<div class="li-sub wrap" style="padding:4px 0 0">'
+            + (o.remind_unknown ? 'Защита не проверена' : 'Защита от повтора · ' + esc(dt(o.reminded_at))) + '</div>'
           : '') +
-        (_spAwaitsPayment(o) && !o.reminded_at
-          ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
+        (_spAwaitsPayment(o) && !o.reminded_at && !o.remind_unknown
+          ? '<button class="ui-btn" data-oid="' + Number(o.id) + '" onclick="spOrdRemindPayment(' + Number(o.id) + ',this)">'
             + '⏰ Напомнить об оплате</button>'
           : '') +
         '</div></div>';
@@ -2743,13 +2742,29 @@ function _spAwaitsPayment(o) {
   return o.status !== 'cancelled' && o.status !== 'done';
 }
 
-async function spOrdRemindPayment(oid) {
-  if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '?\n\n'
-      + 'От бота, который вёл заказ. Чаще одного раза '
-      + 'в сутки напоминание не уходит: это была бы не вежливость, а давление.')) return;
+async function spOrdRemindPayment(oid, btn) {
+  if (!btn || btn.disabled || Number(btn.dataset.oid) !== Number(oid)) return;
+  const scope = _editorAuth();
+  const current = () => !!scope.token && scope === _editorAuth()
+    && btn.isConnected && !!btn.closest('#s-salesorders.screen.show');
+  if (!current()) return;
+  btn.disabled = true;
+  if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '? Защита от повтора действует сутки.').catch(() => false)) {
+    if (current()) btn.disabled = false;
+    return;
+  }
+  if (!current()) return;
+  btn.textContent = '⏳ Отправка…';
   try {
-    await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
-      {method: 'POST'});
-    toast('⏰ Отправка подтверждена');
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Результат не подтверждён')); }
+    const r = await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
+      {method: 'POST', editorScope: scope, editorActive: current, noAuthReplay: true});
+    if (!current()) return;
+    if (r?.sent !== true) throw new Error('Результат не подтверждён');
+    btn.textContent = '✅ Отправка подтверждена';
+    toast(btn.textContent);
+  } catch (e) {
+    if (!current()) return;
+    btn.textContent = 'Обновите данные';
+    toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
+  }
 }

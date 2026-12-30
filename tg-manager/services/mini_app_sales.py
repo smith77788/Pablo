@@ -619,13 +619,18 @@ def setup_routes(app: web.Application, pool) -> None:
                      if o.get("id") is not None}
             _seen = await _db_rem.notify_dedup_seen(
                 pool, uid, list(_keys), _so_rem.REMIND_EVERY_S)
-            if _seen:
+            if _seen is None:
+                for o in orders:
+                    o["remind_unknown"] = True
+            elif _seen:
                 _by_id = {_keys[k]: v for k, v in _seen.items() if k in _keys}
                 for o in orders:
                     _when = _by_id.get(int(o["id"])) if o.get("id") is not None else None
                     if _when is not None:
                         o["reminded_at"] = _when.isoformat()
         except Exception:
+            for o in orders:
+                o["remind_unknown"] = True
             log.warning("sp_orders: отметки напоминаний не прочитаны", exc_info=True)
         return _json_resp({"orders": orders, "total": total, "q": _q,
                            "status_counts": await _bsp.order_status_counts(

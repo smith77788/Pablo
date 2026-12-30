@@ -91,7 +91,7 @@ def test_кнопка_стоит_только_на_заказах_которые
     assert "'cancelled'" in cond and "'done'" in cond, (
         "те же условия, что у двери: иначе кнопка обещает отказ")
     assert "_spAwaitsPayment(o)" in js.replace("function _spAwaitsPayment(o)", "", 1)
-    act = js[js.index("async function spOrdRemindPayment(oid)"):]
+    act = js[js.index("async function spOrdRemindPayment(oid, btn)"):]
     assert "askConfirm(" in act[:500], "сообщение уходит человеку"
-    assert "в сутки напоминание не уходит" in act[:1200], (
+    assert "Защита от повтора действует сутки" in act[:1200], (
         "правило названо до тапа, а не после")
