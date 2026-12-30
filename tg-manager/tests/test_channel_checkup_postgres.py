@@ -199,8 +199,13 @@ def test_second_press_does_not_start_a_second_search(pool, monkeypatch):
 
 
 def test_shared_link_shows_the_checkup_and_credits_the_sharer(pool, monkeypatch):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+
     from bot.handlers import admin as admin_handler
     from bot.handlers import channel_checkup as door
+    from bot.utils import fresh_step
     from database import db
 
     async def quiet(*a, **kw):
@@ -214,16 +219,28 @@ def test_shared_link_shows_the_checkup_and_credits_the_sharer(pool, monkeypatch)
     async def answer(text, **kw):
         out.append(text)
 
-    async def clear():
-        return None
-
     msg = SimpleNamespace(from_user=SimpleNamespace(id=FRIEND, username="friend", first_name="Друг"),
                           answer=answer, bot=_Bot())
-    for _ in range(2):
-        _run(door.open_shared(msg, SimpleNamespace(args="ck_" + c["token"]),
-                              SimpleNamespace(clear=clear), pool))
-    assert "Разбор канала «Мебель»" in out[0] and "@имя" in out[1]
-    assert _run(pool.fetchval("SELECT count(*) FROM platform_referrals WHERE referrer_id=$1 AND referred_id=$2",
-                              USER, FRIEND)) == 1
-    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), SimpleNamespace(clear=clear), pool))
-    assert "уже удалён" in out[-1]
+    storage = MemoryStorage()
+    state = FSMContext(storage=storage, key=StorageKey(bot_id=1, chat_id=FRIEND, user_id=FRIEND))
+
+    def open_link(token):
+        # A previous unrelated prompt must be discarded, not carried into this one.
+        _run(state.update_data(obsolete=True, **{fresh_step.KEY: 1}))
+        _run(door.open_shared(msg, SimpleNamespace(args=token), state, pool))
+        assert _run(state.get_state()) == door.CheckupFSM.waiting.state
+        data = _run(state.get_data())
+        assert "obsolete" not in data and fresh_step.is_fresh(data)
+
+    try:
+        for _ in range(2):
+            open_link("ck_" + c["token"])
+        assert "Разбор канала «Мебель»" in out[0] and "@имя" in out[1]
+        assert _run(pool.fetchval("SELECT count(*) FROM platform_referrals WHERE referrer_id=$1 AND referred_id=$2",
+                                  USER, FRIEND)) == 1
+        open_link("ck_nope")
+        assert "уже удалён" in out[-1]
+        assert _run(pool.fetchval("SELECT count(*) FROM platform_referrals WHERE referrer_id=$1 AND referred_id=$2",
+                                  USER, FRIEND)) == 1
+    finally:
+        _run(storage.close())
