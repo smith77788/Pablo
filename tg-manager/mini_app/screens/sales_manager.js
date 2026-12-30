@@ -2752,23 +2752,23 @@ async function spOrdRemindPayment(oid, btn) {
 // Общая граница подтверждения для списка счетов и переписки.
 async function _spConfirmPaymentReminder(id, btn, scope, nav, visible, question) {
   if (!id || !btn || btn.disabled || Number(btn.dataset.oid) !== id) return;
-  const sameView = () => !!scope.token && scope === _editorAuth()
-    && btn.isConnected && Number(btn.dataset.oid) === id && visible();
-  const current = () => nav === STACK_REV && sameView();
+  const sameNode = () => !!scope.token && scope === _editorAuth()
+    && btn.isConnected && Number(btn.dataset.oid) === id;
+  const current = () => nav === STACK_REV && sameNode() && visible();
   if (!current()) return;
   btn.disabled = true;
   const confirmed = await askConfirm(question + ' Защита от повтора действует сутки.').catch(() => false);
-  if (!confirmed || !current()) { if (sameView()) btn.disabled = false; return; }
+  if (!confirmed || !current()) { if (sameNode() && visible()) btn.disabled = false; return; }
   btn.textContent = '⏳ Отправка…';
   try {
     const r = await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
       {method: 'POST', editorScope: scope, editorActive: current, noAuthReplay: true});
-    if (!current()) { if (sameView()) btn.textContent = 'Обновите данные'; return; }
+    if (!current()) { if (sameNode()) btn.textContent = 'Обновите данные'; return; }
     if (r?.sent !== true) throw new Error('Результат не подтверждён');
     btn.textContent = '✅ Отправка подтверждена';
     toast(btn.textContent);
   } catch (e) {
-    if (sameView()) btn.textContent = 'Обновите данные';
+    if (sameNode()) btn.textContent = 'Обновите данные';
     if (current()) toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
   }
 }

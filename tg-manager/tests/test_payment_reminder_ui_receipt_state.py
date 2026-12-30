@@ -50,6 +50,9 @@ function _spAwaitsPayment(){return true}
  reset();outcome='unknown';p=run();approved.r(true);await p;assert.equal(posts.length,1);assert(btn.disabled);await run();assert.equal(posts.length,1);assert.match(btn.textContent,/Обновите данные/);
  reset();outcome='invalid';p=run();approved.r(true);await p;assert(btn.disabled);assert(!feedback.some(x=>x.includes('✅')));assert.match(btn.textContent,/Обновите данные/);
  reset();outcome='pending';p=run();approved.r(true);await new Promise(r=>setImmediate(r));assert.equal(posts.length,1);assert(delivery);screen=false;STACK_REV++;screen=true;STACK_REV++;delivery.reject(Error('lost'));await p;assert(btn.disabled);assert.equal(btn.textContent,'Обновите данные',name+' returned after launch, refresh not retry');assert.equal(feedback.length,0);
+ reset();outcome='pending';p=run();approved.r(true);await new Promise(r=>setImmediate(r));assert.equal(posts.length,1);screen=false;STACK_REV++;delivery.reject(Error('lost'));await p;screen=true;STACK_REV++;assert(btn.disabled);assert.equal(btn.textContent,'Обновите данные',name+' settled while hidden');assert.equal(feedback.length,0);
+ reset();outcome='pending';p=run();approved.r(true);await new Promise(r=>setImmediate(r));screen=false;STACK_REV++;delivery.resolve({ok:true,sent:true});await p;screen=true;STACK_REV++;assert(btn.disabled);assert.equal(btn.textContent,'Обновите данные',name+' success while hidden is neutral');assert.equal(feedback.length,0);
+ reset();outcome='pending';p=run();approved.r(true);await new Promise(r=>setImmediate(r));screen=false;STACK_REV++;scope={token:'changed'};delivery.reject(Error('lost'));await p;assert.equal(btn.textContent,'⏳ Отправка…',name+' never updates another owner');assert.equal(feedback.length,0);
  }
  const protectedMark=_ibOrdersLine({note:'счёт',waiting_order_id:901,reminded_at:'synthetic'});
  assert.match(protectedMark,/Защита от повтора/);
@@ -57,7 +60,7 @@ function _spAwaitsPayment(){return true}
  const unknown=_ibOrdersLine({note:'счёт',waiting_order_id:901,remind_unknown:true});
  assert.match(unknown,/Защита не проверена/);assert(!unknown.includes('inboxRemindPayment'));
  const clear=_ibOrdersLine({note:'счёт',waiting_order_id:901});assert.match(clear,/data-oid="901"/);assert.match(clear,/data-managed-disabled/);assert(clear.includes('inboxRemindPayment(901)'));
- console.log('23 scoped UI cases passed (20 handler cases + 3 rendering states)');
+ console.log('29 scoped UI cases passed (26 handler cases + 3 rendering states)');
 })().catch(e=>{console.error(e);process.exitCode=1})
 """)
 

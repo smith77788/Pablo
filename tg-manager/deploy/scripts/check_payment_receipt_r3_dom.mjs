@@ -124,6 +124,18 @@ for(const mode of ['lazy','full']){
     singleUnknown=false;readState='protected';await page.evaluate(()=>refreshInboxThread());
     await thread.getByText('Защита от повтора',{exact:false}).waitFor();
     assert.equal(await pay.count(),0);assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts+1);
+    // Receipt settles before user returns: retained hidden node must not show a stale spinner.
+    readState='clear';await page.evaluate(()=>refreshInboxThread());await pay.waitFor();
+    singleUnknown=true;delayedReceipt=true;releaseReceipt=null;await pay.click();
+    await page.waitForFunction(()=>window.__confirms.length===11);await page.evaluate(()=>window.__reply(true));
+    for(let i=0;i<100&&!releaseReceipt;i++)await new Promise(r=>setTimeout(r,20));
+    assert.ok(releaseReceipt);assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts+2);
+    await page.evaluate(()=>{window.__oldReminderNode=document.querySelector('#s-inboxthread.show #ibPayRemind');push('s-inbox')});
+    releaseReceipt();await page.waitForFunction(()=>window.__oldReminderNode.textContent==='Обновите данные');
+    await page.evaluate(()=>back());await pay.waitFor();
+    assert.equal(await page.evaluate(()=>window.__oldReminderNode===document.querySelector('#s-inboxthread.show #ibPayRemind')),true);
+    assert.equal(await pay.innerText(),'Обновите данные');assert.equal(await pay.isDisabled(),true);
+    await page.evaluate(()=>inboxRemindPayment(1));assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts+2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
     assert.deepEqual(errors,[]);
     console.log('PASS receipt',mode,width);await browser.close();browser=null;
