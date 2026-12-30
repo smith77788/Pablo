@@ -726,6 +726,24 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         except Exception:
             log.warning("unified_inbox: карточка CRM не прочитана", exc_info=True)
 
+    # Что человек у нас покупал. Стадия сделки из карточки не говорит ни про
+    # оплаченные заказы, ни про висящий счёт: покупателю с неоплаченным счётом
+    # отвечали как незнакомцу (services/customer_orders).
+    orders = None
+    try:
+        from services import customer_orders as _co
+
+        orders = await _co.for_peer(pool, uid, pid)
+        if orders:
+            orders = {**orders,
+                      "last_paid_at": _iso_v(orders.get("last_paid_at")),
+                      "oldest_invoice_at": _iso_v(orders.get("oldest_invoice_at")),
+                      "reminded_at": _iso_v(orders.get("reminded_at")),
+                      "note": _co.note(orders),
+                      "overdue": _co.overdue(orders)}
+    except Exception:
+        log.warning("unified_inbox: заказы покупателя не прочитаны", exc_info=True)
+
     msgs = merge_messages(fleet, vault, bots, limit=limit, relay=relay)
     # Просьба больше не писать приходит текстом в ЛС, в очереди из сотен
     # разговоров, и пропущенная стоит дороже всего: следующая рассылка уйдёт
@@ -768,6 +786,10 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # Ключа нет вовсе, когда карточки нет или она не прочиталась: пустая
         # карточка на экране читалась бы как «сделок нет».
         **({"crm": crm} if crm else {}),
+        # Ключа нет вовсе, когда заказов нет ИЛИ база не ответила: пустая
+        # сводка читалась бы как «ничего не покупал», а это ложь про
+        # покупателя.
+        **({"orders": orders} if orders else {}),
     }
 
 

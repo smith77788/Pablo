@@ -1,0 +1,50 @@
+name: Public discovery documentation check
+
+on:
+  pull_request:
+    paths:
+      - 'docs/index.html'
+      - 'docs/llms.txt'
+      - 'docs/llms-full.txt'
+      - 'docs/openapi.json'
+      - 'docs/robots.txt'
+      - 'docs/sitemap.xml'
+      - 'scripts/build_public_docs.py'
+      - 'scripts/test_build_public_docs.py'
+      - 'scripts/test_public_docs_copy.mjs'
+      - 'scripts/export_ai_openapi.py'
+      - 'scripts/test_export_ai_openapi.py'
+      - 'tg-manager/services/rest_api.py'
+      - 'tg-manager/services/payment_webhook.py'
+      - '.github/workflows/public-discovery-pages.yml'
+      - '.github/workflows/public-discovery-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-docs-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source-derived public OpenAPI contract
+        run: |
+          python3 scripts/export_ai_openapi.py --check
+          python3 -m unittest scripts.test_export_ai_openapi -v
+      - name: Validate OpenAPI 3.1 schema
+        run: |
+          python -m pip install openapi-spec-validator==0.9.0
+          python -m openapi_spec_validator docs/openapi.json
+      - name: Validate approved artifact and isolation
+        run: python3 scripts/test_build_public_docs.py
+      - name: Test actual local copy script
+        run: node --test scripts/test_public_docs_copy.mjs
+      - name: Build reviewed static artifact without publishing
+        run: python3 scripts/build_public_docs.py --output _public_discovery
