@@ -98,3 +98,23 @@ def test_the_lines_reach_the_same_preview_answer(monkeypatch):
     s = _run(op_preview.summarize(pool, 7, "check_phones", {"account_ids": [1, 2]}, total_items=10))
     assert any(line.startswith("Не готовы сейчас: 1 из 2 аккаунтов") for line in s["lines"])
     assert s["not_ready"]["accounts"]["not_ready"] == 1
+
+
+def test_the_preview_says_whether_the_action_can_be_undone(monkeypatch):
+    from services import intelligence_engine
+    from services.operation_bus import IRREVERSIBLE_DEDUP_WINDOW_SEC, OP_REGISTRY
+
+    async def no_forecast(*a, **k):
+        raise RuntimeError("no history")
+
+    monkeypatch.setattr(intelligence_engine, "predict_operation", no_forecast)
+    irreversible = next(t for t, m in OP_REGISTRY.items()
+                        if m.get("dedup_window_sec") == IRREVERSIBLE_DEDUP_WINDOW_SEC)
+    plain = next(t for t, m in OP_REGISTRY.items()
+                 if m.get("dedup_window_sec") != IRREVERSIBLE_DEDUP_WINDOW_SEC)
+    s1 = _run(op_preview.summarize(Pool(), 7, irreversible, {}))
+    s2 = _run(op_preview.summarize(Pool(), 7, plain, {}))
+    assert s1["undo"] == "irreversible" and any(line.startswith("Отменить нельзя") for line in s1["lines"])
+    assert s2["undo"] == "stoppable" and any("само не откатится" in line for line in s2["lines"])
+    # Ни одна строка не обещает отката.
+    assert not any("отменить можно" in line.lower() for line in s1["lines"] + s2["lines"])

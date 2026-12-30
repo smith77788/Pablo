@@ -128,6 +128,8 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
             blocked = str(policy.get("reason") or "Этот тип операций сейчас на паузе ради безопасности флота")
     except Exception:
         log.debug("op_preview: immunity check unavailable for %s", op_type, exc_info=True)
+    undo = _undo(op_type)
+    lines.append(undo["line"])
     readiness = await _readiness(pool, owner_id, params or {})
     if readiness:
         lines.extend(readiness.pop("lines"))
@@ -145,8 +147,29 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
         "blocked": blocked,
         "forecast": forecast,
         "not_ready": readiness,
+        "undo": undo["kind"],
         "lines": lines,
     }
+
+
+def _undo(op_type: str) -> dict[str, str]:
+    """Можно ли отменить — до запуска (ТЗ 27.05, раздел 14: «whether it can be undone»).
+
+    Признак берётся из реестра операций, а не пишется заново: типы с окном
+    IRREVERSIBLE_DEDUP_WINDOW_SEC шина и так помечает как те, чей результат
+    отменить нельзя (сообщение ушло людям, пост опубликован, инвайт отправлен).
+    Про остальные обещания «откатится» не даём: остановить можно, а что
+    успело выполниться, остаётся.
+    """
+    from services.operation_bus import IRREVERSIBLE_DEDUP_WINDOW_SEC, OP_REGISTRY
+
+    meta = OP_REGISTRY.get(op_type) or {}
+    if meta.get("dedup_window_sec") == IRREVERSIBLE_DEDUP_WINDOW_SEC:
+        return {"kind": "irreversible",
+                "line": "Отменить нельзя: что уйдёт в Telegram, увидят люди. "
+                        "Остановить на ходу можно в «Очереди операций»."}
+    return {"kind": "stoppable",
+            "line": "Остановить на ходу можно в «Очереди операций»; что успеет выполниться, само не откатится."}
 
 
 def _account_ids(params: dict) -> list[int]:
