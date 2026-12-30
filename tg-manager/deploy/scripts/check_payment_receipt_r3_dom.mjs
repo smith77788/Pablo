@@ -13,7 +13,7 @@ for(const mode of ['lazy','full']){
   for(const width of [320,390]){
     browser=await(await chromiumOf()).launch({...LAUNCH,args:['--no-sandbox','--disable-dev-shm-usage']});const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true});
     page.setDefaultTimeout(14000);const errors=[],requests=[];
-    let readState='unknown', singleUnknown=false; let preview={ok:true,will_send:2,protected_today:1,reminded_today:1,left:1},result={ok:true,sent:1,failed:1,left:1},fail=false,previewFail=false;
+    let readState='unknown', singleUnknown=false, delayedReceipt=false, releaseReceipt; let preview={ok:true,will_send:2,protected_today:1,reminded_today:1,left:1},result={ok:true,sent:1,failed:1,left:1},fail=false,previewFail=false;
     const base=await serveSyntheticMiniApp(page,out,(u,r)=>{
       const p=u.pathname,m=r.method();
       if(p.endsWith('/auth'))return {ok:true,token:'synthetic-receipt',user_id:1};
@@ -32,7 +32,7 @@ for(const mode of ['lazy','full']){
       return r.fallback();
     });
     await page.route('**/api/miniapp/sales/order/1/payment_reminder',async r=>{
-      if(singleUnknown){requests.push(['/api/miniapp/sales/order/1/payment_reminder','POST']);return r.fulfill({status:502,json:{error:'Синтетическая квитанция не подтверждена'}})}
+      if(singleUnknown){requests.push(['/api/miniapp/sales/order/1/payment_reminder','POST']);if(delayedReceipt){await new Promise(resolve=>{releaseReceipt=resolve})}return r.fulfill({status:502,json:{error:'Синтетическая квитанция не подтверждена'}})}
       return r.fallback();
     });
     page.on('pageerror',e=>errors.push(e.message));
@@ -110,8 +110,13 @@ for(const mode of ['lazy','full']){
     await page.evaluate(()=>window.__nativeBack());await page.locator('#s-inbox.show').waitFor();await page.evaluate(()=>window.__reply(true));
     assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts);
     await page.locator('#s-inbox.show .ib-row').first().click();await pay.waitFor();
-    singleUnknown=true;await pay.click();await page.waitForFunction(()=>window.__confirms.length===10);
-    await page.evaluate(()=>window.__reply(true));await page.waitForFunction(()=>document.getElementById('ibPayRemind')?.textContent==='Обновите данные');
+    singleUnknown=true;delayedReceipt=true;await pay.click();await page.waitForFunction(()=>window.__confirms.length===10);
+    await page.evaluate(()=>window.__reply(true));
+    for(let i=0;i<100&&!releaseReceipt;i++)await new Promise(r=>setTimeout(r,20));
+    assert.ok(releaseReceipt);assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts+1);
+    await page.evaluate(()=>{window.__oldReminderNode=document.querySelector('#s-inboxthread.show #ibPayRemind');push('s-inbox');back()});
+    assert.equal(await page.evaluate(()=>window.__oldReminderNode===document.querySelector('#s-inboxthread.show #ibPayRemind')),true);
+    releaseReceipt();await page.waitForFunction(()=>document.getElementById('ibPayRemind')?.textContent==='Обновите данные');
     assert.equal(await pay.innerText(),'Обновите данные');assert.equal(await pay.isDisabled(),true);await page.waitForTimeout(1400);assert.equal(await pay.innerText(),'Обновите данные');assert.equal(await pay.isDisabled(),true);
     await page.evaluate(()=>inboxRemindPayment(1));assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts+1);
     // A lost receipt leaves a server guard; refreshing a protected invoice

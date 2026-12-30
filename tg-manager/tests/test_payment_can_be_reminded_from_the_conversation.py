@@ -13,6 +13,8 @@ from services import customer_orders as co
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text("utf-8")
+SALES = (ROOT / "mini_app" / "screens" / "sales_manager.js").read_text("utf-8")
+HELPER = SALES[SALES.index("async function _spConfirmPaymentReminder("):]
 
 
 def _row(**kw):
@@ -49,36 +51,35 @@ def test_кнопка_появляется_только_при_неоплаче�
     assert "inboxRemindPayment(" in body
 
 
-def test_отправка_идёт_уже_существующей_дверью():
+def _inbox_remind():
     i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
-    assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in body
-    assert "method: 'POST'" in body
+    return JS[i:JS.index("function _ibOrdersLine(", i)]
+
+
+def test_отправка_идёт_уже_существующей_дверью():
+    assert "return _spConfirmPaymentReminder(" in _inbox_remind()
+    assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in HELPER
+    assert "method: 'POST'" in HELPER
 
 
 def test_перед_отправкой_спрашивают():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
-    assert "askConfirm(" in body
-    # Подтверждение обязано стоять ДО похода на сервер.
-    assert body.index("askConfirm(") < body.index("api(")
+    assert "askConfirm(" in HELPER
+    assert HELPER.index("askConfirm(") < HELPER.index("api(")
+    assert "nav === STACK_REV" in HELPER
+    assert "_ibThreadIsCurrent(epoch)" in _inbox_remind()
 
 
 def test_неизвестный_итог_просит_обновить_и_не_разрешает_повтор():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:JS.index("function _ibOrdersLine(", i)]
-    assert "errRu(e," in body, "причину отказа читает человек, а не консоль"
-    assert "btn.disabled = false" in body[:body.index("const r = await api")]
-    assert "btn.disabled = false" not in body[body.index("const r = await api"):]
-    assert "Обновите данные" in body and "noAuthReplay: true" in body
+    assert "errRu(e," in HELPER
+    assert "btn.disabled = false" in HELPER[:HELPER.index("const r = await api")]
+    assert "btn.disabled = false" not in HELPER[HELPER.index("const r = await api"):]
+    assert "Обновите данные" in HELPER and "noAuthReplay: true" in HELPER
 
 
 def test_экран_не_заводит_своих_предохранителей():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
     # Сутки молчания, проверку оплаты и принадлежность заказа держит сервер.
     for forbidden in ("notify_dedup", "localStorage", "Date.now()"):
-        assert forbidden not in body, forbidden
+        assert forbidden not in _inbox_remind() + HELPER, forbidden
 
 
 def test_дверь_с_предохранителями_на_месте():

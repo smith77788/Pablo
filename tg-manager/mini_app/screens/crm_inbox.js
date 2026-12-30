@@ -994,31 +994,10 @@ async function inboxOptOut(pid, on) {
 // заказов: своих предохранителей экран не заводит.
 async function inboxRemindPayment(oid) {
   const id = Number(oid || 0), btn = _ibEl('ibPayRemind');
-  if (!id || !btn || btn.disabled || Number(btn.dataset.oid) !== id) return;
   const scope = _editorAuth(), epoch = _ibThreadEpoch, nav = STACK_REV;
-  const sameView = () => !!scope.token && scope === _editorAuth()
-    && _ibThreadIsCurrent(epoch) && btn.isConnected && btn === _ibEl('ibPayRemind');
-  const current = () => nav === STACK_REV && sameView();
-  if (!current()) return;
-  btn.disabled = true;
-  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему сам. Защита от повтора действует сутки.').catch(() => false)) {
-    if (sameView()) btn.disabled = false;
-    return;
-  }
-  if (!current()) { if (sameView()) btn.disabled = false; return; }
-  btn.textContent = '⏳ Отправка…';
-  try {
-    const r = await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
-      {method: 'POST', editorScope: scope, editorActive: current, noAuthReplay: true});
-    if (!current()) return;
-    if (r?.sent !== true) throw new Error('Результат не подтверждён');
-    btn.textContent = '✅ Отправка подтверждена';
-    toast(btn.textContent);
-  } catch (e) {
-    if (!current()) return;
-    btn.textContent = 'Обновите данные';
-    toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
-  }
+  return _spConfirmPaymentReminder(id, btn, scope, nav,
+    () => _ibThreadIsCurrent(epoch) && btn === _ibEl('ibPayRemind'),
+    'Напомнить покупателю об оплате счёта? Бот напишет ему сам.');
 }
 function _ibOrdersLine(o) {
   if (!o || !o.note) return '';

@@ -92,6 +92,8 @@ def test_кнопка_стоит_только_на_заказах_которые
         "те же условия, что у двери: иначе кнопка обещает отказ")
     assert "_spAwaitsPayment(o)" in js.replace("function _spAwaitsPayment(o)", "", 1)
     act = js[js.index("async function spOrdRemindPayment(oid, btn)"):]
-    assert "askConfirm(" in act[:500], "сообщение уходит человеку"
-    assert "Защита от повтора действует сутки" in act[:1200], (
+    assert "return _spConfirmPaymentReminder(" in act[:500]
+    helper = js[js.index("async function _spConfirmPaymentReminder("):]
+    assert helper.index("askConfirm(") < helper.index("api("), "сообщение уходит человеку"
+    assert "Защита от повтора действует сутки" in helper[:1200], (
         "правило названо до тапа, а не после")

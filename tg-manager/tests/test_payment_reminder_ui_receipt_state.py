@@ -21,8 +21,10 @@ def test_confirmation_and_unknown_receipt_behaviors():
     j = INBOX.index("// Кто это:", i)
     k = SALES.index("async function spOrdRemindPayment(")
     n = SALES.index("\n}", k) + 2
+    h = SALES.index("async function _spConfirmPaymentReminder(", n)
+    end = SALES.index("\n}", h) + 2
     _run_node(r"""const assert=require('node:assert/strict');
-let scope,epoch,btn,screen,approved,confirmCalls,posts,feedback,outcome;
+let scope,epoch,btn,screen,approved,confirmCalls,posts,feedback,outcome,delivery;
 let _ibThreadEpoch=1, STACK_REV=1;
 function _editorAuth(){return scope}
 function _ibThreadIsCurrent(ep){return ep===_ibThreadEpoch&&screen}
@@ -30,12 +32,12 @@ function _ibEl(){return screen?btn:null}
 function askConfirm(){confirmCalls++;return new Promise((r,j)=>approved={r,j})}
 function toast(x){feedback.push(x)}
 function errRu(e,fallback){return fallback||e.message}
-function api(path,opts){posts.push([path,opts]);assert.equal(opts.noAuthReplay,true);assert.equal(opts.editorScope,scope);assert(opts.editorActive());if(outcome==='unknown')return Promise.reject(Error('lost'));return Promise.resolve(outcome==='invalid'?{ok:true}:{ok:true,sent:true})}
+function api(path,opts){posts.push([path,opts]);assert.equal(opts.noAuthReplay,true);assert.equal(opts.editorScope,scope);assert(opts.editorActive());if(outcome==='pending')return new Promise((resolve,reject)=>delivery={resolve,reject});if(outcome==='unknown')return Promise.reject(Error('lost'));return Promise.resolve(outcome==='invalid'?{ok:true}:{ok:true,sent:true})}
 function fakeButton(){return {disabled:false,isConnected:true,dataset:{oid:901},textContent:'Напомнить',closest(){return screen?this:null}}}
-function reset(){scope={token:'synthetic'}; _ibThreadEpoch++;STACK_REV++;btn=fakeButton();screen=true;confirmCalls=0;posts=[];feedback=[];outcome='ok';approved=null}
+function reset(){scope={token:'synthetic'}; _ibThreadEpoch++;STACK_REV++;btn=fakeButton();screen=true;confirmCalls=0;posts=[];feedback=[];outcome='ok';approved=null;delivery=null}
 function esc(s){return String(s)}function dt(s){return '2026-12-30'}
 function _spAwaitsPayment(){return true}
-""" + INBOX[i:j] + SALES[k:n] + r"""
+""" + INBOX[i:j] + SALES[k:n] + SALES[h:end] + r"""
 (async()=>{
  for(const [name,run] of [['crm',()=>inboxRemindPayment(901)],['sales',()=>spOrdRemindPayment(901,btn)]]){
  reset();let p=run();assert(btn.disabled,name+' lock before confirmation');await run();assert.equal(confirmCalls,1);approved.r(false);await p;assert.equal(btn.disabled,false);assert.equal(posts.length,0);
@@ -47,6 +49,7 @@ function _spAwaitsPayment(){return true}
  reset();p=run();approved.j(Error('confirm unavailable'));await p;assert.equal(btn.disabled,false);assert.equal(posts.length,0);
  reset();outcome='unknown';p=run();approved.r(true);await p;assert.equal(posts.length,1);assert(btn.disabled);await run();assert.equal(posts.length,1);assert.match(btn.textContent,/Обновите данные/);
  reset();outcome='invalid';p=run();approved.r(true);await p;assert(btn.disabled);assert(!feedback.some(x=>x.includes('✅')));assert.match(btn.textContent,/Обновите данные/);
+ reset();outcome='pending';p=run();approved.r(true);await new Promise(r=>setImmediate(r));assert.equal(posts.length,1);assert(delivery);screen=false;STACK_REV++;screen=true;STACK_REV++;delivery.reject(Error('lost'));await p;assert(btn.disabled);assert.equal(btn.textContent,'Обновите данные',name+' returned after launch, refresh not retry');assert.equal(feedback.length,0);
  }
  const protectedMark=_ibOrdersLine({note:'счёт',waiting_order_id:901,reminded_at:'synthetic'});
  assert.match(protectedMark,/Защита от повтора/);
@@ -54,7 +57,7 @@ function _spAwaitsPayment(){return true}
  const unknown=_ibOrdersLine({note:'счёт',waiting_order_id:901,remind_unknown:true});
  assert.match(unknown,/Защита не проверена/);assert(!unknown.includes('inboxRemindPayment'));
  const clear=_ibOrdersLine({note:'счёт',waiting_order_id:901});assert.match(clear,/data-oid="901"/);assert.match(clear,/data-managed-disabled/);assert(clear.includes('inboxRemindPayment(901)'));
- console.log('21 scoped UI cases passed (18 handler cases + 3 rendering states)');
+ console.log('23 scoped UI cases passed (20 handler cases + 3 rendering states)');
 })().catch(e=>{console.error(e);process.exitCode=1})
 """)
 

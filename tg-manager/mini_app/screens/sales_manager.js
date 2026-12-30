@@ -2743,29 +2743,32 @@ function _spAwaitsPayment(o) {
 }
 
 async function spOrdRemindPayment(oid, btn) {
-  if (!btn || btn.disabled || Number(btn.dataset.oid) !== Number(oid)) return;
   const scope = _editorAuth(), nav = STACK_REV;
+  return _spConfirmPaymentReminder(Number(oid), btn, scope, nav,
+    () => !!btn.closest('#s-salesorders.screen.show'),
+    'Напомнить покупателю об оплате заказа №' + oid + '?');
+}
+
+// Общая граница подтверждения для списка счетов и переписки.
+async function _spConfirmPaymentReminder(id, btn, scope, nav, visible, question) {
+  if (!id || !btn || btn.disabled || Number(btn.dataset.oid) !== id) return;
   const sameView = () => !!scope.token && scope === _editorAuth()
-    && btn.isConnected && !!btn.closest('#s-salesorders.screen.show');
+    && btn.isConnected && Number(btn.dataset.oid) === id && visible();
   const current = () => nav === STACK_REV && sameView();
   if (!current()) return;
   btn.disabled = true;
-  if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '? Защита от повтора действует сутки.').catch(() => false)) {
-    if (sameView()) btn.disabled = false;
-    return;
-  }
-  if (!current()) { if (sameView()) btn.disabled = false; return; }
+  const confirmed = await askConfirm(question + ' Защита от повтора действует сутки.').catch(() => false);
+  if (!confirmed || !current()) { if (sameView()) btn.disabled = false; return; }
   btn.textContent = '⏳ Отправка…';
   try {
-    const r = await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
+    const r = await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
       {method: 'POST', editorScope: scope, editorActive: current, noAuthReplay: true});
-    if (!current()) return;
+    if (!current()) { if (sameView()) btn.textContent = 'Обновите данные'; return; }
     if (r?.sent !== true) throw new Error('Результат не подтверждён');
     btn.textContent = '✅ Отправка подтверждена';
     toast(btn.textContent);
   } catch (e) {
-    if (!current()) return;
-    btn.textContent = 'Обновите данные';
-    toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
+    if (sameView()) btn.textContent = 'Обновите данные';
+    if (current()) toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
   }
 }
