@@ -46,6 +46,8 @@ _HELP = {
     "infragram_service_restarts_total": "Авто-перезапуски зависших фоновых сервисов сторожем (снят повисший проход)",
     "infragram_event_loop_stalls_total": "Замирания цикла событий дольше порога (весь процесс не отвечал)",
     "infragram_operations_total": "Операции по типу и исходу",
+    # Локальное распознавание речи (services/local_stt.py): text, empty (тишина), fail.
+    "infragram_stt_total": "Распознавания голосовых локальной моделью по исходу (text, empty, fail)",
     # Канарейка массовых возможностей (services/mass_rollout.py).
     "infragram_invite_bulk_decisions_total": "Решения о пакетном инвайте на операцию: путь (bulk/single) и причина (kill, explicit, global, canary_owner, canary_pct, off)",
     "infragram_invite_bulk_batches_total": "Пакетные батчи инвайта по исходу (ok, fallback, peer_flood, flood_wait, fatal)",
