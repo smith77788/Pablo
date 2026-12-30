@@ -28,16 +28,17 @@ def no_providers(monkeypatch):
     return calls
 
 
-def test_inbox_asks_model_then_uses_rules(monkeypatch):
+def test_inbox_uses_rules_without_provider_attempts(monkeypatch):
     calls = no_providers(monkeypatch)
     messages = [{'direction': 'in', 'text': 'Сколько стоит? ' + SENTINEL}]
     intent = asyncio.run(ia.classify(messages, owner_id=12))
     draft = asyncio.run(ia.draft_reply(messages, owner_id=12, business=SENTINEL))
     summary = asyncio.run(ia.summarize(messages, owner_id=12))
-    assert calls, 'модель не спросили'
+    assert not calls, 'личная переписка ушла модели'
     assert intent['by'] == 'rules' and intent['intent'] == 'price'
     assert draft['by'] == 'rules' and draft['draft'] and SENTINEL not in draft['draft']
     assert summary['by'] == 'rules' and 'Сколько стоит?' in summary['summary']
+    assert draft['privacy_blocked'] is True and summary['privacy_blocked'] is True
 
 
 def test_next_step_stays_private_and_uses_rules(monkeypatch):
