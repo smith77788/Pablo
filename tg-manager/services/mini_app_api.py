@@ -73,6 +73,15 @@ from services import mini_app_admin
 from services import mini_app_broadcast
 from services import mini_app_stars
 from services import mini_app_protection
+from services import mini_app_autoreg_device
+from services import mini_app_behavior
+from services import mini_app_clusters
+from services import mini_app_second_touch
+from services import mini_app_checkup
+from services import mini_app_restrictions
+from services import mini_app_evening
+from services import mini_app_smm
+from services import mini_app_forgotten
 from services import mini_app_growth
 from services import mini_app_parser
 from services import mini_app_workspace
@@ -4978,6 +4987,52 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("ai_status uid=%d", uid)
             return _owner_reason.response(exc)
 
+    async def ai_autopilot_get(request: web.Request) -> web.Response:
+        """Состояние автопилота ассистента для владельца.
+
+        Тумблер жил ТОЛЬКО в чате бота (bot/handlers/ai_assistant.py), поэтому в
+        мини-аппе — главном интерфейсе — нельзя было ни увидеть, выполняет ли
+        ассистент действия без переспроса, ни выключить это. Читаем через
+        ai_autopilot.state: она НЕ глушит сбой, поэтому экран получает честную
+        ошибку вместо «выключено», которое владелец принял бы за факт."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            from services import ai_autopilot as _ap
+            return _json_resp({"on": bool(await _ap.state(pool, int(uid))), "known": True})
+        except Exception as exc:
+            log.warning("ai_autopilot_get uid=%d: %s", uid, exc, exc_info=True)
+            return _owner_reason.response(exc)
+
+    async def ai_autopilot_set(request: web.Request) -> web.Response:
+        """Включить/выключить автопилот ассистента. body: {on: bool}.
+
+        Возвращаем ФАКТИЧЕСКОЕ состояние из services.ai_autopilot.set_enabled:
+        при сбое записи оно перечитывается из базы, поэтому тумблер в мини-аппе
+        не покажет включение, которого не произошло."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        want = body.get("on")
+        if not isinstance(want, bool):
+            return _err("Укажите on: true или false", 400)
+        try:
+            from services import ai_autopilot as _ap
+            now_on = await _ap.set_enabled(pool, int(uid), want)
+            if bool(now_on) != want:
+                return _err(
+                    "Не удалось сохранить: автопилот остался "
+                    + ("включённым" if now_on else "выключенным"), 503)
+            return _json_resp({"on": bool(now_on), "known": True})
+        except Exception as exc:
+            log.exception("ai_autopilot_set uid=%d on=%s", uid, want)
+            return _owner_reason.response(exc)
+
     async def ai_test(request: web.Request) -> web.Response:
         """Live-проверка AI провайдеров для владельца (реюз ping_providers).
         Показывает, отвечает ли каждый провайдер и за сколько мс."""
@@ -7332,6 +7387,53 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("node_create uid=%d", uid)
             return _owner_reason.response(exc)
 
+    async def node_active(request: web.Request) -> web.Response:
+        """Выключить рабочее пространство узла или включить снова.
+
+        В мини-аппе у ноды была одна кнопка — 🗑, удаляющая запись насовсем.
+        Обратимое выключение (`nodes_engine.deactivate_workspace`, is_active)
+        умел только бот, хотя экран этот флаг уже РИСУЕТ кружком 🟢/⚫ и
+        считает «активных». Замыслы 3, 8 и 10 docs/INTENT.md.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            node_id = int(request.match_info["node_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор узла", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        active = bool(body.get("active", False))
+        try:
+            if active:
+                changed = await pool.fetchval(
+                    "UPDATE bm_telegram_nodes SET is_active=TRUE "
+                    "WHERE id=$1 AND owner_id=$2 RETURNING id", node_id, uid)
+                done = changed is not None
+            else:
+                from services import nodes_engine as _ne
+                done = await _ne.deactivate_workspace(pool, node_id, uid)
+            if not done:
+                return _err("Узел не найден", 404)
+            fresh = await pool.fetchval(
+                "SELECT is_active FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2",
+                node_id, uid)
+            if bool(fresh) is not active:
+                return _err("База не подтвердила новое состояние узла", 503)
+            return _json_resp({
+                "ok": True, "is_active": active,
+                "message": "Узел снова работает." if active else
+                           "Узел выключен. Топики и переписка остались на месте.",
+            })
+        except Exception as exc:
+            log.exception("node_active uid=%d node=%d", uid, node_id)
+            return _owner_reason.response(exc)
+
     async def node_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -7341,9 +7443,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор узла", 400)
         try:
-            await pool.execute(
-                "DELETE FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2", node_id, uid
+            # Было `execute` без проверки: чужой или несуществующий узел
+            # получал бодрое {"ok": true}, и экран сообщал об удалении того,
+            # чего не удалял. Удаление подтверждает RETURNING.
+            gone = await pool.fetchval(
+                "DELETE FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2 "
+                "RETURNING id", node_id, uid
             )
+            if gone is None:
+                return _err("Узел не найден", 404)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("node_delete uid=%d node=%d", uid, node_id)
@@ -12280,6 +12388,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # SEO
     app.router.add_get("/api/miniapp/ai/status", ai_status)
     app.router.add_post("/api/miniapp/ai/test", ai_test)
+    app.router.add_get("/api/miniapp/ai/autopilot", ai_autopilot_get)
+    app.router.add_post("/api/miniapp/ai/autopilot", ai_autopilot_set)
     # Bot Factory
     app.router.add_get("/api/miniapp/bot_factory", bot_factory_status)
     # Persona Hub
@@ -12315,7 +12425,52 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/nodes", nodes_list)
     app.router.add_post("/api/miniapp/node", node_create)
     app.router.add_delete("/api/miniapp/node/{node_id}", node_delete)
+    app.router.add_post("/api/miniapp/node/{node_id}/active", node_active)
+    async def node_thread_state(request: web.Request) -> web.Response:
+        """Закрыть отработавшую ветку узла или открыть её снова.
+
+        Список веток в мини-аппе был только для чтения: номер видно, перейти
+        в переписку можно, а закрыть — нечем; это умел лишь бот.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            thread_id = int(request.match_info["thread_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор ветки", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        closed = bool(body.get("closed", True))
+        import aiohttp as _http_lib
+
+        from services import nodes_engine as _ne
+        try:
+            async with asyncio.timeout(30), _http_lib.ClientSession() as http:
+                out = await _ne.set_thread_state(pool, http, thread_id, uid, closed)
+        except asyncio.TimeoutError:
+            return _json_resp({"ok": False,
+                               "reason": "Telegram не ответил вовремя"})
+        except Exception as exc:
+            log.exception("node_thread_state uid=%d thread=%d", uid, thread_id)
+            return _owner_reason.response(exc)
+        if not out.get("found"):
+            return _err(out.get("reason") or "Ветка не найдена", 404)
+        if not out.get("ok"):
+            # Телеграм отказал — это причина словами, а не выдуманный успех.
+            return _json_resp({"ok": False, "reason": out.get("reason") or ""})
+        return _json_resp({
+            "ok": True, "status": out.get("status"),
+            "message": out.get("reason") or ("Ветка закрыта." if closed
+                                             else "Ветка снова открыта."),
+        })
+
     app.router.add_get("/api/miniapp/node/{node_id}/threads", node_threads)
+    app.router.add_post("/api/miniapp/node/thread/{thread_id}/state", node_thread_state)
     # Ноды-комьюнити: mini-Discord для аудитории — вынесено в свой модуль.
     mini_app_community.setup_routes(app, pool)
     mini_app_funnels.setup_routes(app, pool)
@@ -12325,6 +12480,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_protection.setup_routes(app, pool)
     from services import mini_app_mailboxes
     mini_app_mailboxes.setup_routes(app, pool)
+    mini_app_autoreg_device.setup_routes(app, pool)
+    mini_app_behavior.setup_routes(app, pool)
+    mini_app_clusters.setup_routes(app, pool)
+    mini_app_second_touch.setup_routes(app, pool)
+    mini_app_checkup.setup_routes(app, pool)
+    mini_app_restrictions.setup_routes(app, pool)
+    mini_app_evening.setup_routes(app, pool)
+    mini_app_smm.setup_routes(app, pool)
+    mini_app_forgotten.setup_routes(app, pool)
     mini_app_growth.setup_routes(app, pool)
     mini_app_parser.setup_routes(app, pool)
     mini_app_workspace.setup_routes(app, pool)

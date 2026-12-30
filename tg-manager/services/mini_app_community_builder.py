@@ -633,7 +633,53 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         o = await ex.order_history(pool, cid, _int(request.match_info.get("oid"), 0) or 0)
-        return _json_resp({"order": o}) if o else _err("Заказ не найден", 404)
+        if not o:
+            return _err("Заказ не найден", 404)
+        # Право на отзыв считает БИРЖА, а не экран: иначе кнопка «Оценить»
+        # появлялась бы там, где запись её отвергнет (чужая сделка, незакрытый
+        # заказ, истёкшее окно), и владелец узнавал бы об этом по нажатию.
+        o["review_state"] = ex.review_state(o, o.get("reviews") or [], uid)
+        return _json_resp({"order": o})
+
+    async def cb_order_review(request: web.Request) -> web.Response:
+        """Оценить вторую сторону по завершённому заказу — из мини-аппа.
+
+        Звёзды и текст умел только бот (кнопки под сообщением о завершении
+        заказа и `/review` в группе). Владелец, который ведёт биржу в
+        мини-аппе, видел чужие отзывы и мог их прятать, а поставить свой по
+        собственной сделке было негде: он уходил в бота. Запись — та же
+        `community_exchange.add_review`, второго правила о сроке и о
+        «звёзды один раз» здесь нет.
+        """
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        oid = _int(request.match_info.get("oid"), 0) or 0
+        order = await ex.order_history(pool, cid, oid)
+        if not order:
+            return _err("Заказ не найден", 404)
+        data = await _body(request)
+        stars = _int(data.get("stars"), 0) or None
+        body = str(data.get("body") or "").strip()
+        state = ex.review_state(order, order.get("reviews") or [], uid)
+        if stars is not None and not state["can_stars"]:
+            return _err(state["reason"] or "Оценку поставить нельзя", 409)
+        if stars is None and not state["can_body"]:
+            return _err(state["reason"] or "Сначала поставьте оценку", 409)
+        if stars is None and not body:
+            return _err("Напишите текст отзыва", 400)
+        try:
+            await ex.add_review(pool, oid, author_tg=uid, stars=stars, body=body)
+        except ValueError as e:
+            return _err(str(e), 409)
+        fresh = await ex.order_history(pool, cid, oid)
+        if not fresh:
+            return _err("Заказ не найден", 404)
+        fresh["review_state"] = ex.review_state(fresh, fresh.get("reviews") or [], uid)
+        if not fresh["review_state"]["stars"] and stars is not None:
+            # Перечитали и отзыва нет — не говорим «сохранено».
+            return _err("Отзыв не сохранился, попробуйте ещё раз", 503)
+        return _json_resp({"ok": True, "order": fresh})
 
     async def cb_order_resolve(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1555,6 +1601,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/cb/community/{cid}/exchange", cb_exchange)
     app.router.add_get("/api/miniapp/cb/community/{cid}/order/{oid}", cb_order_get)
     app.router.add_post("/api/miniapp/cb/community/{cid}/order/{oid}/resolve", cb_order_resolve)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/order/{oid}/review", cb_order_review)
     app.router.add_post("/api/miniapp/cb/community/{cid}/review/{rid}/hide", cb_review_hide)
     app.router.add_get("/api/miniapp/cb/community/{cid}/trust/{tg}", cb_trust)
     app.router.add_post("/api/miniapp/cb/community/{cid}/trust/{tg}/verify", cb_trust_verify)

@@ -458,7 +458,12 @@ function openAudienceHub(tab) { modTab('audience', tab || 'segments'); }
 
 function openShieldHub(tab) { modTab('shield', tab || 'accounts'); }
 
-function openBotNet(tab) { modTab('botnet', tab || 'bots'); }
+function openBotNet(tab) {
+  modTab('botnet', tab || 'bots');
+  // Через `window`, а не голой ссылкой: иначе блок кластеров осядет в
+  // странице первого открытия (tests/test_miniapp_lazy.py).
+  try { window['clLoad'] && window['clLoad'](); } catch(_) {}
+}
 
 // ── Обслуживание флота «всё разом» ──────────────────────────────
 // Единый проход по ботам+аккаунтам+каналам параллельно (ручка fleet/sweep).

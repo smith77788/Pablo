@@ -861,6 +861,30 @@ async function loadNodeThreads(nodeId, nodeName) {
   }
 }
 
+// Закрыть отработавшую ветку узла. Список был только для чтения: номер видно,
+// перейти в переписку можно, а закрыть — нечем, это умел лишь бот.
+function ntStateBtn(t) {
+  const open = t.status === 'open';
+  return '<button class="icon-btn sm" aria-label="' + (open ? 'Закрыть ветку' : 'Открыть ветку')
+    + '" title="' + (open ? 'Закрыть ветку' : 'Открыть ветку')
+    + '" onclick="event.stopPropagation();ntSetState(' + Number(t.id) + ','
+    + (open ? 'true' : 'false') + ')">' + (open ? '🔒' : '🔓') + '</button>';
+}
+
+async function ntSetState(threadId, closed) {
+  if (closed && !await askConfirm('Закрыть ветку? Тема в супергруппе закроется, переписка '
+      + 'останется. Открыть обратно можно здесь же.')) return;
+  try {
+    const r = await api('/api/miniapp/node/thread/' + Number(threadId) + '/state',
+      {method:'POST', body: JSON.stringify({closed: !!closed})});
+    if (!r.ok) { toast('⚠️ ' + (r.reason || 'Telegram не подтвердил действие')); return; }
+    toast(r.message || 'Готово');
+    const row = NT_ROWS.find(x => Number(x.id) === Number(threadId));
+    if (row) row.status = r.status || (closed ? 'archived' : 'open');
+    ntRender();
+  } catch(e) { toast('❗ ' + errRu(e, 'Не удалось изменить ветку')); }
+}
+
 function ntSetFilter(f) { NT_FILTER = f; ntRender(); }
 
 function ntRender() {
@@ -886,7 +910,7 @@ function ntRender() {
             · ${t.tg_link?'открыть ветку':'без ветки'}</div>
         </div>
         <div class="row-right" style="display:flex;gap:6px;align-items:center">
-          ${card}<span style="color:var(--hint);font-size:var(--fs-sm)">#${t.tg_thread_id||''}</span>
+          ${card}${ntStateBtn(t)}<span style="color:var(--hint);font-size:var(--fs-sm)">#${t.tg_thread_id||''}</span>
         </div>
       </div>`;
   }).join('') : empty('📋', NT_FILTER==='open'?'Открытых топиков нет':'Закрытых топиков нет',

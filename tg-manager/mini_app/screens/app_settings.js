@@ -458,6 +458,7 @@ async function openSettings() {
   try { renderFormMemoryStatus(); } catch(_) {}
   try { renderThemeRow(); } catch(_) {}
   try { loadAiAdmin(); } catch(_) {}
+  try { loadAiAutopilot(); } catch(_) {}
   try { ntEntryRow(); } catch(_) {}
   document.getElementById('m-settings-val').textContent = '⚙️';
   try {
@@ -1460,6 +1461,82 @@ async function submitAdminBroadcast() {
 // ИИ всё равно молчал до конца паузы. Решение владельца: всё сначала в
 // мини-аппе. Блок вставляется в «Настройки» перед «Безопасностью» и виден
 // только администратору (сервер проверяет права сам: /api/miniapp/admin/ai).
+// ── Автопилот ассистента (настройка владельца) ─────────────────────────────
+// Жил только в чате бота: в мини-аппе нельзя было ни увидеть, выполняет ли
+// ассистент действия без переспроса, ни выключить это. Секция монтируется
+// динамически — index.html не растёт.
+function _apilotMount() {
+  let box = document.getElementById('set-ai-autopilot');
+  if (box) return box;
+  const scr = document.getElementById('s-settings');
+  if (!scr) return null;
+  const anchor = [...scr.querySelectorAll('.sec')].find(s => /Безопасность/.test(s.textContent || ''));
+  box = document.createElement('div');
+  box.id = 'set-ai-autopilot';
+  if (anchor) anchor.parentNode.insertBefore(box, anchor); else scr.appendChild(box);
+  return box;
+}
+
+function _apilotSec() { return '<div class="sec" style="margin-top:16px">🤖 Автопилот ассистента</div>'; }
+
+function _apilotRow(on) {
+  // Подпись говорит, что именно меняет тумблер: снимается ровно шаг
+  // подтверждения в чате, защиты исполнителей остаются.
+  const sub = on
+    ? 'Ассистент выполняет действия сразу, не переспрашивая. Канарейка, лимиты и карантин аккаунтов работают как обычно.'
+    : 'Ассистент спрашивает подтверждение перед каждым действием.';
+  return _apilotSec()
+    + '<div class="card" style="padding:14px 16px">'
+    + '<div class="li" style="cursor:default;padding:0">'
+    + '<div class="ava ' + (on ? 'ava-blue' : 'ava-teal') + '">' + (on ? '🔵' : '⚪️') + '</div>'
+    + '<div class="li-body"><div class="li-name">' + (on ? 'Включён' : 'Выключен') + '</div>'
+    + '<div class="li-sub">' + esc(sub) + '</div></div>'
+    + '<div class="li-right"><div class="toggle ' + (on ? 'on' : 'off') + '" id="set-apilot-tgl" '
+    + 'role="button" tabindex="0" aria-label="Автопилот ассистента" '
+    + 'onclick="toggleAiAutopilot(this)"></div></div>'
+    + '</div></div>';
+}
+
+async function loadAiAutopilot() {
+  const box = _apilotMount();
+  if (!box) return;
+  box.innerHTML = _apilotSec()
+    + '<div class="card" style="padding:14px 16px;color:var(--hint)">Загружаю…</div>';
+  try {
+    const d = await api('/api/miniapp/ai/autopilot');
+    box.innerHTML = _apilotRow(!!(d && d.on));
+  } catch (e) {
+    // «Выключен» вместо «не прочитали» — ложь про настройку владельца.
+    box.innerHTML = _apilotSec()
+      + '<div class="card" style="padding:14px 16px">'
+      + '<div style="color:var(--orange)">⚠️ Не удалось прочитать: ' + esc(errRu(e, 'ответ не пришёл')) + '</div>'
+      + '<button class="btn btn-s" style="margin-top:8px" onclick="loadAiAutopilot()">↺ Повторить</button>'
+      + '</div>';
+  }
+}
+
+async function toggleAiAutopilot(el) {
+  if (!el || el.dataset.busy) return;
+  const want = !el.classList.contains('on');
+  if (want && !await askConfirm('Включить автопилот ассистента?\n\n'
+      + 'Ассистент начнёт выполнять действия сразу, без подтверждения в чате. '
+      + 'Это массовые операции по живым аккаунтам — защиты исполнителей '
+      + '(канарейка, лимиты, карантин) остаются, но спрашивать он перестанет.')) return;
+  el.dataset.busy = '1';
+  try {
+    const d = await api('/api/miniapp/ai/autopilot',
+      {method:'POST', body: JSON.stringify({on: want})});
+    const now = !!(d && d.on);
+    const box = document.getElementById('set-ai-autopilot');
+    if (box) box.innerHTML = _apilotRow(now);
+    toast(now ? '🔵 Автопилот включён' : '⚪️ Автопилот выключен');
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не удалось сохранить'));
+    // Тумблер остаётся в состоянии, которое реально лежит в базе.
+    loadAiAutopilot();
+  } finally { if (el) delete el.dataset.busy; }
+}
+
 function _aiaMount() {
   let box = document.getElementById('set-ai-admin');
   if (box) return box;

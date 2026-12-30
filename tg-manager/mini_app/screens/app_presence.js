@@ -1030,29 +1030,55 @@ async function ecoSnoozeSet(hours) {
 
 // Отрисовка списка экосистем: читает глобалы, поэтому догрузка не
 // перезапрашивает первую страницу и не схлопывает уже показанное.
+// Срез по состоянию: архивные сети приходят вместе с живыми и терялись среди
+// них — пометка была, а отобрать одни архивные нечем.
+function ecoFilterSet(v) { window._ECOF = v; openEcosystemsRender(); }
+
+function ecoFilterHtml() {
+  const cur = window._ECOF || 'all';
+  const chip = (v, label) => '<div class="chip' + (cur === v ? ' on' : '')
+    + '" role="button" tabindex="0" onclick="ecoFilterSet(' + JSON.stringify(v) + ')">'
+    + label + '</div>';
+  const arch = ECO_ROWS.filter(ecoArch).length;
+  return '<div class="filter-chips">' + chip('all', 'Все · ' + ECO_ROWS.length)
+    + chip('active', 'Активные · ' + (ECO_ROWS.length - arch))
+    + chip('archived', 'В архиве · ' + arch) + '</div>';
+}
+
 function openEcosystemsRender() {
+  const _f = window._ECOF || 'all';
+  const _rows = _f === 'all' ? ECO_ROWS
+    : ECO_ROWS.filter(r => ecoArch(r) === (_f === 'archived'));
   if (!ECO_ROWS.length) {
     txt('ecoList', empty('🌐','Экосистем нет','Объедините активы в управляемую сеть',{label:'➕ Создать экосистему',fn:'openEcosystemModal()'}));
     const _el = document.getElementById('m-eco-val');
     if (_el) _el.textContent = '0 экосистем';
     return;
   }
-  txt('ecoList', ECO_ROWS.map(r => `
+  if (!_rows.length) {
+    txt('ecoList', ecoFilterHtml() + empty('🗄', _f === 'archived'
+      ? 'Архивных экосистем нет' : 'Активных экосистем нет',
+      'Архив — это не удаление: убранная сеть ждёт вместе со своими объектами',
+      {label: 'Показать все', fn: "ecoFilterSet('all')"}));
+    return;
+  }
+  txt('ecoList', ecoFilterHtml() + _rows.map(r => `
       <div class="row tap" onclick="openEcoDetail(${r.id},'${escJs(r.name)}')">
         <div class="row-ico" style="background:var(--bg-green-16)">${[...(ECO_TYPES[r.ecosystem_type]||'🌐')][0]}</div>
         <div class="row-body">
-          <div class="row-name">${esc(r.name)}</div>
+          <div class="row-name">${esc(r.name)}${ecoArch(r)?' <span class="badge b-gy">в архиве</span>':''}</div>
           <div class="row-val">${ECO_TYPES[r.ecosystem_type]||r.ecosystem_type||'—'} · ${RISK_LABEL[r.risk_level]||r.risk_level||'—'}</div>
           <div class="row-val">Участников: ${r.member_count||0} · Здоровье: ${((r.health_score||1)*100).toFixed(0)}%</div>
           ${r.region?`<div class="row-val" style="color:var(--hint)">📍 ${esc(r.region)}</div>`:''}
         </div>
         <div class="row-right" style="display:flex;gap:6px;align-items:center">
+          ${ecoArchBtn(r)}
           <button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);color:var(--red)" onclick="event.stopPropagation();deleteEcosystem(${r.id},this)" aria-label="Удалить">✕</button>
           <span class="chev">›</span>
         </div>
       </div>
     `).join('')
-      + UI.more({shown: ECO_ROWS.length, total: ECO_PAGE ? ECO_PAGE.total : null,
+      + UI.more({shown: _rows.length, total: _f === 'all' && ECO_PAGE ? ECO_PAGE.total : null,
                  maybeMore: !!(ECO_PAGE && ECO_PAGE.has_more), fn: 'ecoMore',
                  allLabel: 'Показаны все экосистемы'}));
   const _ecoTotal = ECO_PAGE && ECO_PAGE.total != null ? ECO_PAGE.total : ECO_ROWS.length;
@@ -1063,6 +1089,33 @@ function openEcosystemsRender() {
 // Догрузка экосистем. Кнопка UI.more звала ecoMore, а функции не было:
 // нажатие бросало ReferenceError и не делало НИЧЕГО — то есть «Загрузить ещё»
 // был нарисованной кнопкой. Поймал сторож кнопок без функции.
+// Архив экосистемы. На экране была ровно одна дверь на выход — крестик,
+// который стирает сеть вместе со связями насовсем; обратимое «в архив»
+// умел только бот. Статус база отдавала и раньше, но его никто не показывал:
+// архивная сеть выглядела как живая.
+function ecoArch(r) { return String((r && r.status) || '') === 'archived'; }
+
+function ecoArchBtn(r) {
+  const on = ecoArch(r);
+  return '<button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm)"'
+    + ' aria-label="' + (on ? 'Вернуть из архива' : 'В архив') + '"'
+    + ' onclick="event.stopPropagation();ecoArchSet(' + Number(r.id) + ','
+    + (on ? 'false' : 'true') + ')">' + (on ? '↩︎' : '🗄') + '</button>';
+}
+
+async function ecoArchSet(id, archived) {
+  if (archived && !await askConfirm('Убрать экосистему в архив? Активы останутся на месте, '
+      + 'связи сохранятся. Вернуть сеть можно в любой момент — это не удаление.')) return;
+  try {
+    const r = await api('/api/miniapp/ecosystem/' + Number(id) + '/archive',
+      {method:'POST', body: JSON.stringify({archived: !!archived})});
+    toast(r.message || 'Готово');
+    const row = ECO_ROWS.find(x => Number(x.id) === Number(id));
+    if (row) row.status = r.status || (archived ? 'archived' : 'active');
+    openEcosystemsRender();
+  } catch(e) { toast('❗ ' + errRu(e, 'Не удалось изменить состояние экосистемы')); }
+}
+
 async function ecoMore() {
   try {
     const d = await api('/api/miniapp/ecosystems?limit=30&offset=' + ECO_ROWS.length);

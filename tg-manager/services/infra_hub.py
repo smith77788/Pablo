@@ -290,6 +290,8 @@ ACTION_RU: dict[str, str] = {
     "bot_restore": "Бот возвращён в работу",
     "channels_bulk_delete": "Массовое удаление каналов",
     "ecosystem_delete": "Удалена экосистема",
+    "ecosystem_archive": "Экосистема убрана в архив",
+    "ecosystem_restore": "Экосистема возвращена из архива",
     "ecosystem_foreign_link_refused": "Отказ: чужая ссылка в экосистеме",
     "ecosystem_foreign_object_refused": "Отказ: чужой объект в экосистеме",
     "fleet_sweep_cleanup": "Уборка флота",

@@ -2750,11 +2750,68 @@ def setup_routes(app: web.Application, pool) -> None:
             overdue = await get_crm_overdue(pool, uid, limit=_OVERDUE_CAP)
             overdue_total = (len(overdue) if len(overdue) < _OVERDUE_CAP
                              else await count_crm_overdue(pool, uid))
+            # Напоминания по простым сделкам приходили в Telegram с кнопками,
+            # а на этом экране их не было вовсе: владелец, который ведёт
+            # сделки, видел «Напоминаний нет». Сбой чтения сделок не отнимает
+            # список по контактам — он отдаётся с честным deals_failed.
+            deals, deals_failed = [], False
+            try:
+                from services import crm_reminder_actions as _ra
+                deals = await _ra.deals_due(pool, uid)
+            except Exception:
+                deals_failed = True
+                log.warning("uch_reminders: напоминания по сделкам не прочитаны",
+                            exc_info=True)
             return _json_resp({'upcoming': upcoming, 'overdue': overdue,
-                               'overdue_total': overdue_total})
+                               'overdue_total': overdue_total,
+                               'deals': deals, 'deals_failed': deals_failed})
         except Exception as exc:
             log.exception("uch_reminders")
             return _owner_reason.response(exc)
+
+    async def uch_deal_reminder(request: web.Request) -> web.Response:
+        """Перенести или снять напоминание по сделке. body: {days} | {clear}.
+
+        Ходим теми же функциями, что и кнопки под сообщением в боте
+        (services/crm_reminder_actions): владелец проверяется запросом,
+        перенос считается от ТЕКУЩЕГО момента, а не от прошедшего срока.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            did = int(request.match_info["did"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Сделка не найдена", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        from services import crm_reminder_actions as _ra
+        if body.get("clear") is True:
+            try:
+                ok = await _ra.clear(pool, uid, "d", did)
+            except Exception as exc:
+                log.exception("uch_deal_reminder clear uid=%s id=%s", uid, did)
+                return _owner_reason.response(exc)
+            if not ok:
+                return _err("Напоминание уже снято или перенесено", 404)
+            return _json_resp({"cleared": True})
+        days = body.get("days")
+        if not isinstance(days, int) or isinstance(days, bool) \
+                or not 1 <= days <= _ra.MAX_DEFER_DAYS:
+            return _err(
+                f"Перенести можно на 1–{_ra.MAX_DEFER_DAYS} дней", 400)
+        try:
+            due = await _ra.snooze(pool, uid, "d", did, days)
+        except Exception as exc:
+            log.exception("uch_deal_reminder snooze uid=%s id=%s", uid, did)
+            return _owner_reason.response(exc)
+        if due is None:
+            return _err("Напоминание уже снято или перенесено", 404)
+        return _json_resp({"next_reminder_at": due.isoformat()})
 
     async def uch_graph_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2972,6 +3029,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/bulk/importance", uch_bulk_importance)
     app.router.add_post("/api/miniapp/uch/bulk/rating", uch_bulk_rating)
     app.router.add_get("/api/miniapp/uch/reminders", uch_reminders)
+    app.router.add_post("/api/miniapp/uch/deal/{did}/reminder", uch_deal_reminder)
     app.router.add_get("/api/miniapp/uch/graph/stats", uch_graph_stats)
     app.router.add_get("/api/miniapp/uch/graph/pairs", uch_graph_pairs)
     app.router.add_post("/api/miniapp/uch/graph/compute", uch_graph_compute)

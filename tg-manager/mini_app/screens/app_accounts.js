@@ -1393,8 +1393,18 @@ function buildAccDetail(d) {
     </div>`;
   }
 
+  // Возможности никто не оценивал, пока это умел только бот: у всего флота
+  // стояло «Не проверено», и обновить его из мини-аппа было нечем. Кнопка и
+  // дата оценки строятся здесь же.
+  const capsNote = caps.last_discovery
+    ? 'Базовая оценка по статусу и доверию, обновлена ' + ago(caps.last_discovery)
+    : 'Возможности ещё не оценивались.';
   const capsHtml = `
     <div class="sec" style="margin-top:8px">Возможности</div>
+    <div style="padding:0 16px 6px;font-size:var(--fs-sm);color:var(--hint)">
+      ${esc(capsNote)}
+      <button class="mini-btn" style="margin-left:6px" onclick="accCapsDiscover()">🔄 Оценить</button>
+    </div>
     <div class="cap-grid">
       ${cap('💬','Личные сообщения', caps.can_dm, '')}
       ${cap('👥','Инвайт в группы', caps.can_invite, '')}
@@ -1720,4 +1730,15 @@ async function openAccountDialogs(accId) {
       </div>`;
     }).join(''));
   } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
+}
+
+// Базовая переоценка возможностей флота. Точную проверку это не подменяет и
+// так и говорит.
+async function accCapsDiscover() {
+  try {
+    const r = await api('/api/miniapp/accounts/capabilities/discover', {method:'POST'});
+    toast(r.message || 'Готово');
+    const cur = window._accDetail;
+    if (cur && cur.id) openAccount(cur.id);
+  } catch(e) { toast('❗ ' + errRu(e, 'Не удалось оценить возможности')); }
 }

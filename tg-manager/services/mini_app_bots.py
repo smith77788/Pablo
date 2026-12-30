@@ -1772,15 +1772,22 @@ def setup_routes(app: web.Application, pool) -> None:
             bot_id = int(request.match_info["bot_id"])
             body = await request.json()
             role = str(body.get("role", "general")).strip()
-            cluster = str(body.get("cluster", "default")).strip()[:64]
+            raw_cluster = body.get("cluster")
         except Exception:
             return _err("Неверный запрос", 400)
         valid_roles = ("entry", "conversion", "retention", "general")
         if role not in valid_roles:
             return _err("Роль бота: вход, конверсия, удержание или общая", 400)
+        # Кластер МЕНЯЕТСЯ ТОЛЬКО когда его прислали. Раньше отсутствующий
+        # кластер подставлялся значением по умолчанию, а экран сети шлёт одну
+        # роль — и смена роли молча сбрасывала группу бота: он выпадал из
+        # сетевых рассылок своего кластера, и нигде об этом не говорилось.
+        cluster = (str(raw_cluster).strip()[:64]
+                   if isinstance(raw_cluster, str) and raw_cluster.strip() else None)
         try:
             res = await pool.execute(
-                "UPDATE managed_bots SET bot_role=$1, cluster=$2 WHERE bot_id=$3 AND added_by=$4 AND deleted_at IS NULL",
+                "UPDATE managed_bots SET bot_role=$1, cluster=COALESCE($2, cluster) "
+                "WHERE bot_id=$3 AND added_by=$4 AND deleted_at IS NULL",
                 role, cluster, bot_id, uid,
             )
             if res == "UPDATE 0":
@@ -2226,6 +2233,79 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("create_funnel bot=%d uid=%d", bot_id, uid)
             return _owner_reason.response(exc, fallback="Не удалось создать воронку")
+
+    async def bot_audience_scan(request: web.Request) -> web.Response:
+        """Собрать аудиторию бота из необработанных обновлений Telegram.
+
+        Это умел только бот (меню «Аудитория» → «Сканировать»). В мини-аппе —
+        ГЛАВНОМ интерфейсе (docs/INTENT.md, замысел 3) — экран аудитории
+        только ПОКАЗЫВАЛ базу: пополнить её тем, кто уже написал боту, было
+        нечем (замыслы 8 и 9).
+
+        Оффсет НЕ двигаем, как и в боте: сбор аудитории читает обновления, не
+        подтверждая их. Иначе разобранные сообщения пропали бы для
+        автоответчика — подписчик написал бы боту, попал в базу и не получил
+        ни авто-ответа, ни воронки, ни ответа оператора.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        from database import db as _db
+        try:
+            row = await _db.get_bot(pool, bot_id, uid)
+        except Exception as exc:
+            log.exception("bot_audience_scan uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc)
+        if not row:
+            return _err("Бот не найден", 404)
+        from services.token_vault import decrypt_token as _dt
+        try:
+            token = _dt(row["token"])
+        except Exception:
+            log.warning("bot_audience_scan: токен бота %s не расшифрован", bot_id)
+            token = ""
+        if not token:
+            return _err("Токен бота недоступен — переподключите бота", 409)
+        from services import bot_api as _api
+        try:
+            start_offset = await _db.get_update_offset(pool, bot_id)
+            async with asyncio.timeout(60), aiohttp.ClientSession() as http:
+                users, last_id = await _api.scan_all_users(
+                    http, token, start_offset=start_offset)
+        except _api.UpdatesUnavailable as exc:
+            # Телеграм не отдаёт обновления, пока у бота стоит вебхук. Это не
+            # сбой сервера: текст самого исключения — готовое объяснение
+            # владельцу, и экран показывает его как причину, а не как падение.
+            reason = str(exc).strip() or ("Telegram не отдаёт обновления этому боту. "
+                                          "Снимите вебхук и попробуйте снова.")
+            return _json_resp({"scanned": False, "reason": reason})
+        except asyncio.TimeoutError:
+            return _json_resp({"scanned": False,
+                               "reason": "Telegram не ответил вовремя. "
+                                         "Попробуйте ещё раз через минуту."})
+        except Exception as exc:
+            log.exception("bot_audience_scan uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc)
+        try:
+            # Сколько людей ДОБАВИЛОСЬ — это разница в базе до и после.
+            # Сам upsert возвращает число затронутых строк: при повторном
+            # сборе того же хвоста getUpdates он вернул бы столько же, и
+            # экран соврал бы владельцу «+N новых», хотя не пришёл никто.
+            before = await _db.get_audience_count(pool, bot_id)
+            if users:
+                await _db.upsert_users(pool, bot_id, users)
+            total = await _db.get_audience_count(pool, bot_id)
+        except Exception as exc:
+            log.exception("bot_audience_scan persist uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc)
+        return _json_resp({"scanned": True, "seen": len(users or ()),
+                           "added": max(0, int(total or 0) - int(before or 0)),
+                           "total": int(total or 0),
+                           "last_update_id": last_id, "reason": ""})
 
     async def bot_audience(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2748,6 +2828,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/bot/{bot_id}/toggle", toggle_bot)
     app.router.add_post("/api/miniapp/bot/{bot_id}/funnel", create_funnel)
     app.router.add_get("/api/miniapp/bot/{bot_id}/audience", bot_audience)
+    app.router.add_post("/api/miniapp/bot/{bot_id}/audience/scan", bot_audience_scan)
     app.router.add_get("/api/miniapp/bot/{bot_id}/schedules", bot_schedules)
     app.router.add_post("/api/miniapp/bot/{bot_id}/schedule", create_schedule)
     app.router.add_get("/api/miniapp/bot/{bot_id}/deeplinks", bot_deeplinks)

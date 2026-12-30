@@ -1666,9 +1666,128 @@ async function runAbFollowup(batch){
 }
 
 // ── SEO объекта: анализ находимости (чистые эвристики, без сети) ───
+let SEO_ENT = null;        // выбранный объект владельца: {entity_type, entity_id, label}
+
+// Разметка выбора объекта и история живут здесь, а не в index.html: страница
+// первого открытия только уменьшается, а этот экран открывают по кнопке.
+function _seoMount() {
+  const box = document.querySelector('#s-seoobj .sub-sb');
+  if (!box || document.getElementById('seoEntBox')) return;
+  const d = document.createElement('div');
+  d.id = 'seoEntBox';
+  d.style.cssText = 'padding:4px 0';
+  d.innerHTML = '<div class="sec">Объект</div><div id="seoEntRow"></div>'
+    + '<div id="seoEntList" style="display:none"></div>';
+  const form = box.querySelector('div[style*="flex-direction:column"]');
+  if (form) box.insertBefore(d, form); else box.appendChild(d);
+  const h = document.createElement('div');
+  h.id = 'seoHistory';
+  h.style.cssText = 'padding:0 16px 8px';
+  box.appendChild(h);
+}
+
+function _seoEntHtml() {
+  if (!SEO_ENT) return '<div class="row tap" onclick="seoEntPick()">'
+    + '<div class="row-ico" style="background:var(--bg-blue-16)">🎯</div>'
+    + '<div class="row-body"><div class="row-name">Выбрать бота или канал</div>'
+    + '<div class="row-sub">Тогда проверка попадёт в историю объекта</div></div></div>';
+  return '<div class="row tap" onclick="seoEntPick()">'
+    + '<div class="row-ico" style="background:var(--bg-green-16)">🎯</div>'
+    + '<div class="row-body"><div class="row-name">' + esc(SEO_ENT.label) + '</div>'
+    + '<div class="row-sub">' + (SEO_ENT.entity_type === 'bot' ? 'Бот' : 'Канал')
+    + ' · проверки сохраняются</div></div>'
+    + '<div class="row-right" style="color:var(--hint)">сменить</div></div>';
+}
+
 function openSeoObj() {
   push('s-seoobj');
   txt('seoResult','');
+  _seoMount();
+  const row = document.getElementById('seoEntRow');
+  if (row) row.innerHTML = _seoEntHtml();
+  loadSeoHistory();
+}
+
+async function seoEntPick() {
+  _seoMount();
+  const box = document.getElementById('seoEntList');
+  if (!box) return;
+  if (box.style.display === 'block') { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.innerHTML = _spinnerHtml;
+  try {
+    const [bd, cd] = await Promise.all([
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({})),
+      api('/api/miniapp/channels').catch(() => ({})),
+    ]);
+    const bots = bd.bots || [], chs = cd.channels || [];
+    let h = '';
+    if (bots.length) h += '<div class="sec">Боты</div>' + bots.map(b =>
+      '<div class="row tap" onclick="seoEntSet(\'bot\',' + Number(b.bot_id) + ','
+      + JSON.stringify('@' + (b.username || b.first_name || b.bot_id)) + ')">'
+      + '<div class="row-ico" style="background:var(--bg-blue-16)">🤖</div>'
+      + '<div class="row-body"><div class="row-name">@'
+      + esc(b.username || b.first_name || b.bot_id) + '</div></div></div>').join('');
+    if (chs.length) h += '<div class="sec">Каналы</div>' + chs.map(c =>
+      '<div class="row tap" onclick="seoEntSet(\'channel\',' + Number(c.id) + ','
+      + JSON.stringify(c.username ? '@' + c.username : (c.title || String(c.id))) + ')">'
+      + '<div class="row-ico" style="background:var(--bg-blue-16)">📢</div>'
+      + '<div class="row-body"><div class="row-name">'
+      + esc(c.username ? '@' + c.username : (c.title || c.id)) + '</div></div></div>').join('');
+    box.innerHTML = h || empty('🎯','Нет ботов и каналов',
+      'Проверить можно и так — просто впишите поля руками');
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e,'Не удалось загрузить объекты'), 'seoEntPick()');
+  }
+}
+
+function seoEntSet(kind, entId, label) {
+  SEO_ENT = {entity_type: kind, entity_id: Number(entId), label: String(label || '')};
+  const list = document.getElementById('seoEntList');
+  if (list) { list.style.display = 'none'; list.innerHTML = ''; }
+  const row = document.getElementById('seoEntRow');
+  if (row) row.innerHTML = _seoEntHtml();
+  const u = document.getElementById('seoUser');
+  if (u && !u.value && SEO_ENT.label.charAt(0) === '@') u.value = SEO_ENT.label;
+  loadSeoHistory();
+}
+
+function _seoTrend(cur, prev) {
+  if (prev == null) return '';
+  if (cur > prev) return ' <span style="color:var(--green)">↗ +' + (cur - prev) + '</span>';
+  if (cur < prev) return ' <span style="color:var(--red)">↘ ' + (cur - prev) + '</span>';
+  return ' <span style="color:var(--hint)">→ без перемен</span>';
+}
+
+async function loadSeoHistory() {
+  const box = document.getElementById('seoHistory');
+  if (!box) return;
+  if (!SEO_ENT) { box.innerHTML = ''; return; }
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/seo/history?entity_type=' + encodeURIComponent(SEO_ENT.entity_type)
+      + '&entity_id=' + encodeURIComponent(SEO_ENT.entity_id));
+    const hist = d.history || [];
+    if (!hist.length) {
+      box.innerHTML = '<div class="sec">История проверок</div>'
+        + '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
+        + 'Проверок ещё не было. Запустите разбор — он сохранится здесь и в боте.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="sec">История проверок</div>' + hist.map((r, i) => {
+      const prev = i + 1 < hist.length ? hist[i + 1].score : null;
+      const col = r.score >= 70 ? 'var(--green)' : r.score >= 40 ? 'var(--accent)' : 'var(--red)';
+      return '<div class="row"><div class="row-ico" style="background:var(--bg2);color:' + col
+        + ';font-weight:700">' + Number(r.score) + '</div>'
+        + '<div class="row-body"><div class="row-name">' + esc(dt(r.checked_at))
+        + _seoTrend(Number(r.score), prev) + '</div>'
+        + (r.tips && r.tips.length
+          ? '<div class="row-sub" style="white-space:normal">' + esc(r.tips[0]) + '</div>' : '')
+        + '</div></div>';
+    }).join('');
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e,'Не удалось загрузить историю'), 'loadSeoHistory()');
+  }
 }
 
 async function runSeoAnalyze() {
@@ -1676,10 +1795,12 @@ async function runSeoAnalyze() {
   const kw = gv('seoKw').split(',').map(s=>s.trim()).filter(Boolean);
   txt('seoResult','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/seo/analyze', {method:'POST', body:JSON.stringify({
+    const payload = {
       title: gv('seoTitle'), username: gv('seoUser'),
       description: gv('seoDesc'), keywords: kw
-    })});
+    };
+    if (SEO_ENT) { payload.entity_type = SEO_ENT.entity_type; payload.entity_id = SEO_ENT.entity_id; }
+    const d = await api('/api/miniapp/seo/analyze', {method:'POST', body:JSON.stringify(payload)});
     const gc = d.grade==='green'?'var(--green)':d.grade==='amber'?'var(--accent)':'var(--red)';
     const gl = d.grade==='green'?'Отлично':d.grade==='amber'?'Средне':'Слабо';
     let h = `<div style="display:flex;align-items:center;gap:12px;padding:10px 0">
@@ -1696,7 +1817,11 @@ async function runSeoAnalyze() {
     const kk = Object.keys(kh);
     if (kk.length) h += `<div class="sec" style="margin-top:8px">Целевые ключи</div>` + kk.map(k=>`
       <div class="row"><div class="row-ico" style="background:${kh[k]?'var(--bg-green-16)':'var(--bg-red-16)'}">${kh[k]?'✅':'❌'}</div><div class="row-body"><div class="row-name" style="font-size:var(--fs-md)">${esc(k)}</div></div></div>`).join('');
+    if (SEO_ENT) h += '<div style="font-size:var(--fs-sm);padding:6px 0;color:'
+      + (d.saved ? 'var(--hint)">✅ Проверка записана в историю ' + esc(SEO_ENT.label)
+                 : 'var(--red)">⚠️ В историю записать не удалось') + '</div>';
     txt('seoResult', h);
+    if (SEO_ENT) loadSeoHistory();
   } catch(e) {
     txt('seoResult', empty('⚠️','Ошибка',errRu(e)||'Не удалось проанализировать', {label:'↺ Повторить',fn:retryCall('runSeoAnalyze')}));
   }

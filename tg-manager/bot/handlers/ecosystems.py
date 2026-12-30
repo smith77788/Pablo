@@ -1034,7 +1034,7 @@ async def cb_eco_summary(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
 async def cb_eco_archive_ask(
     callback: CallbackQuery, callback_data: EcoCb, pool: asyncpg.Pool
 ) -> None:
-    """Экран подтверждения перед архивацией (действие необратимо)."""
+    """Экран подтверждения перед архивацией. Архив обратим."""
     await safe_answer(callback)
     eco_id = callback_data.eco_id
     kb = InlineKeyboardBuilder()
@@ -1043,8 +1043,8 @@ async def cb_eco_archive_ask(
     kb.adjust(1)
     await callback.message.edit_text(
         "🗄 <b>Архивировать экосистему?</b>\n\n"
-        "Экосистема будет удалена из активного списка. "
-        "Действие <b>необратимо</b>.",
+        "Объекты и связи останутся на месте, вернуть сеть можно в мини-аппе: "
+        "это <b>не удаление</b>.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )

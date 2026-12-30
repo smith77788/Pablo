@@ -663,6 +663,44 @@ STRATEGY_DESCRIPTIONS: dict[str, str] = {
 }
 
 
+# ─── Куда ведёт план ──────────────────────────────────────────────────────────
+
+# `plan["navigate_to"]` называет инструмент, которым задача решается руками.
+# В боте по этому ключу рисуется кнопка (_NAVIGATE_LABELS в
+# bot/handlers/intent_engine.py), а в мини-аппе — ГЛАВНОМ интерфейсе — плана
+# некуда было открыть: шаги названы, двери нет. Соответствие «ключ → экран»
+# живёт здесь, рядом с тем, кто ключ и проставляет; подпись к кнопке экран
+# берёт отсюда же, чтобы не завести вторую копию списка.
+#
+# Открывашки без аргументов: кнопка вызывает их как есть. Существование
+# каждой стережёт tests/test_the_plan_opens_its_tool.py — иначе первая же
+# переименованная функция даёт мёртвую кнопку.
+MINIAPP_TOOLS: dict[str, tuple[str, str]] = {
+    "gp_factory": ("openGeoOs", "🌍 Открыть гео-сеть"),
+    "factory": ("openFactory", "🏭 Открыть фабрику"),
+    "mass_ops": ("openMassOps", "⚡ Открыть массовые действия"),
+    "health_dashboard": ("openHealth", "🩺 Открыть здоровье"),
+    "ecosystems": ("openEcosystems", "🧠 Открыть экосистемы"),
+    "strike": ("openStrike", "⚔️ Открыть массовые жалобы"),
+    "ranking": ("openRanking", "🔎 Открыть позиции в поиске"),
+    "mass_publish": ("openBcastPick", "📤 Открыть рассылку"),
+    "main": ("openDashboard", "🏠 Открыть главный экран"),
+}
+
+
+def miniapp_tool(plan: dict) -> dict | None:
+    """Экран мини-аппа для плана: {"open": имя функции, "label": подпись}.
+
+    Неизвестный ключ — честное ничего, а не «Открыть инструмент», ведущее на
+    главную: кнопка, которая ведёт не туда, хуже отсутствующей.
+    """
+    key = str((plan or {}).get("navigate_to") or "")
+    found = MINIAPP_TOOLS.get(key)
+    if not found:
+        return None
+    return {"open": found[0], "label": found[1]}
+
+
 def forecast_execution(plan: dict, strategy: str = "balanced") -> dict:
     n_targets = plan.get("n_targets", 10)
     n_accounts = max(
