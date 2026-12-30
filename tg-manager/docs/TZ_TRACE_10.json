@@ -5,7 +5,7 @@
  "untraced_sections": {},
  "floor": {
   "done": 13,
-  "partial": 11
+  "partial": 12
  },
  "items": [
   {
@@ -291,9 +291,15 @@
   {
    "section": "User-facing concepts",
    "requirement": "Timing Adjusted",
-   "status": "missing",
+   "status": "partial",
    "ru": "«Темп изменён»",
-   "note": "Когда движок замедляет операцию, человеку об этом не говорится."
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "\"flood\": \"Telegram попросил паузу\""
+    }
+   ],
+   "note": "Когда вся операция откладывается надолго по просьбе Telegram, владелец получает сообщение, через сколько она продолжится. Отдых отдельных аккаунтов и замедление движком внутри идущей операции человеку не называются."
   },
   {
    "section": "If hard platform limits happen",
