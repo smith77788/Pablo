@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -47,6 +48,8 @@ DECODER = Path(_decoder.__file__)
 MAX_SECONDS = 600
 MAX_BYTES = 20 * 1024 * 1024
 THREADS = 2
+_PCM_BYTES_PER_SECOND = 16000 * 4
+_REAP_TIMEOUT = 2.0
 
 
 def _parallel() -> int:
@@ -103,40 +106,70 @@ async def _run(argv: list[str], data: bytes, timeout: float) -> tuple[int, bytes
         stderr=asyncio.subprocess.DEVNULL, env=_bare_env(), cwd=tempfile.gettempdir())
     try:
         out, _ = await asyncio.wait_for(proc.communicate(data), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        # Kill the child on cancellation as on timeout; bound the reap wait.
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(proc.wait(), _REAP_TIMEOUT)
+        except asyncio.TimeoutError:
+            log.warning("local_stt: subprocess reap not confirmed")
         raise
     return int(proc.returncode or 0), out
 
 
 async def decode(data: bytes, *, max_seconds: float = MAX_SECONDS, timeout: float = 30.0) -> Optional[bytes]:
     """Вложение → PCM 16 кГц моно f32le, или None: формат не наш, слишком длинно, не разобралось."""
-    if not data or len(data) > MAX_BYTES:
+    if (not data or len(data) > MAX_BYTES or type(max_seconds) not in (int, float)
+            or not 0 < max_seconds <= MAX_SECONDS or not math.isfinite(max_seconds)):
         return None
     code, pcm = await _run([sys.executable, "-I", str(DECODER), str(float(max_seconds))], data, timeout)
-    if code != 0 or not pcm:
+    if code != 0 or not pcm or len(pcm) % 4 or len(pcm) > int(max_seconds * 16000) * 4:
         log.info("local_stt: звук не разобран, код %s", code)
         return None
     return pcm
 
 
+def _langs() -> set[str]:
+    return {word.strip().lower() for word in LANGS.split(",") if word.strip()}
+
+
+def _reply_json(out: bytes) -> dict:
+    try:
+        value = json.loads(out.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _heard(answer: dict, pcm: bytes) -> Optional[Heard]:
+    text, lang = answer.get("text"), answer.get("lang")
+    seconds, speech = answer.get("seconds"), answer.get("speech")
+    if (not isinstance(text, str) or not isinstance(lang, str)
+            or lang.lower() not in _langs() or type(speech) is not bool
+            or type(seconds) not in (int, float)
+            or not 0 <= seconds <= MAX_SECONDS or not math.isfinite(seconds)
+            or abs(seconds - len(pcm) / _PCM_BYTES_PER_SECOND) > 0.011
+            or (not speech and text.strip())):
+        return None
+    return Heard(text=text.strip(), lang=lang, seconds=float(seconds))
+
+
 async def recognize_pcm(pcm: bytes, *, timeout: float = 90.0) -> Optional[Heard]:
     """PCM → слова. None — распознавателя нет или он не справился."""
-    if not available() or not pcm:
+    if (not available() or not pcm or len(pcm) % 4
+            or len(pcm) > MAX_SECONDS * _PCM_BYTES_PER_SECOND):
         return None
     argv = [str(binary()), "--models", str(models()), "--langs", LANGS, "--threads", str(THREADS)]
     async with _semaphore():
         code, out = await _run(argv, pcm, timeout)
-    try:
-        answer = json.loads(out.decode("utf-8") or "{}")
-    except (UnicodeDecodeError, ValueError):
-        answer = {}
-    if code != 0 or "text" not in answer:
-        log.warning("local_stt: распознаватель ответил ошибкой, код %s", code)
-        return None
-    return Heard(text=str(answer.get("text") or "").strip(), lang=str(answer.get("lang") or ""),
-                 seconds=float(answer.get("seconds") or 0.0))
+    heard = _heard(_reply_json(out), pcm) if code == 0 else None
+    if heard is None:
+        log.warning("local_stt: распознаватель не подтвердил результат, код %s", code)
+    return heard
 
 
 async def recognize(data: bytes, *, max_seconds: float = MAX_SECONDS) -> Optional[str]:
@@ -152,7 +185,7 @@ async def recognize(data: bytes, *, max_seconds: float = MAX_SECONDS) -> Optiona
         pcm = await decode(data, max_seconds=max_seconds)
         heard = await recognize_pcm(pcm) if pcm else None
     except Exception:
-        log.warning("local_stt: распознавание не удалось", exc_info=True)
+        log.warning("local_stt: распознавание не удалось")
         heard = None
     text = heard.text if heard else ""
     metrics.inc("infragram_stt_total", {"outcome": "text" if text else ("empty" if heard else "fail")})
@@ -164,8 +197,16 @@ async def self_check(timeout: float = 30.0) -> dict:
     if not available():
         return {"ok": False, "reason": "нет бинаря или модели"}
     code, out = await _run([str(binary()), "--models", str(models()), "--langs", LANGS, "--check"], b"", timeout)
-    try:
-        answer = json.loads(out.decode("utf-8") or "{}")
-    except (UnicodeDecodeError, ValueError):
-        answer = {}
-    return answer if code == 0 and answer.get("ok") else {"ok": False, "reason": answer.get("error") or f"код {code}"}
+    answer = _reply_json(out)
+    langs = answer.get("langs")
+    required = _langs()
+    if (code != 0 or answer.get("ok") is not True or not isinstance(langs, list)
+            or not required or not all(isinstance(lang, str) and lang for lang in langs)
+            or not required <= {lang.lower() for lang in langs}):
+        return {"ok": False, "reason": f"готовность распознавателя не подтверждена, код {code}"}
+    receipt = {"ok": True, "langs": [lang for lang in langs if lang.lower() in required]}
+    for key in ("version", "load_ms"):
+        value = answer.get(key)
+        if type(value) is int and value >= 0:
+            receipt[key] = value
+    return receipt
