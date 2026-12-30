@@ -122,21 +122,38 @@ async def already_example(pool, persona_id: Optional[int], question: str) -> boo
                for r in rows)
 
 
-async def promote(pool, owner_id: int, pair: dict) -> bool:
-    """Записать пару в образцы менеджера. Решение владельца, не обход."""
+async def refusal(pool, owner_id: int, pair: dict) -> str:
+    """Почему пару нельзя записать в образцы. '' — можно.
+
+    Причин отказа четыре, и раньше все четыре возвращались одним `False`:
+    экран мог сказать только «не получилось». Владельцу «уже в образцах» и
+    «ответ слишком короткий» говорят разное, поэтому причина названа здесь, а
+    `promote` ниже проверяет ТО ЖЕ САМОЕ через эту функцию — второго набора
+    правил нет.
+    """
     persona_id = pair.get("persona_id")
     if not persona_id:
-        return False
+        return "Диалог не привязан к продавцу — записывать образец некуда"
     own = await pool.fetchval(
         "SELECT 1 FROM bot_sales_personas WHERE id=$1 AND owner_id=$2",
         int(persona_id), int(owner_id))
     if not own:
-        return False
+        return "Продавец не найден"
     question, answer = str(pair.get("question") or ""), str(pair.get("answer") or "")
     if not worth_it(question, answer):
-        return False
+        return "Слишком короткая пара: в образец такое не годится"
     if await already_example(pool, persona_id, question):
+        return "Такой вопрос уже лежит в образцах"
+    return ""
+
+
+async def promote(pool, owner_id: int, pair: dict) -> bool:
+    """Записать пару в образцы менеджера. Решение владельца, не обход."""
+    if await refusal(pool, owner_id, pair):
         return False
+    persona_id = pair["persona_id"]
+    question = str(pair.get("question") or "")
+    answer = str(pair.get("answer") or "")
     await pool.execute(
         "INSERT INTO bot_sales_examples(persona_id, owner_id, user_msg, assistant_msg, ord)"
         " VALUES($1,$2,$3,$4, COALESCE((SELECT MAX(ord) + 1 FROM bot_sales_examples"

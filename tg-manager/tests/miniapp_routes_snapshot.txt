@@ -170,6 +170,7 @@ GET /api/miniapp/badges
 GET /api/miniapp/behavior
 GET /api/miniapp/behavior/anomalies
 GET /api/miniapp/behavior/keywords
+GET /api/miniapp/best_answers
 GET /api/miniapp/bot/{bot_id}
 GET /api/miniapp/bot/{bot_id}/audience
 GET /api/miniapp/bot/{bot_id}/auto_replies
@@ -808,6 +809,7 @@ HEAD /api/miniapp/badges
 HEAD /api/miniapp/behavior
 HEAD /api/miniapp/behavior/anomalies
 HEAD /api/miniapp/behavior/keywords
+HEAD /api/miniapp/best_answers
 HEAD /api/miniapp/bot/{bot_id}
 HEAD /api/miniapp/bot/{bot_id}/audience
 HEAD /api/miniapp/bot/{bot_id}/auto_replies
@@ -1455,6 +1457,7 @@ POST /api/miniapp/auto_funnel/{funnel_id}/launch
 POST /api/miniapp/auto_funnel/{funnel_id}/step
 POST /api/miniapp/autoreg
 POST /api/miniapp/autoreg/device
+POST /api/miniapp/best_answers/{dialog_id}/promote
 POST /api/miniapp/boost
 POST /api/miniapp/bot/add
 POST /api/miniapp/bot/{bot_id}/audience/scan

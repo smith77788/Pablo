@@ -1027,6 +1027,9 @@ def setup_routes(app: web.Application, pool) -> None:
     # «Настройка словами» (services/word_rules): правило фразой вместо форм.
     from services import mini_app_word_rules
     mini_app_word_rules.setup_routes(app, pool)
+    # «Ответ, который учится у лучшего оператора» (services/best_answers).
+    from services import mini_app_best_answers
+    mini_app_best_answers.setup_routes(app, pool)
     # «Сеть Infragram»: показ в поиске, открытая история, заявки-лиды.
     from services import mini_app_sales_network
     mini_app_sales_network.setup_routes(app, pool)

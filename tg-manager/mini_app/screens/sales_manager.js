@@ -2263,7 +2263,7 @@ async function spHome(arg) {
   const body = document.getElementById('s-sales-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, bots, shops, rules] = await Promise.all([
+    const [d, bots, shops, rules, best] = await Promise.all([
       api('/api/miniapp/sales/home'),
       api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
       // Магазины до сих пор жили только в боте: витрина есть, а ссылки на неё
@@ -2271,9 +2271,12 @@ async function spHome(arg) {
       api('/api/miniapp/sales/shops').catch(() => null),
       // Правила словами (изобретение №27) жили только в скрытой команде бота.
       api('/api/miniapp/word_rules').catch(() => null),
+      // Ответы, после которых клиент купил (изобретение №26) — тоже только в боте.
+      api('/api/miniapp/best_answers').catch(() => null),
     ]);
     window._spShops = shops;
     window._spRules = rules;
+    window._spBest = best;
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
     if (!(d.personas || []).length) {
@@ -2343,6 +2346,7 @@ async function spHome(arg) {
     }
     h += spShopsHtml(window._spShops);
     h += spRulesHtml(window._spRules);
+    h += spBestHtml(window._spBest);
     h += '<div class="sec">Менеджеры</div>' + d.personas.map(p =>
       '<div class="row tap" onclick="openPersonaEditor(' + p.id + ')"><div class="row-ico">' +
       esc(p.avatar_emoji || '🧑‍💼') + '</div><div class="row-body"><div class="row-name">' + esc(p.name) +
@@ -2456,6 +2460,37 @@ async function spRuleDel(index) {
     await api('/api/miniapp/word_rules/' + Number(index), {method: 'DELETE'});
     toast('Правило убрано');
   } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не убрано')); }
+  spHome();
+}
+// ── Ответы, после которых купили (services/best_answers.py, №26) ──────────────
+// Пары берутся из диалогов, которые довёл до заказа человек. «Уже в образцах»
+// считает сервер: экран не обещает запись, которую запись же и отвергнет.
+function spBestHtml(data) {
+  if (data === null) return '<div class="sec">Ответы, после которых купили</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + 'Список не прочитался. Откройте экран заново.</div></div></div>';
+  if (!data) return '';
+  const rows = data.pairs || [];
+  if (!rows.length) return '';
+  return '<div class="sec">Ответы, после которых купили · ' + num(rows.length) + '</div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:0 2px 6px">'
+    + 'Из диалогов за ' + num(data.window_days) + ' дней, которые довёл до заказа человек. '
+    + 'Перенесённое становится образцом для ИИ-менеджера.</div>'
+    + rows.map(p =>
+      '<div class="row"><div class="row-ico">⭐</div><div class="row-body">'
+      + '<div class="row-name" style="white-space:normal">' + esc(p.question) + '</div>'
+      + '<div class="row-val" style="white-space:normal">' + esc(p.answer) + '</div>'
+      + '<div>' + (p.already
+          ? '<span style="color:var(--hint);font-size:var(--fs-sm)">уже в образцах</span>'
+          : UI.button('В образцы менеджера', 'spBestPromote', p.dialog_id)) + '</div>'
+      + '</div></div>').join('');
+}
+async function spBestPromote(dialogId) {
+  try {
+    await api('/api/miniapp/best_answers/' + Number(dialogId) + '/promote',
+              {method: 'POST'});
+    toast('⭐ Ответ в образцах менеджера');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Образец не сохранён')); }
   spHome();
 }
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
