@@ -4533,8 +4533,8 @@ async def notify_dedup_seen(pool, user_id: int, keys, cooldown_s: int):
             "AND last_sent > NOW() - ($3 * INTERVAL '1 second')",
             int(user_id), ks, int(cooldown_s),
         )
-    except Exception as exc:
-        log.warning("notify_dedup_seen: %s", exc)
+    except Exception:
+        log.warning("notify_dedup_seen: read unavailable")
         return None
     return {str(r["dedup_key"]): r["last_sent"] for r in (rows or [])}
 

@@ -120,7 +120,7 @@ async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
     try:
         rows = await pool.fetch(_SQL, int(owner_id), pid)
     except Exception:
-        log.warning("customer_orders.for_peer owner=%s", owner_id, exc_info=True)
+        log.warning("customer_orders.for_peer: заказы не прочитаны")
         return None
     d = summary([dict(r) for r in (rows or [])])
     if d and d.get("waiting_order_id"):
@@ -139,8 +139,7 @@ async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
             elif seen.get(key) is not None:
                 d = {**d, "reminded_at": seen[key]}
         except Exception:
-            log.warning("customer_orders: отметка напоминания не прочитана",
-                        exc_info=True)
+            log.warning("customer_orders: отметка напоминания не прочитана")
     return d
 
 

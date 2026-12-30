@@ -136,7 +136,7 @@ async def mark_threads(pool, owner_id: int, threads) -> None:
         quiet = await _coo.load_opted_out(pool, int(owner_id), strict=True)
         keys = {_coo.compare_key(x) for x in quiet}
     except Exception:
-        log.warning("refusal_words: реестр «не писать» не прочитан", exc_info=True)
+        log.warning("refusal_words: реестр «не писать» не прочитан")
         return
     for t in rows:
         pid = int(t.get("peer_user_id") or 0)

@@ -63,7 +63,7 @@ def shape(row) -> dict | None:
             from services.dm_variants import label
             out["variant"] = label(int(variant))
         except Exception:
-            log.debug("campaign_origin: вариант не подписан", exc_info=True)
+            log.debug("campaign_origin: вариант не подписан")
     return out
 
 
@@ -72,6 +72,6 @@ async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
     try:
         row = await pool.fetchrow(_SQL, int(owner_id), int(peer_user_id))
     except Exception:
-        log.exception("campaign_origin.for_peer owner=%s peer=%s", owner_id, peer_user_id)
+        log.error("campaign_origin.for_peer: источник не прочитан")
         return None
     return shape(dict(row) if row else None)

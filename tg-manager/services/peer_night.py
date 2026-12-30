@@ -116,14 +116,14 @@ async def night_for(pool, owner_id: int, peer_ids, now=None) -> dict[int, bool]:
     try:
         rows = list(await pool.fetch(_HIST_SQL, int(owner_id), ids, WINDOW_DAYS))
     except Exception:
-        log.warning("peer_night: часы собеседников не прочитаны", exc_info=True)
+        log.warning("peer_night: часы собеседников не прочитаны")
         return {}
     try:
         # Падение второго источника не отменяет первый: знать время части
         # людей лучше, чем не знать ничьё.
         rows += list(await pool.fetch(_BOT_HIST_SQL, int(owner_id), ids))
     except Exception:
-        log.warning("peer_night: часы подписчиков ботов не прочитаны", exc_info=True)
+        log.warning("peer_night: часы подписчиков ботов не прочитаны")
     at = now or dt.datetime.now(dt.timezone.utc)
     hour = int(at.astimezone(dt.timezone.utc).hour) if at.tzinfo else int(at.hour)
     out: dict[int, bool] = {}

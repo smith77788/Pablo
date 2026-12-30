@@ -61,8 +61,7 @@ async def record(pool, *, owner_id: int, actor_id: int, client: Any,
             " VALUES($1,$2,$3,$4)", int(owner_id), EVENT, what, detail)
     except Exception:
         # Журнал не должен ломать работу: не записалось — работа продолжается.
-        log.warning("client_access_log: запись не легла owner=%s", owner_id,
-                    exc_info=True)
+        log.warning("client_access_log: запись не легла")
         return False
     return True
 
