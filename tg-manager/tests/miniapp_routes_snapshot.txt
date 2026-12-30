@@ -1410,6 +1410,7 @@ POST /api/miniapp/account/{acc_id}/warmup/pause
 POST /api/miniapp/account/{acc_id}/warmup/start
 POST /api/miniapp/accounts/bulk_profile
 POST /api/miniapp/accounts/business_bot/connect_all
+POST /api/miniapp/accounts/capabilities/discover
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/keep_online

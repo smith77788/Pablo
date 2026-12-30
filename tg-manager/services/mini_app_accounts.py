@@ -523,7 +523,7 @@ def setup_routes(app: web.Application, pool) -> None:
         caps = await _safe_fetchrow(pool,
             """SELECT can_invite, can_dm, can_create_channel, can_create_bot,
                       can_set_username, is_premium, has_2fa,
-                      daily_dm_limit, daily_invite_limit
+                      daily_dm_limit, daily_invite_limit, last_discovery
                FROM account_capabilities WHERE account_id=$1""", acc_id)
         warmup = await _safe_fetchrow(pool,
             """SELECT id, current_day, target_days, status, started_at
@@ -3229,7 +3229,40 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/account/{acc_id}", account_detail)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/start", start_warmup)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/pause", pause_warmup)
+    async def accounts_capabilities_discover(request: web.Request) -> web.Response:
+        """Переоценить возможности флота (базовая оценка).
+
+        Карточка аккаунта показывает шесть возможностей и суточные лимиты из
+        `account_capabilities`, а заполнял эту таблицу ровно один обработчик
+        бота. Без него у всего флота честно, но вечно стояло «Не проверено»:
+        смотреть есть на что, а обновить нечем (замыслы 3 и 8
+        docs/INTENT.md).
+
+        Оценка названа базовой и такой и остаётся: она считается по статусу и
+        доверию, без запросов в Telegram. Точную проверку делает «Проверить
+        все» в разделе аккаунтов.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import account_capabilities as _caps
+        try:
+            out = await _caps.discover(pool, uid)
+        except Exception as exc:
+            log.exception("accounts_capabilities_discover uid=%d", uid)
+            return _owner_reason.response(exc)
+        n = int(out.get("updated") or 0)
+        return _json_resp({
+            "ok": True, "updated": n, "accounts": int(out.get("accounts") or 0),
+            "basic": True,
+            "message": (f"Оценено аккаунтов: {n}. Это базовая оценка по "
+                        "статусу и доверию — точную даёт «Проверить все»."
+                        if n else
+                        "Живых аккаунтов нет — оценивать нечего."),
+        })
+
     app.router.add_post("/api/miniapp/accounts/check", accounts_check)
+    app.router.add_post("/api/miniapp/accounts/capabilities/discover", accounts_capabilities_discover)
     app.router.add_post("/api/miniapp/accounts/check_all", accounts_check)
 
     async def accounts_cooled_preview(request: web.Request) -> web.Response:
