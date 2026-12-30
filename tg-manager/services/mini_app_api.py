@@ -74,6 +74,7 @@ from services import mini_app_broadcast
 from services import mini_app_stars
 from services import mini_app_protection
 from services import mini_app_autoreg_device
+from services import mini_app_forgotten
 from services import mini_app_growth
 from services import mini_app_parser
 from services import mini_app_workspace
@@ -12375,6 +12376,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import mini_app_mailboxes
     mini_app_mailboxes.setup_routes(app, pool)
     mini_app_autoreg_device.setup_routes(app, pool)
+    mini_app_forgotten.setup_routes(app, pool)
     mini_app_growth.setup_routes(app, pool)
     mini_app_parser.setup_routes(app, pool)
     mini_app_workspace.setup_routes(app, pool)

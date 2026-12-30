@@ -353,6 +353,7 @@ GET /api/miniapp/flows/{fid}
 GET /api/miniapp/flows/{fid}/runs
 GET /api/miniapp/follows
 GET /api/miniapp/follows/changes
+GET /api/miniapp/forgotten
 GET /api/miniapp/funnel/{funnel_id}/people
 GET /api/miniapp/funnel/{funnel_id}/steps
 GET /api/miniapp/funnels
@@ -974,6 +975,7 @@ HEAD /api/miniapp/flows/{fid}
 HEAD /api/miniapp/flows/{fid}/runs
 HEAD /api/miniapp/follows
 HEAD /api/miniapp/follows/changes
+HEAD /api/miniapp/forgotten
 HEAD /api/miniapp/funnel/{funnel_id}/people
 HEAD /api/miniapp/funnel/{funnel_id}/steps
 HEAD /api/miniapp/funnels
@@ -1652,6 +1654,9 @@ POST /api/miniapp/flows
 POST /api/miniapp/flows/{fid}/active
 POST /api/miniapp/flows/{fid}/run
 POST /api/miniapp/follows
+POST /api/miniapp/forgotten/scan
+POST /api/miniapp/forgotten/{lead_id}/send
+POST /api/miniapp/forgotten/{lead_id}/skip
 POST /api/miniapp/funnel/step/{step_id}/move
 POST /api/miniapp/funnel/{funnel_id}/copy
 POST /api/miniapp/funnel/{funnel_id}/step

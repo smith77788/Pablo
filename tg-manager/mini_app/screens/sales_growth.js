@@ -344,6 +344,120 @@ async function growthMorningSet(on) {
   }
 }
 
+// ── Забытые деньги: кто спрашивал о покупке и не получил ответа ───
+// Блок строится из JS: странице первого открытия расти нельзя. Состояние
+// лежит в `window._FM`, а не в переменной модуля — объявление верхнего
+// уровня ленивой нарезке не поддаётся (tests/test_miniapp_lazy.py).
+function fmMount() {
+  const box = document.querySelector('#s-salesgrowth .sub-sb');
+  if (!box || document.getElementById('fmBox')) return;
+  const d = document.createElement('div');
+  d.id = 'fmBox';
+  d.innerHTML = '<div class="sec">💸 Забытые деньги</div>'
+    + '<div id="fmHead" style="padding:0 16px 6px"></div>'
+    + '<div id="fmScan" style="padding:0 16px 8px"></div>'
+    + '<div id="fmList" style="padding:0 16px 12px"></div>';
+  const kpi = document.getElementById('growthKpi');
+  if (kpi && kpi.nextSibling) box.insertBefore(d, kpi.nextSibling); else box.appendChild(d);
+}
+
+async function fmLoad() {
+  fmMount();
+  const list = document.getElementById('fmList');
+  if (list) list.innerHTML = _spinnerHtml;
+  try {
+    window._FM = await api('/api/miniapp/forgotten');
+    fmRender();
+  } catch(e) {
+    if (list) list.innerHTML = errHtml(errRu(e,'Не удалось прочитать забытые деньги'), 'fmLoad()');
+  }
+}
+
+function fmRender() {
+  const d = window._FM || {};
+  const head = document.getElementById('fmHead');
+  if (head) head.innerHTML = '<div style="font-size:var(--fs-md);line-height:1.5">'
+    + (d.summary || '') + '</div>';
+  const scan = document.getElementById('fmScan');
+  if (scan) scan.innerHTML = '<button class="btn" onclick="fmScan(\'vault\')">🔎 Поискать в Хранилище</button>'
+    + ((d.accounts || []).map(a => '<button class="btn" style="margin-top:6px" onclick="fmScan(\'account\','
+      + Number(a.id) + ')">🔎 Прочитать переписку ' + esc(a.label) + '</button>').join(''))
+    + '<div id="fmMsg" style="font-size:var(--fs-sm);color:var(--hint);padding:4px 0"></div>';
+  const list = document.getElementById('fmList');
+  if (!list) return;
+  const leads = d.leads || [];
+  if (!leads.length) {
+    list.innerHTML = '';
+    return;
+  }
+  list.innerHTML = leads.map(l => '<div class="row" style="align-items:flex-start">'
+    + '<div class="row-ico" style="background:var(--bg-green-16)">💸</div>'
+    + '<div class="row-body"><div class="row-name">' + esc(l.name || 'Без имени')
+    + ' <span style="color:var(--hint);font-weight:400">' + esc(l.ago || '') + '</span></div>'
+    + '<div class="row-sub" style="white-space:normal">' + esc(l.ask || '') + '</div>'
+    + '<details style="margin-top:6px"><summary style="font-size:var(--fs-sm);color:var(--accent)">'
+    + 'Что уйдёт</summary><div style="font-size:var(--fs-sm);white-space:pre-wrap;padding:4px 0">'
+    + esc(l.reply || '') + '</div></details>'
+    + '<div style="display:flex;gap:6px;padding-top:6px">'
+    + '<button class="btn btn-p" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="fmSend('
+    + Number(l.id) + ')">Отправить</button>'
+    + '<button class="btn" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="fmSkip('
+    + Number(l.id) + ')">Убрать</button></div>'
+    + '<div id="fm-m-' + Number(l.id) + '" style="font-size:var(--fs-sm);padding-top:4px"></div>'
+    + '</div></div>').join('');
+}
+
+function fmNote(elId, text, bad) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function fmScan(source, accountId) {
+  fmNote('fmMsg', 'Ищу…', false);
+  try {
+    const body = {source: source};
+    if (accountId) body.account_id = Number(accountId);
+    const r = await api('/api/miniapp/forgotten/scan', {method:'POST', body:JSON.stringify(body)});
+    const n = Number(r.found || 0);
+    fmNote('fmMsg', (n ? 'Нашлось: ' + n : 'Новых вопросов о покупке не нашлось')
+      + (r.note ? '. ' + r.note : ''), false);
+    await fmLoad();
+  } catch(e) {
+    fmNote('fmMsg', '⚠️ ' + errRu(e,'Поиск не удался'), true);
+  }
+}
+
+async function fmSend(leadId) {
+  const lead = ((window._FM || {}).leads || []).find(x => Number(x.id) === Number(leadId));
+  if (!await askConfirm('Отправить ответ' + (lead && lead.name ? ' для ' + lead.name : '') + '?',
+      'Сообщение уйдёт с вашего аккаунта этому человеку. Разом никому больше.')) return;
+  fmNote('fm-m-' + Number(leadId), 'Отправляю…', false);
+  try {
+    const r = await api('/api/miniapp/forgotten/' + Number(leadId) + '/send', {method:'POST'});
+    if (r.sent) {
+      fmNote('fm-m-' + Number(leadId), '✅ Ушло', false);
+      tg.HapticFeedback?.notificationOccurred?.('success');
+      await fmLoad();
+    } else {
+      // Причина словами: «проверьте в чате, ушло ли» — это не падение.
+      fmNote('fm-m-' + Number(leadId), '⚠️ ' + (r.reason || 'Не ушло'), true);
+    }
+  } catch(e) {
+    fmNote('fm-m-' + Number(leadId), '⚠️ ' + errRu(e,'Не ушло'), true);
+  }
+}
+
+async function fmSkip(leadId) {
+  try {
+    await api('/api/miniapp/forgotten/' + Number(leadId) + '/skip', {method:'POST'});
+    await fmLoad();
+  } catch(e) {
+    fmNote('fm-m-' + Number(leadId), '⚠️ ' + errRu(e,'Не убралось'), true);
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -358,6 +472,8 @@ function openSalesGrowth() {
   growthFold('growthBuyers');
   growthFold('growthAuthors');
   growthMorning();
+  // Через `window`, а не голой ссылкой: см. урок о карте кусков.
+  try { window['fmLoad'] && window['fmLoad'](); } catch(_) {}
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');
