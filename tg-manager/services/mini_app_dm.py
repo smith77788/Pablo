@@ -597,6 +597,25 @@ def setup_routes(app: web.Application, pool) -> None:
                         uid, campaign_id)
             return _err("Не удалось собрать ответивших: попробуйте ещё раз", 500)
         _label_unknown_recipients(items)
+        # Среди ответивших бывают наши же покупатели. Ответ покупателя стоит
+        # дороже ответа незнакомца: ему не продают заново, а дожимают счёт или
+        # предлагают следующее. Сводки берутся ПАЧКОЙ одним запросом
+        # (services/customer_orders), и сбой чтения список не роняет.
+        try:
+            from services import customer_orders as _co
+
+            _buy = await _co.for_peers(
+                pool, uid, [i.get("peer_user_id") for i in items])
+            for _it in items:
+                _got = _buy.get(int(_it.get("peer_user_id") or 0))
+                if _got:
+                    _it["orders"] = {"paid_n": _got["paid_n"],
+                                     "waiting_n": _got["waiting_n"],
+                                     "note": _co.note(_got),
+                                     "overdue": _co.overdue(_got)}
+        except Exception:
+            log.warning("dm_campaign_replies: заказы не прочитаны uid=%s", uid,
+                        exc_info=True)
         return _json_resp({"items": items, "shown": len(items),
                            "page": _page_meta(offset, limit, len(items), None)})
 

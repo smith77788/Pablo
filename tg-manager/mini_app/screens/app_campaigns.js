@@ -1967,12 +1967,22 @@ async function loadDmRepliesPage(p) {
         : ' · вариант ' + esc(String.fromCharCode(65 + Number(r.variant)));
       return '<div class="li tap" onclick="dmrOpenPeer(' + i + ')" role="button" tabindex="0">'
         + '<div class="row-body"><div class="row-name">' + esc(nm) + '</div>'
-        + '<div class="li-sub wrap">Ответ ' + esc(when) + esc(vr) + '</div></div>'
+        + '<div class="li-sub wrap">Ответ ' + esc(when) + esc(vr) + '</div>'
+        // Наш же покупатель: ему не продают заново, а дожимают счёт или
+        // предлагают следующее. Висящий счёт — деньги, поэтому он красный.
+        + _dmrBuyerHtml(r.orders) + '</div>'
         + '<span class="chev">›</span></div>';
     }).join('') + '</div>' + moreBtn(_DMR_LOG.length, _DMRL_TOTAL, 'openDmLogMore()'));
   } catch (e) {
     txt('dmrlBody', errHtml(errRu(e), 'loadDmLogPage()'));
   }
+}
+
+function _dmrBuyerHtml(o) {
+  if (!o || !o.note) return '';
+  return '<div class="li-sub wrap" style="color:'
+    + (o.overdue ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (o.overdue ? '💳 ' : '🧾 ') + esc(o.note) + '</div>';
 }
 
 function dmrOpenPeer(i) {
