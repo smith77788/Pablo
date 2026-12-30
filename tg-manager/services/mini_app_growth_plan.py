@@ -29,6 +29,10 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services.security import validate_string
 
+    def _tool_for(plan: dict) -> dict | None:
+        from services import intent_planner as _ip
+        return _ip.miniapp_tool(plan)
+
     def _strategy_choices() -> list[dict]:
         """Стратегии с подписями и описаниями — из движка, а не копией в JS:
         вторая копия списка разойдётся с первой на первой же правке."""
@@ -203,6 +207,9 @@ def setup_routes(app: web.Application, pool) -> None:
             "steps": list((plan or {}).get("steps") or ()),
             "intent_id": saved_id,
             "saved": saved_id is not None,
+            # Куда идти руками: план называл шаги, а двери к инструменту не
+            # давал — в мини-аппе его некуда было открыть.
+            "tool": _ip.miniapp_tool(plan),
         })
 
     async def intent_history(request: web.Request) -> web.Response:
@@ -258,6 +265,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "strategy": row["strategy"],
             "forecast": _as_plan(row["forecast"]),
             "strategies": _strategy_choices(),
+            "tool": _tool_for(plan),
         })
 
     async def intent_strategy(request: web.Request) -> web.Response:

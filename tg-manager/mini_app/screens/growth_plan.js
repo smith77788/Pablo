@@ -404,6 +404,7 @@ async function buildIntentPlan() {
   h += d.saved
     ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Цель сохранена — найдёте её в «Истории целей» ниже.</div>'
     : '<div style="font-size:var(--fs-xs);color:var(--orange);margin-top:6px">⚠️ В историю записать не удалось — план есть только на этом экране.</div>';
+  h += _ihToolHtml(d.tool);
   out.innerHTML = h + '</div>';
   if (d.saved) loadIntentHistory();
 }
@@ -482,7 +483,28 @@ async function openIntentDetail(id) {
   // а сейчас другой — старое число выдало бы себя за сегодняшнее.
   h += _ihForecastHtml(d.forecast);
   h += _ihStrategyHtml(Number(d.id), d.strategy, listOf(d, 'strategies'));
+  h += _ihToolHtml(d.tool);
   out.innerHTML = h + '</div>';
+}
+
+// Дверь к инструменту: план называл шаги, а открыть его было негде. Имя
+// открывашки и подпись приходят с сервера (intent_planner.MINIAPP_TOOLS) —
+// второй копии списка в экране нет.
+function _ihToolHtml(tool) {
+  if (!tool || !tool.open) return '';
+  return '<button class="btn btn-s" style="width:100%;margin-top:8px" '
+    + 'onclick="openIntentTool(' + JSON.stringify(String(tool.open)) + ')">'
+    + esc(tool.label || 'Открыть инструмент') + '</button>';
+}
+
+function openIntentTool(name) {
+  const fn = window[name];
+  // Мёртвая кнопка молчала бы: экран ещё не загружен — скажем словами.
+  if (typeof fn !== 'function') {
+    toast('⚠️ Раздел ещё не загрузился — попробуйте ещё раз');
+    return;
+  }
+  fn();
 }
 
 // Прогноз: срок, риск и шанс успеха. Считает движок (forecast_execution) —
