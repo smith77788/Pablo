@@ -304,3 +304,71 @@ async def test_unavailable_preview_is_not_reported_as_recent(reminder_client, me
     state["peek_error"] = True
     res = await client.request(method, _BULK, headers={"X-Synthetic-Owner": "yes"})
     assert res.status == 503 and not any(calls.values())
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["unknown", "deferred"])
+async def test_retained_marker_is_protection_not_success_receipt(reminder_client, outcome):
+    client, calls, state = reminder_client
+    state["outcome"] = outcome
+    headers = {"X-Synthetic-Owner": "yes"}
+    first = await client.post(_BULK, headers=headers, json={})
+    assert first.status == (502 if outcome == "unknown" else 429)
+    preview = await client.get(_BULK, headers=headers)
+    data = await preview.json()
+    assert data["protected_today"] == data["reminded_today"] == 1
+    assert data["will_send"] == 0
+    again = await client.post(_BULK, headers=headers, json={})
+    assert again.status == 409
+    error = (await again.json())["error"]
+    assert "защита от повтора" in error and "уже напоминали" not in error
+    assert calls["send"] == 1 and calls["forget"] == 0
+
+
+def test_bulk_ui_does_not_turn_claim_into_receipt():
+    import json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    assert node, "Node is required to verify the actual client wording"
+    js = (ROOT / "mini_app/screens/sales_manager.js").read_text("utf-8")
+    start = js.index("async function spRemindAllUnpaid()")
+    end = js.index("async function spExportOrdersCsv()", start)
+    src = js[start:end]
+    probe = r"""
+const lines=[], calls=[];
+let data, approved=false, fail=false;
+const num = n => String(n);
+const plural = (n,a,b,c) => n===1?a:n<5?b:c;
+const toast = s => lines.push(s);
+const errRu = (e,fallback) => fallback;
+const askConfirm = async s => {lines.push(s); return approved};
+const spOrders = () => {};
+const api = async (path, opts) => {
+  calls.push(opts?.method || 'GET');
+  if (opts?.method === 'POST') {
+    if (fail) throw Error('lost');
+    return {sent:1,failed:0,left:0};
+  }
+  return data;
+};
+"""
+    probe += src + r"""
+(async()=>{
+  data={protected_today:1,reminded_today:1,will_send:0}; await spRemindAllUnpaid();
+  data={protected_today:1,reminded_today:1,will_send:2}; await spRemindAllUnpaid();
+  data={reminded_today:1,will_send:2}; await spRemindAllUnpaid();
+  approved=true; data={protected_today:0,will_send:1}; await spRemindAllUnpaid();
+  fail=true; await spRemindAllUnpaid();
+  console.log(JSON.stringify({lines,calls}));
+})().catch(e=>{console.error(e);process.exit(1)});
+"""
+    result = subprocess.run([node, "-e", probe], text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["calls"] == ["GET", "GET", "GET", "GET", "POST", "GET", "POST"]
+    assert all("защита от повтора" in text.lower() for text in out["lines"][:3]), out
+    assert all("уже напоминали" not in text.lower() for text in out["lines"])
+    assert any("Отправка подтверждена: 1" in text for text in out["lines"])
+    assert "Результат не подтверждён" in out["lines"][-1]

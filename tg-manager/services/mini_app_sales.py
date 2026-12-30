@@ -653,7 +653,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.warning("sp_order_payment_reminder: не подтверждена отметка uid=%d oid=%d", uid, oid)
             return _err("Защита от повтора недоступна. Отправка не началась.", 503)
         if not claimed:
-            return _err("Напоминание по этому заказу уже было допущено к отправке сегодня", 429)
+            return _err("По этому счёту пока действует защита от повтора", 429)
         try:
             import aiohttp as _aio
             async with _aio.ClientSession() as _http:
@@ -663,7 +663,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.warning("sp_order_payment_reminder: нет квитанции uid=%d oid=%d", uid, oid)
             # Unknown is not a proven rejection. Keep the existing day claim.
-            return _err("Результат доставки не подтверждён. Защита от повтора сохранена в текущем суточном окне.", 502)
+            return _err("Результат отправки не подтверждён. Защита от повтора сохранена в текущем суточном окне.", 502)
         if not sent:
             # Отметку снимаем: неотправленное напоминание не должно занимать
             # сутки молчания.
@@ -684,8 +684,10 @@ def setup_routes(app: web.Application, pool) -> None:
     async def sp_payment_reminders(request):
         """Напомнить об оплате сразу по всем забытым счетам.
 
-        GET/HEAD — только посмотреть: сколько счетов ждёт, скольким сегодня уже
-        напоминали, скольким уйдёт сейчас. POST — отправить.
+        GET/HEAD — только посмотреть: сколько счетов ждёт, на скольких
+        действует защита от повтора, сколько можно предложить к отправке.
+        reminded_today — прежнее имя счётчика отметок, не факт отправки;
+        protected_today — его точное значение. POST — отправить.
 
         Те же предохранители, что у одиночного напоминания, на каждом заказе:
         счёт выставлен и не оплачен, заказ принадлежит владельцу, чаще раза в
@@ -724,11 +726,12 @@ def setup_routes(app: web.Application, pool) -> None:
         batch = fresh[:_REMIND_BATCH]
         if request.method != "POST":
             return _json_resp({"ok": True, "waiting": len(due),
-                               "reminded_today": recent, "will_send": len(batch),
+                               "protected_today": recent, "reminded_today": recent,
+                               "will_send": len(batch),
                                "left": max(0, len(fresh) - len(batch))})
         if not batch:
             return _err(
-                "Напоминать сейчас некому: по этим счетам уже напоминали сегодня"
+                "По этим счетам пока действует защита от повтора"
                 if recent else "Счетов без оплаты нет", 409)
         sent = failed = 0
         import aiohttp as _aio
@@ -753,7 +756,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 except Exception:
                     log.warning("sp_payment_reminders: нет квитанции uid=%d oid=%s", uid, o["id"])
                     return _err(f"Подтверждено отправок: {sent}. Отказов: {failed}. "
-                                "Одна доставка не подтверждена; защита от повтора сохранена на текущее суточное окно. "
+                                "Одна отправка не подтверждена; защита от повтора сохранена на текущее суточное окно. "
                                 f"Остальные не начинали: {len(fresh) - idx - 1}.", 502)
                 if ok:
                     sent += 1
@@ -766,7 +769,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         log.warning("sp_payment_reminders: отметка не снята oid=%s",
                                     o["id"])
         return _json_resp({"ok": True, "sent": sent, "failed": failed,
-                           "reminded_today": recent,
+                           "protected_today": recent, "reminded_today": recent,
                            "left": max(0, len(fresh) - len(batch))})
 
     async def sp_order_update(request):
