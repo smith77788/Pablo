@@ -195,8 +195,24 @@ def _delta(trend: dict | None) -> str:
     return f" {mark} {'+' if d > 0 else '−'}{abs(d)}"
 
 
+def speed_block(speed: dict | None) -> list[str]:
+    """Блок «скорость первого ответа» отчёта. ЧИСТАЯ.
+
+    Пустой список — считать не по чему (services/reply_speed.summarize вернул
+    None): отчёт промолчит, а не покажет «медиана 0 минут». Оговорку про то,
+    чего мы не видим (ответы аккаунтами флота уходят из самого Telegram),
+    несёт сам модуль: разойтись двум формулировкам нельзя.
+    """
+    if not speed:
+        return []
+    from services import reply_speed as _rs
+    return ["", "⏱ <b>Скорость первого ответа</b>",
+            escape(_rs.note(speed))]
+
+
 def format_report(digest: dict, sales: list[dict] | None = None,
-                  scenarios: list[dict] | None = None, *, daily: bool = False) -> str:
+                  scenarios: list[dict] | None = None, *, daily: bool = False,
+                  speed: dict | None = None) -> str:
     """Отчёт в HTML для Telegram. ЧИСТАЯ: на входе дайджест и строки продаж.
 
     daily=True — сводка за день: те же блоки, сравнение со вчера."""
@@ -216,6 +232,10 @@ def format_report(digest: dict, sales: list[dict] | None = None,
             lines.append(
                 f"Заказов: <b>{int(row.get('orders') or 0)}</b>, оплачено: "
                 f"<b>{int(row.get('paid') or 0)}</b>, выручка: <b>{money_text(rev, cur)}</b>{trend}")
+
+    # Насколько быстро отвечают людям — то, что решает сделку раньше любого
+    # сценария, поэтому блок стоит сразу за деньгами.
+    lines += speed_block(speed)
 
     if scenarios:
         tot = {k: sum(int(r.get(k) or 0) for r in scenarios)
@@ -303,7 +323,12 @@ async def set_daily(pool, owner_id: int, on: bool) -> None:
 
 
 async def build_daily(pool, owner_id: int) -> str:
-    """Текст сводки за день (для утренней рассылки и /summary)."""
+    """Текст сводки за день (для утренней рассылки и /summary).
+
+    Скорость первого ответа сюда НЕ идёт сознательно: окно у неё 14 дней
+    (services/reply_speed.WINDOW_DAYS), и в ежедневной сводке одна и та же
+    медиана повторялась бы каждое утро, приучая её пролистывать.
+    """
     from services.organism import digest
 
     report = await digest.build(pool, owner_id, state_key=_DAILY_STATE_KEY)
@@ -378,8 +403,14 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
         return False
     try:
         report = await digest.build(pool, owner_id, state_key=_STATE_KEY)
+        speed = None
+        try:
+            from services import reply_speed as _rs
+            speed = await _rs.measure(pool, owner_id)
+        except Exception:
+            log.debug("weekly_report: скорость ответа недоступна", exc_info=True)
         text = format_report(report, await sales_week(pool, owner_id),
-                             await scenarios_week(pool, owner_id))
+                             await scenarios_week(pool, owner_id), speed=speed)
         from services import sales_director  # цифры продавца и шаги роста, без ИИ
         text += await sales_director.section(pool, owner_id)
         text, held_id = await _with_held(pool, owner_id, text, now)

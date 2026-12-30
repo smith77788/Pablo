@@ -300,6 +300,7 @@ GET /api/miniapp/direct_invites/waiting
 GET /api/miniapp/direct_invites/{invite_id}
 GET /api/miniapp/discovery/words
 GET /api/miniapp/dm_campaign/{campaign_id}/audience
+GET /api/miniapp/dm_campaign/{campaign_id}/followup
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/replies
 GET /api/miniapp/dm_campaign/{campaign_id}/report
@@ -414,6 +415,7 @@ GET /api/miniapp/invite/consent/fleet
 GET /api/miniapp/invite/consent/summary
 GET /api/miniapp/invite/fleet_readiness
 GET /api/miniapp/invite/optout
+GET /api/miniapp/invite/optout/candidates
 GET /api/miniapp/invite/preflight
 GET /api/miniapp/invite/reserve_options
 GET /api/miniapp/invite/retention
@@ -573,6 +575,7 @@ GET /api/miniapp/sales/market
 GET /api/miniapp/sales/network
 GET /api/miniapp/sales/order/{oid}/invoice.docx
 GET /api/miniapp/sales/orders
+GET /api/miniapp/sales/orders/payment_reminders
 GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
@@ -913,6 +916,7 @@ HEAD /api/miniapp/direct_invites/waiting
 HEAD /api/miniapp/direct_invites/{invite_id}
 HEAD /api/miniapp/discovery/words
 HEAD /api/miniapp/dm_campaign/{campaign_id}/audience
+HEAD /api/miniapp/dm_campaign/{campaign_id}/followup
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/replies
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
@@ -1027,6 +1031,7 @@ HEAD /api/miniapp/invite/consent/fleet
 HEAD /api/miniapp/invite/consent/summary
 HEAD /api/miniapp/invite/fleet_readiness
 HEAD /api/miniapp/invite/optout
+HEAD /api/miniapp/invite/optout/candidates
 HEAD /api/miniapp/invite/preflight
 HEAD /api/miniapp/invite/reserve_options
 HEAD /api/miniapp/invite/retention
@@ -1184,6 +1189,7 @@ HEAD /api/miniapp/sales/market
 HEAD /api/miniapp/sales/network
 HEAD /api/miniapp/sales/order/{oid}/invoice.docx
 HEAD /api/miniapp/sales/orders
+HEAD /api/miniapp/sales/orders/payment_reminders
 HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
@@ -1926,6 +1932,7 @@ POST /api/miniapp/sales/market
 POST /api/miniapp/sales/network/label
 POST /api/miniapp/sales/network/posts
 POST /api/miniapp/sales/order/{oid}/payment_reminder
+POST /api/miniapp/sales/orders/payment_reminders
 POST /api/miniapp/sales/persona
 POST /api/miniapp/sales/persona/{pid}/assign
 POST /api/miniapp/sales/persona/{pid}/autofill
