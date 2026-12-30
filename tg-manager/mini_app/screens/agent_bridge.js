@@ -8,14 +8,19 @@ function agentBridgeEnsureScreen() {
   screen.innerHTML = `<div class="hdr"><button type="button" class="back" onclick="back()" aria-label="Назад">←</button><div class="hdr-title">ИИ-агенты</div></div><div class="sub-sb" id="agentBridgeBody"></div>`;
   (host ? host.parentElement : document.body).appendChild(screen);
 }
+// Счётчик запросов живёт на элементе тела экрана (data-seq), а не на самой
+// функции: обращение к свойству функции — ссылка-значение, и ленивая нарезка
+// держала бы весь экран в странице первого открытия (services/miniapp_lazy.py).
 async function openAgentBridge() {
   agentBridgeEnsureScreen(); push('s-agentbridge');
   agentBridgeConfig = '';
-  const seq = openAgentBridge.seq = (openAgentBridge.seq || 0) + 1;
+  const bodyEl = document.getElementById('agentBridgeBody');
+  const seq = String((Number(bodyEl.dataset.seq || 0) || 0) + 1);
+  bodyEl.dataset.seq = seq;
   txt('agentBridgeBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const data = await api('/api/miniapp/agent-bridge/config');
-    if (seq !== openAgentBridge.seq) return;
+    if (seq !== bodyEl.dataset.seq) return;
     let endpoint = '';
     try {
       const u = new URL(data.endpoint);
@@ -34,7 +39,7 @@ async function openAgentBridge() {
       <p>Совместимость с Dictator и его закрытым API не заявлена; сверяйте документацию клиента.</p>
       <h3>Обычный чат Telegram</h3><p>Диктовка клавиатуры в чате с ботом: произнесите, проверьте текст и отправьте. Повторный вход не нужен; ответы — по командам бота.</p></div>`);
   } catch (error) {
-    if (seq === openAgentBridge.seq) txt('agentBridgeBody', errHtml(errRu(error,'Не удалось загрузить настройки ИИ-агентов'),'openAgentBridge()'));
+    if (seq === bodyEl.dataset.seq) txt('agentBridgeBody', errHtml(errRu(error,'Не удалось загрузить настройки ИИ-агентов'),'openAgentBridge()'));
   }
 }
 function agentBridgeCopy() {
