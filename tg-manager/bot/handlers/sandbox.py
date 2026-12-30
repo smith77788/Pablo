@@ -109,22 +109,41 @@ async def cb_sandbox(call: CallbackQuery, pool=None) -> None:
             if ok else "Применить не вышло: правка или персона больше не ваши.",
             reply_markup=terminal_kb())
         return
-    # Прогон через настоящую модель: клиентам ничего не уходит.
-    await call.answer(f"Прогоняю на {sb.TRIAL} диалогах…")
-    persona = await sb.persona_of(pool, uid)
-    if not persona:
-        await call.message.answer("Сначала подключите менеджера продаж: /shop",
+    # Исторический прогон — только для владельца в личном чате.
+    chat = getattr(call.message, "chat", None)
+    if (getattr(chat, "type", None) != "private"
+            or getattr(chat, "id", None) != uid):
+        await call.answer("Прогон доступен только в вашем личном чате.", show_alert=True)
+        return
+    await call.answer(f"Проверяю {sb.TRIAL} диалога локально…")
+    try:
+        persona = await sb.trial_persona(pool, uid, persona_id)
+        if not persona:
+            await call.message.answer("Персона этой правки больше не доступна.",
+                                      reply_markup=terminal_kb())
+            return
+        said = draft.get("said") or ""
+        after = sb.proposed(persona, said)
+        pairs = await sb.trial_pairs(pool, uid)
+        if await sb.load(pool, uid) != draft:
+            await call.message.answer("Правка изменилась. Откройте песочницу снова.",
+                                      reply_markup=terminal_kb())
+            return
+        trial = await sb.run_trial(after, pairs, owner_id=uid)
+        check = sb.understand(said)
+        counted = None
+        if check.get("kind"):
+            counted = sb.touched(check, await sb.past_replies(pool, uid))
+        text = sb.screen_text(said, check, counted, sb.prompt_diff(persona, after, []),
+                              trial)
+        if await sb.load(pool, uid) != draft:
+            await call.message.answer("Правка изменилась. Откройте песочницу снова.",
+                                      reply_markup=terminal_kb())
+            return
+    except Exception:
+        log.warning("sandbox: local trial unavailable")
+        await call.message.answer("Не удалось подтвердить локальный прогон. Повторите позже.",
                                   reply_markup=terminal_kb())
         return
-    said = draft.get("said") or ""
-    after = sb.proposed(persona, said)
-    pairs = await sb.trial_pairs(pool, uid)
-    trial = await sb.run_trial(after, pairs)
-    check = sb.understand(said)
-    counted = None
-    if check.get("kind"):
-        counted = sb.touched(check, await sb.past_replies(pool, uid))
-    text = sb.screen_text(said, check, counted, sb.prompt_diff(persona, after, []),
-                          trial)
     await call.message.answer(text, parse_mode="HTML",
                              reply_markup=_kb(persona_id, trial_done=True))
