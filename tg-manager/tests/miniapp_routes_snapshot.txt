@@ -601,6 +601,7 @@ GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
 GET /api/miniapp/sales/personas
+GET /api/miniapp/sales/shift
 GET /api/miniapp/sales/shops
 GET /api/miniapp/sales/team
 GET /api/miniapp/sales_growth/authors
@@ -1237,6 +1238,7 @@ HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
 HEAD /api/miniapp/sales/personas
+HEAD /api/miniapp/sales/shift
 HEAD /api/miniapp/sales/shops
 HEAD /api/miniapp/sales/team
 HEAD /api/miniapp/sales_growth/authors

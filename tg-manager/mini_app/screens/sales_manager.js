@@ -2567,6 +2567,30 @@ async function spLinkCheckAi(personaId) {
       : ('🔴 Провайдер не ответил' + (r.error ? ': ' + r.error : '')));
   } catch (e) { toast('⚠️ ' + errRu(e, 'Проверка не выполнена')); }
 }
+// ── Нагрузка смены (services/shift_load.py, №24) ──────────────────────────────
+// «Без перерыва» считается ПО АКТИВНОСТИ в диалогах: табеля и трекера рабочего
+// времени у нас нет, и выдавать одно за другое нельзя — экран так и пишет.
+function spShiftHtml(data) {
+  if (data === null) return '<div class="sec">Нагрузка смены</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + 'Нагрузка не прочиталась. Откройте экран заново.</div></div></div>';
+  const rows = (data && data.people) || [];
+  if (!rows.length) return '';
+  const dur = m => m < 60 ? num(m) + ' мин' : num(Math.floor(m / 60)) + ' ч ' + num(m % 60) + ' мин';
+  return '<div class="sec">Нагрузка смены · ' + num(data.window_hours) + ' ч</div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:0 2px 6px">'
+    + 'Время без перерыва считается по активности в диалогах: промежуток больше '
+    + num(data.break_minutes) + ' мин — это перерыв.</div>'
+    + rows.map(p =>
+      '<div class="row"><div class="row-ico">' + (p.overloaded ? '🔥' : '🙋') + '</div>'
+      + '<div class="row-body"><div class="row-name">' + esc(p.name) + '</div>'
+      + '<div class="row-val">диалогов: ' + num(p.dialogs)
+      + (p.hard ? ' · тяжёлых: ' + num(p.hard) : '')
+      + ' · без перерыва: ' + dur(p.stretch_min) + '</div>'
+      + (p.overloaded ? '<div class="row-val" style="color:var(--red)">'
+          + 'вдвое больше, чем у остальных — стоит разгрузить</div>' : '')
+      + '</div></div>').join('');
+}
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
 // 0 — имя и бот; 1 — о бизнесе своими словами; 2 — прайс списком; 3 — доставка
 // и оплата; 4 — кто принимает заказы; 5 — проверка и включение. Каждый шаг
@@ -2780,7 +2804,11 @@ async function spTeam(act, arg) {
   const body = document.getElementById('s-salesteam-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/sales/team');
+    const [d, shift] = await Promise.all([
+      api('/api/miniapp/sales/team'),
+      // Нагрузка смены (№24) — чтение; её сбой не прячет состав команды.
+      api('/api/miniapp/sales/shift').catch(() => null),
+    ]);
     const desc = { admin: 'настройки точек, одобрения, приглашает людей',
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
     let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
@@ -2798,6 +2826,7 @@ async function spTeam(act, arg) {
       '<div class="row tap" onclick="spTeam(\'inv\',\'' + r.key + '\')"><div class="row-body"><div class="row-name">' +
       esc(r.label) + '</div><div class="row-val">' + esc(desc[r.key] || '') + '</div></div>' +
       '<span class="chev">➕</span></div>').join('') + '<div id="spTeamLink" style="margin:10px 0 20px"></div>';
+    h += spShiftHtml(shift);
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spTeam(\'re\')');

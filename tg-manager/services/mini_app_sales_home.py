@@ -220,10 +220,46 @@ def setup_routes(app: web.Application, pool) -> None:
             "shown": int(done.get("show") or 0),
         })
 
+    async def shift(request):
+        """Нагрузка смены (изобретение №24) — только чтение, ничего не меняет.
+
+        Управляющий видел смену одним экраном лишь в команде бота `/shift`: в
+        мини-аппе раздел «Команда» показывал состав и кто на смене, но не то,
+        сколько диалогов каждый тянет и как долго работает без перерыва.
+        Считает `services/shift_load`: второго счёта нагрузки нет.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import shift_load as _sl
+        try:
+            rows = await _sl.rows(pool, uid)
+            names = await _sl.names_of(pool, uid, [r["user_id"] for r in rows])
+            heavy = set(_sl.overloaded(rows))
+        except Exception as exc:
+            log.exception("sales shift owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать нагрузку смены.")
+        return _json_resp({
+            "window_hours": int(_sl.WINDOW_H),
+            "break_minutes": int(_sl.BREAK_MIN),
+            "people": [{
+                "user_id": int(r["user_id"]),
+                "name": names.get(r["user_id"]) or str(r["user_id"]),
+                "dialogs": int(r["dialogs"]),
+                "hard": int(r["hard"]),
+                "stretch_min": int(r["stretch_min"]),
+                # «Разгрузить» — только при настоящем перекосе: вдвое больше,
+                # чем в среднем у ОСТАЛЬНЫХ. Иначе подсказки нет вовсе.
+                "overloaded": int(r["user_id"]) in heavy,
+            } for r in rows],
+        })
+
     app.router.add_get("/api/miniapp/sales/market", market)
     app.router.add_post("/api/miniapp/sales/market", market_set)
     app.router.add_get("/api/miniapp/sales/home", home)
     app.router.add_get("/api/miniapp/sales/shops", shops)
+    app.router.add_get("/api/miniapp/sales/shift", shift)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)
     app.router.add_post("/api/miniapp/sales/team/invite", team_invite)
