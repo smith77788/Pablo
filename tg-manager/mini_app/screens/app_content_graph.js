@@ -498,7 +498,7 @@ async function mgRunTranslate() {
     const r = await api(`/api/miniapp/bot/${botId}/multigeo/translate`, {method:'POST', body:JSON.stringify({
       source_lang: src, target_langs: targets, translate_name: document.getElementById('mgt-name').checked})});
     MG_DRAFTS = Object.entries(r.drafts||{}).map(([lang,f])=>({lang, ...f}));
-    const failed = (r.failed||[]).map(mgLangLabel);
+    const failed = (r.failed||[]).map((...a) => mgLangLabel(...a));
     mgRenderDrafts(failed);
   } catch(e) { err.textContent = errRu(e); }
   finally { btn.disabled = false; btn.textContent='🪄 Подготовить черновики'; }

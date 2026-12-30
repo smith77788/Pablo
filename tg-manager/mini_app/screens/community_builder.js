@@ -121,7 +121,7 @@ async function cbLoadOverview() {
   for (const c of o.communities) {
     const pend = (c.pending_listings || 0) + (c.pending_drafts || 0);
     h += `<div class="row tap" onclick="${UI.call('openCbCommunity', c.id)}"><div class="row-body">` +
-      `<div class="row-title">${esc(c.title)}${(c.langs || []).length ? ' ' + esc((c.langs || []).map(_cbFlag).join('')) : ''}</div>` +
+      `<div class="row-title">${esc(c.title)}${(c.langs || []).length ? ' ' + esc((c.langs || []).map((...a) => _cbFlag(...a)).join('')) : ''}</div>` +
       `<div class="row-sub">${esc(_cbk().status[c.status] || c.status)} · разделов ${c.sections} · участников ${c.members}` +
       (pend ? ` · <span style="color:var(--orange)">ждут решения: ${pend}</span>` : '') + '</div></div>' +
       '<div class="row-arr">›</div></div>';
@@ -567,7 +567,7 @@ function _cbLangBlock() {
     `<label class="chk-row" style="display:block;padding:2px 0"><input type="checkbox" id="cbv-${i}"> ${esc((s.emoji || '') + ' ' + s.title)}${s.lang ? ' · ' + esc(_cbLangLabel(s.lang)) : ''}</label>`).join('');
   return '<div class="sec">🌐 Языки</div>' + _cbCard(
     `<div>Язык сообщества: <b>${esc(_cbLangLabel(main))}</b>` +
-    (used.length > 1 ? ` · темы на языках: ${esc(used.map(_cbLangLabel).join(', '))}` : '') + '</div>' +
+    (used.length > 1 ? ` · темы на языках: ${esc(used.map((...a) => _cbLangLabel(...a)).join(', '))}` : '') + '</div>' +
     _cbHint('На языке сообщества — названия тем, описания, правила, навигация, команды бота и материалы ИИ. ' +
             'Перевод делает ИИ; ключи разделов не меняются, поэтому развёртывание обновит уже созданные темы и сообщения на месте, без дублей.') +
     '<div style="margin-top:6px">Перевести всё сообщество на</div>' + _cbLangSelect('cb-lang-all', [main]) +
