@@ -329,7 +329,7 @@ async function openInboxThread(i) {
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
     let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm)
-      + _ibOriginLine(d.origin);
+      + _ibOrdersLine(d.orders) + _ibOriginLine(d.origin);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -983,6 +983,24 @@ async function inboxOptOut(pid, on) {
     }
     toast('⚠️ ' + errRu(e));
   }
+}
+
+// Что человек у нас покупал: оплаченные заказы и висящий счёт. Стадия сделки
+// из карточки про заказы бота не знает вовсе, и покупателю с неоплаченным
+// счётом отвечали как незнакомцу. Суммы приносит сервер уже по валютам
+// (services/customer_orders) — экран их не складывает.
+function _ibOrdersLine(o) {
+  if (!o || !o.note) return '';
+  const warn = !!o.overdue;
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:'
+    + (warn ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (warn ? '💳 ' : '🧾 ') + esc(o.note)
+    + (o.oldest_invoice_at && warn
+        ? ' · счёт с ' + esc(dt(o.oldest_invoice_at)) : '')
+    + '<div style="margin-top:6px"><button class="btn btn-s" '
+    + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '
+    + 'onclick="openSalesManager()">🧾 Заказы</button></div></div>';
 }
 
 // Кто это: стадия, сумма сделки и срок напоминания прямо над перепиской.

@@ -1,0 +1,153 @@
+"""Что этот человек у нас покупал — прямо в переписке.
+
+ЧТО БЫЛО. Оператор открывал разговор и видел стадию сделки и сумму из
+карточки CRM (``contact_crm``), но НИЧЕГО про реальные заказы у бота-продавца
+(``bot_sales_orders``). То есть человеку, у которого уже висит неоплаченный
+счёт, отвечали как незнакомцу: ни «напомнить об оплате», ни «спасибо за
+покупку». Заказы лежали в другом разделе, в двух тапах, а на разборе очереди
+из сотен разговоров в них не ходят.
+
+КАК ТЕПЕРЬ. В шапке переписки одна строка: сколько человек оплатил и на
+сколько, и ждёт ли оплаты счёт. Новой сущности нет — те же заказы бота, тот
+же порог ожидания счёта, что в «Требует внимания» и в утреннем плане.
+
+ЧЕСТНОСТЬ. Суммы складываются ПО ВАЛЮТАМ. Отменённые заказы не считаются.
+Сбой чтения — ключа нет вовсе: пустая строка читалась бы как «ничего не
+покупал», а это прямая ложь про покупателя.
+
+СВЯЗЬ. Заказ бота хранит ``customer_chat_id`` — в личной переписке это тот же
+номер пользователя Telegram, что и собеседник во флоте или Хранилище. Поэтому
+сшивка по номеру, а не по карточке: карточки у покупателя может не быть вовсе.
+"""
+from __future__ import annotations
+
+import logging
+
+from services.crm_reliability import UNPAID_AFTER_DAYS
+
+log = logging.getLogger(__name__)
+
+_SQL = f"""
+SELECT o.currency,
+       o.invoice_currency,
+       COUNT(*) FILTER (WHERE o.paid_at IS NOT NULL) AS paid_n,
+       SUM(o.total_cents) FILTER (WHERE o.paid_at IS NOT NULL) AS paid_cents,
+       MAX(o.paid_at) AS last_paid_at,
+       COUNT(*) FILTER (
+           WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
+             AND o.status <> 'cancelled') AS waiting_n,
+       SUM(o.total_cents) FILTER (
+           WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
+             AND o.status <> 'cancelled') AS waiting_cents,
+       MIN(o.invoice_sent_at) FILTER (
+           WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
+             AND o.status <> 'cancelled') AS oldest_invoice_at
+  FROM bot_sales_orders o
+ WHERE o.owner_id = $1
+   AND o.customer_chat_id = $2
+   AND o.status <> 'cancelled'
+ GROUP BY o.currency, o.invoice_currency
+"""
+
+
+def _money(bag) -> list[dict]:
+    """{валюта: копейки} → список по валютам, в одном порядке всегда."""
+    return [{"currency": c, "total_cents": int(v)}
+            for c, v in sorted(bag.items()) if c and int(v)]
+
+
+def summary(rows) -> dict | None:
+    """Строки запроса → сводка по покупателю. None — заказов нет вовсе.
+
+    Чистая функция: её проверяют тесты без базы.
+    """
+    paid_n = waiting_n = 0
+    paid: dict[str, int] = {}
+    wait: dict[str, int] = {}
+    last_paid_at = None
+    oldest_invoice_at = None
+    for r in rows or []:
+        cur = (r.get("currency") or r.get("invoice_currency") or "").strip().upper()
+        n = int(r.get("paid_n") or 0)
+        if n > 0:
+            paid_n += n
+            cents = int(r.get("paid_cents") or 0)
+            if cur and cents:
+                paid[cur] = paid.get(cur, 0) + cents
+            when = r.get("last_paid_at")
+            if when is not None and (last_paid_at is None or when > last_paid_at):
+                last_paid_at = when
+        w = int(r.get("waiting_n") or 0)
+        if w > 0:
+            waiting_n += w
+            cents = int(r.get("waiting_cents") or 0)
+            if cur and cents:
+                wait[cur] = wait.get(cur, 0) + cents
+            when = r.get("oldest_invoice_at")
+            if when is not None and (oldest_invoice_at is None
+                                     or when < oldest_invoice_at):
+                oldest_invoice_at = when
+    if not paid_n and not waiting_n:
+        return None
+    return {
+        "paid_n": paid_n,
+        "paid_money": _money(paid),
+        "last_paid_at": last_paid_at,
+        "waiting_n": waiting_n,
+        "waiting_money": _money(wait),
+        "oldest_invoice_at": oldest_invoice_at,
+    }
+
+
+async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
+    """Заказы этого собеседника. None — заказов нет ИЛИ база не ответила.
+
+    Сбой и пустота здесь намеренно неразличимы для экрана: в обоих случаях
+    строки нет, то есть продукт молчит, а не выдаёт «ничего не покупал».
+    """
+    pid = int(peer_user_id or 0)
+    if pid <= 0:
+        return None
+    try:
+        rows = await pool.fetch(_SQL, int(owner_id), pid)
+    except Exception:
+        log.warning("customer_orders.for_peer owner=%s", owner_id, exc_info=True)
+        return None
+    return summary([dict(r) for r in (rows or [])])
+
+
+def note(d) -> str:
+    """Одна строка для шапки переписки. Пусто — говорить нечего."""
+    if not d:
+        return ""
+    from services.unpaid_invoices import money_text
+
+    parts = []
+    if int(d.get("paid_n") or 0) > 0:
+        money = money_text(d.get("paid_money"))
+        parts.append(f"оплачено заказов: {int(d['paid_n'])}"
+                     + (f" на {money}" if money else ""))
+    if int(d.get("waiting_n") or 0) > 0:
+        money = money_text(d.get("waiting_money"))
+        parts.append(f"ждёт оплаты: {int(d['waiting_n'])}"
+                     + (f" на {money}" if money else ""))
+    return "; ".join(parts)
+
+
+def overdue(d) -> bool:
+    """Счёт ждёт дольше порога — значит про него, похоже, забыли.
+
+    Порог ОДИН с «Требует внимания» и утренним планом: иначе переписка
+    кричала бы о счёте, который для остального продукта идёт нормально.
+    """
+    if not d or int(d.get("waiting_n") or 0) <= 0:
+        return False
+    when = d.get("oldest_invoice_at")
+    if when is None:
+        return False
+    import datetime as _dt
+
+    if getattr(when, "tzinfo", None) is None:
+        when = when.replace(tzinfo=_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.timezone.utc)
+    return (now - when).days >= int(UNPAID_AFTER_DAYS)
