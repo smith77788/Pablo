@@ -406,8 +406,68 @@ def setup_routes(app: web.Application, pool) -> None:
             "page": _page_meta(offset, limit, len(page), total),
         })
 
+    async def copilot_snooze_get(request: web.Request) -> web.Response:
+        """Приходят ли предупреждения аналитика и сколько ещё молчат.
+
+        Выключатель уведомлений ИИ-аналитика жил только в боте (кнопки «😴
+        1ч / 6ч / 24ч» под его сообщением). В мини-аппе сам разбор есть, а
+        управлять его уведомлениями было нечем: замыслы 3 и 8
+        docs/INTENT.md.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import infra_copilot as _ic
+        return _json_resp({
+            "snoozed": bool(_ic.is_snoozed(uid)),
+            "remaining": _ic.get_snooze_remaining(uid),
+            "options": [{"hours": 1, "label": "1 час"},
+                        {"hours": 6, "label": "6 часов"},
+                        {"hours": 24, "label": "сутки"}],
+            "max_hours": _ic.MAX_SNOOZE_HOURS,
+        })
+
+    async def copilot_snooze_set(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        try:
+            hours = float(body.get("hours", 0))
+        except (TypeError, ValueError):
+            return _err("Неверное число часов", 400)
+        from services import infra_copilot as _ic
+        if hours < 0 or hours > _ic.MAX_SNOOZE_HOURS:
+            return _err(
+                f"Отложить можно не больше чем на {_ic.MAX_SNOOZE_HOURS} часов", 400)
+        try:
+            if hours:
+                await _ic.snooze(pool, uid, hours)
+            else:
+                await _ic.unsnooze(pool, uid)
+        except Exception as exc:
+            log.exception("copilot_snooze_set uid=%d", uid)
+            return _owner_reason.response(exc)
+        snoozed = bool(_ic.is_snoozed(uid))
+        if snoozed is not bool(hours):
+            return _err("Состояние уведомлений не подтвердилось", 503)
+        return _json_resp({
+            "ok": True, "snoozed": snoozed,
+            "remaining": _ic.get_snooze_remaining(uid),
+            "message": ("Предупреждения аналитика отложены на "
+                        + _ic.get_snooze_remaining(uid) + ".") if snoozed
+                       else "Предупреждения аналитика снова приходят.",
+        })
+
     app.router.add_get("/api/miniapp/infra", infra_analytics_overview)
     app.router.add_get("/api/miniapp/infra/copilot", infra_copilot_report)
+    app.router.add_get("/api/miniapp/infra/copilot/snooze", copilot_snooze_get)
+    app.router.add_post("/api/miniapp/infra/copilot/snooze", copilot_snooze_set)
     app.router.add_get("/api/miniapp/infra/pressure", infra_pressure_score)
     app.router.add_get("/api/miniapp/infra/advice", infra_advice)
     app.router.add_get("/api/miniapp/infra/pools", infra_pools)

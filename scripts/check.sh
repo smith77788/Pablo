@@ -114,8 +114,17 @@ else
 fi
 step "ruff: undefined names" $RUFF check . --select F821,F822,F823,F601,F602,F632,F702,E711,E714,F502,F506,F522,F901 --output-format concise
 if command -v node >/dev/null 2>&1; then
-  js_ok() { local f; for f in mini_app/screens/*.js; do node --check "$f" || return 1; done; }
-  step "Mini App screens JavaScript syntax" js_ok
+  # Весь фронт, а не только screens/: съеденная скобка в mini_app/*.js убивает
+  # файл так же целиком, а модули (export ...) разбираются как ES-модуль.
+  js_ok() {
+    local f
+    for f in mini_app/*.js mini_app/screens/*.js; do
+      [ -f "$f" ] || continue
+      node --check --input-type=commonjs - <"$f" 2>/dev/null && continue
+      node --check --input-type=module - <"$f" || { echo "не разбирается: $f"; return 1; }
+    done
+  }
+  step "Mini App JavaScript syntax" js_ok
 else
   echo "SKIP  Mini App JavaScript syntax: node not installed"
 fi

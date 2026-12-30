@@ -1024,6 +1024,21 @@ def setup_routes(app: web.Application, pool) -> None:
     mini_app_shop_network.setup_routes(app, pool)
     from services import mini_app_sales_home
     mini_app_sales_home.setup_routes(app, pool)
+    # «Настройка словами» (services/word_rules): правило фразой вместо форм.
+    from services import mini_app_word_rules
+    mini_app_word_rules.setup_routes(app, pool)
+    # «Ответ, который учится у лучшего оператора» (services/best_answers).
+    from services import mini_app_best_answers
+    mini_app_best_answers.setup_routes(app, pool)
+    mini_app_best_answers.setup_rival_routes(app, pool)
+    # «Сторож подключений» (services/link_watch): что сломано и кто ждёт.
+    mini_app_best_answers.setup_link_watch_routes(app, pool)
+    # «Каталог по фото полки» (services/shelf_catalog): прайс за минуты, №11.
+    from services import mini_app_shelf
+    mini_app_shelf.setup_routes(app, pool)
+    # «Торговый квартал» (services/trade_quarter): сосед с товаром, №50.
+    from services import mini_app_quarter
+    mini_app_quarter.setup_routes(app, pool)
     # «Сеть Infragram»: показ в поиске, открытая история, заявки-лиды.
     from services import mini_app_sales_network
     mini_app_sales_network.setup_routes(app, pool)

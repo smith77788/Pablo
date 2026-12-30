@@ -2356,3 +2356,20 @@ async def auto_post_scheduling(pool: asyncpg.Pool, ecosystem_id: int) -> dict:
         if existing == 0:
             scheduled += 1
     return {"channels_ready": len(channels), "scheduled": scheduled}
+
+
+async def restore_ecosystem(
+    pool: asyncpg.Pool, ecosystem_id: int, owner_id: int
+) -> bool:
+    """Вернуть экосистему из архива. True — вернули, False — возвращать нечего.
+
+    Возврата не было нигде: `delete_ecosystem` ставит status='archived', а
+    обратной дороги у архивной сети не существовало ни в боте, ни в
+    мини-аппе — она просто пропадала из продукта.
+    """
+    back = await pool.fetchval(
+        "UPDATE ecosystems SET status='active', updated_at=NOW() "
+        "WHERE id=$1 AND owner_id=$2 AND status='archived' RETURNING id",
+        int(ecosystem_id), int(owner_id),
+    )
+    return back is not None

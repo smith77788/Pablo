@@ -13,6 +13,9 @@ async function gpLoad() {
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   gpCloseNew();
+  // История целей — часть этого же экрана: план, собранный раньше, должен
+  // быть виден при открытии, а не только сразу после сборки.
+  try { loadIntentHistory(); } catch (_) {}
   try {
     GP.data = await api('/api/miniapp/growth/goals');
   } catch (e) {
@@ -338,6 +341,11 @@ async function gpDeleteGoal() {
 // построителей). Дверь была одна, в боте: мини-апп требовал от владельца
 // знать, КАКИМ из сорока инструментов решается его задача — то есть ровно то
 // знание, ради отсутствия которого этот движок и написан.
+const IH_STATUS_RU = {
+  draft: 'черновик', ready: 'готова', executing: 'выполняется',
+  completed: 'завершена', failed: 'сбой', cancelled: 'отменена',
+};
+
 const INTENT_RU = {
   presence: 'Присутствие в гео',
   network: 'Построить сеть',
@@ -392,7 +400,231 @@ async function buildIntentPlan() {
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }
+  // Честно: план сохранён или нет. «История» без записи — обещание пустоты.
+  h += d.saved
+    ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Цель сохранена — найдёте её в «Истории целей» ниже.</div>'
+    : '<div style="font-size:var(--fs-xs);color:var(--orange);margin-top:6px">⚠️ В историю записать не удалось — план есть только на этом экране.</div>';
+  h += _ihToolHtml(d.tool);
   out.innerHTML = h + '</div>';
+  if (d.saved) loadIntentHistory();
+}
+
+// ── История целей ──────────────────────────────────────────────────────────
+// Была только в боте (cb_intent_history). План, собранный в мини-аппе,
+// исчезал вместе с закрытым окном. Секция монтируется динамически —
+// index.html не растёт.
+function _ihMount() {
+  let box = document.getElementById('intentHistory');
+  if (box) return box;
+  const out = document.getElementById('intentPlanOut');
+  if (!out || !out.parentNode) return null;
+  box = document.createElement('div');
+  box.id = 'intentHistory';
+  box.style.marginTop = '10px';
+  out.parentNode.appendChild(box);
+  return box;
+}
+
+function _ihRow(it) {
+  const st = IH_STATUS_RU[it.status] || it.status || '';
+  return '<div class="li" role="button" tabindex="0" onclick="openIntentDetail(' + Number(it.id) + ')">'
+    + '<div class="ava ava-purple">🧭</div>'
+    + '<div class="li-body"><div class="li-name">' + esc(it.description || 'Без описания') + '</div>'
+    + '<div class="li-sub">' + esc(INTENT_RU[it.intent_type] || INTENT_RU.custom)
+    + (st ? ' · ' + esc(st) : '')
+    + (it.created_at ? ' · ' + dt(it.created_at, 'd') : '') + '</div></div></div>';
+}
+
+async function loadIntentHistory() {
+  const box = _ihMount();
+  if (!box) return;
+  box.innerHTML = '<div class="sec" style="margin-top:4px">📜 История целей</div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm)">Загружаю…</div>';
+  try {
+    const d = await api('/api/miniapp/intent/history');
+    const items = listOf(d, 'intents');
+    box.innerHTML = '<div class="sec" style="margin-top:4px">📜 История целей</div>'
+      + (items.length
+         ? '<div class="lst">' + items.map(_ihRow).join('') + '</div>'
+         : '<div style="color:var(--hint);font-size:var(--fs-sm)">Пока пусто — соберите первый план выше.</div>');
+  } catch (e) {
+    // Пустой список вместо сбоя прочитался бы как «целей не было».
+    box.innerHTML = '<div class="sec" style="margin-top:4px">📜 История целей</div>'
+      + '<div style="color:var(--orange);font-size:var(--fs-sm)">⚠️ Не удалось прочитать: '
+      + esc(errRu(e, 'ответ не пришёл'))
+      + ' <button class="btn btn-s" onclick="loadIntentHistory()">↺ Повторить</button></div>';
+  }
+}
+
+async function openIntentDetail(id) {
+  const out = document.getElementById('intentPlanOut');
+  if (!out) return;
+  out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/intent/' + Number(id));
+  } catch (e) {
+    out.innerHTML = errHtml(errRu(e, 'Цель не открылась'), 'openIntentDetail()');
+    return;
+  }
+  const steps = listOf(d, 'steps');
+  let h = '<div style="border-left:3px solid var(--accent,#7c3aed);background:var(--bg);border-radius:0 10px 10px 0;padding:10px 12px;line-height:1.55">'
+    + '<div style="font-size:var(--fs-md);font-weight:600">'
+    + esc(INTENT_RU[d.intent_type] || INTENT_RU.custom)
+    + (d.description ? ' · ' + esc(d.description) : '') + '</div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">'
+    + esc(IH_STATUS_RU[d.status] || d.status || '')
+    + (d.created_at ? ' · ' + dt(d.created_at, 'd') : '') + '</div>';
+  h += steps.length
+    ? '<div style="margin-top:6px">' + steps.map(st =>
+        '<div style="font-size:var(--fs-sm);margin-top:3px">' + esc(st) + '</div>').join('') + '</div>'
+    : '<div style="font-size:var(--fs-sm);margin-top:5px">Шагов в этой цели не сохранилось.</div>';
+  // Запас ресурсов тут не показываем: он был верен на момент сборки плана,
+  // а сейчас другой — старое число выдало бы себя за сегодняшнее.
+  h += _ihForecastHtml(d.forecast);
+  h += _ihGateHtml(d.gate);
+  h += _ihStrategyHtml(Number(d.id), d.strategy, listOf(d, 'strategies'));
+  h += _ihToolHtml(d.tool);
+  h += _ihLifeHtml(Number(d.id), d.status, listOf(d, 'statuses'));
+  out.innerHTML = h + '</div>';
+}
+
+// Запускается ли это вообще. Бот перед запуском считает ворота и называет
+// причины отказа; экран об этом молчал, и «план готов» читалось как «можно
+// запускать» там, где нужна ручная проверка.
+function _ihGateHtml(g) {
+  if (!g || !g.known) return '';
+  if (g.go) return '<div style="font-size:var(--fs-sm);color:var(--green);margin-top:6px">'
+    + '✅ Запуск разрешён' + ((g.warnings || []).length
+      ? ' · с оговорками: ' + esc(g.warnings.join('; ')) : '') + '</div>';
+  return '<div style="font-size:var(--fs-sm);color:var(--red);margin-top:6px">'
+    + '🛑 Автозапуск недоступен' + ((g.blockers || []).length
+      ? ': ' + esc(g.blockers.join('; ')) : ' — нужна ручная проверка') + '</div>';
+}
+
+// Жизненный цикл цели: закрыть её руками и сказать, помогло ли. И то и
+// другое умел только бот, а в мини-аппе цель висела «запланированной».
+function _ihLifeHtml(id, status, statuses) {
+  if (!id) return '';
+  if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+    return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:8px">'
+      + 'Цель закрыта: ' + esc(IH_STATUS_RU[status] || status) + '</div>'
+      + (status === 'completed' ? _ihFeedbackHtml(id) : '');
+  }
+  return '<div style="margin-top:8px">'
+    + '<div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:4px">Закрыть цель</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + statuses.map(st => '<div class="chip" onclick="setIntentStatus(' + id + ','
+      + JSON.stringify(st.key) + ')">' + esc(st.title) + '</div>').join('')
+    + '</div><div id="ihLifeMsg" style="font-size:var(--fs-sm);color:var(--hint);padding-top:4px"></div></div>';
+}
+
+function _ihFeedbackHtml(id) {
+  return '<div style="margin-top:6px">'
+    + '<div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:4px">Помогло?</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + '<div class="chip" onclick="sendIntentFeedback(' + id + ',true)">Да</div>'
+    + '<div class="chip" onclick="sendIntentFeedback(' + id + ',false)">Нет</div>'
+    + '</div><div id="ihLifeMsg" style="font-size:var(--fs-sm);color:var(--hint);padding-top:4px"></div></div>';
+}
+
+function _ihLifeNote(text, bad) {
+  const el = document.getElementById('ihLifeMsg');
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function setIntentStatus(id, status) {
+  if (!await askConfirm('Закрыть цель? Она уйдёт из работы и останется в истории '
+      + 'с этой отметкой.')) return;
+  _ihLifeNote('Записываю…', false);
+  try {
+    await api('/api/miniapp/intent/' + Number(id) + '/status',
+      {method:'POST', body:JSON.stringify({status: status})});
+    await loadIntentHistory();
+    await openIntentDetail(Number(id));
+  } catch(e) {
+    _ihLifeNote('⚠️ ' + errRu(e,'Состояние не записалось'), true);
+  }
+}
+
+async function sendIntentFeedback(id, helpful) {
+  _ihLifeNote('Записываю…', false);
+  try {
+    await api('/api/miniapp/intent/' + Number(id) + '/feedback',
+      {method:'POST', body:JSON.stringify({helpful: !!helpful})});
+    _ihLifeNote(helpful ? '✅ Спасибо, учтём' : '✅ Записал, что не помогло', false);
+    await loadIntentHistory();
+  } catch(e) {
+    _ihLifeNote('⚠️ ' + errRu(e,'Отзыв не записался'), true);
+  }
+}
+
+// Дверь к инструменту: план называл шаги, а открыть его было негде. Имя
+// открывашки и подпись приходят с сервера (intent_planner.MINIAPP_TOOLS) —
+// второй копии списка в экране нет.
+function _ihToolHtml(tool) {
+  if (!tool || !tool.open) return '';
+  return '<button class="btn btn-s" style="width:100%;margin-top:8px" '
+    + 'onclick="openIntentTool(' + JSON.stringify(String(tool.open)) + ')">'
+    + esc(tool.label || 'Открыть инструмент') + '</button>';
+}
+
+function openIntentTool(name) {
+  const fn = window[name];
+  // Мёртвая кнопка молчала бы: экран ещё не загружен — скажем словами.
+  if (typeof fn !== 'function') {
+    toast('⚠️ Раздел ещё не загрузился — попробуйте ещё раз');
+    return;
+  }
+  fn();
+}
+
+// Прогноз: срок, риск и шанс успеха. Считает движок (forecast_execution) —
+// здесь только подписи. Пустой прогноз не рисуем: нули выглядели бы расчётом.
+function _ihForecastHtml(f) {
+  if (!f || f.duration_minutes == null) return '';
+  const pct = v => (v == null) ? '—' : Math.round(Number(v) * 100) + '%';
+  return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">'
+    + '⏱ примерно ' + num(f.duration_minutes) + ' '
+    + plural(f.duration_minutes, 'минута', 'минуты', 'минут')
+    + ' · риск ' + pct(f.risk_score)
+    + ' · шанс успеха ' + pct(f.success_probability)
+    + '</div>';
+}
+
+// Выбор стратегии: настройка с реальным влиянием на срок и риск. Была только
+// в боте, мини-апп всегда писал «сбалансированную».
+function _ihStrategyHtml(id, cur, choices) {
+  if (!id || !choices.length) return '';
+  const hint = (choices.find(c => c.key === cur) || {}).hint || '';
+  return '<div style="margin-top:8px">'
+    + '<div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:4px">Стратегия</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + choices.map(c => '<div class="chip' + (c.key === cur ? ' on' : '') + '" '
+        + 'role="button" tabindex="0" style="min-height:36px" '
+        + 'onclick="setIntentStrategy(' + id + ',' + JSON.stringify(c.key) + ')">'
+        + esc(c.label) + '</div>').join('')
+    + '</div>'
+    + (hint ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">'
+              + esc(hint) + '</div>' : '')
+    + '</div>';
+}
+
+async function setIntentStrategy(id, key) {
+  const out = document.getElementById('intentPlanOut');
+  try {
+    await api('/api/miniapp/intent/' + Number(id) + '/strategy',
+      {method: 'POST', body: JSON.stringify({strategy: key})});
+    toast('✅ Стратегия сохранена');
+    // Перечитываем карточку, а не правим её на месте: прогноз пересчитывает
+    // сервер, и показать свой вариант значило бы угадать его.
+    openIntentDetail(id);
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Стратегия не сохранена'));
+    if (out) openIntentDetail(id);
+  }
 }
 
 // Карточка «Ресурсы в экосистеме» открытой цели. Жила в монолите, хотя

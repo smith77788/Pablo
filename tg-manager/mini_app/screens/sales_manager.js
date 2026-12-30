@@ -469,6 +469,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px">' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spPrice(0)">📋 Прайс списком</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spShelf()">📷 Прайс по фото полки</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spCopy(0)">📑 Копия точки</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spNetwork(_spCurrent)">🌐 Сеть магазинов</button></div>';
   }
@@ -2263,10 +2264,23 @@ async function spHome(arg) {
   const body = document.getElementById('s-sales-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, bots] = await Promise.all([
+    const [d, bots, shops, rules, best, links] = await Promise.all([
       api('/api/miniapp/sales/home'),
       api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT).catch(() => ({ bots: [] })),
+      // Магазины до сих пор жили только в боте: витрина есть, а ссылки на неё
+      // в приложении не было. Сбой списка магазинов не роняет весь экран.
+      api('/api/miniapp/sales/shops').catch(() => null),
+      // Правила словами (изобретение №27) жили только в скрытой команде бота.
+      api('/api/miniapp/word_rules').catch(() => null),
+      // Ответы, после которых клиент купил (изобретение №26) — тоже только в боте.
+      api('/api/miniapp/best_answers').catch(() => null),
+      // Сторож подключений (№30): что сломано и сколько клиентов на этом ждёт.
+      api('/api/miniapp/link_watch').catch(() => null),
     ]);
+    window._spShops = shops;
+    window._spRules = rules;
+    window._spBest = best;
+    window._spLinks = links;
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
     if (!(d.personas || []).length) {
@@ -2295,6 +2309,7 @@ async function spHome(arg) {
       h += '<div class="ui-alert"><div class="ui-alert-body"><div class="ui-alert-title">' +
         '✅ Всё под контролем: срочного ничего нет</div></div></div>';
     }
+    h += spLinksHtml(window._spLinks);
     h += '<div class="sec">Заказы сейчас</div><div class="ui-stats">' +
       tile('🆕 Новые', num(n.new || 0), 'бот собирает данные', 'orders:new') +
       tile('✅ Подтверждены', num(n.confirmed || 0), n.stuck ? n.stuck + ' без движения' : 'ждут отправки', 'orders:confirmed') +
@@ -2334,6 +2349,9 @@ async function spHome(arg) {
         (o.total_cents ? ' · ' + money(o.total_cents, o.currency) : '') +
         (o.bot ? ' · @' + esc(o.bot) : '') + '</div></div><span class="chev">›</span></div>').join('');
     }
+    h += spShopsHtml(window._spShops);
+    h += spRulesHtml(window._spRules);
+    h += spBestHtml(window._spBest);
     h += '<div class="sec">Менеджеры</div>' + d.personas.map(p =>
       '<div class="row tap" onclick="openPersonaEditor(' + p.id + ')"><div class="row-ico">' +
       esc(p.avatar_emoji || '🧑‍💼') + '</div><div class="row-body"><div class="row-name">' + esc(p.name) +
@@ -2350,13 +2368,417 @@ async function spHome(arg) {
       tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
       tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
       tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть магазинов', 'network') +
-      tool('🔎', 'Сеть Infragram', 'infragram') + '</div>';
+      tool('🔎', 'Сеть Infragram', 'infragram') +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spRivalAsk()">🧾 «А там дешевле»</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuarter()">🏪 Торговый квартал</button>'
+      + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');
   }
 }
 
+// ── Прайс по фото полки (services/shelf_catalog.py, №11) ─────────────────────
+// Модель называет ТОЛЬКО предметы: цены она не выдумывает. Позиции заводятся
+// выключенными и с нулевой ценой — такой товар не продаётся ни при каком
+// стечении обстоятельств, пока цену не поставит владелец.
+async function spShelf(act) {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) { toast('Сначала сохраните менеджера'); return; }
+  if (act === 'pick') {
+    const inp = document.getElementById('spShelfFile');
+    if (inp) inp.click();
+    return;
+  }
+  if (act === 'prices') return _spShelfPrices(pid);
+  if (!act) {
+    _spScreen('s-shelf', '📷 Прайс по фото полки', () => spShelf('re'));
+    push('s-shelf');
+  }
+  const body = document.getElementById('s-shelf-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/shelf/' + pid);
+    body.innerHTML = spShelfHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spShelf(\'re\')');
+  }
+}
+
+function spShelfHtml(d, reason) {
+  const rows = (d && d.waiting) || [];
+  let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">'
+    + 'Снимите полку или витрину одним кадром. ИИ назовёт только товары — цены он '
+    + 'не выдумывает. Позиции заведутся выключенными, пока вы не поставите цену: '
+    + 'товар без цены клиентам не показывается.</div>'
+    + '<input type="file" id="spShelfFile" accept="image/*" style="display:none" '
+    + 'onchange="spShelfSend(this)">'
+    + '<button class="btn btn-p" style="width:100%" onclick="spShelf(\'pick\')">📷 Выбрать фото полки</button>'
+    + '<div id="spShelfOut"></div>';
+  if (reason) h += '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + esc(reason) + '</div>';
+  if (!rows.length) return h;
+  h += '<div class="sec">Ждут цену: ' + num(rows.length) + '</div>'
+    + rows.map((r, i) => '<div class="row"><div class="row-body"><div class="row-name">'
+      + esc(r.name) + '</div></div>'
+      + '<input type="number" class="inp sp-shelf-price" data-name="' + esc(r.name)
+      + '" placeholder="Цена" style="width:92px" min="0" step="1"></div>').join('')
+    + '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="spShelf(\'prices\')">'
+    + 'Поставить цены и включить</button>';
+  return h;
+}
+
+async function spShelfSend(input) {
+  const f = input && input.files && input.files[0];
+  if (input) input.value = '';
+  if (!f) return;
+  if (f.size > 8 * 1024 * 1024) { toast('Фото больше 8 МБ'); return; }
+  const pid = _spCurrent && _spCurrent.id;
+  const out = document.getElementById('spShelfOut');
+  if (out) out.innerHTML = _spinnerHtml;
+  const fd = new FormData();
+  fd.append('file', f, f.name || 'shelf.jpg');
+  try {
+    const d = await api('/api/miniapp/sales/shelf/' + pid + '/photo',
+      { method: 'POST', body: fd });
+    const box = document.getElementById('s-shelf-body');
+    if (box) box.innerHTML = spShelfHtml(d, d.reason);
+    if ((d.added || []).length) toast('Новых позиций: ' + d.added.length);
+  } catch (e) {
+    if (out) out.innerHTML = errHtml(errRu(e, 'Фото не разобрано'), 'spShelf(\'re\')');
+  }
+}
+
+async function _spShelfPrices(pid) {
+  const prices = [...document.querySelectorAll('.sp-shelf-price')]
+    .map(el => ({ name: el.dataset.name, price_cents: Math.round(Number(el.value || 0) * 100) }))
+    .filter(p => p.price_cents > 0);
+  if (!prices.length) { toast('Поставьте цену хотя бы одной позиции'); return; }
+  if (!await askConfirm('Включить позиций: ' + prices.length + '? Они станут видны клиентам.')) return;
+  try {
+    const d = await api('/api/miniapp/sales/shelf/' + pid + '/prices',
+      { method: 'POST', body: JSON.stringify({ prices: prices }) });
+    toast('Включено позиций: ' + d.priced);
+    const box = document.getElementById('s-shelf-body');
+    if (box) box.innerHTML = spShelfHtml(d);
+  } catch (e) { toast(errRu(e, 'Цены не поставились')); }
+}
+// ── Чужие контакты в ответах (services/leak_guard.py, №32) ───────────────────
+// Сторож НИЧЕГО не блокирует: сообщения клиентам уходили как обычно, а
+// сотрудники о правиле предупреждены заранее. Поэтому экран говорит прямо, что
+// это повод спросить человека, а не доказательство увода.
+function spLeaksHtml(data) {
+  if (data === null) return '';
+  const rows = (data && data.rows) || [];
+  if (!rows.length) return '';
+  const when = iso => { const t = new Date(iso); return isNaN(t) ? '' :
+    String(t.getDate()).padStart(2, '0') + '.' + String(t.getMonth() + 1).padStart(2, '0'); };
+  return '<div class="sec">Чужие контакты в ответах · ' + num(data.days) + ' дн.</div>'
+    + rows.slice(0, 10).map(r =>
+      '<div class="row"><div class="row-ico">🛡</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.name) + '</div>'
+      + '<div class="row-val">' + esc(when(r.at)) + ' · клиент '
+      + esc(r.client || '—') + ' · ' + esc((r.found || []).join(', '))
+      + (r.pushy ? ' · звал писать напрямую' : '') + '</div></div></div>').join('')
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:6px 2px 0">'
+    + esc(data.note) + '</div>';
+}
+// ── Торговый квартал (services/trade_quarter.py, №50) ─────────────────────────
+// Передача покупателя — это ТЕКСТ со ссылкой, который владелец отправляет сам:
+// отсюда покупателю и соседу не уходит ничего.
+async function spQuarter(act) {
+  if (act === 'join') {
+    const said = await askPrompt('В какой квартал вступить?',
+      { placeholder: 'Левый берег, шины' });
+    if (!said) return;
+    try {
+      await api('/api/miniapp/sales/quarter/join', { quarter: said });
+      toast('Вы в квартале');
+    } catch (e) { toast(errRu(e, 'Вступить не вышло')); return; }
+  } else if (act === 'leave') {
+    if (!await askConfirm('Выйти из квартала? Ваша витрина перестанет в нём участвовать, и соседей видно не будет.')) return;
+    try {
+      await api('/api/miniapp/sales/quarter/leave', {});
+      toast('Вы вышли из квартала');
+    } catch (e) { toast(errRu(e, 'Выйти не вышло')); return; }
+  } else if (act === 'find') {
+    const want = await askPrompt('Какого товара нет?',
+      { placeholder: 'есть резина R16' });
+    if (!want) return;
+    const box = document.getElementById('s-quarter-find');
+    if (box) box.innerHTML = _spinnerHtml;
+    try {
+      const r = await api('/api/miniapp/sales/quarter/search', { want: want });
+      if (box) box.innerHTML = spQuarterOffersHtml(r);
+    } catch (e) {
+      if (box) box.innerHTML = errHtml(errRu(e, 'Поиск не вышел'), 'spQuarter(\'find\')');
+    }
+    return;
+  }
+  if (!act) {
+    _spScreen('s-quarter', '🏪 Торговый квартал', () => spQuarter('re'));
+    push('s-quarter');
+  }
+  const body = document.getElementById('s-quarter-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/quarter');
+    let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">'
+      + esc(d.hint) + '</div>';
+    if (!d.quarter) {
+      h += '<button class="btn btn-s" style="width:100%" onclick="spQuarter(\'join\')">🏪 Вступить в квартал</button>';
+    } else {
+      h += '<div class="row"><div class="row-body"><div class="row-name">«' + esc(d.quarter) + '»</div>'
+        + '<div class="row-val">витрин соседей, кроме вашей: ' + num(d.members) + '</div></div></div>'
+        + '<button class="btn btn-s" style="width:100%;margin:8px 0" onclick="spQuarter(\'find\')">🔎 Найти соседа с товаром</button>'
+        + '<div id="s-quarter-find"></div>'
+        + '<button class="btn btn-s" style="width:100%;margin-top:14px" onclick="spQuarter(\'leave\')">Выйти из квартала</button>';
+    }
+    body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spQuarter(\'re\')');
+  }
+}
+
+function spQuarterOffersHtml(r) {
+  const offers = (r && r.offers) || [];
+  // Пустой квартал не выдаём за сеть и чужой товар не выдумываем.
+  if (!offers.length) return '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + 'Соседа с этим товаром нет. Предлагаем только тех, у кого он в наличии и с ценой.</div>';
+  const money = (c, cur) => num(Math.round((c || 0) / 100)) + (cur ? ' ' + esc(cur) : '');
+  // Текст для покупателя готовит сервер; кладём его рядом, а не в onclick:
+  // в разметку чужое название товара подставлять нельзя.
+  window._spQuarterTexts = offers.map(o => o.hand_over || '');
+  return offers.map((o, i) =>
+    '<div class="row"><div class="row-body"><div class="row-name">' + esc(o.name) + '</div>'
+    + '<div class="row-val">' + money(o.price_cents, o.currency) + ' · ' + esc(o.seller)
+    + (o.city ? ' · ' + esc(o.city) : '') + '</div>'
+    + '<div class="row-val">' + esc(o.trust) + '</div></div>'
+    + UI.button('Скопировать', 'spQuarterCopy', i) + '</div>').join('');
+}
+
+// Копирует готовый текст для ПОКУПАТЕЛЯ. Отправляет его владелец сам: отсюда
+// никому ничего не уходит.
+function spQuarterCopy(i) {
+  const txt = (window._spQuarterTexts || [])[i] || '';
+  if (!txt) { toast('Текст не найден, поищите соседа заново'); return; }
+  copyText(txt);
+}
+// ── Магазины владельца (services/sales_shop.py) ───────────────────────────────
+// Состояние канала приходит с сервера: экран ничего не решает сам, поэтому
+// «канал не подтверждён» на витрине и здесь всегда одно и то же.
+function spShopsHtml(data) {
+  if (data === null) return '<div class="sec">Магазины</div>' + '<div class="row"><div class="row-body">'
+    + '<div class="row-val">Список магазинов не прочитался. Откройте экран заново.</div></div></div>';
+  const rows = (data && data.shops) || [];
+  if (!rows.length) return '';
+  return '<div class="sec">Магазины</div>' + rows.map(sh =>
+    '<div class="row"><div class="row-ico">🛍</div><div class="row-body">'
+    + '<div class="row-name">' + esc(sh.title) + '</div>'
+    + '<div class="row-val">товаров: ' + num(sh.goods) + ' · заказов: ' + num(sh.orders)
+    + ' · открытий: ' + num(sh.opens) + '</div>'
+    + '<div class="row-val">' + (sh.channel
+        ? ('@' + esc(sh.channel) + ' · ' + (sh.channel_ok
+            ? '<span style="color:var(--green)">канал подтверждён</span>'
+            : '<span style="color:var(--red)">канал не подтверждён: покупатель видит предупреждение</span>'))
+        : 'канал не указан') + '</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'
+    + '<a class="btn btn-s" style="flex:1 1 45%;text-align:center" href="' + esc(sh.link)
+    + '" target="_blank" rel="noopener">🛒 Открыть витрину</a>'
+    + (sh.channel && !sh.channel_ok
+        ? UI.button('🔄 Проверить канал', 'spShopRecheck', sh.persona_id) : '')
+    + '</div></div></div>').join('');
+}
+async function spShopRecheck(personaId) {
+  try {
+    const r = await api('/api/miniapp/sales/shop/' + Number(personaId) + '/recheck',
+                        {method: 'POST'});
+    const parts = [];
+    if (r.added) parts.push('добавлено: ' + r.added);
+    if (r.repriced) parts.push('цены: ' + r.repriced);
+    if (r.hidden) parts.push('снято: ' + r.hidden);
+    if (r.shown) parts.push('вернулось: ' + r.shown);
+    toast(r.channel_ok
+      ? ('✅ Канал подтверждён' + (parts.length ? ' · ' + parts.join(', ') : ''))
+      : ('🔎 Ссылки на магазин в канале пока нет' + (parts.length ? ' · ' + parts.join(', ') : '')));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Канал не прочитался')); }
+  spHome();
+}
+// ── Настройка словами (services/word_rules.py, изобретение №27) ───────────────
+// Правило пишется фразой: «Заказы из Киева — Оле, крупные — мне». Разбор и
+// проверка на прошлых заказах — на сервере; экран ничего не разбирает сам.
+function spRulesHtml(data) {
+  if (data === null) return '<div class="sec">Правила словами</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + 'Правила не прочитались. Откройте экран заново.</div></div></div>';
+  if (!data) return '';
+  const rows = data.rules || [];
+  let h = '<div class="sec">Правила словами · ' + num(rows.length) + ' из '
+    + num(data.max_rules) + '</div>';
+  if (!rows.length) {
+    h += '<div class="row"><div class="row-body"><div class="row-val">'
+      + 'Правил нет. Напишите фразой, кому передавать заказы: '
+      + '«заказы из Киева — Оле, крупные — мне».</div></div></div>';
+  } else {
+    h += rows.map(r =>
+      '<div class="row"><div class="row-ico">📜</div><div class="row-body">'
+      + '<div class="row-val" style="white-space:normal">' + r.line + '</div>'
+      + '<div class="row-val">на прошлых заказах поймало бы ' + num(r.hits)
+      + ' из ' + num(r.orders) + '</div>'
+      + '<div>' + UI.button('Убрать', 'spRuleDel', r.index) + '</div>'
+      + '</div></div>').join('');
+  }
+  if (rows.length < data.max_rules) {
+    h += '<button class="btn btn-s" style="width:100%;margin:6px 0 4px" '
+      + 'onclick="spRuleAdd()">➕ Правило словами</button>';
+  }
+  return h;
+}
+async function spRuleAdd() {
+  const text = await askPrompt('Правило словами',
+    {multiline: true, placeholder: 'заказы из Киева — Оле, крупные — мне'});
+  if (!text) return;
+  try {
+    const r = await api('/api/miniapp/word_rules',
+                        {method: 'POST', body: JSON.stringify({text})});
+    // Непонятое не выдаём за сохранённое: сервер сказал, что именно не разобрал.
+    if (!r.ok) toast('⚠️ ' + ((r.skipped || []).join('; ') || 'Правило не разобрано'));
+    else toast('✅ Сохранено правил: ' + r.saved
+               + ((r.skipped || []).length ? ' · не разобрано: ' + r.skipped.join('; ') : ''));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не сохранилось')); }
+  spHome();
+}
+async function spRuleDel(index) {
+  if (!await askConfirm('Убрать это правило? Остальные останутся на месте, вернуть можно, написав его заново.')) return;
+  try {
+    await api('/api/miniapp/word_rules/' + Number(index), {method: 'DELETE'});
+    toast('Правило убрано');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не убрано')); }
+  spHome();
+}
+// ── Ответы, после которых купили (services/best_answers.py, №26) ──────────────
+// Пары берутся из диалогов, которые довёл до заказа человек. «Уже в образцах»
+// считает сервер: экран не обещает запись, которую запись же и отвергнет.
+function spBestHtml(data) {
+  if (data === null) return '<div class="sec">Ответы, после которых купили</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + 'Список не прочитался. Откройте экран заново.</div></div></div>';
+  if (!data) return '';
+  const rows = data.pairs || [];
+  if (!rows.length) return '';
+  return '<div class="sec">Ответы, после которых купили · ' + num(rows.length) + '</div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:0 2px 6px">'
+    + 'Из диалогов за ' + num(data.window_days) + ' дней, которые довёл до заказа человек. '
+    + 'Перенесённое становится образцом для ИИ-менеджера.</div>'
+    + rows.map(p =>
+      '<div class="row"><div class="row-ico">⭐</div><div class="row-body">'
+      + '<div class="row-name" style="white-space:normal">' + esc(p.question) + '</div>'
+      + '<div class="row-val" style="white-space:normal">' + esc(p.answer) + '</div>'
+      + '<div>' + (p.already
+          ? '<span style="color:var(--hint);font-size:var(--fs-sm)">уже в образцах</span>'
+          : UI.button('В образцы менеджера', 'spBestPromote', p.dialog_id)) + '</div>'
+      + '</div></div>').join('');
+}
+async function spBestPromote(dialogId) {
+  try {
+    await api('/api/miniapp/best_answers/' + Number(dialogId) + '/promote',
+              {method: 'POST'});
+    toast('⭐ Ответ в образцах менеджера');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Образец не сохранён')); }
+  spHome();
+}
+// ── Ответ на чужое предложение (services/rival_offer.py, №17) ─────────────────
+// Считает сервер по прайсу и потолку скидки владельца; ничего никому не
+// отправляет — слова отправляет сам владелец.
+async function spRivalAsk() {
+  const text = await askPrompt('Что прислал клиент',
+    {multiline: true, placeholder: 'кроссовки Nike 2500'});
+  if (!text) return;
+  const box = document.getElementById('sp-rival');
+  if (box) box.innerHTML = _spinnerHtml;
+  let r;
+  try {
+    r = await api('/api/miniapp/rival_offer',
+                  {method: 'POST', body: JSON.stringify({text})});
+  } catch (e) {
+    if (box) box.innerHTML = errHtml(errRu(e, 'Сравнить не вышло'), 'spRivalAsk()');
+    return;
+  }
+  if (box) box.innerHTML = spRivalHtml(r);
+}
+function spRivalHtml(r) {
+  const cur = r.currency || '';
+  const money = c => num(Math.round((c || 0) / 100)) + (cur ? ' ' + esc(cur) : '');
+  if (!r.ok) return '<div class="sec">Чужое предложение</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val" style="white-space:normal">'
+    + esc(r.reason || 'Сравнить не вышло') + '</div></div></div>';
+  const verdict = r.kind === 'cheaper' ? '✅ У нас не дороже'
+    : r.kind === 'match' ? '✅ Можно дать ' + money(r.offer_cents) + ' — это в пределах вашего потолка'
+    : '🚫 Ниже вашего потолка опускаться нельзя';
+  return '<div class="sec">Чужое предложение: ' + esc(r.product) + '</div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-val">у них: ' + money(r.rival_cents) + ' · у нас: ' + money(r.own_cents) + '</div>'
+    + '<div class="row-val">ваш потолок скидки: ' + num(r.cap_percent) + '% → не ниже '
+    + money(r.floor_cents) + '</div>'
+    + '<div class="row-val" style="white-space:normal;margin-top:4px">' + verdict + '</div>'
+    + '<div class="row-val" style="white-space:normal;margin-top:4px"><i>«' + esc(r.reply) + '»</i></div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px">'
+    + 'Отправляете вы: бот клиенту ничего не писал.</div>'
+    + '</div></div>';
+}
+// ── Сторож подключений (services/link_watch.py, №30) ──────────────────────────
+// Показываем ТОЛЬКО поломки и только с их ценой: сколько клиентов ждёт ответа
+// именно на этой связи. Здоровые связи экран не перечисляет — это шум.
+function spLinksHtml(data) {
+  if (data === null) return '';
+  const bad = ((data && data.links) || []).filter(l => !l.ok);
+  if (!bad.length) return '';
+  return '<div class="sec">Связи, из-за которых клиент не получает ответ</div>'
+    + bad.map(l =>
+      '<div class="ui-alert is-high"><div class="ui-alert-body">'
+      + '<div class="ui-alert-title">' + esc(l.name) + ' · ' + esc(l.label)
+      + (l.waiting ? ' · ждут: ' + num(l.waiting) : '') + '</div>'
+      + (l.hint ? '<div class="row-val" style="white-space:normal">' + esc(l.hint) + '</div>' : '')
+      + (l.fix === 'ai'
+          ? '<div style="margin-top:4px">' + UI.button('Проверить ИИ', 'spLinkCheckAi', l.id) + '</div>'
+          : '')
+      + '</div></div>').join('');
+}
+async function spLinkCheckAi(personaId) {
+  toast('Спрашиваю провайдера…');
+  try {
+    const r = await api('/api/miniapp/link_watch/ai/' + Number(personaId) + '/check',
+                        {method: 'POST'});
+    toast(r.ok
+      ? ('🟢 Провайдер ответил' + (r.provider ? ': ' + r.provider : '')
+         + ' — дежурные фразы были не из-за него')
+      : ('🔴 Провайдер не ответил' + (r.error ? ': ' + r.error : '')));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Проверка не выполнена')); }
+}
+// ── Нагрузка смены (services/shift_load.py, №24) ──────────────────────────────
+// «Без перерыва» считается ПО АКТИВНОСТИ в диалогах: табеля и трекера рабочего
+// времени у нас нет, и выдавать одно за другое нельзя — экран так и пишет.
+function spShiftHtml(data) {
+  if (data === null) return '<div class="sec">Нагрузка смены</div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + 'Нагрузка не прочиталась. Откройте экран заново.</div></div></div>';
+  const rows = (data && data.people) || [];
+  if (!rows.length) return '';
+  const dur = m => m < 60 ? num(m) + ' мин' : num(Math.floor(m / 60)) + ' ч ' + num(m % 60) + ' мин';
+  return '<div class="sec">Нагрузка смены · ' + num(data.window_hours) + ' ч</div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:0 2px 6px">'
+    + 'Время без перерыва считается по активности в диалогах: промежуток больше '
+    + num(data.break_minutes) + ' мин — это перерыв.</div>'
+    + rows.map(p =>
+      '<div class="row"><div class="row-ico">' + (p.overloaded ? '🔥' : '🙋') + '</div>'
+      + '<div class="row-body"><div class="row-name">' + esc(p.name) + '</div>'
+      + '<div class="row-val">диалогов: ' + num(p.dialogs)
+      + (p.hard ? ' · тяжёлых: ' + num(p.hard) : '')
+      + ' · без перерыва: ' + dur(p.stretch_min) + '</div>'
+      + (p.overloaded ? '<div class="row-val" style="color:var(--red)">'
+          + 'вдвое больше, чем у остальных — стоит разгрузить</div>' : '')
+      + '</div></div>').join('');
+}
 // ── Запуск менеджера за 5 шагов ───────────────────────────────────────────────
 // 0 — имя и бот; 1 — о бизнесе своими словами; 2 — прайс списком; 3 — доставка
 // и оплата; 4 — кто принимает заказы; 5 — проверка и включение. Каждый шаг
@@ -2570,7 +2992,13 @@ async function spTeam(act, arg) {
   const body = document.getElementById('s-salesteam-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/sales/team');
+    const [d, shift, leaks] = await Promise.all([
+      api('/api/miniapp/sales/team'),
+      // Нагрузка смены (№24) — чтение; её сбой не прячет состав команды.
+      api('/api/miniapp/sales/shift').catch(() => null),
+      // Чужие контакты в ответах (№32) — тоже чтение, тоже не прячет состав.
+      api('/api/miniapp/sales/leaks').catch(() => null),
+    ]);
     const desc = { admin: 'настройки точек, одобрения, приглашает людей',
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
     let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
@@ -2588,6 +3016,8 @@ async function spTeam(act, arg) {
       '<div class="row tap" onclick="spTeam(\'inv\',\'' + r.key + '\')"><div class="row-body"><div class="row-name">' +
       esc(r.label) + '</div><div class="row-val">' + esc(desc[r.key] || '') + '</div></div>' +
       '<span class="chev">➕</span></div>').join('') + '<div id="spTeamLink" style="margin:10px 0 20px"></div>';
+    h += spShiftHtml(shift);
+    h += spLeaksHtml(leaks);
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spTeam(\'re\')');

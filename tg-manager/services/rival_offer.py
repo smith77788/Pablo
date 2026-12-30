@@ -86,6 +86,29 @@ def verdict(own_price_cents: int, rival_cents: int, cap_percent: int) -> dict:
     return {"kind": "hold", "offer_cents": floor, "floor_cents": floor}
 
 
+def reply_line(product: dict, rival_cents: int, persona: dict) -> str:
+    """Готовая фраза КЛИЕНТУ, обычным текстом. ЧИСТАЯ. Ничего не отправляет.
+
+    Та же фраза, что раньше жила внутри `advice` тремя кусками HTML. Мини-аппу
+    нужен текст без разметки (его копируют и вставляют в переписку), и второй
+    копии этих слов быть не должно: `advice` ниже зовёт эту функцию.
+    """
+    from services.bot_sales_persona import catalog_currency, format_price
+    cur = catalog_currency(persona or {})
+    own = int((product or {}).get("price_cents") or 0)
+    cap = int((persona or {}).get("discount_max_percent") or 0)
+    v = verdict(own, rival_cents, cap)
+    if v["kind"] == "unknown":
+        return ""
+    if v["kind"] == "cheaper":
+        return (f"У нас этот товар {format_price(own, cur)} — не дороже, "
+                f"а забрать можно сегодня.")
+    if v["kind"] == "match":
+        return f"Сделаем {format_price(v['offer_cents'], cur)} — как у них. Оформляем?"
+    return (f"Ниже {format_price(v['floor_cents'], cur)} не уйдём: это наша граница. "
+            f"Зато {_strength(persona)}.")
+
+
 def advice(product: dict, rival_cents: int, persona: dict) -> str:
     """Готовый ответ менеджеру (HTML). ЧИСТАЯ. Ничего не отправляет."""
     from services.bot_sales_persona import catalog_currency, format_price
@@ -103,19 +126,15 @@ def advice(product: dict, rival_cents: int, persona: dict) -> str:
              f"• у нас: {format_price(own, cur)}",
              f"• ваш потолок скидки: {cap}% → не ниже {format_price(v['floor_cents'], cur)}",
              ""]
+    said = html.escape(reply_line(product, rival_cents, persona))
     if v["kind"] == "cheaper":
-        lines += ["✅ У нас не дороже. Ответ клиенту:",
-                  f"<i>«У нас этот товар {format_price(own, cur)} — не дороже, "
-                  "а забрать можно сегодня».</i>"]
+        lines += ["✅ У нас не дороже. Ответ клиенту:", f"<i>«{said}»</i>"]
     elif v["kind"] == "match":
         lines += [f"✅ Можно дать {format_price(v['offer_cents'], cur)} — это в пределах "
-                  "вашего потолка. Ответ клиенту:",
-                  f"<i>«Сделаем {format_price(v['offer_cents'], cur)} — как у них. "
-                  "Оформляем?»</i>"]
+                  "вашего потолка. Ответ клиенту:", f"<i>«{said}»</i>"]
     else:
         lines += ["🚫 Ниже вашего потолка опускаться нельзя. Ответ клиенту без скидки:",
-                  f"<i>«Ниже {format_price(v['floor_cents'], cur)} не уйдём: это наша "
-                  "граница. Зато " + html.escape(_strength(persona)) + "».</i>"]
+                  f"<i>«{said}»</i>"]
     lines += ["", "Отправляете вы: бот клиенту ничего не писал."]
     return "\n".join(lines)
 

@@ -249,6 +249,37 @@ async def _waiting(pool, owner_id: int) -> list[dict]:
     return [{**dict(r), "ask": try_decrypt(r["ask_enc"]) or ""} for r in rows]
 
 
+async def pending(pool, owner_id: int) -> list[dict]:
+    """Ждущие ответа, каждый с готовым текстом — для ЛЮБОГО интерфейса.
+
+    Боту хватало `show`: одна карточка за раз, текстом и кнопками. Мини-аппу
+    (docs/INTENT.md, замысел 3) нужен список: кто спрашивал, о чём, когда и
+    что уйдёт, если владелец нажмёт. Иначе каждая сторона собирала бы ответ
+    своим кодом, и «в боте одно, в приложении другое» вернулось бы на первой
+    правке прайса.
+
+    Сам вопрос клиента лежит зашифрованным (`ask_enc`) и наружу отдаётся
+    только владельцу этих строк: выборка `_waiting` уже по `owner_id`.
+    """
+    rows = await _waiting(pool, owner_id)
+    if not rows:
+        return []
+    products, url = await _goods(pool, owner_id)
+    now = datetime.now(timezone.utc)
+    out = []
+    for r in rows:
+        out.append({
+            "id": int(r["id"]),
+            "name": r["name"] or "",
+            "ask": r["ask"],
+            "asked_at": r["asked_at"].isoformat() if r.get("asked_at") else None,
+            "ago": ago(r["asked_at"], now) if r.get("asked_at") else "",
+            "account_id": r.get("account_id"),
+            "reply": reply_text(r["name"] or "", r["ask"], products, url),
+        })
+    return out
+
+
 async def show(pool, owner_id: int, after: int = 0) -> Optional[tuple[str, list[list[dict]]]]:
     """Следующая карточка после `after` (по кругу). None — никого не осталось."""
     rows = await _waiting(pool, owner_id)

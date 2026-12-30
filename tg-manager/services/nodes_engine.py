@@ -254,6 +254,18 @@ async def provision_thread_for_entity(
     return {**dict(row), "tg_chat_id": chat_id}
 
 
+def gone_text(text: str) -> bool:
+    """Текст ошибки говорит, что темы больше нет (а не что Telegram плохо).
+
+    Те же приметы, что и в `bot_api.topic_is_gone`, но для исключения
+    aiogram: у бота ответ приходит исключением, а не словарём.
+    """
+    low = (text or "").lower()
+    return any(mark in low for mark in (
+        "topic_not_modified", "topic not found", "topic_id_invalid",
+        "message thread not found", "chat not found"))
+
+
 async def close_entity_thread(
     pool: asyncpg.Pool,
     bot: Bot,
@@ -282,7 +294,15 @@ async def close_entity_thread(
             message_thread_id=row["tg_thread_id"],
         )
     except Exception as exc:
-        log.warning("nodes_engine: close_forum_topic failed: %s", exc)
+        # Запись помечалась архивной ДАЖЕ когда Telegram отказал: журнал
+        # обещал закрытую тему, которая в супергруппе открыта. Архивируем
+        # только если темы и правда больше нет — иначе ветка остаётся
+        # открытой и в базе, и на экране.
+        if not gone_text(str(exc)):
+            log.warning("nodes_engine: тема не закрыта, запись не трогаем: %s", exc)
+            return False
+        log.info("nodes_engine: темы уже нет, архивируем запись entity=%s/%d",
+                 entity_type, entity_id)
 
     await pool.execute(
         "UPDATE bm_node_threads SET status='archived' WHERE id=$1",
@@ -290,6 +310,58 @@ async def close_entity_thread(
     )
     log.info("nodes_engine: thread archived entity=%s/%d", entity_type, entity_id)
     return True
+
+
+async def set_thread_state(pool: asyncpg.Pool, http, thread_id: int,
+                           owner_id: int, closed: bool) -> dict:
+    """Закрыть или открыть ветку узла по её номеру в базе.
+
+    Закрывать и открывать темы умел только бот (меню ноды). В мини-аппе
+    список веток был только для чтения: номер видно, перейти можно, а
+    закрыть отработавшую ветку нечем (замыслы 3 и 8 docs/INTENT.md).
+
+    Запись меняется ТОЛЬКО когда Telegram подтвердил — или когда он прямо
+    сказал, что темы больше нет. «Не смог» не превращается в «архивировано»:
+    иначе журнал обещает закрытую тему, которая в супергруппе открыта.
+    """
+    from services import bot_api as _api
+
+    row = await pool.fetchrow(
+        """
+        SELECT t.id, t.tg_thread_id, t.status, n.tg_chat_id
+        FROM bm_node_threads t
+        JOIN bm_telegram_nodes n ON n.id = t.node_id
+        WHERE t.id=$1 AND n.owner_id=$2
+        """,
+        int(thread_id), int(owner_id),
+    )
+    if not row:
+        return {"ok": False, "found": False, "reason": "Ветка не найдена"}
+
+    token = ""
+    try:
+        from config import BOT_TOKEN
+        token = BOT_TOKEN or ""
+    except Exception:
+        log.warning("nodes_engine: токен менеджера недоступен")
+    if not token:
+        return {"ok": False, "found": True,
+                "reason": "Бот-менеджер не настроен — закрывать тему нечем"}
+
+    call = _api.close_forum_topic if closed else _api.reopen_forum_topic
+    data = await call(http, token, int(row["tg_chat_id"]), int(row["tg_thread_id"]))
+    gone = _api.topic_is_gone(data)
+    if not (isinstance(data, dict) and data.get("ok")) and not gone:
+        return {"ok": False, "found": True,
+                "reason": str((data or {}).get("description")
+                              or "Telegram не подтвердил действие")}
+
+    want = "archived" if closed else "open"
+    await pool.execute("UPDATE bm_node_threads SET status=$1 WHERE id=$2",
+                       want, row["id"])
+    return {"ok": True, "found": True, "status": want, "gone": gone,
+            "reason": "Темы в супергруппе уже нет — запись убрана в архив"
+                      if gone else ""}
 
 
 # ── Messaging ─────────────────────────────────────────────────────────────────

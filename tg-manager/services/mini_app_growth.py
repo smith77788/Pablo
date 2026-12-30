@@ -300,11 +300,99 @@ def setup_routes(app: web.Application, pool) -> None:
         if isinstance(kw, str):
             kw = [k for k in re.split(r"[,\n]+", kw) if k.strip()]
         from services import seo_advisor
-        return _json_resp(seo_advisor.analyze(
+        out = seo_advisor.analyze(
             title=str(body.get("title") or "")[:200],
             username=str(body.get("username") or "")[:64],
             description=str(body.get("description") or "")[:1024],
-            target_keywords=kw if isinstance(kw, list) else None))
+            target_keywords=kw if isinstance(kw, list) else None)
+        ent = await _seo_entity(uid, body.get("entity_type"), body.get("entity_id"))
+        out["entity"] = ent
+        out["saved"] = False
+        if ent:
+            from database import db as _db
+            try:
+                await _db.save_seo_score(
+                    pool, owner_id=uid,
+                    entity_type=ent["entity_type"], entity_id=ent["entity_id"],
+                    score=int(out.get("score") or 0),
+                    tips=[str(t) for t in (out.get("tips") or [])])
+                out["saved"] = True
+            except Exception:
+                log.exception("seo_analyze: проверка не записана в историю uid=%d", uid)
+        return _json_resp(out)
+
+    async def _seo_entity(uid: int, kind, raw_id) -> dict | None:
+        """Объект владельца, к которому относится проверка, или None.
+
+        Без этой проверки `entity_id` из тела запроса попал бы в историю как
+        есть: экран показал бы владельцу чужой номер как свой объект. Поэтому
+        бот ищется в его `managed_bots`, а канал — в его `managed_channels`,
+        и чужой или неизвестный объект просто не записывается.
+        """
+        if kind not in ("bot", "channel"):
+            return None
+        try:
+            ent_id = int(raw_id)
+        except (TypeError, ValueError):
+            return None
+        label = ""
+        try:
+            if kind == "bot":
+                from database import db as _db
+                row = await _db.get_bot(pool, ent_id, uid, include_inactive=True)
+                if not row:
+                    return None
+                label = (row.get("username") and "@" + row["username"]) or \
+                    str(row.get("first_name") or ent_id)
+            else:
+                row = await _safe_fetchrow(
+                    pool,
+                    "SELECT title, username FROM managed_channels "
+                    "WHERE id=$1 AND owner_id=$2", ent_id, uid)
+                if not row:
+                    return None
+                label = (row["username"] and "@" + row["username"]) or \
+                    str(row["title"] or ent_id)
+        except Exception:
+            log.exception("seo_analyze: объект %s/%s не проверен", kind, raw_id)
+            return None
+        return {"entity_type": kind, "entity_id": ent_id, "label": label}
+
+    async def seo_history(request: web.Request) -> web.Response:
+        """История SEO-проверок одного объекта — та же, что видит бот.
+
+        До этого проверка из мини-аппа нигде не оставалась: владелец не мог
+        сказать, стало ли лучше после правок, а экран бота «История
+        SEO-проверок» показывал только проверки, запущенные из бота.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ent = await _seo_entity(
+            uid, request.query.get("entity_type"), request.query.get("entity_id"))
+        if not ent:
+            return _err("Объект не найден", 404)
+        limit = _list_limit(request, 20, 100)
+        from database import db as _db
+        try:
+            rows = await _db.get_seo_score_history(
+                pool, uid, ent["entity_type"], ent["entity_id"], limit=limit)
+        except Exception as exc:
+            log.exception("seo_history uid=%d", uid)
+            return _owner_reason.response(exc)
+        import json as _json
+        out = []
+        for r in rows:
+            try:
+                tips = _json.loads(r["tips_json"] or "[]")
+            except Exception:
+                tips = []
+            out.append({
+                "score": int(r["score"] or 0),
+                "tips": tips if isinstance(tips, list) else [],
+                "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
+            })
+        return _json_resp({**ent, "history": out})
 
     async def experiments_list(request: web.Request) -> web.Response:
         """Эксперименты владельца, страницами и с общим числом.
@@ -681,6 +769,7 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     app.router.add_post("/api/miniapp/seo/analyze", seo_analyze)
+    app.router.add_get("/api/miniapp/seo/history", seo_history)
     app.router.add_get("/api/miniapp/ai_comments/footprint", ai_comment_footprint)
     app.router.add_get("/api/miniapp/analytics", analytics)
     app.router.add_get("/api/miniapp/experiments", experiments_list)

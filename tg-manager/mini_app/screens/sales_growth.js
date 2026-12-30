@@ -344,6 +344,274 @@ async function growthMorningSet(on) {
   }
 }
 
+// ── Итог дня: сегодняшние цифры и выключатель вечерней сводки ─────
+// Итог жил только в боте: одно сообщение в 20–23 по Москве и кнопка «🔕 Не
+// присылать итог». Выключатель был ОДНОСТОРОННИМ — вернуть сводку было
+// нечем. Блок строится из JS, состояние в `window._EV`.
+function evMount() {
+  const box = document.querySelector('#s-salesgrowth .sub-sb');
+  if (!box || document.getElementById('evBox')) return;
+  const d = document.createElement('div');
+  d.id = 'evBox';
+  d.innerHTML = '<div class="sec">🌙 Итог дня</div>'
+    + '<div id="evBody" style="padding:0 16px 12px"></div>';
+  const fm = document.getElementById('fmBox');
+  if (fm) box.insertBefore(d, fm); else box.appendChild(d);
+}
+
+async function evLoad() {
+  evMount();
+  const body = document.getElementById('evBody');
+  if (body) body.innerHTML = _spinnerHtml;
+  try {
+    window._EV = await api('/api/miniapp/evening');
+    evRender();
+  } catch(e) {
+    if (body) body.innerHTML = errHtml(errRu(e, 'Итог дня не загрузился'), 'evLoad()');
+  }
+}
+
+function evRender() {
+  const d = window._EV || {};
+  const body = document.getElementById('evBody');
+  if (!body) return;
+  // Валюты НЕ складываем: каждая своей строкой, как и в сообщении бота.
+  const money = (d.sums || []).map(s =>
+    Math.floor((s.cents || 0) / 100) + ' ' + esc(s.currency || '')
+    + ' (' + num(s.orders) + ')').join(' · ');
+  const lines = [];
+  if (money) lines.push('💰 Заказов: ' + num(d.orders) + ' на ' + money);
+  else if (d.talks) lines.push('💬 Писали: ' + num(d.talks) + ', заказов сегодня нет');
+  if (d.waiting) lines.push('⏳ Ждут вашего подтверждения: ' + num(d.waiting));
+  if ((d.missing || []).length) lines.push('🔎 Спрашивали, а в прайсе нет: '
+    + d.missing.map(m => esc(m.phrase) + (m.people > 1 ? ' (' + num(m.people) + ')' : '')).join(', '));
+  if (d.forgotten) lines.push('💸 Без ответа в переписке: ' + num(d.forgotten));
+  const said = lines.length
+    ? '<div class="lst"><div class="row"><div class="row-body">'
+      + lines.map(l => '<div class="row-val">' + l + '</div>').join('')
+      + '</div></div></div>'
+    : '<div class="lst"><div class="row"><div class="row-body"><div class="row-val">'
+      + 'За сутки считать нечего — такой день бот и не присылает.'
+      + '</div></div></div></div>';
+  const mutedNote = d.muted
+    ? 'Вечерний итог выключен.'
+    : 'Итог приходит вечером' + (d.sent_on ? ', последний раз ' + esc(String(d.sent_on)) : '') + '.';
+  body.innerHTML = said
+    + '<div class="row" style="padding-top:8px"><div class="row-body">'
+    + '<div class="row-val" style="color:var(--hint)">' + mutedNote + '</div></div>'
+    + '<button class="btn btn-s" onclick="evMute(' + (d.muted ? 'false' : 'true') + ')">'
+    + (d.muted ? '🔔 Присылать снова' : '🔕 Не присылать итог') + '</button></div>';
+}
+
+async function evMute(muted) {
+  try {
+    const r = await api('/api/miniapp/evening/mute',
+      {method:'POST', body: JSON.stringify({muted: !!muted})});
+    toast(r.message || 'Готово');
+    if (window._EV) window._EV.muted = !!r.muted;
+    evRender();
+  } catch(e) { toast('❗ ' + errRu(e, 'Не удалось изменить вечерний итог')); }
+}
+
+// ── Забытые деньги: кто спрашивал о покупке и не получил ответа ───
+// Блок строится из JS: странице первого открытия расти нельзя. Состояние
+// лежит в `window._FM`, а не в переменной модуля — объявление верхнего
+// уровня ленивой нарезке не поддаётся (tests/test_miniapp_lazy.py).
+function fmMount() {
+  const box = document.querySelector('#s-salesgrowth .sub-sb');
+  if (!box || document.getElementById('fmBox')) return;
+  const d = document.createElement('div');
+  d.id = 'fmBox';
+  d.innerHTML = '<div class="sec">💸 Забытые деньги</div>'
+    + '<div id="fmHead" style="padding:0 16px 6px"></div>'
+    + '<div id="fmScan" style="padding:0 16px 8px"></div>'
+    + '<div id="fmList" style="padding:0 16px 12px"></div>';
+  const kpi = document.getElementById('growthKpi');
+  if (kpi && kpi.nextSibling) box.insertBefore(d, kpi.nextSibling); else box.appendChild(d);
+}
+
+async function fmLoad() {
+  fmMount();
+  const list = document.getElementById('fmList');
+  if (list) list.innerHTML = _spinnerHtml;
+  try {
+    window._FM = await api('/api/miniapp/forgotten');
+    fmRender();
+  } catch(e) {
+    if (list) list.innerHTML = errHtml(errRu(e,'Не удалось прочитать забытые деньги'), 'fmLoad()');
+  }
+}
+
+function fmRender() {
+  const d = window._FM || {};
+  const head = document.getElementById('fmHead');
+  if (head) head.innerHTML = '<div style="font-size:var(--fs-md);line-height:1.5">'
+    + (d.summary || '') + '</div>';
+  const scan = document.getElementById('fmScan');
+  if (scan) scan.innerHTML = '<button class="btn" onclick="fmScan(\'vault\')">🔎 Поискать в Хранилище</button>'
+    + ((d.accounts || []).map(a => '<button class="btn" style="margin-top:6px" onclick="fmScan(\'account\','
+      + Number(a.id) + ')">🔎 Прочитать переписку ' + esc(a.label) + '</button>').join(''))
+    + '<div id="fmMsg" style="font-size:var(--fs-sm);color:var(--hint);padding:4px 0"></div>';
+  const list = document.getElementById('fmList');
+  if (!list) return;
+  const leads = d.leads || [];
+  if (!leads.length) {
+    list.innerHTML = '';
+    return;
+  }
+  list.innerHTML = leads.map(l => '<div class="row" style="align-items:flex-start">'
+    + '<div class="row-ico" style="background:var(--bg-green-16)">💸</div>'
+    + '<div class="row-body"><div class="row-name">' + esc(l.name || 'Без имени')
+    + ' <span style="color:var(--hint);font-weight:400">' + esc(l.ago || '') + '</span></div>'
+    + '<div class="row-sub" style="white-space:normal">' + esc(l.ask || '') + '</div>'
+    + '<details style="margin-top:6px"><summary style="font-size:var(--fs-sm);color:var(--accent)">'
+    + 'Что уйдёт</summary><div style="font-size:var(--fs-sm);white-space:pre-wrap;padding:4px 0">'
+    + esc(l.reply || '') + '</div></details>'
+    + '<div style="display:flex;gap:6px;padding-top:6px">'
+    + '<button class="btn btn-p" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="fmSend('
+    + Number(l.id) + ')">Отправить</button>'
+    + '<button class="btn" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="fmSkip('
+    + Number(l.id) + ')">Убрать</button></div>'
+    + '<div id="fm-m-' + Number(l.id) + '" style="font-size:var(--fs-sm);padding-top:4px"></div>'
+    + '</div></div>').join('');
+}
+
+function fmNote(elId, text, bad) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function fmScan(source, accountId) {
+  fmNote('fmMsg', 'Ищу…', false);
+  try {
+    const body = {source: source};
+    if (accountId) body.account_id = Number(accountId);
+    const r = await api('/api/miniapp/forgotten/scan', {method:'POST', body:JSON.stringify(body)});
+    const n = Number(r.found || 0);
+    fmNote('fmMsg', (n ? 'Нашлось: ' + n : 'Новых вопросов о покупке не нашлось')
+      + (r.note ? '. ' + r.note : ''), false);
+    await fmLoad();
+  } catch(e) {
+    fmNote('fmMsg', '⚠️ ' + errRu(e,'Поиск не удался'), true);
+  }
+}
+
+async function fmSend(leadId) {
+  const lead = ((window._FM || {}).leads || []).find(x => Number(x.id) === Number(leadId));
+  if (!await askConfirm('Отправить ответ' + (lead && lead.name ? ' для ' + lead.name : '')
+      + '? Сообщение уйдёт с вашего аккаунта этому человеку. Разом никому больше.')) return;
+  fmNote('fm-m-' + Number(leadId), 'Отправляю…', false);
+  try {
+    const r = await api('/api/miniapp/forgotten/' + Number(leadId) + '/send', {method:'POST'});
+    if (r.sent) {
+      fmNote('fm-m-' + Number(leadId), '✅ Ушло', false);
+      tg.HapticFeedback?.notificationOccurred?.('success');
+      await fmLoad();
+    } else {
+      // Причина словами: «проверьте в чате, ушло ли» — это не падение.
+      fmNote('fm-m-' + Number(leadId), '⚠️ ' + (r.reason || 'Не ушло'), true);
+    }
+  } catch(e) {
+    fmNote('fm-m-' + Number(leadId), '⚠️ ' + errRu(e,'Не ушло'), true);
+  }
+}
+
+async function fmSkip(leadId) {
+  try {
+    await api('/api/miniapp/forgotten/' + Number(leadId) + '/skip', {method:'POST'});
+    await fmLoad();
+  } catch(e) {
+    fmNote('fm-m-' + Number(leadId), '⚠️ ' + errRu(e,'Не убралось'), true);
+  }
+}
+
+// ── Готовые касания: второе и третье сообщение тем, кто замолчал ───
+// Блок строится из JS, состояние — в `window._ST` (tests/test_miniapp_lazy.py).
+function stMount() {
+  const box = document.querySelector('#s-salesgrowth .sub-sb');
+  if (!box || document.getElementById('stBox')) return;
+  const d = document.createElement('div');
+  d.id = 'stBox';
+  d.innerHTML = '<div class="sec">✋ Готовые касания</div>'
+    + '<div id="stList" style="padding:0 16px 12px"></div>';
+  const fm = document.getElementById('fmBox');
+  if (fm && fm.nextSibling) box.insertBefore(d, fm.nextSibling); else box.appendChild(d);
+}
+
+async function stLoad() {
+  stMount();
+  const list = document.getElementById('stList');
+  if (list) list.innerHTML = _spinnerHtml;
+  try {
+    window._ST = await api('/api/miniapp/touches');
+    stRender();
+  } catch(e) {
+    if (list) list.innerHTML = errHtml(errRu(e,'Касания не прочитались'), 'stLoad()');
+  }
+}
+
+function stRender() {
+  const list = document.getElementById('stList');
+  if (!list) return;
+  const rows = ((window._ST || {}).touches) || [];
+  if (!rows.length) {
+    list.innerHTML = '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
+      + 'Сейчас никому писать повторно не нужно: все разговоры свежие или закрыты.</div>';
+    return;
+  }
+  list.innerHTML = rows.map(t => '<div class="row" style="align-items:flex-start">'
+    + '<div class="row-ico" style="background:var(--bg-blue-16)">✋</div>'
+    + '<div class="row-body"><div class="row-name">Касание №' + Number(t.touch)
+    + ' · молчит ' + Math.round(t.hours) + ' ч</div>'
+    + '<div class="row-sub" style="white-space:pre-wrap">' + esc(t.body || '') + '</div>'
+    + '<div style="display:flex;gap:6px;padding-top:6px">'
+    + '<button class="btn btn-p" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="stSend('
+    + Number(t.dialog_id) + ',' + Number(t.touch) + ')">Отправить</button>'
+    + '<button class="btn" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="stOff('
+    + Number(t.dialog_id) + ')">Не нужно</button></div>'
+    + '<div id="st-m-' + Number(t.dialog_id) + '" style="font-size:var(--fs-sm);padding-top:4px"></div>'
+    + '</div></div>').join('');
+}
+
+function stNote(did, text, bad) {
+  const el = document.getElementById('st-m-' + Number(did));
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function stSend(did, n) {
+  if (!await askConfirm('Отправить касание №' + Number(n) + '? Сообщение уйдёт '
+      + 'этому клиенту с вашей точки продаж. Скидок оно не обещает.')) return;
+  stNote(did, 'Отправляю…', false);
+  try {
+    const r = await api('/api/miniapp/touch/' + Number(did) + '/send',
+      {method:'POST', body:JSON.stringify({touch: Number(n)})});
+    if (r.sent) {
+      stNote(did, '✅ Ушло', false);
+      tg.HapticFeedback?.notificationOccurred?.('success');
+      await stLoad();
+    } else {
+      stNote(did, '⚠️ ' + (r.reason || 'Не ушло'), true);
+    }
+  } catch(e) {
+    stNote(did, '⚠️ ' + errRu(e,'Не ушло'), true);
+  }
+}
+
+async function stOff(did) {
+  if (!await askConfirm('Больше не предлагать касания по этому разговору? Это '
+      + 'навсегда для этого разговора. Другие разговоры не трогаем.')) return;
+  try {
+    await api('/api/miniapp/touch/' + Number(did) + '/off', {method:'POST'});
+    await stLoad();
+  } catch(e) {
+    stNote(did, '⚠️ ' + errRu(e,'Не выключилось'), true);
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -358,6 +626,10 @@ function openSalesGrowth() {
   growthFold('growthBuyers');
   growthFold('growthAuthors');
   growthMorning();
+  // Через `window`, а не голой ссылкой: см. урок о карте кусков.
+  try { window['evLoad'] && window['evLoad'](); } catch(_) {}
+  try { window['fmLoad'] && window['fmLoad'](); } catch(_) {}
+  try { window['stLoad'] && window['stLoad'](); } catch(_) {}
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');

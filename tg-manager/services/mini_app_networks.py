@@ -557,6 +557,69 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("ecosystem_update uid=%d eco=%d", uid, eco_id)
             return _owner_reason.response(exc)
 
+    async def ecosystem_archive(request: web.Request) -> web.Response:
+        """Убрать экосистему в архив или вернуть её из архива.
+
+        В мини-аппе у экосистемы была ровно одна дверь на выход — крестик,
+        который УДАЛЯЕТ её вместе со связями, безвозвратно. Обратимое «в
+        архив» умел только бот. Владелец, которому сеть просто больше не
+        нужна сегодня, вынужден был стирать её насовсем: это против замысла
+        10 docs/INTENT.md (упрощать обращение, а не функциональность, и
+        ничего не удалять без нужды).
+
+        Статус пишется и ПЕРЕЧИТЫВАЕТСЯ: экран не скажет «в архиве», пока
+        база этого не подтвердит.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            eco_id = int(request.match_info["eco_id"])
+            if not 0 < eco_id < 2**63:
+                raise ValueError
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        archived = bool(body.get("archived", True))
+        want = "archived" if archived else "active"
+        try:
+            from database.db import record_manual_action
+
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    # Возврат из архива — общим кодом подсистемы: его же
+                    # обещает текст подтверждения в боте.
+                    changed = await conn.fetchval(
+                        "UPDATE ecosystems SET status=$1, updated_at=NOW() "
+                        "WHERE id=$2 AND owner_id=$3 RETURNING id",
+                        want, eco_id, uid,
+                    )
+                    if changed is None:
+                        return _err("Экосистема не найдена", 404)
+                    await record_manual_action(
+                        conn, uid,
+                        "ecosystem_archive" if archived else "ecosystem_restore",
+                        target=str(eco_id), require_audit=True)
+            fresh = await pool.fetchval(
+                "SELECT status FROM ecosystems WHERE id=$1 AND owner_id=$2",
+                eco_id, uid)
+            if str(fresh or "") != want:
+                return _err("База не подтвердила новое состояние экосистемы", 503)
+            return _json_resp({
+                "ok": True, "status": want,
+                "message": ("Экосистема в архиве. Её активы остались на месте — "
+                            "вернуть сеть можно в любой момент.")
+                           if archived else "Экосистема снова активна.",
+            })
+        except Exception as exc:
+            log.exception("ecosystem_archive uid=%d eco=%d", uid, eco_id)
+            return _owner_reason.response(exc)
+
     async def ecosystem_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1452,6 +1515,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/member/drop", ecosystem_member_drop)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}/drift", ecosystem_drift)
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/archive", ecosystem_archive)
     app.router.add_delete("/api/miniapp/ecosystem/{eco_id}", ecosystem_delete)
     app.router.add_put("/api/miniapp/ecosystem/{eco_id}", ecosystem_update)
     app.router.add_get("/api/miniapp/ecosystem_dna", ecosystem_dna_list)

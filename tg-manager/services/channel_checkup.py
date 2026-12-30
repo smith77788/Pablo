@@ -356,6 +356,20 @@ async def get(pool, checkup_id: int, user_id: int) -> Optional[dict]:
         "SELECT * FROM channel_checkups WHERE id=$1 AND user_id=$2", int(checkup_id), int(user_id)))
 
 
+async def recent(pool, user_id: int, limit: int = 30) -> list[dict]:
+    """Прошлые разборы человека, свежие первыми — для ЛЮБОГО интерфейса.
+
+    Бот показывал разбор сразу после `/check` и к старым не возвращался. В
+    мини-аппе (docs/INTENT.md, замысел 3) история нужна: владелец смотрит,
+    что говорил разбор месяц назад, и сравнивает. Выборка по `user_id` —
+    чужой разбор сюда не попадает.
+    """
+    rows = await pool.fetch(
+        "SELECT * FROM channel_checkups WHERE user_id=$1 "
+        "ORDER BY created_at DESC, id DESC LIMIT $2", int(user_id), int(limit))
+    return [d for r in rows if (d := _row(r))]
+
+
 async def shared(pool, token: str) -> Optional[dict]:
     """Разбор по ссылке «поделиться»: в нём только открытые данные канала."""
     return _row(await pool.fetchrow("SELECT * FROM channel_checkups WHERE token=$1", str(token)))

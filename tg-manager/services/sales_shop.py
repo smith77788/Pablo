@@ -585,6 +585,27 @@ async def _apply(pool, shop: dict, ch: dict) -> dict:
     return done
 
 
+async def recheck(pool, shop: dict) -> dict:
+    """Прочитать канал магазина ПРЯМО СЕЙЧАС и применить, что в нём есть.
+
+    Подтверждение канала и подхват новых товаров случались только в обходе раз
+    в SYNC_HOURS часов: владелец ставил ссылку в канал и ждал часами, а витрина
+    всё это время писала покупателю «канал не подтверждён». Отдельного правила
+    здесь нет — тот же `_apply`, что и в обходе; разница только в том, что
+    время выбирает владелец.
+
+    `sales_source.SourceError` не глотается: причину («канал закрыт», «нет
+    такого канала») обязан увидеть владелец.
+    """
+    if not (shop.get("channel") or "").strip():
+        from services import sales_source
+        raise sales_source.SourceError("У магазина не указан канал")
+    done = await _apply(pool, shop, await sales_catalog.read_channel(shop["channel"], pages=1))
+    fresh = await of_persona(pool, shop["persona_id"])
+    done["channel_ok"] = bool(fresh and fresh["channel_ok"])
+    return done
+
+
 async def run_sweep(pool, http) -> int:
     """Свежие посты — в магазины. Очередь берётся заранее: сбой не повторяется кругом."""
     from services import bot_api, sales_desk

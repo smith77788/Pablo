@@ -82,6 +82,26 @@ async def mute(pool, owner_id: int) -> None:
                        "ON CONFLICT (owner_id) DO UPDATE SET muted=TRUE", int(owner_id))
 
 
+async def unmute(pool, owner_id: int) -> None:
+    """Снова присылать итог дня.
+
+    Выключатель был односторонним: кнопка в самом сообщении гасила итог
+    навсегда, а включить его обратно было негде — ни в боте, ни в мини-аппе.
+    Владелец, нажавший «не присылать» один раз, терял дневную сводку
+    насовсем (замысел 8 docs/INTENT.md).
+    """
+    await pool.execute("INSERT INTO sales_evening(owner_id, muted) VALUES($1, FALSE) "
+                       "ON CONFLICT (owner_id) DO UPDATE SET muted=FALSE", int(owner_id))
+
+
+async def state(pool, owner_id: int) -> dict:
+    """Присылается ли итог и когда приходил в последний раз."""
+    row = await pool.fetchrow(
+        "SELECT muted, sent_on FROM sales_evening WHERE owner_id=$1", int(owner_id))
+    return {"muted": bool(row["muted"]) if row else False,
+            "sent_on": row["sent_on"].isoformat() if row and row["sent_on"] else None}
+
+
 async def run_sweep(pool, http, now: datetime | None = None) -> int:
     """Раз в день каждому, у кого было что считать. День занимается заранее: второй раз не придёт."""
     from services import bot_api, sales_desk

@@ -2723,6 +2723,20 @@
    "control": "textarea",
    "depth": 1
   },
+  "control:ckName": {
+   "kind": "control",
+   "where": "js:ckMount",
+   "control": "input:text",
+   "title": "канал или ссылка",
+   "depth": 2
+  },
+  "control:clName": {
+   "kind": "control",
+   "where": "js:clMount",
+   "control": "input:text",
+   "title": "Имя нового кластера",
+   "depth": 2
+  },
   "control:clSrc": {
    "kind": "control",
    "where": "mo-clone",
@@ -6622,6 +6636,12 @@
    "control": "input:number",
    "depth": 4
   },
+  "control:nrClusterSel": {
+   "kind": "control",
+   "where": "js:nrClusterMount",
+   "control": "select",
+   "depth": 3
+  },
   "control:nrGeo": {
    "kind": "control",
    "where": "s-niche",
@@ -7850,6 +7870,12 @@
    "control": "textarea",
    "title": "Пицца Маргарита — 450&#10;Кофе латте — 180",
    "depth": 3
+  },
+  "control:spShelfFile": {
+   "kind": "control",
+   "where": "js:spShelfHtml",
+   "control": "input:file",
+   "depth": 4
   },
   "control:spStyle": {
    "kind": "control",
@@ -9954,7 +9980,8 @@
     "s-autoreg"
    ],
    "api": [
-    "/api/miniapp/autoreg"
+    "/api/miniapp/autoreg",
+    "/api/miniapp/autoreg/device"
    ]
   },
   "tile:Агент роста": {
@@ -10340,6 +10367,7 @@
     "s-competitors"
    ],
    "api": [
+    "/api/miniapp/checkups",
     "/api/miniapp/competitors"
    ]
   },
@@ -10439,13 +10467,17 @@
    ],
    "api": [
     "/api/miniapp/ai/forecast",
+    "/api/miniapp/best_answers",
     "/api/miniapp/bots",
+    "/api/miniapp/link_watch",
     "/api/miniapp/sales/ai-journal",
     "/api/miniapp/sales/ai-quality",
     "/api/miniapp/sales/ai-usage",
     "/api/miniapp/sales/home",
     "/api/miniapp/sales/persona",
-    "/api/miniapp/sales/personas"
+    "/api/miniapp/sales/personas",
+    "/api/miniapp/sales/shops",
+    "/api/miniapp/word_rules"
    ]
   },
   "tile:Модель поведения": {
@@ -10540,6 +10572,7 @@
    ],
    "api": [
     "/api/miniapp/admin/ai",
+    "/api/miniapp/ai/autopilot",
     "/api/miniapp/bot",
     "/api/miniapp/mirror",
     "/api/miniapp/money_settings",
@@ -11042,12 +11075,15 @@
     "s-salesgrowth"
    ],
    "api": [
+    "/api/miniapp/evening",
+    "/api/miniapp/forgotten",
     "/api/miniapp/sales_growth/authors",
     "/api/miniapp/sales_growth/buyers",
     "/api/miniapp/sales_growth/hours",
     "/api/miniapp/sales_growth/morning",
     "/api/miniapp/sales_growth/sources",
-    "/api/miniapp/sales_growth/summary"
+    "/api/miniapp/sales_growth/summary",
+    "/api/miniapp/touches"
    ]
   },
   "tile:Серверы и прокси": {
@@ -11093,7 +11129,10 @@
    "search_words": "задачи между ботами связки бот каналы пакет mesh рой кластер",
    "entry": "openBotNet()",
    "opener": "openBotNet",
-   "depth": 0
+   "depth": 0,
+   "api": [
+    "/api/miniapp/clusters"
+   ]
   },
   "tile:Схемы и экземпляры": {
    "kind": "catalogue_tile",

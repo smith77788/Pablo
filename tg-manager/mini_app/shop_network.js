@@ -78,14 +78,14 @@ function render() {
   const noMgr = cityRows().filter(c => c.bot && !c.manager);
   const noLink = cityRows().filter(c => c.channel && c.bot && c.post !== 'done' && c.post !== 'queued');
   const noPay = cityRows().filter(c => c.manager && !['stars', 'provider'].includes(c.manager.payment));
-  const alert = (txt, act, cls) => '<div class="ui-alert ' + cls + '" data-act="' + act +
+  const uiAlert = (txt, act, cls) => '<div class="ui-alert ' + cls + '" data-act="' + act +
     '" style="cursor:pointer"><div class="ui-alert-body"><div class="ui-alert-title">' + txt +
     '</div></div><span class="chev">›</span></div>';
-  if (noMgr.length) h += alert('В ' + noMgr.length + ' ' + plural(noMgr.length, 'боте', 'ботах', 'ботах') +
+  if (noMgr.length) h += uiAlert('В ' + noMgr.length + ' ' + plural(noMgr.length, 'боте', 'ботах', 'ботах') +
     ' нет менеджера — магазин там не продаёт', 'pick-nomgr', 'is-high');
-  if (noLink.length) h += alert('В ' + noLink.length + ' ' + plural(noLink.length, 'канале', 'каналах', 'каналах') +
+  if (noLink.length) h += uiAlert('В ' + noLink.length + ' ' + plural(noLink.length, 'канале', 'каналах', 'каналах') +
     ' нет ссылки на бота города', 'pick-nolink', 'is-medium');
-  if (noPay.length) h += alert('Оплата в чате не подключена в ' + noPay.length + ' ' +
+  if (noPay.length) h += uiAlert('Оплата в чате не подключена в ' + noPay.length + ' ' +
     plural(noPay.length, 'боте', 'ботах', 'ботах') + ' — открыть первый', 'pay-first', 'is-medium');
   const n = S.sel.size;
   h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">' +

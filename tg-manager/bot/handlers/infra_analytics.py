@@ -580,45 +580,15 @@ async def cb_discover_capabilities(callback: CallbackQuery, pool: asyncpg.Pool) 
     await callback.answer("🔄 Обновляю...")
     uid = callback.from_user.id
 
-    try:
-        accounts = await pool.fetch(
-            "SELECT id, acc_status, trust_score FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE",
-            uid,
-        )
-    except Exception as e:
-        log.warning('handler error in cb_discover_capabilities: %s', e)
-        accounts = []
-
-    # Одной пачкой: поштучный upsert на флоте в тысячи аккаунтов держал
-    # ответ на кнопку секунды.
-    caps = []
-    for acc in accounts:
-        status = acc.get("acc_status") or "active"
-        trust = float(acc.get("trust_score") or 1.0)
-
-        # Логика на основе статуса и trust_score
-        can_dm = status in ("active",) and trust >= 0.3
-        can_invite = status in ("active",) and trust >= 0.5
-        can_create = status in ("active",) and trust >= 0.2
-        dm_limit = 50 if trust >= 0.7 else (20 if trust >= 0.4 else 5)
-        caps.append((acc["id"], uid, can_invite, can_dm, can_create, dm_limit))
+    # Сама оценка живёт в services/account_capabilities: её зовёт и мини-апп,
+    # иначе два интерфейса считали бы возможности по-разному.
+    from services import account_capabilities as _caps
 
     updated = 0
-    if caps:
-        try:
-            await pool.executemany(
-                """INSERT INTO account_capabilities(
-                       account_id, owner_id, can_invite, can_dm,
-                       can_create_channel, daily_dm_limit, last_discovery
-                   ) VALUES ($1,$2,$3,$4,$5,$6,NOW())
-                   ON CONFLICT(account_id) DO UPDATE
-                   SET can_invite=$3, can_dm=$4, can_create_channel=$5,
-                       daily_dm_limit=$6, last_discovery=NOW()""",
-                caps,
-            )
-            updated = len(caps)
-        except Exception as e:
-            log.warning("discover_caps uid=%d: %s", uid, e)
+    try:
+        updated = int((await _caps.discover(pool, uid)).get("updated") or 0)
+    except Exception as e:
+        log.warning("discover_caps uid=%d: %s", uid, e)
 
     await callback.message.edit_text(
         f"✅ <b>Возможности обновлены</b>\n\n"
@@ -1128,17 +1098,12 @@ async def cb_copilot_snooze(
 ) -> None:
     """Отложить уведомления ИИ-аналитика на N часов."""
     from services import infra_copilot as _cop
-    from database import db as _db
 
     hours = callback_data.page or 1
-    _cop.snooze_alerts(callback.from_user.id, float(hours))
-    exp = _cop._snooze_until.get(callback.from_user.id, 0.0)
-    try:
-        await _db.set_platform_setting(
-            pool, f"copilot_snooze_{callback.from_user.id}", str(exp)
-        )
-    except Exception as e:
-        log.warning('handler error in cb_copilot_snooze: %s', e)
+    # Память и база — одним вызовом подсистемы: раньше обработчик помнил о
+    # записи в platform_settings сам, и об этом мог забыть любой другой
+    # интерфейс.
+    await _cop.snooze(pool, callback.from_user.id, float(hours))
 
     kb = InlineKeyboardBuilder()
     kb.button(text="🔄 Снять снуз", callback_data=InfraCb(action="snooze_clear"))
@@ -1156,15 +1121,8 @@ async def cb_copilot_snooze(
 async def cb_copilot_snooze_clear(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     """Снять снуз — вернуть уведомления ИИ-аналитика."""
     from services import infra_copilot as _cop
-    from database import db as _db
 
-    _cop._snooze_until.pop(callback.from_user.id, None)
-    try:
-        await _db.set_platform_setting(
-            pool, f"copilot_snooze_{callback.from_user.id}", "0"
-        )
-    except Exception as e:
-        log.warning('handler error in cb_copilot_snooze_clear: %s', e)
+    await _cop.unsnooze(pool, callback.from_user.id)
 
     kb = InlineKeyboardBuilder()
     kb.button(text="😴 1ч", callback_data=InfraCb(action="snooze", page=1))
@@ -1262,11 +1220,14 @@ async def cb_infra_deploy(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
                 "SELECT 1 FROM account_capabilities WHERE account_id=$1", acc_id
             )
             if not existing_caps:
-                init_trust = max(trust, 0.5)
-                can_dm = init_trust >= 0.3
-                can_invite = init_trust >= 0.5
-                can_create = init_trust >= 0.2
-                dm_limit = 50 if init_trust >= 0.7 else (20 if init_trust >= 0.4 else 5)
+                # Пороги — из services/account_capabilities: третья копия
+                # одних и тех же чисел разошлась бы с первыми двумя молча.
+                from services import account_capabilities as _caps
+                _e = _caps.estimate("active", max(trust, 0.5))
+                can_dm = _e["can_dm"]
+                can_invite = _e["can_invite"]
+                can_create = _e["can_create_channel"]
+                dm_limit = _e["daily_dm_limit"]
                 try:
                     await pool.execute(
                         """INSERT INTO account_capabilities

@@ -21,6 +21,7 @@ DELETE /api/miniapp/cb/community/{cid}/kb/{aid}
 DELETE /api/miniapp/cb/template/{key}
 DELETE /api/miniapp/channel/{ch_id}
 DELETE /api/miniapp/chatlist_folders/{folder_id}
+DELETE /api/miniapp/cluster/{name}
 DELETE /api/miniapp/community/node/{node_id}
 DELETE /api/miniapp/competitor/{comp_id}
 DELETE /api/miniapp/content_mesh/target/{target_id}
@@ -56,6 +57,7 @@ DELETE /api/miniapp/persona/{persona_id}
 DELETE /api/miniapp/persona/{persona_id}/memory
 DELETE /api/miniapp/persona/{persona_id}/peer/{peer_id}
 DELETE /api/miniapp/presence_pack/{pack_id}
+DELETE /api/miniapp/promo/warehouse/bot/{bot_id}
 DELETE /api/miniapp/proxy/{proxy_id}
 DELETE /api/miniapp/relay/session/{session_id}
 DELETE /api/miniapp/resource_activity/{session_id}
@@ -69,6 +71,7 @@ DELETE /api/miniapp/sales/team/{member}
 DELETE /api/miniapp/self_promo/{tpl_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}/fact/{key}
+DELETE /api/miniapp/smm/panel/{pid}
 DELETE /api/miniapp/spaces/{pid}
 DELETE /api/miniapp/stars/experiment/{exp_id}
 DELETE /api/miniapp/template/{tpl_id}
@@ -83,6 +86,7 @@ DELETE /api/miniapp/views/{view_id}
 DELETE /api/miniapp/warmup/sessions/{sid}
 DELETE /api/miniapp/warmup/{plan_id}
 DELETE /api/miniapp/webhooks/{wh_id}
+DELETE /api/miniapp/word_rules/{index}
 DELETE /api/miniapp/workflow/{wf_id}
 DELETE /api/miniapp/workflows/{wf_id}
 DELETE /api/miniapp/workflows/{wf_id}/steps/{idx}
@@ -136,6 +140,7 @@ GET /api/miniapp/admin/user/{user_id}
 GET /api/miniapp/admin/user/{user_id}/assets
 GET /api/miniapp/admin/users
 GET /api/miniapp/agent-bridge/config
+GET /api/miniapp/ai/autopilot
 GET /api/miniapp/ai/forecast
 GET /api/miniapp/ai/status
 GET /api/miniapp/ai_comments/footprint
@@ -160,7 +165,12 @@ GET /api/miniapp/auto_funnel/{funnel_id}
 GET /api/miniapp/auto_funnel/{funnel_id}/people
 GET /api/miniapp/auto_funnels
 GET /api/miniapp/autoreg
+GET /api/miniapp/autoreg/device
 GET /api/miniapp/badges
+GET /api/miniapp/behavior
+GET /api/miniapp/behavior/anomalies
+GET /api/miniapp/behavior/keywords
+GET /api/miniapp/best_answers
 GET /api/miniapp/bot/{bot_id}
 GET /api/miniapp/bot/{bot_id}/audience
 GET /api/miniapp/bot/{bot_id}/auto_replies
@@ -247,6 +257,8 @@ GET /api/miniapp/chatwarmup/session/{sid}
 GET /api/miniapp/chatwarmup/sessions
 GET /api/miniapp/check_bot_geoban/targets
 GET /api/miniapp/check_owned_restrictions/targets
+GET /api/miniapp/checkup/{cid}
+GET /api/miniapp/checkups
 GET /api/miniapp/circuit_breaker
 GET /api/miniapp/cleaner/accounts
 GET /api/miniapp/clone_adapt/history
@@ -255,6 +267,7 @@ GET /api/miniapp/cloud/file/{file_id}/download
 GET /api/miniapp/cloud/files
 GET /api/miniapp/cloud/folders
 GET /api/miniapp/cloud/status
+GET /api/miniapp/clusters
 GET /api/miniapp/cohorts
 GET /api/miniapp/community/node/{node_id}/channels
 GET /api/miniapp/community/node/{node_id}/invite_link
@@ -321,6 +334,7 @@ GET /api/miniapp/ecosystem_recommendations
 GET /api/miniapp/ecosystems
 GET /api/miniapp/editorial/policy
 GET /api/miniapp/error_reports
+GET /api/miniapp/evening
 GET /api/miniapp/events
 GET /api/miniapp/experiment/{exp_id}
 GET /api/miniapp/experiments
@@ -351,6 +365,7 @@ GET /api/miniapp/flows/{fid}
 GET /api/miniapp/flows/{fid}/runs
 GET /api/miniapp/follows
 GET /api/miniapp/follows/changes
+GET /api/miniapp/forgotten
 GET /api/miniapp/funnel/{funnel_id}/people
 GET /api/miniapp/funnel/{funnel_id}/steps
 GET /api/miniapp/funnels
@@ -388,6 +403,7 @@ GET /api/miniapp/infra
 GET /api/miniapp/infra/advice
 GET /api/miniapp/infra/audit
 GET /api/miniapp/infra/copilot
+GET /api/miniapp/infra/copilot/snooze
 GET /api/miniapp/infra/pools
 GET /api/miniapp/infra/pools/rebalance
 GET /api/miniapp/infra/pressure
@@ -406,6 +422,8 @@ GET /api/miniapp/instagram/sync
 GET /api/miniapp/instagram/templates
 GET /api/miniapp/instagram/threads
 GET /api/miniapp/integrations
+GET /api/miniapp/intent/history
+GET /api/miniapp/intent/{iid}
 GET /api/miniapp/invite/account/{acc_id}
 GET /api/miniapp/invite/advice
 GET /api/miniapp/invite/analytics
@@ -436,6 +454,7 @@ GET /api/miniapp/lifecycle/lab
 GET /api/miniapp/lifecycle/overview
 GET /api/miniapp/lifecycle/profiles/{pid}/history
 GET /api/miniapp/lifecycle/resources/{origin}/{ref}
+GET /api/miniapp/link_watch
 GET /api/miniapp/links
 GET /api/miniapp/mailboxes
 GET /api/miniapp/mass_ops
@@ -562,6 +581,8 @@ GET /api/miniapp/resource_activity/options
 GET /api/miniapp/resource_activity/{session_id}/log
 GET /api/miniapp/resource_feed
 GET /api/miniapp/restrictions/dead
+GET /api/miniapp/restrictions/journal
+GET /api/miniapp/restrictions/journal/summary
 GET /api/miniapp/restrictions/problems
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
@@ -571,6 +592,7 @@ GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/infragram
 GET /api/miniapp/sales/knowledge
+GET /api/miniapp/sales/leaks
 GET /api/miniapp/sales/market
 GET /api/miniapp/sales/network
 GET /api/miniapp/sales/order/{oid}/invoice.docx
@@ -580,6 +602,10 @@ GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
 GET /api/miniapp/sales/personas
+GET /api/miniapp/sales/quarter
+GET /api/miniapp/sales/shelf/{persona_id}
+GET /api/miniapp/sales/shift
+GET /api/miniapp/sales/shops
 GET /api/miniapp/sales/team
 GET /api/miniapp/sales_growth/authors
 GET /api/miniapp/sales_growth/buyers
@@ -596,8 +622,10 @@ GET /api/miniapp/semantic_memory
 GET /api/miniapp/semantic_memory/{bot_id}
 GET /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 GET /api/miniapp/seo
+GET /api/miniapp/seo/history
 GET /api/miniapp/settings
 GET /api/miniapp/shield
+GET /api/miniapp/smm/panels
 GET /api/miniapp/spaces
 GET /api/miniapp/spaces/{pid}
 GET /api/miniapp/spaces/{pid}/advice
@@ -620,6 +648,7 @@ GET /api/miniapp/ton-wallet/portfolio
 GET /api/miniapp/topology
 GET /api/miniapp/topology/links
 GET /api/miniapp/topology/nodes
+GET /api/miniapp/touches
 GET /api/miniapp/transport
 GET /api/miniapp/uch/conflicts
 GET /api/miniapp/uch/contacts
@@ -682,6 +711,7 @@ GET /api/miniapp/widgets
 GET /api/miniapp/widgets/templates
 GET /api/miniapp/wishes
 GET /api/miniapp/wishes.csv
+GET /api/miniapp/word_rules
 GET /api/miniapp/workflow/run/{run_id}/log
 GET /api/miniapp/workflow/{wf_id}/status
 GET /api/miniapp/workflows
@@ -754,6 +784,7 @@ HEAD /api/miniapp/admin/user/{user_id}
 HEAD /api/miniapp/admin/user/{user_id}/assets
 HEAD /api/miniapp/admin/users
 HEAD /api/miniapp/agent-bridge/config
+HEAD /api/miniapp/ai/autopilot
 HEAD /api/miniapp/ai/forecast
 HEAD /api/miniapp/ai/status
 HEAD /api/miniapp/ai_comments/footprint
@@ -778,7 +809,12 @@ HEAD /api/miniapp/auto_funnel/{funnel_id}
 HEAD /api/miniapp/auto_funnel/{funnel_id}/people
 HEAD /api/miniapp/auto_funnels
 HEAD /api/miniapp/autoreg
+HEAD /api/miniapp/autoreg/device
 HEAD /api/miniapp/badges
+HEAD /api/miniapp/behavior
+HEAD /api/miniapp/behavior/anomalies
+HEAD /api/miniapp/behavior/keywords
+HEAD /api/miniapp/best_answers
 HEAD /api/miniapp/bot/{bot_id}
 HEAD /api/miniapp/bot/{bot_id}/audience
 HEAD /api/miniapp/bot/{bot_id}/auto_replies
@@ -864,6 +900,8 @@ HEAD /api/miniapp/chatwarmup/session/{sid}
 HEAD /api/miniapp/chatwarmup/sessions
 HEAD /api/miniapp/check_bot_geoban/targets
 HEAD /api/miniapp/check_owned_restrictions/targets
+HEAD /api/miniapp/checkup/{cid}
+HEAD /api/miniapp/checkups
 HEAD /api/miniapp/circuit_breaker
 HEAD /api/miniapp/cleaner/accounts
 HEAD /api/miniapp/clone_adapt/history
@@ -872,6 +910,7 @@ HEAD /api/miniapp/cloud/file/{file_id}/download
 HEAD /api/miniapp/cloud/files
 HEAD /api/miniapp/cloud/folders
 HEAD /api/miniapp/cloud/status
+HEAD /api/miniapp/clusters
 HEAD /api/miniapp/cohorts
 HEAD /api/miniapp/community/node/{node_id}/channels
 HEAD /api/miniapp/community/node/{node_id}/invite_link
@@ -937,6 +976,7 @@ HEAD /api/miniapp/ecosystem_recommendations
 HEAD /api/miniapp/ecosystems
 HEAD /api/miniapp/editorial/policy
 HEAD /api/miniapp/error_reports
+HEAD /api/miniapp/evening
 HEAD /api/miniapp/events
 HEAD /api/miniapp/experiment/{exp_id}
 HEAD /api/miniapp/experiments
@@ -967,6 +1007,7 @@ HEAD /api/miniapp/flows/{fid}
 HEAD /api/miniapp/flows/{fid}/runs
 HEAD /api/miniapp/follows
 HEAD /api/miniapp/follows/changes
+HEAD /api/miniapp/forgotten
 HEAD /api/miniapp/funnel/{funnel_id}/people
 HEAD /api/miniapp/funnel/{funnel_id}/steps
 HEAD /api/miniapp/funnels
@@ -1004,6 +1045,7 @@ HEAD /api/miniapp/infra
 HEAD /api/miniapp/infra/advice
 HEAD /api/miniapp/infra/audit
 HEAD /api/miniapp/infra/copilot
+HEAD /api/miniapp/infra/copilot/snooze
 HEAD /api/miniapp/infra/pools
 HEAD /api/miniapp/infra/pools/rebalance
 HEAD /api/miniapp/infra/pressure
@@ -1022,6 +1064,8 @@ HEAD /api/miniapp/instagram/sync
 HEAD /api/miniapp/instagram/templates
 HEAD /api/miniapp/instagram/threads
 HEAD /api/miniapp/integrations
+HEAD /api/miniapp/intent/history
+HEAD /api/miniapp/intent/{iid}
 HEAD /api/miniapp/invite/account/{acc_id}
 HEAD /api/miniapp/invite/advice
 HEAD /api/miniapp/invite/analytics
@@ -1052,6 +1096,7 @@ HEAD /api/miniapp/lifecycle/lab
 HEAD /api/miniapp/lifecycle/overview
 HEAD /api/miniapp/lifecycle/profiles/{pid}/history
 HEAD /api/miniapp/lifecycle/resources/{origin}/{ref}
+HEAD /api/miniapp/link_watch
 HEAD /api/miniapp/links
 HEAD /api/miniapp/mailboxes
 HEAD /api/miniapp/mass_ops
@@ -1176,6 +1221,8 @@ HEAD /api/miniapp/resource_activity/options
 HEAD /api/miniapp/resource_activity/{session_id}/log
 HEAD /api/miniapp/resource_feed
 HEAD /api/miniapp/restrictions/dead
+HEAD /api/miniapp/restrictions/journal
+HEAD /api/miniapp/restrictions/journal/summary
 HEAD /api/miniapp/restrictions/problems
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
@@ -1185,6 +1232,7 @@ HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/infragram
 HEAD /api/miniapp/sales/knowledge
+HEAD /api/miniapp/sales/leaks
 HEAD /api/miniapp/sales/market
 HEAD /api/miniapp/sales/network
 HEAD /api/miniapp/sales/order/{oid}/invoice.docx
@@ -1194,6 +1242,10 @@ HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
 HEAD /api/miniapp/sales/personas
+HEAD /api/miniapp/sales/quarter
+HEAD /api/miniapp/sales/shelf/{persona_id}
+HEAD /api/miniapp/sales/shift
+HEAD /api/miniapp/sales/shops
 HEAD /api/miniapp/sales/team
 HEAD /api/miniapp/sales_growth/authors
 HEAD /api/miniapp/sales_growth/buyers
@@ -1210,8 +1262,10 @@ HEAD /api/miniapp/semantic_memory
 HEAD /api/miniapp/semantic_memory/{bot_id}
 HEAD /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 HEAD /api/miniapp/seo
+HEAD /api/miniapp/seo/history
 HEAD /api/miniapp/settings
 HEAD /api/miniapp/shield
+HEAD /api/miniapp/smm/panels
 HEAD /api/miniapp/spaces
 HEAD /api/miniapp/spaces/{pid}
 HEAD /api/miniapp/spaces/{pid}/advice
@@ -1234,6 +1288,7 @@ HEAD /api/miniapp/ton-wallet/portfolio
 HEAD /api/miniapp/topology
 HEAD /api/miniapp/topology/links
 HEAD /api/miniapp/topology/nodes
+HEAD /api/miniapp/touches
 HEAD /api/miniapp/transport
 HEAD /api/miniapp/uch/conflicts
 HEAD /api/miniapp/uch/contacts
@@ -1296,6 +1351,7 @@ HEAD /api/miniapp/widgets
 HEAD /api/miniapp/widgets/templates
 HEAD /api/miniapp/wishes
 HEAD /api/miniapp/wishes.csv
+HEAD /api/miniapp/word_rules
 HEAD /api/miniapp/workflow/run/{run_id}/log
 HEAD /api/miniapp/workflow/{wf_id}/status
 HEAD /api/miniapp/workflows
@@ -1375,6 +1431,7 @@ POST /api/miniapp/account/{acc_id}/warmup/pause
 POST /api/miniapp/account/{acc_id}/warmup/start
 POST /api/miniapp/accounts/bulk_profile
 POST /api/miniapp/accounts/business_bot/connect_all
+POST /api/miniapp/accounts/capabilities/discover
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/keep_online
@@ -1395,6 +1452,7 @@ POST /api/miniapp/admin/user/{user_id}/ban
 POST /api/miniapp/admin/user/{user_id}/grant
 POST /api/miniapp/admin/user/{user_id}/revoke
 POST /api/miniapp/admin/user/{user_id}/unban
+POST /api/miniapp/ai/autopilot
 POST /api/miniapp/ai/forecast/tag
 POST /api/miniapp/ai/segment-from-text
 POST /api/miniapp/ai/test
@@ -1408,8 +1466,11 @@ POST /api/miniapp/auto_funnel
 POST /api/miniapp/auto_funnel/{funnel_id}/launch
 POST /api/miniapp/auto_funnel/{funnel_id}/step
 POST /api/miniapp/autoreg
+POST /api/miniapp/autoreg/device
+POST /api/miniapp/best_answers/{dialog_id}/promote
 POST /api/miniapp/boost
 POST /api/miniapp/bot/add
+POST /api/miniapp/bot/{bot_id}/audience/scan
 POST /api/miniapp/bot/{bot_id}/auto_reply
 POST /api/miniapp/bot/{bot_id}/automation
 POST /api/miniapp/bot/{bot_id}/automation/{rule_id}/active
@@ -1490,6 +1551,7 @@ POST /api/miniapp/cb/community/{cid}/member/{mid}
 POST /api/miniapp/cb/community/{cid}/milestone/{mid}/done
 POST /api/miniapp/cb/community/{cid}/moderation
 POST /api/miniapp/cb/community/{cid}/order/{oid}/resolve
+POST /api/miniapp/cb/community/{cid}/order/{oid}/review
 POST /api/miniapp/cb/community/{cid}/preview
 POST /api/miniapp/cb/community/{cid}/questions/{qid}/resolve
 POST /api/miniapp/cb/community/{cid}/recheck
@@ -1545,6 +1607,9 @@ POST /api/miniapp/chatwarmup/session/{sid}/settings
 POST /api/miniapp/chatwarmup/session/{sid}/status
 POST /api/miniapp/check_bot_geoban
 POST /api/miniapp/check_owned_restrictions
+POST /api/miniapp/checkup
+POST /api/miniapp/checkup/{cid}/admin
+POST /api/miniapp/checkup/{cid}/posts
 POST /api/miniapp/cleaner/submit
 POST /api/miniapp/clone_adapt/preview
 POST /api/miniapp/clone_adapt/rollback
@@ -1558,6 +1623,7 @@ POST /api/miniapp/cloud/folders/{folder_id}
 POST /api/miniapp/cloud/folders/{folder_id}/delete
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
+POST /api/miniapp/cluster
 POST /api/miniapp/community/node
 POST /api/miniapp/community/node/{node_id}/channels
 POST /api/miniapp/community/node/{node_id}/liven
@@ -1607,6 +1673,7 @@ POST /api/miniapp/doclab/{pid}/twin
 POST /api/miniapp/door_moves/outcome
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/alerts_snooze
+POST /api/miniapp/ecosystem/{eco_id}/archive
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
 POST /api/miniapp/ecosystem/{eco_id}/auto_manage
 POST /api/miniapp/ecosystem/{eco_id}/clone
@@ -1617,6 +1684,7 @@ POST /api/miniapp/ecosystem/{eco_id}/resync
 POST /api/miniapp/editorial/review
 POST /api/miniapp/entity_analysis
 POST /api/miniapp/error_report
+POST /api/miniapp/evening/mute
 POST /api/miniapp/experiment
 POST /api/miniapp/experiment/{exp_id}/status
 POST /api/miniapp/experiment/{exp_id}/winner
@@ -1640,6 +1708,9 @@ POST /api/miniapp/flows
 POST /api/miniapp/flows/{fid}/active
 POST /api/miniapp/flows/{fid}/run
 POST /api/miniapp/follows
+POST /api/miniapp/forgotten/scan
+POST /api/miniapp/forgotten/{lead_id}/send
+POST /api/miniapp/forgotten/{lead_id}/skip
 POST /api/miniapp/funnel/step/{step_id}/move
 POST /api/miniapp/funnel/{funnel_id}/copy
 POST /api/miniapp/funnel/{funnel_id}/step
@@ -1694,6 +1765,7 @@ POST /api/miniapp/inbox/{peer_user_id}/opt_out
 POST /api/miniapp/inbox/{peer_user_id}/read
 POST /api/miniapp/inbox/{peer_user_id}/reply
 POST /api/miniapp/inbox/{peer_user_id}/telegram-compose
+POST /api/miniapp/infra/copilot/snooze
 POST /api/miniapp/infra/pools/assign
 POST /api/miniapp/infra/pools/dissolve
 POST /api/miniapp/infra/pools/rebalance
@@ -1724,6 +1796,9 @@ POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
 POST /api/miniapp/intent/plan
+POST /api/miniapp/intent/{iid}/feedback
+POST /api/miniapp/intent/{iid}/status
+POST /api/miniapp/intent/{iid}/strategy
 POST /api/miniapp/invite/consent/campaign
 POST /api/miniapp/invite/consent/import
 POST /api/miniapp/invite/consent/import_bot
@@ -1764,6 +1839,7 @@ POST /api/miniapp/lifecycle/resources/{origin}/{ref}/restore
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/settings
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/verify
 POST /api/miniapp/lifecycle/verify
+POST /api/miniapp/link_watch/ai/{persona_id}/check
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
 POST /api/miniapp/links/qr
@@ -1828,6 +1904,8 @@ POST /api/miniapp/niche/campaign/{cid}/presence
 POST /api/miniapp/niche/campaign/{cid}/scan
 POST /api/miniapp/niche/keywords
 POST /api/miniapp/node
+POST /api/miniapp/node/thread/{thread_id}/state
+POST /api/miniapp/node/{node_id}/active
 POST /api/miniapp/notary
 POST /api/miniapp/notary/{watch_id}/check
 POST /api/miniapp/notifications/read
@@ -1917,6 +1995,7 @@ POST /api/miniapp/resource_activity
 POST /api/miniapp/resource_activity/{session_id}/status
 POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
+POST /api/miniapp/rival_offer
 POST /api/miniapp/sales/agent-address
 POST /api/miniapp/sales/agent-address/{aid}/pause
 POST /api/miniapp/sales/agent-hosts
@@ -1955,6 +2034,12 @@ POST /api/miniapp/sales/persona/{pid}/targets
 POST /api/miniapp/sales/persona/{pid}/test
 POST /api/miniapp/sales/platform-switch
 POST /api/miniapp/sales/product/{prid}/photo
+POST /api/miniapp/sales/quarter/join
+POST /api/miniapp/sales/quarter/leave
+POST /api/miniapp/sales/quarter/search
+POST /api/miniapp/sales/shelf/{persona_id}/photo
+POST /api/miniapp/sales/shelf/{persona_id}/prices
+POST /api/miniapp/sales/shop/{persona_id}/recheck
 POST /api/miniapp/sales/team/invite
 POST /api/miniapp/sales_growth/morning
 POST /api/miniapp/schedule/{sch_id}/cancel
@@ -1979,6 +2064,9 @@ POST /api/miniapp/sheets/export
 POST /api/miniapp/shield/config
 POST /api/miniapp/shield/resume
 POST /api/miniapp/shield/run
+POST /api/miniapp/smm/panel
+POST /api/miniapp/smm/panel/{pid}/check
+POST /api/miniapp/smm/panel/{pid}/toggle
 POST /api/miniapp/spaces
 POST /api/miniapp/spaces/compile
 POST /api/miniapp/spaces/{pid}/apply
@@ -2000,6 +2088,8 @@ POST /api/miniapp/stars/experiment
 POST /api/miniapp/stars/experiment/{exp_id}/evaluate
 POST /api/miniapp/strike/launch
 POST /api/miniapp/template
+POST /api/miniapp/touch/{did}/off
+POST /api/miniapp/touch/{did}/send
 POST /api/miniapp/transport/ipv6
 POST /api/miniapp/uch/ai
 POST /api/miniapp/uch/ai/run
@@ -2035,6 +2125,7 @@ POST /api/miniapp/uch/crm/promises/{promise_id}
 POST /api/miniapp/uch/crm/settings
 POST /api/miniapp/uch/crm/wish-notify
 POST /api/miniapp/uch/crm/wishes/{wish_id}
+POST /api/miniapp/uch/deal/{did}/reminder
 POST /api/miniapp/uch/filter/delete
 POST /api/miniapp/uch/filter/exclude
 POST /api/miniapp/uch/filter/preview
@@ -2091,6 +2182,7 @@ POST /api/miniapp/widgets/{wid}/broadcast
 POST /api/miniapp/widgets/{wid}/delete
 POST /api/miniapp/widgets/{wid}/edit
 POST /api/miniapp/wishes/{wish_id}/status
+POST /api/miniapp/word_rules
 POST /api/miniapp/workflow/run/{run_id}/cancel
 POST /api/miniapp/workflow/run/{run_id}/retry
 POST /api/miniapp/workflow/{wf_id}/execute

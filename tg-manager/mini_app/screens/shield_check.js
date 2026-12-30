@@ -52,9 +52,82 @@ async function _shLoadBody() {
   // Авто-мониторинг: периодические фоновые проверки. Тоже мягко.
   let mon = null;
   try { mon = await api('/api/miniapp/monitor/status'); } catch (e) { mon = null; }
-  body.innerHTML = _shRender(t) + _shGeoRender(g) + _shMonRender(mon);
+  body.innerHTML = _shRender(t) + _shGeoRender(g) + _shMonRender(mon) + '<div id="rjBox"></div>';
   loadShieldOps();
   loadDeadEntities();
+  window['rjLoad'] && window['rjLoad']();
+}
+
+// Журнал ограничений. Он ведётся ради одного — разобрать, что привело к
+// бану, — и жил только в боте («🔔 Алерты» ботоматери). В мини-аппе от него
+// были числа: десять записей за сутки в сводке и счётчик за неделю в
+// карточке аккаунта. Истории целиком, среза по важности и свода по
+// аккаунтам не было нигде.
+window._RJ = {sev: '', rows: [], page: null, sum: null};
+
+async function rjLoad() {
+  const box = document.getElementById('rjBox');
+  if (!box) return;
+  box.innerHTML = '<div class="sec">Журнал ограничений</div>'
+    + '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const q = '/api/miniapp/restrictions/journal?limit=50&offset=0'
+      + (window._RJ.sev ? '&severity=' + encodeURIComponent(window._RJ.sev) : '');
+    const [d, sum] = await Promise.all([
+      api(q),
+      api('/api/miniapp/restrictions/journal/summary').catch(() => null),
+    ]);
+    window._RJ.rows = (d && d.events) || [];
+    window._RJ.page = (d && d.page) || null;
+    window._RJ.sum = sum;
+    box.innerHTML = rjRender();
+  } catch (e) {
+    box.innerHTML = '<div class="sec">Журнал ограничений</div>'
+      + errHtml(errRu(e, 'Журнал не загрузился'), 'rjLoad()');
+  }
+}
+
+function rjSev(v) { window._RJ.sev = String(v || ''); rjLoad(); }
+
+function rjRender() {
+  const R = window._RJ;
+  const sum = R.sum || {};
+  const sev = (sum.by_severity || []).map(s =>
+    '<div class="s2col"><div class="s2val">' + num(s.total) + '</div>'
+    + '<div class="s2lbl">' + esc(s.severity_ru || s.severity) + '</div>'
+    + '<div class="s2lbl" style="opacity:.65">за сутки ' + num(s.day)
+    + ' · за неделю ' + num(s.week) + '</div></div>').join('');
+  const chip = (v, label) => '<div class="chip' + (R.sev === v ? ' on' : '')
+    + '" role="button" tabindex="0" onclick="rjSev(' + JSON.stringify(v) + ')">'
+    + esc(label) + '</div>';
+  const chips = '<div class="filter-chips">' + chip('', 'Все')
+    + chip('critical', 'Критичные') + chip('warning', 'Предупреждения')
+    + chip('info', 'К сведению') + '</div>';
+  const worst = (sum.worst_accounts || []).length
+    ? '<div class="sec" style="margin-top:8px">Кому достаётся чаще всего</div><div class="lst">'
+      + sum.worst_accounts.map(a =>
+        '<div class="row"><div class="row-body"><div class="row-name">'
+        + esc(a.account_name || ('Аккаунт #' + a.account_id))
+        + '</div><div class="row-val">последнее ' + ago(a.last_at) + '</div></div>'
+        + '<span class="badge b-or">' + num(a.total) + '</span></div>').join('')
+      + '</div>'
+    : '';
+  const rows = R.rows.length
+    ? '<div class="lst">' + R.rows.map(e => {
+        const cls = e.severity === 'critical' ? 'b-rd'
+          : e.severity === 'warning' ? 'b-or' : 'b-gy';
+        const who = e.account_name || (e.bot_name ? '@' + String(e.bot_name).replace(/^@/, '') : '');
+        return '<div class="row"><div class="row-body">'
+          + '<div class="row-name">' + esc(e.event_ru) + '</div>'
+          + '<div class="row-val">' + (who ? esc(who) + ' · ' : '') + ago(e.created_at) + '</div>'
+          + '</div><span class="badge ' + cls + '">' + esc(e.severity_ru || '') + '</span></div>';
+      }).join('') + '</div>'
+    : '<div class="lst"><div class="row"><div class="row-body"><div class="row-val">'
+      + (R.sev ? 'Таких записей нет.' : 'Записей нет — ограничений за вашими аккаунтами не числится.')
+      + '</div></div></div></div>';
+  return '<div class="sec">Журнал ограничений</div>'
+    + (sev ? '<div class="stats2">' + sev + '</div>' : '')
+    + chips + rows + worst;
 }
 
 // Переход из «Защиты» в карточку конкретной проверки с её сохранённым результатом.

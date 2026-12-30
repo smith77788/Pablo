@@ -994,7 +994,7 @@ async function cbDeleteTemplate(i) {
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 async function cbSaveAsTemplate() {
-  const title = prompt('Название шаблона', CB.com.title + ' — шаблон');
+  const title = await askPrompt('Название шаблона', {value: CB.com.title + ' — шаблон'});
   if (!title) return;
   try {
     await api(_cbPath('/save_as_template'), {method: 'POST', body: JSON.stringify({title})});
@@ -1097,7 +1097,8 @@ async function cbDraftPublish(id, when) {
   } catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 async function cbDraftSchedule(id) {
-  const v = prompt('Когда опубликовать? Формат: ГГГГ-ММ-ДД ЧЧ:ММ (ваше время)', new Date(Date.now() + 3600e3).toISOString().slice(0, 16).replace('T', ' '));
+  const v = await askPrompt('Когда опубликовать? Формат: ГГГГ-ММ-ДД ЧЧ:ММ (ваше время)',
+    {value: new Date(Date.now() + 3600e3).toISOString().slice(0, 16).replace('T', ' ')});
   if (!v) return;
   const d = new Date(v.replace(' ', 'T'));
   if (isNaN(d)) { toast('Неверная дата'); return; }
@@ -1327,7 +1328,10 @@ async function _cbListingDecision(id, decision, reason) {
   } catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 function cbListingApprove(id) { _cbListingDecision(id, 'approve'); }
-function cbListingReject(id) { const r = prompt('Причина отказа (увидите в журнале модерации)', ''); if (r !== null) _cbListingDecision(id, 'reject', r); }
+async function cbListingReject(id) {
+  const r = await askPrompt('Причина отказа (увидите в журнале модерации)', {multiline: true});
+  if (r !== null) _cbListingDecision(id, 'reject', r);
+}
 function cbListingClose(id) { _cbListingDecision(id, 'close'); }
 async function cbListingCreate() {
   try {
@@ -1383,7 +1387,8 @@ async function cbOrderOpen(i) {
     (x.details ? `<div style="white-space:pre-wrap">${esc(x.details)}</div>` : '') +
     '<div class="lst">' + x.events.map(e => `<div class="row"><div class="row-body"><div class="row-title">${esc(_cbOrderSt(e.from_status) ? _cbOrderSt(e.from_status) + ' → ' : '')}${esc(_cbOrderSt(e.to_status))}</div><div class="row-sub">${esc(e.actor)} · ${_cbDate(e.created_at)}${e.note ? '<br>' + esc(e.note) : ''}</div></div></div>`).join('') + '</div>' +
     (x.reviews.length ? '<div class="sec">Отзывы</div><div class="lst">' + x.reviews.map(r =>
-      `<div class="row"><div class="row-body"><div class="row-title">${'⭐'.repeat(Number(r.stars) || 0)}${r.hidden ? ' · скрыт' : ''}</div><div class="row-sub">${esc(r.body || 'без текста')}</div><div>${UI.button(r.hidden ? 'Показать' : 'Скрыть отзыв', 'cbReviewHide', r.id, r.hidden ? 0 : 1)}</div></div></div>`).join('') + '</div>' : ''));
+      `<div class="row"><div class="row-body"><div class="row-title">${'⭐'.repeat(Number(r.stars) || 0)}${r.hidden ? ' · скрыт' : ''}</div><div class="row-sub">${esc(r.body || 'без текста')}</div><div>${UI.button(r.hidden ? 'Показать' : 'Скрыть отзыв', 'cbReviewHide', r.id, r.hidden ? 0 : 1)}</div></div></div>`).join('') + '</div>' : '')
+    + cbMyReviewHtml(i, x.review_state || {}));
   box.innerHTML = h;
   box.scrollIntoView({behavior: 'smooth'});
 }
@@ -1393,12 +1398,52 @@ async function cbOrderResolve(i, resolution) {
   if (!o) return;
   const label = (CB.exchange.resolutions || {})[resolution] || '';
   if (!await askConfirm(`Решить спор по заказу №${o.id}: ${label}? Решение окончательное, стороны получат уведомление.`)) return;
-  const note = prompt('Пояснение для сторон (необязательно)', '') || '';
+  const note = await askPrompt('Пояснение для сторон (необязательно)', {multiline: true}) || '';
   try {
     await api(_cbPath('/order/' + Number(o.id) + '/resolve'), {method: 'POST', body: JSON.stringify({resolution, note})});
     toast('⚖️ Решение записано, стороны уведомляются');
     cbPaneExchange();
   } catch (e) { toast('⚠️ ' + errRu(e)); cbPaneExchange(); }
+}
+// ── Мой отзыв по сделке ─────────────────────────────────────────────────────
+// Право на отзыв приходит с биржи (review_state): экран ничего не решает сам,
+// поэтому кнопки «Оценить» не бывает там, где запись её отвергнет.
+function cbMyReviewHtml(i, st) {
+  if (!st.role) return '';
+  const mine = st.stars ? '<div class="row-title">Моя оценка: ' + '⭐'.repeat(Number(st.stars)) + '</div>'
+    + '<div class="row-sub">' + esc(st.body || 'без текста') + '</div>' : '';
+  let act = '';
+  if (st.can_stars) act = [1, 2, 3, 4, 5].map(n =>
+    `<div class="chip" onclick="${UI.call('cbOrderRate', i, n)}">${'⭐'.repeat(n)}</div>`).join('');
+  else if (st.can_body) act = UI.button(st.body ? 'Переписать текст' : 'Дописать текст', 'cbOrderReviewText', i);
+  else if (!mine) return '<div class="sec">Мой отзыв</div>' + _cbCard(
+    '<div class="row-sub">' + esc(st.reason || 'Отзыв сейчас недоступен') + '</div>');
+  return '<div class="sec">Мой отзыв</div>' + _cbCard(
+    mine + (act ? '<div class="filter-chips" style="flex-wrap:wrap">' + act + '</div>' : '')
+    + (st.reason && !st.can_stars ? '<div class="row-sub">' + esc(st.reason) + '</div>' : ''));
+}
+async function cbOrderRate(i, stars) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  if (!await askConfirm('Поставить ' + '⭐'.repeat(Number(stars)) + ' второй стороне по заказу №' + o.id + '? Оценка ставится один раз, переписать её нельзя; текст можно дописать позже.')) return;
+  await _cbOrderReviewSend(i, {stars: Number(stars)}, 'Спасибо за оценку');
+}
+async function cbOrderReviewText(i) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  const body = await askPrompt('Текст отзыва по заказу №' + o.id, {multiline: true});
+  if (!body) return;
+  await _cbOrderReviewSend(i, {body}, 'Отзыв сохранён');
+}
+async function _cbOrderReviewSend(i, payload, okText) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  try {
+    await api(_cbPath('/order/' + Number(o.id) + '/review'),
+              {method: 'POST', body: JSON.stringify(payload)});
+    toast('⭐ ' + okText);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Отзыв не сохранился')); }
+  cbOrderOpen(i);
 }
 async function cbReviewHide(id, hide) {
   try { await api(_cbPath('/review/' + Number(id) + '/hide'), {method: 'POST', body: JSON.stringify({hidden: !!Number(hide)})}); toast('Готово'); cbPaneExchange(); }
@@ -1465,8 +1510,9 @@ function cbVentureStage() { _cbVenturePost('/venture/' + Number(CB.venture.ventu
 function cbVentureRole() { _cbVenturePost('/venture/' + Number(CB.venture.venture.id) + '/role', {title: _cbVal('cb-vn-role')}, 'Роль добавлена'); }
 function cbVentureMilestone() { _cbVenturePost('/venture/' + Number(CB.venture.venture.id) + '/milestone', {title: _cbVal('cb-vn-ms'), due: _cbVal('cb-vn-due')}, 'Веха добавлена'); }
 function cbVentureApp(aid, accept) { _cbVenturePost('/venture_app/' + Number(aid), {accept: !!Number(accept)}, Number(accept) ? 'Принят в команду' : 'Отклонено'); }
-function cbMilestoneDone(mid) {
-  const evidence = prompt('Что именно сделано? Ссылка, цифра или результат — без этого веха не закрывается.', '');
+async function cbMilestoneDone(mid) {
+  const evidence = await askPrompt('Что именно сделано? Ссылка, цифра или результат — без этого веха не закрывается.',
+    {multiline: true});
   if (evidence) _cbVenturePost('/milestone/' + Number(mid) + '/done', {evidence}, '✅ Веха закрыта');
 }
 
@@ -1515,7 +1561,7 @@ async function cbTrustVerify() {
 }
 async function cbTrustRevoke(id) {
   if (!await askConfirm('Отозвать подтверждение? Оно останется в истории как отозванное.')) return;
-  const reason = prompt('Причина отзыва', '') || '';
+  const reason = await askPrompt('Причина отзыва', {multiline: true}) || '';
   try { await api(_cbPath('/verification/' + Number(id) + '/revoke'), {method: 'POST', body: JSON.stringify({reason})}); toast('Отозвано'); cbPaneTrust(); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
@@ -1808,7 +1854,8 @@ async function cbGraphVerify() {
   if (!e) return;
   let note = '';
   if (e.provenance !== 'verified') {
-    note = prompt('Чем подтверждено? (например: «скрин статистики канала», «договор»)', '');
+    note = await askPrompt('Чем подтверждено? (например: «скрин статистики канала», «договор»)',
+      {multiline: true});
     if (note === null) return;
   }
   try {
@@ -1918,7 +1965,8 @@ async function cbPaneOpps() {
 async function cbIntroFromMatch(i) {
   const m = CB.opps && CB.opps.matches[i];
   if (!m) return;
-  const reason = prompt(`Причина знакомства — её увидит ${m.candidate}:`, `${m.seeker || 'Участник'} ищет «${m.need}», а у вас есть «${m.via}».`);
+  const reason = await askPrompt(`Причина знакомства — её увидит ${m.candidate}:`,
+    {multiline: true, value: `${m.seeker || 'Участник'} ищет «${m.need}», а у вас есть «${m.via}».`});
   if (reason === null) return;
   try {
     await api(_cbPath('/intro'), {method: 'POST', body: JSON.stringify({from_tg: m.seeker_id, to_tg: m.candidate_id, reason, entity_id: m.need_id})});
@@ -1929,7 +1977,8 @@ async function cbIntroFromMatch(i) {
 async function cbIntroOutcome(i, outcome) {
   const x = CB.opps && CB.opps.intros[i];
   if (!x) return;
-  const note = outcome === 'no_result' ? '' : (prompt('Коротко: что получилось? (необязательно)', '') || '');
+  const note = outcome === 'no_result' ? ''
+    : (await askPrompt('Коротко: что получилось? (необязательно)', {multiline: true}) || '');
   try {
     await api(_cbPath('/intro/' + Number(x.id) + '/outcome'), {method: 'POST', body: JSON.stringify({outcome, note})});
     toast('Итог записан'); cbPaneOpps();

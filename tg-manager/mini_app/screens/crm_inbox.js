@@ -878,8 +878,21 @@ async function sendInboxReply() {
   _ibSending.add(t.peer_user_id);
   const relay = (t.channels || []).find(function (c) { return c.source === 'relay'; }) || {};
   try {
-    await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
-      method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0})});
+    try {
+      await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
+        method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0})});
+    } catch (first) {
+      // 428 — сверка до отправки нашла расхождение (остаток, просроченное
+      // обещание, скидка выше потолка). Ответ ещё НЕ ушёл: решает владелец.
+      if (!first || first.status !== 428) throw first;
+      if (!await askConfirm(errRu(first, 'Проверьте ответ') + ' Отправить всё равно?')) {
+        toast('Ответ не отправлен');
+        return;
+      }
+      await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
+        method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0,
+                                              confirm: true})});
+    }
     toast('✅ Отправлено');
     if (loadDraft(_ibDraftKey(t)) === original) clearDraft(_ibDraftKey(t));
     // Ответили — разговор больше не ждёт; без этого «Следующий ждущий»

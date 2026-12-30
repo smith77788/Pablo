@@ -473,9 +473,11 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор плана", 400)
         try:
-            await pool.execute(
-                "DELETE FROM account_warmup_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
-            )
+            gone = await pool.fetchval(
+                "DELETE FROM account_warmup_plans WHERE id=$1 AND owner_id=$2 "
+                "RETURNING id", plan_id, uid)
+            if gone is None:
+                return _err("План прогрева не найден", 404)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("warmup_delete_plan uid=%d plan=%d", uid, plan_id)

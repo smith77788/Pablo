@@ -677,6 +677,55 @@ async def get_top_entities(
     )
 
 
+ENTITY_TYPE_RU = {
+    "menu": "Навигация",
+    "keyword": "Поиск",
+    "bot": "Бот",
+    "channel": "Канал",
+    "account": "Аккаунт",
+}
+
+
+async def label_entities(pool: asyncpg.Pool, owner_id: int,
+                         pairs: list[tuple[str, int]]) -> dict[tuple[str, int], str]:
+    """Имена сущностей для баллов — ТОЛЬКО из хозяйства владельца.
+
+    Балл лежит парой «тип + номер», и экран без имени показывает номера:
+    «bot 7214…» вместо «@shop_bot». Бот собирал имена своим кодом прямо в
+    обработчике и без `owner_id` в условии; здесь выборка сужена владельцем,
+    поэтому чужое имя сюда не попадёт даже при чужом номере в таблице
+    баллов. Неизвестное остаётся без имени — экран покажет тип и номер.
+    """
+    out: dict[tuple[str, int], str] = {}
+    want: dict[str, list[int]] = {}
+    for kind, ent_id in pairs:
+        want.setdefault(kind, []).append(int(ent_id))
+    queries = {
+        "bot": ("SELECT bot_id AS k, COALESCE(username, first_name, bot_id::text) AS nm "
+                "FROM managed_bots WHERE added_by=$1 AND bot_id = ANY($2::bigint[])", "@"),
+        "channel": ("SELECT channel_id AS k, COALESCE(username, title, channel_id::text) AS nm "
+                    "FROM managed_channels WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])", ""),
+        "keyword": ("SELECT id AS k, keyword AS nm FROM tracked_keywords "
+                    "WHERE owner_id=$1 AND id = ANY($2::bigint[])", ""),
+        "account": ("SELECT id AS k, COALESCE(phone, first_name, id::text) AS nm "
+                    "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])", ""),
+    }
+    for kind, ids in want.items():
+        sql_prefix = queries.get(kind)
+        if not sql_prefix or not ids:
+            continue
+        sql, prefix = sql_prefix
+        try:
+            rows = await pool.fetch(sql, int(owner_id), ids)
+        except Exception:
+            log.warning("label_entities: имена %s не прочитались", kind)
+            continue
+        for r in rows:
+            name = str(r["nm"] or "")
+            out[(kind, int(r["k"]))] = (prefix + name) if name else ""
+    return out
+
+
 async def get_search_memory(
     pool: asyncpg.Pool,
     owner_id: int,
