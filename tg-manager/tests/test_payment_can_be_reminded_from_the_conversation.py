@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from services import customer_orders as co
+from tests.miniapp_source import js_function
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text("utf-8")
@@ -50,30 +51,26 @@ def test_кнопка_появляется_только_при_неоплаче�
 
 
 def test_отправка_идёт_уже_существующей_дверью():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    body = js_function("inboxRemindPayment")
     assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in body
     assert "method: 'POST'" in body
 
 
 def test_перед_отправкой_спрашивают():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    body = js_function("inboxRemindPayment")
     assert "askConfirm(" in body
     # Подтверждение обязано стоять ДО похода на сервер.
     assert body.index("askConfirm(") < body.index("api(")
 
 
 def test_отказ_сервера_возвращает_кнопку_и_говорит_словами():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    body = js_function("inboxRemindPayment")
     assert "errRu(e)" in body, "причину отказа читает человек, а не консоль"
     assert "btn.disabled = false" in body, "после отказа тап должен быть возможен"
 
 
 def test_экран_не_заводит_своих_предохранителей():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    body = js_function("inboxRemindPayment")
     # Сутки молчания, проверку оплаты и принадлежность заказа держит сервер.
     for forbidden in ("notify_dedup", "localStorage", "Date.now()"):
         assert forbidden not in body, forbidden
