@@ -75,6 +75,13 @@ def test_запрос_берёт_только_своего_покупателя_
             assert "4 500 RUB" in note and "1 200 RUB" in note
             assert "777" not in note and "888" not in note and "999" not in note
             assert co.overdue(d) is True, "счёт ждёт девятый день"
+            # Номер заказа для напоминания — именно самого старого счёта.
+            oldest = await pool.fetchval(
+                "SELECT id FROM bot_sales_orders WHERE owner_id=$1 "
+                "AND customer_chat_id=$2 AND paid_at IS NULL "
+                "AND invoice_sent_at IS NOT NULL AND status <> 'cancelled' "
+                "ORDER BY invoice_sent_at ASC LIMIT 1", _OWNER, _PEER)
+            assert d["waiting_order_id"] == int(oldest), d
 
             # У того, кто ничего не покупал, строки нет вовсе.
             assert await co.for_peer(pool, _OWNER, 777_000_999) is None

@@ -51,7 +51,7 @@
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 17408,
-  "screens/crm_inbox.js": 10240,
+  "screens/crm_inbox.js": 10496,
   "screens/dashboard.js": 6400,
   "screens/deals_board.js": 12544,
   "screens/desktop.js": 2042,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1307136
+ "total": 1307648
 }

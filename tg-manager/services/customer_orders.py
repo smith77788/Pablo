@@ -41,7 +41,10 @@ SELECT o.currency,
              AND o.status <> 'cancelled') AS waiting_cents,
        MIN(o.invoice_sent_at) FILTER (
            WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
-             AND o.status <> 'cancelled') AS oldest_invoice_at
+             AND o.status <> 'cancelled') AS oldest_invoice_at,
+       (array_agg(o.id ORDER BY o.invoice_sent_at) FILTER (
+           WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
+             AND o.status <> 'cancelled'))[1] AS waiting_first_id
   FROM bot_sales_orders o
  WHERE o.owner_id = $1
    AND o.customer_chat_id = $2
@@ -66,6 +69,7 @@ def summary(rows) -> dict | None:
     wait: dict[str, int] = {}
     last_paid_at = None
     oldest_invoice_at = None
+    waiting_order_id = None
     for r in rows or []:
         cur = (r.get("currency") or r.get("invoice_currency") or "").strip().upper()
         n = int(r.get("paid_n") or 0)
@@ -87,6 +91,10 @@ def summary(rows) -> dict | None:
             if when is not None and (oldest_invoice_at is None
                                      or when < oldest_invoice_at):
                 oldest_invoice_at = when
+                # Самый старый неоплаченный счёт — тот, про который напомнят:
+                # напоминание уходит ЧЕЛОВЕКУ, и выбирать, какой именно счёт,
+                # на разборе очереди никто не станет.
+                waiting_order_id = int(r.get("waiting_first_id") or 0) or None
     if not paid_n and not waiting_n:
         return None
     return {
@@ -96,6 +104,7 @@ def summary(rows) -> dict | None:
         "waiting_n": waiting_n,
         "waiting_money": _money(wait),
         "oldest_invoice_at": oldest_invoice_at,
+        "waiting_order_id": waiting_order_id,
     }
 
 

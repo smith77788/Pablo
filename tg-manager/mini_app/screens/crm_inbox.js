@@ -989,6 +989,26 @@ async function inboxOptOut(pid, on) {
 // из карточки про заказы бота не знает вовсе, и покупателю с неоплаченным
 // счётом отвечали как незнакомцу. Суммы приносит сервер уже по валютам
 // (services/customer_orders) — экран их не складывает.
+// Напоминание об оплате уходит ЖИВОМУ человеку, поэтому сначала подтверждение
+// словами, а не сразу отправка. Дверь — уже существующая, та же, что на экране
+// заказов: своих предохранителей экран не заводит.
+async function inboxRemindPayment(oid) {
+  const id = Number(oid || 0);
+  if (!id) return;
+  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему '
+      + 'сам. Чаще одного раза в сутки напоминание не уходит.')) return;
+  const btn = _ibEl('ibPayRemind');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
+  try {
+    await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
+      {method: 'POST'});
+    toast('💳 Напоминание отправлено');
+    if (btn) btn.textContent = '✅ Напоминание отправлено';
+  } catch (e) {
+    toast('⚠️ ' + errRu(e));
+    if (btn) { btn.disabled = false; btn.textContent = '💳 Напомнить об оплате'; }
+  }
+}
 function _ibOrdersLine(o) {
   if (!o || !o.note) return '';
   const warn = !!o.overdue;
@@ -998,7 +1018,17 @@ function _ibOrdersLine(o) {
     + (warn ? '💳 ' : '🧾 ') + esc(o.note)
     + (o.oldest_invoice_at && warn
         ? ' · счёт с ' + esc(dt(o.oldest_invoice_at)) : '')
-    + '<div style="margin-top:6px"><button class="btn btn-s" '
+    + '<div style="margin-top:6px">'
+    // Напомнить об оплате — прямо отсюда, той же дверью, что в заказах: у неё
+    // свои предохранители (счёт не оплачен, заказ владельца, не чаще раза в
+    // сутки), поэтому двойной тап не превращается в давление на человека.
+    + (Number(o.waiting_order_id || 0)
+        ? '<button class="btn btn-p" id="ibPayRemind" '
+          + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0;'
+          + 'margin-right:6px" onclick="inboxRemindPayment('
+          + Number(o.waiting_order_id) + ')">💳 Напомнить об оплате</button>'
+        : '')
+    + '<button class="btn btn-s" '
     + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '
     + 'onclick="openSalesManager()">🧾 Заказы</button></div></div>';
 }
