@@ -6,11 +6,12 @@ import time
 from typing import Any
 
 from aiogram import F, Router
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
+from bot.utils import fresh_step
 from bot.utils.op_helpers import cancel_kb
 from services import pay_check as pc
 
@@ -56,7 +57,8 @@ def seller_of(message: Message) -> dict:
 
 
 def _unasked(message: Message) -> Any:
-    """Переслали чужое объявление, ничего не нажимая: проверяем, только если это правда объявление."""
+    """Переслали чужое объявление, ничего не нажимая: похоже ли оно на объявление. В выборе
+    действий (bot/handlers/inbox_choice) такая проверка стоит первой."""
     user = getattr(message.forward_origin, "sender_user", None)
     if user is not None and message.from_user and user.id == message.from_user.id:
         return False
@@ -80,6 +82,7 @@ def _wait(uid: int) -> str:
 
 async def _ask(message: Message, state: FSMContext) -> None:
     await state.set_state(CheckFSM.collect)
+    await fresh_step.mark(state)
     await message.answer(ASK, parse_mode="HTML", reply_markup=cancel_kb())
 
 
@@ -116,15 +119,29 @@ async def cb_again(callback: CallbackQuery, state: FSMContext) -> None:
         await _ask(callback.message, state)
 
 
-@router.message(StateFilter(None), F.chat.type == "private", F.forward_origin, _unasked)
-@router.message(CheckFSM.collect, F.chat.type == "private", ~F.text.startswith("/"))
+# Пересланное без шага теперь не проверяется само: бот спрашивает, что с ним
+# сделать (bot/handlers/inbox_choice), и проверка — один из вариантов.
+@router.message(CheckFSM.collect, F.chat.type == "private", ~F.text.startswith("/"), fresh_step.fresh)
 async def on_offer(message: Message, state: FSMContext, pool=None) -> None:
-    text, seller = (message.text or message.caption or "").strip(), seller_of(message)
+    await check_offer(message, state, pool, (message.text or message.caption or "").strip(), seller_of(message),
+                      album=bool(message.media_group_id))
+
+
+@router.message(CheckFSM.collect, F.chat.type == "private", ~F.text.startswith("/"), fresh_step.stale)
+async def on_stale_collect(message: Message, state: FSMContext) -> None:
+    """Сбор объявлений брошен давно: сообщение — уже не объявление для сравнения."""
+    from bot.handlers import inbox_choice
+    await inbox_choice.after_stale_step(message, state)
+
+
+async def check_offer(message: Message, state: FSMContext, pool, text: str, seller: dict, *,
+                      album: bool = False) -> None:
+    """Проверить одно объявление. message — куда отвечать; его from_user — кто проверяет."""
     if not text and not seller:
         await message.answer("Нужен текст объявления, пересланный пост или @имя продавца. С картинки пока не читаю.",
                              reply_markup=cancel_kb())
         return
-    if message.media_group_id and not text:
+    if album and not text:
         return        # остальные фото альбома: подпись приходит с первым
     why = _wait(message.from_user.id)
     if why:
@@ -138,6 +155,7 @@ async def on_offer(message: Message, state: FSMContext, pool=None) -> None:
         await wait.edit_text("⚠️ Проверка не удалась. Попробуйте ещё раз через минуту.", reply_markup=cancel_kb())
         return
     await state.set_state(CheckFSM.collect)
+    await fresh_step.mark(state)
     offers = [*((await state.get_data()).get("offers") or []), offer][-pc.MAX_OFFERS:]
     await state.update_data(offers=offers)
     answer, rows = pc.report(offer, len(offers))

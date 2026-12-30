@@ -179,6 +179,7 @@ class _Bot:
 
 def _patch_daily(monkeypatch, *, enabled):
     from database import db
+    from services import weekly_report as wr_mod
     from services.organism import digest, spine
 
     keys = []
@@ -194,6 +195,14 @@ def _patch_daily(monkeypatch, *, enabled):
         assert state_key == "digest_metrics_daily", "база трендов сводки — своя"
         return {"headline": "ok", "has_prev": True, "sections": [], "recommendations": []}
 
+    # Окно сводки считается по часам ВЛАДЕЛЬЦА (services/weekly_report.owner_zone,
+    # круг 35). На поддельном пуле пояс не прочитать, и продукт сознательно
+    # берёт умолчание Europe/Moscow — тогда 09:00 UTC это уже 12:00 по владельцу,
+    # то есть мимо окна. Тест проверяет согласие владельца, а не пояс: держим UTC.
+    async def _zone(pool, owner_id):
+        return datetime.timezone.utc
+
+    monkeypatch.setattr(wr_mod, "owner_zone", _zone)
     monkeypatch.setattr(spine, "state_get", _state_get)
     monkeypatch.setattr(db, "notify_dedup_ok", _dedup)
     monkeypatch.setattr(digest, "build", _build)

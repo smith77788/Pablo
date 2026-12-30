@@ -967,7 +967,9 @@ async function openContactProfile() {
   } catch(e) { await showInfo(errRu(e,'Не удалось открыть профиль')); return; }
   const p = (d && d.profile) || {};
   if (p.username && !c.username) { c.username = p.username; }
-  const name = [p.first_name,p.last_name].filter(Boolean).join(' ') || ('ID '+p.id);
+  // Номера может не быть вовсе: «ID undefined» читается как поломка.
+  const name = [p.first_name,p.last_name].filter(Boolean).join(' ')
+    || (Number(p.id||0) ? 'ID '+Number(p.id) : 'Без имени');
   const row = (k,v) => v ? '<div class="row"><div class="row-body"><div class="row-name">'+esc(k)+'</div><div class="row-val">'+esc(String(v))+'</div></div></div>' : '';
   const marks = [p.premium?'⭐ Premium':'', p.verified?'✔️ Верифицирован':'', p.bot?'🤖 Бот':'',
                  p.scam?'⚠️ Помечен как мошенник':'', p.deleted?'🗑 Аккаунт удалён':'',

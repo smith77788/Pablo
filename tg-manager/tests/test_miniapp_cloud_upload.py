@@ -261,7 +261,11 @@ def test_download_marks_the_type_as_final():
 # ── Мини-апп: отказ до отправки и multipart вместо base64 ────────────────────
 
 def _cloud_upload_js() -> str:
-    return js_function("cloudUpload")
+    # Загрузка живёт в ленивом модуле облака; кнопка экрана обязана в него вести.
+    assert "cloudView?.upload?.(input)" in js_function("cloudUpload")
+    src = (INDEX.parent / "cloud_catalog.js").read_text("utf-8")
+    start = src.index("async function upload(input)")
+    return src[start:src.index("form.onsubmit", start)]
 
 
 def test_miniapp_sends_multipart_not_base64():
@@ -273,7 +277,7 @@ def test_miniapp_sends_multipart_not_base64():
 
 def test_miniapp_refuses_oversized_file_before_sending():
     body = _cloud_upload_js()
-    assert "_CLOUD_MAX_UPLOAD" in body and "file.size >" in body, (
+    assert "tools.max" in body and "file.size >" in body, (
         "нет проверки размера до отправки — пользователь ждёт отказа в конце")
 
 

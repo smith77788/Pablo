@@ -8,8 +8,9 @@
 рендера текста знать о нём не могли. Теперь правило одно и лежит здесь.
 
 Часовой пояс человека Telegram не сообщает. Берём по порядку: поле контакта
-`timezone` (сценарий может спросить), язык клиента Telegram (ru — Москва,
-uk — Киев …), запасной пояс вызывающего, Москва.
+`timezone` (сценарий может спросить), часы его собственных сообщений боту
+(`services/subscriber_hours`), язык клиента Telegram (ru — Москва, uk — Киев
+…), запасной пояс вызывающего, Москва.
 """
 from __future__ import annotations
 
@@ -37,11 +38,17 @@ def zone(name: str | None):
 
 
 def contact_tz(fields: dict | None, language_code: str | None,
-               fallback_tz: str | None = None) -> str:
+               fallback_tz: str | None = None,
+               learned_tz: str | None = None) -> str:
     """IANA-зона человека (см. порядок в докстринге модуля)."""
     own = (fields or {}).get("timezone")
     if own and zone(own):
         return str(own).strip()
+    # Часы его собственных сообщений (services/subscriber_hours) сильнее
+    # языка клиента: `ru` у человека из Владивостока — это Москва и промах на
+    # семь часов, а его молчание по ночам — это его ночь и ничья больше.
+    if learned_tz and zone(learned_tz):
+        return str(learned_tz).strip()
     lang = (language_code or "").split("-")[0].strip().lower()
     if lang in LANG_TZ:
         return LANG_TZ[lang]

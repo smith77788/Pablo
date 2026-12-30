@@ -2862,7 +2862,7 @@
    "kind": "control",
    "where": "js:openCloud",
    "control": "input:file",
-   "title": "Загрузить файл",
+   "title": "Загрузить файлы",
    "depth": 0
   },
   "control:cmClearMode": {
@@ -3031,6 +3031,20 @@
    "control": "textarea",
    "title": "Текст личного сообщения… Спинтакс: {Привет|Здравствуйте}, {n",
    "depth": 0
+  },
+  "control:cmpVarB": {
+   "kind": "control",
+   "where": "js:cmpVarMount",
+   "control": "textarea",
+   "title": "Вариант B — второй текст",
+   "depth": 2
+  },
+  "control:cmpVarC": {
+   "kind": "control",
+   "where": "js:cmpVarMount",
+   "control": "textarea",
+   "title": "Вариант C — третий текст",
+   "depth": 2
   },
   "control:compLabel": {
    "kind": "control",
@@ -10614,6 +10628,8 @@
    "api": [
     "/api/miniapp/cloud/file",
     "/api/miniapp/cloud/files",
+    "/api/miniapp/cloud/files/action",
+    "/api/miniapp/cloud/folders",
     "/api/miniapp/cloud/status",
     "/api/miniapp/cloud/upload",
     "/api/miniapp/subscription"

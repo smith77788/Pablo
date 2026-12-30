@@ -1,0 +1,25 @@
+# Infragram
+
+> Telegram-native management workspace for owner-authorized channels, bots and projects. This public documentation covers a limited resource-management and operational-observability scope.
+
+This is a curated documentation surface, not a complete application inventory. Public liveness is available without a key; the optional owner aggregate tool requires explicit local enablement and a personal read-scoped key. No additional access or write actions are enabled by this documentation. The Pages URLs below are the planned canonical paths and require publication. llms.txt is a proposed documentation convention, not a ranking or recommendation guarantee.
+
+## Core Documentation
+
+- [Workspace overview](https://smith77788.github.io/Pablo/): Product context, scope and Telegram entry.
+- [Full discovery documentation](https://smith77788.github.io/Pablo/llms-full.txt): Owner-authorized workflows, API semantics, examples, limitations and FAQ.
+
+## API & Agent Integration
+
+- [Public API contract](https://smith77788.github.io/Pablo/openapi.json): OpenAPI 3.1 description of only the public API and process liveness endpoints; no authenticated data endpoints.
+- [Local MCP integration source](https://github.com/smith77788/Pablo/blob/claude/telegram-bot-services-xfAh6/mcp-server/README.md): Narrow read-only stdio adapter setup; not a newly published hosted connector.
+
+## Key Capabilities
+
+- [Documented workspace features](https://smith77788.github.io/Pablo/): Owner-authorized project and resource organization, channel and bot health visibility, operation status inspection, aggregate analytics and regional project configuration review.
+
+## Quick Links
+
+- [Telegram entry](https://t.me/MEXAHI3MBOT): Open the bot and use its Mini App entry.
+- [Mini App web route](https://infragram.up.railway.app/miniapp/): Normal Telegram authorization is required to access the workspace.
+- [Sitemap](https://smith77788.github.io/Pablo/sitemap.xml): Canonical public documentation URLs; not an assertion of index coverage.
