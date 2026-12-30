@@ -1869,6 +1869,7 @@ POST /api/miniapp/niche/campaign/{cid}/presence
 POST /api/miniapp/niche/campaign/{cid}/scan
 POST /api/miniapp/niche/keywords
 POST /api/miniapp/node
+POST /api/miniapp/node/{node_id}/active
 POST /api/miniapp/notary
 POST /api/miniapp/notary/{watch_id}/check
 POST /api/miniapp/notifications/read

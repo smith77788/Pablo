@@ -1264,6 +1264,28 @@ async function submitNodeCreate() {
   finally { btn.disabled = false; btn.textContent = '➕ Добавить ноду'; }
 }
 
+// Выключатель ноды. У рабочего пространства была ровно одна кнопка — 🗑,
+// стирающая запись насовсем, хотя экран уже рисует кружок 🟢/⚫ и считает
+// «активных»: обратимое выключение жило только в боте.
+function nodeActBtn(n) {
+  const on = n && n.is_active;
+  return '<button class="icon-btn sm" aria-label="' + (on ? 'Выключить узел' : 'Включить узел')
+    + '" title="' + (on ? 'Выключить узел' : 'Включить узел')
+    + '" onclick="nodeActSet(' + Number(n.id) + ',' + (on ? 'false' : 'true') + ')">'
+    + (on ? '⏸' : '▶️') + '</button>';
+}
+
+async function nodeActSet(nodeId, active) {
+  if (!active && !await askConfirm('Выключить узел?',
+      'Топики и переписка останутся на месте. Включить обратно можно в любой момент — это не удаление.')) return;
+  try {
+    const r = await api('/api/miniapp/node/' + Number(nodeId) + '/active',
+      {method:'POST', body: JSON.stringify({active: !!active})});
+    toast(r.message || 'Готово');
+    openNodes();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось изменить состояние узла')); }
+}
+
 async function deleteNode(nodeId, _el) {
   if (!await confirmDelete('Удалить ноду', _el)) return;
   try {

@@ -16925,19 +16925,20 @@ async function openNodes() {
     `);
     txt('m-nodes-val',`${active} активных нод`);
     if (!nodes.length) { txt('nodesList', empty('🖥','Нет нод','Нажмите «+ Добавить», чтобы зарегистрировать форум-группу', {label:'➕ Добавить ноду', fn:'openNodeModal()'})); return; }
-    txt('nodesList', nodes.map(n=>`
+    txt('nodesList', nodes.map(n=>{const o=`openNodeThreads(${n.id},'${escJs(n.name||n.node_type)}')`;return `
       <div class="row">
-        <div class="row-ico tap" style="background:var(--bg-green-16)" onclick="openNodeThreads(${n.id},'${escJs(n.name||n.node_type)}')">${n.is_active?'🟢':'⚫'}</div>
-        <div class="row-body tap" onclick="openNodeThreads(${n.id},'${escJs(n.name||n.node_type)}')">
+        <div class="row-ico tap" style="background:var(--bg-green-16)" onclick="${o}">${n.is_active?'🟢':'⚫'}</div>
+        <div class="row-body tap" onclick="${o}">
           <div class="row-name">${esc(n.name||'Node')} ${NODE_TYPE[n.node_type]||n.node_type||'—'}</div>
           <div class="row-val">${n.open_threads||0} открытых топиков · ${n.total_threads||0} всего</div>
         </div>
         <div class="row-right" style="display:flex;gap:6px;align-items:center">
-          <span class="chev icon-tap" onclick="openNodeThreads(${n.id},'${escJs(n.name||n.node_type)}')" role="button" tabindex="0" aria-label="Открыть ветки">›</span>
+          ${typeof nodeActBtn==='function'?nodeActBtn(n):''}
+          <span class="chev icon-tap" onclick="${o}" role="button" tabindex="0" aria-label="Открыть ветки">›</span>
           <button class="icon-btn sm danger" onclick="deleteNode(${n.id}, this)" aria-label="Удалить" title="Удалить">🗑</button>
         </div>
       </div>
-    `).join(''));
+    `}).join(''));
   } catch(e) {
     txt('nodesStats','');
     txt('nodesList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNodes')}));

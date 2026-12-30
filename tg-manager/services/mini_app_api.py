@@ -7384,6 +7384,53 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("node_create uid=%d", uid)
             return _owner_reason.response(exc)
 
+    async def node_active(request: web.Request) -> web.Response:
+        """Выключить рабочее пространство узла или включить снова.
+
+        В мини-аппе у ноды была одна кнопка — 🗑, удаляющая запись насовсем.
+        Обратимое выключение (`nodes_engine.deactivate_workspace`, is_active)
+        умел только бот, хотя экран этот флаг уже РИСУЕТ кружком 🟢/⚫ и
+        считает «активных». Замыслы 3, 8 и 10 docs/INTENT.md.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            node_id = int(request.match_info["node_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор узла", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        active = bool(body.get("active", False))
+        try:
+            if active:
+                changed = await pool.fetchval(
+                    "UPDATE bm_telegram_nodes SET is_active=TRUE "
+                    "WHERE id=$1 AND owner_id=$2 RETURNING id", node_id, uid)
+                done = changed is not None
+            else:
+                from services import nodes_engine as _ne
+                done = await _ne.deactivate_workspace(pool, node_id, uid)
+            if not done:
+                return _err("Узел не найден", 404)
+            fresh = await pool.fetchval(
+                "SELECT is_active FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2",
+                node_id, uid)
+            if bool(fresh) is not active:
+                return _err("База не подтвердила новое состояние узла", 503)
+            return _json_resp({
+                "ok": True, "is_active": active,
+                "message": "Узел снова работает." if active else
+                           "Узел выключен. Топики и переписка остались на месте.",
+            })
+        except Exception as exc:
+            log.exception("node_active uid=%d node=%d", uid, node_id)
+            return _owner_reason.response(exc)
+
     async def node_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -7393,9 +7440,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор узла", 400)
         try:
-            await pool.execute(
-                "DELETE FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2", node_id, uid
+            # Было `execute` без проверки: чужой или несуществующий узел
+            # получал бодрое {"ok": true}, и экран сообщал об удалении того,
+            # чего не удалял. Удаление подтверждает RETURNING.
+            gone = await pool.fetchval(
+                "DELETE FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2 "
+                "RETURNING id", node_id, uid
             )
+            if gone is None:
+                return _err("Узел не найден", 404)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("node_delete uid=%d node=%d", uid, node_id)
@@ -12369,6 +12422,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/nodes", nodes_list)
     app.router.add_post("/api/miniapp/node", node_create)
     app.router.add_delete("/api/miniapp/node/{node_id}", node_delete)
+    app.router.add_post("/api/miniapp/node/{node_id}/active", node_active)
     app.router.add_get("/api/miniapp/node/{node_id}/threads", node_threads)
     # Ноды-комьюнити: mini-Discord для аудитории — вынесено в свой модуль.
     mini_app_community.setup_routes(app, pool)
