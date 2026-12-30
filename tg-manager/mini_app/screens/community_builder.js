@@ -1383,7 +1383,8 @@ async function cbOrderOpen(i) {
     (x.details ? `<div style="white-space:pre-wrap">${esc(x.details)}</div>` : '') +
     '<div class="lst">' + x.events.map(e => `<div class="row"><div class="row-body"><div class="row-title">${esc(_cbOrderSt(e.from_status) ? _cbOrderSt(e.from_status) + ' → ' : '')}${esc(_cbOrderSt(e.to_status))}</div><div class="row-sub">${esc(e.actor)} · ${_cbDate(e.created_at)}${e.note ? '<br>' + esc(e.note) : ''}</div></div></div>`).join('') + '</div>' +
     (x.reviews.length ? '<div class="sec">Отзывы</div><div class="lst">' + x.reviews.map(r =>
-      `<div class="row"><div class="row-body"><div class="row-title">${'⭐'.repeat(Number(r.stars) || 0)}${r.hidden ? ' · скрыт' : ''}</div><div class="row-sub">${esc(r.body || 'без текста')}</div><div>${UI.button(r.hidden ? 'Показать' : 'Скрыть отзыв', 'cbReviewHide', r.id, r.hidden ? 0 : 1)}</div></div></div>`).join('') + '</div>' : ''));
+      `<div class="row"><div class="row-body"><div class="row-title">${'⭐'.repeat(Number(r.stars) || 0)}${r.hidden ? ' · скрыт' : ''}</div><div class="row-sub">${esc(r.body || 'без текста')}</div><div>${UI.button(r.hidden ? 'Показать' : 'Скрыть отзыв', 'cbReviewHide', r.id, r.hidden ? 0 : 1)}</div></div></div>`).join('') + '</div>' : '')
+    + cbMyReviewHtml(i, x.review_state || {}));
   box.innerHTML = h;
   box.scrollIntoView({behavior: 'smooth'});
 }
@@ -1399,6 +1400,46 @@ async function cbOrderResolve(i, resolution) {
     toast('⚖️ Решение записано, стороны уведомляются');
     cbPaneExchange();
   } catch (e) { toast('⚠️ ' + errRu(e)); cbPaneExchange(); }
+}
+// ── Мой отзыв по сделке ─────────────────────────────────────────────────────
+// Право на отзыв приходит с биржи (review_state): экран ничего не решает сам,
+// поэтому кнопки «Оценить» не бывает там, где запись её отвергнет.
+function cbMyReviewHtml(i, st) {
+  if (!st.role) return '';
+  const mine = st.stars ? '<div class="row-title">Моя оценка: ' + '⭐'.repeat(Number(st.stars)) + '</div>'
+    + '<div class="row-sub">' + esc(st.body || 'без текста') + '</div>' : '';
+  let act = '';
+  if (st.can_stars) act = [1, 2, 3, 4, 5].map(n =>
+    `<div class="chip" onclick="${UI.call('cbOrderRate', i, n)}">${'⭐'.repeat(n)}</div>`).join('');
+  else if (st.can_body) act = UI.button(st.body ? 'Переписать текст' : 'Дописать текст', 'cbOrderReviewText', i);
+  else if (!mine) return '<div class="sec">Мой отзыв</div>' + _cbCard(
+    '<div class="row-sub">' + esc(st.reason || 'Отзыв сейчас недоступен') + '</div>');
+  return '<div class="sec">Мой отзыв</div>' + _cbCard(
+    mine + (act ? '<div class="filter-chips" style="flex-wrap:wrap">' + act + '</div>' : '')
+    + (st.reason && !st.can_stars ? '<div class="row-sub">' + esc(st.reason) + '</div>' : ''));
+}
+async function cbOrderRate(i, stars) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  if (!await askConfirm('Поставить ' + '⭐'.repeat(Number(stars)) + ' второй стороне по заказу №' + o.id + '? Оценка ставится один раз, переписать её нельзя; текст можно дописать позже.')) return;
+  await _cbOrderReviewSend(i, {stars: Number(stars)}, 'Спасибо за оценку');
+}
+async function cbOrderReviewText(i) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  const body = await askPrompt('Текст отзыва по заказу №' + o.id, {multiline: true});
+  if (!body) return;
+  await _cbOrderReviewSend(i, {body}, 'Отзыв сохранён');
+}
+async function _cbOrderReviewSend(i, payload, okText) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  try {
+    await api(_cbPath('/order/' + Number(o.id) + '/review'),
+              {method: 'POST', body: JSON.stringify(payload)});
+    toast('⭐ ' + okText);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Отзыв не сохранился')); }
+  cbOrderOpen(i);
 }
 async function cbReviewHide(id, hide) {
   try { await api(_cbPath('/review/' + Number(id) + '/hide'), {method: 'POST', body: JSON.stringify({hidden: !!Number(hide)})}); toast('Готово'); cbPaneExchange(); }

@@ -1533,6 +1533,7 @@ POST /api/miniapp/cb/community/{cid}/member/{mid}
 POST /api/miniapp/cb/community/{cid}/milestone/{mid}/done
 POST /api/miniapp/cb/community/{cid}/moderation
 POST /api/miniapp/cb/community/{cid}/order/{oid}/resolve
+POST /api/miniapp/cb/community/{cid}/order/{oid}/review
 POST /api/miniapp/cb/community/{cid}/preview
 POST /api/miniapp/cb/community/{cid}/questions/{qid}/resolve
 POST /api/miniapp/cb/community/{cid}/recheck

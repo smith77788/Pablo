@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
@@ -299,6 +299,62 @@ async def resolve_dispute(pool: asyncpg.Pool, community_id: int, order_id: int, 
     return out
 
 
+def review_state(order: dict[str, Any], reviews: list[dict[str, Any]], tg_id: int,
+                 now: Optional[datetime] = None) -> dict[str, Any]:
+    """Что этот человек может сделать с отзывом по этому заказу. ЧИСТАЯ.
+
+    ЗАЧЕМ. Право на отзыв складывается из четырёх условий (сторона сделки,
+    завершённый заказ, окно в REVIEW_WINDOW_DAYS дней, звёзды ещё не
+    поставлены), и до сих пор они жили ТОЛЬКО внутри `add_review`: бот рисовал
+    звёзды всем сторонам и узнавал отказ уже по нажатию, а мини-апп не знал о
+    праве вовсе. Экран, который сам решает, показывать ли кнопку, неизбежно
+    решит иначе, чем проверка на записи, — поэтому условие одно и здесь.
+
+    Возвращает `can_stars`, `can_body`, `reason` (по-русски, почему нельзя),
+    `stars` и `body` уже оставленного отзыва, `role`.
+    """
+    role = role_of(order, tg_id)
+    out: dict[str, Any] = {"role": role, "can_stars": False, "can_body": False,
+                           "stars": None, "body": "", "reason": ""}
+    mine = next((r for r in reviews
+                 if int(r.get("author_tg") or 0) == int(tg_id)), None)
+    if mine:
+        out["stars"] = int(mine["stars"]) if mine.get("stars") is not None else None
+        out["body"] = mine.get("body") or ""
+    if not role:
+        out["reason"] = "Отзыв может оставить только участник сделки"
+        return out
+    if order.get("status") != "completed" or not order.get("completed_at"):
+        out["reason"] = "Отзыв можно оставить только по завершённому заказу"
+        return out
+    if not window_open(order.get("completed_at"), now=now):
+        out["reason"] = f"Срок для отзыва ({REVIEW_WINDOW_DAYS} дней) прошёл"
+        return out
+    out["can_body"] = mine is not None
+    out["can_stars"] = mine is None
+    if mine is not None:
+        out["reason"] = "Оценка уже стоит — можно дописать текст"
+    return out
+
+
+def window_open(completed_at: Any, now: Optional[datetime] = None) -> bool:
+    """Не прошёл ли срок отзыва. ЧИСТАЯ. Одно правило на запись и на экран."""
+    if not completed_at:
+        return False
+    done = completed_at
+    if isinstance(done, str):
+        try:
+            done = datetime.fromisoformat(done.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    if done.tzinfo is None:
+        done = done.replace(tzinfo=timezone.utc)
+    cur = now or datetime.now(timezone.utc)
+    if cur.tzinfo is None:
+        cur = cur.replace(tzinfo=timezone.utc)
+    return (cur - done).days <= REVIEW_WINDOW_DAYS
+
+
 async def add_review(pool: asyncpg.Pool, order_id: int, *, author_tg: int, stars: Optional[int] = None,
                      body: Optional[str] = None) -> dict[str, Any]:
     """Оценка второй стороне по завершённому заказу. Звёзды ставятся один
@@ -311,9 +367,7 @@ async def add_review(pool: asyncpg.Pool, order_id: int, *, author_tg: int, stars
         raise ValueError("Отзыв может оставить только участник сделки")
     if o["status"] != "completed" or not o["completed_at"]:
         raise ValueError("Отзыв можно оставить только по завершённому заказу")
-    age = await pool.fetchval("SELECT now() - $1::timestamptz > make_interval(days => $2)",
-                              o["completed_at"], REVIEW_WINDOW_DAYS)
-    if age:
+    if not window_open(o["completed_at"]):
         raise ValueError(f"Срок для отзыва ({REVIEW_WINDOW_DAYS} дней) прошёл")
     target = int(o["seller_tg"] if role == "buyer" else o["buyer_tg"])
     text = (body or "").strip()[:1500]
