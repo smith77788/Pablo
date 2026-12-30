@@ -1215,7 +1215,9 @@ async function openUchReminders() {
     // Один массив на оба раздела: в обработчики уходит только индекс, а имя
     // контакта — внешний текст, которому в onclick не место.
     REM_ROWS = overdue.concat(upcoming);
-    if (!REM_ROWS.length) {
+    REM_DEALS = listOf(d, 'deals');
+    REM_DEALS_FAILED = !!d.deals_failed;
+    if (!REM_ROWS.length && !REM_DEALS.length && !REM_DEALS_FAILED) {
       txt('remBody', empty('⏰','Напоминаний нет',
         'Напоминание ставится в карточке контакта — здесь собираются все, что скоро или уже просрочены',
         {label:'📇 К контактам', fn:'openContacts()'}));
@@ -1233,6 +1235,7 @@ async function openUchReminders() {
       html += '<div class="sec" style="margin-top:8px">⏰ Ближайшие</div>';
       html += upcoming.map((r,i)=>remRow(r,overdue.length+i,false)).join('');
     }
+    html += _remDealsHtml();
     txt('remBody', html);
   } catch(e) { txt('remBody', errHtml(errRu(e), 'openUchReminders()')); }
 }
@@ -1255,6 +1258,73 @@ function remRow(r, i, late) {
       <button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:8px 4px" onclick="remSnooze(${i},1)">⏭ На день</button>
       <button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:8px 4px" onclick="remSnooze(${i},7)">⏭ На неделю</button>
     </div></div>`;
+}
+
+// ── Напоминания по сделкам ──────────────────────────────────────
+// Приходили в Telegram с кнопками «Завтра / Через неделю / Снять», а на этом
+// экране их не было вовсе: владелец, который ведёт сделки, видел
+// «Напоминаний нет». Действия идут той же дверью, что и кнопки в боте.
+let REM_DEALS = [];
+let REM_DEALS_FAILED = false;
+
+function _remDealsHtml() {
+  if (REM_DEALS_FAILED) {
+    // Молчать нельзя: пустой раздел прочитался бы как «по сделкам тихо».
+    return '<div class="sec" style="margin-top:8px">🤝 По сделкам</div>'
+      + '<div style="margin:0 16px;color:var(--orange);font-size:var(--fs-sm)">'
+      + '⚠️ Не удалось прочитать напоминания по сделкам. '
+      + '<button class="btn btn-s" onclick="openUchReminders()">↺ Повторить</button></div>';
+  }
+  if (!REM_DEALS.length) return '';
+  return '<div class="sec" style="margin-top:8px">🤝 По сделкам · '
+    + num(REM_DEALS.length) + '</div>'
+    + REM_DEALS.map((r, i) => _remDealRow(r, i)).join('');
+}
+
+function _remDealRow(r, i) {
+  const late = !!r.overdue;
+  const when = r.next_reminder_at
+    ? (late ? ('просрочено ' + ago(r.next_reminder_at)) : dt(r.next_reminder_at))
+    : 'без даты';
+  // Сумма — по валюте строки: складывать разные валюты нельзя, и здесь
+  // складывать нечего, но подписать валюту обязаны.
+  const money = (r.value != null && Number(r.value) > 0)
+    ? ' · ' + num(r.value) + ' ' + esc(r.currency || '')
+    : '';
+  return '<div class="li" style="margin:0 16px 8px;display:block">'
+    + '<div class="li tap" style="padding:0" onclick="remDealOpen(' + i + ')" role="button" tabindex="0">'
+    + '<div class="li-body"><div class="li-name">' + esc(r.title || 'Сделка без названия') + '</div>'
+    + '<div class="li-sub wrap">' + esc(r.next_reminder_text || 'Без описания') + money + '</div>'
+    + '<div class="li-sub wrap" style="' + (late ? 'color:var(--red)' : '') + '">' + when + '</div>'
+    + '</div><span class="chev">›</span></div>'
+    + '<div style="display:flex;gap:6px;padding-top:8px">'
+    + '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:8px 4px" onclick="remDealAct(' + i + ',0)">✅ Готово</button>'
+    + '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:8px 4px" onclick="remDealAct(' + i + ',1)">⏭ На день</button>'
+    + '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:8px 4px" onclick="remDealAct(' + i + ',7)">⏭ На неделю</button>'
+    + '</div></div>';
+}
+
+function remDealOpen(i) {
+  const r = REM_DEALS[i];
+  if (!r || !Number(r.id)) return;
+  // Доска со срезом «пора заняться»: карточки по id отдельного экрана нет,
+  // а этот срез и есть то, из чего пришло напоминание.
+  if (typeof openDealsDue === 'function') openDealsDue();
+  else toast('⚠️ Доска сделок ещё не загрузилась — попробуйте ещё раз');
+}
+
+// days === 0 — снять напоминание совсем; иначе перенос на days дней.
+async function remDealAct(i, days) {
+  const r = REM_DEALS[i];
+  if (!r || !Number(r.id)) return;
+  const body = days ? {days: days} : {clear: true};
+  try {
+    await api('/api/miniapp/uch/deal/' + Number(r.id) + '/reminder',
+      {method: 'POST', body: JSON.stringify(body)});
+    toast(!days ? '✅ Напоминание снято'
+          : (days === 1 ? '⏭ Напомню завтра' : '⏭ Напомню через неделю'));
+    openUchReminders();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось изменить напоминание')); }
 }
 
 function remOpen(i) {

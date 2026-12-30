@@ -77,6 +77,36 @@ def parse(data: str) -> tuple[str, str, int, int] | None:
     return kind, action, int(rid), days
 
 
+DEALS_CAP = 100
+
+# Срок и текст одной сделки: то же, что экран показывает по контакту. Ходим
+# отсюда по той же причине, по которой здесь живут snooze/clear: правила
+# сроков в двух местах рано или поздно разойдутся.
+_DEALS_DUE_SQL = """
+SELECT d.id, d.title, d.stage, d.next_reminder_at, d.next_reminder_text,
+       d.value, d.currency,
+       (d.next_reminder_at <= NOW()) AS overdue
+  FROM crm_deals d
+ WHERE d.owner_id = $1
+   AND d.next_reminder_at IS NOT NULL
+ ORDER BY d.next_reminder_at
+ LIMIT $2
+"""
+
+
+async def deals_due(pool, owner_id: int, limit: int = DEALS_CAP) -> list[dict]:
+    """Напоминания по простым сделкам: просроченные и ближайшие, старые сверху.
+
+    Экран «Напоминания» в мини-аппе собирал ТОЛЬКО напоминания по контактам
+    (`contacts_hub.crm_engine`), а напоминание по сделке приходило в Telegram
+    с кнопками и в мини-аппе не показывалось вовсе. Владелец, который ведёт
+    сделки, видел там пустой экран и считал, что напоминаний нет.
+    """
+    cap = max(1, min(int(limit or DEALS_CAP), DEALS_CAP))
+    rows = await pool.fetch(_DEALS_DUE_SQL, int(owner_id), cap)
+    return [dict(r) for r in rows]
+
+
 async def snooze(pool, owner_id: int, kind: str, row_id: int, days: int):
     """Перенести срок на `days` дней ОТ СЕЙЧАС. Вернёт новый срок или None."""
     if kind not in _KIND_SQL or not 1 <= int(days) <= MAX_DEFER_DAYS:
