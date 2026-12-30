@@ -14,6 +14,9 @@ from aiohttp import web
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    import json as _json
+
+    from database import db
     from services import growth_plan as gp
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
@@ -21,6 +24,16 @@ def setup_routes(app: web.Application, pool) -> None:
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
     from services.security import validate_string
+
+    def _as_plan(raw) -> dict:
+        """plan из jsonb: драйвер отдаёт dict или строку — важны оба случая."""
+        if isinstance(raw, dict):
+            return raw
+        try:
+            val = _json.loads(raw or "{}")
+        except Exception:
+            return {}
+        return val if isinstance(val, dict) else {}
 
     async def _goal_body(request):
         try:
@@ -152,6 +165,19 @@ def setup_routes(app: web.Application, pool) -> None:
         # `account_ids` из плана наружу не отдаём: экрану он не нужен, а это
         # список чужих для него сущностей, который незачем выносить за дверь.
         plan = {k: v for k, v in (plan or {}).items() if k != "account_ids"}
+        # План, собранный в мини-аппе, ИСЧЕЗАЛ: окно закрыли — и описание,
+        # разбор и шаги пропали, вернуться к ним было нельзя. В боте тот же
+        # движок пишет цель в `intents` и показывает «Историю целей», поэтому
+        # у мини-аппа истории просто не было — не потому, что она не нужна.
+        # Сбой записи не отнимает у владельца готовый план: отдаём его и
+        # говорим `saved: false`, чтобы экран не обещал историю, которой нет.
+        saved_id = None
+        try:
+            saved_id = await db.create_intent(
+                pool, uid, intent_type, desc, plan, "balanced", {})
+        except Exception as save_exc:
+            log.warning("intent_plan: цель не записана в историю uid=%s: %s",
+                        uid, save_exc, exc_info=True)
         return _json_resp({
             "intent_type": intent_type,
             # Описание возвращаем тем же, что прочитали: план строится от
@@ -162,6 +188,60 @@ def setup_routes(app: web.Application, pool) -> None:
             # Шаги — отдельным ключом: это главное, что читают с экрана, и
             # они уже по-русски из движка.
             "steps": list((plan or {}).get("steps") or ()),
+            "intent_id": saved_id,
+            "saved": saved_id is not None,
+        })
+
+    async def intent_history(request: web.Request) -> web.Response:
+        """Последние цели владельца: что просил, что разобрали, когда.
+
+        Была только в боте (`cb_intent_history`). Без неё план в мини-аппе —
+        одноразовый лист бумаги: посмотрел и потерял.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            rows = await db.list_intents(pool, uid, limit=20)
+        except Exception as exc:
+            log.exception("intent_history uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="История целей не прочитана.")
+        return _json_resp({"intents": [{
+            "id": r["id"],
+            "intent_type": r["intent_type"],
+            "description": r["description"],
+            "status": r["status"],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        } for r in rows]})
+
+    async def intent_detail(request: web.Request) -> web.Response:
+        """План одной цели целиком. Чужая цель — «не найдена»: `get_intent`
+        сверяет owner_id в самом запросе."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            iid = int(request.match_info["iid"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Цель не найдена", 404)
+        try:
+            row = await db.get_intent(pool, iid, uid)
+        except Exception as exc:
+            log.exception("intent_detail uid=%s id=%s", uid, iid)
+            return _owner_reason.response(exc, fallback="Цель не прочитана.")
+        if not row:
+            return _err("Цель не найдена", 404)
+        plan = _as_plan(row["plan"])
+        return _json_resp({
+            "id": row["id"],
+            "intent_type": row["intent_type"],
+            "description": row["description"],
+            "status": row["status"],
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+            # `account_ids` наружу не отдаём — по той же причине, что и выше.
+            "plan": {k: v for k, v in plan.items() if k != "account_ids"},
+            "steps": list(plan.get("steps") or ()),
         })
 
     app.router.add_get("/api/miniapp/growth/goals", growth_goals)
@@ -170,3 +250,5 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/growth/goal/{gid}/update", growth_goal_update)
     app.router.add_post("/api/miniapp/growth/goal/{gid}/delete", growth_goal_delete)
     app.router.add_post("/api/miniapp/intent/plan", intent_plan)
+    app.router.add_get("/api/miniapp/intent/history", intent_history)
+    app.router.add_get("/api/miniapp/intent/{iid}", intent_detail)

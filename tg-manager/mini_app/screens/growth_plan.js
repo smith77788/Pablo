@@ -13,6 +13,9 @@ async function gpLoad() {
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   gpCloseNew();
+  // История целей — часть этого же экрана: план, собранный раньше, должен
+  // быть виден при открытии, а не только сразу после сборки.
+  try { loadIntentHistory(); } catch (_) {}
   try {
     GP.data = await api('/api/miniapp/growth/goals');
   } catch (e) {
@@ -338,6 +341,11 @@ async function gpDeleteGoal() {
 // построителей). Дверь была одна, в боте: мини-апп требовал от владельца
 // знать, КАКИМ из сорока инструментов решается его задача — то есть ровно то
 // знание, ради отсутствия которого этот движок и написан.
+const IH_STATUS_RU = {
+  draft: 'черновик', ready: 'готова', executing: 'выполняется',
+  completed: 'завершена', failed: 'сбой', cancelled: 'отменена',
+};
+
 const INTENT_RU = {
   presence: 'Присутствие в гео',
   network: 'Построить сеть',
@@ -392,6 +400,86 @@ async function buildIntentPlan() {
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }
+  // Честно: план сохранён или нет. «История» без записи — обещание пустоты.
+  h += d.saved
+    ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Цель сохранена — найдёте её в «Истории целей» ниже.</div>'
+    : '<div style="font-size:var(--fs-xs);color:var(--orange);margin-top:6px">⚠️ В историю записать не удалось — план есть только на этом экране.</div>';
+  out.innerHTML = h + '</div>';
+  if (d.saved) loadIntentHistory();
+}
+
+// ── История целей ──────────────────────────────────────────────────────────
+// Была только в боте (cb_intent_history). План, собранный в мини-аппе,
+// исчезал вместе с закрытым окном. Секция монтируется динамически —
+// index.html не растёт.
+function _ihMount() {
+  let box = document.getElementById('intentHistory');
+  if (box) return box;
+  const out = document.getElementById('intentPlanOut');
+  if (!out || !out.parentNode) return null;
+  box = document.createElement('div');
+  box.id = 'intentHistory';
+  box.style.marginTop = '10px';
+  out.parentNode.appendChild(box);
+  return box;
+}
+
+function _ihRow(it) {
+  const st = IH_STATUS_RU[it.status] || it.status || '';
+  return '<div class="li" role="button" tabindex="0" onclick="openIntentDetail(' + Number(it.id) + ')">'
+    + '<div class="ava ava-purple">🧭</div>'
+    + '<div class="li-body"><div class="li-name">' + esc(it.description || 'Без описания') + '</div>'
+    + '<div class="li-sub">' + esc(INTENT_RU[it.intent_type] || INTENT_RU.custom)
+    + (st ? ' · ' + esc(st) : '')
+    + (it.created_at ? ' · ' + dt(it.created_at, 'd') : '') + '</div></div></div>';
+}
+
+async function loadIntentHistory() {
+  const box = _ihMount();
+  if (!box) return;
+  box.innerHTML = '<div class="sec" style="margin-top:4px">📜 История целей</div>'
+    + '<div style="color:var(--hint);font-size:var(--fs-sm)">Загружаю…</div>';
+  try {
+    const d = await api('/api/miniapp/intent/history');
+    const items = listOf(d, 'intents');
+    box.innerHTML = '<div class="sec" style="margin-top:4px">📜 История целей</div>'
+      + (items.length
+         ? '<div class="lst">' + items.map(_ihRow).join('') + '</div>'
+         : '<div style="color:var(--hint);font-size:var(--fs-sm)">Пока пусто — соберите первый план выше.</div>');
+  } catch (e) {
+    // Пустой список вместо сбоя прочитался бы как «целей не было».
+    box.innerHTML = '<div class="sec" style="margin-top:4px">📜 История целей</div>'
+      + '<div style="color:var(--orange);font-size:var(--fs-sm)">⚠️ Не удалось прочитать: '
+      + esc(errRu(e, 'ответ не пришёл'))
+      + ' <button class="btn btn-s" onclick="loadIntentHistory()">↺ Повторить</button></div>';
+  }
+}
+
+async function openIntentDetail(id) {
+  const out = document.getElementById('intentPlanOut');
+  if (!out) return;
+  out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/intent/' + Number(id));
+  } catch (e) {
+    out.innerHTML = errHtml(errRu(e, 'Цель не открылась'), 'openIntentDetail()');
+    return;
+  }
+  const steps = listOf(d, 'steps');
+  let h = '<div style="border-left:3px solid var(--accent,#7c3aed);background:var(--bg);border-radius:0 10px 10px 0;padding:10px 12px;line-height:1.55">'
+    + '<div style="font-size:var(--fs-md);font-weight:600">'
+    + esc(INTENT_RU[d.intent_type] || INTENT_RU.custom)
+    + (d.description ? ' · ' + esc(d.description) : '') + '</div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">'
+    + esc(IH_STATUS_RU[d.status] || d.status || '')
+    + (d.created_at ? ' · ' + dt(d.created_at, 'd') : '') + '</div>';
+  h += steps.length
+    ? '<div style="margin-top:6px">' + steps.map(st =>
+        '<div style="font-size:var(--fs-sm);margin-top:3px">' + esc(st) + '</div>').join('') + '</div>'
+    : '<div style="font-size:var(--fs-sm);margin-top:5px">Шагов в этой цели не сохранилось.</div>';
+  // Запас ресурсов тут не показываем: он был верен на момент сборки плана,
+  // а сейчас другой — старое число выдало бы себя за сегодняшнее.
   out.innerHTML = h + '</div>';
 }
 

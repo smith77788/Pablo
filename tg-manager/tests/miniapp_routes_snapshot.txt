@@ -407,6 +407,8 @@ GET /api/miniapp/instagram/sync
 GET /api/miniapp/instagram/templates
 GET /api/miniapp/instagram/threads
 GET /api/miniapp/integrations
+GET /api/miniapp/intent/history
+GET /api/miniapp/intent/{iid}
 GET /api/miniapp/invite/account/{acc_id}
 GET /api/miniapp/invite/advice
 GET /api/miniapp/invite/analytics
@@ -1024,6 +1026,8 @@ HEAD /api/miniapp/instagram/sync
 HEAD /api/miniapp/instagram/templates
 HEAD /api/miniapp/instagram/threads
 HEAD /api/miniapp/integrations
+HEAD /api/miniapp/intent/history
+HEAD /api/miniapp/intent/{iid}
 HEAD /api/miniapp/invite/account/{acc_id}
 HEAD /api/miniapp/invite/advice
 HEAD /api/miniapp/invite/analytics
