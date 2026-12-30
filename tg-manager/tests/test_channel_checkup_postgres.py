@@ -214,16 +214,30 @@ def test_shared_link_shows_the_checkup_and_credits_the_sharer(pool, monkeypatch)
     async def answer(text, **kw):
         out.append(text)
 
-    async def clear():
-        return None
+    class _State:
+        """Шаг FSM, как его видит обработчик: после разбора бот спрашивает
+        канал (`ask`), и следующее @имя идёт прямо в разбор."""
 
+        def __init__(self):
+            self.state, self.data = None, {}
+
+        async def clear(self):
+            self.state, self.data = None, {}
+
+        async def set_state(self, st):
+            self.state = st
+
+        async def update_data(self, **kw):
+            self.data.update(kw)
+
+    state = _State()
     msg = SimpleNamespace(from_user=SimpleNamespace(id=FRIEND, username="friend", first_name="Друг"),
                           answer=answer, bot=_Bot())
     for _ in range(2):
-        _run(door.open_shared(msg, SimpleNamespace(args="ck_" + c["token"]),
-                              SimpleNamespace(clear=clear), pool))
+        _run(door.open_shared(msg, SimpleNamespace(args="ck_" + c["token"]), state, pool))
     assert "Разбор канала «Мебель»" in out[0] and "@имя" in out[1]
+    assert state.state == door.CheckupFSM.waiting, "присланное @имя должно уйти прямо в разбор"
     assert _run(pool.fetchval("SELECT count(*) FROM platform_referrals WHERE referrer_id=$1 AND referred_id=$2",
                               USER, FRIEND)) == 1
-    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), SimpleNamespace(clear=clear), pool))
+    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), state, pool))
     assert "уже удалён" in out[-1]

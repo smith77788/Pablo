@@ -7,6 +7,7 @@ Telegram не говорит аккаунту, что его сообщения 
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -92,7 +93,13 @@ def test_дашборд_говорит_об_этом_и_ведёт_во_флот
     assert "account_echo" in src and 'add("acc_no_echo"' in src
     i = src.index('add("acc_no_echo"')
     assert '"screen": "fleet"' in src[i:i + 500], "беде нужна дверь"
-    assert "_blk20" in src and "_blk19, _blk20)" in src, (
+    # Блок, который зовёт add("acc_no_echo"), обязан стоять в наборе _blocks:
+    # не попавший туда блок не считается никогда. Номер блока и его место в
+    # кортеже меняются, когда рядом добавляют следующие, — проверяем по имени.
+    blk = re.findall(r"async def (_blk\d+)\(add\):", src[:i])[-1]
+    j = src.index("_blocks = (")
+    blocks = src[j:src.index(")", j)]
+    assert re.search(r"\b" + blk + r"\b", blocks), (
         "блок, не попавший в набор, не считается никогда")
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "fleet:" in js, "маршрут экрана обязан существовать"

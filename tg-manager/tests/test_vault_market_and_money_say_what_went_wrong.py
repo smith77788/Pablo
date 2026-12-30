@@ -63,7 +63,12 @@ def test_the_exception_is_actually_passed_on(mod):
     """`except Exception:` без `as exc` рядом с owner_reason значит, что
     причину потеряли по дороге: классификатору нечего разбирать."""
     src = inspect.getsource(mod)
-    for block in re.findall(r"except Exception[^\n]*:\n(?:[^\n]*\n){0,6}?"
+    # Между `except` и вызовом не должно быть ДРУГОГО `except`: иначе срез
+    # начинается с вложенного `except Exception:` (тихая ветка вроде «не
+    # проверили — пишем в лог и идём дальше») и судит его, а настоящий
+    # `except Exception as exc:` перед вызовом остаётся вне счёта.
+    for block in re.findall(r"except Exception[^\n]*:\n"
+                            r"(?:(?![^\n]*\bexcept\b)[^\n]*\n){0,6}?"
                             r"[^\n]*_owner_reason\.response\(", src):
         head = block.splitlines()[0]
         assert " as " in head, (

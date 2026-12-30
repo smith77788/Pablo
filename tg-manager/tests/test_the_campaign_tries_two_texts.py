@@ -102,7 +102,11 @@ def test_ввод_и_сравнение_есть_в_мини_аппе():
     assert "function cmpVarMount()" in js and "cmpVarB" in js and "cmpVarC" in js
     assert "function _dmrVariantsHtml(v)" in js
     assert "_dmrVariantsHtml(d.variants)" in js
-    assert "_CMP_VAR_FILLED" in js and "function cmpVarSeen(box)" in js, (
+    # Отметка «поля уже заполнены правкой» лежит на самом блоке (data-filled),
+    # а не в переменной модуля: та исполнилась бы при загрузке модуля
+    # (tests/test_miniapp_app_modules_load_order.py).
+    assert "box.dataset.filled = '1'" in js, "правка и копия теряли бы свой текст"
+    assert "box.dataset.filled === '1'" in js and "function cmpVarSeen(box)" in js, (
         "открытие модалки ловим своим блоком: обёртка над openCmpModal и "
         "слежение за #cmpMbg дороже в первом открытии (docs/HARD_WON_LESSONS)")
     assert "openCmpModal =" not in js, "ссылка-значение на функцию монолита"

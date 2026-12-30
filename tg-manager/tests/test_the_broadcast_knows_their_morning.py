@@ -92,6 +92,9 @@ def test_счётчик_запросов_не_лежит_на_самой_фун�
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
     code = "\n".join(ln for ln in js.split("\n") if not ln.strip().startswith("//"))
     assert "updateBcastTime._t" not in code
-    assert "let _BCAST_TIME_N = 0;" in js
+    # Номер запроса живёт на самой строке-подсказке (data-seq): переменная
+    # модуля исполнилась бы при его загрузке, а это запрещено
+    # (tests/test_miniapp_app_modules_load_order.py).
+    assert "note.dataset.seq = token;" in js
     # Устаревший ответ по-прежнему отбрасывается: бота могли сменить.
-    assert "token !== _BCAST_TIME_N" in js
+    assert "if (token !== note.dataset.seq) return;" in js

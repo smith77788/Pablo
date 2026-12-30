@@ -11,11 +11,17 @@ function agentBridgeEnsureScreen() {
 async function openAgentBridge() {
   agentBridgeEnsureScreen(); push('s-agentbridge');
   agentBridgeConfig = '';
-  const seq = openAgentBridge.seq = (openAgentBridge.seq || 0) + 1;
+  // Номер запроса живёт на самом элементе (data-seq), а не на функции:
+  // свойство функции — ссылка-значение, и ленивая нарезка держала бы
+  // весь экран в странице первого открытия (services/miniapp_lazy.py).
+  const box = document.getElementById('agentBridgeBody');
+  const seq = String((Number(box && box.dataset.seq || 0) || 0) + 1);
+  if (box) box.dataset.seq = seq;
+  const isCurrent = () => { const b = document.getElementById('agentBridgeBody'); return !!b && b.dataset.seq === seq; };
   txt('agentBridgeBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const data = await api('/api/miniapp/agent-bridge/config');
-    if (seq !== openAgentBridge.seq) return;
+    if (!isCurrent()) return;
     let endpoint = '';
     try {
       const u = new URL(data.endpoint);
@@ -34,7 +40,7 @@ async function openAgentBridge() {
       <p>Совместимость с Dictator и его закрытым API не заявлена; сверяйте документацию клиента.</p>
       <h3>Обычный чат Telegram</h3><p>Диктовка клавиатуры в чате с ботом: произнесите, проверьте текст и отправьте. Повторный вход не нужен; ответы — по командам бота.</p></div>`);
   } catch (error) {
-    if (seq === openAgentBridge.seq) txt('agentBridgeBody', errHtml(errRu(error,'Не удалось загрузить настройки ИИ-агентов'),'openAgentBridge()'));
+    if (isCurrent()) txt('agentBridgeBody', errHtml(errRu(error,'Не удалось загрузить настройки ИИ-агентов'),'openAgentBridge()'));
   }
 }
 function agentBridgeCopy() {
