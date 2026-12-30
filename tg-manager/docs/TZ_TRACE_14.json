@@ -1,0 +1,538 @@
+{
+ "spec": ".botmother/14_REPORTS_ERRORS_AND_GUIDANCE.md",
+ "about": "Трасса исходного ТЗ (27.05.2026), раздел 14: каждое требование, его состояние в проде и где оно в коде. Нумерованный список «Every complex flow must» скрипт не разбирает: его семь шагов — пункт 8 замысла (docs/INTENT.md).",
+ "checked_on": "2026-12-30",
+ "untraced_sections": {},
+ "floor": {
+  "done": 23,
+  "partial": 13
+ },
+ "items": [
+  {
+   "section": "Reports",
+   "requirement": "infrastructure report",
+   "status": "partial",
+   "ru": "Отчёт по инфраструктуре",
+   "anchors": [
+    {
+     "file": "services/mini_app_api.py",
+     "has": "\"/api/miniapp/infra_health\""
+    }
+   ],
+   "note": "Есть экран состояния инфраструктуры; отчёта файлом нет."
+  },
+  {
+   "section": "Reports",
+   "requirement": "operation report",
+   "status": "done",
+   "ru": "Отчёт по операции",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    },
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "log.csv\""
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "publishing report",
+   "status": "partial",
+   "ru": "Отчёт по публикации",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    }
+   ],
+   "note": "Публикация — операция и получает отчёт операции; отдельного отчёта публикации нет."
+  },
+  {
+   "section": "Reports",
+   "requirement": "creation report",
+   "status": "partial",
+   "ru": "Отчёт по созданию",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    }
+   ],
+   "note": "Как у публикации: только общий отчёт операции."
+  },
+  {
+   "section": "Reports",
+   "requirement": "import report",
+   "status": "partial",
+   "ru": "Отчёт по импорту",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    }
+   ],
+   "note": "Как у публикации: только общий отчёт операции."
+  },
+  {
+   "section": "Reports",
+   "requirement": "visibility report",
+   "status": "missing",
+   "ru": "Отчёт по видимости"
+  },
+  {
+   "section": "Reports",
+   "requirement": "permission report",
+   "status": "missing",
+   "ru": "Отчёт по правам",
+   "note": "Сводки «где у аккаунтов нет прав» нет."
+  },
+  {
+   "section": "Reports",
+   "requirement": "failed items report",
+   "status": "done",
+   "ru": "Отчёт по упавшим",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "\"/api/miniapp/operations/failures\""
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "ecosystem report",
+   "status": "missing",
+   "ru": "Отчёт по экосистеме"
+  },
+  {
+   "section": "Reports",
+   "requirement": "drift report",
+   "status": "missing",
+   "ru": "Отчёт о расхождениях с шаблоном"
+  },
+  {
+   "section": "Reports",
+   "requirement": "health report",
+   "status": "partial",
+   "ru": "Отчёт о здоровье",
+   "anchors": [
+    {
+     "file": "services/mini_app_accounts.py",
+     "has": "\"/api/miniapp/accounts/health\""
+    }
+   ],
+   "note": "Здоровье флота есть экраном и выгрузкой аккаунтов; отчёта файлом нет."
+  },
+  {
+   "section": "Reports",
+   "requirement": "billing usage report",
+   "status": "missing",
+   "ru": "Отчёт о расходе по тарифу"
+  },
+  {
+   "section": "Reports",
+   "requirement": "regional deployment report",
+   "status": "missing",
+   "ru": "Отчёт о развёртывании по регионам"
+  },
+  {
+   "section": "Reports",
+   "requirement": "Telegram message",
+   "status": "done",
+   "ru": "Сообщение в Telegram",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _notify_owner_about_op"
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "CSV",
+   "status": "done",
+   "ru": "CSV",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "log.csv\""
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "PDF",
+   "status": "done",
+   "ru": "PDF",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "what happened",
+   "status": "done",
+   "ru": "Что произошло",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "Отчёт по операции #"
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "what succeeded",
+   "status": "done",
+   "ru": "Что удалось",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "\"Что удалось\""
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "what failed",
+   "status": "done",
+   "ru": "Что не удалось",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "Что не удалось — и почему"
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "what was skipped",
+   "status": "done",
+   "ru": "Что пропущено",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "Что пропущено — и почему"
+    }
+   ]
+  },
+  {
+   "section": "Reports",
+   "requirement": "what to do next",
+   "status": "missing",
+   "ru": "Что делать дальше",
+   "note": "Отчёт перечисляет итог, но не советует следующий шаг."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "what failed",
+   "status": "done",
+   "ru": "Что не удалось",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "def russify_telegram_text"
+    }
+   ],
+   "note": "Ответы Telegram переводятся в одной точке итога операции."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "why",
+   "status": "done",
+   "ru": "Почему",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "нужны права администратора в этом чате"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "affected object",
+   "status": "partial",
+   "ru": "Какой объект",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "не найден адресат «"
+    }
+   ],
+   "note": "Объект назван в части переводов; в журнале цель указана строкой операции."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "what user can do",
+   "status": "partial",
+   "ru": "Что может сделать человек",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "войдите в аккаунт заново"
+    }
+   ],
+   "note": "Совет есть у части ошибок."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "whether retry is possible",
+   "status": "partial",
+   "ru": "Можно ли повторить",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "_RETRYABLE_ERRORS"
+    }
+   ],
+   "note": "Классификация повторяемости есть; человеку она называется не везде."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "username already taken",
+   "status": "partial",
+   "ru": "Имя уже занято",
+   "anchors": [
+    {
+     "file": "services/channel_settings.py",
+     "has": "Этот адрес уже занят"
+    }
+   ],
+   "note": "Только в настройках канала, не в общем переводе итога операции."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "account has no rights",
+   "status": "done",
+   "ru": "Нет прав",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "нужны права администратора в этом чате"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "bot token invalid",
+   "status": "partial",
+   "ru": "Неверный токен бота",
+   "anchors": [
+    {
+     "file": "bot/handlers/managed_bots.py",
+     "has": "\"invalid_token\": \"токен недействителен\""
+    }
+   ],
+   "note": "Проверка токена есть при подключении бота."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "proxy unavailable",
+   "status": "done",
+   "ru": "Прокси недоступен",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "def _is_network_or_proxy_error"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "channel already exists",
+   "status": "missing",
+   "ru": "Канал уже существует"
+  },
+  {
+   "section": "Human errors",
+   "requirement": "avatar invalid",
+   "status": "partial",
+   "ru": "Аватар не подходит",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "Telegram не принял вложение"
+    }
+   ],
+   "note": "Есть общий перевод «не принял вложение»."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "description too long",
+   "status": "missing",
+   "ru": "Описание слишком длинное"
+  },
+  {
+   "section": "Human errors",
+   "requirement": "account not ready",
+   "status": "done",
+   "ru": "Аккаунт не готов",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "сессия аккаунта недействительна"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "invite link could not be created",
+   "status": "missing",
+   "ru": "Не удалось создать ссылку-приглашение",
+   "note": "Переведена только истёкшая ссылка, не отказ в создании."
+  },
+  {
+   "section": "Human errors",
+   "requirement": "template missing required field",
+   "status": "missing",
+   "ru": "В шаблоне нет обязательного поля"
+  },
+  {
+   "section": "Human errors",
+   "requirement": "successful items",
+   "status": "done",
+   "ru": "Удачные цели",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "\"Что удалось\""
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "failed items",
+   "status": "done",
+   "ru": "Упавшие цели",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "Что не удалось — и почему"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "skipped items",
+   "status": "done",
+   "ru": "Пропущенные цели",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "Что пропущено — и почему"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "retry failed",
+   "status": "done",
+   "ru": "Повтор упавших",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def retry_operation_targets"
+    }
+   ]
+  },
+  {
+   "section": "Human errors",
+   "requirement": "report",
+   "status": "done",
+   "ru": "Отчёт",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    }
+   ]
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "what this button does",
+   "status": "partial",
+   "ru": "Что делает кнопка",
+   "anchors": [
+    {
+     "file": "deploy/scripts/intent_compass.py",
+     "has": "def "
+    }
+   ],
+   "note": "Компас замысла ищет мёртвые кнопки; объяснение у каждой кнопки не проверяется."
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "what happens next",
+   "status": "partial",
+   "ru": "Что будет дальше",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "PREVIEW_ROUTES"
+    }
+   ],
+   "note": "Предпросмотр говорит это у запусков из PREVIEW_ROUTES."
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "whether something started",
+   "status": "done",
+   "ru": "Началось ли",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _notify_operation_accepted"
+    }
+   ]
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "where the result is",
+   "status": "done",
+   "ru": "Где результат",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _notify_owner_about_op"
+    }
+   ]
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "why something failed",
+   "status": "done",
+   "ru": "Почему не вышло",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "def russify_telegram_text"
+    }
+   ]
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "whether it can be undone",
+   "status": "missing",
+   "ru": "Можно ли отменить",
+   "note": "Подтверждения не говорят, обратимо ли действие."
+  },
+  {
+   "section": "User guidance rule",
+   "requirement": "how to retry",
+   "status": "done",
+   "ru": "Как повторить",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def retry_operation_targets"
+    }
+   ]
+  }
+ ]
+}
