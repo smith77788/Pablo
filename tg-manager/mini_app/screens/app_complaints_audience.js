@@ -810,7 +810,7 @@ async function loadParsedAudience(source, append) {
     txt('parserAudList', filterBar+header+AUD_ROWS.map((u,i)=>`
       <div class="row tap" role="button" tabindex="0" onclick="audCopyOne(${i})" title="Скопировать @username или ID">
         <div class="row-body">
-          <div class="row-name">${u.username?'@'+esc(u.username):(esc(u.name)||'ID '+u.tg_user_id)}${u.is_premium?' ⭐':''}${u.is_bot?' 🤖':''}${u.has_phone?' 📱':''}</div>
+          <div class="row-name">${u.username?'@'+esc(u.username):(esc(u.name)||(Number(u.tg_user_id||0)?'ID '+Number(u.tg_user_id):'Без имени'))}${u.is_premium?' ⭐':''}${u.is_bot?' 🤖':''}${u.has_phone?' 📱':''}</div>
           <div class="row-val">${esc(u.source_title)||u.source_type} · ${ago(u.parsed_at)}</div>
         </div>
       </div>
