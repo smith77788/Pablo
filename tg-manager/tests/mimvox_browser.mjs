@@ -1,5 +1,8 @@
 // Реальный DOM/навигация, только локальные ответы: без моделей и чужих голосов.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {chromiumOf, LAUNCH} from '../deploy/scripts/_chrome.mjs';
 const chromium = await chromiumOf();
@@ -57,6 +60,18 @@ try {
   assert.equal(await page.locator('#mimvoxForm').isVisible(),false);
   assert.match(await page.locator('#mimvoxConnection').innerText(),/Администратор должен настроить/);
   assert.equal(requests.length,0);
+  for (const width of [320,390]) {
+    await page.setViewportSize({width,height:740});
+    await page.evaluate(()=>{connection={configured:null,enabled:null,ready:false,privacy_blocked:true,voices:[],
+      message:'Подтверждённая локальная озвучка недоступна; внешняя передача текста запрещена',max_chars:4096};return openMimvox()});
+    assert.equal(await page.locator('#mimvoxForm').isVisible(),false);
+    assert.match(await page.locator('#mimvoxConnection').innerText(),/внешняя передача текста запрещена/);
+    assert.doesNotMatch(await page.locator('#mimvoxConnection').innerText(),/Администратор должен настроить/);
+    assert.equal(await page.inputValue('#mimvoxText'),'Черновик публикации');
+    await page.evaluate(()=>mimvoxGenerate());
+    assert.equal(requests.length,0);
+  }
+  await page.setViewportSize({width:320,height:740});
   await page.evaluate(()=>{connection={configured:true,enabled:true,ready:true,
     voices:[{id:'own-voice',name:'<img src=x onerror=alert(1)>',language:'ru'}],message:'Готово',max_chars:4096};return openMimvox()});
   assert.equal(await page.inputValue('#mimvoxText'),'Черновик публикации');
@@ -158,5 +173,46 @@ try {
   assert.equal(await page.inputValue('#mimvoxText'),'Наша подпись для озвучки');
   assert.equal(await page.inputValue('#it-text'),'Наша подпись для озвучки');
   assert.deepEqual(errors,[]);
-  console.log('Mimvox: авторизация, согласие, защита от дублей, preview/download, отмена, поздние ответы, очистка и 320/390/768 — проверены.');
+  await page.close();
+  // Exact production-lazy page, separately from the mounted editor controls.
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'mimvox-private-'));
+  const privateMessage='Подтверждённая локальная озвучка недоступна; внешняя передача текста запрещена';
+  try {
+    execFileSync(process.env.PYTHON||'python3',['-c','from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1],sys.argv[2])','mini_app',temp]);
+    for (const width of [320,390]) {
+      const p=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+      const writes=[],pageErrors=[],reads=[];
+      p.on('pageerror',e=>pageErrors.push(e.message));
+      await p.route('**/*',async r=>{
+        const req=r.request(),u=new URL(req.url()),rp=u.pathname;
+        if(rp.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
+        if(u.hostname!=='private-vox.invalid')return r.abort();
+        if(rp==='/api/miniapp/auth')return r.fulfill({json:{token:'synthetic-owner'}});
+        if(rp==='/api/miniapp/mimvox'){reads.push(rp);return r.fulfill({json:{configured:null,enabled:null,ready:false,voices:[],max_chars:4096,privacy_blocked:true,message:privateMessage}});}
+        if(rp==='/api/miniapp/mimvox/speech'){writes.push(rp);return r.abort();}
+        if(rp.startsWith('/api/'))return r.fulfill({json:{ok:true,items:[],rows:[],stats:{}}});
+        const f=path.resolve(temp,rp.replace(/^\/miniapp\//,'')||'index.html');
+        if(!f.startsWith(temp+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile())return r.fulfill({status:404});
+        return r.fulfill({path:f});
+      });
+      await p.addInitScript(()=>{
+        if(window.top!==window.self)return;window.__lzNoIdle=true;const noop=()=>{};
+        const wa={initData:'synthetic-proof',initDataUnsafe:{user:{id:1}},colorScheme:'dark',themeParams:{},platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,setHeaderColor:noop,setBackgroundColor:noop,HapticFeedback:{impactOccurred:noop},BackButton:{show:noop,hide:noop,onClick:noop}};
+        Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+      });
+      await p.goto('https://private-vox.invalid/miniapp/');
+      await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
+      await p.evaluate(()=>openMimvox('Synthetic owner draft'));
+      assert.equal(await p.locator('#mimvoxForm').isVisible(),false);
+      assert.match(await p.locator('#mimvoxConnection').innerText(),/внешняя передача текста запрещена/);
+      assert.doesNotMatch(await p.locator('#mimvoxConnection').innerText(),/Администратор должен настроить/);
+      assert.equal(await p.inputValue('#mimvoxText'),'Synthetic owner draft');
+      await p.evaluate(()=>mimvoxGenerate());
+      assert.equal(await p.locator('#mimvoxAudio').count(),0);
+      assert.deepEqual(reads,['/api/miniapp/mimvox']);assert.deepEqual(writes,[]);assert.deepEqual(pageErrors,[]);
+      assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await p.close();
+    }
+  } finally { fs.rmSync(temp,{recursive:true,force:true}); }
+  console.log('Mimvox: mounted mock workflow, privacy-blocked production-lazy 320/390, zero synthesis requests.');
 } finally { await browser.close(); }

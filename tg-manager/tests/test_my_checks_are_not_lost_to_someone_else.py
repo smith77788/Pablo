@@ -67,7 +67,9 @@ def test_the_follow_button_trusts_my_own_journal():
     # Дверь наблюдения живёт одна — в services/mini_app_entity_follows.py:
     # две ветки продукта завели её одновременно, и два набора маршрутов на
     # один путь были бы «последний побеждает».
-    fn = py_function("services/mini_app_entity_follows.py", "follow_add")
+    # Поиск объекта вынесен в _known_entity: им же пользуется команда /follow.
+    assert "start_follow" in py_function("services/mini_app_entity_follows.py", "follow_add")
+    fn = py_function("services/mini_app_entity_follows.py", "_known_entity")
     assert "FROM reg_check_views" in fn
     assert "v.owner_id=$1 AND v.entity_id=$2" in fn
     assert "reg_check_cache" not in fn

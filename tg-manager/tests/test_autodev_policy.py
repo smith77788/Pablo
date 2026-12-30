@@ -201,3 +201,63 @@ def test_same_task_in_other_words_is_a_repeat():
     done = ["Автономно: Покрыть тестами чистую логику распада виртуального слоя"]
     assert policy.is_repeat("Тесты чистой логики распада виртуального слоя", done)
     assert not policy.is_repeat("Пауза операций теряется при рестарте воркера", done)
+
+
+MIRROR_TEST = "tg-manager/tests/test_mirror_bot.py"
+MIRROR_OLD = (
+    "def test_frontend_passes_mirror_id_and_has_screen():\n"
+    "    html = miniapp_source()\n"
+    "    assert \"function _mirrorId(\" in html and \"_body.mirror\" in html\n"
+    "    assert \"async function mirrorConnect(\" in html and \"async function loadMirror(\" in html\n"
+    "    assert \"/api/miniapp/mirror\" in html\n")
+
+
+def test_weakening_an_existing_test_is_rejected():
+    # Ровно правка PR #1350: два строгих assert заменены одним через `or`.
+    res = policy.apply_edits([{
+        "path": MIRROR_TEST, "action": "replace",
+        "search": ("    assert \"function _mirrorId(\" in html and \"_body.mirror\" in html\n"
+                   "    assert \"async function mirrorConnect(\" in html and \"async function loadMirror(\" in html\n"),
+        "replace": "    assert \"function _mirrorId(\" in html or \"mirrorConnect\" in html\n"}],
+        {MIRROR_TEST: MIRROR_OLD})
+    assert not res.ok
+    assert any("ослабляет тест" in e for e in res.errors)
+    assert any("только существующие тесты" in e for e in res.errors)
+
+
+def test_adding_checks_to_an_existing_test_with_product_change_is_fine():
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "return 1", "replace": "return 2"},
+        {"path": MIRROR_TEST, "action": "replace", "search": "    assert \"/api/miniapp/mirror\" in html\n",
+         "replace": "    assert \"/api/miniapp/mirror\" in html\n    assert \"mirror\" in html\n"}],
+        {SVC: "def f():\n    return 1\n", MIRROR_TEST: MIRROR_OLD})
+    assert res.ok, res.errors
+
+
+VL = "tg-manager/services/virtual_layer_demo.py"
+
+
+def test_new_function_nobody_calls_is_rejected():
+    # Как PR #1412: функция и тест на неё, но продукт её не зовёт.
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "X = 1\n",
+         "replace": "X = 1\n\n\nasync def recompute_campaign_cascade(pool):\n    return 'hot'\n"},
+        _ok_test_create()], {VL: "X = 1\n", TEST: None})
+    assert not res.ok
+    assert any("recompute_campaign_cascade" in e and "не вызывается" in e for e in res.errors)
+
+
+def test_new_function_with_a_call_site_is_fine():
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "def run():\n    return 1\n",
+         "replace": "def _hot():\n    return 2\n\n\ndef run():\n    return _hot()\n"},
+        _ok_test_create()], {VL: "def run():\n    return 1\n", TEST: None})
+    assert res.ok, res.errors
+
+
+def test_new_decorated_handler_counts_as_wired():
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "X = 1\n",
+         "replace": "X = 1\n\n\n@router.message()\nasync def on_text(msg):\n    return None\n"},
+        _ok_test_create()], {VL: "X = 1\n", TEST: None})
+    assert res.ok, res.errors

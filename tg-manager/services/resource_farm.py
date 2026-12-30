@@ -877,7 +877,9 @@ def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None
 # каналов на бесплатном ИИ с дневной долей (services/llm_share): длинный пост
 # на 300–700 символов стоил впятеро больше токенов, а Groq упирается именно в
 # токены в сутки. Одна живая фраза держит канал живым и тратит долю экономно.
-FARM_POST_MAX_CHARS = 200
+# 29.12.2026 владелец: «ограничь постов количество в 50 символов» — пост ИИ
+# фермы не длиннее 50 символов (fit_ai_post обрезает по слову).
+FARM_POST_MAX_CHARS = 50
 FARM_POST_MIN_CHARS = 15
 # Потолок токенов — не длина поста, а запас: Groq отдаёт рассуждающую модель
 # (gpt-oss-20b), которая сперва тратит токены на рассуждение. При потолке 120
@@ -885,6 +887,17 @@ FARM_POST_MIN_CHARS = 15
 # а запрос при этом списывался с доли фермы. Длину держит промпт (одна фраза)
 # и обрезка, а платят за потраченные токены, не за потолок.
 FARM_POST_MAX_TOKENS = 500
+
+
+def fit_ai_post(text: str, limit: int = FARM_POST_MAX_CHARS) -> str:
+    """Пост ИИ фермы не длиннее limit символов, обрезка по слову. ЧИСТАЯ."""
+    text = " ".join((text or "").split()).strip().strip('"«»')
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if " " in cut and text[limit] not in " ":
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:—-")
 
 
 def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, str]:

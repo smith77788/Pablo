@@ -603,6 +603,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(sales_group_card_handler.router)
     from bot.handlers import sales_shop as sales_shop_handler
     dp.include_router(sales_shop_handler.router)
+    # Присланное без вопроса (@канал, пересланное, прайс): выбор действий кнопками.
+    # До pay_check и channel_checkup — раньше они сами забирали такое сообщение.
+    from bot.handlers import inbox_choice as inbox_choice_handler
+    dp.include_router(inbox_choice_handler.router)
     from bot.handlers import sales_forgotten as sales_forgotten_handler
     dp.include_router(sales_forgotten_handler.router)
     from bot.handlers import pay_check as pay_check_handler
@@ -1671,6 +1675,10 @@ async def main() -> None:
         # Напоминания CRM из карточки клиента — сообщением владельцу в срок.
         from services import crm_reminders as _crm_reminders
         _spawn(_resilient("crm_reminders", _crm_reminders.run, pool, bot))
+        # Итог по ответам на рассылку — через несколько дней после её конца:
+        # в момент завершения отвечать ещё некому (services/campaign_reply_digest).
+        from services import campaign_reply_digest as _reply_digest
+        _spawn(_resilient("campaign_reply_digest", _reply_digest.run, pool, bot))
         # Реестр обещаний CRM: разбор свежих диалогов бота и наши просроченные
         # обещания владельцу (services/crm_promises).
         from services import crm_promises as _crm_promises
@@ -1716,6 +1724,9 @@ async def main() -> None:
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
+        # Дневная сводка по флоту: что с аккаунтами за сутки (services/fleet_daily).
+        from services import fleet_daily as _fleet_daily
+        _spawn(_resilient("fleet_daily", _fleet_daily.run, pool, bot))
         # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
         from services import crm_aftercare as _crm_aftercare
         _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
