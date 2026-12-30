@@ -2723,6 +2723,13 @@
    "control": "textarea",
    "depth": 1
   },
+  "control:ckName": {
+   "kind": "control",
+   "where": "js:ckMount",
+   "control": "input:text",
+   "title": "канал или ссылка",
+   "depth": 2
+  },
   "control:clSrc": {
    "kind": "control",
    "where": "mo-clone",
@@ -10341,6 +10348,7 @@
     "s-competitors"
    ],
    "api": [
+    "/api/miniapp/checkups",
     "/api/miniapp/competitors"
    ]
   },

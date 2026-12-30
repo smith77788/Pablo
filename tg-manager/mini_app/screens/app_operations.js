@@ -1075,10 +1075,176 @@ async function saveFunnel() {
 }
 
 // ── Competitors ─────────────────────────────────────────────────
+// ── Разбор открытого канала: что мешает расти и три поста в его стиле ───
+// Блок строится из JS: странице первого открытия расти нельзя. Состояние
+// лежит в `window._CK`, а не в переменной модуля — объявление верхнего
+// уровня ленивой нарезке не поддаётся (tests/test_miniapp_lazy.py).
+function ckMount() {
+  const box = document.querySelector('#s-competitors .sub-sb');
+  if (!box || document.getElementById('ckBox')) return;
+  const d = document.createElement('div');
+  d.id = 'ckBox';
+  d.innerHTML = '<div class="sec">🔎 Разбор открытого канала</div>'
+    + '<div style="display:flex;gap:6px;padding:0 0 6px">'
+    + '<input type="text" id="ckName" class="inp" placeholder="@канал или ссылка" style="flex:1;min-width:0">'
+    + '<button class="btn btn-p" onclick="ckRun()">Разобрать</button></div>'
+    + '<div id="ckMsg" style="font-size:var(--fs-sm);color:var(--hint);padding:0 0 4px"></div>'
+    + '<div id="ckOut" style="padding:0 0 8px"></div>'
+    + '<div id="ckPast" style="padding:0 0 12px"></div>';
+  box.insertBefore(d, box.firstChild);
+}
+
+async function ckLoad() {
+  ckMount();
+  try {
+    const d = await api('/api/miniapp/checkups');
+    window._CK = d;
+    ckPastRender();
+  } catch(e) {
+    const past = document.getElementById('ckPast');
+    if (past) past.innerHTML = errHtml(errRu(e,'Не удалось прочитать прошлые разборы'), 'ckLoad()');
+  }
+}
+
+function ckPastRender() {
+  const past = document.getElementById('ckPast');
+  if (!past) return;
+  const rows = ((window._CK || {}).checkups) || [];
+  if (!rows.length) { past.innerHTML = ''; return; }
+  past.innerHTML = '<div class="sec">Прошлые разборы</div>' + rows.map(r =>
+    '<div class="row tap" onclick="ckOpen(' + Number(r.id) + ')">'
+    + '<div class="row-ico" style="background:var(--bg-blue-16)">📊</div>'
+    + '<div class="row-body"><div class="row-name">@' + esc(r.username) + '</div>'
+    + '<div class="row-sub">' + esc(dt(r.created_at))
+    + (r.installed ? ' · ведём сами' : (r.wants_admin ? ' · ищем канал' : '')) + '</div></div></div>').join('');
+}
+
+function ckReportHtml(d) {
+  const r = d.report || {};
+  const line = (t, v) => v == null || v === '' ? ''
+    : '<div class="row"><div class="row-body"><div class="row-name">' + t
+      + '</div><div class="row-sub">' + esc(String(v)) + '</div></div></div>';
+  let h = '<div class="sec">@' + esc(d.username) + ' · ' + esc(r.title || '') + '</div>'
+    + line('Подписчиков', r.members ? num(r.members) : null)
+    + line('Просмотров у обычного поста', r.views ? num(r.views) : null)
+    + line('Постов в день', r.per_day)
+    + line('Охват', r.reach_pct == null ? null : r.reach_pct + '%')
+    + line('Читают лучше всего', r.best_hour == null ? null : r.best_hour + ':00');
+  if (r.top) h += '<div class="sec">Лучший пост</div>'
+    + '<div class="row"><div class="row-ico" style="background:var(--bg-green-16)">🏆</div>'
+    + '<div class="row-body"><div class="row-name">×' + esc(String(r.top.times))
+    + ' к обычному</div><div class="row-sub" style="white-space:normal">' + esc(r.top.text || '')
+    + '</div><a href="' + esc(r.top.url) + '" target="_blank" rel="noopener"'
+    + ' style="font-size:var(--fs-sm)">открыть пост</a></div></div>';
+  if ((r.good || []).length) h += '<div class="sec">Что уже хорошо</div>'
+    + r.good.map(g => '<div class="row"><div class="row-ico" style="background:var(--bg-green-16)">✅</div>'
+      + '<div class="row-body"><div class="row-name" style="white-space:normal;font-size:var(--fs-md)">'
+      + esc(g) + '</div></div></div>').join('');
+  if ((r.fix || []).length) h += '<div class="sec">Что мешает расти</div>'
+    + r.fix.map(f => '<div class="row"><div class="row-ico" style="background:var(--bg-red-16)">⚠️</div>'
+      + '<div class="row-body"><div class="row-name" style="white-space:normal;font-size:var(--fs-md)">'
+      + esc(f) + '</div></div></div>').join('');
+  h += '<div style="display:flex;gap:6px;padding:8px 0;flex-wrap:wrap">'
+    + '<button class="btn" onclick="ckPosts(' + Number(d.id) + ')">✍️ Три поста в его стиле</button>'
+    + '<button class="btn" onclick="ckAdmin(' + Number(d.id) + ')">🤖 Веди канал сам</button></div>'
+    + '<div id="ckPosts">' + ckPostsHtml(d) + '</div>';
+  return h;
+}
+
+function ckPostsHtml(d) {
+  const texts = d.posts || [];
+  if (texts.length) return '<div class="sec">Готовые посты</div>' + texts.map(t =>
+    '<div class="row"><div class="row-body"><div class="row-name" style="white-space:pre-wrap;font-size:var(--fs-md)">'
+    + esc(t) + '</div></div></div>').join('');
+  if (d.posts_status === 'pending') return '';
+  if (d.posts_status === 'failed') return '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 0">'
+    + 'Посты написать не удалось. Разбор от этого не меняется.</div>';
+  if (d.posts_status === 'none') return '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 0">'
+    + 'По этому каналу постов не вышло.</div>';
+  return '';
+}
+
+function ckNote(text, bad) {
+  const el = document.getElementById('ckMsg');
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function ckRun() {
+  const name = (document.getElementById('ckName') || {}).value || '';
+  if (!name.trim()) { ckNote('Впишите @имя открытого канала', true); return; }
+  ckNote('Читаю канал…', false);
+  const out = document.getElementById('ckOut');
+  if (out) out.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/checkup', {method:'POST',
+      body:JSON.stringify({username: name.trim()})});
+    window._CKONE = d;
+    ckNote('', false);
+    if (out) out.innerHTML = ckReportHtml(d);
+    await ckLoad();
+  } catch(e) {
+    if (out) out.innerHTML = '';
+    // Причина подсистемы («пришлите имя открытого канала», «за сутки
+    // можно разобрать до 10») — это ответ человеку, а не сбой.
+    ckNote('⚠️ ' + errRu(e,'Разобрать не удалось'), true);
+  }
+}
+
+async function ckOpen(cid) {
+  const out = document.getElementById('ckOut');
+  if (out) out.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/checkup/' + Number(cid));
+    window._CKONE = d;
+    if (out) out.innerHTML = ckReportHtml(d);
+  } catch(e) {
+    if (out) out.innerHTML = errHtml(errRu(e,'Разбор не открылся'), 'ckOpen(' + Number(cid) + ')');
+  }
+}
+
+async function ckPosts(cid) {
+  ckNote('Пишу посты…', false);
+  try {
+    const r = await api('/api/miniapp/checkup/' + Number(cid) + '/posts', {method:'POST'});
+    const box = document.getElementById('ckPosts');
+    if (r.posts_status === 'pending') {
+      ckNote('ИИ сейчас занят. Посты допишутся сами — загляните позже.', false);
+    } else if (r.posts_status === 'taken') {
+      ckNote('', false);
+      await ckOpen(cid);
+      return;
+    } else {
+      ckNote('', false);
+    }
+    if (box) box.innerHTML = ckPostsHtml({posts: r.posts || [], posts_status: r.posts_status});
+  } catch(e) {
+    ckNote('⚠️ ' + errRu(e,'Посты не написались'), true);
+  }
+}
+
+async function ckAdmin(cid) {
+  if (!await askConfirm('Пусть администратор ведёт этот канал?',
+      'Если канала ещё нет среди ваших, мы поищем его у ваших аккаунтов.')) return;
+  ckNote('…', false);
+  try {
+    const r = await api('/api/miniapp/checkup/' + Number(cid) + '/admin', {method:'POST'});
+    ckNote(r.state === 'working' ? '✅ Администратор взялся за канал'
+      : r.state === 'searching' ? 'Ищем канал среди ваших аккаунтов — напишем, как найдём'
+      : 'Сначала подключите аккаунт: без него канал не найти', r.state === 'need_account');
+    await ckLoad();
+  } catch(e) {
+    ckNote('⚠️ ' + errRu(e,'Не получилось'), true);
+  }
+}
+
 function openCompetitors() {
   push('s-competitors');
   txt('compList','<div class="spin-wrap"><div class="spin"></div></div>');
   loadCompetitors();
+  // Через `window`, а не голой ссылкой: см. урок о карте кусков.
+  try { window['ckLoad'] && window['ckLoad'](); } catch(_) {}
 }
 
 // Сортировку считает СЕРВЕР. Раньше выбор «по размеру / по росту»

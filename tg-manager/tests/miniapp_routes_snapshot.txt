@@ -249,6 +249,8 @@ GET /api/miniapp/chatwarmup/session/{sid}
 GET /api/miniapp/chatwarmup/sessions
 GET /api/miniapp/check_bot_geoban/targets
 GET /api/miniapp/check_owned_restrictions/targets
+GET /api/miniapp/checkup/{cid}
+GET /api/miniapp/checkups
 GET /api/miniapp/circuit_breaker
 GET /api/miniapp/cleaner/accounts
 GET /api/miniapp/clone_adapt/history
@@ -872,6 +874,8 @@ HEAD /api/miniapp/chatwarmup/session/{sid}
 HEAD /api/miniapp/chatwarmup/sessions
 HEAD /api/miniapp/check_bot_geoban/targets
 HEAD /api/miniapp/check_owned_restrictions/targets
+HEAD /api/miniapp/checkup/{cid}
+HEAD /api/miniapp/checkups
 HEAD /api/miniapp/circuit_breaker
 HEAD /api/miniapp/cleaner/accounts
 HEAD /api/miniapp/clone_adapt/history
@@ -1559,6 +1563,9 @@ POST /api/miniapp/chatwarmup/session/{sid}/settings
 POST /api/miniapp/chatwarmup/session/{sid}/status
 POST /api/miniapp/check_bot_geoban
 POST /api/miniapp/check_owned_restrictions
+POST /api/miniapp/checkup
+POST /api/miniapp/checkup/{cid}/admin
+POST /api/miniapp/checkup/{cid}/posts
 POST /api/miniapp/cleaner/submit
 POST /api/miniapp/clone_adapt/preview
 POST /api/miniapp/clone_adapt/rollback
