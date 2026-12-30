@@ -103,7 +103,7 @@ def test_экран_показывает_строку_и_дверь_в_зака�
     assert "function _ibOrdersLine(o)" in src
     # Дверь ведёт в уже существующий экран заказов, а не в новый.
     i = src.index("function _ibOrdersLine(o)")
-    body = src[i:i + 1200]
+    body = src[i:i + 2600]
     assert "openSalesManager()" in body
     # Нет сводки — нет и строки: пустая читалась бы как «ничего не покупал».
     assert "if (!o || !o.note) return '';" in body

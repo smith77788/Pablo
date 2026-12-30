@@ -1899,7 +1899,13 @@ async function spOrders(pid, keep) {
         // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
         // отработал. Кнопка только на таких заказах, чтобы её наличие само
         // отвечало на вопрос «ждём ли мы по нему оплату».
-        (_spAwaitsPayment(o)
+        // Напоминание уже уходило сегодня — вместо кнопки время: сервер
+        // второй раз его не отправит, и живая кнопка была бы обещанием.
+        (_spAwaitsPayment(o) && o.reminded_at
+          ? '<div class="li-sub wrap" style="padding:4px 0 0">✅ Напомнили об оплате '
+            + esc(dt(o.reminded_at)) + ' · следующее напоминание можно завтра</div>'
+          : '') +
+        (_spAwaitsPayment(o) && !o.reminded_at
           ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
             + '⏰ Напомнить об оплате</button>'
           : '') +

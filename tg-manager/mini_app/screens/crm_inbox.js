@@ -1022,11 +1022,17 @@ function _ibOrdersLine(o) {
     // Напомнить об оплате — прямо отсюда, той же дверью, что в заказах: у неё
     // свои предохранители (счёт не оплачен, заказ владельца, не чаще раза в
     // сутки), поэтому двойной тап не превращается в давление на человека.
-    + (Number(o.waiting_order_id || 0)
+    + (Number(o.waiting_order_id || 0) && !o.reminded_at && !o.remind_unknown
         ? '<button class="btn btn-p" id="ibPayRemind" '
           + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0;'
           + 'margin-right:6px" onclick="inboxRemindPayment('
           + Number(o.waiting_order_id) + ')">💳 Напомнить об оплате</button>'
+        : '')
+    // Напоминание уже уходило сегодня: вместо живой кнопки — когда именно.
+    // Кнопка, которую сервер всё равно отклонит, это обещание, а не действие.
+    + (o.reminded_at
+        ? '<span style="font-size:var(--fs-sm);color:var(--hint);'
+          + 'margin-right:6px">✅ Напомнили ' + esc(dt(o.reminded_at)) + '</span>'
         : '')
     + '<button class="btn btn-s" '
     + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '
