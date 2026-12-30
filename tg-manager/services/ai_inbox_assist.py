@@ -78,6 +78,33 @@ def label_threads(threads: list[dict]) -> list[dict]:
     return threads
 
 
+# Деньги вперёд, но не поверх забытых. Порядок очереди ждущих: сначала те,
+# кто ждёт дольше суток (их и теряют по-настоящему), затем те, в чьих словах
+# слышны деньги, и только потом остальные — внутри каждой группы первым тот,
+# кто ждёт дольше.
+MONEY_INTENTS = ("ready_to_buy", "price")
+
+
+def queue_rank(thread: dict) -> int:
+    """Группа разговора в очереди ждущих: меньше — выше. ЧИСТАЯ."""
+    if (thread or {}).get("overday"):
+        return 0
+    return 1 if (thread or {}).get("intent") in MONEY_INTENTS else 2
+
+
+def money_first(threads: list[dict]) -> list[dict]:
+    """Очередь ждущих: забытые, потом деньги, потом остальные. ЧИСТАЯ.
+
+    Было «кто ждёт дольше всех — сверху», и человек, написавший «беру,
+    давайте счёт» двадцать минут назад, стоял ниже вчерашнего «а подскажите,
+    у вас как вообще». Деньги ждали за шумом.
+
+    Порядок внутри групп не меняется: список приходит уже отсортированным по
+    длительности ожидания, а сортировка в Python устойчива.
+    """
+    return sorted(threads or [], key=queue_rank)
+
+
 def _last_incoming(messages: list[dict]) -> str:
     for m in reversed(messages or []):
         if m.get("direction") == "in" and (m.get("text") or "").strip():

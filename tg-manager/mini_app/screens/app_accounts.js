@@ -922,6 +922,11 @@ async function runAccMass(op) {
     // delete / detach_proxy / set_stage — мгновенные DB-действия, не очередь
     if (op==='delete') toast(`🗑 Удалено аккаунтов: ${cnt}`);
     else if (op==='detach_proxy') toast(`✅ Снят прокси с ${cnt} аккаунтов — работают напрямую`);
+    else if (op==='check' && r.op_id && typeof accCheckStarted==='function') {
+      // Итог по группам — плашкой над списком (screens/acc_check_groups.js).
+      accCheckStarted(r.op_id, cnt);
+      toast(`✅ Проверка запущена: ${cnt} аккаунтов. Итог по группам — над списком.`);
+    }
     else toast(`✅ Поставлено в очередь для ${cnt} аккаунтов. Результат — в боте.`);
     if (r.capped) toast(`Не вошло сверх ${num(FLEET_MASS_CAP)}: ${num(r.capped)} — запустите ещё раз`);
     toggleAccSelMode();
