@@ -695,7 +695,113 @@ function filterOps(status, btn) {
 }
 
 // ── Analytics ───────────────────────────────────────────────────
-function openAnalytics() { push('s-analytics'); loadAnalytics(); }
+// ── Поведенческая аналитика: внимание, привычка, экосистема ───
+// Блок строится из JS: странице первого открытия расти нельзя. Состояние —
+// в `window._BH`, а не в переменной модуля (tests/test_miniapp_lazy.py).
+function bhMount() {
+  const box = document.querySelector('#s-analytics .sub-sb');
+  if (!box || document.getElementById('bhBox')) return;
+  const d = document.createElement('div');
+  d.id = 'bhBox';
+  d.innerHTML = '<div class="sec">🧠 Поведение</div>'
+    + '<div id="bhSeg" style="display:flex;gap:6px;padding:0 16px 6px;flex-wrap:wrap"></div>'
+    + '<div id="bhList" style="padding:0 16px 8px"></div>'
+    + '<div id="bhAnom" style="padding:0 16px 8px"></div>'
+    + '<div id="bhKw" style="padding:0 16px 12px"></div>';
+  box.appendChild(d);
+}
+
+async function bhLoad(score) {
+  bhMount();
+  const list = document.getElementById('bhList');
+  if (list) list.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/behavior' + (score ? '?score=' + encodeURIComponent(score) : ''));
+    window._BH = d;
+    bhRender();
+  } catch(e) {
+    if (list) list.innerHTML = errHtml(errRu(e,'Поведение не прочиталось'), 'bhLoad()');
+  }
+}
+
+function bhRender() {
+  const d = window._BH || {};
+  const seg = document.getElementById('bhSeg');
+  if (seg) seg.innerHTML = (d.scores || []).map(s =>
+    '<button class="btn' + (s.key === d.score ? ' btn-p' : '') + '" style="padding:6px 12px;font-size:var(--fs-sm)"'
+    + ' onclick="bhLoad(' + JSON.stringify(s.key) + ')">' + esc(s.title) + '</button>').join('');
+  const list = document.getElementById('bhList');
+  if (!list) return;
+  const rows = d.entities || [];
+  if (!rows.length) {
+    list.innerHTML = empty('🧠','Баллов ещё нет',
+      'Поведение считается по вашим действиям — загляните через несколько дней');
+    return;
+  }
+  const key = d.score === 'habit' ? 'habit' : d.score === 'ecosystem' ? 'ecosystem' : 'attention';
+  list.innerHTML = rows.map(r => {
+    const v = Number(r[key] || 0);
+    const col = v >= 70 ? 'var(--green)' : v >= 40 ? 'var(--accent)' : 'var(--hint)';
+    return '<div class="row"><div class="row-ico" style="background:var(--bg2);color:' + col
+      + ';font-weight:700">' + Math.round(v) + '</div>'
+      + '<div class="row-body"><div class="row-name">'
+      + esc(r.label || (r.entity_type_ru + ' ' + r.entity_id)) + '</div>'
+      + '<div class="row-sub">' + esc(r.entity_type_ru)
+      + ' · внимание ' + Math.round(r.attention) + ', привычка ' + Math.round(r.habit)
+      + ', экосистема ' + Math.round(r.ecosystem) + '</div></div></div>';
+  }).join('');
+}
+
+async function bhAnomalies() {
+  bhMount();
+  const box = document.getElementById('bhAnom');
+  if (!box) return;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/behavior/anomalies');
+    const rows = d.anomalies || [];
+    box.innerHTML = '<div class="sec">Что выбилось из привычного</div>' + (rows.length
+      ? rows.map(r => '<div class="row"><div class="row-ico" style="background:var(--bg-red-16)">⚠️</div>'
+        + '<div class="row-body"><div class="row-name">'
+        + esc(r.label || (r.entity_type_ru + ' ' + r.entity_id)) + '</div>'
+        + '<div class="row-sub">' + esc(dt(r.occurred_at)) + '</div></div></div>').join('')
+      : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
+        + 'Аномалий нет. Проверка идёт каждые 15 минут.</div>');
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e,'Аномалии не прочитались'), 'bhAnomalies()');
+  }
+}
+
+async function bhKeywords() {
+  bhMount();
+  const box = document.getElementById('bhKw');
+  if (!box) return;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/behavior/keywords');
+    const rows = d.keywords || [];
+    box.innerHTML = '<div class="sec">Память поиска</div>' + (rows.length
+      ? rows.map(r => '<div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">🔍</div>'
+        + '<div class="row-body"><div class="row-name">' + esc(r.keyword) + '</div>'
+        + '<div class="row-sub">искали ' + num(r.count) + ' раз · близость '
+        + Math.round(r.affinity) + '</div></div></div>').join('')
+      : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
+        + 'Поиском ещё не пользовались.</div>');
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e,'Память поиска не прочиталась'), 'bhKeywords()');
+  }
+}
+
+function openAnalytics() {
+  push('s-analytics');
+  loadAnalytics();
+  // Через `window`, а не голой ссылкой: см. урок о карте кусков.
+  try {
+    window['bhLoad'] && window['bhLoad']();
+    window['bhAnomalies'] && window['bhAnomalies']();
+    window['bhKeywords'] && window['bhKeywords']();
+  } catch(_) {}
+}
 
 // Сервер отдаёт «топ-5» ботов и последние 10 слов. Экран об этом молчал, и
 // подпись «N ключей отслеживается» показывала 10 при сотне слов.

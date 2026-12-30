@@ -163,6 +163,9 @@ GET /api/miniapp/auto_funnels
 GET /api/miniapp/autoreg
 GET /api/miniapp/autoreg/device
 GET /api/miniapp/badges
+GET /api/miniapp/behavior
+GET /api/miniapp/behavior/anomalies
+GET /api/miniapp/behavior/keywords
 GET /api/miniapp/bot/{bot_id}
 GET /api/miniapp/bot/{bot_id}/audience
 GET /api/miniapp/bot/{bot_id}/auto_replies
@@ -789,6 +792,9 @@ HEAD /api/miniapp/auto_funnels
 HEAD /api/miniapp/autoreg
 HEAD /api/miniapp/autoreg/device
 HEAD /api/miniapp/badges
+HEAD /api/miniapp/behavior
+HEAD /api/miniapp/behavior/anomalies
+HEAD /api/miniapp/behavior/keywords
 HEAD /api/miniapp/bot/{bot_id}
 HEAD /api/miniapp/bot/{bot_id}/audience
 HEAD /api/miniapp/bot/{bot_id}/auto_replies
