@@ -21,6 +21,14 @@ def setup_routes(app: web.Application, pool) -> None:
     # Стратегия по умолчанию — та же, что рекомендует движок
     # (services/intent_planner.STRATEGY_DESCRIPTIONS: «Рекомендуется»).
     DEFAULT_STRATEGY = "balanced"
+    # Состояния, которые владелец ставит цели сам. «executing» сюда не входит:
+    # его ставит исполнение, а не кнопка.
+    STATUS_CHOICES = {
+        "completed": "Сделана",
+        "failed": "Не вышло",
+        "cancelled": "Отменена",
+    }
+    FEEDBACK_NOTE_MAX = 500
     from services import growth_plan as gp
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
@@ -266,7 +274,107 @@ def setup_routes(app: web.Application, pool) -> None:
             "forecast": _as_plan(row["forecast"]),
             "strategies": _strategy_choices(),
             "tool": _tool_for(plan),
+            "gate": _gate_for(plan, _as_plan(row["forecast"])),
+            "statuses": [{"key": k, "title": t} for k, t in STATUS_CHOICES.items()],
         })
+
+    def _gate_for(plan: dict, forecast: dict) -> dict:
+        """Можно ли запускать и что мешает — тем же счётом, что у бота.
+
+        Бот перед запуском зовёт `autonomous_engine.execution_gate` и, если
+        ворота закрыты, называет причины. Мини-апп показывал план и
+        стратегию, но молчал о том, запускается ли это вообще: владелец
+        видел «план готов» там, где бот сказал бы «нужна ручная проверка»
+        (docs/INTENT.md, замысел 8 — никакой лжи).
+        """
+        from services import autonomous_engine as _ae
+        try:
+            gate = _ae.execution_gate(plan, forecast or None)
+        except Exception:
+            log.exception("intent gate")
+            return {"known": False}
+        return {
+            "known": True,
+            "go": bool(gate.get("go")),
+            "blockers": [str(b) for b in (gate.get("blockers") or [])][:5],
+            "warnings": [str(w) for w in (gate.get("warnings") or [])][:5],
+        }
+
+    async def intent_status(request: web.Request) -> web.Response:
+        """Отметить цель своими руками: сделана, не вышла, отменена.
+
+        Жизненный цикл цели закрывался только в боте. В мини-аппе цель
+        оставалась «запланированной» навсегда, и история целей копила то,
+        что владелец давно закрыл руками (замыслы 3 и 8).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            iid = int(request.match_info["iid"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Цель не найдена", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            return _err("Ожидается объект с состоянием цели", 400)
+        status = str(body.get("status") or "").strip()
+        if status not in STATUS_CHOICES:
+            return _err("Состояние: " + ", ".join(STATUS_CHOICES), 400)
+        try:
+            # Сверяем владельца ДО записи: `update_intent_status` о чужой
+            # строке молчит, и ответ «готово» был бы ложью.
+            row = await db.get_intent(pool, iid, uid)
+            if not row:
+                return _err("Цель не найдена", 404)
+            await db.update_intent_status(pool, iid, uid, status)
+            now = await db.get_intent(pool, iid, uid)
+        except Exception as exc:
+            log.exception("intent_status uid=%s id=%s", uid, iid)
+            return _owner_reason.response(exc, fallback="Состояние цели не записано.")
+        if not now or now["status"] != status:
+            return _err("База не подтвердила новое состояние цели", 503)
+        return _json_resp({"id": iid, "status": status})
+
+    async def intent_feedback(request: web.Request) -> web.Response:
+        """Отзыв владельца о цели: помогло или нет, и почему.
+
+        `db.save_intent_feedback` писал только бот. Без отзыва планировщику
+        нечем отличить сработавший план от бесполезного.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            iid = int(request.match_info["iid"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Цель не найдена", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            return _err("Ожидается объект с отзывом", 400)
+        helpful = body.get("helpful")
+        if not isinstance(helpful, bool):
+            return _err("Скажите, помогло или нет", 400)
+        note = str(body.get("note") or "").strip()[:FEEDBACK_NOTE_MAX]
+        try:
+            row = await db.get_intent(pool, iid, uid)
+            if not row:
+                return _err("Цель не найдена", 404)
+            await db.save_intent_feedback(
+                pool, iid, uid, {"helpful": helpful, "note": note})
+            now = await db.get_intent(pool, iid, uid)
+        except Exception as exc:
+            log.exception("intent_feedback uid=%s id=%s", uid, iid)
+            return _owner_reason.response(exc, fallback="Отзыв не записан.")
+        if not now or now["status"] != "completed":
+            return _err("База не подтвердила отзыв", 503)
+        return _json_resp({"id": iid, "helpful": helpful, "note": note,
+                           "status": "completed"})
 
     async def intent_strategy(request: web.Request) -> web.Response:
         """Сменить стратегию цели и пересчитать прогноз. body: {strategy}.
@@ -316,4 +424,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/intent/plan", intent_plan)
     app.router.add_get("/api/miniapp/intent/history", intent_history)
     app.router.add_post("/api/miniapp/intent/{iid}/strategy", intent_strategy)
+    app.router.add_post("/api/miniapp/intent/{iid}/status", intent_status)
+    app.router.add_post("/api/miniapp/intent/{iid}/feedback", intent_feedback)
     app.router.add_get("/api/miniapp/intent/{iid}", intent_detail)

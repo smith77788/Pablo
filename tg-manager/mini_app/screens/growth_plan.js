@@ -482,9 +482,83 @@ async function openIntentDetail(id) {
   // Запас ресурсов тут не показываем: он был верен на момент сборки плана,
   // а сейчас другой — старое число выдало бы себя за сегодняшнее.
   h += _ihForecastHtml(d.forecast);
+  h += _ihGateHtml(d.gate);
   h += _ihStrategyHtml(Number(d.id), d.strategy, listOf(d, 'strategies'));
   h += _ihToolHtml(d.tool);
+  h += _ihLifeHtml(Number(d.id), d.status, listOf(d, 'statuses'));
   out.innerHTML = h + '</div>';
+}
+
+// Запускается ли это вообще. Бот перед запуском считает ворота и называет
+// причины отказа; экран об этом молчал, и «план готов» читалось как «можно
+// запускать» там, где нужна ручная проверка.
+function _ihGateHtml(g) {
+  if (!g || !g.known) return '';
+  if (g.go) return '<div style="font-size:var(--fs-sm);color:var(--green);margin-top:6px">'
+    + '✅ Запуск разрешён' + ((g.warnings || []).length
+      ? ' · с оговорками: ' + esc(g.warnings.join('; ')) : '') + '</div>';
+  return '<div style="font-size:var(--fs-sm);color:var(--red);margin-top:6px">'
+    + '🛑 Автозапуск недоступен' + ((g.blockers || []).length
+      ? ': ' + esc(g.blockers.join('; ')) : ' — нужна ручная проверка') + '</div>';
+}
+
+// Жизненный цикл цели: закрыть её руками и сказать, помогло ли. И то и
+// другое умел только бот, а в мини-аппе цель висела «запланированной».
+function _ihLifeHtml(id, status, statuses) {
+  if (!id) return '';
+  if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+    return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:8px">'
+      + 'Цель закрыта: ' + esc(IH_STATUS_RU[status] || status) + '</div>'
+      + (status === 'completed' ? _ihFeedbackHtml(id) : '');
+  }
+  return '<div style="margin-top:8px">'
+    + '<div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:4px">Закрыть цель</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + statuses.map(st => '<div class="chip" onclick="setIntentStatus(' + id + ','
+      + JSON.stringify(st.key) + ')">' + esc(st.title) + '</div>').join('')
+    + '</div><div id="ihLifeMsg" style="font-size:var(--fs-sm);color:var(--hint);padding-top:4px"></div></div>';
+}
+
+function _ihFeedbackHtml(id) {
+  return '<div style="margin-top:6px">'
+    + '<div style="font-size:var(--fs-xs);color:var(--hint);margin-bottom:4px">Помогло?</div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + '<div class="chip" onclick="sendIntentFeedback(' + id + ',true)">Да</div>'
+    + '<div class="chip" onclick="sendIntentFeedback(' + id + ',false)">Нет</div>'
+    + '</div><div id="ihLifeMsg" style="font-size:var(--fs-sm);color:var(--hint);padding-top:4px"></div></div>';
+}
+
+function _ihLifeNote(text, bad) {
+  const el = document.getElementById('ihLifeMsg');
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function setIntentStatus(id, status) {
+  if (!await askConfirm('Закрыть цель?',
+      'Цель уйдёт из работы и останется в истории с этой отметкой.')) return;
+  _ihLifeNote('Записываю…', false);
+  try {
+    await api('/api/miniapp/intent/' + Number(id) + '/status',
+      {method:'POST', body:JSON.stringify({status: status})});
+    await loadIntentHistory();
+    await openIntentDetail(Number(id));
+  } catch(e) {
+    _ihLifeNote('⚠️ ' + errRu(e,'Состояние не записалось'), true);
+  }
+}
+
+async function sendIntentFeedback(id, helpful) {
+  _ihLifeNote('Записываю…', false);
+  try {
+    await api('/api/miniapp/intent/' + Number(id) + '/feedback',
+      {method:'POST', body:JSON.stringify({helpful: !!helpful})});
+    _ihLifeNote(helpful ? '✅ Спасибо, учтём' : '✅ Записал, что не помогло', false);
+    await loadIntentHistory();
+  } catch(e) {
+    _ihLifeNote('⚠️ ' + errRu(e,'Отзыв не записался'), true);
+  }
 }
 
 // Дверь к инструменту: план называл шаги, а открыть его было негде. Имя
