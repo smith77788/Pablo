@@ -473,6 +473,7 @@ async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.P
         return
     from services import vault_dialogs as vd
     a, c, f, p = callback_data.a, callback_data.c, callback_data.f, callback_data.p
+    confirmed = False
     try:
         if a == "how":
             # Кнопка «Подключить Хранилище» из /start: тот же экран, что /vault.
@@ -484,18 +485,18 @@ async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.P
                 await cq.answer("Хранилище пока пусто", show_alert=True)
                 return
             await _edit_or_send(cq, text, markup)
-        elif a == "open":
-            await vd.set_state(pool, uid, c, read=True)
+        elif a == "open" or a in _TOGGLES:
+            if a == "open":
+                await vd.set_state(pool, uid, c, read=True)
+            else:
+                key, info_key = _TOGGLES[a]
+                info = await vd.dialog_info(pool, uid, c) or {}
+                await vd.set_state(pool, uid, c, **{key: not bool(info.get(info_key))})
+            confirmed = True
             text, markup = await render_dialog_card(pool, uid, c, f, p)
             await _edit_or_send(cq, text, markup)
         elif a == "msgs":
             text, markup = await render_dialog_card(pool, uid, c, f, p, with_messages=15)
-            await _edit_or_send(cq, text, markup)
-        elif a in _TOGGLES:
-            key, info_key = _TOGGLES[a]
-            info = await vd.dialog_info(pool, uid, c) or {}
-            await vd.set_state(pool, uid, c, **{key: not bool(info.get(info_key))})
-            text, markup = await render_dialog_card(pool, uid, c, f, p)
             await _edit_or_send(cq, text, markup)
         elif a == "reply":
             conn = await vault.active_connection_for_owner(pool, uid)
@@ -515,9 +516,9 @@ async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.P
             await state.clear()
             text, markup = await render_dialog_card(pool, uid, c, f, p)
             await _edit_or_send(cq, text, markup)
-    except Exception:
-        log.exception("vault cb failed owner=%s action=%s", uid, a)
-        await cq.answer("Не получилось, попробуйте ещё раз", show_alert=True)
+    except Exception as exc:
+        from bot.handlers.vault_state_receipt import callback_failure
+        await callback_failure(cq, uid, a, exc, confirmed)
         return
     await cq.answer()
 
