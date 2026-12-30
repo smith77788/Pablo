@@ -2369,6 +2369,7 @@ async function spHome(arg) {
       tool('🌍', 'Спрос города', 'market') + tool('🌐', 'Сеть магазинов', 'network') +
       tool('🔎', 'Сеть Infragram', 'infragram') +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spRivalAsk()">🧾 «А там дешевле»</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuarter()">🏪 Торговый квартал</button>'
       + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
@@ -2376,6 +2377,87 @@ async function spHome(arg) {
   }
 }
 
+// ── Торговый квартал (services/trade_quarter.py, №50) ─────────────────────────
+// Передача покупателя — это ТЕКСТ со ссылкой, который владелец отправляет сам:
+// отсюда покупателю и соседу не уходит ничего.
+async function spQuarter(act) {
+  if (act === 'join') {
+    const said = await askPrompt('В какой квартал вступить?',
+      { placeholder: 'Левый берег, шины' });
+    if (!said) return;
+    try {
+      await api('/api/miniapp/sales/quarter/join', { quarter: said });
+      toast('Вы в квартале');
+    } catch (e) { toast(errRu(e, 'Вступить не вышло')); return; }
+  } else if (act === 'leave') {
+    if (!await askConfirm('Выйти из квартала? Ваша витрина перестанет в нём участвовать, и соседей видно не будет.')) return;
+    try {
+      await api('/api/miniapp/sales/quarter/leave', {});
+      toast('Вы вышли из квартала');
+    } catch (e) { toast(errRu(e, 'Выйти не вышло')); return; }
+  } else if (act === 'find') {
+    const want = await askPrompt('Какого товара нет?',
+      { placeholder: 'есть резина R16' });
+    if (!want) return;
+    const box = document.getElementById('s-quarter-find');
+    if (box) box.innerHTML = _spinnerHtml;
+    try {
+      const r = await api('/api/miniapp/sales/quarter/search', { want: want });
+      if (box) box.innerHTML = spQuarterOffersHtml(r);
+    } catch (e) {
+      if (box) box.innerHTML = errHtml(errRu(e, 'Поиск не вышел'), 'spQuarter(\'find\')');
+    }
+    return;
+  }
+  if (!act) {
+    _spScreen('s-quarter', '🏪 Торговый квартал', () => spQuarter('re'));
+    push('s-quarter');
+  }
+  const body = document.getElementById('s-quarter-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/quarter');
+    let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">'
+      + esc(d.hint) + '</div>';
+    if (!d.quarter) {
+      h += '<button class="btn btn-s" style="width:100%" onclick="spQuarter(\'join\')">🏪 Вступить в квартал</button>';
+    } else {
+      h += '<div class="row"><div class="row-body"><div class="row-name">«' + esc(d.quarter) + '»</div>'
+        + '<div class="row-val">витрин соседей, кроме вашей: ' + num(d.members) + '</div></div></div>'
+        + '<button class="btn btn-s" style="width:100%;margin:8px 0" onclick="spQuarter(\'find\')">🔎 Найти соседа с товаром</button>'
+        + '<div id="s-quarter-find"></div>'
+        + '<button class="btn btn-s" style="width:100%;margin-top:14px" onclick="spQuarter(\'leave\')">Выйти из квартала</button>';
+    }
+    body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spQuarter(\'re\')');
+  }
+}
+
+function spQuarterOffersHtml(r) {
+  const offers = (r && r.offers) || [];
+  // Пустой квартал не выдаём за сеть и чужой товар не выдумываем.
+  if (!offers.length) return '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + 'Соседа с этим товаром нет. Предлагаем только тех, у кого он в наличии и с ценой.</div>';
+  const money = (c, cur) => num(Math.round((c || 0) / 100)) + (cur ? ' ' + esc(cur) : '');
+  // Текст для покупателя готовит сервер; кладём его рядом, а не в onclick:
+  // в разметку чужое название товара подставлять нельзя.
+  window._spQuarterTexts = offers.map(o => o.hand_over || '');
+  return offers.map((o, i) =>
+    '<div class="row"><div class="row-body"><div class="row-name">' + esc(o.name) + '</div>'
+    + '<div class="row-val">' + money(o.price_cents, o.currency) + ' · ' + esc(o.seller)
+    + (o.city ? ' · ' + esc(o.city) : '') + '</div>'
+    + '<div class="row-val">' + esc(o.trust) + '</div></div>'
+    + UI.button('Скопировать', 'spQuarterCopy', i) + '</div>').join('');
+}
+
+// Копирует готовый текст для ПОКУПАТЕЛЯ. Отправляет его владелец сам: отсюда
+// никому ничего не уходит.
+function spQuarterCopy(i) {
+  const txt = (window._spQuarterTexts || [])[i] || '';
+  if (!txt) { toast('Текст не найден, поищите соседа заново'); return; }
+  copyText(txt);
+}
 // ── Магазины владельца (services/sales_shop.py) ───────────────────────────────
 // Состояние канала приходит с сервера: экран ничего не решает сам, поэтому
 // «канал не подтверждён» на витрине и здесь всегда одно и то же.
