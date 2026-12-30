@@ -1086,7 +1086,12 @@ async function loadOptoutCandidates() {
     + 'последние ' + num(scanned) + ' разговоров, по последней реплике. В реестре их '
     + 'нет — значит, рассылки и приглашения к ним пойдут.</div>'
     + '<div class="lst">' + items.map(function (r, i) {
-      const nm = r.name || (r.username ? '@' + r.username : 'ID ' + r.peer_user_id);
+      // Номера может не быть вовсе (разговор без него приходит из старых
+      // записей): «ID undefined» человек читает как поломку, а не как
+      // безымянного собеседника.
+      const pid = Number(r.peer_user_id || 0);
+      const nm = r.name || (r.username ? '@' + r.username
+                : (pid ? 'ID ' + pid : 'Без имени'));
       return '<div class="row" id="invCand' + i + '"><div class="row-body">'
         + '<div class="row-name">' + esc(nm) + '</div>'
         + '<div class="row-val wrap" style="color:var(--hint)">«'

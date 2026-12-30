@@ -603,6 +603,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(sales_group_card_handler.router)
     from bot.handlers import sales_shop as sales_shop_handler
     dp.include_router(sales_shop_handler.router)
+    # Присланное без вопроса (@канал, пересланное, прайс): выбор действий кнопками.
+    # До pay_check и channel_checkup — раньше они сами забирали такое сообщение.
+    from bot.handlers import inbox_choice as inbox_choice_handler
+    dp.include_router(inbox_choice_handler.router)
     from bot.handlers import sales_forgotten as sales_forgotten_handler
     dp.include_router(sales_forgotten_handler.router)
     from bot.handlers import pay_check as pay_check_handler

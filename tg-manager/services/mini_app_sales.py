@@ -608,6 +608,25 @@ def setup_routes(app: web.Application, pool) -> None:
         # машинное слово всему, чего в ней не было.
         for o in orders:
             o["status_ru"] = _bsp.order_status_ru(o.get("status"))
+        # Напоминание об оплате уже уходило сегодня? Строка без этой отметки
+        # выглядела как нетронутая, владелец жал ещё раз и узнавал об отказе
+        # только после тапа — то есть продукт делал вид, что действие доступно.
+        try:
+            from database import db as _db_rem
+            from services import sales_orders as _so_rem
+
+            _keys = {f"pay_remind:{int(o['id'])}": int(o["id"]) for o in orders
+                     if o.get("id") is not None}
+            _seen = await _db_rem.notify_dedup_seen(
+                pool, uid, list(_keys), _so_rem.REMIND_EVERY_S)
+            if _seen:
+                _by_id = {_keys[k]: v for k, v in _seen.items() if k in _keys}
+                for o in orders:
+                    _when = _by_id.get(int(o["id"])) if o.get("id") is not None else None
+                    if _when is not None:
+                        o["reminded_at"] = _when.isoformat()
+        except Exception:
+            log.warning("sp_orders: отметки напоминаний не прочитаны", exc_info=True)
         return _json_resp({"orders": orders, "total": total, "q": _q,
                            "status_counts": await _bsp.order_status_counts(
                                pool, uid, bot_id=bid, search=_q),
