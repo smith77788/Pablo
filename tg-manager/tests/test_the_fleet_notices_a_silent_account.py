@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import re
 import pytest
 
 from services import account_echo as ae
@@ -92,7 +93,10 @@ def test_дашборд_говорит_об_этом_и_ведёт_во_флот
     assert "account_echo" in src and 'add("acc_no_echo"' in src
     i = src.index('add("acc_no_echo"')
     assert '"screen": "fleet"' in src[i:i + 500], "беде нужна дверь"
-    assert "_blk20" in src and "_blk19, _blk20)" in src, (
+    # Блок обязан стоять в наборе _blocks; за ним могут идти новые блоки,
+    # поэтому ищем имя внутри кортежа, а не «последним перед скобкой».
+    blocks = re.search(r"_blocks = \(([^)]*)\)", src)
+    assert blocks and re.search(r"\b_blk20\b", blocks.group(1)), (
         "блок, не попавший в набор, не считается никогда")
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "fleet:" in js, "маршрут экрана обязан существовать"
