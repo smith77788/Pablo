@@ -108,6 +108,53 @@ def summary(rows) -> dict | None:
     }
 
 
+# Сколько людей разбираем за раз. Список новых людей приходит страницами, и
+# больше страницы нам никогда не нужно.
+MAX_PEERS = 500
+
+_MANY_SQL = _SQL.replace("AND o.customer_chat_id = $2",
+                         "AND o.customer_chat_id = ANY($2::bigint[])").replace(
+    "GROUP BY o.currency, o.invoice_currency",
+    "GROUP BY o.customer_chat_id, o.currency, o.invoice_currency").replace(
+    "SELECT o.currency,", "SELECT o.customer_chat_id,\n       o.currency,")
+
+
+async def for_peers(pool, owner_id: int, peer_ids) -> dict:
+    """Сводки по многим собеседникам разом: {номер: сводка}.
+
+    Нужна списку новых людей: ходить в базу за каждой строкой — это полсотни
+    запросов на экран. Пустой словарь означает «ни про кого ничего не знаем»,
+    и список тогда просто молчит, а не говорит «никто не покупал».
+    """
+    ids = []
+    for x in (peer_ids or []):
+        try:
+            n = int(x or 0)
+        except (TypeError, ValueError):
+            continue
+        if n > 0 and n not in ids:
+            ids.append(n)
+        if len(ids) >= MAX_PEERS:
+            break
+    if not ids:
+        return {}
+    try:
+        rows = await pool.fetch(_MANY_SQL, int(owner_id), ids)
+    except Exception:
+        log.warning("customer_orders.for_peers owner=%s", owner_id, exc_info=True)
+        return {}
+    by_peer: dict[int, list[dict]] = {}
+    for r in (rows or []):
+        d = dict(r)
+        by_peer.setdefault(int(d.get("customer_chat_id") or 0), []).append(d)
+    out = {}
+    for pid, group in by_peer.items():
+        got = summary(group)
+        if got:
+            out[pid] = got
+    return out
+
+
 async def for_peer(pool, owner_id: int, peer_user_id: int) -> dict | None:
     """Заказы этого собеседника. None — заказов нет ИЛИ база не ответила.
 
