@@ -1787,6 +1787,10 @@ function cmpVarMount() {
   const nf = document.getElementById('cmpNameFb');
   if (!nf || document.getElementById('cmpVarB')) return;
   const box = document.createElement('div');
+  // Своё имя блоку нужно, чтобы отметка «поля уже заполнены» лежала на нём, а
+  // не в переменной модуля (см. cmpVarSeen). Имени нет в mini_app/lazy_boot.txt,
+  // поэтому ленивую нарезку оно никуда не пришпиливает.
+  box.id = 'cmpVarBox';
   box.style.marginTop = '10px';
   box.innerHTML = '<label style="font-size:var(--fs-sm);color:var(--hint)">'
     + 'A/B-варианты текста (необязательно)</label>'
@@ -1806,22 +1810,24 @@ function cmpVarMount() {
 // экран: +409 Б gzip), и за `#cmpMbg` следить тоже нельзя — это селектор из
 // mini_app/lazy_boot.txt, и упоминание пришпиливает функцию туда же. Поэтому
 // следим за СВОИМ блоком: появился на экране — модалку открыли.
-let _CMP_VAR_FILLED = false;
-
+// Отметка «поля уже заполнены» живёт НА САМОМ блоке (data-filled), а не в
+// переменной модуля: переменная модуля — это код, исполняемый при загрузке
+// модуля, а он запрещён (tests/test_miniapp_app_modules_load_order.py).
 function cmpVarSeen(box) {
   if (typeof IntersectionObserver !== 'function') return;
   new IntersectionObserver(function (es) {
     if (!es.some(e => e.isIntersecting)) return;
     // Правка и копия заполняют поля сами, сразу после открытия: их значения
     // не трогаем, иначе владелец потерял бы свой же текст.
-    if (_CMP_VAR_FILLED) _CMP_VAR_FILLED = false;
+    if (box.dataset.filled === '1') box.dataset.filled = '';
     else cmpVarFill(null);
   }).observe(box);
 }
 
 function cmpVarFill(p) {
   cmpVarMount();
-  if (p) _CMP_VAR_FILLED = true;
+  const box = document.getElementById('cmpVarBox');
+  if (p && box) box.dataset.filled = '1';
   const v = (p && p.variants) || [];
   const b = document.getElementById('cmpVarB'); if (b) b.value = v[0] || '';
   const c = document.getElementById('cmpVarC'); if (c) c.value = v[1] || '';
@@ -1952,7 +1958,10 @@ async function loadDmRepliesPage(p) {
       return;
     }
     txt('dmrlBody', '<div class="lst">' + _DMR_LOG.map(function (r, i) {
-      const nm = r.name || (r.username ? '@' + r.username : 'ID ' + r.peer_user_id);
+      // Номера может не быть вовсе: «ID undefined» читается как поломка.
+      const _pid = Number(r.peer_user_id || 0);
+      const nm = r.name || (r.username ? '@' + r.username
+                : (_pid ? 'ID ' + _pid : 'Без имени'));
       const when = r.reply_at ? dt(r.reply_at) : '';
       const vr = r.variant === null || r.variant === undefined ? ''
         : ' · вариант ' + esc(String.fromCharCode(65 + Number(r.variant)));
@@ -2010,6 +2019,10 @@ async function _dmAudienceNote(id) {
     if (d.eta_seconds) s += ' · займёт ~' + humanDur(d.eta_seconds);
     if (d.opted_out) s += '\nПропустим по реестру «не писать»: ' + num(d.opted_out);
     if (d.already) s += '\nУже обработано в прошлых прогонах: ' + num(d.already);
+    // Просил не писать, но в реестре его нет: реестр наполняет тап оператора, а
+    // просьба осталась словами в переписке. Запрета нет — решает владелец, — но
+    // сказать об этом надо ДО запуска, а не в отчёте.
+    if (d.asked_stop_note) s += '\n\n⚠️ ' + d.asked_stop_note;
     return s;
   } catch (e) {
     return '\n\nАудиторию посчитать не удалось (' + errRu(e) + ').';

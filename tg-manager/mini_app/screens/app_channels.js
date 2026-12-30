@@ -1094,13 +1094,13 @@ function funTimeNote() {
     + `</div>`;
 }
 
-// Счётчик запросов лежит в переменной модуля, а НЕ на самой функции:
-// `updateBcastTime._t` — ссылка-значение, и из-за неё ленивая нарезка держала
-// всю функцию в странице первого открытия (services/miniapp_lazy.py,
-// tests/test_miniapp_lazy.py). Семьсот с лишним байт на каждом открытии
-// мини-аппа — дорогая цена за место хранения одного числа.
-let _BCAST_TIME_N = 0;
-
+// Счётчик запросов живёт НА САМОМ ЭЛЕМЕНТЕ (data-seq), а не в переменной
+// модуля и не на функции. На функции (`updateBcastTime._t`) — ссылка-значение,
+// из-за неё ленивая нарезка держала всю функцию в странице первого открытия
+// (services/miniapp_lazy.py). В переменной модуля — код, исполняемый при
+// загрузке модуля, а это запрещено (tests/test_miniapp_app_modules_load_order.py).
+// Элемент как место хранения не стоит ни байта на открытии и живёт ровно
+// столько, сколько сама строка.
 async function updateBcastTime() {
   // Рассылка в 23:00 по владельцу — это ночь получателя, и человек
   // просыпается от неё с мыслью отписаться. Время получателей знаем по часам
@@ -1112,12 +1112,13 @@ async function updateBcastTime() {
   if (!note || !opt) return;
   note.textContent = ''; opt.hidden = true; opt.value = '';
   if (!botId) return;
-  const token = (_BCAST_TIME_N = (_BCAST_TIME_N || 0) + 1);
+  const token = String((Number(note.dataset.seq || 0) || 0) + 1);
+  note.dataset.seq = token;
   let d;
   try {
     d = await api('/api/miniapp/broadcast/best_time?bot_id='+encodeURIComponent(botId));
   } catch(e) { note.textContent = 'Время аудитории посчитать не вышло: ' + errRu(e); return; }
-  if (token !== _BCAST_TIME_N) return;   // устаревший ответ — бота уже сменили
+  if (token !== note.dataset.seq) return;  // устаревший ответ — бота уже сменили
   const known = Number(d.known||0);
   if (!known) {
     note.textContent = 'Время получателей ещё набирается: нужно около дюжины сообщений от человека.';

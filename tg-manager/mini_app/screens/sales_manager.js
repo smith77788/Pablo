@@ -1458,6 +1458,42 @@ function _spOrdQuery() {
     + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : '');
 }
 
+// Напоминание по одному счёту стоит на карточке заказа, но забытых счетов
+// бывает десяток, и обойти их по одному — работа, которую никто не делает.
+// Предпросмотр считает СЕРВЕР: сколько ждёт, скольким сегодня уже напоминали
+// и скольким уйдёт сейчас. Сообщения уходят живым людям, поэтому цифры
+// показываются ДО отправки, а не после.
+async function spRemindAllUnpaid() {
+  let d;
+  try {
+    d = await api('/api/miniapp/sales/orders/payment_reminders');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать счета')); return; }
+  const will = Number(d.will_send || 0);
+  if (!will) {
+    toast('ℹ️ ' + (Number(d.reminded_today || 0)
+      ? 'По забытым счетам уже напоминали сегодня'
+      : 'Забытых счетов нет — напоминать не о чем'));
+    return;
+  }
+  let msg = 'Напомнить об оплате ' + num(will) + ' '
+    + plural(will, 'покупателю', 'покупателям', 'покупателям') + '?\n\n'
+    + 'Сообщение уйдёт от того же бота, что вёл заказ.';
+  if (d.reminded_today) {
+    msg += '\nЕщё ' + num(d.reminded_today) + ' пропустим: им сегодня уже напоминали.';
+  }
+  if (d.left) msg += '\nОстанется на следующий раз: ' + num(d.left) + '.';
+  if (!await askConfirm(msg)) return;
+  try {
+    const r = await api('/api/miniapp/sales/orders/payment_reminders',
+                        {method: 'POST', body: JSON.stringify({})});
+    const parts = ['✅ Напомнили: ' + num(r.sent || 0)];
+    if (r.failed) parts.push('не ушло: ' + num(r.failed));
+    if (r.left) parts.push('осталось: ' + num(r.left));
+    toast(parts.join(' · '));
+    spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминания не ушли')); }
+}
+
 async function spExportOrdersCsv() {
   const out = document.getElementById('spCsvOut');
   const slice = (SP_ORD_FILTER ? (SP_ORD_STATUSES[SP_ORD_FILTER] || SP_ORD_FILTER) : '')
@@ -1827,6 +1863,8 @@ async function spOrders(pid, keep) {
       + num(SP_ORD_TOTAL) + sumLine + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
+      'onclick="spRemindAllUnpaid()">💳 Напомнить об оплате по забытым счетам</button>' +
       '<div id="spCsvOut"></div>' + orders.map(o => {
       let contact = o.contact;
       if (typeof contact === 'string') { try { contact = JSON.parse(contact); } catch (_) { contact = {}; } }
@@ -1861,7 +1899,13 @@ async function spOrders(pid, keep) {
         // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
         // отработал. Кнопка только на таких заказах, чтобы её наличие само
         // отвечало на вопрос «ждём ли мы по нему оплату».
-        (_spAwaitsPayment(o)
+        // Напоминание уже уходило сегодня — вместо кнопки время: сервер
+        // второй раз его не отправит, и живая кнопка была бы обещанием.
+        (_spAwaitsPayment(o) && o.reminded_at
+          ? '<div class="li-sub wrap" style="padding:4px 0 0">✅ Напомнили об оплате '
+            + esc(dt(o.reminded_at)) + ' · следующее напоминание можно завтра</div>'
+          : '') +
+        (_spAwaitsPayment(o) && !o.reminded_at
           ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
             + '⏰ Напомнить об оплате</button>'
           : '') +
@@ -2534,7 +2578,9 @@ async function spTeam(act, arg) {
       'Если на смене никого нет, заявки приходят вам.</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" onclick="spHome(\'go:desk\')">🙋 Пульт: смена и диалоги</button>';
     h += (d.members || []).length ? d.members.map(m =>
-      '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
+      // Номера может не быть вовсе: «ID undefined» читается как поломка.
+      '<div class="row"><div class="row-body"><div class="row-name">'
+      + esc(m.name || (Number(m.user_id || 0) ? 'ID ' + Number(m.user_id) : 'Без имени')) +
       '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
       '</div></div><button class="btn btn-s" onclick="spTeam(\'rm\',' + m.user_id + ')">Убрать</button></div>').join('')
       : '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">Пока в команде только вы.</div>';

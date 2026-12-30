@@ -286,7 +286,11 @@ async function openInboxThread(i) {
   if (!t) return;
   const epoch = ++_ibThreadEpoch;
   _ibPeer = t;
-  const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+  // Номера может не быть вовсе: «ID undefined» человек читает как поломку,
+  // а не как безымянного собеседника.
+  const _pid = Number(t.peer_user_id || 0);
+  const nm = t.name || (t.username ? '@' + t.username
+            : (_pid ? 'ID ' + _pid : 'Без имени'));
   const pane = document.getElementById('s-inbox-pane');
   const inList = pane && document.getElementById('s-inbox')?.classList.contains('show');
   let body;
@@ -325,7 +329,7 @@ async function openInboxThread(i) {
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
     let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm)
-      + _ibOriginLine(d.origin);
+      + _ibOrdersLine(d.orders) + _ibOriginLine(d.origin);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -613,11 +617,34 @@ function _ibWaitLine(w) {
     + (hot ? ' — дольше суток' : '') + '</div>';
 }
 
+// Отказ в списке ничем не отличался от вопроса о цене, а очередь разбирают
+// именно по списку. Метку ставит СЕРВЕР по той же последней реплике, которую
+// строка и показывает (services/refusal_words), поэтому значок никогда не
+// расходится с видимым текстом. Кто уже в реестре — спокойная метка.
+function _ibRefusalBadge(t) {
+  if (!t) return '';
+  if (t.refusal) {
+    return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+      + 'background:var(--bg-red-16,rgba(255,80,80,.16));color:var(--danger)">'
+      + '🚫 просит не писать</span>';
+  }
+  if (t.opted_out) {
+    return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+      + 'background:var(--sec-bg,rgba(127,127,127,.15));color:var(--hint)">'
+      + '🚫 в реестре</span>';
+  }
+  return '';
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
     const i = from + k;
-    const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+    // Номера может не быть вовсе: «ID undefined» человек читает как поломку,
+    // а не как безымянного собеседника.
+    const _pid = Number(t.peer_user_id || 0);
+    const nm = t.name || (t.username ? '@' + t.username
+              : (_pid ? 'ID ' + _pid : 'Без имени'));
     const ch = (t.channels || []).map(function (c) {
       return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
     }).join(' · ');
@@ -627,7 +654,7 @@ function _ibRowsHtml(rows, base) {
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
-          _ibNightHtml(t) + '</div>' +
+          _ibRefusalBadge(t) + _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
@@ -956,6 +983,60 @@ async function inboxOptOut(pid, on) {
     }
     toast('⚠️ ' + errRu(e));
   }
+}
+
+// Что человек у нас покупал: оплаченные заказы и висящий счёт. Стадия сделки
+// из карточки про заказы бота не знает вовсе, и покупателю с неоплаченным
+// счётом отвечали как незнакомцу. Суммы приносит сервер уже по валютам
+// (services/customer_orders) — экран их не складывает.
+// Напоминание об оплате уходит ЖИВОМУ человеку, поэтому сначала подтверждение
+// словами, а не сразу отправка. Дверь — уже существующая, та же, что на экране
+// заказов: своих предохранителей экран не заводит.
+async function inboxRemindPayment(oid) {
+  const id = Number(oid || 0);
+  if (!id) return;
+  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему '
+      + 'сам. Чаще одного раза в сутки напоминание не уходит.')) return;
+  const btn = _ibEl('ibPayRemind');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
+  try {
+    await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
+      {method: 'POST'});
+    toast('💳 Напоминание отправлено');
+    if (btn) btn.textContent = '✅ Напоминание отправлено';
+  } catch (e) {
+    toast('⚠️ ' + errRu(e));
+    if (btn) { btn.disabled = false; btn.textContent = '💳 Напомнить об оплате'; }
+  }
+}
+function _ibOrdersLine(o) {
+  if (!o || !o.note) return '';
+  const warn = !!o.overdue;
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:'
+    + (warn ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (warn ? '💳 ' : '🧾 ') + esc(o.note)
+    + (o.oldest_invoice_at && warn
+        ? ' · счёт с ' + esc(dt(o.oldest_invoice_at)) : '')
+    + '<div style="margin-top:6px">'
+    // Напомнить об оплате — прямо отсюда, той же дверью, что в заказах: у неё
+    // свои предохранители (счёт не оплачен, заказ владельца, не чаще раза в
+    // сутки), поэтому двойной тап не превращается в давление на человека.
+    + (Number(o.waiting_order_id || 0) && !o.reminded_at && !o.remind_unknown
+        ? '<button class="btn btn-p" id="ibPayRemind" '
+          + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0;'
+          + 'margin-right:6px" onclick="inboxRemindPayment('
+          + Number(o.waiting_order_id) + ')">💳 Напомнить об оплате</button>'
+        : '')
+    // Напоминание уже уходило сегодня: вместо живой кнопки — когда именно.
+    // Кнопка, которую сервер всё равно отклонит, это обещание, а не действие.
+    + (o.reminded_at
+        ? '<span style="font-size:var(--fs-sm);color:var(--hint);'
+          + 'margin-right:6px">✅ Напомнили ' + esc(dt(o.reminded_at)) + '</span>'
+        : '')
+    + '<button class="btn btn-s" '
+    + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '
+    + 'onclick="openSalesManager()">🧾 Заказы</button></div></div>';
 }
 
 // Кто это: стадия, сумма сделки и срок напоминания прямо над перепиской.
