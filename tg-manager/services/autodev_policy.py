@@ -182,6 +182,42 @@ def weakens_test(path: str, old: str | None, new: str) -> str:
     return ""
 
 
+def _defined_functions(source: str) -> set[str]:
+    import ast
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:
+        return set()
+    return {n.name for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def uncalled_new_functions(files: dict[str, str], originals: dict[str, str | None]) -> list[str]:
+    """Новые функции продукта, которые ничто в правке не вызывает. ЧИСТАЯ.
+
+    PR #1412 (30.12) добавил recompute_campaign_cascade в services/virtual_layer.py
+    и тест на неё — но ни один код продукта её не зовёт, так что для пользователя
+    не изменилось ничего (а запрос внутри ещё и не смотрел на campaign_id).
+    Функция считается подключённой, если её имя встречается в продуктовом
+    файле правки где-то кроме её собственного объявления. Скрытые (_name)
+    функции и методы-обработчики с декоратором тоже должны быть вызваны: иначе
+    это мёртвый код.
+    """
+    product = {p: c for p, c in files.items() if p.endswith(".py")
+               and not p.startswith("tg-manager/tests/")}
+    missing: list[str] = []
+    for path, content in product.items():
+        new = _defined_functions(content) - _defined_functions(originals.get(path) or "")
+        for name in sorted(new):
+            pattern = re.compile(rf"\b{re.escape(name)}\b")
+            uses = sum(len(pattern.findall(c)) for c in product.values())
+            defs = len(re.findall(rf"\bdef\s+{re.escape(name)}\b", "\n".join(product.values())))
+            decorated = re.search(rf"@[^\n]+\n\s*(async\s+)?def\s+{re.escape(name)}\b", content)
+            if uses - defs < 1 and not decorated:
+                missing.append(name)
+    return missing
+
+
 _WORD_RE = re.compile(r"[a-zа-яё0-9_]{4,}", re.IGNORECASE)
 _STOP = {"тесты", "тест", "добавить", "покрыть", "чистой", "чистую", "чистого", "логики",
          "логику", "модуля", "починить", "исправить", "сделать", "автономно", "testy"}
@@ -303,6 +339,9 @@ def apply_edits(edits: Any, originals: dict[str, str | None]) -> EditResult:
         why = weakens_test(path, originals.get(path), content)
         if why:
             res.errors.append(f"{path}: {why}")
+    for name in uncalled_new_functions(res.files, originals):
+        res.errors.append(f"новая функция {name} нигде в продукте не вызывается: правка ничего "
+                          "не меняет для пользователя, подключи её к месту вызова")
     if res.files and all(p.startswith("tg-manager/tests/") and originals.get(p) is not None
                          for p in res.files):
         res.errors.append("правка меняет только существующие тесты и не трогает продукт: "

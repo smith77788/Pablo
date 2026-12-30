@@ -232,3 +232,32 @@ def test_adding_checks_to_an_existing_test_with_product_change_is_fine():
          "replace": "    assert \"/api/miniapp/mirror\" in html\n    assert \"mirror\" in html\n"}],
         {SVC: "def f():\n    return 1\n", MIRROR_TEST: MIRROR_OLD})
     assert res.ok, res.errors
+
+
+VL = "tg-manager/services/virtual_layer_demo.py"
+
+
+def test_new_function_nobody_calls_is_rejected():
+    # Как PR #1412: функция и тест на неё, но продукт её не зовёт.
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "X = 1\n",
+         "replace": "X = 1\n\n\nasync def recompute_campaign_cascade(pool):\n    return 'hot'\n"},
+        _ok_test_create()], {VL: "X = 1\n", TEST: None})
+    assert not res.ok
+    assert any("recompute_campaign_cascade" in e and "не вызывается" in e for e in res.errors)
+
+
+def test_new_function_with_a_call_site_is_fine():
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "def run():\n    return 1\n",
+         "replace": "def _hot():\n    return 2\n\n\ndef run():\n    return _hot()\n"},
+        _ok_test_create()], {VL: "def run():\n    return 1\n", TEST: None})
+    assert res.ok, res.errors
+
+
+def test_new_decorated_handler_counts_as_wired():
+    res = policy.apply_edits([
+        {"path": VL, "action": "replace", "search": "X = 1\n",
+         "replace": "X = 1\n\n\n@router.message()\nasync def on_text(msg):\n    return None\n"},
+        _ok_test_create()], {VL: "X = 1\n", TEST: None})
+    assert res.ok, res.errors
