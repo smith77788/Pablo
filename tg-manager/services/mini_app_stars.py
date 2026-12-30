@@ -270,11 +270,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 op_id = await _obus.submit(
                     pool, uid, "gift_transfer", {"plan_id": plan_id},
                     total_items=len(gifts), label=label)
-                await pool.execute(
-                    "UPDATE gift_transfer_plans SET status='queued' WHERE id=$1 AND owner_id=$2",
-                    plan_id, uid)
+                # Операция уже в очереди, поэтому отказать здесь нельзя: но и
+                # промолчать нельзя — если отметка не легла, экран показывал бы
+                # план «черновиком», пока по нему идёт передача.
+                marked = await pool.fetchval(
+                    "UPDATE gift_transfer_plans SET status='queued' "
+                    "WHERE id=$1 AND owner_id=$2 RETURNING id", plan_id, uid)
+                if marked is None:
+                    log.error("gift_transfer: план %s не отмечен queued (uid=%d)",
+                              plan_id, uid)
                 return _json_resp({"ok": True, "op_id": op_id, "plan_id": plan_id,
                                    "count": len(gifts), "label": label,
+                                   "plan_marked": marked is not None,
                                    "warnings": check.get("warnings") or []})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)

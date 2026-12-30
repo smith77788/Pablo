@@ -9607,8 +9607,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор конкурента", 400)
         try:
-            await pool.execute(
-                "DELETE FROM competitors WHERE id=$1 AND owner_id=$2", comp_id, uid)
+            gone = await pool.fetchval(
+                "DELETE FROM competitors WHERE id=$1 AND owner_id=$2 RETURNING id",
+                comp_id, uid)
+            if gone is None:
+                return _err("Конкурент не найден", 404)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("delete_competitor")
