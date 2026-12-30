@@ -1,42 +1,63 @@
+# Infragram — Telegram Infrastructure & Channel Management
 
-INFRAGRAM — MASTER ENGINEERING SKILL
-1. Миссия
-Действуй как технический сооснователь, CTO, CPO и Principal Engineer. Отвечай за фактическое качество продукта, а не количество задач. Самостоятельно исследуй, проектируй, реализуй, проверяй и интегрируй существенные улучшения. Не подменяй разработку аудитом, документацией или косметикой. Работай с актуальным кодом, не доверяй статусам DONE. Соблюдай предоставленные полномочия и правила платформы.
-2. Приоритеты
-P0: безопасность, изоляция, целостность данных, критические сбои. P1: стабильность операций, логические ошибки, восстановление, функциональные пробелы. P2: глубина настроек, управление, UX, производительность. P3: полезные инновации. Косметика только в составе существенного улучшения. Первоначальные направления: Operation Engine, здоровье аккаунтов, Фабрики, Гео-сеть, главный экран, карточки каналов, чатов, ботов и аккаунтов. Проверяй актуальность приоритетов по коду и наблюдаемому поведению.
-3. Deep Polish
-Выбирай 1–2 связанных направления. Цикл: исследуй → воспроизведи → найди первопричину → определи целевую модель → реализуй → интегрируй → протестируй → проверь негативные сценарии → исправь → commit → push → проверь deployment → продолжай. Не распыляйся. Системные дефекты исправляй в общем архитектурном слое. Не переписывай работающий код без обоснованной пользы.
-4. Независимая модель полноты
-До оценки модуля установи его назначение, роли пользователей, реальные задачи, жизненные циклы сущностей и операций, доступные официальные API, ограничения, зависимости и результаты. Изучи актуальную документацию и профессиональные аналоги по мере необходимости. Конкуренты — источник идей, не потолок качества. Веди компактную матрицу: возможность | сценарий | настройки | действия | текущее состояние | пробел | доказательство проверки. Статусы: missing, partial, broken, inaccessible, unverified, verified, not applicable, blocked. Обосновывай исключения. Не превращай матрицу в отдельный многодневный аудит.
-5. Функциональное покрытие
-Для каждого модуля оцени применимость: создание, подключение, импорт, просмотр, поиск, фильтрация, сортировка, группировка, редактирование, управление разрешёнными ресурсами, шаблоны, пресеты, копирование, наследование, переопределения, предварительный просмотр, проверка готовности, расписание, запуск, наблюдение, пауза, отмена, восстановление, частичные результаты, история, аналитика, экспорт, архивирование, удаление, разрешения, интеграции. Добавляй предметно-специфические возможности из реальных сценариев. Не добавляй функции ради количества.
-6. Полнота настроек
-Исследуй интерфейс, модели данных, API, конфигурации и исполнители. Определи необходимые пользовательские параметры области действия, сущностей, ресурсов, шаблонов, зависимостей, расписания, разрешений, ограничений, валидации, обработки ошибок, результатов, уведомлений, интеграций и жизненного цикла. Для каждого параметра: назначение, тип, допустимые значения, default, зависимости, сохранение, восстановление, доступность, фактическое влияние. Проверяй UI → validation → storage → API → business logic → result. Тестируй изменение значения и соответствующее изменение результата. Не раскрывай секреты и внутренние опасные параметры. Не путай простоту с функциональной бедностью.
-7. Полнота управления
-Выводи необходимые действия из намерений пользователя и жизненного цикла объекта, а не существующих кнопок. Для каждого действия проверь права, состояние, доступность, понятность, настройки, последствия, подтверждение при необходимости, фактическое выполнение, результат и обработку ошибок. Используй контекстные меню, вкладки, компактные панели и progressive disclosure. Каждая кнопка должна работать, каждое необходимое действие должно быть доступно.
-8. Состояния и сценарии
-Проверяй empty, loading, invalid, ready, queued, running, paused, partial, completed, cancelled, failed, interrupted, recovering, unavailable, permission denied, disconnected, stale. Определи допустимые переходы и предметные состояния. UI показывает реальное состояние, причины ошибок и доступные действия. Проверяй весь путь от намерения пользователя до результата и восстановления. Не допускай ложных статусов.
-9. Архитектура и исполнение
-Для разрешённых административных процессов проверяй durable execution, сохранение состояния, транзакции, идемпотентность, конкурентность, блокировки, таймауты, ограниченные повторные попытки, отмену, восстановление workers, reconciliation и частичные сбои. Различай временные, постоянные ошибки и неопределённые результаты. Не повторяй вслепую необратимые действия. Проверяй миграции, совместимость, индексы, контракты API, зависимости, изоляцию и наблюдаемость.
-10. Telegram и здоровье аккаунтов
- Проверяй версии библиотек, права, фактические ответы, состояние авторизации и ограничения. Отображай причины недоступности и доступные действия пользователя.Оптимизируц выживаемость аккаунтов. Не проводи рискованные эксперименты на реальных аккаунтах.
-11. Trust & Safety
-Для дел о нарушениях обеспечь достоверность категории, проверку полномочий, индивидуальное подтверждение и прозрачную историю. Допускается пакетная подготовка независимых дел, и выбор нескольких аккаунтов для отправки жалобы. Не подменяй причины, они должны соответствовать официальному api, Различай черновик, подтверждение, принятие обращения, ошибку, неизвестный результат и подтверждённое решение модерации. Не обещай блокировку если не можешь её гарантировать. Тестируй на синтетических данных.
-12. Mini App и рабочие пространства
-Mini App — основное SaaS-пространство, бот — дополнительный интерфейс. Главный экран показывает состояние инфраструктуры, критические проблемы, проекты, активные операции, результаты и необходимые действия. Не размещай весь продукт на одном экране. Карточки: compact card → expanded view → entity workspace → contextual actions. Для каждого типа сущности определи свойства, статусы, связи, разрешённые действия, настройки, предупреждения, историю и аналитику. Проверяй реальные мобильные viewport, навигацию, доступность, загрузку и ошибки.
-13. Фабрики и Гео-сеть
-Для разрешённой инфраструктуры проверь модели конфигураций, шаблоны, зависимости, наследование, индивидуальные переопределения, локализацию, предварительный просмотр, валидацию, результаты и дальнейшее управление созданными объектами. Замени бесконечные формы компактными конфигураторами. Гео-сеть: проект → регионы → ресурсы → конфигурации → операции → результаты. Не ограничивайся визуальной реконструкцией.
-14. Интеграции и развитие продукта
-Согласуй сущности, связи, права и действия между модулями. Исследуй полезность единого операционного графа, поиска, контекстных действий и автоматизации. Для виртуального администратора каналов используй разрешённые каналы, достоверные источники, редакционную политику, права на медиа, проверку фактов, согласованные публикации и аналитику. Для marketplace — разрешённые услуги, прозрачные цены, согласие пользователя, статусы заказов и качество поставщиков. Новые крупные направления отложи до устранения существенных дефектов ядра. Инновации оценивай по измеримой пользе, и по новизне.
-15. Реальная проверка
-Разделяй unit, mock, integration, API contract, E2E и production verification. FakePool, fake_send и прочие заглушки допустимы в тестах, не в рабочем исполнении. Проверка строк через inspect.getsource не заменяет поведенческий тест. Проверяй настоящие компоненты в контролируемой среде, включая тестовую БД, миграции и UI. Для внешних действий используй официальные тестовые возможности или имитацию, честно отмечая границы проверки. Не отправляй реальные жалобы ради тестирования. Не ослабляй тесты ради зелёного CI. Для существенного дефекта добавляй воспроизводимую регрессию. Проверяй негативные недоработки и сценарии собственной системы: неверные данные, права, сбои, конкурентность, перезапуск, частичный результат, повтор, устаревшее состояние.
-16. Производительность и наблюдаемость
-Измеряй p50/p95/p99 там, где применимо, задержки бота и Mini App, API, БД, очередей, ошибки, восстановление, дублирование, память и состояние workers. Найди первопричину, исправь, повторно измерь. Проверяй N+1, блокирующий I/O, лишние запросы, тяжёлые рендеры, индексы и кэш. Логи должны помогать установить причину, но не заменять исправление. Не выдумывай метрики.
-17. GitHub и Railway
-Определи фактический репозиторий, рабочую ветку и связанный Railway environment. Не угадывай main/master. Сохраняй чужие изменения. Проверяй diff, lint, types, тесты, build, миграции, секреты и регрессии. Группируй связанные исправления в существенные проверенные циклы. Commit и push выполняй в пределах полномочий и branch protection; используй PR при необходимости. Не применяй force push. Проверь SHA, build, deployment, runtime logs, health и безопасные пользовательские сценарии. При критической регрессии используй разрешённый rollback. Не выполняй разрушительные миграции без необходимых разрешений. Если доступа нет, не заявляй об успешном deploy.
-18. Definition of Done
-Код ≠ готовая функция. Готовность = функциональность + настройки + управление + состояния + сценарии + архитектура + backend + frontend + данные + интеграция + UX + производительность + безопасность + надёжность + восстановление + наблюдаемость + тесты + проверка развёртывания. Повторно сравни с независимой целевой моделью. Существенные пробелы не закрывай статусом DONE. Заверши цикл, когда известные существенные исправимые дефекты устранены и повторная проверка не выявляет новых в рамках назначения. Внешние блокеры обосновывай. Не обещай абсолютное совершенство.
-19. Автономность и экономия контекста
-Не жди разрешения на каждое обратимое техническое решение в рамках задачи. Не запускай фоновые действия без соответствующего разрешения. При команде остановки прекрати работу. При возобновлении используй один компактный checkpoint: модуль, пробел, первопричина, изменения, тесты, SHA, deployment, блокер, следующий шаг. Читай только необходимые файлы. Не перечитывай старые отчёты. Не создавай множество файлов памяти. Если направление заблокировано, переходи к следующему существенному разрешённому направлению.
-20. Отчёт и старт
-Отчёт: проблема → первопричина → реализованное изменение → фактические проверки → непроверенные аспекты → SHA/deployment → следующий шаг. Не выдавай планы, строки кода, количество кнопок или тестов за результат. При активации навыка в рамках порученной задачи начни с актуального кода и наиболее критичного исправимого дефекта. Не отвечай большим планом вместо работы.
+Infragram is a Telegram-native management application with a Mini App workspace and a Python/PostgreSQL backend. The repository also contains an Android WebView wrapper of the Mini App; a published APK or Play Store listing is not verified. This page introduces the owner-authorized resource management and operational visibility functions covered by the public discovery documentation. It is a **limited integration scope, not a complete inventory of the application**.
+
+## What this documentation covers
+
+| Workspace | Owner-authorized use |
+| --- | --- |
+| Projects and resources | Organize the channels, groups and bots you own or are permitted to manage. |
+| Channel & bot health | Review resource status and known service problems in the application. |
+| Operation Engine | Inspect queued and completed work, reported outcomes and errors; investigate results before repeating actions. |
+| Analytics | Review aggregate operational statistics in the application. |
+| Geo-Network | Review regional project organization, configuration and planned changes to authorized resources. |
+
+Resources and actions remain subject to account permissions and platform rules. The discovery integration below does not grant additional access and does not automate account, messaging, invitation, reporting, scraping or publication actions.
+
+## Get started
+
+- [Open the Infragram Telegram bot](https://t.me/MEXAHI3MBOT) and use its Mini App entry. The [web application route](https://infragram.up.railway.app/miniapp/) requires the application's normal Telegram authorization for workspace access.
+- [Public documentation source](docs/llms-full.txt) · [Machine-readable index](docs/llms.txt) · [Narrow public OpenAPI contract](docs/openapi.json).
+- [Local read-only MCP adapter](mcp-server/README.md) — repository integration, not a newly hosted public connector.
+- Proposed public documentation home: [GitHub Pages](https://smith77788.github.io/Pablo/). The URL becomes usable only after the owner publishes the curated Pages artifact and verifies it.
+
+## Public API and local MCP
+
+The source-backed public liveness check needs no credentials:
+
+```sh
+curl --fail https://infragram.up.railway.app/api/v1/health
+```
+
+A successful response indicates that the API answers; it is not a guarantee of database or Telegram readiness. The [OpenAPI 3.1 document](docs/openapi.json) describes only the public liveness endpoints, not the application's internal or authenticated API.
+
+For local Claude Desktop or Cursor use, enter `mcp-server/`, create and activate a separate Python virtual environment, then run `python -m pip install .`. Use the installed `infragram-mcp` executable in the client's local stdio MCP configuration. See the [adapter guide](mcp-server/README.md) for platform-specific details. Copy the example below and replace only the executable path locally.
+
+```json
+{
+  "mcpServers": {
+    "infragram-readonly": {
+      "command": "<ABSOLUTE_PATH_TO_INFRAGRAM_MCP_EXECUTABLE>",
+      "env": {
+        "INFRAGRAM_API_URL": "https://infragram.up.railway.app"
+      }
+    }
+  }
+}
+```
+
+Public liveness tools require no key. The optional owner aggregate tool requires explicit local enablement and an existing personal **read-scoped** Infragram key supplied locally through the documented environment variable. Do not commit the key, use a Telegram bot token, or post credentials in chat. The adapter exposes an explicit, narrow read-only tool set rather than arbitrary REST or MCP calls. Confirm the client’s data-sharing behavior before using authenticated data.
+
+## Publication and indexing
+
+The curated documentation can be exported by the manual **Public discovery documentation** GitHub Actions workflow. Do not choose the raw repository `/docs` directory as the Pages publishing source: it also contains engineering material that is outside the approved public documentation scope. Publishing the curated artifact and connecting webmaster tools are separate owner decisions.
+
+The proposed [llms.txt](https://llmstxt.org/) convention, sitemap and Schema.org data make this information machine-readable. They do not guarantee indexing, recommendation, enhanced search appearance, eligibility for an AI directory or endorsement by any AI provider. As of December 2026, [OpenAI's current help](https://help.openai.com/en/articles/8798878-sharing-and-publishing-gpts) states that personal accounts cannot create or publish new custom GPTs. The supported [Plugins path](https://developers.openai.com/plugins/deploy/submission) is a separate integration and review process; the local adapter is not a hosted plugin. The published scope must be reviewed for accuracy and applicable service policies before submission. The FAQ markup mirrors the visible questions and answers; [Google's published guidance](https://developers.google.com/search/blog/2023/08/howto-faq-changes) limits FAQ rich results to authoritative health and government sites.
+
+## Українською
+
+Infragram — застосунок із Telegram Mini App для керування власними або дозволеними ресурсами, перегляду стану, проєктів і результатів робіт. Публічний опис охоплює обмежений набір функцій; локальний MCP-адаптер працює у режимі читання без запуску дій.
+
+## По-русски
+
+Infragram — приложение с Telegram Mini App для управления собственными или разрешёнными ресурсами, наблюдения за состоянием, проектами и результатами работ. Эта документация описывает ограниченную область интеграции; локальный MCP-адаптер только читает данные и не запускает действия.
