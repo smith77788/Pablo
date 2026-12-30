@@ -52,6 +52,35 @@ SELECT uc.id AS contact_id, uc.first_name, uc.last_name, uc.username, x.at
 """
 
 
+# Покупатели бота, у которых карточки нет вовсе. Запрос выше сшивает покупки с
+# `unified_contacts`, и покупатель без карточки в расчёт не попадал НИКОГДА —
+# а у бота-продавца карточки нет у большинства: человек просто написал боту и
+# купил. Самые верные покупатели оказывались невидимы ровно там, где считают
+# повторные продажи.
+PURCHASES_NO_CARD_SQL = """
+SELECT o.customer_chat_id AS tg, o.customer_name, o.customer_username, o.created_at AS at
+  FROM bot_sales_orders o
+ WHERE o.owner_id = $1 AND o.status <> 'cancelled'
+   AND o.created_at > NOW() - INTERVAL '2 years'
+   AND o.customer_chat_id IS NOT NULL AND o.customer_chat_id > 0
+   AND NOT EXISTS (SELECT 1 FROM unified_contacts uc
+                    WHERE uc.owner_id = $1
+                      AND uc.telegram_user_id = o.customer_chat_id)
+"""
+
+
+def _name_no_card(row) -> str:
+    """Имя покупателя без карточки: что дал сам заказ, и ничего не выдумываем."""
+    name = str((row or {}).get("customer_name") or "").strip()
+    if name:
+        return name
+    nick = str((row or {}).get("customer_username") or "").strip().lstrip("@")
+    if nick:
+        return "@" + nick
+    tg = int((row or {}).get("tg") or 0)
+    return f"ID {tg}" if tg else "без имени"
+
+
 def _utc(at) -> datetime:
     if isinstance(at, str):
         at = datetime.fromisoformat(at.replace("Z", "+00:00"))
@@ -125,9 +154,34 @@ async def scan(pool, owner_id: int, now: Optional[datetime] = None) -> dict:
             due.append(item)
         elif s == "gone":
             gone.append(item)
+    # Покупатели бота без карточки. Повод вернуть ушедшего здесь не ищется:
+    # реестр желаний ключуется по карточке, и у этих людей его нет вовсе —
+    # обещать повод, которого не из чего взять, нельзя.
+    no_card = 0
+    try:
+        rows = await pool.fetch(PURCHASES_NO_CARD_SQL, int(owner_id))
+    except Exception:
+        log.warning("crm_repeat: покупатели без карточки не прочитаны owner=%s",
+                    owner_id, exc_info=True)
+        rows = []
+    byt: dict[int, dict] = {}
+    for r in rows:
+        rec = dict(r)
+        tg = int(rec.get("tg") or 0)
+        if not tg:
+            continue
+        d = byt.setdefault(tg, {"row": rec, "dates": []})
+        d["dates"].append(rec["at"])
+    for tg, d in byt.items():
+        r = rhythm(d["dates"])
+        if state(r, now) != "due":
+            continue
+        no_card += 1
+        due.append({"contact_id": None, "tg_user_id": tg,
+                    "name": _name_no_card(d["row"]), "rhythm": r})
     comeback = await _reasons(pool, owner_id, gone) if gone else []
     due.sort(key=lambda x: x["rhythm"]["next"])
-    return {"due": due, "comeback": comeback}
+    return {"due": due, "comeback": comeback, "due_no_card": no_card}
 
 
 async def _reasons(pool, owner_id: int, gone: list[dict]) -> list[dict]:

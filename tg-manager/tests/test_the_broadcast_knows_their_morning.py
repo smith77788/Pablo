@@ -86,12 +86,19 @@ def test_владельцу_сказано_про_тех_чьё_время_не�
     assert "_bsel.addEventListener('change', () => updateBcastTime())" in js
 
 
-def test_счётчик_запросов_не_лежит_на_самой_функции():
-    """`updateBcastTime._t` — ссылка-значение, и нарезка держала бы функцию
-    в странице первого открытия: семьсот байт за место хранения числа."""
+def test_счётчик_запросов_не_лежит_ни_на_функции_ни_в_модуле():
+    """Номер запроса живёт НА ЭЛЕМЕНТЕ.
+
+    `updateBcastTime._t` держал бы функцию в странице первого открытия:
+    семьсот байт за место хранения числа. Переменная модуля (`let _BCAST_TIME_N`)
+    не подошла тоже: исполняемый при загрузке код в модуле экранов запрещён,
+    иначе порядок подключения снова станет важен
+    (tests/test_miniapp_app_modules_load_order).
+    """
     js = (ROOT / "mini_app" / "screens" / "app_channels.js").read_text("utf-8")
     code = "\n".join(ln for ln in js.split("\n") if not ln.strip().startswith("//"))
     assert "updateBcastTime._t" not in code
-    assert "let _BCAST_TIME_N = 0;" in js
+    assert "_BCAST_TIME_N" not in code
+    assert "note.dataset.seq = token;" in code
     # Устаревший ответ по-прежнему отбрасывается: бота могли сменить.
-    assert "token !== _BCAST_TIME_N" in js
+    assert "token !== note.dataset.seq" in code
