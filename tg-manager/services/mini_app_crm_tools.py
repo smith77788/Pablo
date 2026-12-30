@@ -7,8 +7,9 @@
 (bot/handlers/crm_plan.py), — без своей логики подсчёта.
 
 GET  /api/miniapp/crm/tools                 — состояние: переключатели, сайт, месяцы книги
-POST /api/miniapp/crm/tools/toggle          — {key: weekly|mentor|unhappy|book, on: bool}
+POST /api/miniapp/crm/tools/toggle          — {key: weekly|mentor|unhappy|book|plan, on: bool}
 GET  /api/miniapp/crm/tools/weekly          — недельная сводка сейчас (текст)
+GET  /api/miniapp/crm/tools/plan            — утренний план на сегодня (текст)
 GET  /api/miniapp/crm/tools/passport        — паспорт бизнеса (текст)
 GET  /api/miniapp/crm/tools/qr              — QR для кассы: [{username, url, png (data URL)}]
 POST /api/miniapp/crm/tools/site            — {published: bool}; превью и адрес
@@ -31,7 +32,7 @@ from typing import Optional
 
 from aiohttp import web
 
-TOGGLES = ("weekly", "mentor", "unhappy", "book")
+TOGGLES = ("weekly", "mentor", "unhappy", "book", "plan")
 _TAG = re.compile(r"<[^>]+>")
 _MONTH = re.compile(r"^(\d{4})-(\d{2})$")
 
@@ -102,10 +103,12 @@ def _file(data: bytes, filename: str, content_type: str) -> web.Response:
 async def _toggles(pool, uid: int) -> dict:
     row = await pool.fetchrow(
         "SELECT COALESCE(cs.unhappy_alert, TRUE) AS unhappy, COALESCE(cs.sales_book, TRUE) AS book, "
-        "       COALESCE(wd.enabled, TRUE) AS weekly, COALESCE(wd.mentor, TRUE) AS mentor "
+        "       COALESCE(wd.enabled, TRUE) AS weekly, COALESCE(wd.mentor, TRUE) AS mentor, "
+        "       COALESCE(mp.enabled, TRUE) AS plan "
         "  FROM (SELECT $1::bigint AS owner_id) o "
         "  LEFT JOIN crm_settings cs ON cs.owner_id = o.owner_id "
-        "  LEFT JOIN crm_weekly_digests wd ON wd.owner_id = o.owner_id", int(uid))
+        "  LEFT JOIN crm_weekly_digests wd ON wd.owner_id = o.owner_id "
+        "  LEFT JOIN crm_morning_plans mp ON mp.owner_id = o.owner_id", int(uid))
     return {k: bool(row[k]) if row else True for k in TOGGLES}
 
 
@@ -154,6 +157,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if key == "weekly":
                 from services.crm_weekly import set_enabled
                 await set_enabled(pool, uid, on)
+            elif key == "plan":
+                from services.crm_morning_plan import set_enabled
+                await set_enabled(pool, uid, on)
             elif key == "mentor":
                 from services.crm_mentor import set_enabled
                 await set_enabled(pool, uid, on)
@@ -180,6 +186,31 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("crm_tools weekly uid=%s", uid)
             return _owner_reason.response(exc)
+
+    async def plan(request: web.Request) -> web.Response:
+        """План на сегодня — тот же, что бот присылает в 9 утра.
+
+        РАЗРЫВ. План приходил сообщением в окно 9:00–11:59 и позже не
+        досылался: открыл мини-апп днём — и узнать, что горит сегодня, негде,
+        а выключенный когда-то план включался только кнопкой в том самом
+        сообщении. Считает тот же services/crm_morning_plan: своего подсчёта
+        тут нет, и клиентам отсюда не уходит ничего.
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_morning_plan as _mp
+            data = await _mp.gather(pool, uid)
+            text = _mp.plan_text(data)
+        except Exception as exc:
+            log.exception("crm_tools plan uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать план на сегодня.")
+        # Пустой план бот не присылает вовсе — и выдумывать дела мы не будем.
+        return _json_resp({"text": plain(text) or
+                           "На сегодня в CRM ничего не горит: ни просроченных "
+                           "обещаний, ни остывающих сделок."})
 
     async def passport(request: web.Request) -> web.Response:
         uid, bad = _uid(request)
@@ -344,6 +375,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/crm/tools", tools)
     app.router.add_post("/api/miniapp/crm/tools/toggle", toggle)
     app.router.add_get("/api/miniapp/crm/tools/weekly", weekly)
+    app.router.add_get("/api/miniapp/crm/tools/plan", plan)
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)
     app.router.add_post("/api/miniapp/crm/tools/site", site)

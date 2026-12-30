@@ -5,7 +5,7 @@
 // данные, в разметку только через esc().
 
 const TOGGLES = [['weekly', 'Недельная сводка в понедельник'], ['mentor', 'Совет ИИ на неделю в сводке'], ['book', 'Книга продаж в начале месяца'],
-  ['unhappy', 'Сигнал о недовольном клиенте']];
+  ['unhappy', 'Сигнал о недовольном клиенте'], ['plan', 'План на сегодня в 9 утра']];
 const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август',
   'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
 
@@ -52,6 +52,12 @@ async function showText(title, path, then) {
 
 async function weekly() {
   await showText('📈 Сводка недели', '/api/miniapp/crm/tools/weekly');
+}
+
+// План на сегодня. Бот присылает его в окно 9:00–11:59 и позже не досылает:
+// открыл мини-апп днём — и узнать, что горит, было негде.
+async function todayPlan() {
+  await showText('🌅 План на сегодня', '/api/miniapp/crm/tools/plan');
 }
 
 async function passport() {
@@ -147,7 +153,7 @@ export async function openCrmTools() {
   const d = await load('/api/miniapp/crm/tools');
   if (!d) return;
   const s = sheet('🧰 Сводка, файлы, QR и сайт');
-  const items = [['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
+  const items = [['plan', '🌅 План на сегодня'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
     ['passport', '📊 Паспорт бизнеса за год'], ['export', '🗂 Все данные CRM (архив)'],
     ['qr', '🧾 QR для кассы'], ['site', '🌐 Сайт из CRM'], ['toggles', '🔔 Что присылать в бот']];
   s.body.innerHTML = items.map(([k, l]) => '<button type="button" class="btn btn-s _cti" data-k="' + k
@@ -155,6 +161,7 @@ export async function openCrmTools() {
   s.body.querySelectorAll('._cti').forEach(b => {
     b.onclick = () => {
       const k = b.dataset.k;
+      if (k === 'plan') return todayPlan();
       if (k === 'weekly') return weekly();
       if (k === 'book') return book(d.months);
       if (k === 'passport') return passport();

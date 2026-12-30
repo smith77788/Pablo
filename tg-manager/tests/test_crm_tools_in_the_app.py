@@ -294,7 +294,7 @@ def test_the_module_reaches_every_route():
     js = (APP / "crm_tools.js").read_text(encoding="utf-8")
     assert "export async function openCrmTools()" in js
     assert "api('/api/miniapp/crm/tools/zero', {method: 'POST', body: fd" in js
-    for tail in ("", "/weekly", "/passport", "/passport.csv", "/qr", "/site", "/toggle", "/export.zip",
+    for tail in ("", "/weekly", "/plan", "/passport", "/passport.csv", "/qr", "/site", "/toggle", "/export.zip",
                  "/book.csv?month="):
         assert "'/api/miniapp/crm/tools" + tail + "'" in js, tail
     assert "['mentor', 'Совет ИИ на неделю в сводке']" in js
@@ -311,13 +311,16 @@ def test_toggles_read_back_what_the_switches_wrote():
     async def go():
         import asyncpg
 
-        from services import crm_aftercare, crm_sales_book, crm_weekly
+        from services import (crm_aftercare, crm_morning_plan, crm_sales_book,
+                              crm_weekly)
         pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
         try:
             await pool.execute("DELETE FROM crm_settings WHERE owner_id = $1", UID)
             await pool.execute("DELETE FROM crm_weekly_digests WHERE owner_id = $1", UID)
+            await pool.execute("DELETE FROM crm_morning_plans WHERE owner_id = $1", UID)
             # Новый владелец: всё включено, как у бота по умолчанию.
-            on = {"weekly": True, "mentor": True, "unhappy": True, "book": True}
+            on = {"weekly": True, "mentor": True, "unhappy": True, "book": True,
+                  "plan": True}
             assert await T._toggles(pool, UID) == on
             await crm_weekly.set_enabled(pool, UID, False)
             await crm_sales_book.set_enabled(pool, UID, False)
@@ -330,8 +333,15 @@ def test_toggles_read_back_what_the_switches_wrote():
             await crm_mentor.set_enabled(pool, UID, False)
             assert await T._toggles(pool, UID) == {**on, "mentor": False, "unhappy": False, "book": False}
             assert await crm_mentor.enabled(pool, UID) is False
+            # «План на сегодня» — тот же выключатель, что кнопка под утренним
+            # сообщением (services/crm_morning_plan).
+            await crm_morning_plan.set_enabled(pool, UID, False)
+            assert await T._toggles(pool, UID) == {
+                **on, "mentor": False, "unhappy": False, "book": False,
+                "plan": False}
         finally:
             await pool.execute("DELETE FROM crm_settings WHERE owner_id = $1", UID)
             await pool.execute("DELETE FROM crm_weekly_digests WHERE owner_id = $1", UID)
+            await pool.execute("DELETE FROM crm_morning_plans WHERE owner_id = $1", UID)
             await pool.close()
     asyncio.run(go())
