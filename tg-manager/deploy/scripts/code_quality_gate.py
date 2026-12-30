@@ -1,6 +1,6 @@
 """Архитектурные барьеры: заморозка монолитов и чистота нового кода.
 
-Три проверки, каждая падает с ненулевым кодом выхода.
+Четыре проверки, каждая падает с ненулевым кодом выхода.
 
 1. МОНОЛИТЫ НЕ РАСТУТ. `database/db.py` и каждый файл `bot/handlers/**.py`
    больше 25 КБ записаны в `deploy/monolith_sizes.json` со своим размером в
@@ -21,6 +21,9 @@
 3. БЮДЖЕТ MINI APP — конфигурационные потолки total и index_html нельзя
    повышать. Существующий перерасход остаётся долгом; отдельная проверка
    фактически передаваемых байтов обязательна.
+
+4. ИМЕНОВАННЫЕ INLINE-ФУНКЦИИ — новые объявления уровня script уходят
+   в отдельные модули; проверяется сам index.html против Git-базы.
 
 Запуск:
     python deploy/scripts/code_quality_gate.py --base origin/<ветка>   # CI, pre-push
@@ -398,6 +401,22 @@ def check_miniapp_budget_ratchet(bases: list[str | None], staged: bool) -> list[
     return found
 
 
+def check_miniapp_inline_ratchet(bases: list[str | None], staged: bool) -> list[Violation]:
+    # The CLI starts from deploy/scripts; the helper imports the existing
+    # service lexer by its real project path, never from the compared checkout.
+    source_root = str(Path(__file__).resolve().parents[2])
+    if source_root not in sys.path:
+        sys.path.insert(0, source_root)
+    from deploy.scripts.miniapp_inline_guard import INDEX, inline_growth
+
+    refs = [base or "HEAD" for base in bases]
+    try:
+        growth = inline_growth(PROJECT, _git, refs, staged)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return [Violation(INDEX, 0, "inline JS не разобран", str(exc))]
+    return [Violation(INDEX, 0, "новая inline-функция", text) for text in growth]
+
+
 def run(base: str | list[str] | None, staged: bool, sizes_only: bool) -> list[Violation]:
     found = check_sizes(tracked_sizes(PROJECT), load_baseline())
     if sizes_only:
@@ -405,6 +424,7 @@ def run(base: str | list[str] | None, staged: bool, sizes_only: bool) -> list[Vi
     bases: list[str | None] = list(base) if isinstance(base, list) and base else [
         base if isinstance(base, str) else None]
     found.extend(check_miniapp_budget_ratchet(bases, staged))
+    found.extend(check_miniapp_inline_ratchet(bases, staged))
     for rel, added in sorted(added_lines_against(bases, staged).items()):
         if rel.endswith(".py"):
             found.extend(check_new_code(rel, _read_new_side(rel, staged), added))
@@ -437,9 +457,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"QUALITY GATE: нарушений {len(found)}", file=sys.stderr)
         return 1
     if args.sizes_only:
-        print("OK: размеры монолитов; без базы изменение потолков Mini App не проверено")
+        print("OK: размеры монолитов; без базы потолки и inline-объявления Mini App не проверены")
     else:
-        print("OK: монолиты и потолки Mini App не выросли, в новом коде нет TODO, pass-заглушек и os.getenv")
+        print("OK: монолиты, потолки и inline-объявления Mini App не выросли, в новом коде нет TODO, pass-заглушек и os.getenv")
     return 0
 
 

@@ -425,3 +425,158 @@ def test_new_budget_cannot_have_index_larger_than_total(tmp_path, monkeypatch):
     _git_repo(tmp_path)
     _mini_budget(tmp_path, total=1281024, index=2**31)
     assert "бюджет Mini App некорректен" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+
+
+def _mini_html(tmp_path, body, attributes=""):
+    app = tmp_path / "mini_app"
+    app.mkdir(exist_ok=True)
+    path = app / "index.html"
+    path.write_text(f"<script{attributes}>{body}</script>", encoding="utf-8")
+    return path
+
+
+def test_inline_source_cannot_regrow_after_allowlist_edit(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_html(tmp_path, "function original(){}")
+    # Simulate an obsolete allowlist (or one edited in the same change).
+    allowed = tmp_path / "deploy" / "miniapp_inline_functions.json"
+    allowed.write_text('["original", "removed"]', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    assert _push_violations(monkeypatch, tmp_path, ["deploy"]) == []
+    _mini_html(tmp_path, "function original(){return 1} function removed(){}")
+    assert _rules(_push_violations(monkeypatch, tmp_path, ["deploy"])) == ["новая inline-функция"]
+    allowed.write_text('["original", "removed", "another"]', encoding="utf-8")
+    _mini_html(tmp_path, "function original(){} function removed(){} function another(){}")
+    assert _rules(_push_violations(monkeypatch, tmp_path, ["deploy"])).count("новая inline-функция") == 2
+
+
+def test_inline_body_update_removal_and_external_module_are_allowed(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_html(tmp_path, "function first(){} function second(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    _mini_html(tmp_path, "function first(){return 2}")
+    (tmp_path / "mini_app" / "new_screen.js").write_text("function second(){} function added(){}",
+                                                       encoding="utf-8")
+    p = tmp_path / "mini_app" / "index.html"
+    p.write_text(p.read_text(encoding="utf-8") + '<script src="new_screen.js"></script>',
+                 encoding="utf-8")
+    assert _push_violations(monkeypatch, tmp_path, ["deploy"]) == []
+
+
+def test_inline_staged_source_not_worktree_is_compared(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_html(tmp_path, "function original(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    monkeypatch.setattr(gate, "PROJECT", tmp_path)
+    monkeypatch.setattr(gate, "BASELINE", tmp_path / "deploy" / "monolith_sizes.json")
+    _mini_html(tmp_path, "function original(){} async function added(){}", ' type="text/javascript"')
+    git("add", str(p))
+    _mini_html(tmp_path, "function original(){}")  # must not hide the staged addition
+    assert _rules(gate.run(None, staged=True, sizes_only=False)) == ["новая inline-функция"]
+    git("add", str(p))
+    _mini_html(tmp_path, "function original(){} function changedOnlyInWorktree(){}")
+    assert gate.run(None, staged=True, sizes_only=False) == []
+
+
+def test_inline_parser_failure_is_not_a_pass(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_html(tmp_path, "function original(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    for invalid in (
+        "<script>function original(){</script>",
+        "<script>const broken = 'unterminated</script>",
+        "<script>function original(){}",
+        "<script type='module'>export function added(){}</script>",
+    ):
+        p.write_text(invalid, encoding="utf-8")
+        assert _rules(_push_violations(monkeypatch, tmp_path, ["deploy"])) == ["inline JS не разобран"]
+
+
+def test_inherited_inline_source_does_not_blame_new_canonical_debt(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_html(tmp_path, "function original(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    git("checkout", "-qb", "feature")
+    (tmp_path / "mini_app" / "new_screen.js").write_text("function own(){}", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "own module")
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "deploy")
+    _mini_html(tmp_path, "function original(){} function inherited(){}")
+    git("commit", "-qam", "upstream legacy debt")
+    git("checkout", "-q", "feature")
+    git("merge", "-q", "--no-edit", "deploy")
+    assert _push_violations(monkeypatch, tmp_path, [before, "deploy"]) == []
+    _mini_html(tmp_path, "function original(){} function inherited(){} function another(){}")
+    assert _rules(_push_violations(monkeypatch, tmp_path, [before, "deploy"])) == ["новая inline-функция"]
+
+
+def test_inline_source_cannot_restore_own_previous_removal(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_html(tmp_path, "function original(){} function moved(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    git("checkout", "-qb", "feature")
+    _mini_html(tmp_path, "function original(){}")
+    git("commit", "-qam", "move to module")
+    before = git("rev-parse", "HEAD")
+    _mini_html(tmp_path, "function original(){} function moved(){}")
+    git("commit", "-qam", "restore old inline")
+    found = _push_violations(monkeypatch, tmp_path, [before, "deploy"])
+    assert _rules(found) == ["новая inline-функция"]
+
+
+def test_old_inline_source_cannot_restore_canonical_removal(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_html(tmp_path, "function original(){} function moved(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    git("checkout", "-qb", "feature")
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "deploy")
+    _mini_html(tmp_path, "function original(){}")
+    git("commit", "-qam", "canonical move")
+    git("checkout", "-q", "feature")
+    found = _push_violations(monkeypatch, tmp_path, [before, "deploy"])
+    assert _rules(found) == ["новая inline-функция"]
+
+
+def test_inherited_duplicate_may_be_reduced_without_restoring_removed_name(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    _mini_html(tmp_path, "function original(){}")
+    git("add", "-A")
+    git("commit", "-qm", "existing source")
+    git("checkout", "-qb", "feature")
+    (tmp_path / "mini_app" / "new_screen.js").write_text("function own(){}", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "own module")
+    before = git("rev-parse", "HEAD")
+    git("checkout", "-q", "deploy")
+    _mini_html(tmp_path, "function original(){} function inherited(){} function inherited(){}")
+    git("commit", "-qam", "existing canonical duplicate")
+    git("checkout", "-q", "feature")
+    git("merge", "-q", "--no-edit", "deploy")
+    _mini_html(tmp_path, "function original(){} function inherited(){}")
+    assert _push_violations(monkeypatch, tmp_path, [before, "deploy"]) == []
+
+
+def test_inline_staged_git_subdirectory_uses_real_index(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    project = tmp_path / "tg-manager"
+    (project / "deploy").mkdir(parents=True)
+    p = _mini_html(project, "function original(){}")
+    baseline = project / "deploy" / "monolith_sizes.json"
+    baseline.write_text('{"sizes": {}}', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "existing nested source")
+    monkeypatch.setattr(gate, "PROJECT", project)
+    monkeypatch.setattr(gate, "BASELINE", baseline)
+    _mini_html(project, "function original(){} function extra(){}")
+    git("add", str(p))
+    _mini_html(project, "function original(){}")
+    assert _rules(gate.run(None, staged=True, sizes_only=False)) == ["новая inline-функция"]
