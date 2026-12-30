@@ -10540,6 +10540,7 @@
    ],
    "api": [
     "/api/miniapp/admin/ai",
+    "/api/miniapp/ai/autopilot",
     "/api/miniapp/bot",
     "/api/miniapp/mirror",
     "/api/miniapp/money_settings",

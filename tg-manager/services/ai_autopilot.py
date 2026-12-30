@@ -31,6 +31,19 @@ async def is_enabled(pool, owner_id: int) -> bool:
         return False
 
 
+async def state(pool, owner_id: int) -> bool:
+    """То же состояние, но БЕЗ закрытого фейла: сбой чтения поднимается наверх.
+
+    `is_enabled` обязан фейлиться закрыто — он решает, переспрашивать ли перед
+    действием. А экрану владельца нужно другое: показать «выключено» вместо
+    «не смогли прочитать» — значит соврать про настройку, которой владелец
+    управляет. Поэтому для показа и тумблера читаем через эту функцию, а
+    вызывающий переводит сбой в честную ошибку."""
+    val = await pool.fetchval(
+        "SELECT ai_autopilot FROM platform_users WHERE user_id=$1", int(owner_id))
+    return bool(val)
+
+
 async def set_enabled(pool, owner_id: int, on: bool) -> bool:
     """Включить/выключить автопилот. Возвращает фактическое состояние.
 

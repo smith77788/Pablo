@@ -4978,6 +4978,52 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("ai_status uid=%d", uid)
             return _owner_reason.response(exc)
 
+    async def ai_autopilot_get(request: web.Request) -> web.Response:
+        """Состояние автопилота ассистента для владельца.
+
+        Тумблер жил ТОЛЬКО в чате бота (bot/handlers/ai_assistant.py), поэтому в
+        мини-аппе — главном интерфейсе — нельзя было ни увидеть, выполняет ли
+        ассистент действия без переспроса, ни выключить это. Читаем через
+        ai_autopilot.state: она НЕ глушит сбой, поэтому экран получает честную
+        ошибку вместо «выключено», которое владелец принял бы за факт."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            from services import ai_autopilot as _ap
+            return _json_resp({"on": bool(await _ap.state(pool, int(uid))), "known": True})
+        except Exception as exc:
+            log.warning("ai_autopilot_get uid=%d: %s", uid, exc, exc_info=True)
+            return _owner_reason.response(exc)
+
+    async def ai_autopilot_set(request: web.Request) -> web.Response:
+        """Включить/выключить автопилот ассистента. body: {on: bool}.
+
+        Возвращаем ФАКТИЧЕСКОЕ состояние из services.ai_autopilot.set_enabled:
+        при сбое записи оно перечитывается из базы, поэтому тумблер в мини-аппе
+        не покажет включение, которого не произошло."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        want = body.get("on")
+        if not isinstance(want, bool):
+            return _err("Укажите on: true или false", 400)
+        try:
+            from services import ai_autopilot as _ap
+            now_on = await _ap.set_enabled(pool, int(uid), want)
+            if bool(now_on) != want:
+                return _err(
+                    "Не удалось сохранить: автопилот остался "
+                    + ("включённым" if now_on else "выключенным"), 503)
+            return _json_resp({"on": bool(now_on), "known": True})
+        except Exception as exc:
+            log.exception("ai_autopilot_set uid=%d on=%s", uid, want)
+            return _owner_reason.response(exc)
+
     async def ai_test(request: web.Request) -> web.Response:
         """Live-проверка AI провайдеров для владельца (реюз ping_providers).
         Показывает, отвечает ли каждый провайдер и за сколько мс."""
@@ -12280,6 +12326,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # SEO
     app.router.add_get("/api/miniapp/ai/status", ai_status)
     app.router.add_post("/api/miniapp/ai/test", ai_test)
+    app.router.add_get("/api/miniapp/ai/autopilot", ai_autopilot_get)
+    app.router.add_post("/api/miniapp/ai/autopilot", ai_autopilot_set)
     # Bot Factory
     app.router.add_get("/api/miniapp/bot_factory", bot_factory_status)
     # Persona Hub

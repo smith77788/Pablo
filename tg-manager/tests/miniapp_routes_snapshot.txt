@@ -136,6 +136,7 @@ GET /api/miniapp/admin/user/{user_id}
 GET /api/miniapp/admin/user/{user_id}/assets
 GET /api/miniapp/admin/users
 GET /api/miniapp/agent-bridge/config
+GET /api/miniapp/ai/autopilot
 GET /api/miniapp/ai/forecast
 GET /api/miniapp/ai/status
 GET /api/miniapp/ai_comments/footprint
@@ -754,6 +755,7 @@ HEAD /api/miniapp/admin/user/{user_id}
 HEAD /api/miniapp/admin/user/{user_id}/assets
 HEAD /api/miniapp/admin/users
 HEAD /api/miniapp/agent-bridge/config
+HEAD /api/miniapp/ai/autopilot
 HEAD /api/miniapp/ai/forecast
 HEAD /api/miniapp/ai/status
 HEAD /api/miniapp/ai_comments/footprint
@@ -1395,6 +1397,7 @@ POST /api/miniapp/admin/user/{user_id}/ban
 POST /api/miniapp/admin/user/{user_id}/grant
 POST /api/miniapp/admin/user/{user_id}/revoke
 POST /api/miniapp/admin/user/{user_id}/unban
+POST /api/miniapp/ai/autopilot
 POST /api/miniapp/ai/forecast/tag
 POST /api/miniapp/ai/segment-from-text
 POST /api/miniapp/ai/test
