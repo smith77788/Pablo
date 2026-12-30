@@ -470,6 +470,7 @@ function _spRenderForm(persona, products) {
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spPrice(0)">📋 Прайс списком</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spShelf()">📷 Прайс по фото полки</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spEvening()">🌙 Вечерняя распродажа</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spCopy(0)">📑 Копия точки</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spNetwork(_spCurrent)">🌐 Сеть магазинов</button></div>';
   }
@@ -2415,6 +2416,94 @@ function spQualityHtml(d) {
       + (r.fix ? '<div class="row-val">' + esc(r.fix) + '</div>' : '')
       + '</div></div>').join('');
 }
+// ── Вечерняя распродажа остатков (services/evening_sale.py, №13) ─────────────
+// В боте она включалась одной кнопкой: час начала не спрашивали (всегда 19:00
+// по UTC), а ушло ли хоть одно предложение, владелец не узнавал нигде. Цену
+// назначает он сам: потолок скидки живёт в настройках магазина, и пока он
+// нулевой, экран говорит это прямо, а не делает вид, что всё работает.
+async function spEvening(act) {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) { toast('Сначала сохраните менеджера'); return; }
+  if (!act) {
+    _spScreen('s-evening', '🌙 Вечерняя распродажа', () => spEvening('re'));
+    push('s-evening');
+  }
+  const body = document.getElementById('s-evening-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/evening/' + pid);
+    window._spEvening = d;
+    body.innerHTML = spEveningHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spEvening(\'re\')');
+  }
+}
+
+async function spEveningSave(enabled, hour) {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) return;
+  const body = document.getElementById('s-evening-body');
+  if (body) body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/evening/' + pid,
+      {method: 'POST', body: JSON.stringify({enabled: !!enabled, from_hour: hour})});
+    window._spEvening = d;
+    if (body) body.innerHTML = spEveningHtml(d);
+    toast(enabled ? '🌙 Распродажа включена' : 'Распродажа выключена');
+  } catch (e) {
+    if (body) body.innerHTML = errHtml(errRu(e, 'Не сохранилось'), 'spEvening(\'re\')');
+  }
+}
+
+async function spEveningHour() {
+  const d = window._spEvening || {};
+  const picked = await askPrompt('С какого часа начинать (0–' + num(d.last_hour || 23) + ', по UTC)',
+    {type: 'number', value: String(d.from_hour != null ? d.from_hour : 19)});
+  if (picked === null) return;
+  const hour = parseInt(picked, 10);
+  if (!(hour >= 0 && hour <= (d.last_hour || 23))) {
+    toast('Час — число от 0 до ' + num(d.last_hour || 23));
+    return;
+  }
+  spEveningSave(!!d.enabled, hour);
+}
+
+function spEveningHtml(d) {
+  const st = (d && d.stats) || {};
+  const on = !!(d && d.enabled);
+  let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">'
+    + esc((d && d.rule) || '') + '</div>';
+  if (d && d.note) {
+    h += '<div class="row"><div class="row-ico">⚠️</div><div class="row-body">'
+      + '<div class="row-val">' + esc(d.note) + '</div></div></div>';
+  }
+  h += '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Потолок скидки</div>'
+    + '<div class="row-val">' + num(d.cap_percent || 0) + '% — ваш, из настроек магазина. '
+    + 'Скидка растёт к ночи от ' + num(d.min_percent || 5) + '%, но выше потолка не поднимется.'
+    + '</div></div></div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Начало</div>'
+    + '<div class="row-val">' + num(d.from_hour != null ? d.from_hour : 19) + ':00 по UTC'
+    + (d.zone ? ' — это ' + num(d.from_hour_local) + ':00 у вас (' + esc(d.zone) + ')' : '')
+    + '</div></div></div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Остатки в наличии</div>'
+    + '<div class="row-val">' + num(d.leftovers || 0) + '</div></div></div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Что ушло за ' + num(st.days || 7) + ' дней</div>'
+    + '<div class="row-val">предложений: ' + num(st.offers || 0)
+    + ' · людей: ' + num(st.people || 0) + ' · сегодня: ' + num(st.today || 0)
+    + (st.best_percent ? ' · наибольшая скидка: ' + num(st.best_percent) + '%' : '')
+    + '</div></div></div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">'
+    + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spEveningHour()">🕗 Сменить час</button>'
+    + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spEveningSave('
+    + (on ? 'false' : 'true') + ', ' + num(d.from_hour != null ? d.from_hour : 19) + ')">'
+    + (on ? '⏸ Выключить' : '▶️ Включить') + '</button></div>';
+  return h;
+}
+
 // ── Мои тайные круги (services/sales_secret.py) ──────────────────────────────
 // Круг запускается строкой «@бот тихо …» в ЧУЖОМ чате: ушли из того чата — и
 // судьба круга терялась. Здесь видно ровно то, что видит сам чат: сколько

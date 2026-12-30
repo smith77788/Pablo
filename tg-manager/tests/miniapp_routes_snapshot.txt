@@ -592,6 +592,7 @@ GET /api/miniapp/sales/ai-usage
 GET /api/miniapp/sales/autopilot
 GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/desk/queue
+GET /api/miniapp/sales/evening/{persona_id}
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/infragram
 GET /api/miniapp/sales/knowledge
@@ -1239,6 +1240,7 @@ HEAD /api/miniapp/sales/ai-usage
 HEAD /api/miniapp/sales/autopilot
 HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/desk/queue
+HEAD /api/miniapp/sales/evening/{persona_id}
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/infragram
 HEAD /api/miniapp/sales/knowledge
@@ -2021,6 +2023,7 @@ POST /api/miniapp/sales/desk/shift
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/reply
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/return
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/take
+POST /api/miniapp/sales/evening/{persona_id}
 POST /api/miniapp/sales/infragram
 POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/market

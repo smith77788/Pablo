@@ -1036,6 +1036,11 @@ def setup_routes(app: web.Application, pool) -> None:
     # «Каталог по фото полки» (services/shelf_catalog): прайс за минуты, №11.
     from services import mini_app_shelf
     mini_app_shelf.setup_routes(app, pool)
+
+    # Вечерняя распродажа остатков (изобретение №13): в боте она включалась
+    # одной кнопкой без часа, а журнал предложений не читал никто.
+    from services import mini_app_evening_sale
+    mini_app_evening_sale.setup_routes(app, pool)
     # «Торговый квартал» (services/trade_quarter): сосед с товаром, №50.
     from services import mini_app_quarter
     mini_app_quarter.setup_routes(app, pool)
