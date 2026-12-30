@@ -891,7 +891,11 @@ async function openInfraHealth(keep) {
     const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
     const alerts = d.alerts||[];
     const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
-    if (!alerts.length) {
+    if (d && d.alerts_error) {
+      // «Оповещений нет» на сбое чтения — это обещание, что всё хорошо.
+      txt('ihAlerts', errHtml('Оповещения не прочитались: ' + d.alerts_error,
+        'openInfraHealth()'));
+    } else if (!alerts.length) {
       txt('ihAlerts', empty('✅','Оповещений нет','Детектор проверяет ошибки, очередь, флуд и доверие аккаунтов каждые пять минут',
         {label:'⚙️ Посмотреть операции', fn:'openOps()'}));
     } else {
@@ -926,14 +930,19 @@ async function openInfraHealth(keep) {
     }
     // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
     // голый getElementById на снятой плитке ронял экран.
-    txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
+    txt('m-ih-val', (d && d.alerts_error) ? 'Состояние неизвестно'
+      : (alerts.length ? `${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}` : 'Всё в норме'));
     // Оценка приходит только с первой страницей: «показать ещё» листает
     // журнал починок и снимок здоровья не трогает — поэтому не затираем.
     if (!keep) {
       const h = (d && d.health) || {};
       const sc = (h.score === null || h.score === undefined) ? null : Number(h.score);
       const btn = '<button class="btn btn-p" style="padding:7px 14px;font-size:var(--fs-md);min-width:0" onclick="ihRecoverNow(this)">🔄 Починить сейчас</button>';
-      if (sc === null || !isFinite(sc)) {
+      if (d && d.health_error) {
+        // «Оценки пока нет» на сбое — это «ещё не считали», а тут не прочли.
+        txt('ihScore', errHtml('Оценка здоровья не прочиталась: ' + d.health_error,
+          'openInfraHealth()'));
+      } else if (sc === null || !isFinite(sc)) {
         txt('ihScore', `<div class="lst"><div class="row"><div class="row-body">
           <div class="row-name">Оценки пока нет</div>
           <div class="row-val" style="white-space:normal">Движок самовосстановления считает её сам раз в пятнадцать минут. Можно не ждать и попросить его пройтись сейчас.</div>
@@ -959,7 +968,12 @@ async function openInfraHealth(keep) {
     const recovery = IH_REC;
     // Итог называет сервер по всей таблице.
     const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
-    if (!recovery.length) {
+    if (d && d.recovery_error) {
+      // Сбой чтения журнала — не пустая история. Раньше экран показывал
+      // «История пока пуста» и в том, и в другом случае.
+      txt('ihRecovery', errHtml('Журнал самопочинок не прочитался: '
+        + d.recovery_error, 'openInfraHealth()'));
+    } else if (!recovery.length) {
       txt('ihRecovery', empty('🔄','История пока пуста','Здесь будут действия восстановления и операции, требующие проверки'));
     } else {
       txt('ihRecovery', recovery.map(r=>`
