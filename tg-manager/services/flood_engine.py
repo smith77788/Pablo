@@ -1077,6 +1077,12 @@ async def record_flood(
                                                 "action": str(action_type)})
     except Exception:
         pass
+    # Темп флота (pacing_engine) учится на ЭТОМ событии, а не на итоге
+    # операции: операция переживает флуды внутри и заканчивается done/partial,
+    # и по одной строке на операцию окно видело только «успехи» — множитель
+    # падал до 0.8, флот ускорялся посреди шторма. Пауза собственного
+    # предохранителя (выше, _own) сюда не доходит: это не ответ Telegram.
+    _feed_fleet_pacing(action_type, flood=True)
     state = get_account_state(account_id)
     now = time.monotonic()
 
@@ -1162,6 +1168,32 @@ async def record_flood(
             log_exc_swallow(log, "record_flood: import")
 
     return actual_wait
+
+
+def pacing_kind(action_type: str) -> str:
+    """Тип действия в словаре, по которому окно темпа СПРАШИВАЮТ.
+
+    `recommended_delay(acc, "join")` читает множитель по "join"; удар пишет
+    флуд как "strike_peer_flood" / "mini_strike_peer_flood" — это тот же
+    удар, иначе по "strike" окно его не увидит."""
+    kind = str(action_type or "default")
+    if kind.endswith("_peer_flood"):
+        kind = kind[: -len("_peer_flood")]
+    if kind.startswith("mini_"):
+        kind = kind[len("mini_"):]
+    return kind or "default"
+
+
+def _feed_fleet_pacing(action_type: str, *, flood: bool) -> None:
+    """Исход одного действия — в общее окно темпа флота. Сбой не мешает
+    действию: это обучение, а не путь исполнения."""
+    try:
+        from services.pacing_engine import get_pacing_engine
+
+        get_pacing_engine().record_result(
+            success=not flood, is_flood=flood, action_type=pacing_kind(action_type))
+    except Exception:
+        log.debug("pacing_engine: исход действия не записан", exc_info=True)
 
 
 def _pace_self_imposed(account_id) -> str | None:
@@ -1350,6 +1382,7 @@ async def apply_post_action_cooldown(
 
 async def record_success(account_id: int, action_type: str = "default") -> None:
     """Record a successful action — gradually reduce risk score and action delay."""
+    _feed_fleet_pacing(action_type, flood=False)
     state = get_account_state(account_id)
     _mark_dirty(account_id)
     # Decay risk score on success

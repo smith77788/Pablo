@@ -70,7 +70,7 @@ function _eoPairsHtml() {
     return '<div style="padding:12px 4px;font-size:var(--fs-md);color:var(--hint)">Заметных пересечений нет: ' +
       'ни одна пара не совпадает на ' + _EO_BIG + '% и больше.</div>';
   }
-  return list.map(_eoPairRow).join('');
+  return list.map((...a) => _eoPairRow(...a)).join('');
 }
 
 // Отчёт текстом — переслать партнёру или вставить в заметку о чистке каналов.
