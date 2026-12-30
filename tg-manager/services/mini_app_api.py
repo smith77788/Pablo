@@ -78,6 +78,7 @@ from services import mini_app_behavior
 from services import mini_app_clusters
 from services import mini_app_second_touch
 from services import mini_app_checkup
+from services import mini_app_restrictions
 from services import mini_app_forgotten
 from services import mini_app_growth
 from services import mini_app_parser
@@ -12438,6 +12439,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_clusters.setup_routes(app, pool)
     mini_app_second_touch.setup_routes(app, pool)
     mini_app_checkup.setup_routes(app, pool)
+    mini_app_restrictions.setup_routes(app, pool)
     mini_app_forgotten.setup_routes(app, pool)
     mini_app_growth.setup_routes(app, pool)
     mini_app_parser.setup_routes(app, pool)

@@ -574,6 +574,8 @@ GET /api/miniapp/resource_activity/options
 GET /api/miniapp/resource_activity/{session_id}/log
 GET /api/miniapp/resource_feed
 GET /api/miniapp/restrictions/dead
+GET /api/miniapp/restrictions/journal
+GET /api/miniapp/restrictions/journal/summary
 GET /api/miniapp/restrictions/problems
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
@@ -1201,6 +1203,8 @@ HEAD /api/miniapp/resource_activity/options
 HEAD /api/miniapp/resource_activity/{session_id}/log
 HEAD /api/miniapp/resource_feed
 HEAD /api/miniapp/restrictions/dead
+HEAD /api/miniapp/restrictions/journal
+HEAD /api/miniapp/restrictions/journal/summary
 HEAD /api/miniapp/restrictions/problems
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
