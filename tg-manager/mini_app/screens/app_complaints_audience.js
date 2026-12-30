@@ -245,6 +245,8 @@ function openStrikeDetail(i) {
     + row('Форма abuse', m.abuse_form_ok ? 'отправлена' : 'нет')
     + (m.duration_s ? row('Длительность', esc(_opDuration(m.duration_s))) : '')
     + (op.why ? '<div style="margin-top:10px;color:var(--orange);white-space:normal">' + esc(op.why) + '</div>' : '')
+    // Куда ушло обращение: подробности писем лежали в базе и не читались.
+    + '<div id="strikeLetters" style="margin-top:10px"></div>'
     + '</div>'
     + (STRIKE_HAS_ACCESS ? '<button class="btn btn-p" data-act="repeat" style="width:100%;margin-top:14px">↺ Повторить по этой цели</button>' : '')
     + '<button class="btn btn-s" data-act="close" style="width:100%;margin-top:8px">Закрыть</button></div>';
@@ -254,6 +256,41 @@ function openStrikeDetail(i) {
   if (rep) rep.onclick = () => { close(); strikeRepeat(op.target, op.reason); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
   document.body.appendChild(bg);
+  strikeLoadLetters(op.target, bg);
+}
+
+// Куда ушло обращение по этой цели (services/strike_engine → strike_reports).
+// Подробности отправки — адреса, успех и ошибка отправителя — лежали в базе и
+// не читались ничем. Формулировки скупые намеренно: отправлено — это не
+// «принято» и тем более не решение модерации.
+async function strikeLoadLetters(target, bg) {
+  if (!target) return;
+  const box = bg.querySelector('#strikeLetters');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/strike/letters?target=' + encodeURIComponent(target));
+  } catch (e) {
+    if (bg.isConnected) box.innerHTML = '<div style="color:var(--hint);white-space:normal">'
+      + esc(errRu(e, 'Подробности отправки не прочитались')) + '</div>';
+    return;
+  }
+  if (!bg.isConnected) return;
+  if (!d.found) {
+    box.innerHTML = '<div style="color:var(--hint);white-space:normal">' + esc(d.note) + '</div>';
+    return;
+  }
+  const rows = (d.letters || []).map(l =>
+    '<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0">'
+    + '<span style="color:var(--hint);overflow-wrap:anywhere">' + esc(l.to || l.label) + '</span>'
+    + '<b style="color:' + (l.ok ? 'var(--green)' : 'var(--orange)') + '">'
+    + (l.ok ? 'отправлено' : esc(l.error || 'не отправлено')) + '</b></div>').join('');
+  box.innerHTML = '<div style="font-weight:600;margin-bottom:4px">Куда ушло обращение</div>'
+    + (rows || '<div style="color:var(--hint)">Письма не отправлялись.</div>')
+    + '<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0">'
+    + '<span style="color:var(--hint)">Форма abuse</span><b>'
+    + (d.form_ok ? 'отправлена' : esc(d.form_error || 'нет')) + '</b></div>'
+    + '<div style="color:var(--hint);white-space:normal;margin-top:6px">' + esc(d.note) + '</div>';
 }
 
 // Повтор по той же цели: мастер открывается сразу на выборе категории, с

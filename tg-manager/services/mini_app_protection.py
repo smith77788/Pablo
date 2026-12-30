@@ -408,6 +408,67 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Наблюдение не найдено или уже закрыто", 404)
         return _json_resp({"ok": True})
 
+    async def strike_letters(request: web.Request) -> web.Response:
+        """Куда ушло обращение по этой цели: письма и форма abuse.
+
+        РАЗРЫВ. Мини-удар складывал в `strike_reports` подробности отправки —
+        каждый адрес, успех и ошибку, — и эту таблицу не читал НИКТО. На
+        экране жалоб стояло «Форма abuse: отправлена/нет», а узнать, ушли ли
+        письма и почему не ушли («Email не настроены»), было негде.
+
+        Здесь только чтение последней отправки по цели. Формулировки
+        намеренно скупые: отправлено — это не «принято», и тем более не
+        решение модерации. Обещать блокировку нельзя.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        target = str(request.query.get("target") or "").strip().lstrip("@")[:120]
+        if not target:
+            return _err("Не указана цель", 400)
+        try:
+            row = await pool.fetchrow(
+                "SELECT emails_sent, total_reports, details, created_at"
+                "  FROM strike_reports WHERE owner_id=$1 AND target=$2"
+                " ORDER BY created_at DESC LIMIT 1", int(uid), target)
+        except Exception as exc:
+            log.exception("strike_letters uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать отправку по этой цели.")
+        if not row:
+            # Старые удары подробностей не писали: это «нет записи», а не ноль.
+            return _json_resp({"found": False, "letters": [], "note": (
+                "Подробностей отправки по этой цели не сохранилось: их пишет "
+                "только быстрая жалоба, и только начиная с недавних запусков.")})
+        raw = row["details"]
+        try:
+            data = raw if isinstance(raw, dict) else _json.loads(str(raw or "{}"))
+        except ValueError:
+            data = {}
+        letters = []
+        for item in (data.get("emails") or [])[:20]:
+            if not isinstance(item, dict):
+                continue
+            letters.append({
+                "to": str(item.get("to") or "")[:120],
+                "label": str(item.get("label") or "")[:40],
+                "ok": bool(item.get("ok")),
+                # Ошибка — слова отправителя, не наш вывод.
+                "error": str(item.get("err") or "")[:200],
+            })
+        form = data.get("abuse_form") if isinstance(data.get("abuse_form"), dict) else {}
+        return _json_resp({
+            "found": True,
+            "at": row["created_at"].isoformat() if row["created_at"] else "",
+            "emails_sent": int(row["emails_sent"] or 0),
+            "total_reports": int(row["total_reports"] or 0),
+            "letters": letters,
+            "form_ok": bool(form.get("ok")),
+            "form_error": str(form.get("error") or "")[:200],
+            "note": ("Отправлено — это не «принято» и не решение модерации. "
+                     "Что решит Telegram, здесь не видно."),
+        })
+
     async def strike_history(request: web.Request) -> web.Response:
         """История жалоб: поиск, срезы, группировка по цели, разбор каждой.
 
@@ -1220,6 +1281,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/strike/history", strike_history)
     app.router.add_get("/api/miniapp/strike/status", strike_status)
+    app.router.add_get("/api/miniapp/strike/letters", strike_letters)
     app.router.add_get("/api/miniapp/strike/takedown_kit", strike_takedown_kit)
     app.router.add_post("/api/miniapp/strike/launch", strike_launch)
     app.router.add_get("/api/miniapp/notary", notary_list)

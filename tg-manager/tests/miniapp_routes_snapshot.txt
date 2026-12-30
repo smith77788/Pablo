@@ -641,6 +641,7 @@ GET /api/miniapp/spaces/{pid}/script
 GET /api/miniapp/stars
 GET /api/miniapp/stars/experiment/{exp_id}
 GET /api/miniapp/strike/history
+GET /api/miniapp/strike/letters
 GET /api/miniapp/strike/status
 GET /api/miniapp/strike/takedown_kit
 GET /api/miniapp/subscription
@@ -1286,6 +1287,7 @@ HEAD /api/miniapp/spaces/{pid}/script
 HEAD /api/miniapp/stars
 HEAD /api/miniapp/stars/experiment/{exp_id}
 HEAD /api/miniapp/strike/history
+HEAD /api/miniapp/strike/letters
 HEAD /api/miniapp/strike/status
 HEAD /api/miniapp/strike/takedown_kit
 HEAD /api/miniapp/subscription
