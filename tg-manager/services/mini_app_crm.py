@@ -240,6 +240,28 @@ def setup_routes(app: web.Application, pool) -> None:
             bot_id = int((body or {}).get("bot_id") or 0)
         except (TypeError, ValueError):
             bot_id = 0
+        confirmed = bool((body or {}).get("confirm"))
+        # Сверка ДО отправки — та же, что у релея бота (services/crm_presend):
+        # «есть 5 шт.» при остатке 2, просроченное обещание этому же клиенту,
+        # скидка выше потолка. В боте она была, в мини-аппе — нет, и один и
+        # тот же ответ проверялся или не проверялся в зависимости от того,
+        # откуда владелец его отправил. Проверка стоит на СЕРВЕРЕ: экран не
+        # может её обойти, а замечания не держат ответ — владелец подтверждает
+        # отправку и шлёт.
+        if not confirmed:
+            from services import crm_presend as _presend
+            warnings = await _presend.check(pool, uid, pid, text)
+            if warnings:
+                # 428 (нужно условие), а не 409: у этой же ручки 409 значит
+                # «человек заблокировал бота», и экран обязан отличать
+                # «спросить владельца» от «отправить нельзя».
+                return _json_resp({
+                    "error": "Проверьте перед отправкой: "
+                             + "; ".join(warnings)
+                             + ". Ответ клиенту ещё не ушёл.",
+                    "needs_confirm": True,
+                    "warnings": warnings,
+                }, status=428)
         try:
             from database import db as _db
             sess = await _db.fetchrow_bot(pool,
