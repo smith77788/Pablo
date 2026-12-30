@@ -29,7 +29,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
-from tests.telegram_double import TelegramDouble
+from tests.telegram_double import TelegramDouble, tl_type
 from tests.test_e2e_on_telegram_double_postgres import _api, _auth, _import, _run_queue
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +85,9 @@ SCENARIOS = {
     "delete_private_dialogs": (
         "/api/miniapp/account/{id}/action/delete_pm", None,
         False, {"@s1_dm1": "ok", "@s1_dm2": "ok"}),
+    "pin_last_post": (
+        "/api/miniapp/channel/{a}/pin", None,
+        True, {"{a}": "ok"}),
 }
 
 # Сценарии, где у аккаунта есть личные переписки: два собеседника и
@@ -109,10 +112,21 @@ async def _run_scenario(dsn, monkeypatch, double, op_type, *, broken_dialogs=Fal
                                        acc.user()]
     if broken_dialogs:
         acc.fail("get_dialogs", "ConnectionError")
+    if op_type == "pin_last_post":
+        # Канал, которым аккаунт управляет: два поста, закрепить надо последний.
+        double.posts[a.id] = [tl_type("Message")(id=41, message="старый"),
+                              tl_type("Message")(id=42, message="новый")]
     pool, app = await _api(dsn, monkeypatch)
     try:
         async with TestClient(TestServer(app)) as http:
             ids = await _import(http, pool, owner, [acc])
+            if op_type == "pin_last_post":
+                await pool.execute(
+                    "INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username) "
+                    "VALUES($1, $2, $3, 'Чат A', 's1_a')", owner, ids[0], a.id)
+                await pool.execute("UPDATE managed_channels SET access_hash=1 "
+                                   "WHERE owner_id=$1 AND channel_id=$2", owner, a.id)
+            path = path.replace("{a}", str(a.id))
             r = await http.post(path.replace("{id}", str(ids[0])), headers=_auth(owner),
                                 json=body(ids) if body else {})
             sent = await r.json()
@@ -126,7 +140,8 @@ async def _run_scenario(dsn, monkeypatch, double, op_type, *, broken_dialogs=Fal
                 "WHERE op_id=$1 ORDER BY id", op_id)]
             card = await (await http.get(f"/api/miniapp/operation/{op_id}",
                                          headers=_auth(owner))).json()
-            return {"op": op, "rows": rows, "card": card, "unknown": list(double.unknown)}
+            return {"op": op, "rows": rows, "card": card, "unknown": list(double.unknown),
+                    "a": a.id, "pinned": dict(double.pinned)}
     finally:
         await pool.close()
 
@@ -137,15 +152,25 @@ async def test_each_target_gets_a_journal_row_with_a_known_outcome(
         migrated_local_dsn, monkeypatch, double, op_type):
     from services import outcome_codes
     st = await _run_scenario(migrated_local_dsn, monkeypatch, double, op_type)
-    expected = SCENARIOS[op_type][3]
+    expected = {k.replace("{a}", str(st["a"])): v for k, v in SCENARIOS[op_type][3].items()}
     assert st["op"]["op_type"] == op_type, st["op"]
     assert st["op"]["status"] in ("done", "partial"), st["op"]
     assert st["unknown"] == [], f"двойник не знает вызовов: {st['unknown']}"
-    got = {r["target"]: r["outcome"] for r in st["rows"]}
+    # «started» — отметка намерения перед необратимым вызовом (по ней сверка
+    # после обрыва), итога у неё нет по смыслу. За ней обязана идти строка с
+    # итогом по той же цели.
+    final = [r for r in st["rows"] if r["status"] != "started"]
+    for r in st["rows"]:
+        if r["status"] == "started":
+            assert any(f["target"] == r["target"] for f in final), (
+                f"{op_type}: намерение без итога {r}")
+    got = {r["target"]: r["outcome"] for r in final}
     assert got == expected, f"{op_type}: журнал {st['rows']}"
     known = set(outcome_codes.BY_CODE)
-    for r in st["rows"]:
+    for r in final:
         assert r["outcome"] in known, f"{op_type}: неизвестный код итога {r}"
+    if op_type == "pin_last_post":
+        assert st["pinned"] == {st["a"]: 42}, "закрепить надо последний пост"
 
 
 @pytest.mark.xfail(strict=True, reason=(
@@ -208,11 +233,11 @@ NOT_YET_COVERED = frozenset({
     "global_presence_channel", "global_presence_full_package", "global_presence_package",
     "gp_bulk_apply", "group_announce", "group_import_all", "mass_invite", "mass_publish",
     "mass_report", "niche_growth_post", "niche_presence", "niche_scan", "osint_search",
-    "phone_check", "pin_last_post", "profile_setter", "promote_all_admins",
+    "phone_check", "profile_setter", "promote_all_admins",
     "promote_presence_pack", "reg_check", "report_peer", "scan_owned_bots", "scheduled_fill",
     "seed_presence_pack", "self_promo_blast", "strike",
 })
-NOT_YET_TOTAL = 79
+NOT_YET_TOTAL = 78
 
 
 def _dispatch_types() -> set[str]:

@@ -352,6 +352,14 @@ class FakeTelegramClient:
         if members is not None and acc.user_id in members:
             members.remove(acc.user_id)
 
+    async def get_messages(self, entity, *a, limit=None, **kwargs):
+        """Последние сообщения канала, новые первыми (как в Telethon)."""
+        acc = await self._gate("get_messages")
+        acc.calls.append(("get_messages", {"entity": entity, "limit": limit, **kwargs}))
+        cid = getattr(entity, "channel_id", None) or getattr(entity, "id", None)
+        msgs = list(reversed(self.double.posts.get(int(cid or 0), [])))
+        return msgs[:limit] if limit else msgs
+
     async def send_read_acknowledge(self, entity, *a, **kwargs):
         acc = await self._gate("send_read_acknowledge")
         acc.calls.append(("send_read_acknowledge", {"entity": entity, **kwargs}))
@@ -396,6 +404,10 @@ class TelegramDouble:
         self.privacy: set[int] = set()
         # Личные переписки: user_id аккаунта → собеседники (диалоги-ЛС).
         self.private: dict[int, list[Any]] = {}
+        # Посты каналов: id канала → сообщения по порядку (последнее — новое),
+        # и что закреплено в каком канале.
+        self.posts: dict[int, list[Any]] = {}
+        self.pinned: dict[int, int] = {}
         # Часы Telegram, даты вступлений и журнал действий чата.
         self.clock = lambda: datetime.now(timezone.utc)
         self.joined: dict[tuple[int, int], datetime] = {}
@@ -451,6 +463,12 @@ class TelegramDouble:
             if p.get(k) is not None:
                 setattr(acc, k, p[k])
         return acc.user()
+
+    def _on_UpdatePinnedMessageRequest(self, acc: FakeAccount, p: dict):
+        peer = p.get("peer")
+        cid = int(getattr(peer, "channel_id", None) or getattr(peer, "id", 0) or 0)
+        self.pinned[cid] = int(p.get("id") or 0)
+        return tl_type("Updates")(updates=[], users=[], chats=[])
 
     def _on_CreateChannelRequest(self, acc: FakeAccount, p: dict):
         ch = tl_type("Channel")(id=next(self._ids), access_hash=next(self._ids),
