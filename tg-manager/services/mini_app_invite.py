@@ -1127,6 +1127,43 @@ def setup_routes(app: web.Application, pool) -> None:
             "page": _page_meta(offset, limit, len(rows), total),
         })
 
+    async def invite_optout_candidates(request: web.Request) -> web.Response:
+        """Кто просил больше не писать, но в реестре его нет.
+
+        Реестр наполняет тап оператора, а просьба приходит словами в
+        переписку: предупреждения перед запуском (рассылка, инвайт) уже
+        считают таких людей, но исправить это можно было только открыв каждый
+        разговор. Здесь они списком, рядом с самим реестром.
+
+        Читаем последние разговоры (их столько, сколько берёт список входящих)
+        и отбираем по ПОСЛЕДНЕЙ реплике — ровно по той, что видна в строке.
+        Сколько разговоров осмотрено, отвечаем числом: «никого не нашли» по
+        двум сотням разговоров — это не «никого нет».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit = _list_limit(request, 200, 300)
+        try:
+            from services import refusal_words as _rw
+            from services import unified_inbox as _ui
+            got = await _ui.list_threads(pool, uid, limit=limit)
+            threads = got.get("threads") or []
+            await _rw.mark_threads(pool, uid, threads)
+        except Exception as exc:
+            log.exception("invite_optout_candidates uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посмотреть, кто просил не писать.")
+        items = [{
+            "peer_user_id": int(t.get("peer_user_id") or 0),
+            "name": t.get("name") or "",
+            "username": t.get("username") or "",
+            "last_text": (t.get("last_text") or "")[:200],
+            "last_at": t.get("last_at"),
+        } for t in threads if t.get("refusal")]
+        return _json_resp({"items": items, "scanned": len(threads),
+                           "total": len(items)})
+
     async def invite_optout_add(request: web.Request) -> web.Response:
         """Добавить цели в реестр. body: {targets: "строка\nстрока" | [..], reason}.
 
@@ -1205,6 +1242,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/invite/account/{acc_id}", invite_account_card)
     app.router.add_get("/api/miniapp/invite/retention", invite_retention_overview)
     app.router.add_get("/api/miniapp/invite/optout", invite_optout_list)
+    app.router.add_get("/api/miniapp/invite/optout/candidates",
+                       invite_optout_candidates)
     app.router.add_post("/api/miniapp/invite/consent/import", invite_consent_import)
     app.router.add_get("/api/miniapp/invite/consent/summary", invite_consent_summary)
     app.router.add_post("/api/miniapp/invite/consent/campaign", invite_consent_campaign)

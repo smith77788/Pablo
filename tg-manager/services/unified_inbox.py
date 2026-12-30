@@ -726,7 +726,38 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         except Exception:
             log.warning("unified_inbox: карточка CRM не прочитана", exc_info=True)
 
+    # Что человек у нас покупал. Стадия сделки из карточки не говорит ни про
+    # оплаченные заказы, ни про висящий счёт: покупателю с неоплаченным счётом
+    # отвечали как незнакомцу (services/customer_orders).
+    orders = None
+    try:
+        from services import customer_orders as _co
+
+        orders = await _co.for_peer(pool, uid, pid)
+        if orders:
+            orders = {**orders,
+                      "last_paid_at": _iso_v(orders.get("last_paid_at")),
+                      "oldest_invoice_at": _iso_v(orders.get("oldest_invoice_at")),
+                      "reminded_at": _iso_v(orders.get("reminded_at")),
+                      "note": _co.note(orders),
+                      "overdue": _co.overdue(orders)}
+    except Exception:
+        log.warning("unified_inbox: заказы покупателя не прочитаны", exc_info=True)
+
     msgs = merge_messages(fleet, vault, bots, limit=limit, relay=relay)
+    # Просьба больше не писать приходит текстом в ЛС, в очереди из сотен
+    # разговоров, и пропущенная стоит дороже всего: следующая рассылка уйдёт
+    # тому, кто просил её прекратить. Мерка только НАХОДИТ фразу; в реестр
+    # по-прежнему вносит тап оператора (services/refusal_words).
+    refusal = None
+    try:
+        from services import refusal_words as _rw
+        refusal = _rw.found_in(msgs)
+        if refusal:
+            refusal = {**refusal, "at": _iso_v(refusal.get("at")),
+                       "note": _rw.note(refusal, opted_out)}
+    except Exception:
+        log.warning("unified_inbox: просьба не писать не проверена", exc_info=True)
     return {
         "peer_user_id": pid, "name": name, "username": username, "contact_id": cid,
         "messages": [{**m, "at": _iso_v(m["at"])} for m in msgs],
@@ -748,9 +779,17 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         # оператор отметит отказ второй раз или напишет тому, кто просил не
         # писать (services/contact_opt_out).
         "opted_out": opted_out,
+        # Ключа нет вовсе, когда просьбы не нашли: пустой ключ на экране
+        # читался бы как «проверено, просьб не было», а мерка берёт только
+        # недвусмысленные фразы и молчит про остальные.
+        **({"refusal": refusal} if refusal else {}),
         # Ключа нет вовсе, когда карточки нет или она не прочиталась: пустая
         # карточка на экране читалась бы как «сделок нет».
         **({"crm": crm} if crm else {}),
+        # Ключа нет вовсе, когда заказов нет ИЛИ база не ответила: пустая
+        # сводка читалась бы как «ничего не покупал», а это ложь про
+        # покупателя.
+        **({"orders": orders} if orders else {}),
     }
 
 

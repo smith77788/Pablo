@@ -37,6 +37,12 @@ let _ibListEpoch = 0;
 let _ibThreadEpoch = 0;
 let _ibAiEpoch = 0;
 const _ibSending = new Set();
+// Последний черновик ИИ — для копирования: в атрибут onclick его класть
+// нельзя (tests/test_ui_no_json_in_onclick), да и кавычки бы его порвали.
+let _IB_DRAFT = '';
+// Номер открытого собеседника — для попытки открыть профиль и для копии
+// номера: @username у него нет, и ссылки t.me тоже.
+let _IB_PEER_ID = 0;
 function _ibListIsCurrent(epoch) {
   return epoch === _ibListEpoch && document.getElementById('s-inbox')?.classList.contains('show');
 }
@@ -154,7 +160,9 @@ async function openInbox(waiting) {
     // ждёт дольше всех. Это надо сказать словом, иначе список читается как
     // «самые свежие сверху», и забытый со вчера кажется неважным.
     if (_ibWaiting && _ibRows.length > 1) {
-      out += '<div class="hint" style="margin:0 16px 8px">Сверху тот, кто ждёт дольше всех.</div>';
+      out += '<div class="hint" style="margin:0 16px 8px">Сверху те, кто ждёт '
+        + 'дольше суток, за ними — у кого в словах деньги, дальше остальные. '
+        + 'Внутри групп первым тот, кто ждёт дольше.</div>';
     }
     // Чип появляется, только когда горящие есть: кнопка, отбирающая ноль,
     // выглядит сломанной.
@@ -278,7 +286,11 @@ async function openInboxThread(i) {
   if (!t) return;
   const epoch = ++_ibThreadEpoch;
   _ibPeer = t;
-  const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+  // Номера может не быть вовсе: «ID undefined» человек читает как поломку,
+  // а не как безымянного собеседника.
+  const _pid = Number(t.peer_user_id || 0);
+  const nm = t.name || (t.username ? '@' + t.username
+            : (_pid ? 'ID ' + _pid : 'Без имени'));
   const pane = document.getElementById('s-inbox-pane');
   const inList = pane && document.getElementById('s-inbox')?.classList.contains('show');
   let body;
@@ -317,7 +329,7 @@ async function openInboxThread(i) {
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
     let out = _ibWaitLine(d.waiting) + _ibNightLine(d.night) + _ibCrmLine(d.crm)
-      + _ibOriginLine(d.origin);
+      + _ibOrdersLine(d.orders) + _ibOriginLine(d.origin);
     out += '<div style="padding:8px 16px">';
     if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
@@ -350,10 +362,26 @@ async function openInboxThread(i) {
         '<button class="btn" style="margin-top:6px;width:100%" onclick="sendInboxReply()">Отправить через бота</button>' +
         '</div>';
     }
+    if (!canRelay) {
+      // Быстрые ответы нужны и там, где ответ уходит ИЗ Telegram: шаблон с
+      // подстановками — это та же работа, которую иначе делают руками. Поля
+      // ответа здесь нет, поэтому шаблон копируется в буфер.
+      out += '<div style="padding:0 16px 8px"><div class="preset-row" id="ibQuick"></div></div>';
+    }
     out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div style="display:flex;gap:8px;padding:4px 16px 20px">';
-    const link = t.username ? 'https://t.me/' + encodeURIComponent(t.username) : 'tg://user?id=' + t.peer_user_id;
-    out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:var(--fs-sm);padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
+    // Ссылка tg://user?id=… из мини-аппа не открывается, а Telegram владельца
+    // показывает профиль только тех, кого сам уже видел: у собеседника без
+    // @username кнопка была мёртвой — она просто ничего не делала. Тот же
+    // урок уже выучен в карточке контакта (app_contacts.openContactProfile).
+    if (t.username) {
+      out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:var(--fs-sm);padding:10px 6px" href="https://t.me/'
+        + encodeURIComponent(t.username) + '" target="_blank">✈️ Открыть в Telegram</a>';
+    } else {
+      _IB_PEER_ID = Number(t.peer_user_id) || 0;
+      out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" '
+        + 'onclick="ibOpenInTelegram()">✈️ Попробовать в Telegram</button>';
+    }
     const cid = d.contact_id || t.contact_id;
     if (cid) {
       out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
@@ -366,7 +394,7 @@ async function openInboxThread(i) {
     out += '</div>';
     // «Не писать» — там, где отказ и приходит. Отметка видна сразу: иначе
     // оператор отметит второй раз или напишет тому, кто просил не писать.
-    out += _ibOptOutHtml(t.peer_user_id, d.opted_out);
+    out += _ibRefusalHtml(d.refusal, d.opted_out) + _ibOptOutHtml(t.peer_user_id, d.opted_out);
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
     // ждущему, без возврата в список и поиска глазами.
     const nx = inboxNextWaiting(_ibRows, i);
@@ -380,7 +408,7 @@ async function openInboxThread(i) {
         'и второе подключение к той же сессии Telegram оборвёт её — поэтому ответ аккаунтом идёт из самого Telegram.</div>';
     }
     body.innerHTML = out;
-    if (canRelay) _ibQuickReplies();
+    _ibQuickReplies();
   } catch (e) {
     if (_ibThreadIsCurrent(epoch)) body.innerHTML = errHtml(errRu(e), 'refreshInboxThread()');
     else if (epoch === _ibThreadEpoch) _ibShowPaused(body, 'refreshInboxThread()');
@@ -449,9 +477,16 @@ async function inboxAiDraft() {
       _ibKeepDraft();
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
     } else {
+      // «Скопируйте и отправьте из Telegram» было обещанием без кнопки:
+      // выделять текст пальцем во встроенном браузере Telegram — это и есть
+      // та работа, ради которой черновик и делали. Ответ аккаунтом флота
+      // уходит ИЗ Telegram, поэтому копирование здесь — не удобство, а
+      // единственный путь.
+      _IB_DRAFT = d.draft;
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) +
         '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
-        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
+        '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="ibCopyDraft()">📋 Скопировать черновик</button>' +
+        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
     }
   } catch (e) {
     if (!current()) return;
@@ -519,17 +554,27 @@ async function _ibQuickReplies() {
     return '<span class="preset-chip" role="button" tabindex="0" onclick="inboxUseTpl(' + k + ')">' + esc(t.name || 'Шаблон') + '</span>';
   }).join('') +
     (_ibTpl.length > head.length ? '<span class="preset-chip" role="button" tabindex="0" onclick="inboxPickTpl()">📝 Все шаблоны · ' + tplCapLabel(_ibTpl.length, _ibTplTotal) + '</span>' : '') +
-    '<span class="preset-chip" role="button" tabindex="0" onclick="inboxSaveTpl()">💾 В шаблоны</span>';
+    (_ibEl('ibReplyText')
+      ? '<span class="preset-chip" role="button" tabindex="0" onclick="inboxSaveTpl()">💾 В шаблоны</span>'
+      : '');
 }
 function _ibFill(text) {
   const t = _ibPeer || {};
   return tplFill(text, {name: t.name, username: t.username});
 }
-function inboxUseTpl(k) {
+async function inboxUseTpl(k) {
   const t = _ibTpl && _ibTpl[k];
+  if (!t) return;
+  const text = _ibFill(t.template && t.template.text);
   const ta = _ibEl('ibReplyText');
-  if (!t || !ta) return;
-  ta.value = _ibFill(t.template && t.template.text);
+  if (!ta) {
+    // Разговор без релея: отвечают из самого Telegram, и единственный путь
+    // от шаблона к человеку — буфер обмена. Молча ничего не делать (как было
+    // до круга 36) — это мёртвый чип.
+    if (await copyToClipboard(text, '📋 Шаблон скопирован')) tplNoteUse(t.id);
+    return;
+  }
+  ta.value = text;
   tplNoteUse(t.id);
   _ibKeepDraft();
   ta.focus();
@@ -572,11 +617,34 @@ function _ibWaitLine(w) {
     + (hot ? ' — дольше суток' : '') + '</div>';
 }
 
+// Отказ в списке ничем не отличался от вопроса о цене, а очередь разбирают
+// именно по списку. Метку ставит СЕРВЕР по той же последней реплике, которую
+// строка и показывает (services/refusal_words), поэтому значок никогда не
+// расходится с видимым текстом. Кто уже в реестре — спокойная метка.
+function _ibRefusalBadge(t) {
+  if (!t) return '';
+  if (t.refusal) {
+    return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+      + 'background:var(--bg-red-16,rgba(255,80,80,.16));color:var(--danger)">'
+      + '🚫 просит не писать</span>';
+  }
+  if (t.opted_out) {
+    return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+      + 'background:var(--sec-bg,rgba(127,127,127,.15));color:var(--hint)">'
+      + '🚫 в реестре</span>';
+  }
+  return '';
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
     const i = from + k;
-    const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
+    // Номера может не быть вовсе: «ID undefined» человек читает как поломку,
+    // а не как безымянного собеседника.
+    const _pid = Number(t.peer_user_id || 0);
+    const nm = t.name || (t.username ? '@' + t.username
+              : (_pid ? 'ID ' + _pid : 'Без имени'));
     const ch = (t.channels || []).map(function (c) {
       return (IB_SRC_ICON[c.source] || '•') + ' ' + esc(c.label || '');
     }).join(' · ');
@@ -586,7 +654,7 @@ function _ibRowsHtml(rows, base) {
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
-          _ibNightHtml(t) + '</div>' +
+          _ibRefusalBadge(t) + _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
@@ -861,6 +929,22 @@ async function openInboxWith(peerId, name) {
   return openInboxThread(0);
 }
 
+// Просьбу «больше не пишите» надо ещё прочесть, а разговоров сотни. Сервер
+// находит саму фразу (services/refusal_words) и приносит её словами — экран
+// ставит её ПЕРЕД кнопкой реестра, чтобы тап был в одном движении с чтением.
+// Фразу показываем целиком: решает человек, а не мерка.
+function _ibRefusalHtml(r, on) {
+  if (!r || !r.note) return '';
+  const quote = (r.text || '').trim();
+  return '<div style="margin:0 16px 10px;padding:10px 12px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:'
+    + (on ? 'var(--hint)' : 'var(--danger)') + '">'
+    + (on ? '🚫 ' : '⚠️ ') + esc(r.note)
+    + (quote ? '<div style="margin-top:6px;color:var(--hint)">«' + esc(quote)
+        + '»</div>' : '')
+    + '</div>';
+}
+
 // Реестр «не писать» (services/contact_opt_out) фильтрует ВСЕ будущие
 // кампании, поэтому кнопка говорит это прямо, а не прячет за галочкой.
 function _ibOptOutHtml(pid, on) {
@@ -899,6 +983,60 @@ async function inboxOptOut(pid, on) {
     }
     toast('⚠️ ' + errRu(e));
   }
+}
+
+// Что человек у нас покупал: оплаченные заказы и висящий счёт. Стадия сделки
+// из карточки про заказы бота не знает вовсе, и покупателю с неоплаченным
+// счётом отвечали как незнакомцу. Суммы приносит сервер уже по валютам
+// (services/customer_orders) — экран их не складывает.
+// Напоминание об оплате уходит ЖИВОМУ человеку, поэтому сначала подтверждение
+// словами, а не сразу отправка. Дверь — уже существующая, та же, что на экране
+// заказов: своих предохранителей экран не заводит.
+async function inboxRemindPayment(oid) {
+  const id = Number(oid || 0);
+  if (!id) return;
+  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему '
+      + 'сам. Чаще одного раза в сутки напоминание не уходит.')) return;
+  const btn = _ibEl('ibPayRemind');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
+  try {
+    await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
+      {method: 'POST'});
+    toast('💳 Напоминание отправлено');
+    if (btn) btn.textContent = '✅ Напоминание отправлено';
+  } catch (e) {
+    toast('⚠️ ' + errRu(e));
+    if (btn) { btn.disabled = false; btn.textContent = '💳 Напомнить об оплате'; }
+  }
+}
+function _ibOrdersLine(o) {
+  if (!o || !o.note) return '';
+  const warn = !!o.overdue;
+  return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
+    + 'font-size:var(--fs-sm);background:var(--bg2);color:'
+    + (warn ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (warn ? '💳 ' : '🧾 ') + esc(o.note)
+    + (o.oldest_invoice_at && warn
+        ? ' · счёт с ' + esc(dt(o.oldest_invoice_at)) : '')
+    + '<div style="margin-top:6px">'
+    // Напомнить об оплате — прямо отсюда, той же дверью, что в заказах: у неё
+    // свои предохранители (счёт не оплачен, заказ владельца, не чаще раза в
+    // сутки), поэтому двойной тап не превращается в давление на человека.
+    + (Number(o.waiting_order_id || 0) && !o.reminded_at && !o.remind_unknown
+        ? '<button class="btn btn-p" id="ibPayRemind" '
+          + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0;'
+          + 'margin-right:6px" onclick="inboxRemindPayment('
+          + Number(o.waiting_order_id) + ')">💳 Напомнить об оплате</button>'
+        : '')
+    // Напоминание уже уходило сегодня: вместо живой кнопки — когда именно.
+    // Кнопка, которую сервер всё равно отклонит, это обещание, а не действие.
+    + (o.reminded_at
+        ? '<span style="font-size:var(--fs-sm);color:var(--hint);'
+          + 'margin-right:6px">✅ Напомнили ' + esc(dt(o.reminded_at)) + '</span>'
+        : '')
+    + '<button class="btn btn-s" '
+    + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '
+    + 'onclick="openSalesManager()">🧾 Заказы</button></div></div>';
 }
 
 // Кто это: стадия, сумма сделки и срок напоминания прямо над перепиской.
@@ -941,4 +1079,35 @@ function _ibOriginLine(o) {
   return '<div style="margin:8px 16px 0;padding:8px 10px;border-radius:10px;'
     + 'font-size:var(--fs-sm);background:var(--bg2);color:var(--hint)">'
     + '📣 ' + parts.join(' · ') + '</div>';
+}
+
+// Копирование — единственная честная дверь: copyToClipboard говорит
+// «скопировано» только тогда, когда это правда (встроенный браузер Telegram
+// даёт clipboard не всегда).
+async function ibCopyDraft() {
+  if (!_IB_DRAFT) { toast('⚠️ Черновика нет'); return; }
+  await copyToClipboard(_IB_DRAFT, '📋 Черновик скопирован');
+}
+
+// Честная попытка открыть профиль без @username: пробуем глубокую ссылку и
+// сразу говорим, от чего она зависит. Прежняя кнопка-ссылка молча не делала
+// ничего, и это худший из исходов: владелец думает, что сломан Telegram.
+function ibOpenInTelegram() {
+  if (!_IB_PEER_ID) { toast('⚠️ У собеседника нет ни @username, ни номера'); return; }
+  const box = _ibEl('ibAiOut');
+  if (box) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">'
+      + 'У человека нет @username, поэтому ссылки t.me нет. Профиль откроется, '
+      + 'только если ваш Telegram уже видел его. Не открылся — скопируйте номер '
+      + 'и найдите его в Telegram поиском по ID.</div>'
+      + '<button class="btn btn-s" style="width:100%" onclick="ibCopyPeerId()">'
+      + '📋 Скопировать номер</button>';
+  }
+  try { window.location.href = 'tg://user?id=' + encodeURIComponent(String(_IB_PEER_ID)); }
+  catch (_) { toast('⚠️ Telegram не открыл профиль — скопируйте номер'); }
+}
+
+async function ibCopyPeerId() {
+  if (!_IB_PEER_ID) { toast('⚠️ Номера нет'); return; }
+  await copyToClipboard(String(_IB_PEER_ID), '📋 Номер скопирован');
 }

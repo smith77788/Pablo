@@ -952,6 +952,28 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: orders_unpaid", exc_info=True)
 
+    async def _blk22(add):
+        # ── Сколько мы заставляем клиента ждать ─────────────────────────────
+        # Продукт знал, кто ждёт ответа сейчас, но не знал, насколько быстро
+        # отвечают вообще. А это то число, которое решает продажу: человек,
+        # написавший «сколько стоит?», через час пишет конкуренту.
+        try:
+            from services import reply_speed
+
+            stat = await reply_speed.measure(pool, uid)
+            if not stat:
+                return
+            slow = stat["median_minutes"] > reply_speed.SLOW_MEDIAN_MINUTES
+            if not slow:
+                return
+            add("reply_slow", "medium",
+                f"Клиенты ждут первого ответа {reply_speed.human(stat['median_minutes'])}",
+                reply_speed.note(stat),
+                stat["cases"],
+                {"label": "📥 Открыть ждущих", "screen": "inbox_waiting"})
+        except Exception:
+            log.warning("attention: reply_slow", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -965,7 +987,8 @@ async def attention_items(pool, uid: int) -> dict:
 
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
-               _blk16, _blk17, _blk18, _blk19, _blk20, _blk21)
+               _blk16, _blk17, _blk18, _blk19, _blk20, _blk21,
+               _blk22)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:

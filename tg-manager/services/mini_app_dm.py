@@ -114,6 +114,42 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "forced": int(win),
                            "label": _dv.label(int(win))})
 
+    async def dm_campaign_followup(request: web.Request) -> web.Response:
+        """Дожим по молчавшим: кого дожимать и с каким текстом.
+
+        Отдаёт счёт, объяснение и готовый список получателей в форме
+        ``import_list``. САМУ кампанию эта ручка не создаёт: создаёт её одна
+        дверь на весь продукт — ``POST /api/miniapp/dm_campaigns`` (ратчет
+        ``tests/test_dm_campaign_single_create_route.py``), и экран зовёт её с
+        этим списком. Так дожим проходит ту же проверку текста, тот же разбор
+        списка и тот же счёт получателей, что любая другая кампания.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        row = await _safe_fetchrow(
+            pool, "SELECT id, name, text_template FROM dm_campaigns "
+            "WHERE id=$1 AND owner_id=$2", campaign_id, uid)
+        if not row:
+            return _err("Не найдено", 404)
+        from services import campaign_followup as _cf
+        st = await _cf.stat(pool, uid, campaign_id)
+        if st is None:
+            return _err("Не удалось посчитать молчавших — попробуйте позже", 503)
+        out = {"ok": True, **st, "note": _cf.note(st),
+               "name": _cf.name_for(row.get("name")),
+               "text": row.get("text_template") or "", "targets": []}
+        if st["silent"]:
+            items = await _cf.targets(pool, uid, campaign_id)
+            if items is None:
+                return _err("Не удалось собрать список молчавших — попробуйте позже", 503)
+            out["targets"] = items
+        return _json_resp(out)
+
     async def dm_campaign_audience(request: web.Request) -> web.Response:
         """Кого тронет запуск: получатели, отказы, прошлые прогоны, срок."""
         uid = _get_uid(request)
@@ -706,6 +742,8 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/keep_winner",
                         dm_campaign_keep_winner)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/followup",
+                       dm_campaign_followup)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/audience",
                        dm_campaign_audience)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
