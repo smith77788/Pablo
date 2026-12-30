@@ -630,6 +630,13 @@ async function loadInviteAudienceSize() {
       if (b.opted_out) drop.push(`в реестре «не приглашать»: ${num(b.opted_out)}`);
       if (b.repeats) drop.push(`повторы в списке: ${num(b.repeats)}`);
       if (drop.length) html += ` · пойдёт в прогон: <b>${num(fresh)}</b><div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Отсеются — ${drop.join(', ')}</div>`;
+      // Просил не писать, но в реестре его нет: реестр наполняет тап оператора,
+      // а просьба осталась словами в переписке. Инвайт — самая баноопасная
+      // операция, и приглашение такому человеку кончается жалобой. Запрета
+      // нет: решает владелец, но знать он должен ДО запуска.
+      if (b.asked_stop_note) {
+        html += `<div style="color:var(--orange);margin-top:4px">⚠️ ${esc(b.asked_stop_note)}</div>`;
+      }
       if (!fresh) {
         html += `<div style="color:var(--orange);margin-top:4px">⚠️ Новых для этого канала нет — все уже приглашались или стоят в реестре «не приглашать». Соберите свежую аудиторию.</div>`;
       }
