@@ -43,7 +43,6 @@ function _currentSegmentFilters() {
 
 function openContacts() { CONTACT_SEGMENT = null; push('s-contacts'); txt('contactsList',_spinnerHtml); loadContacts(); loadContactStats(); }
 
-let _vaultOwnerRevision = 0, _vaultExportReceipt = null;
 async function changeVaultOwner(select) {
   const ownerId = Number(select && select.value);
   if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || ownerId === VAULT_OWNER_ID) return;

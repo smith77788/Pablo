@@ -26,6 +26,7 @@ try {
         if(p.endsWith('/vault/status'))return route.fulfill({json:{connected:true,can_reply:true,owner_id:1,viewer_id:1}});
         if(p.endsWith('/vault/dialogs'))return route.fulfill({json:{chats:[{chat_id:11,peer_name:'Алиса'},{chat_id:22,peer_name:'Борис'}],counts:{all:2}}});
         if(p.endsWith('/messages'))return route.fulfill({json:{messages:[{msg_id:1,text:'История '+p.split('/').at(-2),direction:'in'}]}});
+        if(p.endsWith('/state'))return route.fulfill({json:{ok:true,state:{pinned:false,archived:false,muted:false,read_at:'2026-12-30T07:45:00+00:00',handled_at:null,purchased_at:null,note:''}}});
         if(p.endsWith('/reply')){
           writes.push({path:p,owner:u.searchParams.get('owner_id'),auth:req.headers().authorization,text:req.postDataJSON().text});
           if(entered){entered();entered=null;await new Promise(r=>release=r);}

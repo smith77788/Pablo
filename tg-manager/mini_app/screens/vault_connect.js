@@ -10,6 +10,7 @@
 // скопировать имя бота и вставить его там, — а статус проверяет само, когда
 // человек возвращается в приложение из настроек Telegram.
 
+let _vaultOwnerRevision = 0, _vaultExportReceipt = null;
 let _VC_OPEN = false;
 let _VC_BOT = '';
 

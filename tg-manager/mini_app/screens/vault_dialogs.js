@@ -58,7 +58,7 @@ function vaultRowHtml(c) {
   else if (c.awaiting_reply) right = '<span class="vrow-wait" title="Ждёт ответа">⏳</span>';
   else if (c.pinned) right = '<span class="vrow-pin">📌</span>';
   const tick = c.last_direction === 'out' ? '<span class="vrow-tick">✓</span>' : '';
-  return `<div class="vrow tap" data-cid="${c.chat_id}" onclick="openVaultChat(${c.chat_id})"
+  return `<div class="vrow tap" data-cid="${c.chat_id}" onclick="openVaultChat(${c.chat_id},true)"
       oncontextmenu="event.preventDefault();openVaultRowMenu(${c.chat_id})">
     ${vaultAvatar(c.peer_name, c.chat_id)}
     <div class="vrow-body">
@@ -97,6 +97,8 @@ function _vaultChatById(cid) {
 
 function openVaultRowMenu(cid) {
   if (VAULT_READ_ONLY) { toast('Чужое хранилище доступно только для просмотра'); return; }
+  const origin = vaultMenuOrigin(cid);
+  if (!origin) { toast('Обновите диалог перед изменением.'); return; }
   const c = _vaultChatById(cid) || VAULT_INFO || {};
   const items = [
     [c.pinned ? '📌 Открепить' : '📌 Закрепить', `vaultChatAction(${cid},{pinned:${!c.pinned}})`],
@@ -113,23 +115,8 @@ function openVaultRowMenu(cid) {
   document.getElementById('vaultMenuTitle').textContent = c.peer_name || 'Диалог';
   box.innerHTML = items.map(([t, fn]) =>
     `<div class="vmenu-i tap" role="button" tabindex="0" onclick="closeModal('mo-vault-menu');${fn}">${t}</div>`).join('');
+  _vaultStateMenu = origin;
   showModal('mo-vault-menu');
-}
-
-async function vaultChatAction(cid, change) {
-  try {
-    await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/state'),
-              {method: 'POST', body: JSON.stringify(change)});
-    const msg = change.purchased ? '💰 Отмечено: купил — напоминаний о нём не будет'
-              : change.handled ? '✅ Отмечено отвеченным'
-              : change.archived ? '🗄 В архиве' : change.archived === false ? '🗂 Возвращён из архива'
-              : change.pinned ? '📌 Закреплён' : change.muted ? '🔕 Без напоминаний' : 'Готово';
-    if (!change.read) toast(msg);
-    await reloadVaultDialogs();
-    if (VAULT_CHAT === cid && document.getElementById('s-vaultchat').classList.contains('active')) {
-      vaultChatSubtitle();
-    }
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
 }
 
 let _vaultDialogRequest = null;
@@ -140,6 +127,8 @@ function vaultDialogQuery() {
 async function reloadVaultDialogs() {
   const list = document.getElementById('vaultList');
   if (!list) return;
+  _vaultStateList = null;
+  const origin = vaultStateOrigin();
   const request = _vaultDialogRequest = {};
   const owner = VAULT_OWNER_ID, token = vaultSession(), folder = VAULT_FOLDER, q = vaultDialogQuery();
   const current = () => request === _vaultDialogRequest && owner === VAULT_OWNER_ID &&
@@ -150,7 +139,8 @@ async function reloadVaultDialogs() {
                                   + (q.length >= 2 ? '&q=' + encodeURIComponent(q) : '')));
     if (!current()) return;
     _VAULT_COUNTS = d.counts || {};
-    renderVaultChats(d.chats || []);
+    if (vaultStateCurrent(origin)) _vaultStateList = {origin, folder, q, chats:d.chats || []};
+    renderVaultChats(_vaultStateList?.chats || d.chats || []);
     return d;
   } catch (e) {
     // Existing callers show a retry option for a failed current view.
@@ -198,7 +188,7 @@ async function openVaultDialogInfo(cid) {
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   showModal('mo-vault-info');
   const request = _vaultInfoRequest = {owner:VAULT_OWNER_ID, token:vaultSession(), scope:_editorAuth(),
-                                       cid:String(cid), box, ready:false};
+                                       cid:String(cid), box, ready:false, origin:vaultInfoOrigin(cid), nav:STACK_REV};
   const scope = request.scope, revision = _vaultOwnerRevision, nav = STACK_REV;
   const current = () => vaultInfoAttached(request, cid) && revision === _vaultOwnerRevision &&
     nav === STACK_REV && TK && scope === _editorScope && scope.token === TK &&
@@ -257,29 +247,6 @@ async function openVaultDialogInfo(cid) {
   } catch (e) { if (current()) box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
 }
 
-async function vaultInfoAction(cid, change) {
-  const request = _vaultInfoRequest;
-  if (!request?.ready || VAULT_READ_ONLY || !vaultInfoCurrent(request, cid)) return;
-  await vaultChatAction(cid, change);
-  if (vaultInfoCurrent(request, cid)) openVaultDialogInfo(cid);
-}
-
-async function saveVaultNote(cid) {
-  const request = _vaultInfoRequest;
-  const field = document.getElementById('vaultNote');
-  if (!field || !request?.ready || VAULT_READ_ONLY || !vaultInfoCurrent(request, cid)) return;
-  const value = field.value;
-  const current = () => vaultInfoCurrent(request, cid) && !VAULT_READ_ONLY &&
-    document.getElementById('vaultNote') === field && field.value === value;
-  try {
-    await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/state'),
-              {method: 'POST', body: JSON.stringify({note: value})});
-    if (current()) toast('📝 Заметка сохранена');
-  } catch (e) {
-    if (current()) toast('⚠️ ' + errRu(e, 'Не сохранено'));
-  }
-}
-
 // Разделитель дат между сообщениями — «9 ноября», как в Telegram.
 function vaultDaySep(iso) {
   if (!iso) return '';
@@ -315,37 +282,6 @@ function vaultReadAllBar(chats) {
   const n = (chats || []).filter(c => c.unread).length;
   if (!n) return '';
   return `<div class="vread-all"><button class="btn btn-s" onclick="vaultReadAll()">👁 Прочитать все (${n})</button></div>`;
-}
-
-async function vaultReadAll() {
-  const ids = (_VAULT_CHATS || []).filter(c => c.unread).map(c => c.chat_id);
-  if (!ids.length) return;
-  let ok = 0, bad = 0;
-  for (const cid of ids) {
-    try {
-      await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/state'),
-                {method: 'POST', body: JSON.stringify({read: true})});
-      ok++;
-    } catch (e) { bad++; }
-  }
-  toast(bad ? `👁 Прочитано: ${ok}, не получилось: ${bad}` : `👁 Прочитано: ${ok}`);
-  try { await reloadVaultDialogs(); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
-}
-
-async function vaultHandleAll() {
-  const ids = (_VAULT_CHATS || []).filter(c => c.awaiting_reply).map(c => c.chat_id);
-  if (!ids.length) return;
-  if (!await askConfirm(`Отметить отвеченными ${ids.length} ${plural(ids.length, 'диалог', 'диалога', 'диалогов')}? Напоминаний о них не будет, пока человек не напишет снова. Снять отметку можно в меню диалога.`)) return;
-  let ok = 0, bad = 0;
-  for (const cid of ids) {
-    try {
-      await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/state'),
-                {method: 'POST', body: JSON.stringify({handled: true})});
-      ok++;
-    } catch (e) { bad++; }
-  }
-  toast(bad ? `✅ Отмечено: ${ok}, не получилось: ${bad}` : `✅ Отмечено отвеченными: ${ok}`);
-  try { await reloadVaultDialogs(); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
 }
 
 // Telegram ИИ работает только по явному нажатию, результат остаётся предпросмотром.
@@ -472,11 +408,12 @@ function vaultRememberDraft(key, value) {
   return draft;
 }
 
-async function openVaultChat(chatId) {
+async function openVaultChat(chatId, fromList = false) {
+  const stateOrigin = fromList ? vaultListOrigin(chatId) : null;
   if (typeof liveDictationCancel === 'function') liveDictationCancel();
   closeVaultMedia();
   VAULT_CHAT = chatId;
-  const view = _vaultChatView = {owner:VAULT_OWNER_ID, scope:_editorAuth(), receipt:_vaultExportReceipt, chat:String(chatId)};
+  const view = _vaultChatView = {owner:VAULT_OWNER_ID, scope:_editorAuth(), receipt:_vaultExportReceipt, chat:String(chatId), stateOrigin};
   VAULT_FILTER = 'all';
   document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === 'all'));
   txt('vchat-title', esc(VAULT_NAMES[chatId] || 'Диалог'));
@@ -492,11 +429,7 @@ async function openVaultChat(chatId) {
   autoGrowInput(input);
   // Открыли — значит прочитали: счётчик непрочитанных гаснет, как в Telegram.
   // Чужое хранилище администратор смотрит без отметок.
-  if (!VAULT_READ_ONLY) {
-    api(vaultPath('/api/miniapp/vault/chat/'+chatId+'/state'), {method:'POST', body: JSON.stringify({read:true})})
-      .then(() => { if (!vaultViewCurrent(view)) return; const c = _vaultChatById(chatId); if (c) { c.unread = 0; renderVaultChats(_VAULT_CHATS); } })
-      .catch(() => {});
-  }
+  if (stateOrigin) vaultReadOpenedChat(chatId, view, stateOrigin);
   const aiPanel = document.getElementById('vaultTgAi');
   if (aiPanel) { aiPanel.innerHTML = VAULT_READ_ONLY ? '' : '<button class="btn btn-s" onclick="telegramAiOpen(\'vault\')">✨ Telegram ИИ</button>'; }
   const comp = document.getElementById('vchatComposer');
