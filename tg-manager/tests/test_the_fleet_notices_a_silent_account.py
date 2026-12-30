@@ -92,7 +92,9 @@ def test_дашборд_говорит_об_этом_и_ведёт_во_флот
     assert "account_echo" in src and 'add("acc_no_echo"' in src
     i = src.index('add("acc_no_echo"')
     assert '"screen": "fleet"' in src[i:i + 500], "беде нужна дверь"
-    assert "_blk20" in src and "_blk19, _blk20)" in src, (
+    # Блоки дописывают в конец: сверяем членство в наборе, а не хвост строки.
+    blocks = src[src.index("_blk1, _blk2"):]
+    assert "async def _blk20(" in src and "_blk20" in blocks[:blocks.index(")")], (
         "блок, не попавший в набор, не считается никогда")
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "fleet:" in js, "маршрут экрана обязан существовать"
