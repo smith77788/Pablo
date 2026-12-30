@@ -1030,14 +1030,39 @@ async function ecoSnoozeSet(hours) {
 
 // Отрисовка списка экосистем: читает глобалы, поэтому догрузка не
 // перезапрашивает первую страницу и не схлопывает уже показанное.
+// Срез по состоянию: архивные сети приходят вместе с живыми и терялись среди
+// них — пометка была, а отобрать одни архивные нечем.
+function ecoFilterSet(v) { window._ECOF = v; openEcosystemsRender(); }
+
+function ecoFilterHtml() {
+  const cur = window._ECOF || 'all';
+  const chip = (v, label) => '<div class="chip' + (cur === v ? ' on' : '')
+    + '" role="button" tabindex="0" onclick="ecoFilterSet(' + JSON.stringify(v) + ')">'
+    + label + '</div>';
+  const arch = ECO_ROWS.filter(ecoArch).length;
+  return '<div class="filter-chips">' + chip('all', 'Все · ' + ECO_ROWS.length)
+    + chip('active', 'Активные · ' + (ECO_ROWS.length - arch))
+    + chip('archived', 'В архиве · ' + arch) + '</div>';
+}
+
 function openEcosystemsRender() {
+  const _f = window._ECOF || 'all';
+  const _rows = _f === 'all' ? ECO_ROWS
+    : ECO_ROWS.filter(r => ecoArch(r) === (_f === 'archived'));
   if (!ECO_ROWS.length) {
     txt('ecoList', empty('🌐','Экосистем нет','Объедините активы в управляемую сеть',{label:'➕ Создать экосистему',fn:'openEcosystemModal()'}));
     const _el = document.getElementById('m-eco-val');
     if (_el) _el.textContent = '0 экосистем';
     return;
   }
-  txt('ecoList', ECO_ROWS.map(r => `
+  if (!_rows.length) {
+    txt('ecoList', ecoFilterHtml() + empty('🗄', _f === 'archived'
+      ? 'Архивных экосистем нет' : 'Активных экосистем нет',
+      'Архив — это не удаление: убранная сеть ждёт вместе со своими объектами',
+      {label: 'Показать все', fn: "ecoFilterSet('all')"}));
+    return;
+  }
+  txt('ecoList', ecoFilterHtml() + _rows.map(r => `
       <div class="row tap" onclick="openEcoDetail(${r.id},'${escJs(r.name)}')">
         <div class="row-ico" style="background:var(--bg-green-16)">${[...(ECO_TYPES[r.ecosystem_type]||'🌐')][0]}</div>
         <div class="row-body">
@@ -1053,7 +1078,7 @@ function openEcosystemsRender() {
         </div>
       </div>
     `).join('')
-      + UI.more({shown: ECO_ROWS.length, total: ECO_PAGE ? ECO_PAGE.total : null,
+      + UI.more({shown: _rows.length, total: _f === 'all' && ECO_PAGE ? ECO_PAGE.total : null,
                  maybeMore: !!(ECO_PAGE && ECO_PAGE.has_more), fn: 'ecoMore',
                  allLabel: 'Показаны все экосистемы'}));
   const _ecoTotal = ECO_PAGE && ECO_PAGE.total != null ? ECO_PAGE.total : ECO_ROWS.length;

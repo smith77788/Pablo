@@ -254,6 +254,18 @@ async def provision_thread_for_entity(
     return {**dict(row), "tg_chat_id": chat_id}
 
 
+def gone_text(text: str) -> bool:
+    """Текст ошибки говорит, что темы больше нет (а не что Telegram плохо).
+
+    Те же приметы, что и в `bot_api.topic_is_gone`, но для исключения
+    aiogram: у бота ответ приходит исключением, а не словарём.
+    """
+    low = (text or "").lower()
+    return any(mark in low for mark in (
+        "topic_not_modified", "topic not found", "topic_id_invalid",
+        "message thread not found", "chat not found"))
+
+
 async def close_entity_thread(
     pool: asyncpg.Pool,
     bot: Bot,
@@ -282,7 +294,15 @@ async def close_entity_thread(
             message_thread_id=row["tg_thread_id"],
         )
     except Exception as exc:
-        log.warning("nodes_engine: close_forum_topic failed: %s", exc)
+        # Запись помечалась архивной ДАЖЕ когда Telegram отказал: журнал
+        # обещал закрытую тему, которая в супергруппе открыта. Архивируем
+        # только если темы и правда больше нет — иначе ветка остаётся
+        # открытой и в базе, и на экране.
+        if not gone_text(str(exc)):
+            log.warning("nodes_engine: тема не закрыта, запись не трогаем: %s", exc)
+            return False
+        log.info("nodes_engine: темы уже нет, архивируем запись entity=%s/%d",
+                 entity_type, entity_id)
 
     await pool.execute(
         "UPDATE bm_node_threads SET status='archived' WHERE id=$1",

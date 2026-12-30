@@ -592,6 +592,8 @@ def setup_routes(app: web.Application, pool) -> None:
 
             async with pool.acquire() as conn:
                 async with conn.transaction():
+                    # Возврат из архива — общим кодом подсистемы: его же
+                    # обещает текст подтверждения в боте.
                     changed = await conn.fetchval(
                         "UPDATE ecosystems SET status=$1, updated_at=NOW() "
                         "WHERE id=$2 AND owner_id=$3 RETURNING id",
