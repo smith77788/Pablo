@@ -10,7 +10,7 @@ web-процесс: _is_admin мини-аппа и проверка тарифа
 from __future__ import annotations
 
 import os
-import re
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -49,10 +49,12 @@ def test_web_role_gate_is_still_in_place_for_real_background_loops():
 
 def test_mini_app_admin_check_reads_that_cache():
     """Если источник прав в мини-аппе сменится, этот тест должен об этом узнать."""
-    api = _src(os.path.join("services", "mini_app_api.py"))
-    m = re.search(r"def _is_admin\(.*?\n(.*?)\n\ndef ", api, re.DOTALL)
-    assert m, "_is_admin не найден в mini_app_api"
-    body = m.group(1)
+    # Источник — из tests.miniapp_source: _is_admin можно вынести из
+    # монолита в модуль, и проверка обязана найти его там же.
+    from tests.miniapp_source import api_function, api_source
+
+    body = api_function("_is_admin")
+    api = api_source()
     assert "_session_admins" in body, (
         "мини-апп больше не читает кэш админ-сессий — проверьте, что права "
         "в роли web вообще откуда-то берутся")

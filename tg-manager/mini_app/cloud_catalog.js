@@ -142,6 +142,21 @@ export function mountCloudCatalog(root, initial, tools) {
         }, 'Корзина не очищена');
       }));
     }
+    for (const u of (info?.uploads || []).filter(x => x.id !== sending)) {
+      const pct = Math.floor(u.received_bytes / u.size_bytes * 100);
+      const line = el('p', `Не догружен «${u.name}» · ${pct}% из ${tools.bytes(u.size_bytes)}. ` +
+        'Чтобы продолжить, выберите этот файл ещё раз.');
+      line.className = 'hint';
+      line.style.cssText = 'margin:0;flex:1 1 60%;overflow-wrap:anywhere';
+      viewTools.append(line, button('Отменить загрузку', async () => {
+        if (!await tools.confirm('Отменить загрузку «' + u.name.slice(0,64) + '»? Загруженная часть будет стёрта.')) return;
+        await act(async () => {
+          await post(uploadsPath + '/' + u.id + '/cancel');
+          tools.toast('Загрузка отменена');
+          await refresh(true);
+        }, 'Загрузка не отменена');
+      }));
+    }
     viewTools.style.marginBottom = viewTools.childElementCount ? '8px' : '0';
   }
   function drawBulk() {
@@ -205,7 +220,7 @@ export function mountCloudCatalog(root, initial, tools) {
     actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
     actions.append(button('К списку', close));
     if (['img','video','audio'].includes(tools.kind(file.name))) {
-      actions.append(button('Предпросмотр', () => tools.current() && tools.preview(file.id)));
+      actions.append(button('Предпросмотр', () => tools.current() && (tools.kind(file.name) === 'img' ? tools.preview(file.id) : play(file))));
     }
     actions.append(button('Скачать', () => tools.current() && tools.save(file.id), 'btn-p'));
     if (Number.isSafeInteger(file.min_replicas) && file.min_replicas >= 0 && file.min_replicas < target) {
@@ -324,6 +339,79 @@ export function mountCloudCatalog(root, initial, tools) {
       await refresh();
     }, 'Копии не восстановлены');
   }
+  // Проигрыватель берёт файл отрезками прямо по ссылке: видео начинается сразу и
+  // перематывается, не скачиваясь целиком. Пропуск в ссылке живёт две минуты,
+  // поэтому при отказе берём новый и продолжаем с того же места.
+  async function play(file) {
+    const ov = document.getElementById('vmediaOverlay');
+    if (!ov) return;
+    const path = '/api/miniapp/cloud/file/' + file.id + '/download';
+    const media = document.createElement(tools.kind(file.name) === 'audio' ? 'audio' : 'video');
+    media.controls = true; media.autoplay = true; media.playsInline = true;
+    media.style.cssText = 'max-width:100%;width:100%;max-height:74vh;border-radius:10px';
+    const note = el('div', ''), box = el('div', ''), row = el('div', '');
+    note.setAttribute('role', 'status');
+    note.style.cssText = 'color:#fff;margin-top:8px';
+    box.style.cssText = 'width:100%;text-align:center';
+    row.style.cssText = 'margin-top:12px;display:flex;gap:8px;justify-content:center';
+    row.append(button('Скачать', () => tools.save(file.id), 'btn-p'), button('Закрыть', () => { media.pause(); tools.shut(); }));
+    box.append(media, note, row);
+    ov.replaceChildren(box);
+    ov.style.display = 'flex';
+    ov.onclick = e => { if (e.target === ov) { media.pause(); tools.shut(); } };
+    let at = 0, fails = 0, failedAt = 0;
+    media.ontimeupdate = () => {
+      if (media.currentTime) at = media.currentTime;
+      if (Math.abs(at - failedAt) > 1) fails = 0;
+    };
+    // Перемотка при истёкшем пропуске: места ещё нет в timeupdate, но оно уже выбрано.
+    media.onseeking = () => { if (media.currentTime) at = media.currentTime; };
+    async function load() {
+      try {
+        const url = await tools.ticket(path);
+        if (!box.isConnected) return;
+        const from = at;
+        media.onloadedmetadata = () => { if (from) media.currentTime = from; };
+        media.src = url;
+      } catch (e) { note.textContent = tools.error(e, 'Не удалось открыть файл'); }
+    }
+    media.onerror = () => {
+      if (!box.isConnected) return;
+      failedAt = at;
+      if (fails++ < 2) load(); else note.textContent = 'Файл не воспроизводится здесь. Скачайте его.';
+    };
+    await load();
+  }
+  let sending = null;
+  const uploadsPath = '/api/miniapp/cloud/uploads';
+  // Большой файл едет частями. Принятые части сервер помнит, поэтому после обрыва
+  // достаточно выбрать тот же файл ещё раз.
+  async function uploadParts(file, name, target, say) {
+    const st = await post(uploadsPath, {name, size:file.size, key:[name.slice(0,200),file.size,file.lastModified].join('|')});
+    sending = st.id;
+    const have = new Set(st.received);
+    let sent = have.size;
+    for (let n = 0; n < st.parts; n++) {
+      if (have.has(n)) continue;
+      if (!tools.session()) throw Error('Сеанс изменился');
+      say(Math.floor(sent / st.parts * 100));
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const fd = new FormData();
+          fd.append('file', file.slice(n * st.part_size, (n + 1) * st.part_size), 'part');
+          await tools.read(uploadsPath + '/' + st.id + '/parts/' + n, {method:'POST',body:fd,timeoutMs:240000});
+          break;
+        } catch (e) {
+          // Отказ по существу повтор не исправит; обрыв и сбой сервера — исправит.
+          if (attempt >= 4 || (e.status >= 400 && e.status < 500 && e.status !== 429)) throw e;
+          await new Promise(done => setTimeout(done, 1000 * 2 ** attempt));
+        }
+      }
+      sent++;
+    }
+    say(100);
+    return post(uploadsPath + '/' + st.id + '/finish', {folder_id:target});
+  }
   async function upload(input) {
     const files = [...(input?.files || [])];
     if (!files.length) return;
@@ -337,15 +425,23 @@ export function mountCloudCatalog(root, initial, tools) {
     for (const [i, file] of files.entries()) {
       if (!tools.session()) return;
       const name = file.name || 'file';
-      if (tools.max && file.size > tools.max) {
+      const parted = tools.parted?.part_bytes && file.size > tools.parted.part_bytes;
+      const max = parted ? tools.parted.max_parted_bytes : tools.max;
+      if (max && file.size > max) {
         // Отказ ДО отправки: гонять гигабайты ради 413 в конце — пустая трата
         // времени и трафика пользователя.
-        failed.push(`«${name}» — ${tools.bytes(file.size)}, больше предела ${tools.bytes(tools.max)}`);
+        failed.push(`«${name}» — ${tools.bytes(file.size)}, больше предела ${tools.bytes(max)}`);
         continue;
       }
       if (!file.size) { failed.push(`«${name}» — файл пустой`); continue; }
-      say(`⏳ Загружаю ${files.length > 1 ? (i + 1) + ' из ' + files.length + ' · ' : ''}${tools.bytes(file.size)}…`);
+      const label = `⏳ Загружаю ${files.length > 1 ? (i + 1) + ' из ' + files.length + ' · ' : ''}${tools.bytes(file.size)}`;
+      say(label + '…');
       try {
+        if (parted) {
+          const r = await uploadParts(file, name, target, pct => say(label + ' · ' + pct + '%'));
+          if (r.duplicate) same.push(r.file); else done++;
+          continue;
+        }
         const fd = new FormData();
         fd.append('name', name);
         if (target) fd.append('folder_id', String(target));
@@ -356,6 +452,7 @@ export function mountCloudCatalog(root, initial, tools) {
         const r = await tools.read('/api/miniapp/cloud/upload', { method: 'POST', body: fd, timeoutMs: budget });
         if (r.duplicate) same.push(r.file); else done++;
       } catch (e) { failed.push(`«${name}» — ${tools.error(e,'не загружен')}`); }
+      finally { sending = null; }
     }
     if (!tools.session()) return;
     // Экран могли закрыть, пока файлы грузились: силой его не открываем.

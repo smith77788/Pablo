@@ -54,6 +54,7 @@ async def overview(pool, owner_id: int) -> dict:
              FROM tg_cloud_folders d
              LEFT JOIN tg_cloud_files f
                ON f.folder_id=d.id AND f.owner_id=$1 AND f.trashed_at IS NULL
+              AND f.status<>'uploading'
             WHERE d.owner_id=$1 GROUP BY d.id ORDER BY d.name, d.id""", owner_id)
     totals = await pool.fetchrow(
         """SELECT count(*) FILTER (WHERE trashed_at IS NULL) AS files,
@@ -61,7 +62,7 @@ async def overview(pool, owner_id: int) -> dict:
                   count(*) FILTER (WHERE trashed_at IS NOT NULL) AS trash,
                   COALESCE(sum(size_bytes) FILTER (WHERE trashed_at IS NOT NULL),0)::bigint
                       AS trash_bytes
-             FROM tg_cloud_files WHERE owner_id=$1""", owner_id)
+             FROM tg_cloud_files WHERE owner_id=$1 AND status<>'uploading'""", owner_id)
     return {"folders": [dict(r) for r in folders], **dict(totals), "trash_days": TRASH_DAYS}
 
 
@@ -111,10 +112,10 @@ async def _require_folder(pool, owner_id: int, folder_id: int) -> None:
 _ACTIONS = {
     "trash": "UPDATE tg_cloud_files SET trashed_at=now(), updated_at=now() "
              "WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND trashed_at IS NULL "
-             "AND status<>'deleting' RETURNING id",
+             "AND status NOT IN ('deleting','uploading') RETURNING id",
     "restore": "UPDATE tg_cloud_files SET trashed_at=NULL, updated_at=now() "
                "WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND trashed_at IS NOT NULL "
-               "AND status<>'deleting' RETURNING id",
+               "AND status NOT IN ('deleting','uploading') RETURNING id",
     "favorite": "UPDATE tg_cloud_files SET is_favorite=TRUE, updated_at=now() "
                 "WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND trashed_at IS NULL RETURNING id",
     "unfavorite": "UPDATE tg_cloud_files SET is_favorite=FALSE, updated_at=now() "
