@@ -13760,13 +13760,6 @@ let ACC_FILTERED_TOTAL = 0;   // всего под текущим срезом (
 let ACC_LOADING = false;
 let _accSearchT = null;
 
-function filterAcc(mode, btn) {
-  ACC_FILTER = mode;
-  document.querySelectorAll('#accKpi .acc-kpi-card').forEach(x=>x.classList.remove('on'));
-  btn.classList.add('on');
-  reloadAccounts();
-}
-
 // ── Режим выбора аккаунтов и массовые действия ──────────
 let ACC_SEL_MODE = false;
 let ACC_SEL = new Set();
@@ -20276,6 +20269,7 @@ function renderAudHeatmap(heatmap) {
 <script src="screens/account_picker.js"></script>
 <script src="screens/quiet_notices.js"></script>
 <script src="screens/accounts_list.js"></script>
+<script src="screens/acc_check_groups.js"></script>
 <script src="screens/owner_telegram.js"></script>
 <script src="screens/geo_picker.js"></script>
 <script src="screens/bots_list.js"></script>

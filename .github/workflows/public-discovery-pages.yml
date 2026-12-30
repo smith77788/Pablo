@@ -1,0 +1,52 @@
+name: Public discovery documentation
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed:
+        description: "I have reviewed the curated public documentation and approve publication"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-discovery-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: inputs.reviewed && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run public documentation contract tests
+        run: python3 scripts/test_build_public_docs.py
+      - name: Test actual local copy script
+        run: node --test scripts/test_public_docs_copy.mjs
+      - name: Validate and export only public assets
+        run: python3 scripts/build_public_docs.py --output _public_discovery
+      - name: Upload curated Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _public_discovery
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy approved public artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
