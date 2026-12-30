@@ -1331,8 +1331,8 @@ async function ckPosts(cid) {
 }
 
 async function ckAdmin(cid) {
-  if (!await askConfirm('Пусть администратор ведёт этот канал?',
-      'Если канала ещё нет среди ваших, мы поищем его у ваших аккаунтов.')) return;
+  if (!await askConfirm('Пусть администратор ведёт этот канал? Если канала ещё нет '
+      + 'среди ваших, мы поищем его у ваших аккаунтов.')) return;
   ckNote('…', false);
   try {
     const r = await api('/api/miniapp/checkup/' + Number(cid) + '/admin', {method:'POST'});

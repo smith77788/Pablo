@@ -1276,8 +1276,8 @@ function nodeActBtn(n) {
 }
 
 async function nodeActSet(nodeId, active) {
-  if (!active && !await askConfirm('Выключить узел?',
-      'Топики и переписка останутся на месте. Включить обратно можно в любой момент — это не удаление.')) return;
+  if (!active && !await askConfirm('Выключить узел? Топики и переписка останутся на месте. '
+      + 'Включить обратно можно в любой момент — это не удаление.')) return;
   try {
     const r = await api('/api/miniapp/node/' + Number(nodeId) + '/active',
       {method:'POST', body: JSON.stringify({active: !!active})});
@@ -2104,8 +2104,8 @@ async function deleteEcosystem(id, btn) {
 async function cancelNarrative(cid, pendingN) {
   const left = Number(pendingN || 0);
   const tail = left ? ' Неотправленных постов: ' + num(left) + '.' : '';
-  if (!await askConfirm('Отменить кампанию?',
-      'Кампания завершится, и все неотправленные посты снимутся с очереди.'
+  if (!await askConfirm('Отменить кампанию? Кампания завершится, и все '
+      + 'неотправленные посты снимутся с очереди.'
       + tail + ' Вернуть её потом нельзя.')) return;
   try {
     await api(`/api/miniapp/narrative/${cid}/cancel`, {method:'POST'});

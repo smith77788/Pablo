@@ -1104,8 +1104,8 @@ function ecoArchBtn(r) {
 }
 
 async function ecoArchSet(id, archived) {
-  if (archived && !await askConfirm('Убрать экосистему в архив?',
-      'Активы останутся на месте, связи сохранятся. Вернуть сеть можно в любой момент — это не удаление.')) return;
+  if (archived && !await askConfirm('Убрать экосистему в архив? Активы останутся на месте, '
+      + 'связи сохранятся. Вернуть сеть можно в любой момент — это не удаление.')) return;
   try {
     const r = await api('/api/miniapp/ecosystem/' + Number(id) + '/archive',
       {method:'POST', body: JSON.stringify({archived: !!archived})});

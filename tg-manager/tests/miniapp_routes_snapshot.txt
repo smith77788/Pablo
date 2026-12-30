@@ -71,6 +71,7 @@ DELETE /api/miniapp/sales/team/{member}
 DELETE /api/miniapp/self_promo/{tpl_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}/fact/{key}
+DELETE /api/miniapp/smm/panel/{pid}
 DELETE /api/miniapp/spaces/{pid}
 DELETE /api/miniapp/stars/experiment/{exp_id}
 DELETE /api/miniapp/template/{tpl_id}
@@ -616,6 +617,7 @@ GET /api/miniapp/seo
 GET /api/miniapp/seo/history
 GET /api/miniapp/settings
 GET /api/miniapp/shield
+GET /api/miniapp/smm/panels
 GET /api/miniapp/spaces
 GET /api/miniapp/spaces/{pid}
 GET /api/miniapp/spaces/{pid}/advice
@@ -1247,6 +1249,7 @@ HEAD /api/miniapp/seo
 HEAD /api/miniapp/seo/history
 HEAD /api/miniapp/settings
 HEAD /api/miniapp/shield
+HEAD /api/miniapp/smm/panels
 HEAD /api/miniapp/spaces
 HEAD /api/miniapp/spaces/{pid}
 HEAD /api/miniapp/spaces/{pid}/advice
@@ -2034,6 +2037,9 @@ POST /api/miniapp/sheets/export
 POST /api/miniapp/shield/config
 POST /api/miniapp/shield/resume
 POST /api/miniapp/shield/run
+POST /api/miniapp/smm/panel
+POST /api/miniapp/smm/panel/{pid}/check
+POST /api/miniapp/smm/panel/{pid}/toggle
 POST /api/miniapp/spaces
 POST /api/miniapp/spaces/compile
 POST /api/miniapp/spaces/{pid}/apply

@@ -500,8 +500,8 @@ async function fmScan(source, accountId) {
 
 async function fmSend(leadId) {
   const lead = ((window._FM || {}).leads || []).find(x => Number(x.id) === Number(leadId));
-  if (!await askConfirm('Отправить ответ' + (lead && lead.name ? ' для ' + lead.name : '') + '?',
-      'Сообщение уйдёт с вашего аккаунта этому человеку. Разом никому больше.')) return;
+  if (!await askConfirm('Отправить ответ' + (lead && lead.name ? ' для ' + lead.name : '')
+      + '? Сообщение уйдёт с вашего аккаунта этому человеку. Разом никому больше.')) return;
   fmNote('fm-m-' + Number(leadId), 'Отправляю…', false);
   try {
     const r = await api('/api/miniapp/forgotten/' + Number(leadId) + '/send', {method:'POST'});
@@ -583,8 +583,8 @@ function stNote(did, text, bad) {
 }
 
 async function stSend(did, n) {
-  if (!await askConfirm('Отправить касание №' + Number(n) + '?',
-      'Сообщение уйдёт этому клиенту с вашей точки продаж. Скидок оно не обещает.')) return;
+  if (!await askConfirm('Отправить касание №' + Number(n) + '? Сообщение уйдёт '
+      + 'этому клиенту с вашей точки продаж. Скидок оно не обещает.')) return;
   stNote(did, 'Отправляю…', false);
   try {
     const r = await api('/api/miniapp/touch/' + Number(did) + '/send',
@@ -602,8 +602,8 @@ async function stSend(did, n) {
 }
 
 async function stOff(did) {
-  if (!await askConfirm('Больше не предлагать касания по этому разговору?',
-      'Это навсегда для этого разговора. Другие разговоры не трогаем.')) return;
+  if (!await askConfirm('Больше не предлагать касания по этому разговору? Это '
+      + 'навсегда для этого разговора. Другие разговоры не трогаем.')) return;
   try {
     await api('/api/miniapp/touch/' + Number(did) + '/off', {method:'POST'});
     await stLoad();

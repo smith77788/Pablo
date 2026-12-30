@@ -18206,12 +18206,7 @@ function renderPromoTab(tab) {
       <div class="row-right">${promoBotBtns(b)}</div>
     </div>
   `).join('') + moreBtn(bots.length, totalOf({total: PROMO_DATA.bots_total}, bots), "loadPromo('bots')"));
-  if (!panels.length) txt('promoPanelList', empty('📡','Нет SMM-панелей','Добавьте через Telegram-бота командой /promo'));
-  else txt('promoPanelList', panels.map(p=>`
-    <div class="row">
-      <div class="row-body"><div class="row-name">${esc(p.name)}</div><div class="row-val">${esc(p.api_url)} ${p.is_active?'🟢':'🔴'}</div></div>
-    </div>
-  `).join(''));
+  smmRenderPanels(panels);
 }
 
 // ── Account Cleaner ────────────────────────────────────

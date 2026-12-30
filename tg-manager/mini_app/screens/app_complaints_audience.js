@@ -1152,6 +1152,95 @@ async function leaveWs(wsId, role) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
+// ── SMM-панели ──────────────────────────────────────────────────
+// Форма заказа ТРЕБУЕТ панель, а добавить её можно было только в боте
+// командой /promo: тупик посреди собственного экрана. Ключ панели сюда
+// никогда не приходит — он шифруется на сервере и наружу не отдаётся.
+function smmRenderPanels(panels) {
+  const add = '<div style="padding:8px 16px">'
+    + '<button class="btn btn-s" onclick="smmPanelAdd()">➕ Добавить панель</button></div>';
+  if (!panels || !panels.length) {
+    txt('promoPanelList', add + empty('📡', 'Нет SMM-панелей',
+      'Панель нужна, чтобы запускать накрутку по заказу. Добавьте её прямо здесь'));
+    return;
+  }
+  txt('promoPanelList', add + panels.map(p => `
+    <div class="row">
+      <div class="row-body">
+        <div class="row-name">${esc(p.name)} ${p.is_active ? '🟢' : '🔴'}</div>
+        <div class="row-val">${esc(p.api_url)}</div>
+        <div class="row-val" style="color:var(--hint)">${p.last_checked
+          ? 'Баланс ' + esc(String(p.balance)) + ' · проверен ' + ago(p.last_checked)
+          : 'Баланс не проверялся — ключ ещё не подтверждён'}</div>
+      </div>
+      <div class="row-right" style="display:flex;gap:6px;align-items:center">
+        <button class="icon-btn sm" title="Проверить баланс" aria-label="Проверить баланс"
+          onclick="smmPanelCheck(${Number(p.id)})">💰</button>
+        <button class="icon-btn sm" title="${p.is_active ? 'Выключить' : 'Включить'}"
+          aria-label="${p.is_active ? 'Выключить панель' : 'Включить панель'}"
+          onclick="smmPanelToggle(${Number(p.id)})">${p.is_active ? '⏸' : '▶️'}</button>
+        <button class="icon-btn sm danger" title="Убрать панель" aria-label="Убрать панель"
+          onclick="smmPanelDelete(${Number(p.id)},${JSON.stringify(String(p.name || ''))})">🗑</button>
+      </div>
+    </div>`).join(''));
+}
+
+// Обновить ТОЛЬКО список панелей: перекачивать весь экран продвижения
+// (заказы, склад, страницы) ради одной строки незачем.
+async function smmLoadPanels() {
+  try {
+    const d = await api('/api/miniapp/smm/panels');
+    if (window.PROMO_DATA) PROMO_DATA.panels = d.panels || [];
+    smmRenderPanels(d.panels || []);
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Панели не загрузились')); }
+}
+
+async function smmPanelAdd() {
+  const name = await askPrompt('Название панели', {placeholder:'Например: GlobalSMM'});
+  if (!name) return;
+  const api_url = await askPrompt('Адрес API панели',
+    {placeholder:'https://panel.example/api/v2', type:'url'});
+  if (!api_url) return;
+  const api_key = await askPrompt('API-ключ панели',
+    {placeholder:'Хранится зашифрованным, наружу не отдаётся'});
+  if (!api_key) return;
+  const service_id = await askPrompt('ID сервиса для подписчиков Telegram',
+    {placeholder:'Можно оставить пустым'});
+  try {
+    const r = await api('/api/miniapp/smm/panel', {method:'POST', body: JSON.stringify(
+      {name, api_url, api_key, service_id: service_id || ''})});
+    toast(r.message || 'Готово');
+    smmLoadPanels();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось добавить панель')); }
+}
+
+async function smmPanelToggle(pid) {
+  try {
+    const r = await api('/api/miniapp/smm/panel/' + Number(pid) + '/toggle', {method:'POST'});
+    toast(r.message || 'Готово');
+    smmLoadPanels();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить панель')); }
+}
+
+async function smmPanelCheck(pid) {
+  toast('Спрашиваю баланс…');
+  try {
+    const r = await api('/api/miniapp/smm/panel/' + Number(pid) + '/check', {method:'POST'});
+    toast(r.ok ? (r.message || 'Готово') : ('⚠️ ' + (r.reason || 'Панель не ответила')));
+    if (r.ok) smmLoadPanels();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Проверка не прошла')); }
+}
+
+async function smmPanelDelete(pid, name) {
+  if (!await askConfirm('Убрать панель «' + name + '»? Заказы, уже отправленные '
+      + 'на панель, это не отменит — панель просто уйдёт из списка.')) return;
+  try {
+    const r = await api('/api/miniapp/smm/panel/' + Number(pid), {method:'DELETE'});
+    toast(r.message || 'Готово');
+    smmLoadPanels();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось убрать панель')); }
+}
+
 // ── Promo Platform ──────────────────────────────────────────────
 // На складе ботов не было ни одного действия: строка только показывала
 // статус. Кнопки строятся здесь — странице первого открытия расти нельзя.
@@ -1163,8 +1252,8 @@ function promoBotBtns(b) {
 }
 
 async function deletePromoBot(botId, username) {
-  if (!await askConfirm('Убрать @' + username + ' со склада?',
-      'Сам бот в Telegram останется — он просто уйдёт из списка на продвижение.')) return;
+  if (!await askConfirm('Убрать @' + username + ' со склада? Сам бот в Telegram '
+      + 'останется — он просто уйдёт из списка на продвижение.')) return;
   try {
     const r = await api('/api/miniapp/promo/warehouse/bot/' + Number(botId), {method:'DELETE'});
     toast(r.message || 'Готово');

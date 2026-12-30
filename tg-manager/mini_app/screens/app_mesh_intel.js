@@ -1483,9 +1483,10 @@ async function clCreate() {
 }
 
 async function clDelete(name, bots) {
-  if (!await askConfirm('Убрать кластер «' + name + '»?',
-      bots ? ('Боты (' + bots + ') останутся, но потеряют эту группу: сетевые рассылки по ней их больше не возьмут.')
-           : 'Ботов в нём нет — уйдёт только имя.')) return;
+  if (!await askConfirm('Убрать кластер «' + name + '»? ' + (bots
+      ? 'Боты (' + bots + ') останутся, но потеряют эту группу: сетевые '
+        + 'рассылки по ней их больше не возьмут.'
+      : 'Ботов в нём нет — уйдёт только имя.'))) return;
   try {
     const r = await api('/api/miniapp/cluster/' + encodeURIComponent(name), {method:'DELETE'});
     clNote('✅ Убран. Отвязано ботов: ' + Number(r.detached || 0), false);

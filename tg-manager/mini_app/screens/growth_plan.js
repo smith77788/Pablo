@@ -536,8 +536,8 @@ function _ihLifeNote(text, bad) {
 }
 
 async function setIntentStatus(id, status) {
-  if (!await askConfirm('Закрыть цель?',
-      'Цель уйдёт из работы и останется в истории с этой отметкой.')) return;
+  if (!await askConfirm('Закрыть цель? Она уйдёт из работы и останется в истории '
+      + 'с этой отметкой.')) return;
   _ihLifeNote('Записываю…', false);
   try {
     await api('/api/miniapp/intent/' + Number(id) + '/status',

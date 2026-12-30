@@ -2070,8 +2070,8 @@ async function ardSet(field, val) {
 }
 
 async function ardReset() {
-  if (!await askConfirm('Вернуть параметры устройства на авто?',
-      'Авторег снова будет брать случайное устройство на каждую регистрацию.')) return;
+  if (!await askConfirm('Вернуть параметры устройства на авто? Авторег снова будет '
+      + 'брать случайное устройство на каждую регистрацию.')) return;
   await _ardSave({manufacturer: null, app_version: null});
 }
 

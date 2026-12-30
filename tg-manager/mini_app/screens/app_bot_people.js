@@ -872,8 +872,8 @@ function ntStateBtn(t) {
 }
 
 async function ntSetState(threadId, closed) {
-  if (closed && !await askConfirm('Закрыть ветку?',
-      'Тема в супергруппе закроется, переписка останется. Открыть обратно можно здесь же.')) return;
+  if (closed && !await askConfirm('Закрыть ветку? Тема в супергруппе закроется, переписка '
+      + 'останется. Открыть обратно можно здесь же.')) return;
   try {
     const r = await api('/api/miniapp/node/thread/' + Number(threadId) + '/state',
       {method:'POST', body: JSON.stringify({closed: !!closed})});
