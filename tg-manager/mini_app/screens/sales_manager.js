@@ -2377,6 +2377,26 @@ async function spHome(arg) {
   }
 }
 
+// ── Чужие контакты в ответах (services/leak_guard.py, №32) ───────────────────
+// Сторож НИЧЕГО не блокирует: сообщения клиентам уходили как обычно, а
+// сотрудники о правиле предупреждены заранее. Поэтому экран говорит прямо, что
+// это повод спросить человека, а не доказательство увода.
+function spLeaksHtml(data) {
+  if (data === null) return '';
+  const rows = (data && data.rows) || [];
+  if (!rows.length) return '';
+  const when = iso => { const t = new Date(iso); return isNaN(t) ? '' :
+    String(t.getDate()).padStart(2, '0') + '.' + String(t.getMonth() + 1).padStart(2, '0'); };
+  return '<div class="sec">Чужие контакты в ответах · ' + num(data.days) + ' дн.</div>'
+    + rows.slice(0, 10).map(r =>
+      '<div class="row"><div class="row-ico">🛡</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.name) + '</div>'
+      + '<div class="row-val">' + esc(when(r.at)) + ' · клиент '
+      + esc(r.client || '—') + ' · ' + esc((r.found || []).join(', '))
+      + (r.pushy ? ' · звал писать напрямую' : '') + '</div></div></div>').join('')
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin:6px 2px 0">'
+    + esc(data.note) + '</div>';
+}
 // ── Торговый квартал (services/trade_quarter.py, №50) ─────────────────────────
 // Передача покупателя — это ТЕКСТ со ссылкой, который владелец отправляет сам:
 // отсюда покупателю и соседу не уходит ничего.
@@ -2886,10 +2906,12 @@ async function spTeam(act, arg) {
   const body = document.getElementById('s-salesteam-body');
   body.innerHTML = _spinnerHtml;
   try {
-    const [d, shift] = await Promise.all([
+    const [d, shift, leaks] = await Promise.all([
       api('/api/miniapp/sales/team'),
       // Нагрузка смены (№24) — чтение; её сбой не прячет состав команды.
       api('/api/miniapp/sales/shift').catch(() => null),
+      // Чужие контакты в ответах (№32) — тоже чтение, тоже не прячет состав.
+      api('/api/miniapp/sales/leaks').catch(() => null),
     ]);
     const desc = { admin: 'настройки точек, одобрения, приглашает людей',
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
@@ -2909,6 +2931,7 @@ async function spTeam(act, arg) {
       esc(r.label) + '</div><div class="row-val">' + esc(desc[r.key] || '') + '</div></div>' +
       '<span class="chev">➕</span></div>').join('') + '<div id="spTeamLink" style="margin:10px 0 20px"></div>';
     h += spShiftHtml(shift);
+    h += spLeaksHtml(leaks);
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spTeam(\'re\')');

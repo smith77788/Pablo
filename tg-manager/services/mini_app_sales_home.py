@@ -259,7 +259,51 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/market", market_set)
     app.router.add_get("/api/miniapp/sales/home", home)
     app.router.add_get("/api/miniapp/sales/shops", shops)
+    async def leaks(request):
+        """Чужие контакты в ответах (изобретение №32). Только чтение.
+
+        Сводка жила ТОЛЬКО в команде бота `/leaks`: владелец, который ведёт
+        продажи в мини-аппе, не видел её вовсе. Сторож ничего не блокирует и
+        здесь: сообщения клиентам уходили как обычно, а сотрудники о правиле
+        предупреждены заранее — это повод спросить человека, а не
+        доказательство увода.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import leak_guard as _lg
+        try:
+            rows = await _lg.digest(pool, uid)
+            names = await _lg.names_of(pool, uid)
+        except Exception as exc:
+            log.exception("sales leaks owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сводку по чужим контактам.")
+        out = []
+        for r in rows:
+            at = r.get("at")
+            out.append({
+                "actor": int(r.get("actor") or 0),
+                "name": names.get(int(r.get("actor") or 0))
+                        or f"id {int(r.get('actor') or 0)}",
+                # Весь номер клиента владельцу не нужен: в сводке — хвост.
+                "client": str(r.get("client") or "")[-6:],
+                "found": [str(f.get("value") or "")[:60]
+                          for f in (r.get("found") or [])[:3]],
+                "pushy": bool(r.get("pushy")),
+                "at": at.isoformat() if at else "",
+            })
+        return _json_resp({
+            "days": int(_lg.DAYS),
+            "rows": out,
+            "note": ("Это повод спросить человека, а не доказательство увода: "
+                     "личный номер в ответе бывает и обычной работой — курьер, "
+                     "мастер, второй менеджер. Ничего не блокировалось, и "
+                     "сотрудники о правиле предупреждены."),
+        })
+
     app.router.add_get("/api/miniapp/sales/shift", shift)
+    app.router.add_get("/api/miniapp/sales/leaks", leaks)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)
     app.router.add_post("/api/miniapp/sales/team/invite", team_invite)

@@ -592,6 +592,7 @@ GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/infragram
 GET /api/miniapp/sales/knowledge
+GET /api/miniapp/sales/leaks
 GET /api/miniapp/sales/market
 GET /api/miniapp/sales/network
 GET /api/miniapp/sales/order/{oid}/invoice.docx
@@ -1230,6 +1231,7 @@ HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/infragram
 HEAD /api/miniapp/sales/knowledge
+HEAD /api/miniapp/sales/leaks
 HEAD /api/miniapp/sales/market
 HEAD /api/miniapp/sales/network
 HEAD /api/miniapp/sales/order/{oid}/invoice.docx
