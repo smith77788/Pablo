@@ -22,7 +22,7 @@
   "screens/app_contacts.js": 24320,
   "screens/app_content_graph.js": 27078,
   "screens/app_engines.js": 22383,
-  "screens/app_links_proxies.js": 25761,
+  "screens/app_links_proxies.js": 26752,
   "screens/app_mesh_intel.js": 22622,
   "screens/app_operations.js": 21800,
   "screens/app_presence.js": 22413,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1311488
+ "total": 1312512
 }

@@ -161,6 +161,7 @@ GET /api/miniapp/auto_funnel/{funnel_id}
 GET /api/miniapp/auto_funnel/{funnel_id}/people
 GET /api/miniapp/auto_funnels
 GET /api/miniapp/autoreg
+GET /api/miniapp/autoreg/device
 GET /api/miniapp/badges
 GET /api/miniapp/bot/{bot_id}
 GET /api/miniapp/bot/{bot_id}/audience
@@ -783,6 +784,7 @@ HEAD /api/miniapp/auto_funnel/{funnel_id}
 HEAD /api/miniapp/auto_funnel/{funnel_id}/people
 HEAD /api/miniapp/auto_funnels
 HEAD /api/miniapp/autoreg
+HEAD /api/miniapp/autoreg/device
 HEAD /api/miniapp/badges
 HEAD /api/miniapp/bot/{bot_id}
 HEAD /api/miniapp/bot/{bot_id}/audience
@@ -1417,6 +1419,7 @@ POST /api/miniapp/auto_funnel
 POST /api/miniapp/auto_funnel/{funnel_id}/launch
 POST /api/miniapp/auto_funnel/{funnel_id}/step
 POST /api/miniapp/autoreg
+POST /api/miniapp/autoreg/device
 POST /api/miniapp/boost
 POST /api/miniapp/bot/add
 POST /api/miniapp/bot/{bot_id}/auto_reply

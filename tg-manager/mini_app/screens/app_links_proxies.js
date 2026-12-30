@@ -1994,11 +1994,111 @@ async function submitBcSchedule() {
 }
 
 // ── Авторегистрация ─────────────────────────────────────────────
+// Параметры устройства: что закреплено за авторегом. Блок строится из JS —
+// страница первого открытия от этого не растёт. Состояние лежит в
+// `window._ARD`, а не в переменной модуля: объявление верхнего уровня
+// ленивой нарезке не поддаётся и стоило бы ~400 байт на каждом открытии
+// (урок из tests/test_miniapp_lazy.py).
+function _ardMount() {
+  const box = document.querySelector('#s-autoreg .sub-sb');
+  if (!box || document.getElementById('ardBox')) return;
+  const d = document.createElement('div');
+  d.id = 'ardBox';
+  d.innerHTML = '<div class="sec">🧬 Параметры устройства</div><div id="ardRows"></div>';
+  const kpi = document.getElementById('autoregProKpi');
+  if (kpi && kpi.nextSibling) box.insertBefore(d, kpi.nextSibling); else box.appendChild(d);
+}
+
+function _ardRender() {
+  const box = document.getElementById('ardRows');
+  if (!box) return;
+  if (!window._ARD) { box.innerHTML = ''; return; }
+  // Строка объекта собирается здесь же: каждое имя функции стоит байтов в
+  // карте кусков на первом открытии (tests/test_miniapp_lazy.py).
+  const row = (title, val, field) => '<div class="row tap" onclick="ardPick(\'' + field + '\')">'
+    + '<div class="row-ico" style="background:' + (val ? 'var(--bg-green-16)' : 'var(--bg2)') + '">'
+    + (val ? '📱' : '🎲') + '</div>'
+    + '<div class="row-body"><div class="row-name">' + title + '</div>'
+    + '<div class="row-sub">' + (val ? esc(val) : 'Авто — случайный при каждой регистрации')
+    + '</div></div></div>';
+  box.innerHTML = row('Производитель', window._ARD.manufacturer, 'manufacturer')
+    + row('Версия Telegram', window._ARD.app_version, 'app_version')
+    + '<div id="ardList" style="display:none"></div>'
+    + ((window._ARD.manufacturer || window._ARD.app_version)
+      ? '<div style="padding:8px 0"><button class="btn" onclick="ardReset()">🎲 Вернуть на авто</button></div>'
+      : '')
+    + '<div id="ardMsg" style="font-size:var(--fs-sm);color:var(--hint);padding:2px 0"></div>';
+}
+
+async function ardLoad() {
+  _ardMount();
+  const box = document.getElementById('ardRows');
+  if (box) box.innerHTML = _spinnerHtml;
+  try {
+    window._ARD = await api('/api/miniapp/autoreg/device');
+    _ardRender();
+  } catch(e) {
+    if (box) box.innerHTML = errHtml(errRu(e,'Не удалось прочитать параметры устройства'),
+                                     'ardLoad()');
+  }
+}
+
+function ardPick(field) {
+  const box = document.getElementById('ardList');
+  if (!box || !window._ARD) return;
+  if (box.style.display === 'block' && box.dataset.field === field) {
+    box.style.display = 'none'; return;
+  }
+  box.dataset.field = field;
+  box.style.display = 'block';
+  const vals = (field === 'manufacturer' ? window._ARD.manufacturers : window._ARD.app_versions) || [];
+  const cur = field === 'manufacturer' ? window._ARD.manufacturer : window._ARD.app_version;
+  box.innerHTML = '<div class="row tap" onclick="ardSet(' + JSON.stringify(field) + ',null)">'
+    + '<div class="row-ico" style="background:var(--bg2)">' + (cur ? '🎲' : '✅') + '</div>'
+    + '<div class="row-body"><div class="row-name">Авто (любой)</div></div></div>'
+    + vals.map(v => '<div class="row tap" onclick="ardSet(' + JSON.stringify(field) + ','
+      + JSON.stringify(String(v)) + ')">'
+      + '<div class="row-ico" style="background:var(--bg2)">' + (cur === v ? '✅' : '📱') + '</div>'
+      + '<div class="row-body"><div class="row-name">' + esc(v) + '</div></div></div>').join('');
+}
+
+async function ardSet(field, val) {
+  if (!window._ARD) return;
+  const body = {manufacturer: window._ARD.manufacturer, app_version: window._ARD.app_version};
+  body[field] = val;
+  await _ardSave(body);
+}
+
+async function ardReset() {
+  if (!await askConfirm('Вернуть параметры устройства на авто?',
+      'Авторег снова будет брать случайное устройство на каждую регистрацию.')) return;
+  await _ardSave({manufacturer: null, app_version: null});
+}
+
+async function _ardSave(body) {
+  const msg = document.getElementById('ardMsg');
+  if (msg) { msg.style.color = 'var(--hint)'; msg.textContent = 'Сохраняю…'; }
+  try {
+    window._ARD = await api('/api/miniapp/autoreg/device', {method:'POST', body:JSON.stringify(body)});
+    _ardRender();
+    const m2 = document.getElementById('ardMsg');
+    if (m2) m2.textContent = '✅ Сохранено';
+    tg.HapticFeedback?.notificationOccurred?.('success');
+  } catch(e) {
+    if (msg) { msg.style.color = 'var(--red)'; msg.textContent = '⚠️ ' + errRu(e,'Не сохранилось'); }
+    tg.HapticFeedback?.notificationOccurred?.('error');
+  }
+}
+
 async function openAutoreg() {
   push('s-autoreg');
   txt('autoregProList',_spinnerHtml);
   txt('autoregProMore','');
   loadAutoregPro();
+  // Через `window`, а не голой ссылкой: нарезка держит в странице всё, что
+  // открывашка экрана зовёт по имени, и блок устройства стоил бы байты на
+  // КАЖДОМ открытии мини-аппа (урок из tests/test_miniapp_lazy.py).
+  try { window['ardLoad'] && window['ardLoad'](); } catch(_) {}
 }
 
 async function loadAutoregProMore() { _arpOffset = _arpData.length; await loadAutoregPro(true); }

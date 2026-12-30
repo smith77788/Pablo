@@ -9954,7 +9954,8 @@
     "s-autoreg"
    ],
    "api": [
-    "/api/miniapp/autoreg"
+    "/api/miniapp/autoreg",
+    "/api/miniapp/autoreg/device"
    ]
   },
   "tile:Агент роста": {
