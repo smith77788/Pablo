@@ -188,6 +188,17 @@ def _task(g: dict) -> tuple[str, str]:
     return who, "проверить " + what
 
 
+def task_of(g: dict) -> dict:
+    """Задание по группе жалоб: кому и что проверить. ЧИСТАЯ.
+
+    То же, что уходит в недельную сводку, но отдельно — чтобы экран
+    мини-аппа не считал задание своим кодом: иначе «в сводке одно, на экране
+    другое» появится на первой же правке тем.
+    """
+    who, what = _task(g)
+    return {"who": who, "what": what, "text": f"Задание {who}: {what}."}
+
+
 def line(gs: list[dict]) -> Optional[str]:
     """Строка сводки: до двух групп и текст задания. Без имён и цитат. ЧИСТАЯ."""
     gs = [g for g in gs or [] if int(g.get("clients") or 0) >= MIN_CLIENTS][:MAX_GROUPS]

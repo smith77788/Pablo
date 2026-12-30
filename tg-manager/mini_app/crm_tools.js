@@ -60,6 +60,46 @@ async function todayPlan() {
   await showText('🌅 План на сегодня', '/api/miniapp/crm/tools/plan');
 }
 
+// Что повторяется в жалобах и в сомнениях. Раньше это существовало ОДНОЙ
+// строкой в воскресной сводке: пропустил сообщение — и общую причину потерь
+// не видно до следующей недели. Задание ставит владелец: отсюда никому
+// ничего не уходит, и кнопка только копирует текст.
+async function repeats() {
+  const d = await load('/api/miniapp/crm/tools/repeats');
+  if (!d) return;
+  const s = sheet('🛠 Что повторяется');
+  const cs = d.complaints || [];
+  const os = d.objections || [];
+  let h = '';
+  if (!cs.length) {
+    h += text('Повторяющихся жалоб за месяц нет: ни одна тема или товар не '
+      + 'встретились у ' + (d.min_clients || 2) + ' разных клиентов.');
+  } else {
+    h += '<div class="sec">Жалобы за месяц</div>'
+      + cs.map((c, i) => '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(c.name) + ' — ' + num(c.clients)
+        + (c.kind === 'product' ? ' кл. по товару' : ' кл. по теме') + '</div>'
+        + (c.topic ? '<div class="row-val">чаще про ' + esc(c.topic) + '</div>' : '')
+        + '<div class="row-val">' + esc(c.task) + '</div>'
+        + '<button type="button" class="btn btn-s _ctrc" data-i="' + i
+        + '" style="margin-top:4px">📋 Скопировать задание</button>'
+        + '</div></div>').join('');
+  }
+  if (os.length) {
+    h += '<div class="sec">В чём сомневаются (' + num(d.days || 30) + ' дней)</div>'
+      + os.map(o => '<div class="row"><div class="row-body">'
+        + '<div class="row-name">' + esc(o.name) + ' — ' + num(o.dialogs) + '</div>'
+        + '<div class="row-val">' + esc(o.idea) + '</div>'
+        + (o.enough ? '' : '<div class="row-val" style="color:var(--hint)">реже '
+          + num(d.min_dialogs || 5) + ' диалогов — в сводку такая тема не идёт</div>')
+        + '</div></div>').join('');
+  }
+  s.body.innerHTML = h + text(d.note || '');
+  s.body.querySelectorAll('._ctrc').forEach(b => {
+    b.onclick = () => copyText((cs[Number(b.dataset.i)] || {}).task || '');
+  });
+}
+
 async function passport() {
   const s = await showText('📊 Паспорт бизнеса', '/api/miniapp/crm/tools/passport',
     d => d.has_file ? button('_ctpf', '⬇️ Помесячная выручка (CSV)', true) : '');
@@ -153,7 +193,7 @@ export async function openCrmTools() {
   const d = await load('/api/miniapp/crm/tools');
   if (!d) return;
   const s = sheet('🧰 Сводка, файлы, QR и сайт');
-  const items = [['plan', '🌅 План на сегодня'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
+  const items = [['plan', '🌅 План на сегодня'], ['repeats', '🛠 Что повторяется в жалобах'], ['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
     ['passport', '📊 Паспорт бизнеса за год'], ['export', '🗂 Все данные CRM (архив)'],
     ['qr', '🧾 QR для кассы'], ['site', '🌐 Сайт из CRM'], ['toggles', '🔔 Что присылать в бот']];
   s.body.innerHTML = items.map(([k, l]) => '<button type="button" class="btn btn-s _cti" data-k="' + k
@@ -162,6 +202,7 @@ export async function openCrmTools() {
     b.onclick = () => {
       const k = b.dataset.k;
       if (k === 'plan') return todayPlan();
+      if (k === 'repeats') return repeats();
       if (k === 'weekly') return weekly();
       if (k === 'book') return book(d.months);
       if (k === 'passport') return passport();

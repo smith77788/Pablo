@@ -374,7 +374,58 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/crm/tools/zero", zero)
     app.router.add_get("/api/miniapp/crm/tools", tools)
     app.router.add_post("/api/miniapp/crm/tools/toggle", toggle)
+    async def repeats(request: web.Request) -> web.Response:
+        """Что повторяется в жалобах и в сомнениях клиентов. Только чтение.
+
+        РАЗРЫВ. Повторяющиеся жалобы за месяц (services/crm_complaints) и
+        темы сомнений (services/crm_objections) существовали ТОЛЬКО одной
+        строкой в недельной сводке по воскресеньям. Пропустил сообщение или
+        выключил сводку — и общую причину потерь не увидеть до следующей
+        недели, хотя бракованная партия ждать не будет.
+
+        Задание поставщику берётся у самого сервиса (`task_of`), а не
+        считается тут заново: иначе «в сводке одно, на экране другое».
+        Ставит задание и решает владелец — отсюда никому ничего не уходит.
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_complaints as _cc
+            from services import crm_objections as _co
+            groups = await _cc.report(pool, uid)
+            counts = await _co.report(pool, uid)
+        except Exception as exc:
+            log.exception("crm_tools repeats uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать разбор жалоб.")
+        ranked = sorted(
+            ((int(n), k) for k, n in (counts or {}).items()
+             if k in _co.NAMES and int(n) > 0),
+            key=lambda x: (-x[0], list(_co.NAMES).index(x[1])))
+        return _json_resp({
+            "complaints": [{
+                "name": g["name"],
+                "kind": g["kind"],
+                "clients": int(g["clients"]),
+                "topic": g.get("topic") or "",
+                "task": _cc.task_of(g)["text"],
+            } for g in groups],
+            "min_clients": _cc.MIN_CLIENTS,
+            "objections": [{
+                "name": _co.NAMES[key],
+                "dialogs": n,
+                "idea": _co.IDEAS.get(key, ""),
+                "enough": n >= _co.MIN_DIALOGS,
+            } for n, key in ranked],
+            "min_dialogs": _co.MIN_DIALOGS,
+            "days": _co.LOOKBACK_DAYS,
+            "note": ("Задание ставите вы: отсюда ни поставщику, ни курьеру"
+                     " ничего не уходит."),
+        })
+
     app.router.add_get("/api/miniapp/crm/tools/weekly", weekly)
+    app.router.add_get("/api/miniapp/crm/tools/repeats", repeats)
     app.router.add_get("/api/miniapp/crm/tools/plan", plan)
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)
