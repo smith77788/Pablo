@@ -238,7 +238,7 @@ SELECT l.tg_user_id, l.variant, l.sent_at, l.username,
                   AND m.peer_user_id = l.tg_user_id
                   AND m.msg_date > l.sent_at
                   AND m.msg_date < l.sent_at + INTERVAL '{WINDOW_DAYS} days')
- ORDER BY reply_at DESC NULLS LAST
+ ORDER BY reply_at DESC NULLS LAST, l.id DESC
  LIMIT $3 OFFSET $4
 """
 
