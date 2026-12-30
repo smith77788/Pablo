@@ -1153,6 +1153,24 @@ async function leaveWs(wsId, role) {
 }
 
 // ── Promo Platform ──────────────────────────────────────────────
+// На складе ботов не было ни одного действия: строка только показывала
+// статус. Кнопки строятся здесь — странице первого открытия расти нельзя.
+function promoBotBtns(b) {
+  if (!b || !b.id) return '';
+  return '<button class="icon-btn sm danger" aria-label="Убрать со склада"'
+    + ' title="Убрать со склада" onclick="deletePromoBot(' + Number(b.id) + ','
+    + JSON.stringify(String(b.bot_username || '')) + ')">🗑</button>';
+}
+
+async function deletePromoBot(botId, username) {
+  if (!await askConfirm('Убрать @' + username + ' со склада?',
+      'Сам бот в Telegram останется — он просто уйдёт из списка на продвижение.')) return;
+  try {
+    const r = await api('/api/miniapp/promo/warehouse/bot/' + Number(botId), {method:'DELETE'});
+    toast(r.message || 'Готово');
+    loadPromo();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось убрать бота')); }
+}
 async function cancelPromoOrder(orderId) {
   if (!await askConfirm('Отменить заказ?')) return;
   try {

@@ -18194,6 +18194,7 @@ function renderPromoTab(tab) {
       </div>
     </div>
   `).join('') + moreBtn(orders.length, totalOf({total: PROMO_DATA.orders_total}, orders), "loadPromo('orders')"));
+  if (PROMO_DATA.matured) toast('✅ Созрели: '+PROMO_DATA.matured);
   if (!bots.length) txt('promoBotList', empty('📦','Склад пуст','Добавьте бот для продвижения'));
   else txt('promoBotList', bots.map(b=>`
     <div class="row">
@@ -18202,6 +18203,7 @@ function renderPromoTab(tab) {
         <div class="row-name">@${esc(b.bot_username)}</div>
         <div class="row-val">${esc(BOT_STATUS[b.status]||b.status)}${b.ready_at&&b.status==='aging'?' · готов '+ago(b.ready_at):''}</div>
       </div>
+      <div class="row-right">${promoBotBtns(b)}</div>
     </div>
   `).join('') + moreBtn(bots.length, totalOf({total: PROMO_DATA.bots_total}, bots), "loadPromo('bots')"));
   if (!panels.length) txt('promoPanelList', empty('📡','Нет SMM-панелей','Добавьте через Telegram-бота командой /promo'));

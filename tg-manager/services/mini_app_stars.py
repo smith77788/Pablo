@@ -572,6 +572,16 @@ def setup_routes(app: web.Application, pool) -> None:
                                      int(request.rel_url.query.get("bots_offset") or 0)))
         except (TypeError, ValueError):
             bots_offset = 0
+        # Созревшие боты переводятся в «Готов» ПЕРЕД чтением и только у этого
+        # владельца: экран показывал статус, который никто не обновлял — бот
+        # отстоял свой 21 день и всё равно числился «⏳ Созревает».
+        matured = 0
+        try:
+            from database.repos import warehouse as _wh
+            matured = await _wh.refresh_owner(pool, uid)
+        except Exception:
+            log.warning("promo_overview: статусы склада не обновлены uid=%d", uid,
+                        exc_info=True)
         try:
             orders = await pool.fetch(
                 "SELECT id, keyword, status, target_position, current_subs, target_subs, "
@@ -603,6 +613,7 @@ def setup_routes(app: web.Application, pool) -> None:
         bots_total = await _safe_count(
             pool, "SELECT COUNT(*) FROM bot_warehouse WHERE owner_id=$1", uid)
         return _json_resp({
+            "matured": int(matured or 0),
             "orders_total": orders_total,
             "orders_active": orders_active,
             "bots_total": bots_total,
@@ -813,11 +824,47 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
         return _json_resp({"ok": True, "bot_id": bot_id, "ready_at": ready_at.isoformat()})
 
+    async def promo_delete_warehouse_bot(request: web.Request) -> web.Response:
+        """Убрать бота со склада продвижения.
+
+        На складе в мини-аппе не было ни одного действия: строка только
+        показывала статус. Удаление жило лишь в боте (замыслы 3 и 8
+        docs/INTENT.md).
+
+        Бота, на который ссылается незакрытый заказ, не удаляем: иначе заказ
+        молча остался бы без исполнителя.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        try:
+            busy = await pool.fetchval(
+                "SELECT COUNT(*) FROM promo_orders WHERE owner_id=$1 AND bot_id=$2 "
+                "AND COALESCE(status,'waiting') NOT IN ('cancelled','transferred')",
+                uid, bot_id)
+            if int(busy or 0):
+                return _err("На этого бота ссылается незакрытый заказ — "
+                            "сначала отмените или завершите заказ", 409)
+            gone = await pool.fetchval(
+                "DELETE FROM bot_warehouse WHERE id=$1 AND owner_id=$2 RETURNING id",
+                bot_id, uid)
+        except Exception as exc:
+            log.exception("promo_delete_warehouse_bot uid=%d bot=%d", uid, bot_id)
+            return _owner_reason.response(exc)
+        if gone is None:
+            return _err("Бот на складе не найден", 404)
+        return _json_resp({"ok": True, "message": "Бот убран со склада."})
+
     app.router.add_get("/api/miniapp/promo", promo_overview)
     app.router.add_post("/api/miniapp/promo/order", promo_create_order_api)
     app.router.add_post("/api/miniapp/promo/order/{order_id}/cancel", promo_cancel_order)
     app.router.add_post("/api/miniapp/promo/order/{order_id}/boost", promo_order_boost)
     app.router.add_post("/api/miniapp/promo/warehouse/bot", promo_add_warehouse_bot)
+    app.router.add_delete("/api/miniapp/promo/warehouse/bot/{bot_id}", promo_delete_warehouse_bot)
     app.router.add_get("/api/miniapp/gifts", gift_inventory)
     app.router.add_post("/api/miniapp/gifts/scan", gift_scan_submit)
     app.router.add_post("/api/miniapp/gifts/transfer/preview", gift_transfer_preview)
