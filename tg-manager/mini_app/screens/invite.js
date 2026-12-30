@@ -1038,7 +1038,9 @@ async function loadInviteOptout(more) {
   txt('invOptoutCnt', INV_OPTOUT_TOTAL ? num(INV_OPTOUT_TOTAL) + ' '
       + plural(INV_OPTOUT_TOTAL, 'цель', 'цели', 'целей') : 'пуст');
   if (!INV_OPTOUT.length) {
-    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — никого не исключаем.</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — '
+      + 'никого не исключаем.</div><div id="invOptoutCand"></div>';
+    loadOptoutCandidates();
     return;
   }
   box.innerHTML = '<div class="lst">' + INV_OPTOUT.map(r =>
@@ -1048,7 +1050,68 @@ async function loadInviteOptout(more) {
     + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
     + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);padding:6px 10px" '
     + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\', this)">✖️ Убрать</button></div>').join('')
-    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
+    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)')
+    + '<div id="invOptoutCand"></div>';
+  loadOptoutCandidates();
+}
+
+// Просьбу «больше не пишите» продукт уже замечает в переписке и считает перед
+// запуском, но внести человека в реестр можно было, только открыв его
+// разговор. Здесь они списком, рядом с самим реестром: тап — и он в реестре.
+// Пустой список не молчит: говорит, сколько разговоров осмотрено.
+async function loadOptoutCandidates() {
+  const box = document.getElementById('invOptoutCand');
+  if (!box) return;
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">'
+    + 'Смотрю, кто просил не писать…</div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/invite/optout/candidates');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Не посмотрели, кто просил не писать'),
+                            'loadOptoutCandidates()');
+    return;
+  }
+  const items = listOf(d, 'items');
+  const scanned = Number(d.scanned || 0);
+  if (!items.length) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">'
+      + 'Среди последних ' + num(scanned) + ' '
+      + plural(scanned, 'разговора', 'разговоров', 'разговоров')
+      + ' просьб «больше не пишите» не нашлось.</div>';
+    return;
+  }
+  box.innerHTML = '<div class="sec" style="margin-top:10px">Похоже, просили не писать</div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 4px 6px">Осмотрены '
+    + 'последние ' + num(scanned) + ' разговоров, по последней реплике. В реестре их '
+    + 'нет — значит, рассылки и приглашения к ним пойдут.</div>'
+    + '<div class="lst">' + items.map(function (r, i) {
+      const nm = r.name || (r.username ? '@' + r.username : 'ID ' + r.peer_user_id);
+      return '<div class="row" id="invCand' + i + '"><div class="row-body">'
+        + '<div class="row-name">' + esc(nm) + '</div>'
+        + '<div class="row-val wrap" style="color:var(--hint)">«'
+        + esc(String(r.last_text || '')) + '»</div></div>'
+        + '<button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);'
+        + 'padding:6px 10px" onclick="optoutCandidate(' + Number(r.peer_user_id)
+        + ',' + i + ')">🚫 В реестр</button></div>';
+    }).join('') + '</div>';
+}
+
+async function optoutCandidate(pid, i) {
+  const row = document.getElementById('invCand' + i);
+  const btn = row && row.querySelector('button');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+  try {
+    // Та же дверь, что у ручного ввода: отдельной её заводить незачем.
+    await api('/api/miniapp/invite/optout/add', {method: 'POST',
+      body: JSON.stringify({targets: String(Number(pid)),
+                            reason: 'просил не писать в переписке'})});
+    toast('🚫 Внесён в реестр — рассылки и приглашения его обойдут');
+    loadInviteOptout();
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🚫 В реестр'; }
+    toast('⚠️ ' + errRu(e, 'Не удалось внести в реестр'));
+  }
 }
 
 async function addInviteOptout() {

@@ -415,6 +415,7 @@ GET /api/miniapp/invite/consent/fleet
 GET /api/miniapp/invite/consent/summary
 GET /api/miniapp/invite/fleet_readiness
 GET /api/miniapp/invite/optout
+GET /api/miniapp/invite/optout/candidates
 GET /api/miniapp/invite/preflight
 GET /api/miniapp/invite/reserve_options
 GET /api/miniapp/invite/retention
@@ -1029,6 +1030,7 @@ HEAD /api/miniapp/invite/consent/fleet
 HEAD /api/miniapp/invite/consent/summary
 HEAD /api/miniapp/invite/fleet_readiness
 HEAD /api/miniapp/invite/optout
+HEAD /api/miniapp/invite/optout/candidates
 HEAD /api/miniapp/invite/preflight
 HEAD /api/miniapp/invite/reserve_options
 HEAD /api/miniapp/invite/retention
