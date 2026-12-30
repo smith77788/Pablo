@@ -4487,6 +4487,31 @@ async def notify_dedup_ok(pool, user_id: int, key: str, cooldown_s: int) -> bool
         return True
 
 
+async def notify_dedup_peek(pool, user_id: int, key: str, cooldown_s: int) -> bool:
+    """Отметка анти-повтора ещё СВЕЖАЯ? Ничего не занимает и ничего не меняет.
+
+    Нужна там, где предпросмотр показывает, сколько уведомлений уйдёт: занять
+    отметку ради подсчёта — значит не отправить потом ни одного. Отправка
+    по-прежнему идёт через `notify_dedup_ok`, которая занимает отметку
+    атомарно; эта функция — только чтение, и гонку она не решает (её решает
+    сама `notify_dedup_ok`).
+
+    Fail-closed, в отличие от `notify_dedup_ok`: сбой чтения здесь означает
+    «не знаем», а показать «уйдёт 40» и отправить ноль хуже, чем показать
+    меньше. Сбой не прячем: он в логе.
+    """
+    try:
+        row = await pool.fetchrow(
+            "SELECT 1 FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2 "
+            "AND last_sent > NOW() - ($3 * INTERVAL '1 second')",
+            int(user_id), str(key), int(cooldown_s),
+        )
+        return row is not None
+    except Exception as exc:
+        log.debug("notify_dedup_peek (%s): %s", key, exc)
+        return True
+
+
 async def notify_dedup_forget(pool, user_id: int, key: str) -> None:
     """Снять персистентную отметку анти-повтора — доставка не состоялась.
 

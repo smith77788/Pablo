@@ -42,6 +42,38 @@ SELECT o.currency,
 """
 
 
+# Те же счета, но строками: для напоминания об оплате нужен сам заказ.
+# Условие ОДНО на обе двери — иначе цифра «счетов без оплаты» и список, по
+# которому уходят напоминания, разошлись бы.
+_ROWS_SQL = f"""
+SELECT o.id, o.owner_id, o.bot_id, o.customer_chat_id, o.status,
+       o.total_cents, o.currency, o.invoice_amount, o.invoice_currency,
+       o.invoice_sent_at, o.paid_at
+  FROM bot_sales_orders o
+ WHERE o.owner_id = $1
+   AND o.invoice_sent_at IS NOT NULL
+   AND o.paid_at IS NULL
+   AND o.status <> 'cancelled'
+   AND o.invoice_sent_at < now() - INTERVAL '{UNPAID_AFTER_DAYS} days'
+   AND o.invoice_sent_at > now() - INTERVAL '{OLD_DAYS} days'
+ ORDER BY o.invoice_sent_at ASC
+ LIMIT $2
+"""
+
+
+async def unpaid_rows(pool, owner_id: int, limit: int = 50) -> list[dict] | None:
+    """Сами заказы с неоплаченными счетами, самые старые первыми.
+
+    None — база не ответила: пустой список означал бы «напоминать некому».
+    """
+    try:
+        rows = await pool.fetch(_ROWS_SQL, int(owner_id), max(1, int(limit)))
+    except Exception:
+        log.exception("unpaid_invoices.unpaid_rows owner=%s", owner_id)
+        return None
+    return [dict(r) for r in (rows or [])]
+
+
 def summary(rows) -> dict | None:
     """Строки запроса → {count, money, oldest}. None — счетов нет.
 
