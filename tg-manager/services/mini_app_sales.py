@@ -681,7 +681,7 @@ def setup_routes(app: web.Application, pool) -> None:
     async def sp_payment_reminders(request):
         """Напомнить об оплате сразу по всем забытым счетам.
 
-        GET — только посмотреть: сколько счетов ждёт, скольким сегодня уже
+        GET/HEAD — только посмотреть: сколько счетов ждёт, скольким сегодня уже
         напоминали, скольким уйдёт сейчас. POST — отправить.
 
         Те же предохранители, что у одиночного напоминания, на каждом заказе:
@@ -693,6 +693,10 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # aiohttp add_get also registers HEAD. Only an explicit POST may
+        # cross the delivery boundary; safe methods are read-only.
+        if request.method not in ("GET", "HEAD", "POST"):
+            raise web.HTTPMethodNotAllowed(request.method, ("GET", "HEAD", "POST"))
         from database import db
 
         from services import sales_orders
@@ -710,7 +714,7 @@ def setup_routes(app: web.Application, pool) -> None:
             else:
                 fresh.append(o)
         batch = fresh[:_REMIND_BATCH]
-        if request.method == "GET":
+        if request.method != "POST":
             return _json_resp({"ok": True, "waiting": len(due),
                                "reminded_today": recent, "will_send": len(batch),
                                "left": max(0, len(fresh) - len(batch))})
