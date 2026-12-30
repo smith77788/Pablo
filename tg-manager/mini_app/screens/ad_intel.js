@@ -134,8 +134,8 @@ async function adIntelLoad(append) {
     if (tab === 'channels') adIntelFiltersChannels(d.niches || []);
     else if (tab === 'advertisers') adIntelFiltersAdv();
     else adIntelFiltersAds();
-    const html = tab === 'channels' ? items.map(adIntelChannelRow).join('')
-               : tab === 'advertisers' ? items.map(adIntelAdvRow).join('')
+    const html = tab === 'channels' ? items.map((...a) => adIntelChannelRow(...a)).join('')
+               : tab === 'advertisers' ? items.map((...a) => adIntelAdvRow(...a)).join('')
                : items.map(a => adIntelAdRow(a, true)).join('');
     if (!append && !items.length) {
       const filtered = _adi.q || _adi.niche || _adi.kind || _adi.clean || _adi.erid || _adi.days;

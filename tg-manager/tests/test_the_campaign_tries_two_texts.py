@@ -102,7 +102,9 @@ def test_ввод_и_сравнение_есть_в_мини_аппе():
     assert "function cmpVarMount()" in js and "cmpVarB" in js and "cmpVarC" in js
     assert "function _dmrVariantsHtml(v)" in js
     assert "_dmrVariantsHtml(d.variants)" in js
-    assert "_CMP_VAR_FILLED" in js and "function cmpVarSeen(box)" in js, (
+    # Отметка «поля заполнены» — на самом блоке (data-filled): переменная
+    # модуля запрещена порядком загрузки (test_miniapp_app_modules_load_order).
+    assert "box.dataset.filled" in js and "function cmpVarSeen(box)" in js, (
         "открытие модалки ловим своим блоком: обёртка над openCmpModal и "
         "слежение за #cmpMbg дороже в первом открытии (docs/HARD_WON_LESSONS)")
     assert "openCmpModal =" not in js, "ссылка-значение на функцию монолита"

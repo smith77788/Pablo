@@ -350,7 +350,7 @@ function _mpChName(c) {
 // Перечислить адресатов словами, не вываливая двести строк в диалог.
 function _mpChList(list, cap) {
   const lim = cap || 5;
-  const names = list.slice(0, lim).map(_mpChName);
+  const names = list.slice(0, lim).map((...a) => _mpChName(...a));
   const rest = list.length - names.length;
   return names.join(', ') + (rest > 0 ? ' и ещё '+rest : '');
 }

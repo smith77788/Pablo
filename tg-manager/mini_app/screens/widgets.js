@@ -323,7 +323,7 @@ async function wgLoadList(more) {
   try {
     const d = await api(`/api/miniapp/widgets?limit=30&offset=${WG.offset}`);
     const items = d.items || [];
-    const html = items.map(_wgRow).join('');
+    const html = items.map((...a) => _wgRow(...a)).join('');
     if (!more) box.innerHTML = html || empty('🧩', 'Виджетов пока нет', 'Соберите первый выше и отправьте себе — посмотреть, как он выглядит в чате');
     else box.insertAdjacentHTML('beforeend', html);
     WG.offset += items.length;
