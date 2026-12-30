@@ -11058,7 +11058,8 @@
     "/api/miniapp/sales_growth/hours",
     "/api/miniapp/sales_growth/morning",
     "/api/miniapp/sales_growth/sources",
-    "/api/miniapp/sales_growth/summary"
+    "/api/miniapp/sales_growth/summary",
+    "/api/miniapp/touches"
    ]
   },
   "tile:Серверы и прокси": {

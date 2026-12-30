@@ -458,6 +458,91 @@ async function fmSkip(leadId) {
   }
 }
 
+// ── Готовые касания: второе и третье сообщение тем, кто замолчал ───
+// Блок строится из JS, состояние — в `window._ST` (tests/test_miniapp_lazy.py).
+function stMount() {
+  const box = document.querySelector('#s-salesgrowth .sub-sb');
+  if (!box || document.getElementById('stBox')) return;
+  const d = document.createElement('div');
+  d.id = 'stBox';
+  d.innerHTML = '<div class="sec">✋ Готовые касания</div>'
+    + '<div id="stList" style="padding:0 16px 12px"></div>';
+  const fm = document.getElementById('fmBox');
+  if (fm && fm.nextSibling) box.insertBefore(d, fm.nextSibling); else box.appendChild(d);
+}
+
+async function stLoad() {
+  stMount();
+  const list = document.getElementById('stList');
+  if (list) list.innerHTML = _spinnerHtml;
+  try {
+    window._ST = await api('/api/miniapp/touches');
+    stRender();
+  } catch(e) {
+    if (list) list.innerHTML = errHtml(errRu(e,'Касания не прочитались'), 'stLoad()');
+  }
+}
+
+function stRender() {
+  const list = document.getElementById('stList');
+  if (!list) return;
+  const rows = ((window._ST || {}).touches) || [];
+  if (!rows.length) {
+    list.innerHTML = '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
+      + 'Сейчас никому писать повторно не нужно: все разговоры свежие или закрыты.</div>';
+    return;
+  }
+  list.innerHTML = rows.map(t => '<div class="row" style="align-items:flex-start">'
+    + '<div class="row-ico" style="background:var(--bg-blue-16)">✋</div>'
+    + '<div class="row-body"><div class="row-name">Касание №' + Number(t.touch)
+    + ' · молчит ' + Math.round(t.hours) + ' ч</div>'
+    + '<div class="row-sub" style="white-space:pre-wrap">' + esc(t.body || '') + '</div>'
+    + '<div style="display:flex;gap:6px;padding-top:6px">'
+    + '<button class="btn btn-p" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="stSend('
+    + Number(t.dialog_id) + ',' + Number(t.touch) + ')">Отправить</button>'
+    + '<button class="btn" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="stOff('
+    + Number(t.dialog_id) + ')">Не нужно</button></div>'
+    + '<div id="st-m-' + Number(t.dialog_id) + '" style="font-size:var(--fs-sm);padding-top:4px"></div>'
+    + '</div></div>').join('');
+}
+
+function stNote(did, text, bad) {
+  const el = document.getElementById('st-m-' + Number(did));
+  if (!el) return;
+  el.style.color = bad ? 'var(--red)' : 'var(--hint)';
+  el.textContent = text;
+}
+
+async function stSend(did, n) {
+  if (!await askConfirm('Отправить касание №' + Number(n) + '?',
+      'Сообщение уйдёт этому клиенту с вашей точки продаж. Скидок оно не обещает.')) return;
+  stNote(did, 'Отправляю…', false);
+  try {
+    const r = await api('/api/miniapp/touch/' + Number(did) + '/send',
+      {method:'POST', body:JSON.stringify({touch: Number(n)})});
+    if (r.sent) {
+      stNote(did, '✅ Ушло', false);
+      tg.HapticFeedback?.notificationOccurred?.('success');
+      await stLoad();
+    } else {
+      stNote(did, '⚠️ ' + (r.reason || 'Не ушло'), true);
+    }
+  } catch(e) {
+    stNote(did, '⚠️ ' + errRu(e,'Не ушло'), true);
+  }
+}
+
+async function stOff(did) {
+  if (!await askConfirm('Больше не предлагать касания по этому разговору?',
+      'Это навсегда для этого разговора. Другие разговоры не трогаем.')) return;
+  try {
+    await api('/api/miniapp/touch/' + Number(did) + '/off', {method:'POST'});
+    await stLoad();
+  } catch(e) {
+    stNote(did, '⚠️ ' + errRu(e,'Не выключилось'), true);
+  }
+}
+
 function openSalesGrowth() {
   push('s-salesgrowth');
   txt('growthKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
@@ -474,6 +559,7 @@ function openSalesGrowth() {
   growthMorning();
   // Через `window`, а не голой ссылкой: см. урок о карте кусков.
   try { window['fmLoad'] && window['fmLoad'](); } catch(_) {}
+  try { window['stLoad'] && window['stLoad'](); } catch(_) {}
   txt('growthNote', (typeof window !== 'undefined' && window._botUsername)
     ? 'Каждый экран открывается в боте и говорит, что посчитано, а что оценка. Там, где данных мало, ответа не будет — это честнее, чем цифра наугад.'
     : 'Имя бота приложению сейчас неизвестно, поэтому рядом стоит команда: отправьте её боту сами. Кнопок, которые никуда не ведут, здесь нет.');

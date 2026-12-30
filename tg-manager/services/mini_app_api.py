@@ -75,6 +75,7 @@ from services import mini_app_stars
 from services import mini_app_protection
 from services import mini_app_autoreg_device
 from services import mini_app_behavior
+from services import mini_app_second_touch
 from services import mini_app_checkup
 from services import mini_app_forgotten
 from services import mini_app_growth
@@ -12379,6 +12380,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_mailboxes.setup_routes(app, pool)
     mini_app_autoreg_device.setup_routes(app, pool)
     mini_app_behavior.setup_routes(app, pool)
+    mini_app_second_touch.setup_routes(app, pool)
     mini_app_checkup.setup_routes(app, pool)
     mini_app_forgotten.setup_routes(app, pool)
     mini_app_growth.setup_routes(app, pool)

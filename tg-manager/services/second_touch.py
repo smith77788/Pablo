@@ -199,6 +199,47 @@ async def due(pool, limit: int = PER_SWEEP) -> list[dict]:
     return out
 
 
+async def due_for(pool, owner_id: int, limit: int = PER_SWEEP) -> list[dict]:
+    """То же, что `due`, но ОДНОГО владельца — для его собственного экрана.
+
+    Обход раскладывает карточки всем владельцам сразу, и это его работа. Но
+    мини-апп (docs/INTENT.md, замысел 3) показывает владельцу ЕГО касания, и
+    фильтровать общий список на экране нельзя: в него попадают чужие
+    диалоги. Поэтому выборка сужена владельцем в самом SQL.
+    """
+    rows = await pool.fetch(
+        """SELECT d.id AS dialog_id, d.bot_id, d.customer_chat_id, d.owner_id,
+                  d.prefs, d.history, d.stage, d.assigned_user_id,
+                  d.persona_id,
+                  EXTRACT(EPOCH FROM (now() - d.last_at)) / 3600.0 AS hours
+             FROM bot_sales_dialogs d
+             JOIN bot_sales_personas p ON p.id = d.persona_id AND p.is_active
+            WHERE d.owner_id = $1
+              AND d.stage <> 'closed'
+              AND NOT d.reminders_off
+              AND d.msg_count > 0
+              AND d.last_at < now() - INTERVAL '1 hour'
+              AND NOT EXISTS (SELECT 1 FROM bot_sales_orders o
+                               WHERE o.bot_id = d.bot_id
+                                 AND o.customer_chat_id = d.customer_chat_id
+                                 AND o.status IN ('confirmed','shipping','done'))
+            ORDER BY d.last_at
+            LIMIT $2""", int(owner_id), int(limit) * 5)
+    out: list[dict] = []
+    for r in rows:
+        row = dict(r)
+        hours = float(row.pop("hours") or 0.0)
+        n = next_touch(row, hours)
+        if not n:
+            continue
+        row["hours"] = hours
+        row["touch"] = n
+        out.append(row)
+        if len(out) >= int(limit):
+            break
+    return out
+
+
 async def products_of(pool, persona_id: Optional[int]) -> list[dict]:
     if not persona_id:
         return []

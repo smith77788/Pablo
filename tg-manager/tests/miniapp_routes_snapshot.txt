@@ -631,6 +631,7 @@ GET /api/miniapp/ton-wallet/portfolio
 GET /api/miniapp/topology
 GET /api/miniapp/topology/links
 GET /api/miniapp/topology/nodes
+GET /api/miniapp/touches
 GET /api/miniapp/transport
 GET /api/miniapp/uch/conflicts
 GET /api/miniapp/uch/contacts
@@ -1256,6 +1257,7 @@ HEAD /api/miniapp/ton-wallet/portfolio
 HEAD /api/miniapp/topology
 HEAD /api/miniapp/topology/links
 HEAD /api/miniapp/topology/nodes
+HEAD /api/miniapp/touches
 HEAD /api/miniapp/transport
 HEAD /api/miniapp/uch/conflicts
 HEAD /api/miniapp/uch/contacts
@@ -2031,6 +2033,8 @@ POST /api/miniapp/stars/experiment
 POST /api/miniapp/stars/experiment/{exp_id}/evaluate
 POST /api/miniapp/strike/launch
 POST /api/miniapp/template
+POST /api/miniapp/touch/{did}/off
+POST /api/miniapp/touch/{did}/send
 POST /api/miniapp/transport/ipv6
 POST /api/miniapp/uch/ai
 POST /api/miniapp/uch/ai/run
