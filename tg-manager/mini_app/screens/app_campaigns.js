@@ -1787,6 +1787,10 @@ function cmpVarMount() {
   const nf = document.getElementById('cmpNameFb');
   if (!nf || document.getElementById('cmpVarB')) return;
   const box = document.createElement('div');
+  // Своё имя блоку нужно, чтобы отметка «поля уже заполнены» лежала на нём, а
+  // не в переменной модуля (см. cmpVarSeen). Имени нет в mini_app/lazy_boot.txt,
+  // поэтому ленивую нарезку оно никуда не пришпиливает.
+  box.id = 'cmpVarBox';
   box.style.marginTop = '10px';
   box.innerHTML = '<label style="font-size:var(--fs-sm);color:var(--hint)">'
     + 'A/B-варианты текста (необязательно)</label>'
@@ -1806,22 +1810,24 @@ function cmpVarMount() {
 // экран: +409 Б gzip), и за `#cmpMbg` следить тоже нельзя — это селектор из
 // mini_app/lazy_boot.txt, и упоминание пришпиливает функцию туда же. Поэтому
 // следим за СВОИМ блоком: появился на экране — модалку открыли.
-let _CMP_VAR_FILLED = false;
-
+// Отметка «поля уже заполнены» живёт НА САМОМ блоке (data-filled), а не в
+// переменной модуля: переменная модуля — это код, исполняемый при загрузке
+// модуля, а он запрещён (tests/test_miniapp_app_modules_load_order.py).
 function cmpVarSeen(box) {
   if (typeof IntersectionObserver !== 'function') return;
   new IntersectionObserver(function (es) {
     if (!es.some(e => e.isIntersecting)) return;
     // Правка и копия заполняют поля сами, сразу после открытия: их значения
     // не трогаем, иначе владелец потерял бы свой же текст.
-    if (_CMP_VAR_FILLED) _CMP_VAR_FILLED = false;
+    if (box.dataset.filled === '1') box.dataset.filled = '';
     else cmpVarFill(null);
   }).observe(box);
 }
 
 function cmpVarFill(p) {
   cmpVarMount();
-  if (p) _CMP_VAR_FILLED = true;
+  const box = document.getElementById('cmpVarBox');
+  if (p && box) box.dataset.filled = '1';
   const v = (p && p.variants) || [];
   const b = document.getElementById('cmpVarB'); if (b) b.value = v[0] || '';
   const c = document.getElementById('cmpVarC'); if (c) c.value = v[1] || '';

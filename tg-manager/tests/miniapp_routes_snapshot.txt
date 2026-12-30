@@ -575,6 +575,7 @@ GET /api/miniapp/sales/market
 GET /api/miniapp/sales/network
 GET /api/miniapp/sales/order/{oid}/invoice.docx
 GET /api/miniapp/sales/orders
+GET /api/miniapp/sales/orders/payment_reminders
 GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
@@ -1188,6 +1189,7 @@ HEAD /api/miniapp/sales/market
 HEAD /api/miniapp/sales/network
 HEAD /api/miniapp/sales/order/{oid}/invoice.docx
 HEAD /api/miniapp/sales/orders
+HEAD /api/miniapp/sales/orders/payment_reminders
 HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
@@ -1930,6 +1932,7 @@ POST /api/miniapp/sales/market
 POST /api/miniapp/sales/network/label
 POST /api/miniapp/sales/network/posts
 POST /api/miniapp/sales/order/{oid}/payment_reminder
+POST /api/miniapp/sales/orders/payment_reminders
 POST /api/miniapp/sales/persona
 POST /api/miniapp/sales/persona/{pid}/assign
 POST /api/miniapp/sales/persona/{pid}/autofill
