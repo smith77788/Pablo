@@ -78,6 +78,12 @@ for(const mode of ['lazy','full']){
     await single.click();await page.waitForFunction(()=>window.__confirms.length===4);assert.equal(await single.isDisabled(),true);await page.evaluate(()=>spOrdRemindPayment(1,document.querySelector('button[data-oid="1"][onclick="spOrdRemindPayment(1,this)"]')));assert.equal(await page.evaluate(()=>window.__confirms.length),4);
     await page.evaluate(()=>window.__reply(false));assert.equal(requests.filter(x=>x[1]==='POST').length,2);
     await single.click();await page.waitForFunction(()=>window.__confirms.length===5);
+    await page.evaluate(()=>{window.__oldReminderNode=document.querySelector('#s-salesorders.show button[data-oid="1"]');push('s-sales');back()});
+    assert.equal(await page.evaluate(()=>window.__oldReminderNode===document.querySelector('#s-salesorders.show button[data-oid="1"]')),true);
+    await page.evaluate(()=>window.__reply(true));
+    await page.waitForFunction(()=>!document.querySelector('#s-salesorders.show button[data-oid="1"]')?.disabled);
+    assert.equal(requests.filter(x=>x[1]==='POST').length,2);
+    await single.click();await page.waitForFunction(()=>window.__confirms.length===6);
     await page.evaluate(()=>window.__reply(true));await toast.getByText('Отправка подтверждена',{exact:true}).waitFor();
     assert.equal(requests.filter(x=>x[0].includes('/order/1/')&&x[1]==='POST').length,1);assert.equal(await single.isDisabled(),true);
     // Real inbox tile, explicit synthetic read-state and confirmation. The normal
@@ -91,15 +97,20 @@ for(const mode of ['lazy','full']){
     assert.equal(await thread.locator('#ibPayRemind').count(),0);
     readState='clear';await page.evaluate(()=>refreshInboxThread());const pay=thread.locator('#ibPayRemind');await pay.waitFor();
     const beforePosts=requests.filter(x=>x[1]==='POST').length;
-    await pay.click();await page.waitForFunction(()=>window.__confirms.length===6);assert.equal(await pay.isDisabled(),true);await page.waitForTimeout(1400);assert.equal(await pay.isDisabled(),true);assert.equal(await pay.getAttribute('data-waiting'),null);
-    await page.evaluate(()=>inboxRemindPayment(1));assert.equal(await page.evaluate(()=>window.__confirms.length),6);
+    await pay.click();await page.waitForFunction(()=>window.__confirms.length===7);assert.equal(await pay.isDisabled(),true);await page.waitForTimeout(1400);assert.equal(await pay.isDisabled(),true);assert.equal(await pay.getAttribute('data-waiting'),null);
+    await page.evaluate(()=>inboxRemindPayment(1));assert.equal(await page.evaluate(()=>window.__confirms.length),7);
     await page.evaluate(()=>window.__reply(false));await page.waitForFunction(()=>{const el=document.querySelector('#s-inboxthread.show #ibPayRemind');return el&&!el.disabled&&!el.closest('[aria-disabled=true]')});assert.equal(await pay.evaluate(el=>el.disabled),false);
     assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts);
-    await pay.click();await page.waitForFunction(()=>window.__confirms.length===7);
+    await pay.click();await page.waitForFunction(()=>window.__confirms.length===8);
+    await page.evaluate(()=>{window.__oldReminderNode=document.querySelector('#s-inboxthread.show #ibPayRemind');push('s-inbox');back()});
+    assert.equal(await page.evaluate(()=>window.__oldReminderNode===document.querySelector('#s-inboxthread.show #ibPayRemind')),true);
+    await page.evaluate(()=>window.__reply(true));await page.waitForFunction(()=>document.querySelector('#s-inboxthread.show #ibPayRemind')?.disabled===false);
+    assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts);
+    await pay.click();await page.waitForFunction(()=>window.__confirms.length===9);
     await page.evaluate(()=>window.__nativeBack());await page.locator('#s-inbox.show').waitFor();await page.evaluate(()=>window.__reply(true));
     assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts);
     await page.locator('#s-inbox.show .ib-row').first().click();await pay.waitFor();
-    singleUnknown=true;await pay.click();await page.waitForFunction(()=>window.__confirms.length===8);
+    singleUnknown=true;await pay.click();await page.waitForFunction(()=>window.__confirms.length===10);
     await page.evaluate(()=>window.__reply(true));await page.waitForFunction(()=>document.getElementById('ibPayRemind')?.textContent==='Обновите данные');
     assert.equal(await pay.innerText(),'Обновите данные');assert.equal(await pay.isDisabled(),true);await page.waitForTimeout(1400);assert.equal(await pay.innerText(),'Обновите данные');assert.equal(await pay.isDisabled(),true);
     await page.evaluate(()=>inboxRemindPayment(1));assert.equal(requests.filter(x=>x[1]==='POST').length,beforePosts+1);

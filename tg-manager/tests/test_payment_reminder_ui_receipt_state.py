@@ -23,7 +23,7 @@ def test_confirmation_and_unknown_receipt_behaviors():
     n = SALES.index("\n}", k) + 2
     _run_node(r"""const assert=require('node:assert/strict');
 let scope,epoch,btn,screen,approved,confirmCalls,posts,feedback,outcome;
-let _ibThreadEpoch=1;
+let _ibThreadEpoch=1, STACK_REV=1;
 function _editorAuth(){return scope}
 function _ibThreadIsCurrent(ep){return ep===_ibThreadEpoch&&screen}
 function _ibEl(){return screen?btn:null}
@@ -32,7 +32,7 @@ function toast(x){feedback.push(x)}
 function errRu(e,fallback){return fallback||e.message}
 function api(path,opts){posts.push([path,opts]);assert.equal(opts.noAuthReplay,true);assert.equal(opts.editorScope,scope);assert(opts.editorActive());if(outcome==='unknown')return Promise.reject(Error('lost'));return Promise.resolve(outcome==='invalid'?{ok:true}:{ok:true,sent:true})}
 function fakeButton(){return {disabled:false,isConnected:true,dataset:{oid:901},textContent:'Напомнить',closest(){return screen?this:null}}}
-function reset(){scope={token:'synthetic'}; _ibThreadEpoch++;btn=fakeButton();screen=true;confirmCalls=0;posts=[];feedback=[];outcome='ok';approved=null}
+function reset(){scope={token:'synthetic'}; _ibThreadEpoch++;STACK_REV++;btn=fakeButton();screen=true;confirmCalls=0;posts=[];feedback=[];outcome='ok';approved=null}
 function esc(s){return String(s)}function dt(s){return '2026-12-30'}
 function _spAwaitsPayment(){return true}
 """ + INBOX[i:j] + SALES[k:n] + r"""
@@ -42,6 +42,7 @@ function _spAwaitsPayment(){return true}
  reset();p=run();approved.r(true);await p;assert.equal(posts.length,1);assert(btn.disabled);assert.match(btn.textContent,/Отправка подтверждена/);
  reset();p=run();scope={token:'next'};approved.r(true);await p;assert.equal(posts.length,0,name+' stale auth');
  reset();p=run();screen=false;approved.r(true);await p;assert.equal(posts.length,0,name+' screen switched');
+ reset();p=run();screen=false;STACK_REV++;screen=true;STACK_REV++;approved.r(true);await p;assert.equal(posts.length,0,name+' same-node navigation roundtrip');assert.equal(btn.disabled,false,name+' no action, safely unlocked');
  reset();p=run();const old=btn;old.isConnected=false;btn=fakeButton();approved.r(true);await p;assert.equal(posts.length,0,name+' replaced node');assert.equal(btn.disabled,false);
  reset();p=run();approved.j(Error('confirm unavailable'));await p;assert.equal(btn.disabled,false);assert.equal(posts.length,0);
  reset();outcome='unknown';p=run();approved.r(true);await p;assert.equal(posts.length,1);assert(btn.disabled);await run();assert.equal(posts.length,1);assert.match(btn.textContent,/Обновите данные/);
@@ -53,7 +54,7 @@ function _spAwaitsPayment(){return true}
  const unknown=_ibOrdersLine({note:'счёт',waiting_order_id:901,remind_unknown:true});
  assert.match(unknown,/Защита не проверена/);assert(!unknown.includes('inboxRemindPayment'));
  const clear=_ibOrdersLine({note:'счёт',waiting_order_id:901});assert.match(clear,/data-oid="901"/);assert.match(clear,/data-managed-disabled/);assert(clear.includes('inboxRemindPayment(901)'));
- console.log('19 scoped UI cases passed (16 handler cases + 3 rendering states)');
+ console.log('21 scoped UI cases passed (18 handler cases + 3 rendering states)');
 })().catch(e=>{console.error(e);process.exitCode=1})
 """)
 

@@ -2744,16 +2744,17 @@ function _spAwaitsPayment(o) {
 
 async function spOrdRemindPayment(oid, btn) {
   if (!btn || btn.disabled || Number(btn.dataset.oid) !== Number(oid)) return;
-  const scope = _editorAuth();
-  const current = () => !!scope.token && scope === _editorAuth()
+  const scope = _editorAuth(), nav = STACK_REV;
+  const sameView = () => !!scope.token && scope === _editorAuth()
     && btn.isConnected && !!btn.closest('#s-salesorders.screen.show');
+  const current = () => nav === STACK_REV && sameView();
   if (!current()) return;
   btn.disabled = true;
   if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '? Защита от повтора действует сутки.').catch(() => false)) {
-    if (current()) btn.disabled = false;
+    if (sameView()) btn.disabled = false;
     return;
   }
-  if (!current()) return;
+  if (!current()) { if (sameView()) btn.disabled = false; return; }
   btn.textContent = '⏳ Отправка…';
   try {
     const r = await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
