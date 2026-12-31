@@ -3170,6 +3170,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return await handler(request)
 
     app.middlewares.append(write_window_middleware)
+    from services import mini_app_targets as _targets
+    app.middlewares.append(_targets.make_middleware(pool, _err, _get_uid))
 
     @web.middleware
     async def degraded_middleware(request, handler):
@@ -12055,6 +12057,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_find.setup_routes(app, pool)
     from services import mini_app_saved_views
     mini_app_saved_views.setup_routes(app, pool)
+    from services import mini_app_targets
+    mini_app_targets.setup_routes(app, pool)
     mini_app_fleet.setup_routes(app, pool)
     from services import mini_app_infra
     mini_app_infra.setup_routes(app, pool)

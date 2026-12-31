@@ -10162,6 +10162,13 @@ async def _exec_mass_invite(
     from services import mass_rollout as _rollout
     _bulk_api, _bulk_reason = await _rollout.bulk_invite_decision(
         pool, op_id, owner_id, _bulk_api)
+    # Владелец ЯВНО задал размер батча на экране → это осознанный выбор
+    # «добавлять пакетом, как в клиенте Telegram». Авто-предохранитель пакета
+    # (откат на поштучный путь после серии флудов) его молча не отменяет —
+    # иначе владелец видит «указал батч, а приглашает по одному» (жалоба
+    # 16.12.2026). Жёсткие гейты (kill-выключатель, обычный чат) и живые флуды
+    # остаются. Обход действует, только когда пакет вообще разрешён операции.
+    _bulk_breaker_bypass = bool(_batch_explicit and _bulk_api)
     # Необязательный текст сообщения для метода «ссылка в ЛС» ({link} — плейсхолдер) —
     # используется и самим методом «link», и финальным фолбэком ниже.
     _link_msg = params.get("link_message") or None
@@ -11875,6 +11882,9 @@ async def _exec_mass_invite(
                     # Выключатель канарейки — на каждом батче, а не только на
                     # старте: откат доходит до идущей операции за полминуты.
                     bulk=(_bulk_api and not await _rollout.bulk_killed(pool)),
+                    # Явно заданный владельцем батч обходит АВТО-предохранитель
+                    # (но не kill-выключатель и не обычный чат — см. invite_batch).
+                    bulk_breaker_bypass=_bulk_breaker_bypass,
                     on_attempt=_premark_batch)
             except Exception as exc:  # не BaseException: отмену операции пропускаем наверх
                 return exc

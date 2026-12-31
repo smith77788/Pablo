@@ -111,8 +111,8 @@ function openInboxWaiting() { return openInbox(true); }
 // Срез «дольше суток» внутри ждущих. Отбор делает сервер по ВСЕМ разговорам,
 // а не по загруженной сотне: иначе «семеро горят» означало бы «семеро среди
 // первой сотни».
-var _ibOverday = false;
-function inboxOverday(on) { _ibOverday = !!on; return openInbox(true); }
+var _ibOverdayOnly = false;
+function inboxOverday(on) { _ibOverdayOnly = !!on; return openInbox(true); }
 
 async function openInbox(waiting) {
   _ibTpl = null;   // шаблоны могли поменять на своём экране
@@ -132,9 +132,9 @@ async function openInbox(waiting) {
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    if (!waitingOnly) _ibOverday = false;   // вне ждущих срок ожидания не считается
+    if (!waitingOnly) _ibOverdayOnly = false;   // вне ждущих срок ожидания не считается
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
-      + (waitingOnly && _ibOverday ? '&overday=1' : '')
+      + (waitingOnly && _ibOverdayOnly ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(_ibQuery)
       + '&intent=' + encodeURIComponent(_ibIntent)
@@ -166,10 +166,10 @@ async function openInbox(waiting) {
     }
     // Чип появляется, только когда горящие есть: кнопка, отбирающая ноль,
     // выглядит сломанной.
-    if (_ibWaiting && (Number(d.overday) > 0 || _ibOverday)) {
+    if (_ibWaiting && (Number(d.overday) > 0 || _ibOverdayOnly)) {
       out += '<div class="filter-chips" style="margin:0 16px 8px">'
-        + '<div class="chip' + (_ibOverday ? ' on' : '') + '" role="button" tabindex="0" '
-        + 'onclick="inboxOverday(' + (_ibOverday ? 'false' : 'true') + ')">🔥 Дольше суток · '
+        + '<div class="chip' + (_ibOverdayOnly ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'onclick="inboxOverday(' + (_ibOverdayOnly ? 'false' : 'true') + ')">🔥 Дольше суток · '
         + num(d.overday || 0) + '</div></div>';
     }
     // Тип входящего стоял меткой на строке, но отобрать по нему было нечем:
@@ -226,7 +226,7 @@ async function openInbox(waiting) {
       body.innerHTML = out;
       return;
     }
-    if (!_ibRows.length && _ibOverday) {
+    if (!_ibRows.length && _ibOverdayOnly) {
       // Под срезом «пусто» — не «все ответили»: ждущие есть, просто моложе суток.
       out += empty('🔥', 'Дольше суток никто не ждёт',
         'Ждущие есть, но все написали меньше суток назад.',
@@ -796,7 +796,7 @@ async function _ibSearchNow() {
   const epoch = _ibListEpoch, asked = _ibQuery;
   try {
     const d = await api('/api/miniapp/inbox?' + (_ibWaiting ? 'waiting=1' : '')
-      + (_ibWaiting && _ibOverday ? '&overday=1' : '')
+      + (_ibWaiting && _ibOverdayOnly ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(asked)
       + '&intent=' + encodeURIComponent(_ibIntent)
