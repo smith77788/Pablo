@@ -80,9 +80,11 @@ def test_экран_показывает_срез_только_когда_гор
     body = SCREEN.read_text(encoding="utf-8")
     assert "inboxOverday(" in body and "overday=1" in body
     # Кнопка, отбирающая ноль, выглядит сломанной.
-    assert "Number(d.overday) > 0 || _ibOverday" in body
+    # Флаг чипа называется _ibOverdayOnly: имя _ibOverday занято функцией метки,
+    # и одноимённая переменная затирала её (2876b2bc4, «Входящие падали»).
+    assert "Number(d.overday) > 0 || _ibOverdayOnly)" in body
     # Вне вкладки ждущих срок ожидания не считается вовсе.
-    assert "if (!waitingOnly) _ibOverday = false;" in body
+    assert "if (!waitingOnly) _ibOverdayOnly = false;" in body
     # Под срезом «пусто» — не «все ответили».
     assert "Дольше суток никто не ждёт" in body
     src = (ROOT / "services" / "unified_inbox.py").read_text(encoding="utf-8")
