@@ -1820,7 +1820,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 "UPDATE tg_accounts SET is_active=$1, shield_paused_until=NULL "
                 "WHERE id=$2 AND owner_id=$3",
                 new_state, acc_id, uid)
-            return _json_resp({"ok": True, "is_active": new_state})
+            # Отвечаем тем, что ЛЕЖИТ В БАЗЕ, а не тем, что собирались
+            # записать: если строки уже нет (аккаунт удалили в соседней
+            # вкладке), экран нарисовал бы переключатель, которого никто не
+            # сохранял.
+            saved = await pool.fetchrow(
+                "SELECT is_active FROM tg_accounts WHERE id=$1 AND owner_id=$2",
+                acc_id, uid)
+            if saved is None:
+                return _err("Аккаунт не найден — возможно, он удалён", 404)
+            return _json_resp({"ok": True, "is_active": bool(saved["is_active"])})
         except Exception as exc:
             log.exception("account_toggle uid=%d acc=%d", uid, acc_id)
             return _owner_reason.response(exc)

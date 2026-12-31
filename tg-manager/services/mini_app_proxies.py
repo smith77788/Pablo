@@ -669,7 +669,14 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as e:
             log.exception("proxy_toggle_backup uid=%s proxy=%s", uid, proxy_id)
             return _err(f"Не удалось изменить: {str(e)[:120]}", 400)
-        return _json_resp({"ok": True, "is_backup": new_val})
+        # Отвечаем тем, что лежит в базе: если прокси удалили в соседней
+        # вкладке, UPDATE не тронул ничего, а экран показал бы метку.
+        saved = await _safe_fetchrow(pool,
+            "SELECT COALESCE(is_backup, FALSE) AS is_backup FROM user_proxies "
+            "WHERE id=$1 AND owner_id=$2", proxy_id, uid)
+        if saved is None:
+            return _err("Прокси не найден — возможно, он удалён", 404)
+        return _json_resp({"ok": True, "is_backup": bool(saved["is_backup"])})
 
     async def proxy_failover(request: web.Request) -> web.Response:
         """Failover: переназначить аккаунты с мёртвым прокси на живой резервный."""

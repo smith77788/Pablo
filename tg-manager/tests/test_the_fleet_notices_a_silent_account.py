@@ -92,7 +92,11 @@ def test_дашборд_говорит_об_этом_и_ведёт_во_флот
     assert "account_echo" in src and 'add("acc_no_echo"' in src
     i = src.index('add("acc_no_echo"')
     assert '"screen": "fleet"' in src[i:i + 500], "беде нужна дверь"
-    assert "_blk20" in src and "_blk19, _blk20)" in src, (
-        "блок, не попавший в набор, не считается никогда")
+    # Проверяем ЧЛЕНСТВО в наборе, а не хвост кортежа: раньше здесь стояло
+    # "_blk19, _blk20)", и каждый следующий блок ломал тест, ничего не ломая
+    # в продукте.
+    tail = src[src.index("_blocks = ("):]
+    tup = tail[:tail.index(")") + 1]
+    assert "_blk20" in tup, "блок, не попавший в набор, не считается никогда"
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "fleet:" in js, "маршрут экрана обязан существовать"

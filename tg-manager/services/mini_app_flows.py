@@ -235,7 +235,14 @@ def setup_routes(app: web.Application, pool) -> None:
         await pool.execute(
             "UPDATE flow_definitions SET is_active=$3, updated_at=now() WHERE id=$1 AND owner_id=$2",
             fid, uid, on)
-        return _json_resp({"ok": True, "is_active": on})
+        # Отвечаем состоянием ИЗ БАЗЫ: «включено» для цепочки, которой уже нет,
+        # — это обещание работы, которой не будет.
+        saved = await pool.fetchrow(
+            "SELECT is_active FROM flow_definitions WHERE id=$1 AND owner_id=$2",
+            fid, uid)
+        if saved is None:
+            return _err("Цепочка не найдена — возможно, она удалена", 404)
+        return _json_resp({"ok": True, "is_active": bool(saved["is_active"])})
 
     async def flow_delete(request):
         uid = _get_uid(request)
