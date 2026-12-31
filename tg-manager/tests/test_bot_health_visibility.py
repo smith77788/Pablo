@@ -167,8 +167,11 @@ def test_owner_is_notified_once_per_breakage():
 
 
 def test_notifications_are_wired_into_the_polling_loop():
-    src = _func_src(_AR, "run")
+    # Главный цикл опроса живёт в _run_poll_loop; run() только владеет
+    # фоновыми проходами и запускает его.
+    src = _func_src(_AR, "_run_poll_loop")
     assert "notify_broken_bots" in src
+    assert "await _run_poll_loop(" in _func_src(_AR, "run")
 
 
 # ── Замена токена без потери аудитории ─────────────────────────────────────
