@@ -9780,21 +9780,6 @@
     "/api/miniapp/channels"
    ]
   },
-  "tab:search.seo": {
-   "kind": "module_tab",
-   "module": "search",
-   "module_title": "🔎 Поиск Telegram",
-   "title": "✨ SEO",
-   "where": "Поиск Telegram → SEO",
-   "opener": "openSeo",
-   "depth": 1,
-   "screens": [
-    "s-seo"
-   ],
-   "api": [
-    "/api/miniapp/seo"
-   ]
-  },
   "tab:search.serp": {
    "kind": "module_tab",
    "module": "search",
@@ -11413,7 +11398,6 @@
   "openSearchHub": 0,
   "openSelfPromo": 1,
   "openSemanticMemory": 1,
-  "openSeo": 1,
   "openSettings": 0,
   "openShield": 1,
   "openShieldCheck": 1,
