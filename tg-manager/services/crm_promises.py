@@ -641,12 +641,16 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
                 "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
     system, user = build_prompt(msgs[-40:], tz, now)
+    # Полная история содержит свободный текст клиента и может включать закрытые
+    # поля. Разрешение внешнего ИИ для CRM не разрешает передачу такой истории.
+    # Локальный контур не переходит к внешним провайдерам даже при отказе.
     raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,
-                                    owner_id=owner_id, max_tokens=700, temperature=0.1)
+                                    owner_id=owner_id, max_tokens=700, temperature=0.1,
+                                    local_only=True)
     by = "model"
     if raw is None:
-        # Модель не ответила (лимит, ключ, сбой): разбираем правилами на своём
-        # сервере. Кнопка «Найти обещания в переписке» работает всегда.
+        # Локальная модель недоступна: используем существующие правила на
+        # своём сервере, без повторной попытки во внешней модели.
         from services import dialog_rules
         by = "rules"
         raw = json.dumps({"promises": dialog_rules.promises(msgs[-40:], tz),
@@ -684,9 +688,12 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
         "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
         "scanned_at = NOW()", owner_id, str(contact_id), newest)
-    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by,
-            "note": "" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
-            else "В переписке за 7 дней обещаний со сроком не нашлось."}
+    note = ("" if found else f"Обещаний нет, но записано желаний клиента: {len(wishes)}." if wishes
+            else "В переписке за 7 дней обещаний со сроком не нашлось.")
+    if by == "rules":
+        note = ("Локальный разбор по правилам: сложные формулировки могут быть пропущены. "
+                + note).strip()
+    return {"found": len(found), "added": added, "wishes": len(wishes), "by": by, "note": note}
 
 
 # Клиенты бота-продавца с новыми сообщениями за 7 дней и ещё не разобранные.

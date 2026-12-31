@@ -51,10 +51,12 @@ def test_warmup_turn_recognises_people_and_remembers_the_exchange_after_send():
     assert send < src.index("persona_voice.note_peer(")
 
 
-def test_inbox_draft_knows_who_it_writes_to():
+def test_inbox_draft_does_not_load_private_persona_peers():
     import inspect
     from services import ai_inbox_assist as aia
-    assert "_reply_context(pool, uid, thread, _peer(request))" in inspect.getsource(aia.setup_routes)
+    assert "_reply_context(" not in inspect.getsource(aia.setup_routes)
+    # The independent local helper remains available for its separately tested callers.
+    assert "peers=" in inspect.getsource(aia._reply_context)
 
 
 # ── Живая база ──────────────────────────────────────────────────────────────

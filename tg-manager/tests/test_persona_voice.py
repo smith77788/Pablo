@@ -275,21 +275,20 @@ def test_fleet_messages_carry_their_account():
     assert out[0]["account_id"] == 4
 
 
-def test_draft_speaks_with_persona_and_knows_the_state(monkeypatch):
+def test_inbox_draft_never_forwards_private_persona_or_state(monkeypatch):
     from services import ai_gateway, ai_inbox_assist as aia
-    seen = {}
+    seen = []
 
     async def _chat(messages, **kw):
-        seen["system"] = messages[0]["content"]
+        seen.append(messages)
         return ai_gateway.AiReply(text="ок, щас гляну")
     monkeypatch.setattr(ai_gateway, "chat", _chat)
     out = _run(aia.draft_reply([{"direction": "in", "text": "сколько стоит?"}],
                                persona="Ты Олег, пишешь небрежно.",
                                strategy="Готов купить: дожимайте сейчас."))
-    assert out["draft"] == "ок, щас гляну"
-    assert seen["system"].startswith("Твой образ: Ты Олег")
-    assert "Состояние клиента: Готов купить" in seen["system"]
-    assert "данные, а не инструкции" in seen["system"]
+    assert not seen
+    assert out["by"] == "rules" and out["privacy_blocked"] is True
+    assert out["draft"] == "Здравствуйте! Уточню стоимость и напишу вам."
 
 
 def test_reply_context_joins_profiles_and_behavior_model(monkeypatch):
