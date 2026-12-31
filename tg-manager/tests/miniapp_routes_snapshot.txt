@@ -365,6 +365,7 @@ GET /api/miniapp/fleet/registry
 GET /api/miniapp/fleet/safety
 GET /api/miniapp/fleet/warnings
 GET /api/miniapp/flood/{bot_id}
+GET /api/miniapp/flood/{bot_id}/episodes
 GET /api/miniapp/flood/{bot_id}/recent
 GET /api/miniapp/flow_runs/{rid}
 GET /api/miniapp/flows
@@ -1028,6 +1029,7 @@ HEAD /api/miniapp/fleet/registry
 HEAD /api/miniapp/fleet/safety
 HEAD /api/miniapp/fleet/warnings
 HEAD /api/miniapp/flood/{bot_id}
+HEAD /api/miniapp/flood/{bot_id}/episodes
 HEAD /api/miniapp/flood/{bot_id}/recent
 HEAD /api/miniapp/flow_runs/{rid}
 HEAD /api/miniapp/flows

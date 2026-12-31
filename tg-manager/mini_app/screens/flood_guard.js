@@ -28,6 +28,7 @@ async function openFloodGuard(botId) {
   try {
     _fgData = await api('/api/miniapp/flood/' + botId);
     bodyEl.innerHTML = _fgRender(_fgData);
+    fgLoadEpisodes();
   } catch (e) {
     // errHtml всегда даёт кнопку выхода; своя вёрстка ошибки оставляла
     // экран без единой кнопки, а таббар на подэкране скрыт.
@@ -147,7 +148,52 @@ function _fgRender(d) {
   h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">Полностью удаляет помеченных из базы бота. Отменить нельзя.</div>';
   h += '<button class="btn btn-s" style="width:100%;margin-bottom:20px" onclick="fgUnflag()">↩️ Снять все флаги (вернуть в аудиторию)</button>';
   h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 24px">Используйте, если защита пометила живых людей — снимает флаг «накрутка» со всех и возвращает их в аудиторию.</div>';
+  h += '<div id="fgEpisodes" class="lst"></div>';
   return h;
+}
+
+// История всплесков.
+//
+// Экран показывал ТОЛЬКО идущий сейчас эпизод: закончился всплеск — и он
+// исчезал совсем. А решение «включать ли защиту» принимается именно по
+// прошлым всплескам: один случайный пик и три пика за неделю требуют разного.
+async function fgLoadEpisodes(days) {
+  const box = document.getElementById('fgEpisodes');
+  if (!box) return;
+  if (days) window._FGE_DAYS = Number(days) || 30;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/flood/' + _fgBotId + '/episodes?days='
+      + (window._FGE_DAYS || 30));
+    const seg = UI.segmented([{value:'7',label:'7 дней'},{value:'30',label:'30 дней'},
+      {value:'90',label:'90 дней'}], String(d.days || 30), 'fgLoadEpisodes');
+    let h = '<div class="sec">📈 Что уже было</div>' + seg;
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За ' + num(d.days) + ' дн. всплесков не '
+        + 'записано. ' + esc(d.note || '') + '</div>';
+      box.innerHTML = h;
+      return;
+    }
+    h += (d.rows || []).map(r => {
+      const when = r.started_at ? new Date(r.started_at) : null;
+      const at = (when && !isNaN(when))
+        ? when.toLocaleString('ru-RU', {dateStyle:'short', timeStyle:'short'}) : '';
+      const live = r.status === 'active';
+      return '<div class="row"><div class="row-ico" style="background:var(--bg-orange-16)">'
+        + (live ? '🔥' : '📈') + '</div><div class="row-body">'
+        + '<div class="row-name">' + (live ? 'Идёт сейчас · ' : '') + esc(at)
+        + ' · пик ' + num(r.peak_per_min) + '/мин</div>'
+        + '<div class="row-val">' + esc(r.words)
+        + (r.length_min ? ' · длился ' + num(r.length_min) + ' мин' : '')
+        + '</div></div></div>';
+    }).join('');
+    h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    box.innerHTML = h;
+  } catch(e) {
+    // Пустое место читалось бы как «всплесков не было».
+    box.innerHTML = errHtml('История всплесков не прочиталась: ' + errRu(e),
+      'fgLoadEpisodes()');
+  }
 }
 
 async function fgSave() {

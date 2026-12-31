@@ -939,6 +939,33 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"config": cfg, "episode": ep,
                            "suspect_count": await _fg.suspect_count(pool, bot_id)})
 
+    async def fg_episodes(request):
+        """История всплесков бота. Только чтение.
+
+        РАЗРЫВ. Экран защиты показывал только ИДУЩИЙ эпизод: закончился
+        всплеск — и он исчезал совсем, хотя решение «включать ли защиту»
+        принимается именно по прошлым всплескам.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        if not await _fg_owns(uid, bot_id):
+            return _err("Не найдено", 404)
+        try:
+            days = max(1, min(365, int(request.query.get("days") or 30)))
+        except (TypeError, ValueError):
+            days = 30
+        try:
+            return _json_resp(await _fg.episodes(pool, bot_id, days=days))
+        except Exception as exc:
+            log.exception("fg_episodes uid=%s bot=%s", uid, bot_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать историю всплесков.")
+
     async def fg_set(request):
         uid = _get_uid(request)
         if not uid:
@@ -1293,5 +1320,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_patch("/api/miniapp/flood/{bot_id}", fg_set)
     app.router.add_post("/api/miniapp/flood/{bot_id}/flag-recent", fg_flag_recent)
     app.router.add_get("/api/miniapp/flood/{bot_id}/recent", fg_recent_preview)
+    app.router.add_get("/api/miniapp/flood/{bot_id}/episodes", fg_episodes)
     app.router.add_post("/api/miniapp/flood/{bot_id}/purge", fg_purge)
     app.router.add_post("/api/miniapp/flood/{bot_id}/unflag", fg_unflag)
