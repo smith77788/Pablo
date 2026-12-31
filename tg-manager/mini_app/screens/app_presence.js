@@ -615,11 +615,8 @@ async function submitDmAdhoc() {
   if (!usernames.length) { errEl.textContent = 'Укажите хотя бы один @username'; return; }
   if (!text) { errEl.textContent = 'Введите текст сообщения'; return; }
   const accIds = [...document.querySelectorAll('.mj-acc-cb:checked')].map(cb=>+cb.value);
-  const nAcc = accPickerCount('mjAccounts', accIds);
-  if (nAcc === null) { errEl.textContent = 'Число аккаунтов экосистемы ещё считается — подождите секунду'; return; }
-  if (nAcc === 0 && accIds.length === 0 && Number(document.getElementById('mjAccounts')?.dataset.scopeEco)) {
-    errEl.textContent = 'В выбранной экосистеме нет живых аккаунтов'; return;
-  }
+  const E = accPickerEco('mjAccounts');
+  if (E.err) { errEl.textContent = E.err; return; }
   // Уникальных — столько же посчитает сервер (дубли схлопываются): показывать
   // до подтверждения нужно честное число и честный срок. Отправка идёт
   // последовательно, поэтому число аккаунтов срок не сокращает.
@@ -941,9 +938,8 @@ async function submitMassMembership(kind) {
   if (!targets.length) { errEl.textContent = 'Укажите хотя бы один канал/группу'; return; }
   const accIds = [...document.querySelectorAll('.mj-acc-cb:checked')].map(cb=>+cb.value);
   // Экосистема в выборе над списком: сервер возьмёт все её живые аккаунты.
-  const nAcc = accPickerCount('mjAccounts', accIds);
-  if (nAcc === null) { errEl.textContent = 'Число аккаунтов экосистемы ещё считается — подождите секунду'; return; }
-  if (!nAcc) { errEl.textContent = 'Выберите хотя бы один аккаунт'; return; }
+  const E = accPickerEco('mjAccounts'), nAcc = E.eco ? E.n : accIds.length;
+  if (E.err || !nAcc) { errEl.textContent = E.err || 'Выберите хотя бы один аккаунт'; return; }
   const delay = document.getElementById('mjDelay')?.value || 'smart';
   const isJoin = kind === 'join';
   const word = isJoin ? 'вступить в' : 'выйти из';

@@ -48,17 +48,18 @@ def test_the_payload_sends_the_ecosystem_or_the_marked_ids_never_both():
 
 def test_the_count_in_the_confirmation_comes_from_the_same_resolver():
     body = _fn(PICKER, "accPickerScoped")
-    assert "targetScopeCount(accPickerSelect(eco))" in body
-    assert "targetScopeEcosystems()" in body
-    count = _fn(PICKER, "accPickerCount")
-    assert "scopeCount" in count and "null" in count, "пока число не посчитано, запуск не должен идти вслепую"
+    assert "accPickerEcoCount(a, w)" in body
+    count = _fn(PICKER, "accPickerEcoCount")
+    assert "/api/miniapp/targets/resolve" in count and "accPickerSelect(eco)" in count
+    eco = _fn(PICKER, "accPickerEco")
+    assert "scopeCount" in eco and "ещё считается" in eco, "пока число не посчитано, запуск не должен идти вслепую"
 
 
 def test_mass_join_and_leave_and_adhoc_dm_launch_with_the_shared_choice():
     join = _fn(PRESENCE, "submitMassMembership")
     assert "accPickerPayload('mjAccounts', accIds)" in join
     assert "account_ids: accIds" not in join
-    assert "accPickerCount('mjAccounts', accIds)" in join
+    assert "accPickerEco('mjAccounts')" in join
     dm = _fn(PRESENCE, "submitDmAdhoc")
     assert "accPickerPayload('mjAccounts', accIds)" in dm
     assert "account_ids: accIds" not in dm
@@ -96,7 +97,7 @@ def test_mass_invite_takes_the_whole_ecosystem_and_says_so_in_the_confirmation()
     launch = _fn(INVITE, "submitMassInvite")
     assert "accPickerPayload('massInviteAccsWrap', checked)" in launch
     assert "все живые аккаунты экосистемы" in launch
-    assert "accPickerCount('massInviteAccsWrap', checked)" in launch
+    assert "accPickerEco('massInviteAccsWrap')" in launch
 
 
 def test_warmup_takes_the_whole_ecosystem_within_the_server_limit():
@@ -113,7 +114,7 @@ def test_campaign_chats_branch_takes_the_whole_ecosystem():
     assert "account_select: accPickerSelect(eco)" in spec
     launch = _fn(CAMPAIGNS, "launchUniCampaign")
     # Подтверждение и проверки считают аккаунты экосистемы, а не отметки.
-    assert "accPickerCount('ucAccounts', [])" in launch
+    assert "accPickerEco('ucAccounts')" in launch
 
 
 def test_campaign_resolves_the_ecosystem_into_accounts_before_the_plan(monkeypatch):

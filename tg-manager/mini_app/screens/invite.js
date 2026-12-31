@@ -806,10 +806,8 @@ async function submitMassInvite() {
   const checked = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')].map(c=>parseInt(c.value));
   // Над списком можно выбрать всю экосистему: тогда сервер берёт все её живые
   // аккаунты (account_select), а отметки ниже не учитываются.
-  const _ecoN = Number(document.getElementById('massInviteAccsWrap')?.dataset.scopeEco)
-    ? accPickerCount('massInviteAccsWrap', checked) : -1;
-  if (_ecoN === null) { errEl.textContent = 'Число аккаунтов экосистемы ещё считается — подождите секунду'; return; }
-  if (_ecoN === 0) { errEl.textContent = 'В выбранной экосистеме нет живых аккаунтов'; return; }
+  const E = accPickerEco('massInviteAccsWrap'), _ecoN = E.eco ? E.n : -1;
+  if (E.err) { errEl.textContent = E.err; return; }
   if (_ecoN > 0) Object.assign(body, accPickerPayload('massInviteAccsWrap', checked));
   else if (checked.length) body.account_ids = checked;
   body.pace = document.getElementById('massInvitePace').value;
