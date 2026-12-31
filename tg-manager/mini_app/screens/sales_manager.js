@@ -2375,6 +2375,7 @@ async function spHome(arg) {
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuality()">🔎 Контролёр качества</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spSecret()">🤫 Мои тайные круги</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spVoice()">🎧 Голосовые клиентов</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spDemand()">📈 Что ищут и не находят</button>'
       + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
@@ -2554,6 +2555,59 @@ function spEveningHtml(d) {
 // судьба круга терялась. Здесь видно ровно то, что видит сам чат: сколько
 // ответило и чем кончилось. Чей-либо ответ не показывается НИКОГДА, и для
 // «тайного совпадения» — тоже: его знают только двое.
+// ── Незакрытый спрос сети (services/demand_map.py, изобретение №12) ─────────
+// Эти слова сеть слышала каждый день, а показывала одной суточной сводкой в
+// бот и только продавцам первых трёх недель. Экран разделяет два вывода,
+// которые в сводке выглядели одинаково: «этого нет ни у кого — закупить» и
+// «это у вас есть, но вас не нашли».
+async function spDemand(act) {
+  if (!act) {
+    _spScreen('s-demand', '📈 Что ищут и не находят', () => spDemand('re'));
+    push('s-demand');
+  }
+  const body = document.getElementById('s-demand-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/demand?days=' + (window._SPD_DAYS || 7));
+    body.innerHTML = spDemandHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spDemand(\'re\')');
+  }
+}
+
+function spDemandDays(days) {
+  window._SPD_DAYS = Number(days) || 7;
+  spDemand('re');
+}
+
+function spDemandHtml(d) {
+  const rows = (d && d.rows) || [];
+  const seg = UI.segmented([{value: '7', label: '7 дней'}, {value: '30', label: '30 дней'},
+    {value: '90', label: '90 дней'}], String(d && d.days || 7), 'spDemandDays');
+  if (!rows.length) return seg + '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + 'За ' + num((d && d.days) || 7) + ' дн. сеть не слышала запросов без ответа. '
+    + 'Это не значит, что спроса нет: пишутся только те запросы, под которые '
+    + 'товара не нашлось ни у кого.</div>';
+  const have = rows.filter(r => r.have).length;
+  return seg + rows.map(r => '<div class="row"><div class="row-ico">'
+      + (r.have ? '🟡' : '🛒') + '</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.word) + '</div>'
+      + '<div class="row-val">искали ' + num(r.asks) + ' '
+      + plural(r.asks, 'раз', 'раза', 'раз')
+      + (r.have ? ' · у вас такое есть — значит, вас не нашли'
+                : ' · у вас такого нет') + '</div>'
+      + '</div></div>').join('')
+    + (have && d.in_search === false
+      ? '<div class="lst-more-note">Показ ваших товаров в поиске сети выключен — '
+        + 'по этим запросам вас и не могли найти.</div>' : '')
+    + (have && d.hidden_products
+      ? '<div class="lst-more-note">Выключенных товаров или без остатка: '
+        + num(d.hidden_products) + '. Поиск показывает только активные и в наличии.</div>'
+      : '')
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:10px">'
+    + esc((d && d.note) || '') + '</div>';
+}
+
 async function spSecret(act) {
   if (!act) {
     _spScreen('s-secret', '🤫 Мои тайные круги', () => spSecret('re'));

@@ -593,6 +593,7 @@ GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
 GET /api/miniapp/sales/ai-usage
 GET /api/miniapp/sales/autopilot
+GET /api/miniapp/sales/demand
 GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/desk/queue
 GET /api/miniapp/sales/desk/{bot_id}/{chat_id}/draft
@@ -1247,6 +1248,7 @@ HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
 HEAD /api/miniapp/sales/ai-usage
 HEAD /api/miniapp/sales/autopilot
+HEAD /api/miniapp/sales/demand
 HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/desk/queue
 HEAD /api/miniapp/sales/desk/{bot_id}/{chat_id}/draft

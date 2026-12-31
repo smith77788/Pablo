@@ -398,6 +398,29 @@ def setup_routes(app: web.Application, pool) -> None:
                        for k in _qc.KINDS if counts.get(k)],
         })
 
+    async def demand(request):
+        """Спрос сети, который никто не закрыл. Только чтение.
+
+        РАЗРЫВ. Эти слова сеть слышала каждый день, а показывала одной суточной
+        сводкой в бот и ТОЛЬКО продавцам первых трёх недель. Владельцу на
+        четвёртой неделе — нигде. Это прямой ответ на «что закупить».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import demand_map as _dm
+        try:
+            days = max(1, min(90, int(request.query.get("days") or _dm.WINDOW_DAYS)))
+        except (TypeError, ValueError):
+            days = _dm.WINDOW_DAYS
+        try:
+            data = await _dm.for_owner(pool, uid, days=days)
+        except Exception as exc:
+            log.exception("sales demand owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать спрос сети.")
+        return _json_resp(data)
+
     async def secret_rounds(request):
         """Мои тайные круги («тихо», «если», «тайно»). Только чтение.
 
@@ -473,6 +496,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/sales/voice", voice)
     app.router.add_post("/api/miniapp/sales/voice", voice)
     app.router.add_get("/api/miniapp/sales/secret", secret_rounds)
+    app.router.add_get("/api/miniapp/sales/demand", demand)
     app.router.add_get("/api/miniapp/sales/quality", quality)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)
