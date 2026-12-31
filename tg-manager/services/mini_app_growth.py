@@ -187,9 +187,86 @@ def setup_routes(app: web.Application, pool) -> None:
                     for b in bot_suggestions
                 ],
                 "keywords": [dict(k) for k in keywords],
+                # Три списка обрываются на двадцатой строке. «Двадцать
+                # предложений» и «двадцать из восьмидесяти» выглядели
+                # одинаково: экран показывал обрывок как весь список.
+                "suggestions_total": int(await _safe_count(
+                    pool, "SELECT COUNT(*) FROM seo_ai_suggestions"
+                          " WHERE owner_id=$1", uid) or 0),
+                "bot_suggestions_total": int(await _safe_count(
+                    pool, "SELECT COUNT(*) FROM bot_seo_suggestions"
+                          " WHERE owner_id=$1", uid) or 0),
+                "keywords_total": int(await _safe_count(
+                    pool, "SELECT COUNT(*) FROM search_memory"
+                          " WHERE owner_id=$1", uid) or 0),
+                "page_limit": 20,
             })
         except Exception as exc:
             log.exception("seo_overview uid=%d", uid)
+            return _owner_reason.response(exc)
+
+    _SEO_LISTS = {
+        "suggestions": (
+            """SELECT s.owner_id, s.chan_id, s.title, s.about, s.username, s.created_at,
+                      c.title AS channel_title, c.username AS channel_username
+               FROM seo_ai_suggestions s
+               LEFT JOIN managed_channels c ON c.channel_id=s.chan_id
+               WHERE s.owner_id=$1 ORDER BY s.created_at DESC LIMIT $2 OFFSET $3""",
+            "SELECT COUNT(*) FROM seo_ai_suggestions WHERE owner_id=$1",
+            ("created_at",),
+        ),
+        "bots": (
+            """SELECT bs.bot_id, bs.name, bs.short_desc, bs.reason, bs.keyword,
+                      bs.created_at, bs.applied_at, mb.username AS bot_username
+               FROM bot_seo_suggestions bs
+               LEFT JOIN managed_bots mb ON mb.bot_id=bs.bot_id
+               WHERE bs.owner_id=$1 ORDER BY bs.created_at DESC LIMIT $2 OFFSET $3""",
+            "SELECT COUNT(*) FROM bot_seo_suggestions WHERE owner_id=$1",
+            ("created_at", "applied_at"),
+        ),
+        "keywords": (
+            """SELECT keyword, search_count FROM search_memory
+               WHERE owner_id=$1 ORDER BY search_count DESC LIMIT $2 OFFSET $3""",
+            "SELECT COUNT(*) FROM search_memory WHERE owner_id=$1",
+            (),
+        ),
+    }
+
+    async def seo_list(request: web.Request) -> web.Response:
+        """Страница одного из трёх списков SEO.
+
+        Сводка `/api/miniapp/seo` отдаёт первые двадцать строк каждого списка и
+        честно пишет «показаны 20 из 80». Листать было нечем: остальные
+        шестьдесят строк существовали только в базе. Запросы здесь — те же
+        самые, что в сводке, плюс LIMIT/OFFSET, поэтому вторая страница не
+        может оказаться выборкой по другому условию.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        kind = (request.query.get("kind") or "").strip()
+        spec = _SEO_LISTS.get(kind)
+        if spec is None:
+            return _err("Неизвестный список: " + (kind or "не указан"), 400)
+        sql, count_sql, stamps = spec
+        limit = _list_limit(request, 20, 200)
+        offset = _list_offset(request)
+        try:
+            rows = await pool.fetch(sql, uid, limit, offset)
+            total = int(await _safe_count(pool, count_sql, uid) or 0)
+            out = []
+            for r in rows:
+                d = dict(r)
+                for k in stamps:
+                    d[k] = d[k].isoformat() if d.get(k) else None
+                out.append(d)
+            return _json_resp({
+                "kind": kind,
+                "items": out,
+                "page": _page_meta(offset, limit, len(out), total),
+            })
+        except Exception as exc:
+            log.exception("seo_list uid=%d kind=%s", uid, kind)
             return _owner_reason.response(exc)
 
     async def seo_apply(request: web.Request) -> web.Response:
@@ -781,6 +858,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/growth", growth_submit)
     app.router.add_get("/api/miniapp/growth/overview", growth_overview)
     app.router.add_get("/api/miniapp/seo", seo_overview)
+    app.router.add_get("/api/miniapp/seo/list", seo_list)
     app.router.add_post("/api/miniapp/seo/apply", seo_apply)
     app.router.add_post("/api/miniapp/seo/apply_all", seo_apply_all)
     app.router.add_post("/api/miniapp/seo/apply_bot", seo_apply_bot)

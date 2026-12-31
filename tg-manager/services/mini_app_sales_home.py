@@ -398,6 +398,29 @@ def setup_routes(app: web.Application, pool) -> None:
                        for k in _qc.KINDS if counts.get(k)],
         })
 
+    async def demand(request):
+        """Спрос сети, который никто не закрыл. Только чтение.
+
+        РАЗРЫВ. Эти слова сеть слышала каждый день, а показывала одной суточной
+        сводкой в бот и ТОЛЬКО продавцам первых трёх недель. Владельцу на
+        четвёртой неделе — нигде. Это прямой ответ на «что закупить».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import demand_map as _dm
+        try:
+            days = max(1, min(90, int(request.query.get("days") or _dm.WINDOW_DAYS)))
+        except (TypeError, ValueError):
+            days = _dm.WINDOW_DAYS
+        try:
+            data = await _dm.for_owner(pool, uid, days=days)
+        except Exception as exc:
+            log.exception("sales demand owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать спрос сети.")
+        return _json_resp(data)
+
     async def secret_rounds(request):
         """Мои тайные круги («тихо», «если», «тайно»). Только чтение.
 
@@ -432,8 +455,48 @@ def setup_routes(app: web.Application, pool) -> None:
                      " чем кончилось. Чей-либо ответ не показывается никогда."),
         })
 
+    async def voice(request):
+        """Расшифровка голосовых клиентов: включено или нет (изобретение №21).
+
+        РАЗРЫВ. Выключатель жил ОДНОЙ кнопкой в меню продавца в боте
+        (/voice). Пока он выключен, ничего не распознаётся и ни один черновик
+        не приходит — а узнать в мини-аппе, включено ли это у вас, было
+        негде.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import voice_to_work as _vw
+        try:
+            if request.method == "POST":
+                body = await _body(request) or {}
+                on = body.get("on")
+                if not isinstance(on, bool):
+                    return _err("Укажите, включать или выключать", 400)
+                await _vw.set_enabled(pool, uid, on)
+                # Перечитываем: «сохранил» без перечитывания — обещание.
+                if await _vw.enabled(pool, uid) is not on:
+                    return _err("Настройка не сохранилась — попробуйте ещё раз",
+                                503)
+            enabled = await _vw.enabled(pool, uid)
+        except Exception as exc:
+            log.exception("sales voice owner=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать настройку голосовых.")
+        return _json_resp({
+            "enabled": enabled,
+            "note": ("Голосовое клиента станет расшифровкой, одной строкой сути"
+                     " и черновиком ответа на пульте продаж. Сам файл никуда не"
+                     " денется: расшифровка может ошибиться."),
+            "cost": ("Распознавание идёт в счёт вашего тарифа. Сбой — прежний"
+                     " путь: человек получит файл, как и раньше."),
+        })
+
     app.router.add_get("/api/miniapp/sales/shift_plan", shift_plan)
+    app.router.add_get("/api/miniapp/sales/voice", voice)
+    app.router.add_post("/api/miniapp/sales/voice", voice)
     app.router.add_get("/api/miniapp/sales/secret", secret_rounds)
+    app.router.add_get("/api/miniapp/sales/demand", demand)
     app.router.add_get("/api/miniapp/sales/quality", quality)
     app.router.add_post("/api/miniapp/sales/shop/{persona_id}/recheck", shop_recheck)
     app.router.add_get("/api/miniapp/sales/team", team)

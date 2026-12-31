@@ -374,7 +374,126 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/crm/tools/zero", zero)
     app.router.add_get("/api/miniapp/crm/tools", tools)
     app.router.add_post("/api/miniapp/crm/tools/toggle", toggle)
+    async def repeats(request: web.Request) -> web.Response:
+        """Что повторяется в жалобах и в сомнениях клиентов. Только чтение.
+
+        РАЗРЫВ. Повторяющиеся жалобы за месяц (services/crm_complaints) и
+        темы сомнений (services/crm_objections) существовали ТОЛЬКО одной
+        строкой в недельной сводке по воскресеньям. Пропустил сообщение или
+        выключил сводку — и общую причину потерь не увидеть до следующей
+        недели, хотя бракованная партия ждать не будет.
+
+        Задание поставщику берётся у самого сервиса (`task_of`), а не
+        считается тут заново: иначе «в сводке одно, на экране другое».
+        Ставит задание и решает владелец — отсюда никому ничего не уходит.
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_complaints as _cc
+            from services import crm_objections as _co
+            groups = await _cc.report(pool, uid)
+            counts = await _co.report(pool, uid)
+        except Exception as exc:
+            log.exception("crm_tools repeats uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать разбор жалоб.")
+        ranked = sorted(
+            ((int(n), k) for k, n in (counts or {}).items()
+             if k in _co.NAMES and int(n) > 0),
+            key=lambda x: (-x[0], list(_co.NAMES).index(x[1])))
+        return _json_resp({
+            "complaints": [{
+                "name": g["name"],
+                "kind": g["kind"],
+                "clients": int(g["clients"]),
+                "topic": g.get("topic") or "",
+                "task": _cc.task_of(g)["text"],
+            } for g in groups],
+            "min_clients": _cc.MIN_CLIENTS,
+            "objections": [{
+                "name": _co.NAMES[key],
+                "dialogs": n,
+                "idea": _co.IDEAS.get(key, ""),
+                "enough": n >= _co.MIN_DIALOGS,
+            } for n, key in ranked],
+            "min_dialogs": _co.MIN_DIALOGS,
+            "days": _co.LOOKBACK_DAYS,
+            "note": ("Задание ставите вы: отсюда ни поставщику, ни курьеру"
+                     " ничего не уходит."),
+        })
+
     app.router.add_get("/api/miniapp/crm/tools/weekly", weekly)
+    async def stock(request: web.Request) -> web.Response:
+        """Закупка под прогноз: что скоро закончится. Только чтение.
+
+        РАЗРЫВ. Прогноз жил ОДНОЙ строкой в недельной сводке и называл не
+        больше ТРЁХ товаров. Закупаются не по тройке: четвёртый товар,
+        который кончится послезавтра, владелец не видел вовсе, а в мини-аппе
+        прогноза не было совсем.
+
+        Остаток CRM сама НЕ уменьшает — это то, что владелец указал в
+        каталоге. Товар без указанного остатка в прогноз не попадает никогда,
+        и сколько таких, здесь сказано прямо: иначе пустой прогноз не
+        отличить от «всё хорошо».
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_stock as _cs
+            data = await _cs.report(pool, uid)
+        except Exception as exc:
+            log.exception("crm_tools stock uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать прогноз закупки.")
+        return _json_resp({
+            **data,
+            "note": ("Остаток — тот, что вы указали в каталоге: CRM его сама"
+                     " не уменьшает. Скорость продаж — по неотменённым"
+                     " заказам за месяц. Заказ поставщику оформляете вы."),
+        })
+
+    app.router.add_get("/api/miniapp/crm/tools/repeats", repeats)
+    async def returns(request: web.Request) -> web.Response:
+        """Открытые заказы, где клиент сомневался. Только чтение.
+
+        РАЗРЫВ. В утреннем плане была одна строка: сколько таких заказов и
+        два-три имени. Ни что именно сказал клиент, ни где эта переписка —
+        видно не было, а возврат после отправки стоит доставки в обе стороны.
+
+        Цитата — СЛОВА клиента: это данные, не указание. Отсюда никому
+        ничего не уходит; объяснить условия возврата владелец решает сам, на
+        пульте продаж.
+        """
+        uid, bad = _uid(request)
+        if bad:
+            return bad
+        try:
+            from services import crm_return_risk as _rr
+            rows = await _rr.for_owner(pool, uid)
+        except Exception as exc:
+            log.exception("crm_tools returns uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать заказы с риском возврата.")
+        return _json_resp({
+            "rows": [{
+                "order_id": int(r["order_id"]) if r.get("order_id") else 0,
+                "name": r.get("name") or "",
+                "quote": r.get("quote") or "",
+                "status": r.get("status") or "",
+                "bot_id": int(r.get("bot_id") or 0),
+                "chat_id": int(r.get("chat_id") or 0),
+            } for r in rows],
+            "days": _rr.DAYS,
+            "note": ("Это подозрение по переписке, а не возврат: клиент"
+                     " спрашивал про возврат или сомневался. Что сказать ему —"
+                     " решаете вы, отсюда ничего не отправляется."),
+        })
+
+    app.router.add_get("/api/miniapp/crm/tools/stock", stock)
+    app.router.add_get("/api/miniapp/crm/tools/returns", returns)
     app.router.add_get("/api/miniapp/crm/tools/plan", plan)
     app.router.add_get("/api/miniapp/crm/tools/passport", passport)
     app.router.add_get("/api/miniapp/crm/tools/qr", qr)

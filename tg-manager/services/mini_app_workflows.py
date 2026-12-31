@@ -296,13 +296,17 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import workflow_runtime as _rt
         from services import automation_events as _bus
         from services import legacy_funnels as _lf
+        runs_error = problems_error = ""
         try:
             runs = await _wf.recent_runs(pool, uid, wid)
-        except Exception:
+        except Exception as exc:
             # Прогоны — дополнение к экрану, а не он сам: без них сценарий всё
             # равно показываем, иначе ошибка в одном блоке гасит весь экран.
+            # Но пустой список читается как «прогонов не было» — поэтому
+            # причина уходит владельцу отдельным полем.
             log.exception("workflow_detail runs uid=%s wf=%s", uid, wid)
             runs = []
+            runs_error = _owner_reason.classify(exc).message
         try:
             stats = await _wf.workflow_stats(pool, uid, wid, row.get("goal_type"))
         except Exception:
@@ -310,11 +314,16 @@ def setup_routes(app: web.Application, pool) -> None:
             stats = None
         try:
             problems = await _wf.activation_problems(pool, uid, wid) or []
-        except Exception:
+        except Exception as exc:
+            # САМОЕ опасное молчание на этом экране: пустой список помех
+            # означает «можно включать». Сбой проверки — это не «всё готово».
             log.exception("workflow_detail check uid=%s wf=%s", uid, wid)
             problems = []
+            problems_error = _owner_reason.classify(exc).message
         return _json_resp({"id": row["id"], "name": row["name"],
                            "problems": problems,
+                           "problems_error": problems_error,
+                           "runs_error": runs_error,
                            "description": row["description"] or "",
                            "active": bool(row["is_active"]),
                            "bot_id": row["bot_id"],

@@ -9101,7 +9101,6 @@
     "/api/miniapp/referral/detail",
     "/api/miniapp/self_promo",
     "/api/miniapp/semantic_memory",
-    "/api/miniapp/seo",
     "/api/miniapp/shield",
     "/api/miniapp/strike/status",
     "/api/miniapp/subscription",
@@ -9487,6 +9486,8 @@
     "s-infrahealth"
    ],
    "api": [
+    "/api/miniapp/accounts/dropouts",
+    "/api/miniapp/accounts/trust_trend",
     "/api/miniapp/immunity",
     "/api/miniapp/infra_health",
     "/api/miniapp/infra_health/anomaly",
@@ -9791,9 +9792,7 @@
     "s-seo"
    ],
    "api": [
-    "/api/miniapp/seo",
-    "/api/miniapp/seo/apply",
-    "/api/miniapp/seo/apply_bot"
+    "/api/miniapp/seo"
    ]
   },
   "tab:search.serp": {
@@ -10779,6 +10778,7 @@
    ],
    "api": [
     "/api/miniapp/gifts",
+    "/api/miniapp/gifts/reports",
     "/api/miniapp/gifts/scan"
    ]
   },
@@ -11190,6 +11190,9 @@
    "depth": 0,
    "screens": [
     "s-notifications"
+   ],
+   "api": [
+    "/api/miniapp/notifications/waiting"
    ]
   },
   "tile:Услуги и поставщики": {
@@ -11204,6 +11207,7 @@
     "s-mpmarket"
    ],
    "api": [
+    "/api/miniapp/crm/tools/stock",
     "/api/miniapp/mp/admin/providers",
     "/api/miniapp/mp/admin/shop",
     "/api/miniapp/mp/cart",

@@ -53,9 +53,13 @@ def test_the_overview_answers_with_the_scale():
 
 
 def test_the_screen_names_the_server_number():
-    html = miniapp_html()
-    assert "SEO_APPLY_N = Number(d.apply_all_channels" in html, (
+    # Экран SEO переехал из index.html в screens/app_bot_tools.js (index.html
+    # только уменьшается), поэтому смотрим саму функцию, а не разметку.
+    opener = js_function("openSeo")
+    assert "SEO_APPLY_N = Number(d.apply_all_channels" in opener, (
         "экран не читает число сервера")
+    assert "SEO_APPLY_N = Number(d.apply_all_channels" not in miniapp_html(), (
+        "в index.html остался второй экземпляр экрана SEO")
     fn = js_function("applySeoAll")
     assert "SEO_APPLY_N" in fn, "подтверждение называет не то число"
     assert "num(SEO_SUG_N)" not in fn, (

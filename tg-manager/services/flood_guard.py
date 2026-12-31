@@ -191,6 +191,66 @@ async def open_or_touch_episode(pool, bot_id: int, owner_id: int, mode: str,
     return int(row["id"])
 
 
+MODE_RU = {
+    "off": "наблюдение было выключено",
+    "detect": "только наблюдение",
+    "protect": "подозрительных убирали из аудитории",
+    "block": "подозрительным ничего не доставалось",
+}
+
+
+def episode_words(row: dict) -> str:
+    """Чем кончился всплеск — словами. ЧИСТАЯ.
+
+    «Пик 120/мин, подозрительных 0» в режиме наблюдения и в режиме защиты —
+    это два разных исхода: в первом случае накрутка осталась в аудитории.
+    """
+    mode = (row.get("mode") or "").strip()
+    n = int(row.get("suspected_count") or 0)
+    tail = (f"помечено подозрительных: {n}" if n
+            else "подозрительных не помечено")
+    return f"{MODE_RU.get(mode, 'режим не записан')} · {tail}"
+
+
+async def episodes(pool, bot_id: int, *, days: int = 30, limit: int = 20) -> dict:
+    """История всплесков этого бота. Только чтение.
+
+    РАЗРЫВ. Экран защиты показывал ТОЛЬКО идущий сейчас эпизод. Закончился
+    всплеск — и он исчезал с экрана совсем, хотя решение «включать ли защиту»
+    принимается именно по прошлым всплескам: один случайный пик и три пика за
+    неделю требуют разного.
+    """
+    days = max(1, min(365, int(days)))
+    rows = await pool.fetch(
+        """SELECT id, started_at, last_at, peak_per_min, suspected_count, mode,
+                  status,
+                  EXTRACT(EPOCH FROM (last_at - started_at)) AS length_s
+             FROM bot_flood_events
+            WHERE bot_id = $1 AND started_at > now() - make_interval(days => $2)
+            ORDER BY started_at DESC LIMIT $3""",
+        int(bot_id), days, int(limit))
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "id": int(d["id"]),
+            "started_at": d["started_at"].isoformat() if d.get("started_at") else None,
+            "last_at": d["last_at"].isoformat() if d.get("last_at") else None,
+            "length_min": int((float(d.get("length_s") or 0)) // 60),
+            "peak_per_min": int(d.get("peak_per_min") or 0),
+            "suspected_count": int(d.get("suspected_count") or 0),
+            "mode": d.get("mode") or "",
+            "status": d.get("status") or "",
+            "words": episode_words(d),
+        })
+    return {
+        "rows": out,
+        "days": days,
+        "note": ("Всплеск записывается, даже когда защита выключена: тогда "
+                 "подозрительные остались в аудитории и в статистике."),
+    }
+
+
 async def increment_suspected(pool, episode_id: int, n: int = 1) -> None:
     await pool.execute(
         "UPDATE bot_flood_events SET suspected_count=suspected_count+$2, last_at=now() "

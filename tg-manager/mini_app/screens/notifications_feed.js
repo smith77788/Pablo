@@ -54,6 +54,45 @@ function _nfQuery(append) {
 function openNotificationsFeed() {
   push('s-notifications');
   loadNotificationsFeed();
+  loadNotificationsWaiting();
+}
+
+// Отчёты, которые до владельца ещё не доехали.
+//
+// Очередь недоставленных отчётов (services/notify_outbox) работала молча:
+// доставленные приходили, окончательно потерянные уходили в счётчик
+// Prometheus, а ЖДУЩИЕ не были видны нигде. Не получив отчёт об операции,
+// владелец не мог отличить «ещё летит» от «уже потерян». Текстов сообщений
+// здесь нет: только тема, время и причина последнего отказа.
+async function loadNotificationsWaiting() {
+  // Место под баннер создаём здесь: index.html только худеет, новая разметка
+  // в монолит не добавляется (deploy/scripts/miniapp_layer_budget.py).
+  let box = document.getElementById('nfWaiting');
+  if (!box) {
+    const chips = document.getElementById('nfChips');
+    if (!chips) return;
+    box = document.createElement('div');
+    box.id = 'nfWaiting';
+    chips.parentNode.insertBefore(box, chips);
+  }
+  try {
+    const d = await api('/api/miniapp/notifications/waiting');
+    if (!d.waiting) { box.innerHTML = ''; return; }
+    const when = iso => { const t = new Date(iso); return isNaN(t) ? '' :
+      t.toLocaleString('ru-RU', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}); };
+    box.innerHTML = '<div class="ui-alert is-medium"><div class="ui-alert-body">'
+      + '<div class="ui-alert-title">⏳ ' + esc(d.words || '') + '</div>'
+      + '<div class="ui-alert-detail">'
+      + (d.rows || []).map(r => esc((r.topic || r.project_title || 'Отчёт'))
+          + ' · попыток ' + num(r.attempts)
+          + (r.last_error ? ' · ' + esc(r.last_error) : '')).join('<br>')
+      + (d.next_attempt_at ? '<br>Следующая попытка: ' + esc(when(d.next_attempt_at)) : '')
+      + '</div></div></div>';
+  } catch(e) {
+    // Молчать нельзя: пустое место читается как «всё доставлено».
+    box.innerHTML = '<div class="lst-more-note">Очередь отчётов не прочиталась: '
+      + esc(errRu(e)) + '. Это не «всё доставлено» — мы не смогли посмотреть.</div>';
+  }
 }
 
 async function loadNotificationsFeed(append = false, keep = true) {

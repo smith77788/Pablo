@@ -67,6 +67,57 @@ async def top_demand(pool, *, days: int = WINDOW_DAYS, limit: int = TOP,
     return [{"word": r["word"], "asks": int(r["asks"])} for r in rows]
 
 
+def mark_have(rows: list[dict], names: list[str]) -> list[dict]:
+    """Отметить, что из искомого у владельца УЖЕ есть в прайсе. ЧИСТАЯ.
+
+    Два разных вывода выглядели в сводке одинаково: «этого нет ни у кого —
+    добавьте» и «это у вас есть, но вас не нашли» (товар выключен, кончился
+    или показ в поиске не включён). Первое — повод закупить, второе — повод
+    проверить карточку, и путать их нельзя.
+    """
+    low = [str(n or "").strip().lower() for n in (names or []) if str(n or "").strip()]
+    out = []
+    for r in rows or []:
+        word = str(r.get("word") or "").strip().lower()
+        have = bool(word) and any(word in n or n in word for n in low)
+        out.append({**r, "have": have})
+    return out
+
+
+async def for_owner(pool, owner_id: int, *, days: int = WINDOW_DAYS,
+                    limit: int = 20, min_asks: int = 1) -> dict:
+    """Незакрытый спрос сети глазами владельца.
+
+    РАЗРЫВ. Спрос, который никто не закрыл, сеть слышала каждый день и
+    отдавала одной суточной сводкой в бот — и только НОВЫМ продавцам первых
+    трёх недель. У владельца, который работает четвёртую неделю, этих слов не
+    было нигде: ни экрана, ни сводки. Это самый прямой ответ на вопрос «что
+    закупить», и он лежал в базе невидимым.
+
+    Людей тут нет и не будет: в `net_demand` пишется только сам запрос.
+    """
+    uid = int(owner_id)
+    rows = await top_demand(pool, days=days, limit=limit, min_asks=min_asks)
+    names = [r["name"] for r in await pool.fetch(
+        "SELECT name FROM bot_sales_products WHERE owner_id=$1 AND is_active"
+        " LIMIT 500", uid)]
+    in_search = bool(await pool.fetchval(
+        "SELECT in_search FROM seller_public WHERE owner_id=$1", uid))
+    hidden = int(await pool.fetchval(
+        "SELECT COUNT(*) FROM bot_sales_products WHERE owner_id=$1"
+        " AND (NOT is_active OR NOT in_stock)", uid) or 0)
+    return {
+        "rows": mark_have(rows, names),
+        "days": int(days),
+        "min_asks": int(min_asks),
+        "in_search": in_search,
+        "hidden_products": hidden,
+        "note": ("Это запросы людей, под которые товара не нашлось. Людей "
+                 "здесь нет намеренно: они не оставляли свои контакты "
+                 "продавцам."),
+    }
+
+
 def digest_text(rows: list[dict], *, days: int = WINDOW_DAYS) -> str:
     """Сводка спроса (HTML). ЧИСТАЯ. Пусто — сводки нет."""
     if not rows:

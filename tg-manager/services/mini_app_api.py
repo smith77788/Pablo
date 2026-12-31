@@ -10929,6 +10929,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         rec_limit = _list_limit(request, 20, 500)
         rec_offset = _list_offset(request)
         alerts: list[dict] = []
+        # Что именно не прочиталось: пустота и сбой — РАЗНЫЕ вещи, и экран
+        # обязан их различать (docs/INTENT.md, замысел 8).
+        alerts_error = ""
+        recovery_error = ""
+        health_error = ""
         try:
             from services import anomaly_detector
 
@@ -10954,8 +10959,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     "muted_until": muted.get(a_type),
                     "resolved_at": None,
                 })
-        except Exception:
+        except Exception as exc:
             log.exception("infra_health_overview anomalies uid=%d", uid)
+            alerts_error = _owner_reason.classify(exc).message
         try:
             recovery = await pool.fetch(
                 "SELECT id, recovery_type, target_type, target_id, trigger, action, "
@@ -10964,9 +10970,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
                 uid, rec_limit, rec_offset,
             )
-        except Exception:
+        except Exception as exc:
+            # Молчаливый пустой журнал — ложь: «система месяц ничего не
+            # чинила» и «журнал не прочитался» выглядели на экране одинаково.
             log.exception("infra_health_overview recovery uid=%d", uid)
             recovery = []
+            recovery_error = _owner_reason.classify(exc).message
         # Журнал самопочинок обрывался на двадцатой записи без слова об этом:
         # «система ничего не чинила месяц» и «вы видите последние двадцать
         # починок за сутки» выглядели одинаково.
@@ -11001,9 +11010,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     "max": max(scores) if scores else None,
                     "avg": round(sum(scores) / len(scores)) if scores else None,
                 }
-            except Exception:
+            except Exception as exc:
                 log.exception("infra_health_overview health uid=%d", uid)
                 health = {}
+                health_error = _owner_reason.classify(exc).message
         # Слова даёт движок: в журнале у владельца стояли английские коды
         # («resume», «fail», «report_unavailable»), потому что словарь экрана
         # знал лишь часть, а остальное показывал как есть. И про ЧТО запись,
@@ -11027,6 +11037,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "recovery_total": rec_total,
             "recovery_page": _page_meta(rec_offset, rec_limit,
                                         len(recovery), rec_total),
+            "alerts_error": alerts_error,
+            "recovery_error": recovery_error,
+            "health_error": health_error,
         })
 
     async def infra_health_recover(request: web.Request) -> web.Response:

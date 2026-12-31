@@ -1300,8 +1300,57 @@ async function toggleProxyStats() {
         <div class="li-sub">⚡ ${rate}</div>
       </div>`;
     }).join('');
-    box.innerHTML = h;
+    box.innerHTML = h + '<div id="proxyOutages" class="lst"></div>';
+    loadProxyOutages();
   } catch(e) { box.innerHTML = errHtml(errRu(e),'toggleProxyStats()'); }
+}
+
+// Какие ИМЕННО прокси падают.
+//
+// Простой флота из-за прокси считался одним числом на всю сеть, а этот экран
+// показывал только «жив/мёртв СЕЙЧАС»: прокси, падавший шесть раз за месяц и
+// поднявшийся к утру, выглядел здоровым. Действие у владельца одно — заменить
+// тот самый прокси, и он не знал какой.
+async function loadProxyOutages(days) {
+  const box = document.getElementById('proxyOutages');
+  if (!box) return;
+  if (days) window._PO_DAYS = Number(days) || 30;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/proxy_outages?days=' + (window._PO_DAYS || 30));
+    const rows = d.rows || [];
+    const seg = UI.segmented([{value:'7',label:'7 дней'},{value:'30',label:'30 дней'},
+      {value:'90',label:'90 дней'}], String(d.days || 30), 'loadProxyOutages');
+    let h = '<div class="sec">💥 Кто из прокси падает</div>' + seg;
+    if (!rows.length) {
+      h += '<div class="lst-more-note">За ' + num(d.days) + ' дн. падений прокси не '
+        + 'записано. Это не «прокси идеальны»: пишутся только падения, замеченные '
+        + 'сторожем, — если он не работал, записей тоже нет.</div>';
+      box.innerHTML = h;
+      return;
+    }
+    h += rows.map(r => {
+      const nm = esc(r.label || r.url || ('Прокси #' + r.proxy_id));
+      const state = r.open_now ? '🔴 лежит сейчас'
+        : (r.alive === false ? '🔴 мёртв' : (r.alive == null ? '⚪ не проверен' : '🟢 поднялся'));
+      const when = r.last_started_at ? new Date(r.last_started_at) : null;
+      const last = (when && !isNaN(when))
+        ? when.toLocaleString('ru-RU', {dateStyle:'short', timeStyle:'short'}) : '';
+      return '<div class="li" style="display:block;padding:8px 10px">'
+        + '<div class="li-name">' + nm + (r.geo ? ' · ' + esc(r.geo) : '')
+        + (r.gone ? ' · 🗑 удалён из парка' : '') + '</div>'
+        + '<div class="li-sub">' + state + ' · падений: ' + num(r.outages)
+        + ' · потеряно ' + num(r.account_hours) + ' аккаунто-часов</div>'
+        + (r.accounts_now ? '<div class="li-sub">Сейчас стоят из-за него: '
+            + num(r.accounts_now) + '</div>' : '')
+        + (last ? '<div class="li-sub">Последнее падение: ' + esc(last) + '</div>' : '')
+        + '</div>';
+    }).join('');
+    h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    box.innerHTML = h;
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadProxyOutages()');
+  }
 }
 
 async function rotateProxies() {
@@ -1820,9 +1869,14 @@ async function loadBroadcastSchedule() {
     const t = d.totals || {};
     const scheduled = all.filter(b=>b.status==='pending'||b.scheduled_at);
     const done = all.filter(b=>b.status==='done'||b.status==='completed');
-    const totalSent = (t.sent != null) ? t.sent : all.reduce((s,b)=>(s+(b.sent_count||0)),0);
-    const totalFailed = (t.failed != null) ? t.failed : all.reduce((s,b)=>(s+(b.failed_count||0)),0);
-    const delivery = (totalSent+totalFailed)>0 ? Math.round(totalSent/(totalSent+totalFailed)*100)+'%' : '—';
+    // Итог по ВСЕЙ истории считает сервер. Если он не посчитался, подмена
+    // суммой по странице вернула бы ровно ту ложь, ради которой это и
+    // переносили на сервер: «Доставка 94%» по последним тридцати рассылкам.
+    const aggFailed = !!d.totals_error;
+    const totalSent = (t.sent != null) ? t.sent : (aggFailed ? null : all.reduce((s,b)=>(s+(b.sent_count||0)),0));
+    const totalFailed = (t.failed != null) ? t.failed : (aggFailed ? null : all.reduce((s,b)=>(s+(b.failed_count||0)),0));
+    const delivery = (totalSent != null && totalFailed != null && (totalSent+totalFailed)>0)
+      ? Math.round(totalSent/(totalSent+totalFailed)*100)+'%' : '—';
     _bcSchedData = scheduled;
     txt('bs-pending', num(c.pending != null ? c.pending : scheduled.length));
     txt('bs-done', num((c.done != null || c.completed != null)
@@ -1831,7 +1885,11 @@ async function loadBroadcastSchedule() {
     // Если запланированных на сервере больше, чем доехало в страницу, список
     // ниже неполон — и это надо сказать, а не показать «вот всё, что есть».
     const schedNote = document.getElementById('bcSchedNote');
-    if (schedNote) schedNote.innerHTML =
+    if (schedNote && aggFailed) {
+      schedNote.innerHTML = '<div class="lst-more-note">⚠️ Итог по всей истории '
+        + 'не посчитался: ' + esc(d.totals_error) + '. Доставляемость показана '
+        + 'прочерком, а не суммой по этой странице.</div>';
+    } else if (schedNote) schedNote.innerHTML =
       (c.pending != null && c.pending > scheduled.length)
         ? `<div class="lst-more-note">Показаны ${String(scheduled.length)} из ${String(c.pending)} запланированных — остальные в истории рассылок.</div>`
         : '';

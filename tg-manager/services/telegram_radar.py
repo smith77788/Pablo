@@ -493,3 +493,92 @@ async def run(pool, bot) -> None:
         except Exception:
             log.exception("telegram_radar: проход не удался")
         await asyncio.sleep(CHECK_EVERY_S)
+
+
+# ── Состояние радара для админского экрана ───────────────────────────────────
+#
+# РАЗРЫВ, который это закрывает: сводки радара живут в telegram_radar_posts со
+# своими исходами, и два из них — publish_failed (Telegram отказал) и
+# publish_unknown (ответа не было, вслепую повторять нельзя) — не видел НИКТО:
+# кнопки уходят админам в бот одним сообщением на черновик, а сорвавшуюся
+# публикацию не показывал ни один экран. Радар мог молчать неделями, и это
+# выглядело как «нечего публиковать».
+
+#: Исходы сводки — словами, а не кодом.
+STATUS_RU = {
+    "draft": "черновик",
+    "pending_approval": "ждёт решения админов",
+    "publishing": "публикуется",
+    "published": "опубликована",
+    "rejected": "отклонена",
+    "publish_failed": "Telegram отказал — можно опубликовать снова",
+    "publish_unknown": "ответа от Telegram не было — вслепую не повторяем",
+    "skipped": "пропущена: данных мало или текст не прошёл проверку",
+}
+
+#: Режимы — тоже словами.
+MODE_RU = {
+    "approval_required": "с одобрением админов",
+    "scheduled_auto": "сама по расписанию",
+}
+
+
+def state_words(d: dict) -> str:
+    """Одна строка о радаре: включён ли и что с последними сводками."""
+    if not d.get("enabled"):
+        return "радар выключен — сводки не готовятся и не публикуются"
+    bits = [f"режим: {MODE_RU.get(d.get('mode') or '', d.get('mode') or '')}"]
+    if not d.get("chat_set"):
+        bits.append("канал не задан — публиковать некуда")
+    stuck = int(d.get("needs_attention") or 0)
+    bits.append(f"сорвавшихся публикаций: {stuck}" if stuck
+                else "сорвавшихся публикаций нет")
+    return "; ".join(bits)
+
+
+async def overview(pool, *, days: int = 30, limit: int = 10) -> dict:
+    """Настройки радара и судьба его сводок за окно.
+
+    Канал наружу не отдаём — только факт, задан он или нет: это
+    административная настройка платформы, а не данные экрана.
+    """
+    days = max(1, min(int(days or 30), 365))
+    limit = max(1, min(int(limit or 10), 50))
+    st = await load_settings(pool)
+    by_status: dict[str, int] = {}
+    for r in await pool.fetch(
+            "SELECT status, count(*) AS n FROM telegram_radar_posts "
+            "WHERE created_at > now() - make_interval(days => $1) "
+            "GROUP BY status", days):
+        by_status[r["status"]] = int(r["n"])
+    rows = await pool.fetch(
+        "SELECT id, kind, status, period_start, period_end, error, "
+        "published_message_id, created_at, updated_at "
+        "FROM telegram_radar_posts ORDER BY created_at DESC LIMIT $1", limit)
+    items = []
+    for r in rows:
+        items.append({
+            "id": int(r["id"]), "kind": r["kind"], "status": r["status"],
+            "status_ru": STATUS_RU.get(r["status"], r["status"]),
+            "period": _period_label(r),
+            # Причину отказа показываем админу как есть, обрезая длину.
+            "error": (r["error"] or "")[:200],
+            "published": r["published_message_id"] is not None,
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        })
+    out = {
+        "enabled": bool(st.enabled),
+        "mode": st.mode, "mode_ru": MODE_RU.get(st.mode, st.mode),
+        "kind": st.kind, "chat_set": bool(st.chat),
+        "hour_msk": int(st.hour_msk), "days": days,
+        "by_status": [{"status": s, "status_ru": STATUS_RU.get(s, s), "count": n}
+                      for s, n in sorted(by_status.items(), key=lambda p: -p[1])],
+        "needs_attention": (by_status.get("publish_failed", 0)
+                            + by_status.get("publish_unknown", 0)),
+        "pending": by_status.get("pending_approval", 0),
+        "items": items,
+        "note": ("Сводку со статусом «ответа от Telegram не было» вслепую "
+                 "повторять нельзя: сверьте канал, прежде чем публиковать снова."),
+    }
+    out["words"] = state_words(out)
+    return out

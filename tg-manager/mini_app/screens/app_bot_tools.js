@@ -2036,3 +2036,125 @@ function _setterPickedLine() {
   return 'Выбрано: ' + num(SETTER_PICKED.size) + ' из ' + num(shown)
     + (total > shown ? ' · показаны первые ' + num(shown) + ' из ' + num(total) : '');
 }
+
+
+// ── SEO: ключевые слова, предложения по каналам и по ботам ──────────────────
+// Переехало сюда из index.html целиком: там место на счету, а здесь видно, что
+// ВСЕ ТРИ списка обрываются на двадцатой строке. Раньше обрывок показывался
+// как весь список: «двадцать предложений» и «двадцать из восьмидесяти»
+// выглядели одинаково. Итоги считает сервер.
+// Три списка SEO приходят страницами по двадцать строк. Здесь — одна
+// отрисовка строки на список и одна догрузка: «Загрузить ещё» дорисовывает
+// теми же руками, что и первая страница, иначе вторая выглядела бы иначе.
+// Подпись и кнопка — общая дверь UI.more, та же, что у ниш и рынка хостов.
+//
+// Описание списков — ФУНКЦИЯ, а не константа верхнего уровня: объявление
+// верхнего уровня ленивой нарезке не поддаётся и осталось бы в странице
+// первого открытия (бюджет test_first_open_budget). По той же причине
+// состояние лежит в window._SEO.
+function _seoList(kind) {
+  return ({
+    keywords: {
+      box: 'seoKeywords', all: 'Показаны все ключевые слова', more: 'seoMoreKeywords',
+      row: (k) => `
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-green-16)">🔍</div>
+        <div class="row-body"><div class="row-name">${esc(k.keyword)}</div></div>
+        <div class="row-right" style="color:var(--hint)">${k.search_count||0} ${plural(k.search_count||0,'поиск','поиска','поисков')}</div>
+      </div>`,
+      none: () => empty('🔍','Нет ключевых слов','Добавьте слово во вкладке «Позиции ботов»',{label:'🤖 К позициям ботов', fn:'openRanking()'}),
+    },
+    suggestions: {
+      box: 'seoSuggestions', all: 'Показаны все предложения', more: 'seoMoreSuggestions',
+      row: (s) => `
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-purple-16)">✨</div>
+        <div class="row-body">
+          <div class="row-name">${esc(s.channel_title||s.channel_username||s.chan_id)}</div>
+          <div class="row-val">${s.title?'Название: '+esc(s.title.slice(0,40)):''} ${s.username?'@'+esc(s.username):''}</div>
+        </div>
+        <button class="btn btn-p" style="flex:0 0 auto;padding:6px 12px;font-size:var(--fs-sm)" onclick="applySeo(${s.chan_id}, this)">Применить</button>
+      </div>`,
+      none: () => empty('✨','Нет SEO-предложений','Запустите SEO-анализ в боте'),
+    },
+    bots: {
+      box: 'seoBotSuggestions', all: 'Показаны все рекомендации', more: 'seoMoreBots',
+      row: (b) => `
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-blue-16)">🤖</div>
+        <div class="row-body">
+          <div class="row-name">${esc(b.bot_username?'@'+b.bot_username:('Бот '+b.bot_id))}</div>
+          <div class="row-val">${b.name?'Имя: '+esc(b.name.slice(0,42)):''}${b.applied_at?' · ✅ применено':''}</div>
+        </div>
+        <button class="btn btn-p" style="flex:0 0 auto;padding:6px 12px;font-size:var(--fs-sm)" onclick="applyBotSeo(${b.bot_id}, this)">Применить</button>
+      </div>`,
+      none: () => empty('🤖','Нет рекомендаций для ботов','Включите авто-переоптимизацию — рекомендации появятся при падении позиций'),
+    },
+  })[kind];
+}
+
+function seoRender(kind) {
+  const L = _seoList(kind);
+  const st = window._SEO || (window._SEO = {rows:{}, total:{}});
+  if (!L) return;
+  const rows = st.rows[kind] || [];
+  const total = st.total[kind];
+  txt(L.box, (rows.length ? rows.map(L.row).join('') : L.none())
+    + (rows.length ? UI.more({shown: rows.length,
+        total: (total === null || total === undefined) ? null : total,
+        maybeMore: true, fn: L.more, allLabel: L.all}) : ''));
+}
+
+// Догрузка: отдельная дверь на список, потому что общая UI.more зовёт функцию
+// без аргументов.
+function seoMoreKeywords() { return seoMore('keywords'); }
+function seoMoreSuggestions() { return seoMore('suggestions'); }
+function seoMoreBots() { return seoMore('bots'); }
+
+async function seoMore(kind) {
+  const L = _seoList(kind);
+  if (!L) return;
+  const st = window._SEO || (window._SEO = {rows:{}, total:{}});
+  const off = (st.rows[kind] || []).length;
+  try {
+    const d = await api('/api/miniapp/seo/list?kind=' + encodeURIComponent(kind)
+      + '&offset=' + off + '&limit=20');
+    const items = d.items || [];
+    st.rows[kind] = (st.rows[kind] || []).concat(items);
+    const p = d.page || {};
+    if (p.total !== null && p.total !== undefined) st.total[kind] = Number(p.total);
+    seoRender(kind);
+  } catch(e) {
+    // Страница не дочиталась — показанное остаётся на месте, но молчать
+    // нельзя: иначе «ещё» выглядит как «больше ничего нет».
+    toast('Не дочитал список: ' + errRu(e));
+    throw e;
+  }
+}
+
+async function openSeo() {
+  push('s-seo');
+  txt('seoKeywords','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('seoSuggestions','');
+  const st = window._SEO = {rows:{}, total:{}};
+  try {
+    const d = await api('/api/miniapp/seo');
+    st.rows.keywords = d.keywords||[];
+    st.total.keywords = Number(d.keywords_total);
+    seoRender('keywords');
+    st.rows.suggestions = d.suggestions||[];
+    st.total.suggestions = Number(d.suggestions_total);
+    SEO_SUG_N = st.rows.suggestions.length;
+    // Сколько каналов затронет «Применить всем» — считает СЕРВЕР тем же
+    // условием, которым пойдёт операция. Лента показывает последние двадцать
+    // предложений, и её длина отвечала на другой вопрос: предложений могло
+    // быть больше, чем влезло, или двадцать штук на три канала.
+    SEO_APPLY_N = Number(d.apply_all_channels || 0);
+    seoRender('suggestions');
+    st.rows.bots = d.bot_suggestions||[];
+    st.total.bots = Number(d.bot_suggestions_total);
+    seoRender('bots');
+  } catch(e) {
+    txt('seoKeywords', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openSeo')}));
+  }
+}

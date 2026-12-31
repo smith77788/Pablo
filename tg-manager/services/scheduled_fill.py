@@ -422,3 +422,83 @@ async def list_upcoming(pool, owner_id: int, channel_id: int | None, *,
               "title": r["title"] or str(r["channel_id"]),
               "slot_at": r["slot_at"].isoformat(), "text": r["text_head"] or ""} for r in rows]
     return items, total
+
+
+# ── Что НЕ вышло ───────────────────────────────────────────────────────────
+#: Через сколько «занятый слот» (claimed) считается зависшим. Постановка в
+#: Telegram занимает секунды; полчаса молчания означают, что до отправки дело
+#: не дошло — аккаунт отвалился, воркер перезапустился, операция умерла.
+STUCK_MIN = 30
+
+_PROBLEM_WHERE = (
+    "FROM channel_scheduled_posts p WHERE p.owner_id=$1 "
+    "AND p.updated_at > now() - make_interval(days => $2) "
+    "AND (p.status='failed' OR (p.status='claimed' "
+    f"AND p.updated_at < now() - make_interval(mins => {STUCK_MIN})))"
+)
+
+
+def problem_words(row: dict) -> str:
+    """Одна строка о беде поста — по-русски и без выдумок."""
+    if row.get("status") == "failed":
+        err = (row.get("error") or "").strip()
+        return f"не поставился: {err}" if err else (
+            "не поставился, причину Telegram не назвал")
+    return ("слот занят, а пост так и не ушёл в Telegram — "
+            "операция оборвалась на этом месте")
+
+
+async def list_problems(pool, owner_id: int, channel_id: int | None = None, *,
+                        days: int = 7, limit: int = 20,
+                        offset: int = 0) -> dict:
+    """Посты, которые НЕ встали в отложенные: отказы и зависшие слоты.
+
+    Экран отложенных показывал только будущее (`list_upcoming`), поэтому
+    владелец видел 40 поставленных постов и не видел 12 непоставленных:
+    тишина читалась как успех.
+    """
+    days = max(1, min(int(days or 7), 365))
+    limit = max(1, min(int(limit or 20), 200))
+    offset = max(0, int(offset or 0))
+    args: list[Any] = [int(owner_id), days]
+    cond = ""
+    if channel_id:
+        args.append(int(channel_id))
+        cond = f" AND p.channel_id=${len(args)}"
+    total = int(await pool.fetchval(
+        f"SELECT count(*) {_PROBLEM_WHERE}{cond}", *args) or 0)
+    by_status = {r["status"]: int(r["n"]) for r in (await pool.fetch(
+        f"SELECT p.status, count(*) AS n {_PROBLEM_WHERE}{cond} "
+        "GROUP BY p.status", *args) or [])}
+    where_named = _PROBLEM_WHERE.replace(
+        "FROM channel_scheduled_posts p WHERE",
+        "FROM channel_scheduled_posts p "
+        "LEFT JOIN managed_channels mc "
+        "ON mc.owner_id=p.owner_id AND mc.channel_id=p.channel_id WHERE", 1)
+    rows = await pool.fetch(
+        "SELECT p.id, p.channel_id, p.slot_at, p.status, p.error, p.text_head, "
+        "p.updated_at, p.op_id, mc.title "
+        f"{where_named}{cond} "
+        f"ORDER BY p.updated_at DESC LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}",
+        *args, limit, offset)
+    items = []
+    for r in rows:
+        row = {
+            "id": int(r["id"]), "channel_id": int(r["channel_id"]),
+            "title": r["title"] or str(r["channel_id"]),
+            "slot_at": r["slot_at"].isoformat(),
+            "updated_at": r["updated_at"].isoformat(),
+            "status": r["status"],
+            # Причину режем, но не прячем: это текст Telegram, а не секрет.
+            "error": (r["error"] or "")[:200],
+            "text": (r["text_head"] or "")[:120],
+            "op_id": int(r["op_id"]) if r["op_id"] is not None else None,
+        }
+        row["words"] = problem_words(row)
+        items.append(row)
+    return {"items": items, "total": total, "days": days,
+            "failed": by_status.get("failed", 0),
+            "stuck": by_status.get("claimed", 0),
+            "stuck_after_min": STUCK_MIN,
+            "note": ("Отменённые вами посты бедой не считаются. "
+                     "Уже вышедшие Telegram выпускает сам, их здесь нет.")}

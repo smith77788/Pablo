@@ -111,6 +111,7 @@ GET /api/miniapp/account/{acc_id}/stories
 GET /api/miniapp/accounts
 GET /api/miniapp/accounts/business_bot
 GET /api/miniapp/accounts/cooled
+GET /api/miniapp/accounts/dropouts
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_xlsx
 GET /api/miniapp/accounts/health
@@ -118,6 +119,7 @@ GET /api/miniapp/accounts/keep_online
 GET /api/miniapp/accounts/revive/preview
 GET /api/miniapp/accounts/survival
 GET /api/miniapp/accounts/tags
+GET /api/miniapp/accounts/trust_trend
 GET /api/miniapp/ad_intel
 GET /api/miniapp/ad_intel/ads
 GET /api/miniapp/ad_intel/advertiser/{username}
@@ -128,11 +130,14 @@ GET /api/miniapp/ad_intel/market
 GET /api/miniapp/admin/actions
 GET /api/miniapp/admin/ai
 GET /api/miniapp/admin/audit
+GET /api/miniapp/admin/backup
 GET /api/miniapp/admin/broadcast/recent
 GET /api/miniapp/admin/llm_quota
 GET /api/miniapp/admin/ops/stats
 GET /api/miniapp/admin/payments
 GET /api/miniapp/admin/payouts
+GET /api/miniapp/admin/processes
+GET /api/miniapp/admin/radar
 GET /api/miniapp/admin/reports
 GET /api/miniapp/admin/security
 GET /api/miniapp/admin/stats
@@ -205,6 +210,7 @@ GET /api/miniapp/budget_radar
 GET /api/miniapp/campaign/chats
 GET /api/miniapp/campaign/{campaign_id}
 GET /api/miniapp/campaigns
+GET /api/miniapp/campaigns/launched
 GET /api/miniapp/catalog_counters
 GET /api/miniapp/cb/community/{cid}
 GET /api/miniapp/cb/community/{cid}/agents
@@ -250,6 +256,7 @@ GET /api/miniapp/channels/autoposts
 GET /api/miniapp/channels/export
 GET /api/miniapp/channels/removed
 GET /api/miniapp/channels/scheduled_posts
+GET /api/miniapp/channels/scheduled_problems
 GET /api/miniapp/channels/welcome
 GET /api/miniapp/chatlist_folders
 GET /api/miniapp/chatwarmup/accounts
@@ -298,6 +305,9 @@ GET /api/miniapp/crm/tools/passport
 GET /api/miniapp/crm/tools/passport.csv
 GET /api/miniapp/crm/tools/plan
 GET /api/miniapp/crm/tools/qr
+GET /api/miniapp/crm/tools/repeats
+GET /api/miniapp/crm/tools/returns
+GET /api/miniapp/crm/tools/stock
 GET /api/miniapp/crm/tools/weekly
 GET /api/miniapp/crm_connections/{wh_id}
 GET /api/miniapp/crosspost/links
@@ -358,6 +368,7 @@ GET /api/miniapp/fleet/registry
 GET /api/miniapp/fleet/safety
 GET /api/miniapp/fleet/warnings
 GET /api/miniapp/flood/{bot_id}
+GET /api/miniapp/flood/{bot_id}/episodes
 GET /api/miniapp/flood/{bot_id}/recent
 GET /api/miniapp/flow_runs/{rid}
 GET /api/miniapp/flows
@@ -382,6 +393,7 @@ GET /api/miniapp/ghost
 GET /api/miniapp/ghost/{profile_id}
 GET /api/miniapp/gifts
 GET /api/miniapp/gifts/recipients
+GET /api/miniapp/gifts/reports
 GET /api/miniapp/global_presence
 GET /api/miniapp/global_presence/existing_channels
 GET /api/miniapp/global_presence/{plan_id}
@@ -509,6 +521,7 @@ GET /api/miniapp/nodes
 GET /api/miniapp/notary
 GET /api/miniapp/notary/{watch_id}
 GET /api/miniapp/notifications
+GET /api/miniapp/notifications/waiting
 GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
 GET /api/miniapp/onboarding
@@ -564,6 +577,7 @@ GET /api/miniapp/proxies
 GET /api/miniapp/proxies/isolation_check
 GET /api/miniapp/proxy/export
 GET /api/miniapp/proxy/{proxy_id}/history
+GET /api/miniapp/proxy_outages
 GET /api/miniapp/proxy_stats
 GET /api/miniapp/ranking
 GET /api/miniapp/ranking/history/{keyword_id}
@@ -586,12 +600,16 @@ GET /api/miniapp/restrictions/dead
 GET /api/miniapp/restrictions/journal
 GET /api/miniapp/restrictions/journal/summary
 GET /api/miniapp/restrictions/problems
+GET /api/miniapp/sales/agent-deals
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
 GET /api/miniapp/sales/ai-usage
 GET /api/miniapp/sales/autopilot
+GET /api/miniapp/sales/demand
 GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/desk/queue
+GET /api/miniapp/sales/desk/{bot_id}/{chat_id}/draft
+GET /api/miniapp/sales/evening/{persona_id}
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/infragram
 GET /api/miniapp/sales/knowledge
@@ -613,6 +631,7 @@ GET /api/miniapp/sales/shift
 GET /api/miniapp/sales/shift_plan
 GET /api/miniapp/sales/shops
 GET /api/miniapp/sales/team
+GET /api/miniapp/sales/voice
 GET /api/miniapp/sales_growth/authors
 GET /api/miniapp/sales_growth/buyers
 GET /api/miniapp/sales_growth/hours
@@ -629,6 +648,7 @@ GET /api/miniapp/semantic_memory/{bot_id}
 GET /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 GET /api/miniapp/seo
 GET /api/miniapp/seo/history
+GET /api/miniapp/seo/list
 GET /api/miniapp/settings
 GET /api/miniapp/shield
 GET /api/miniapp/smm/panels
@@ -762,6 +782,7 @@ HEAD /api/miniapp/account/{acc_id}/stories
 HEAD /api/miniapp/accounts
 HEAD /api/miniapp/accounts/business_bot
 HEAD /api/miniapp/accounts/cooled
+HEAD /api/miniapp/accounts/dropouts
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_xlsx
 HEAD /api/miniapp/accounts/health
@@ -769,6 +790,7 @@ HEAD /api/miniapp/accounts/keep_online
 HEAD /api/miniapp/accounts/revive/preview
 HEAD /api/miniapp/accounts/survival
 HEAD /api/miniapp/accounts/tags
+HEAD /api/miniapp/accounts/trust_trend
 HEAD /api/miniapp/ad_intel
 HEAD /api/miniapp/ad_intel/ads
 HEAD /api/miniapp/ad_intel/advertiser/{username}
@@ -779,11 +801,14 @@ HEAD /api/miniapp/ad_intel/market
 HEAD /api/miniapp/admin/actions
 HEAD /api/miniapp/admin/ai
 HEAD /api/miniapp/admin/audit
+HEAD /api/miniapp/admin/backup
 HEAD /api/miniapp/admin/broadcast/recent
 HEAD /api/miniapp/admin/llm_quota
 HEAD /api/miniapp/admin/ops/stats
 HEAD /api/miniapp/admin/payments
 HEAD /api/miniapp/admin/payouts
+HEAD /api/miniapp/admin/processes
+HEAD /api/miniapp/admin/radar
 HEAD /api/miniapp/admin/reports
 HEAD /api/miniapp/admin/security
 HEAD /api/miniapp/admin/stats
@@ -855,6 +880,7 @@ HEAD /api/miniapp/budget_radar
 HEAD /api/miniapp/campaign/chats
 HEAD /api/miniapp/campaign/{campaign_id}
 HEAD /api/miniapp/campaigns
+HEAD /api/miniapp/campaigns/launched
 HEAD /api/miniapp/catalog_counters
 HEAD /api/miniapp/cb/community/{cid}
 HEAD /api/miniapp/cb/community/{cid}/agents
@@ -900,6 +926,7 @@ HEAD /api/miniapp/channels/autoposts
 HEAD /api/miniapp/channels/export
 HEAD /api/miniapp/channels/removed
 HEAD /api/miniapp/channels/scheduled_posts
+HEAD /api/miniapp/channels/scheduled_problems
 HEAD /api/miniapp/channels/welcome
 HEAD /api/miniapp/chatlist_folders
 HEAD /api/miniapp/chatwarmup/accounts
@@ -947,6 +974,9 @@ HEAD /api/miniapp/crm/tools/passport
 HEAD /api/miniapp/crm/tools/passport.csv
 HEAD /api/miniapp/crm/tools/plan
 HEAD /api/miniapp/crm/tools/qr
+HEAD /api/miniapp/crm/tools/repeats
+HEAD /api/miniapp/crm/tools/returns
+HEAD /api/miniapp/crm/tools/stock
 HEAD /api/miniapp/crm/tools/weekly
 HEAD /api/miniapp/crm_connections/{wh_id}
 HEAD /api/miniapp/crosspost/links
@@ -1007,6 +1037,7 @@ HEAD /api/miniapp/fleet/registry
 HEAD /api/miniapp/fleet/safety
 HEAD /api/miniapp/fleet/warnings
 HEAD /api/miniapp/flood/{bot_id}
+HEAD /api/miniapp/flood/{bot_id}/episodes
 HEAD /api/miniapp/flood/{bot_id}/recent
 HEAD /api/miniapp/flow_runs/{rid}
 HEAD /api/miniapp/flows
@@ -1031,6 +1062,7 @@ HEAD /api/miniapp/ghost
 HEAD /api/miniapp/ghost/{profile_id}
 HEAD /api/miniapp/gifts
 HEAD /api/miniapp/gifts/recipients
+HEAD /api/miniapp/gifts/reports
 HEAD /api/miniapp/global_presence
 HEAD /api/miniapp/global_presence/existing_channels
 HEAD /api/miniapp/global_presence/{plan_id}
@@ -1158,6 +1190,7 @@ HEAD /api/miniapp/nodes
 HEAD /api/miniapp/notary
 HEAD /api/miniapp/notary/{watch_id}
 HEAD /api/miniapp/notifications
+HEAD /api/miniapp/notifications/waiting
 HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
 HEAD /api/miniapp/onboarding
@@ -1211,6 +1244,7 @@ HEAD /api/miniapp/proxies
 HEAD /api/miniapp/proxies/isolation_check
 HEAD /api/miniapp/proxy/export
 HEAD /api/miniapp/proxy/{proxy_id}/history
+HEAD /api/miniapp/proxy_outages
 HEAD /api/miniapp/proxy_stats
 HEAD /api/miniapp/ranking
 HEAD /api/miniapp/ranking/history/{keyword_id}
@@ -1233,12 +1267,16 @@ HEAD /api/miniapp/restrictions/dead
 HEAD /api/miniapp/restrictions/journal
 HEAD /api/miniapp/restrictions/journal/summary
 HEAD /api/miniapp/restrictions/problems
+HEAD /api/miniapp/sales/agent-deals
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
 HEAD /api/miniapp/sales/ai-usage
 HEAD /api/miniapp/sales/autopilot
+HEAD /api/miniapp/sales/demand
 HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/desk/queue
+HEAD /api/miniapp/sales/desk/{bot_id}/{chat_id}/draft
+HEAD /api/miniapp/sales/evening/{persona_id}
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/infragram
 HEAD /api/miniapp/sales/knowledge
@@ -1260,6 +1298,7 @@ HEAD /api/miniapp/sales/shift
 HEAD /api/miniapp/sales/shift_plan
 HEAD /api/miniapp/sales/shops
 HEAD /api/miniapp/sales/team
+HEAD /api/miniapp/sales/voice
 HEAD /api/miniapp/sales_growth/authors
 HEAD /api/miniapp/sales_growth/buyers
 HEAD /api/miniapp/sales_growth/hours
@@ -1276,6 +1315,7 @@ HEAD /api/miniapp/semantic_memory/{bot_id}
 HEAD /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 HEAD /api/miniapp/seo
 HEAD /api/miniapp/seo/history
+HEAD /api/miniapp/seo/list
 HEAD /api/miniapp/settings
 HEAD /api/miniapp/shield
 HEAD /api/miniapp/smm/panels
@@ -2021,6 +2061,7 @@ POST /api/miniapp/sales/desk/shift
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/reply
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/return
 POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/take
+POST /api/miniapp/sales/evening/{persona_id}
 POST /api/miniapp/sales/infragram
 POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/market
@@ -2057,6 +2098,7 @@ POST /api/miniapp/sales/shelf/{persona_id}/photo
 POST /api/miniapp/sales/shelf/{persona_id}/prices
 POST /api/miniapp/sales/shop/{persona_id}/recheck
 POST /api/miniapp/sales/team/invite
+POST /api/miniapp/sales/voice
 POST /api/miniapp/sales_growth/morning
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template

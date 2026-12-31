@@ -808,6 +808,14 @@ async function openWorkflowDetail(wfId, wfName) {
     // Почему сценарий не заработает — до того, как владелец его включит, а
     // не после жалоб подписчиков.
     const wfProblems = legacy ? [] : (d.problems || []);
+    if (!legacy && d.problems_error) {
+      // Пустой список помех означает «можно включать». Сбой проверки — это
+      // НЕ «всё готово», и зелёный свет тут был бы ложью.
+      html += '<div class="hint" style="margin:0 14px 8px;padding:8px 10px;border-radius:8px;'
+        + 'background:var(--bg-orange-12, rgba(255,149,0,.12))"><b>⚠️ Проверку перед '
+        + 'включением выполнить не удалось</b><br>' + esc(d.problems_error)
+        + '<br>Это не значит, что помех нет: мы их не посмотрели.</div>';
+    }
     if (wfProblems.length) {
       const blocks = wfProblems.filter(p => p.level === 'block');
       html += `<div class="hint" style="margin:0 14px 8px;padding:8px 10px;border-radius:8px;background:${blocks.length ? 'var(--bg-red-12, rgba(255,59,48,.12))' : 'var(--bg-orange-12, rgba(255,149,0,.12))'}">
@@ -956,6 +964,11 @@ async function openWorkflowDetail(wfId, wfName) {
       html += '</div>';
     }
 
+    if (d.runs_error) {
+      html += '<div class="sec" style="margin-top:12px">📊 Последние запуски</div>'
+        + '<div class="hint" style="margin:0 14px 8px">⚠️ Журнал запусков не '
+        + 'прочитался: ' + esc(d.runs_error) + '. Это не «запусков не было».</div>';
+    }
     if (d.runs && d.runs.length) {
       html += '<div class="sec" style="margin-top:12px">📊 Последние запуски</div>';
       // Статусы прогона пишут движок и удаление сценария: pending, running,

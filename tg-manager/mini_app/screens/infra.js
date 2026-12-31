@@ -129,7 +129,11 @@ async function openInfra() {
         <button class="mini-btn" onclick="infraPoolCreate()">➕ Новый пул</button>
         <button class="mini-btn" onclick="infraPoolRebalance()">⚖️ Разложить по здоровью</button>
       </div>`;
-    if (!INFRA_POOLS.length) {
+    if (d.pools_error) {
+      // «Пулов пока нет» на сбое чтения — это обещание, что их нет.
+      txt('infraPools', errHtml('Пулы не прочитались: ' + d.pools_error,
+        'openInfra()'));
+    } else if (!INFRA_POOLS.length) {
       // Пул — колонка аккаунта, а не отдельная сущность: «пустого пула» не
       // бывает. Поэтому создание = сразу назначить кого-то.
       txt('infraPools', actions + empty('📦', 'Пулов пока нет',
@@ -145,7 +149,11 @@ async function openInfra() {
           </div>` : ''));
     }
     const audit = d.audit || [];
-    txt('infraAudit', audit.length
+    if (d.audit_error) {
+      // «Записей пока нет» и «журнал не прочитался» — разные вещи.
+      txt('infraAudit', errHtml('Журнал действий не прочитался: ' + d.audit_error,
+        'openInfra()'));
+    } else txt('infraAudit', audit.length
       ? audit.map(a => infraAuditRowHtml(a)).join('')
         + `<div class="row tap" onclick="openInfraAudit()" role="button" tabindex="0"><div class="row-body"><div class="row-name" style="color:var(--blue)">Весь журнал с фильтрами ›</div></div></div>`
       : empty('📋', 'Записей пока нет', 'Здесь появятся последние действия над аккаунтами и операциями'));
@@ -886,12 +894,18 @@ async function openInfraHealth(keep) {
     txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
     txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
     loadImmunity();
+    loadDropouts();
+    loadTrustTrend();
   }
   try {
     const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
     const alerts = d.alerts||[];
     const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
-    if (!alerts.length) {
+    if (d && d.alerts_error) {
+      // «Оповещений нет» на сбое чтения — это обещание, что всё хорошо.
+      txt('ihAlerts', errHtml('Оповещения не прочитались: ' + d.alerts_error,
+        'openInfraHealth()'));
+    } else if (!alerts.length) {
       txt('ihAlerts', empty('✅','Оповещений нет','Детектор проверяет ошибки, очередь, флуд и доверие аккаунтов каждые пять минут',
         {label:'⚙️ Посмотреть операции', fn:'openOps()'}));
     } else {
@@ -926,14 +940,19 @@ async function openInfraHealth(keep) {
     }
     // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
     // голый getElementById на снятой плитке ронял экран.
-    txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
+    txt('m-ih-val', (d && d.alerts_error) ? 'Состояние неизвестно'
+      : (alerts.length ? `${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}` : 'Всё в норме'));
     // Оценка приходит только с первой страницей: «показать ещё» листает
     // журнал починок и снимок здоровья не трогает — поэтому не затираем.
     if (!keep) {
       const h = (d && d.health) || {};
       const sc = (h.score === null || h.score === undefined) ? null : Number(h.score);
       const btn = '<button class="btn btn-p" style="padding:7px 14px;font-size:var(--fs-md);min-width:0" onclick="ihRecoverNow(this)">🔄 Починить сейчас</button>';
-      if (sc === null || !isFinite(sc)) {
+      if (d && d.health_error) {
+        // «Оценки пока нет» на сбое — это «ещё не считали», а тут не прочли.
+        txt('ihScore', errHtml('Оценка здоровья не прочиталась: ' + d.health_error,
+          'openInfraHealth()'));
+      } else if (sc === null || !isFinite(sc)) {
         txt('ihScore', `<div class="lst"><div class="row"><div class="row-body">
           <div class="row-name">Оценки пока нет</div>
           <div class="row-val" style="white-space:normal">Движок самовосстановления считает её сам раз в пятнадцать минут. Можно не ждать и попросить его пройтись сейчас.</div>
@@ -959,7 +978,12 @@ async function openInfraHealth(keep) {
     const recovery = IH_REC;
     // Итог называет сервер по всей таблице.
     const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
-    if (!recovery.length) {
+    if (d && d.recovery_error) {
+      // Сбой чтения журнала — не пустая история. Раньше экран показывал
+      // «История пока пуста» и в том, и в другом случае.
+      txt('ihRecovery', errHtml('Журнал самопочинок не прочитался: '
+        + d.recovery_error, 'openInfraHealth()'));
+    } else if (!recovery.length) {
       txt('ihRecovery', empty('🔄','История пока пуста','Здесь будут действия восстановления и операции, требующие проверки'));
     } else {
       txt('ihRecovery', recovery.map(r=>`
@@ -1032,5 +1056,108 @@ async function loadImmunity(more) {
     // держит ТИП ОПЕРАЦИЙ, то есть ровно обратное тому, что человек увидит.
     txt('ihImmunity', errHtml(errRu(e, 'Не удалось узнать, что приостановлено'),
                               retryCall('loadImmunity')));
+  }
+}
+
+// Кто выбыл из флота.
+//
+// Журнал выбытия (account_dropouts) существовал ради ОДНОГО сообщения в личку:
+// «аккаунт выбыл». Пропустил сообщение — и потери флота нигде не видны. А это
+// главный ответ на вопрос, не слишком ли быстро мы гоним аккаунты: десять
+// выбывших за месяц с одной причиной — это не невезение, это режим работы.
+// Место под блок создаём здесь: index.html только худеет.
+async function loadDropouts(days) {
+  let box = document.getElementById('ihDropouts');
+  if (!box) {
+    const rec = document.getElementById('ihRecovery');
+    if (!rec) return;
+    box = document.createElement('div');
+    box.id = 'ihDropouts';
+    box.className = 'lst';
+    rec.parentNode.insertBefore(box, rec);
+  }
+  if (days) window._IHD_DAYS = Number(days) || 30;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/accounts/dropouts?days=' + (window._IHD_DAYS || 30));
+    const seg = UI.segmented([{value:'7',label:'7 дней'},{value:'30',label:'30 дней'},
+      {value:'90',label:'90 дней'}], String(d.days || 30), 'loadDropouts');
+    let h = '<div class="sec">⚰️ Кто выбыл из флота</div>' + seg;
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За ' + num(d.days) + ' дн. монитор не '
+        + 'записал ни одного выбытия. ' + esc(d.note || '') + '</div>';
+      box.innerHTML = h;
+      return;
+    }
+    h += '<div class="lst-more-note">Всего за ' + num(d.days) + ' дн.: '
+      + num(d.total) + '. ' + (d.by_reason || []).map(r => esc(r.reason) + ' — '
+      + num(r.count)).join(' · ') + '</div>';
+    h += (d.rows || []).map(r => {
+      const when = r.detected_at ? new Date(r.detected_at) : null;
+      const at = (when && !isNaN(when))
+        ? when.toLocaleString('ru-RU', {dateStyle:'short', timeStyle:'short'}) : '';
+      const go = r.gone ? '' : 'openAccount(' + Number(r.account_id) + ')';
+      return '<div class="row"' + (go ? ' onclick="' + go + '" role="button" tabindex="0" style="cursor:pointer"' : '')
+        + '><div class="row-ico" style="background:var(--bg-red-16)">⚰️</div>'
+        + '<div class="row-body"><div class="row-name">' + esc(r.label)
+        + (r.gone ? ' · карточки уже нет' : '') + '</div>'
+        + '<div class="row-val">' + esc(r.reason) + (at ? ' · ' + esc(at) : '')
+        + '</div></div>' + (go ? '<div class="row-right"><span class="chev">›</span></div>' : '')
+        + '</div>';
+    }).join('');
+    h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    box.innerHTML = h;
+  } catch(e) {
+    // Пустое место читается как «потерь нет» — поэтому говорим о сбое.
+    box.innerHTML = errHtml('Журнал выбытия не прочитался: ' + errRu(e), 'loadDropouts()');
+  }
+}
+
+// У кого падает доверие.
+//
+// История доверия писалась каждые полчаса с самого начала и чистилась по
+// сроку — а читать её не читал НИКТО. Экран показывал только сегодняшнее
+// число: аккаунт, у которого доверие сползает третью неделю, и аккаунт,
+// который только что поднялся с нуля, выглядели одинаково, хотя делать с ними
+// надо противоположное.
+async function loadTrustTrend(days) {
+  let box = document.getElementById('ihTrust');
+  if (!box) {
+    const rec = document.getElementById('ihRecovery');
+    if (!rec) return;
+    box = document.createElement('div');
+    box.id = 'ihTrust';
+    box.className = 'lst';
+    rec.parentNode.insertBefore(box, rec);
+  }
+  if (days) window._IHT_DAYS = Number(days) || 14;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/accounts/trust_trend?days=' + (window._IHT_DAYS || 14));
+    const seg = UI.segmented([{value:'7',label:'7 дней'},{value:'14',label:'14 дней'},
+      {value:'30',label:'30 дней'}], String(d.days || 14), 'loadTrustTrend');
+    let h = '<div class="sec">📉 У кого падает доверие</div>' + seg;
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За ' + num(d.days) + ' дн. падений доверия '
+        + 'больше ' + num(d.min_drop) + '% нет. ' + esc(d.note || '') + '</div>';
+      box.innerHTML = h;
+      return;
+    }
+    h += (d.rows || []).map(r => {
+      const go = r.gone ? '' : 'openAccount(' + Number(r.account_id) + ')';
+      return '<div class="row"' + (go ? ' onclick="' + go + '" role="button" tabindex="0" style="cursor:pointer"' : '')
+        + '><div class="row-ico" style="background:var(--bg-orange-16)">📉</div>'
+        + '<div class="row-body"><div class="row-name">' + esc(r.label)
+        + (r.gone ? ' · карточки уже нет' : '') + '</div>'
+        + '<div class="row-val">' + esc(r.words) + ' · замеров ' + num(r.points)
+        + '</div></div>'
+        + '<div class="row-right" style="color:var(--red)">−' + num(r.drop) + '%</div>'
+        + '</div>';
+    }).join('');
+    h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    box.innerHTML = h;
+  } catch(e) {
+    // Пустое место читалось бы как «доверие у всех ровное».
+    box.innerHTML = errHtml('История доверия не прочиталась: ' + errRu(e), 'loadTrustTrend()');
   }
 }

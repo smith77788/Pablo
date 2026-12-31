@@ -51,8 +51,12 @@ SELECT MAX(p.name) AS name, SUM(p.stock_qty) AS stock, MAX(s.sold) AS sold
 """
 
 
-def plan(rows: list[dict]) -> list[dict]:
-    """Товары, которые скоро закончатся, по срочности. ЧИСТАЯ."""
+def plan(rows: list[dict], top: Optional[int] = TOP) -> list[dict]:
+    """Товары, которые скоро закончатся, по срочности. ЧИСТАЯ.
+
+    top=None — все, сколько есть: в недельную сводку идут первые TOP, а на
+    экране мини-аппа обрезать список незачем — владелец закупается по всему.
+    """
     out = []
     for r in rows or []:
         sold, stock = int(r.get("sold") or 0), max(int(r.get("stock") or 0), 0)
@@ -65,7 +69,7 @@ def plan(rows: list[dict]) -> list[dict]:
         out.append({"name": str(r.get("name") or "товар"), "stock": stock, "per_week": round(per_day * 7),
                     "days": math.floor(days), "buy": max(math.ceil(per_day * 30) - stock, 0)})
     out.sort(key=lambda x: (x["days"], -x["per_week"]))
-    return out[:TOP]
+    return out if top is None else out[:int(top)]
 
 
 def _item(x: dict) -> str:
@@ -81,6 +85,34 @@ def line(items: list[dict]) -> Optional[str]:
     if not items:
         return None
     return "📦 Скоро закончится (по остатку в каталоге): " + "; ".join(_item(x) for x in items) + "."
+
+
+# Сколько товаров вообще с остатком: без этого молчание прогноза нельзя
+# отличить от «всё хорошо». CRM остаток сама не уменьшает, и товар без
+# stock_qty в прогноз не попадает НИКОГДА — об этом надо сказать прямо.
+_TRACKED_SQL = """
+SELECT COUNT(*) FILTER (WHERE stock_qty IS NOT NULL) AS tracked,
+       COUNT(*) AS total
+  FROM bot_sales_products
+ WHERE owner_id = $1 AND is_active
+"""
+
+
+async def report(pool, owner_id: int) -> dict:
+    """Весь прогноз закупки, не только тройка для сводки. Только чтение."""
+    rows = [dict(r) for r in await pool.fetch(_SQL, int(owner_id))]
+    counts = dict(await pool.fetchrow(_TRACKED_SQL, int(owner_id)) or {})
+    tracked = int(counts.get("tracked") or 0)
+    total = int(counts.get("total") or 0)
+    return {
+        "items": plan(rows, top=None),
+        "tracked": tracked,
+        "total": total,
+        "untracked": max(total - tracked, 0),
+        "lookback_days": LOOKBACK_DAYS,
+        "min_sold": MIN_SOLD,
+        "warn_days": WARN_DAYS,
+    }
 
 
 async def weekly_line(pool, owner_id: int) -> Optional[str]:

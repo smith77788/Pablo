@@ -470,6 +470,7 @@ function _spRenderForm(persona, products) {
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spPrice(0)">📋 Прайс списком</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spShelf()">📷 Прайс по фото полки</button>' +
+      '<button class="btn btn-s" style="flex:1 1 45%" onclick="spEvening()">🌙 Вечерняя распродажа</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spCopy(0)">📑 Копия точки</button>' +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="spNetwork(_spCurrent)">🌐 Сеть магазинов</button></div>';
   }
@@ -2373,6 +2374,8 @@ async function spHome(arg) {
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuarter()">🏪 Торговый квартал</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spQuality()">🔎 Контролёр качества</button>'
       + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spSecret()">🤫 Мои тайные круги</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spVoice()">🎧 Голосовые клиентов</button>'
+      + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spDemand()">📈 Что ищут и не находят</button>'
       + '</div><div id="sp-rival"></div>';
     body.innerHTML = h;
   } catch (e) {
@@ -2415,11 +2418,196 @@ function spQualityHtml(d) {
       + (r.fix ? '<div class="row-val">' + esc(r.fix) + '</div>' : '')
       + '</div></div>').join('');
 }
+// ── Голос клиента в работу (services/voice_to_work.py, №21) ──────────────────
+// Выключатель жил ОДНОЙ кнопкой в меню продавца в боте: узнать в мини-аппе,
+// расшифровываются ли голосовые, было негде. Расход распознавания идёт в счёт
+// тарифа, и экран говорит это прямо, а не мелким шрифтом.
+async function spVoice(act) {
+  if (!act) {
+    _spScreen('s-voice', '🎧 Голосовые клиентов', () => spVoice('re'));
+    push('s-voice');
+  }
+  const body = document.getElementById('s-voice-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/voice');
+    body.innerHTML = spVoiceHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spVoice(\'re\')');
+  }
+}
+
+async function spVoiceSet(on) {
+  const body = document.getElementById('s-voice-body');
+  if (body) body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/voice',
+      {method: 'POST', body: JSON.stringify({on: !!on})});
+    if (body) body.innerHTML = spVoiceHtml(d);
+    toast(on ? '🎧 Голосовые будут расшифровываться' : 'Расшифровка выключена');
+  } catch (e) {
+    if (body) body.innerHTML = errHtml(errRu(e, 'Не сохранилось'), 'spVoice(\'re\')');
+  }
+}
+
+function spVoiceHtml(d) {
+  const on = !!(d && d.enabled);
+  return '<div class="row"><div class="row-ico">' + (on ? '🟢' : '⚪') + '</div>'
+    + '<div class="row-body"><div class="row-name">'
+    + (on ? 'Расшифровка включена' : 'Расшифровка выключена')
+    + '</div><div class="row-val">' + esc((d && d.note) || '') + '</div></div></div>'
+    + '<div class="row"><div class="row-body"><div class="row-val">'
+    + esc((d && d.cost) || '') + '</div></div></div>'
+    + '<button class="btn btn-s" style="width:100%;margin-top:12px" onclick="spVoiceSet('
+    + (on ? 'false' : 'true') + ')">' + (on ? '⏸ Выключить' : '▶️ Включить') + '</button>';
+}
+
+// ── Вечерняя распродажа остатков (services/evening_sale.py, №13) ─────────────
+// В боте она включалась одной кнопкой: час начала не спрашивали (всегда 19:00
+// по UTC), а ушло ли хоть одно предложение, владелец не узнавал нигде. Цену
+// назначает он сам: потолок скидки живёт в настройках магазина, и пока он
+// нулевой, экран говорит это прямо, а не делает вид, что всё работает.
+async function spEvening(act) {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) { toast('Сначала сохраните менеджера'); return; }
+  if (!act) {
+    _spScreen('s-evening', '🌙 Вечерняя распродажа', () => spEvening('re'));
+    push('s-evening');
+  }
+  const body = document.getElementById('s-evening-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/evening/' + pid);
+    window._spEvening = d;
+    body.innerHTML = spEveningHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spEvening(\'re\')');
+  }
+}
+
+async function spEveningSave(enabled, hour) {
+  const pid = _spCurrent && _spCurrent.id;
+  if (!pid) return;
+  const body = document.getElementById('s-evening-body');
+  if (body) body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/evening/' + pid,
+      {method: 'POST', body: JSON.stringify({enabled: !!enabled, from_hour: hour})});
+    window._spEvening = d;
+    if (body) body.innerHTML = spEveningHtml(d);
+    toast(enabled ? '🌙 Распродажа включена' : 'Распродажа выключена');
+  } catch (e) {
+    if (body) body.innerHTML = errHtml(errRu(e, 'Не сохранилось'), 'spEvening(\'re\')');
+  }
+}
+
+async function spEveningHour() {
+  const d = window._spEvening || {};
+  const picked = await askPrompt('С какого часа начинать (0–' + num(d.last_hour || 23) + ', по UTC)',
+    {type: 'number', value: String(d.from_hour != null ? d.from_hour : 19)});
+  if (picked === null) return;
+  const hour = parseInt(picked, 10);
+  if (!(hour >= 0 && hour <= (d.last_hour || 23))) {
+    toast('Час — число от 0 до ' + num(d.last_hour || 23));
+    return;
+  }
+  spEveningSave(!!d.enabled, hour);
+}
+
+function spEveningHtml(d) {
+  const st = (d && d.stats) || {};
+  const on = !!(d && d.enabled);
+  let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">'
+    + esc((d && d.rule) || '') + '</div>';
+  if (d && d.note) {
+    h += '<div class="row"><div class="row-ico">⚠️</div><div class="row-body">'
+      + '<div class="row-val">' + esc(d.note) + '</div></div></div>';
+  }
+  h += '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Потолок скидки</div>'
+    + '<div class="row-val">' + num(d.cap_percent || 0) + '% — ваш, из настроек магазина. '
+    + 'Скидка растёт к ночи от ' + num(d.min_percent || 5) + '%, но выше потолка не поднимется.'
+    + '</div></div></div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Начало</div>'
+    + '<div class="row-val">' + num(d.from_hour != null ? d.from_hour : 19) + ':00 по UTC'
+    + (d.zone ? ' — это ' + num(d.from_hour_local) + ':00 у вас (' + esc(d.zone) + ')' : '')
+    + '</div></div></div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Остатки в наличии</div>'
+    + '<div class="row-val">' + num(d.leftovers || 0) + '</div></div></div>'
+    + '<div class="row"><div class="row-body">'
+    + '<div class="row-name">Что ушло за ' + num(st.days || 7) + ' дней</div>'
+    + '<div class="row-val">предложений: ' + num(st.offers || 0)
+    + ' · людей: ' + num(st.people || 0) + ' · сегодня: ' + num(st.today || 0)
+    + (st.best_percent ? ' · наибольшая скидка: ' + num(st.best_percent) + '%' : '')
+    + '</div></div></div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">'
+    + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spEveningHour()">🕗 Сменить час</button>'
+    + '<button class="btn btn-s" style="flex:1 1 45%" onclick="spEveningSave('
+    + (on ? 'false' : 'true') + ', ' + num(d.from_hour != null ? d.from_hour : 19) + ')">'
+    + (on ? '⏸ Выключить' : '▶️ Включить') + '</button></div>';
+  return h;
+}
+
 // ── Мои тайные круги (services/sales_secret.py) ──────────────────────────────
 // Круг запускается строкой «@бот тихо …» в ЧУЖОМ чате: ушли из того чата — и
 // судьба круга терялась. Здесь видно ровно то, что видит сам чат: сколько
 // ответило и чем кончилось. Чей-либо ответ не показывается НИКОГДА, и для
 // «тайного совпадения» — тоже: его знают только двое.
+// ── Незакрытый спрос сети (services/demand_map.py, изобретение №12) ─────────
+// Эти слова сеть слышала каждый день, а показывала одной суточной сводкой в
+// бот и только продавцам первых трёх недель. Экран разделяет два вывода,
+// которые в сводке выглядели одинаково: «этого нет ни у кого — закупить» и
+// «это у вас есть, но вас не нашли».
+async function spDemand(act) {
+  if (!act) {
+    _spScreen('s-demand', '📈 Что ищут и не находят', () => spDemand('re'));
+    push('s-demand');
+  }
+  const body = document.getElementById('s-demand-body');
+  body.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/sales/demand?days=' + (window._SPD_DAYS || 7));
+    body.innerHTML = spDemandHtml(d);
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spDemand(\'re\')');
+  }
+}
+
+function spDemandDays(days) {
+  window._SPD_DAYS = Number(days) || 7;
+  spDemand('re');
+}
+
+function spDemandHtml(d) {
+  const rows = (d && d.rows) || [];
+  const seg = UI.segmented([{value: '7', label: '7 дней'}, {value: '30', label: '30 дней'},
+    {value: '90', label: '90 дней'}], String(d && d.days || 7), 'spDemandDays');
+  if (!rows.length) return seg + '<div class="ui-empty" style="padding:12px 0;color:var(--hint)">'
+    + 'За ' + num((d && d.days) || 7) + ' дн. сеть не слышала запросов без ответа. '
+    + 'Это не значит, что спроса нет: пишутся только те запросы, под которые '
+    + 'товара не нашлось ни у кого.</div>';
+  const have = rows.filter(r => r.have).length;
+  return seg + rows.map(r => '<div class="row"><div class="row-ico">'
+      + (r.have ? '🟡' : '🛒') + '</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.word) + '</div>'
+      + '<div class="row-val">искали ' + num(r.asks) + ' '
+      + plural(r.asks, 'раз', 'раза', 'раз')
+      + (r.have ? ' · у вас такое есть — значит, вас не нашли'
+                : ' · у вас такого нет') + '</div>'
+      + '</div></div>').join('')
+    + (have && d.in_search === false
+      ? '<div class="lst-more-note">Показ ваших товаров в поиске сети выключен — '
+        + 'по этим запросам вас и не могли найти.</div>' : '')
+    + (have && d.hidden_products
+      ? '<div class="lst-more-note">Выключенных товаров или без остатка: '
+        + num(d.hidden_products) + '. Поиск показывает только активные и в наличии.</div>'
+      : '')
+    + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:10px">'
+    + esc((d && d.note) || '') + '</div>';
+}
+
 async function spSecret(act) {
   if (!act) {
     _spScreen('s-secret', '🤫 Мои тайные круги', () => spSecret('re'));

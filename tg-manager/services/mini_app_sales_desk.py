@@ -296,7 +296,52 @@ def setup_routes(app: web.Application, pool) -> None:
                      "по валютам, общего итога нет."),
         })
 
+    async def desk_draft(request: web.Request) -> web.Response:
+        """Черновик ответа по последней реплике клиента (изобретение №21).
+
+        РАЗРЫВ. «Голос клиента в работу» жил ТОЛЬКО карточкой в боте: там
+        расшифровка, суть и готовый черновик приходили сообщением с кнопкой.
+        Человек, который ведёт диалоги с пульта в мини-аппе, этого не получал
+        вовсе — ему оставалось слушать голосовое и писать ответ заново.
+
+        Ручка только ЧИТАЕТ и ничего клиенту не отправляет: черновик
+        подставляется в поле ответа, а отправляет его человек той же кнопкой
+        «Отправить», что и свой текст. Черновик не торгуется — ни скидок, ни
+        обещаний сроков: его собирает services/voice_to_work по прайсу.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        bot_id, chat_id = _ids(request)
+        if not bot_id:
+            return _err("Неверный диалог", 400)
+        from services import voice_to_work as _vw
+        try:
+            # Владелец — в самом запросе draft_for: чужой диалог даёт пусто.
+            said, draft = await _vw.draft_for(pool, bot_id, chat_id, uid)
+        except Exception as exc:
+            log.exception("desk draft uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось собрать черновик ответа.")
+        if not said:
+            return _json_resp({
+                "said": "", "draft": "", "gist": "",
+                "reason": ("Последней реплики клиента в этом диалоге нет —"
+                           " черновик собирать не из чего."),
+            })
+        return _json_resp({
+            "said": said,
+            "draft": draft,
+            "gist": _vw.gist(said),
+            "reason": "",
+            "note": ("Черновик собран по словам клиента и вашему прайсу."
+                     " Ничего клиенту не ушло: прочитайте, поправьте и"
+                     " отправьте сами."),
+        })
+
     app.router.add_get("/api/miniapp/sales/desk", desk)
+    app.router.add_get("/api/miniapp/sales/desk/{bot_id}/{chat_id}/draft",
+                       desk_draft)
     app.router.add_get("/api/miniapp/sales/desk/queue", desk_queue)
     app.router.add_post("/api/miniapp/sales/desk/{bot_id}/{chat_id}/take", take)
     app.router.add_post("/api/miniapp/sales/desk/{bot_id}/{chat_id}/return", back)

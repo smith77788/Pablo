@@ -285,16 +285,36 @@ async def give_rep(pool: asyncpg.Pool, community_id: int, from_id: int, to_id: i
     return {"ok": True, "reputation": int(rep or 0)}
 
 
+#: Предел страницы: экран просит сколько нужно, но не бесконечность.
+MAX_PAGE = 200
+
+
+def _page(limit: int, offset: int) -> tuple[int, int]:
+    """Границы страницы — в одном месте на все списки сообщества."""
+    return max(1, min(int(limit or 50), MAX_PAGE)), max(0, int(offset or 0))
+
+
 # ── Компании ─────────────────────────────────────────────────────────────────
 
-async def list_companies(pool: asyncpg.Pool, community_id: int, q: str = "") -> list[dict[str, Any]]:
+async def list_companies(pool: asyncpg.Pool, community_id: int, q: str = "", *,
+                         limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    """Компании сообщества СТРАНИЦЕЙ и с итогом.
+
+    Раньше выборка молча обрывалась на трёхстах: триста первая компания для
+    владельца не существовала, и узнать об этом было неоткуда.
+    """
+    limit, offset = _page(limit, offset)
     args: list[Any] = [community_id]
     w = "community_id=$1"
     if q:
         args.append(f"%{q.lower()[:80]}%")
         w += " AND (lower(name) LIKE $2 OR lower(category) LIKE $2 OR lower(description) LIKE $2)"
-    rows = await pool.fetch(f"SELECT * FROM cb_companies WHERE {w} ORDER BY verified DESC, name LIMIT 300", *args)
-    return [_row(r) for r in rows]
+    total = int(await pool.fetchval(
+        f"SELECT count(*) FROM cb_companies WHERE {w}", *args) or 0)
+    rows = await pool.fetch(
+        f"SELECT * FROM cb_companies WHERE {w} ORDER BY verified DESC, name "
+        f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}", *args, limit, offset)
+    return {"items": [_row(r) for r in rows], "total": total}
 
 
 async def save_company(pool: asyncpg.Pool, community_id: int, data: dict[str, Any]) -> dict[str, Any]:
@@ -464,7 +484,11 @@ def section_for_listing(cfg: dict[str, Any], kind: str) -> Optional[str]:
 
 # ── База знаний ──────────────────────────────────────────────────────────────
 
-async def kb_list(pool: asyncpg.Pool, community_id: int, *, q: str = "", status: str = "") -> list[dict[str, Any]]:
+async def kb_list(pool: asyncpg.Pool, community_id: int, *, q: str = "",
+                  status: str = "", limit: int = 50,
+                  offset: int = 0) -> dict[str, Any]:
+    """Статьи базы знаний СТРАНИЦЕЙ и с итогом (раньше — молча первые 300)."""
+    limit, offset = _page(limit, offset)
     w, args = ["community_id=$1"], [community_id]
     if q:
         args.append(f"%{q.lower()[:80]}%")
@@ -473,15 +497,19 @@ async def kb_list(pool: asyncpg.Pool, community_id: int, *, q: str = "", status:
     if status in ("active", "outdated", "archived"):
         args.append(status)
         w.append(f"status=${len(args)}")
-    rows = await pool.fetch(f"SELECT * FROM cb_kb_articles WHERE {' AND '.join(w)} "
-                            "ORDER BY (status='active') DESC, updated_at DESC LIMIT 300", *args)
+    total = int(await pool.fetchval(
+        f"SELECT count(*) FROM cb_kb_articles WHERE {' AND '.join(w)}", *args) or 0)
+    rows = await pool.fetch(
+        f"SELECT * FROM cb_kb_articles WHERE {' AND '.join(w)} "
+        "ORDER BY (status='active') DESC, updated_at DESC "
+        f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}", *args, limit, offset)
     out = []
     now = datetime.now(timezone.utc)
     for r in rows:
         d = _row(r)
         d["stale"] = bool(r["reviewed_at"] and now - r["reviewed_at"] > timedelta(days=90))
         out.append(d)
-    return out
+    return {"items": out, "total": total}
 
 
 async def kb_save(pool: asyncpg.Pool | asyncpg.Connection, community_id: int, data: dict[str, Any]) -> dict[str, Any]:
@@ -560,16 +588,23 @@ async def event_save(pool: asyncpg.Pool, community_id: int, data: dict[str, Any]
     return _row(r)
 
 
-async def event_list(pool: asyncpg.Pool, community_id: int) -> list[dict[str, Any]]:
-    rows = await pool.fetch("SELECT * FROM cb_events WHERE community_id=$1 ORDER BY created_at DESC LIMIT 200",
-                            community_id)
+async def event_list(pool: asyncpg.Pool, community_id: int, *, limit: int = 50,
+                     offset: int = 0) -> dict[str, Any]:
+    """Опросы и мероприятия СТРАНИЦЕЙ и с итогом (раньше — молча первые 200)."""
+    limit, offset = _page(limit, offset)
+    total = int(await pool.fetchval(
+        "SELECT count(*) FROM cb_events WHERE community_id=$1", community_id) or 0)
+    rows = await pool.fetch(
+        "SELECT * FROM cb_events WHERE community_id=$1 "
+        "ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+        community_id, limit, offset)
     out = []
     for r in rows:
         d = _row(r)
         if isinstance(d.get("options"), str):
             d["options"] = json.loads(d["options"] or "[]")
         out.append(d)
-    return out
+    return {"items": out, "total": total}
 
 
 def _event_when(ev: dict[str, Any]) -> str:

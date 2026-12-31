@@ -669,7 +669,14 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as e:
             log.exception("proxy_toggle_backup uid=%s proxy=%s", uid, proxy_id)
             return _err(f"Не удалось изменить: {str(e)[:120]}", 400)
-        return _json_resp({"ok": True, "is_backup": new_val})
+        # Отвечаем тем, что лежит в базе: если прокси удалили в соседней
+        # вкладке, UPDATE не тронул ничего, а экран показал бы метку.
+        saved = await _safe_fetchrow(pool,
+            "SELECT COALESCE(is_backup, FALSE) AS is_backup FROM user_proxies "
+            "WHERE id=$1 AND owner_id=$2", proxy_id, uid)
+        if saved is None:
+            return _err("Прокси не найден — возможно, он удалён", 404)
+        return _json_resp({"ok": True, "is_backup": bool(saved["is_backup"])})
 
     async def proxy_failover(request: web.Request) -> web.Response:
         """Failover: переназначить аккаунты с мёртвым прокси на живой резервный."""
@@ -906,6 +913,53 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("proxy_stats uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def proxy_outages_route(request: web.Request) -> web.Response:
+        """Какие прокси падают чаще всего. Только чтение.
+
+        РАЗРЫВ. Простой флота из-за прокси считался одним числом на всю сеть, а
+        экран прокси показывал только «жив/мёртв СЕЙЧАС»: прокси, падавший шесть
+        раз за месяц и поднявшийся к утру, выглядел здоровым. Действие у
+        владельца одно — заменить тот самый прокси, и он не знал какой.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = max(1, min(90, int(request.query.get("days") or 30)))
+        except (TypeError, ValueError):
+            days = 30
+        try:
+            from services import proxy_hygiene
+            from services.account_survival import (
+                fetch_proxy_downtime, proxy_downtime_by_proxy,
+            )
+            from services.token_vault import decrypt_token
+
+            rows = await proxy_downtime_by_proxy(pool, uid, days=days)
+            total = await fetch_proxy_downtime(pool, uid)
+        except Exception as exc:
+            log.exception("proxy_outages uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать историю падений прокси.")
+        for r in rows:
+            raw = r.pop("proxy_url", "")
+            if r.get("gone"):
+                r["url"] = ""
+                continue
+            try:
+                r["url"] = proxy_hygiene.mask_proxy_url(decrypt_token(raw))
+            except Exception:
+                # Расшифровать не вышло — маскируем как есть: показать
+                # шифротекст владельцу нельзя, а строку терять незачем.
+                r["url"] = proxy_hygiene.mask_proxy_url(raw)
+        return _json_resp({
+            "rows": rows,
+            "days": days,
+            "total": total,
+            "note": ("Часы простоя считаются как «аккаунт × час»: аккаунты "
+                     "стояли из-за прокси, а не из-за себя."),
+        })
+
     async def budget_radar(request: web.Request) -> web.Response:
         """Куда уходят деньги флота: прокси, которые не окупаются.
 
@@ -959,3 +1013,4 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/proxies/import", import_proxies)
     app.router.add_post("/api/miniapp/proxies/bulk", proxies_bulk)
     app.router.add_get("/api/miniapp/proxy_stats", proxy_stats)
+    app.router.add_get("/api/miniapp/proxy_outages", proxy_outages_route)

@@ -105,6 +105,36 @@ async def set_rule(pool, persona_id: int, owner_id: int, *, enabled: bool,
     return dict(row)
 
 
+async def stats(pool, persona_id: int, owner_id: int, days: int = 7) -> dict:
+    """Сколько предложений уже ушло и скольким людям. Только чтение.
+
+    Журнал `evening_sale_offers` владельцу не показывали нигде: он включал
+    распродажу и не знал, ушло ли хоть одно предложение. Своего owner_id у
+    журнала нет — он привязан к товару, поэтому владелец проверяется через
+    товар и персону, а не после чтения.
+    """
+    row = await pool.fetchrow(
+        """SELECT COUNT(*) AS offers,
+                  COUNT(DISTINCT o.buyer_chat_id) AS people,
+                  COUNT(*) FILTER (WHERE o.day = (now() AT TIME ZONE 'UTC')::date)
+                      AS today,
+                  MAX(o.percent) AS best
+             FROM evening_sale_offers o
+             JOIN bot_sales_products pr ON pr.id = o.product_id
+             JOIN bot_sales_personas p ON p.id = pr.persona_id
+            WHERE pr.persona_id=$1 AND p.owner_id=$2
+              AND o.day > (now() AT TIME ZONE 'UTC')::date - $3::int""",
+        int(persona_id), int(owner_id), int(max(1, days)))
+    d = dict(row or {})
+    return {
+        "offers": int(d.get("offers") or 0),
+        "people": int(d.get("people") or 0),
+        "today": int(d.get("today") or 0),
+        "best_percent": int(d.get("best") or 0),
+        "days": int(max(1, days)),
+    }
+
+
 async def active_shops(pool, hour: int, limit: int = BATCH) -> list[dict]:
     """Магазины, у которых распродажа включена, час настал и потолок задан."""
     rows = await pool.fetch(

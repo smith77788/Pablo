@@ -905,6 +905,30 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as e:
             return _err(str(e), 400)
 
+    async def agent_deals_report(request):
+        """Что сделала витрина для ИИ-агентов: GET /api/miniapp/sales/agent-deals.
+
+        Точка включала посредника и не узнавала о нём ничего: обращения агентов
+        ложились в базу, а экран не показывал ни одного числа.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = int(request.query.get("days") or 30)
+        except (TypeError, ValueError):
+            return _err("Неверное число дней", 400)
+        if not 1 <= days <= 365:
+            return _err("Окно — от 1 до 365 дней", 400)
+        from services import deal_mediator
+        try:
+            data = await deal_mediator.owner_report(pool, uid, days=days)
+        except Exception as exc:
+            log.exception("agent_deals_report uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать отчёт по сделкам с агентами.")
+        return _json_resp({"ok": True, **data})
+
     async def platform_switch(request):
         """Общий рубильник функции, которая пишет клиентам. Только админ платформы."""
         uid = _get_uid(request)
@@ -981,6 +1005,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/agent-address", agent_create)
     app.router.add_post("/api/miniapp/sales/agent-address/{aid}/pause", agent_pause)
     app.router.add_get("/api/miniapp/sales/autopilot", autopilot_get)
+    app.router.add_get("/api/miniapp/sales/agent-deals", agent_deals_report)
     app.router.add_post("/api/miniapp/sales/autopilot", autopilot_set)
     app.router.add_post("/api/miniapp/sales/platform-switch", platform_switch)
     app.router.add_get("/api/miniapp/sales/personas", sp_list)
@@ -1036,6 +1061,11 @@ def setup_routes(app: web.Application, pool) -> None:
     # «Каталог по фото полки» (services/shelf_catalog): прайс за минуты, №11.
     from services import mini_app_shelf
     mini_app_shelf.setup_routes(app, pool)
+
+    # Вечерняя распродажа остатков (изобретение №13): в боте она включалась
+    # одной кнопкой без часа, а журнал предложений не читал никто.
+    from services import mini_app_evening_sale
+    mini_app_evening_sale.setup_routes(app, pool)
     # «Торговый квартал» (services/trade_quarter): сосед с товаром, №50.
     from services import mini_app_quarter
     mini_app_quarter.setup_routes(app, pool)

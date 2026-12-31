@@ -1048,6 +1048,73 @@ async def _mark_backup_done(pool) -> None:
         log.warning("db_backup: отметка успеха не записана", exc_info=True)
 
 
+#: За сколько интервалов без успеха бэкап считается просроченным.
+_OVERDUE_FACTOR = 2
+
+
+def health_words(h: dict) -> str:
+    """Одна строка о состоянии бэкапа. ЧИСТАЯ.
+
+    Три разных беды выглядели одинаково — никак: бэкапы выключены,
+    бэкапы включены, но слать некуда, и бэкапы идут, но последний успех был
+    позавчера. Пока владелец не видит ни одной из них, он считает, что копия
+    есть.
+    """
+    if not h.get("enabled"):
+        return "Бэкапы выключены — копии базы не снимаются"
+    if not h.get("destination"):
+        return "Бэкапы включены, но слать их некуда — копия никуда не уходит"
+    age = h.get("age_hours")
+    if age is None:
+        return "Отметки об успешном бэкапе нет — неизвестно, есть ли копия"
+    if h.get("overdue"):
+        return f"Последний успешный бэкап {int(age)} ч назад — это дольше срока"
+    return f"Последний успешный бэкап {int(age)} ч назад"
+
+
+async def health(pool) -> dict:
+    """Состояние бэкапов для экрана админа. Только чтение.
+
+    РАЗРЫВ. Единственным следом бэкапа была строка platform_settings
+    ('db_backup_last_ok'), и не читал её никто, кроме самого планировщика.
+    Целостность данных — P0, а владелец не мог узнать, снимается ли копия
+    вообще: ни экрана, ни команды, только логи.
+
+    Секретов тут нет намеренно: ни адреса назначения, ни ключей — только
+    «задано/не задано».
+    """
+    last_ok = None
+    mark_error = ""
+    try:
+        last_ok = await pool.fetchval(
+            "SELECT updated_at FROM platform_settings WHERE key=$1", _LAST_OK_KEY)
+    except Exception as exc:  # noqa: BLE001 — причину показываем, а не прячем
+        log.warning("db_backup.health: отметка не прочитана", exc_info=True)
+        mark_error = str(exc)[:200]
+    age_hours = None
+    if last_ok is not None:
+        try:
+            now = datetime.now(timezone.utc)
+            age_hours = max(0.0, (now - last_ok).total_seconds() / 3600.0)
+        except Exception:  # noqa: BLE001
+            age_hours = None
+    interval_hours = _INTERVAL_SEC / 3600.0
+    out = {
+        "enabled": _enabled(),
+        "destination": backup_chat_id() is not None,
+        "encrypted": _encrypt_enabled(),
+        "interval_hours": round(interval_hours, 1),
+        "last_ok": last_ok.isoformat() if last_ok is not None else None,
+        "age_hours": None if age_hours is None else round(age_hours, 1),
+        "overdue": bool(age_hours is not None
+                        and age_hours > interval_hours * _OVERDUE_FACTOR),
+        "excluded_tables": len(_excluded_tables()),
+        "mark_error": mark_error,
+    }
+    out["words"] = health_words(out)
+    return out
+
+
 def _cli(argv: list[str]) -> int:
     """python -m services.db_backup decrypt <вход> <выход> — снять шифр с архива."""
     if len(argv) != 3 or argv[0] != "decrypt":

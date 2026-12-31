@@ -220,14 +220,17 @@ def setup_routes(app: web.Application, pool) -> None:
             await _eco_member_names(uid, members)
             members_total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM ecosystem_members WHERE ecosystem_id=$1", eco_id)
+            events_error = ""
             try:
                 events = await pool.fetch(
                     "SELECT event_type, severity, title, occurred_at "
                     "FROM ecosystem_events WHERE ecosystem_id=$1 ORDER BY occurred_at DESC LIMIT 20",
                     eco_id,
                 )
-            except Exception:
+            except Exception as exc:
+                # Пустой список читался как «событий не было».
                 events = []
+                events_error = _owner_reason.classify(exc).message
             # Авто-управление — opt-in флаг в meta.auto_manage, который читает
             # фоновый цикл `ecosystem_brain.run_auto_management` (раз в 6 часов
             # добавляет новые каналы владельца и убирает мёртвые). Отдельным
@@ -242,6 +245,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "members": members,
                 "members_total": int(members_total or len(members)),
                 "events": [dict(ev) for ev in events],
+                "events_error": events_error,
                 **_page_meta(_off, _lim, len(members), members_total),
             })
         except Exception as exc:

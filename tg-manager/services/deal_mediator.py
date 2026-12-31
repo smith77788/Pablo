@@ -218,3 +218,101 @@ async def claim(pool, http, token: str, bot_id: int, chat_id: int, param: str,
                                   chat_id=int(chat_id), kind="agent", from_user=from_user,
                                   summary=summary, bot_row=bot_row)
     return True
+
+
+# ── Отчёт владельцу ────────────────────────────────────────────────────────
+#
+# РАЗРЫВ, который это закрывает: точка включала посредника (`agent_deals_enabled`)
+# и не узнавала о нём НИЧЕГО. Каждое обращение агента ложится в
+# `agent_deal_offers` со своим исходом (запечатано, сделка, отказа не вышло,
+# человек подтвердил), а экран не показывал ни одного числа: ни сколько агентов
+# приходило, ни сколько сделок сошлось, ни сколько людей дошло до бота. Решение
+# у владельца при этом есть — поднять или опустить свой минимум, — но судить
+# было не по чему.
+
+#: Исходы обращения агента — словами владельца.
+STATUS_RU = {
+    "sealed": "цена запечатана, агент ещё не назвал максимум",
+    "matched": "сделка сошлась, человек её пока не подтвердил",
+    # Это ИМЕННО тот код, который пишет bid(): 'missed', а не 'no_deal'.
+    "missed": "максимум агента оказался ниже запечатанной цены",
+    "claimed": "человек подтвердил сделку в боте",
+    "expired": "печать протухла",
+}
+
+
+def report_words(r: dict) -> str:
+    """Одна строка о витрине для агентов за период."""
+    asks = int(r.get("asks") or 0)
+    if not asks:
+        return "агенты не приходили"
+    bits = [f"обращений {asks}", f"агентов {int(r.get('callers') or 0)}"]
+    deals = int(r.get("matched") or 0) + int(r.get("claimed") or 0)
+    bits.append(f"сделок {deals}")
+    if int(r.get("missed") or 0):
+        bits.append(f"не сошлось {int(r['missed'])}")
+    bits.append(f"подтверждено людьми {int(r.get('claimed') or 0)}")
+    return "; ".join(bits)
+
+
+def _money(cents: int, currency: str) -> str:
+    """Деньги показываем с валютой: складывать разные валюты нельзя."""
+    whole = int(cents or 0) / 100
+    return f"{whole:.2f} {currency or ''}".strip()
+
+
+_REPORT_SQL = """
+SELECT status, currency, count(*) AS n,
+       count(DISTINCT caller) AS callers,
+       COALESCE(SUM(sealed_cents), 0) AS sealed_sum,
+       COALESCE(SUM(list_cents), 0)   AS list_sum
+  FROM agent_deal_offers
+ WHERE owner_id = $1 AND created_at > now() - make_interval(days => $2)
+ GROUP BY status, currency
+"""
+
+
+async def owner_report(pool, owner_id: int, *, days: int = 30) -> dict:
+    """Что сделала витрина для ИИ-агентов за период.
+
+    Считаем по исходам и ПО ВАЛЮТАМ: суммы разных валют не складываются.
+    Запечатанную цену показываем только там, где сделка уже состоялась, —
+    открытая печать наружу не уходит и здесь.
+    """
+    days = max(1, min(int(days or 30), 365))
+    rows = await pool.fetch(_REPORT_SQL, int(owner_id), days)
+    by_status: dict[str, int] = {}
+    earned: dict[str, int] = {}
+    listed: dict[str, int] = {}
+    asks = 0
+    for r in rows:
+        st = r["status"]
+        by_status[st] = by_status.get(st, 0) + int(r["n"])
+        asks += int(r["n"])
+        if st == "claimed":
+            cur = r["currency"] or ""
+            earned[cur] = earned.get(cur, 0) + int(r["sealed_sum"] or 0)
+            listed[cur] = listed.get(cur, 0) + int(r["list_sum"] or 0)
+    callers = int(await pool.fetchval(
+        "SELECT count(DISTINCT caller) FROM agent_deal_offers WHERE owner_id=$1 "
+        "AND created_at > now() - make_interval(days => $2)",
+        int(owner_id), days) or 0)
+    out = {
+        "days": days, "asks": asks, "callers": callers,
+        "sealed": by_status.get("sealed", 0),
+        "matched": by_status.get("matched", 0),
+        "missed": by_status.get("missed", 0),
+        "claimed": by_status.get("claimed", 0),
+        "by_status": [{"status": st, "status_ru": STATUS_RU.get(st, st),
+                       "count": n}
+                      for st, n in sorted(by_status.items(), key=lambda p: -p[1])],
+        # Подтверждённые сделки — по валютам, и рядом прайс тех же сделок:
+        # видно, сколько витрина уступила против прайса.
+        "confirmed_money": [{"currency": cur, "sealed": _money(v, cur),
+                             "list": _money(listed.get(cur, 0), cur)}
+                            for cur, v in sorted(earned.items())],
+        "note": ("Сделка ничего не обязывает, пока человек не подтвердит её в "
+                 "боте. «Не сошлось» — это не потеря: цена осталась закрытой."),
+    }
+    out["words"] = report_words(out)
+    return out

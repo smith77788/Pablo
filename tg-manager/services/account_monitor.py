@@ -752,6 +752,88 @@ async def announce_dropouts(pool: asyncpg.Pool, bot: "Bot | None" = None,
     return said
 
 
+_DROPOUT_LIST_SQL = """
+SELECT d.account_id, d.acc_status, d.status_reason, d.detected_at,
+       a.first_name, a.username, a.phone
+  FROM account_dropouts d
+  LEFT JOIN tg_accounts a ON a.id = d.account_id AND a.owner_id = d.owner_id
+ WHERE d.owner_id = $1
+   AND d.detected_at > now() - make_interval(days => $2)
+ ORDER BY d.detected_at DESC
+ LIMIT $3
+"""
+
+_DROPOUT_COUNT_SQL = """
+SELECT COALESCE(NULLIF(TRIM(acc_status), ''), 'unknown') AS acc_status,
+       COUNT(*) AS n
+  FROM account_dropouts
+ WHERE owner_id = $1 AND detected_at > now() - make_interval(days => $2)
+ GROUP BY 1 ORDER BY n DESC
+"""
+
+
+def dropout_label(row) -> str:
+    """Как назвать выбывший аккаунт на экране. ЧИСТАЯ.
+
+    Аккаунт мог быть уже стёрт из флота: тогда ни имени, ни номера нет, и
+    строка честно называет его номером записи, а не пустотой.
+    """
+    username = (row.get("username") or "").strip()
+    if username:
+        return "@" + username.lstrip("@")
+    return ((row.get("first_name") or "").strip()
+            or (row.get("phone") or "").strip()
+            or f"Аккаунт #{row.get('account_id')}")
+
+
+def dropout_reason(row) -> str:
+    """Причина выбытия по-русски. ЧИСТАЯ. Незнакомый код — как есть."""
+    code = (row.get("acc_status") or "").strip()
+    return (DROPOUT_REASON_RU.get(code)
+            or (row.get("status_reason") or "").strip()
+            or (code and f"статус Telegram: {code}") or "причина не записана")
+
+
+async def dropouts(pool, owner_id: int, *, days: int = 30,
+                   limit: int = 20) -> dict:
+    """Кто выбыл из флота за период. Только чтение.
+
+    РАЗРЫВ. Журнал выбытия (`account_dropouts`) существовал только ради ОДНОГО
+    сообщения в личку: «аккаунт выбыл». Пропустил сообщение — и всё, потери
+    флота нигде не видны. А это главный ответ на вопрос, не слишком ли быстро
+    мы гоним аккаунты: десять выбывших за месяц с одной причиной — это не
+    невезение, это режим работы.
+    """
+    uid = int(owner_id)
+    days = max(1, min(365, int(days)))
+    rows = await pool.fetch(_DROPOUT_LIST_SQL, uid, days, int(limit))
+    counts = await pool.fetch(_DROPOUT_COUNT_SQL, uid, days)
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "account_id": int(d["account_id"]),
+            "label": dropout_label(d),
+            "reason": dropout_reason(d),
+            "acc_status": (d.get("acc_status") or ""),
+            "detected_at": (d["detected_at"].isoformat()
+                            if d.get("detected_at") else None),
+            "gone": d.get("first_name") is None and d.get("phone") is None
+                    and d.get("username") is None,
+        })
+    by_reason = [{"acc_status": c["acc_status"],
+                  "reason": dropout_reason({"acc_status": c["acc_status"]}),
+                  "count": int(c["n"])} for c in counts]
+    return {
+        "rows": out,
+        "by_reason": by_reason,
+        "total": sum(c["count"] for c in by_reason),
+        "days": days,
+        "note": ("Здесь только выбытия, которые заметил монитор флота. Аккаунт, "
+                 "удалённый вами вручную, выбытием не считается."),
+    }
+
+
 async def _dropout_label_and_reason(pool, row) -> tuple[str, str]:
     """Имя аккаунта и русская причина выбытия для текста владельцу."""
     acc = await pool.fetchrow(

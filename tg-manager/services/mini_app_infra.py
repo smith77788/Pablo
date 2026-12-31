@@ -130,17 +130,24 @@ def setup_routes(app: web.Application, pool) -> None:
             "AND occurred_at > NOW()-INTERVAL '24h' "
             "AND NOT (result = ANY(ARRAY['success','ok','done','requested',"
             "'partial','flood_wait','skipped']))", "fails_24h")
+        # Пустые пулы и пустой аудит на сбое читались как «пулов нет» и
+        # «действий не было». Это разные вещи, и экран обязан их различать.
+        pools_error = audit_error = ""
         try:
             pools = await _ih.pools_overview(pool, uid)
         except Exception as e:
             log.warning("infra_analytics pools uid=%d: %s", uid, e)
             pools = {"pools": [], "unpooled": {"total": 0, "alive": 0}, "system": []}
+            pools_error = _owner_reason.classify(e).message
         try:
             audit = (await _ih.audit_page(pool, uid, period="all", limit=10))["rows"]
         except Exception as e:
             log.warning("infra_analytics audit uid=%d: %s", uid, e)
             audit = []
+            audit_error = _owner_reason.classify(e).message
         return _json_resp({
+            "pools_error": pools_error,
+            "audit_error": audit_error,
             "active_accounts": active_accs,
             "flood_24h": flood_24h,
             "ops_24h": ops_24h,

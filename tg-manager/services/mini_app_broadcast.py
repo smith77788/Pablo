@@ -89,8 +89,8 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
-        _safe_fetch, _safe_fetchrow, _text, log,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset, _page_meta,
+        _safe_count, _safe_fetch, _safe_fetchrow, _text, log,
     )
     from services.security import (
         escape_html, tg_id, validate_integer, validate_string,
@@ -1086,6 +1086,30 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Кампания не найдена", 404)
         return _json_resp(st)
 
+    async def campaigns_launched(request: web.Request) -> web.Response:
+        """Запущенные кампании со своим прогрессом: GET /api/miniapp/campaigns/launched.
+
+        Посмотреть ОДНУ кампанию можно было по id, а списка не было совсем:
+        идентификатор жил в памяти экрана, и закрытое приложение уносило волну
+        навсегда — ни истории, ни отчёта.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit = _list_limit(request, 20, 100)
+        offset = _list_offset(request)
+        from services import campaign_hub
+        try:
+            data = await campaign_hub.list_campaigns(
+                pool, uid, limit=limit, offset=offset)
+        except Exception as exc:
+            log.exception("campaigns_launched uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список кампаний.")
+        return _json_resp({"ok": True, **data,
+                           **_page_meta(offset, limit,
+                                        len(data["items"]), data["total"])})
+
     async def broadcasts_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1111,6 +1135,7 @@ def setup_routes(app: web.Application, pool) -> None:
         q = (request.query.get("q") or "").strip()[:100]
 
         counts: dict = {}
+        totals_error = ""
         try:
             agg = await pool.fetch(
                 "SELECT status, COUNT(*) AS n, "
@@ -1126,8 +1151,11 @@ def setup_routes(app: web.Application, pool) -> None:
             # странице в тридцать строк и показывал как общий процент.
             totals = {"sent": sent_all, "failed": failed_all}
         except Exception as exc:
+            # Без итога экран показывал доставляемость как ноль процентов —
+            # «ничего не дошло» вместо «мы не посчитали».
             log.warning("broadcasts uid=%d: агрегат недоступен: %s", uid, exc)
             totals = {}
+            totals_error = _owner_reason.classify(exc).message
         total = sum(counts.values()) if counts else await _safe_count(
             pool, "SELECT COUNT(*) FROM broadcasts WHERE created_by=$1", uid)
         # Неизвестный статус не отбрасываем молча: если его нет среди
@@ -1178,6 +1206,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "total": total,
             "counts": counts,
             "totals": totals,
+            "totals_error": totals_error,
             "status": status,
             "q": q,
             "found": shown_total if q else None,
@@ -1405,6 +1434,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # До /campaign/{campaign_id}: иначе «chats» уйдёт туда как номер кампании.
     app.router.add_get("/api/miniapp/campaign/chats", campaign_chats)
     app.router.add_post("/api/miniapp/campaign/launch", campaign_launch)
+    app.router.add_get("/api/miniapp/campaigns/launched", campaigns_launched)
     app.router.add_get("/api/miniapp/campaign/{campaign_id}", campaign_status_get)
     app.router.add_get("/api/miniapp/broadcasts", broadcasts_list)
     app.router.add_post("/api/miniapp/broadcasts/schedule", broadcast_schedule)

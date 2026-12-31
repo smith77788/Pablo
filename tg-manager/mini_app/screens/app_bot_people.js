@@ -966,8 +966,76 @@ async function giftsLoadMore() {
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось догрузить')); }
 }
 
+// ── Отчёты о переносе подарков ──────────────────────────────────
+// Отчёт складывался в базу, и его не читал никто: владелец переносил подарки,
+// часть срывалась, и разбор причин оставался невидимым.
+// GET /api/miniapp/gifts/reports
+function _giftRepBox() {
+  let box = document.getElementById('giftReports');
+  if (box) return box;
+  const anchor = document.getElementById('giftsBar');
+  if (!anchor || !anchor.parentNode) return null;
+  box = document.createElement('div');
+  box.id = 'giftReports';
+  box.style.padding = '0 0 16px';
+  anchor.parentNode.insertBefore(box, anchor.nextSibling);
+  return box;
+}
+
+async function loadGiftReports() {
+  const box = _giftRepBox(); if (!box) return;
+  box.innerHTML = _spinnerHtml;
+  let d;
+  try {
+    d = await api('/api/miniapp/gifts/reports?limit=20&offset=0');
+    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total))
+      throw new Error('Отчёты о переносе не загрузились');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Отчёты о переносе не загрузились'),
+                            'loadGiftReports()');
+    return;
+  }
+  window._GIFT_REP = {rows: d.items, total: d.total, note: d.note};
+  _giftRepPaint();
+}
+
+async function giftReportsMore() {
+  const st = window._GIFT_REP; if (!st) return;
+  const d = await api('/api/miniapp/gifts/reports?limit=20&offset=' + st.rows.length)
+    .catch(e => { toast('Не дочитал список: ' + errRu(e, 'ошибка')); throw e; });
+  if (d?.ok !== true || !Array.isArray(d.items)) { toast('Не дочитал список'); return; }
+  st.rows = st.rows.concat(d.items);
+  if (Number.isSafeInteger(d.total)) st.total = d.total;
+  _giftRepPaint();
+}
+
+function _giftRepPaint() {
+  const st = window._GIFT_REP, box = document.getElementById('giftReports');
+  if (!st || !box) return;
+  const head = '<div class="sec">🧾 Отчёты о переносе</div>';
+  if (!st.total) {
+    box.innerHTML = head + '<div class="lst-more-note">Переносов ещё не было. '
+      + esc(st.note || '') + '</div>';
+    return;
+  }
+  box.innerHTML = head + '<div class="lst">' + st.rows.map(r => {
+    const who = r.recipient ? ('кому: ' + esc(r.recipient)) : 'получатель не записан';
+    const errs = (r.errors || []).map(e => esc(e.reason) + ' · ' + num(e.count)).join('<br>');
+    const acts = (r.next_actions || []).map(a => '→ ' + esc(a)).join('<br>');
+    return `<div class="li"><div class="ava ava-orange">🧾</div>
+      <div class="li-body"><div class="li-name">${esc(r.words || '')}</div>
+      <div class="li-sub">${who} · аккаунтов ${num(r.accounts_used)}${r.completed_at ? ' · ' + esc(_cmWhen ? _cmWhen(r.completed_at) : r.completed_at) : ''}</div>`
+      + (errs ? `<div class="li-sub">${errs}</div>` : '')
+      + (acts ? `<div class="li-sub">${acts}</div>` : '')
+      + '</div></div>';
+  }).join('') + '</div>'
+    + UI.more({shown: st.rows.length, total: st.total, fn: 'giftReportsMore'})
+    + '<div class="lst-more-note">' + esc(st.note || '') + '</div>';
+}
+
 async function openGifts() {
   push('s-gifts');
+  loadGiftReports();
   GIFT_SEL = new Set();
   GIFT_ONLY = ''; GIFT_ACC = 0;
   txt('giftsStats','<div class="spin-wrap"><div class="spin"></div></div>');

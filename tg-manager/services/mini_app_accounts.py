@@ -468,6 +468,51 @@ def setup_routes(app: web.Application, pool) -> None:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    async def accounts_trust_trend(request: web.Request) -> web.Response:
+        """У кого падает доверие. Только чтение.
+
+        РАЗРЫВ. История доверия писалась каждые полчаса и чистилась по сроку, а
+        читать её не читал никто: экран показывал только сегодняшнее число.
+        Аккаунт, у которого доверие сползает третью неделю, и аккаунт, который
+        только что поднялся с нуля, выглядели одинаково.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = max(1, min(180, int(request.query.get("days") or 14)))
+        except (TypeError, ValueError):
+            days = 14
+        from services import trust_engine as _te
+        try:
+            return _json_resp(await _te.falling(pool, uid, days=days))
+        except Exception as exc:
+            log.exception("accounts_trust_trend uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать историю доверия.")
+
+    async def accounts_dropouts(request: web.Request) -> web.Response:
+        """Кто выбыл из флота за период. Только чтение.
+
+        РАЗРЫВ. Журнал выбытия существовал ради ОДНОГО сообщения в личку:
+        «аккаунт выбыл». Пропустил сообщение — и потери флота нигде не видны. А
+        это главный ответ на вопрос, не слишком ли быстро мы гоним аккаунты.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = max(1, min(365, int(request.query.get("days") or 30)))
+        except (TypeError, ValueError):
+            days = 30
+        from services import account_monitor as _am
+        try:
+            return _json_resp(await _am.dropouts(pool, uid, days=days))
+        except Exception as exc:
+            log.exception("accounts_dropouts uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать журнал выбытия.")
+
     async def accounts_tags(request: web.Request) -> web.Response:
         """Теги владельца с числом аккаунтов — для чипов фильтра и подсказок."""
         uid = _get_uid(request)
@@ -1775,7 +1820,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 "UPDATE tg_accounts SET is_active=$1, shield_paused_until=NULL "
                 "WHERE id=$2 AND owner_id=$3",
                 new_state, acc_id, uid)
-            return _json_resp({"ok": True, "is_active": new_state})
+            # Отвечаем тем, что ЛЕЖИТ В БАЗЕ, а не тем, что собирались
+            # записать: если строки уже нет (аккаунт удалили в соседней
+            # вкладке), экран нарисовал бы переключатель, которого никто не
+            # сохранял.
+            saved = await pool.fetchrow(
+                "SELECT is_active FROM tg_accounts WHERE id=$1 AND owner_id=$2",
+                acc_id, uid)
+            if saved is None:
+                return _err("Аккаунт не найден — возможно, он удалён", 404)
+            return _json_resp({"ok": True, "is_active": bool(saved["is_active"])})
         except Exception as exc:
             log.exception("account_toggle uid=%d acc=%d", uid, acc_id)
             return _owner_reason.response(exc)
@@ -3226,6 +3280,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/accounts", accounts)
     app.router.add_get("/api/miniapp/accounts/export", accounts_export)
     app.router.add_get("/api/miniapp/accounts/tags", accounts_tags)
+    app.router.add_get("/api/miniapp/accounts/dropouts", accounts_dropouts)
+    app.router.add_get("/api/miniapp/accounts/trust_trend", accounts_trust_trend)
     app.router.add_get("/api/miniapp/account/{acc_id}", account_detail)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/start", start_warmup)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/pause", pause_warmup)

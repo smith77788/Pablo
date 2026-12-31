@@ -838,11 +838,17 @@ async function openAdminStats() {
     html += _admDiscoveryHtml(s.discovery_words);
     html += _admRarestHtml(s.feature_opens);
     html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
+    html += '<div class="sec">⚙️ Моторы платформы</div><div id="admProcs"><div class="spin-wrap"><div class="spin"></div></div></div>';
+    html += '<div class="sec">🗄 Копия базы</div><div id="admBackup"><div class="spin-wrap"><div class="spin"></div></div></div>';
+    html += '<div class="sec">📡 Радар Telegram</div><div id="admRadar"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
     // Своим запросом: он читает общую память лимитов (llm_cooldowns) и
     // поднимает её кэш принудительно, а сводка сервиса ходит по десятку
     // таблиц — складывать их в один ответ значит задерживать весь экран.
     loadAdminLlmQuota();
+    loadAdminBackup();
+    loadAdminProcesses();
+    loadAdminRadar();
   } catch(e) { txt('adm-stats-body', errHtml(errRu(e), retryCall('openAdminStats'))); }
 }
 
@@ -906,6 +912,127 @@ async function loadAdminLlmQuota() {
       + '</div>';
   }
   box.innerHTML = html;
+}
+
+// Копия базы: три разных беды выглядели одинаково — никак.
+//
+// Единственным следом бэкапа была строка platform_settings, и читал её только
+// сам планировщик. Выключенные бэкапы, включённые «в никуда» и давно не
+// снимавшиеся выглядели на экране одинаково: пока ничего не видно, владелец
+// считает, что копия есть. Снять бэкап отсюда нельзя намеренно — дамп всей
+// базы уходит документом в чат, это не кнопка экрана.
+async function loadAdminBackup() {
+  const box = document.getElementById('admBackup');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/admin/backup');
+    const bad = !d.enabled || !d.destination || d.overdue || d.age_hours === null;
+    const row = (name, val) => '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + name + '</div></div>'
+      + '<div class="row-val">' + val + '</div></div>';
+    box.innerHTML = '<div class="row"><div class="row-ico">' + (bad ? '⚠️' : '✅')
+      + '</div><div class="row-body"><div class="row-name">' + esc(d.words || '')
+      + '</div></div></div>'
+      + row('Снимается раз в', num(d.interval_hours) + ' ч')
+      + row('Шифрование архива', d.encrypted ? 'включено' : 'выключено')
+      + row('Таблиц не попадает в копию', num(d.excluded_tables))
+      + (d.mark_error
+        ? '<div class="lst-more-note">Отметку о последнем бэкапе прочитать не '
+          + 'удалось: ' + esc(d.mark_error) + '. Это не «копии нет» — мы не '
+          + 'смогли посмотреть.</div>' : '')
+      + '<div class="hint" style="margin-top:6px">Снять копию по требованию — '
+      + 'командой /backup в боте: дамп всей базы уходит документом в чат, '
+      + 'поэтому кнопки на экране у него нет.</div>';
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadAdminBackup()');
+  }
+}
+
+// Моторы платформы: живые процессы по хартбитам.
+//
+// Хартбиты пишутся в process_heartbeats с самого начала, и читали их только
+// сторожа внутри кода. Упавший и не поднявшийся мотор владелец замечал по
+// тишине: операции переставали выполняться, а экран оставался прежним.
+// Имя машины на экран не выносим — хватает pid и хвоста.
+async function loadAdminProcesses() {
+  const box = document.getElementById('admProcs');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/admin/processes');
+    const mins = s => s < 90 ? num(s) + ' с назад'
+      : (s < 5400 ? num(Math.round(s / 60)) + ' мин назад'
+                  : num(Math.round(s / 3600)) + ' ч назад');
+    let h = '<div class="row"><div class="row-ico">'
+      + (d.alive_executors ? '✅' : '⚠️') + '</div><div class="row-body">'
+      + '<div class="row-name">' + (d.alive_executors
+        ? 'Живых процессов: ' + num(d.alive) + ', из них исполнителей: '
+          + num(d.alive_executors)
+        : 'Живых исполнителей нет — операции сейчас никто не выполняет')
+      + '</div><div class="row-val">живым считается тот, кто бился в последние '
+      + num(d.alive_window_s) + ' с</div></div></div>';
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За сутки не бился ни один процесс. Это не '
+        + '«всё хорошо»: либо платформа не запущена, либо хартбиты не пишутся.</div>';
+    }
+    h += (d.rows || []).map(r => '<div class="row"><div class="row-ico">'
+      + (r.alive ? '🟢' : '🔴') + '</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.worker) + ' · ' + esc(r.role) + '</div>'
+      + '<div class="row-val">' + (r.alive ? 'бился ' : 'молчит, последний раз ')
+      + mins(r.age_s) + '</div></div></div>').join('');
+    if (d.silent) {
+      h += '<div class="lst-more-note">Молчащих процессов за сутки: ' + num(d.silent)
+        + '. Это либо перезапуск, либо упавший мотор — красные строки выше.</div>';
+    }
+    if (d.alive_executors > 1 && !d.multi_allowed) {
+      h += '<div class="lst-more-note">⚠️ Исполнителей больше одного, а '
+        + 'мульти-режим не включён: они будут мешать друг другу лимитами.</div>';
+    }
+    box.innerHTML = h;
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadAdminProcesses()');
+  }
+}
+
+// Радар Telegram: сводки живут в своей таблице, и два исхода — «Telegram
+// отказал» и «ответа не было» — не видел никто: кнопки уходят админам в бот
+// одним сообщением на черновик, а сорвавшуюся публикацию не показывал ни один
+// экран. GET /api/miniapp/admin/radar
+async function loadAdminRadar() {
+  const box = document.getElementById('admRadar');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/admin/radar');
+    let h = '<div class="row"><div class="row-ico">'
+      + (!d.enabled ? '⚪' : (d.needs_attention ? '⚠️' : '✅'))
+      + '</div><div class="row-body"><div class="row-name">'
+      + esc(d.words || '') + '</div>'
+      + (d.enabled ? '<div class="row-val">сводка: '
+          + (d.kind === '24h' ? 'за сутки' : 'за неделю') + ', в '
+          + num(d.hour_msk) + ':00 МСК</div>' : '')
+      + '</div></div>';
+    if (d.pending) {
+      h += '<div class="lst-more-note">Ждут решения админов: ' + num(d.pending)
+        + '. Кнопки «Опубликовать / Перегенерировать / Отклонить» пришли в бот.</div>';
+    }
+    if (!(d.items || []).length) {
+      h += '<div class="lst-more-note">Сводок ещё не было. Это не «радар '
+        + 'работает молча»: пока он выключен или канал не задан, сводки не '
+        + 'готовятся вовсе.</div>';
+    }
+    h += (d.items || []).map(r => '<div class="row"><div class="row-ico">'
+      + (r.published ? '🟢' : (r.status === 'publish_failed'
+          || r.status === 'publish_unknown' ? '🔴' : '⚪'))
+      + '</div><div class="row-body"><div class="row-name">' + esc(r.period)
+      + '</div><div class="row-val">' + esc(r.status_ru) + '</div>'
+      + (r.error ? '<div class="row-val">' + esc(r.error) + '</div>' : '')
+      + '</div></div>').join('');
+    if (d.needs_attention) {
+      h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    }
+    box.innerHTML = h;
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadAdminRadar()');
+  }
 }
 
 async function admOpsWindow(d) { ADM_OPS_DAYS = d; ADM_OPS_TYPE = ''; await openAdminOps(true); }

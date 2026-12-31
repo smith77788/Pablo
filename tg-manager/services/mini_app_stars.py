@@ -872,7 +872,32 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/promo/order/{order_id}/boost", promo_order_boost)
     app.router.add_post("/api/miniapp/promo/warehouse/bot", promo_add_warehouse_bot)
     app.router.add_delete("/api/miniapp/promo/warehouse/bot/{bot_id}", promo_delete_warehouse_bot)
+    async def gift_reports(request: web.Request) -> web.Response:
+        """Отчёты о переносе подарков: GET /api/miniapp/gifts/reports.
+
+        Отчёт складывался в gift_transfer_reports и его не читал никто: ни
+        один маршрут, ни бот. Владелец переносил подарки, часть срывалась, и
+        единственный разбор — сколько ушло, сколько сорвалось и почему —
+        оставался в базе.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit, offset = _list_limit(request, 20, 100), _list_offset(request)
+        from services import gift_report as _rep
+        try:
+            data = await _rep.reports_for_owner(pool, uid, limit=limit,
+                                                offset=offset)
+        except Exception as exc:
+            log.exception("gift_reports uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать отчёты о переносе.")
+        return _json_resp({"ok": True, **data,
+                           **_page_meta(offset, limit,
+                                        len(data["items"]), data["total"])})
+
     app.router.add_get("/api/miniapp/gifts", gift_inventory)
+    app.router.add_get("/api/miniapp/gifts/reports", gift_reports)
     app.router.add_post("/api/miniapp/gifts/scan", gift_scan_submit)
     app.router.add_post("/api/miniapp/gifts/transfer/preview", gift_transfer_preview)
     app.router.add_post("/api/miniapp/gifts/transfer", gift_transfer_submit)

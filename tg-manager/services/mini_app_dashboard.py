@@ -974,6 +974,30 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: reply_slow", exc_info=True)
 
+    async def _blk23(add):
+        # ── Отчёты, которые до владельца не доехали ─────────────────────────
+        # Очередь недоставленных отчётов повторяет отправку сутки, и это
+        # нормальная работа — пока речь о минутах. Но отчёт, который ждёт
+        # ЧАСАМИ, означает, что владелец уже принимает решения вслепую: он не
+        # знает, чем кончилась операция. Карточка НАМЕРЕННО без кнопки:
+        # «отправить сейчас» из мини-аппа упёрлось бы в тот же Telegram,
+        # который и не принимает, а кнопка обещала бы несуществующую власть.
+        try:
+            from services import notify_outbox as _nb_att
+
+            waiting = await _nb_att.waiting_for(pool, uid)
+            n = int(waiting.get("waiting") or 0)
+            hours = int((waiting.get("oldest_age_s") or 0) // 3600)
+            if not n or hours < 1:
+                return
+            add("reports_undelivered", "high" if hours >= 6 else "medium",
+                f"Отчётов не дошло: {n}",
+                waiting.get("words") or "",
+                n,
+                {"label": "🔔 Открыть уведомления", "screen": "notifications"})
+        except Exception:
+            log.warning("attention: reports_undelivered", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -988,7 +1012,7 @@ async def attention_items(pool, uid: int) -> dict:
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
                _blk16, _blk17, _blk18, _blk19, _blk20, _blk21,
-               _blk22)
+               _blk22, _blk23)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:

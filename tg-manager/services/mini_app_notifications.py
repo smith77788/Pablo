@@ -253,9 +253,30 @@ def _feed_boundary(cursor: str) -> tuple[datetime, int] | None:
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, _list_limit, _list_offset,
     )
+
+    async def feed_waiting(request: web.Request) -> web.Response:
+        """Отчёты этого владельца, которые ещё не доставлены. Только чтение.
+
+        РАЗРЫВ. Очередь недоставленных отчётов работала молча: доставленные
+        приходили, окончательно потерянные уходили в счётчик Prometheus, а
+        ждущие не были видны нигде. Не получив отчёт об операции, владелец не
+        мог отличить «ещё летит» от «уже потерян».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import notify_outbox as _nb
+        try:
+            data = await _nb.waiting_for(pool, uid)
+        except Exception as exc:
+            log.exception("feed_waiting uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать очередь отчётов.")
+        return _json_resp(data)
 
     async def feed_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -391,4 +412,5 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "unread": int(n or 0)})
 
     app.router.add_get("/api/miniapp/notifications", feed_list)
+    app.router.add_get("/api/miniapp/notifications/waiting", feed_waiting)
     app.router.add_post("/api/miniapp/notifications/read", feed_read)

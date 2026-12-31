@@ -51,7 +51,15 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("reopt_setting uid=%d", uid)
             return _owner_reason.response(
                 exc, fallback="Настройка переоптимизации не сохранена.")
-        return _json_resp({"ok": True, "enabled": enabled})
+        # Перечитываем: тумблер обязан показывать сохранённое, а не
+        # отправленное. Молчаливо не записавшаяся настройка — это «включено» на
+        # экране и выключенная переоптимизация на деле.
+        saved = await pool.fetchval(
+            "SELECT auto_reoptimize FROM visibility_alert_settings WHERE owner_id=$1",
+            uid)
+        if saved is None:
+            return _err("Настройка не сохранилась — повторите", 503)
+        return _json_resp({"ok": True, "enabled": bool(saved)})
 
     async def ranking_track(request: web.Request) -> web.Response:
         uid = _get_uid(request)

@@ -138,6 +138,86 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
             log.debug("trust_history insert skipped: %s", exc)
 
 
+#: Падение меньше этого — колебание расчёта, а не тенденция.
+MIN_DROP = 0.05
+
+_FALLING_SQL = """
+WITH h AS (
+  SELECT account_id,
+         FIRST_VALUE(trust_score) OVER w AS first_score,
+         LAST_VALUE(trust_score) OVER w AS last_score,
+         MIN(recorded_at) OVER w AS since,
+         COUNT(*) OVER (PARTITION BY account_id) AS points,
+         ROW_NUMBER() OVER (PARTITION BY account_id
+                            ORDER BY recorded_at DESC) AS rn
+    FROM account_trust_history
+   WHERE owner_id = $1 AND recorded_at > now() - make_interval(days => $2)
+  WINDOW w AS (PARTITION BY account_id ORDER BY recorded_at
+               ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+)
+SELECT h.account_id, h.first_score, h.last_score, h.points, h.since,
+       (h.first_score - h.last_score) AS drop_by,
+       a.username, a.first_name, a.phone, a.acc_status
+  FROM h LEFT JOIN tg_accounts a ON a.id = h.account_id AND a.owner_id = $1
+ WHERE h.rn = 1 AND h.points >= 2 AND (h.first_score - h.last_score) >= $3
+ ORDER BY drop_by DESC, h.account_id
+ LIMIT $4
+"""
+
+
+def trend_words(row: dict) -> str:
+    """Падение доверия словами. ЧИСТАЯ.
+
+    Проценты без направления ничего не говорят: «62%» — это и «поднялся с 40»,
+    и «упал с 95». Владельцу нужно второе.
+    """
+    was = round(float(row.get("first_score") or 0) * 100)
+    now = round(float(row.get("last_score") or 0) * 100)
+    return f"доверие упало с {was}% до {now}%"
+
+
+async def falling(pool, owner_id: int, *, days: int = 14, limit: int = 10,
+                  min_drop: float = MIN_DROP) -> dict:
+    """У кого падает доверие. Только чтение.
+
+    РАЗРЫВ. `account_trust_history` писался каждые полчаса с самого начала и
+    чистился по сроку — а читать его не читал НИКТО. Экран показывал только
+    сегодняшнее число: аккаунт, у которого доверие сползает третью неделю, и
+    аккаунт, который только что поднялся с нуля, выглядели одинаково, хотя
+    делать с ними надо противоположное.
+    """
+    uid = int(owner_id)
+    days = max(1, min(180, int(days)))
+    rows = await pool.fetch(_FALLING_SQL, uid, days, float(min_drop), int(limit))
+    out = []
+    for r in rows:
+        d = dict(r)
+        username = (d.get("username") or "").strip()
+        out.append({
+            "account_id": int(d["account_id"]),
+            "label": ("@" + username.lstrip("@")) if username
+                     else ((d.get("first_name") or "").strip()
+                           or (d.get("phone") or "").strip()
+                           or f"Аккаунт #{d['account_id']}"),
+            "was": round(float(d["first_score"] or 0) * 100),
+            "now": round(float(d["last_score"] or 0) * 100),
+            "drop": round(float(d["drop_by"] or 0) * 100),
+            "points": int(d["points"] or 0),
+            "since": d["since"].isoformat() if d.get("since") else None,
+            "acc_status": (d.get("acc_status") or ""),
+            "gone": d.get("username") is None and d.get("first_name") is None
+                    and d.get("phone") is None,
+            "words": trend_words(d),
+        })
+    return {
+        "rows": out,
+        "days": days,
+        "min_drop": round(float(min_drop) * 100),
+        "note": ("Замер пишется раз в полчаса и хранится ограниченный срок: за "
+                 "дальний период истории может просто не быть."),
+    }
+
+
 async def _release_expired_cooldowns(pool: asyncpg.Pool) -> None:
     """Clear cooldown_until for accounts whose cooldown has expired.
 
