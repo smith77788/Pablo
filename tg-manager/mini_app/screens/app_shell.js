@@ -424,7 +424,7 @@ async function openFactoryStudio(initial) {
   const current = () => screen === STACK.at(-1) && tab === CUR;
   if (document.querySelector('[data-factory-studio]')) return;
   try {
-    const {presentFactoryStudio} = await import('../factory_studio.js');
+    const {presentFactoryStudio} = await import(new URL('factory_studio.js', document.baseURI));
     if (!current() || document.querySelector('[data-factory-studio]')) return;
     presentFactoryStudio({initial, trigger, close: id => closeModal(id),
       ordinary: {
@@ -1593,7 +1593,7 @@ function toggleFunnel(id,el) {
 function _loadChannelFactoryDraft() {
   if (window._cfDraft) return window._cfDraft;
   if (!_cfDraftLoad) {
-    const path='../channel_factory_draft.js';
+    const path=new URL('channel_factory_draft.js', document.baseURI).href;
     // A failed module fetch can stay cached for its URL. Retrying is explicit.
     _cfDraftLoad=import(_cfDraftRetry ? path+'?retry='+_cfDraftRetry : path).then(
       module=>window._cfDraft=module, error=>{++_cfDraftRetry;throw error;}

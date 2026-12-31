@@ -909,7 +909,7 @@ async function openCloud() {
       <div id="cloudFiles"></div>
     </div>`;
     txt('cloudBody', head);
-    const {mountCloudCatalog} = await import('../cloud_catalog.js');
+    const {mountCloudCatalog} = await import(new URL('cloud_catalog.js', document.baseURI));
     if (!current()) return;
     const catalog = mountCloudCatalog(document.getElementById('cloudFiles'), previous, {
       read:(...args)=>api(...args), current, bytes:n=>_cloudBytes(n), kind:n=>_cloudKind(n), icon:n=>_cloudIcon(n),

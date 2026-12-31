@@ -2011,7 +2011,7 @@ async function botCatalogGo(b) {
     ok=()=>s&&s===_botListSession()&&n===STACK_REV&&b.closest('.screen.show');
   if(!ok())return;
   b.disabled=true;
-  try{const c=await import('../bot_catalog_search.js'+(b.dataset.retry||''));
+  try{const c=await import(new URL('bot_catalog_search.js', document.baseURI)+(b.dataset.retry||''));
     if(ok()){if(_toastLast.msg===e)hideToast();c.openBotCatalog(BOT_SEARCH);}}
   catch{if(ok()){b.dataset.retry='?retry='+Date.now();toast(e);}}
   finally{b.disabled=false;}

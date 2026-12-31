@@ -188,7 +188,7 @@ async function _gpLoadAccs(q, reset = false) {
   const query = document.getElementById('gpAccountsList__q');
   if (reset && query) query.value = '';
   try {
-    const {createGeoAccountPicker} = await import('../geo_account_picker.js');
+    const {createGeoAccountPicker} = await import(new URL('geo_account_picker.js', document.baseURI));
     _gpAccounts ||= createGeoAccountPicker({
       list: box, load: term => accPickerLoad('', term), currentQuery: () => query?.value.trim() || '',
       statusNote: (data, excluded) => accPickerSetNote('gpAccountsList',
@@ -311,7 +311,7 @@ async function openGpExistingChannels() {
   const mixed = draft.source===2;
   const host = document.getElementById(mixed?'gpMixedPicker':'gpExistingPicker');
   try {
-    const {geoExistingScope, mountGeoExistingPicker} = await import('../geo_existing_picker.js');
+    const {geoExistingScope, mountGeoExistingPicker} = await import(new URL('geo_existing_picker.js', document.baseURI));
     if (root.geoDraft!==draft || draft.step!=='assign' || draft.source!==(mixed?2:true) || !root.classList.contains('show')) return;
     const readScope = () => root.geoDraft!==draft || draft.source!==(mixed?2:true) ? null : geoExistingScope(document.getElementById('gpGeoPreset').value,
       document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
@@ -1538,7 +1538,7 @@ async function loadCfRecentMore() { CFR_OFFSET = CFR_ROWS.length; await loadCfRe
 async function previewFactoryNames(prefix) {
   try {
     const version=document.getElementById('s-chanfactory').cfVersion;
-    const {renderFactoryNamePreview} = await import('../factory_name_preview.js');
+    const {renderFactoryNamePreview} = await import(new URL('factory_name_preview.js', document.baseURI));
     await renderFactoryNamePreview(prefix, '/api/miniapp/factory/name_preview', api, esc, errRu, version);
   } catch(e) { toast('Не удалось открыть предпросмотр @'); }
 }

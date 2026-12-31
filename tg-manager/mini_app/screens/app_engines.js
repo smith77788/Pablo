@@ -80,7 +80,7 @@ async function loadNetworkInventory(btn) {
   const failure = 'Не загрузилась сверка. Повторите.';
   btn.disabled = true;
   try {
-    const tool = await import('../network_inventory.js' + (btn.dataset.retry || ''));
+    const tool = await import(new URL('network_inventory.js', document.baseURI) + (btn.dataset.retry || ''));
     if (btn.closest('.screen.show')) {
       if (_toastLast.msg === failure) hideToast();
       const view = _netInventoryView;
@@ -168,7 +168,7 @@ async function loadNetworkBuilder() {
       return;
     }
     let finder;
-    try { finder = await import('../project_finder.js' + netFinderRetry); }
+    try { finder = await import(new URL('project_finder.js', document.baseURI) + netFinderRetry); }
     catch (error) { netFinderRetry = '?retry=' + Date.now(); throw error; }
     if (!current()) return;
     finder.mountProjectFinder(root, nets, netFinderState, {
@@ -204,7 +204,7 @@ async function showNetDeployPlan(accountId) {
     const p = await api('/api/miniapp/networks/' + projectId + '/deploy_plan' + query);
     if (projectId !== _currentNetId || revision !== netDeployRequest) return;
     netDeployPreview = {projectId, plan: p};
-    const {mountNetworkPlan} = await import('../network_deploy_plan.js');
+    const {mountNetworkPlan} = await import(new URL('network_deploy_plan.js', document.baseURI));
     if (projectId === _currentNetId && revision === netDeployRequest) {
       mountNetworkPlan(document.getElementById('netDeployPlan'), p, esc, empty, {
         deploy: () => deployNet(), pick: () => pickNetDeployAccount(),
@@ -274,7 +274,7 @@ async function offerNetLaunchReceipt(view) {
   if (!view.data?.project_pilot) return;
   try {
     if (!localStorage.getItem('infragram_project_launch_receipts')) return;
-    const store = await import('../project_launch_resume.js');
+    const store = await import(new URL('project_launch_resume.js', document.baseURI));
     const current = () => view === _netInventoryView && view.token === TK && STACK.at(-1) === 's-network-builder';
     if (!current()) return;
     const id = view.id, digest = store.pendingProjectLaunch(id);
@@ -341,7 +341,7 @@ async function deployNet() {
     if (!await askConfirm(message) || preview !== netDeployPreview || !current()) return;
     if (plan.requires_account && globalThis.crypto?.subtle) {
       try {
-        resume = await import('../project_launch_resume.js');
+        resume = await import(new URL('project_launch_resume.js', document.baseURI));
         digest = await resume.rememberProjectLaunch(projectId,plan.approval,current);
       } catch (_) {}
       if (preview !== netDeployPreview || !current()) { resolved(); return; }
@@ -554,7 +554,7 @@ function renderNetNodesEdges(d) {
 async function openNetBuilderCreateModal(template, trigger) {
   const screen = STACK.at(-1);
   try {
-    const {startNetworkForm} = await import('../network_form.js');
+    const {startNetworkForm} = await import(new URL('network_form.js', document.baseURI));
     if (screen === STACK.at(-1)) startNetworkForm(template, trigger, {
       api, path: '/api/miniapp/networks', errRu, toast, closeModal,
       refresh: () => loadNetworkBuilder(), select: id => selectNetwork(id),

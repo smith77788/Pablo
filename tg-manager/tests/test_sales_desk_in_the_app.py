@@ -191,7 +191,7 @@ def test_the_handoffs_alert_opens_the_desk():
     a = sales_home.alerts({"handoffs": 2}, ai_down=False, personas=[{"is_active": True}])
     assert {"key": "handoffs", "text": "Ждут живого человека: 2", "go": "desk"} in a
     js = (APP / "screens/sales_manager.js").read_text(encoding="utf-8")
-    assert "if (to === 'desk') return import('/miniapp/sales_desk.js').then(m => m.openSalesDesk()" in js
+    assert "if (to === 'desk') return import(new URL('sales_desk.js', document.baseURI)).then(m => m.openSalesDesk()" in js
 
 
 def test_the_module_reaches_every_route():

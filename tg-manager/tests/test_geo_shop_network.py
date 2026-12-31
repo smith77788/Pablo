@@ -96,7 +96,7 @@ def test_первый_пост_гео_канала_подставляет_ссы
 
 def test_маршруты_и_экран():
     js = open(os.path.join(ROOT, "mini_app", "screens", "sales_manager.js"), encoding="utf-8").read()
-    assert "import('/miniapp/shop_network.js')" in js
+    assert "import(new URL('shop_network.js', document.baseURI))" in js
     assert "spNetwork(_spCurrent)" in js and "tool('🌐', 'Сеть магазинов', 'network')" in js
     mod = open(os.path.join(ROOT, "mini_app", "shop_network.js"), encoding="utf-8").read()
     for path in ("/api/miniapp/sales/network", "/api/miniapp/sales/network/label",

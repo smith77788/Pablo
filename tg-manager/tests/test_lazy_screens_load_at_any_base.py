@@ -9,10 +9,18 @@
 кусок там молча не открывался: ошибки на этих экранах наш визуальный
 контроль не видел.
 
-Теперь путь считается от адреса самого скрипта (screens/*.js лежат в
-подпапке, поэтому «../имя»), от адреса модуля (import.meta.url) или от
-базы документа — так же, как уже грузятся сами screens/*.js
-(<script src="screens/…">).
+ВТОРОЙ РАЗРЫВ, найден тем же днём. Первая правка считала путь от папки
+скрипта («../имя»). Для отдельного файла screens/*.js это верно, но в боевой
+ленивой сборке (services/miniapp_lazy.py) часть кода экранов ВСТАВЛЕНА в саму
+страницу: там «../имя» считается от /miniapp/ и уходит на уровень выше, за
+пределы приложения. Поймала это браузерная проверка каталога ботов
+(deploy/scripts/check_owned_bot_catalog_dom.mjs): список ботов переставал
+рисоваться вовсе, и без единой ошибки в консоли.
+
+Теперь путь в screens/*.js считается от базы документа
+(`new URL('имя', document.baseURI)`) — он верен и в отдельном файле, и
+вставленным в страницу, и при любом корне приложения. В самих ES-модулях —
+от import.meta.url.
 
 Замыслы 3, 8 и 11 docs/INTENT.md.
 """
@@ -45,13 +53,32 @@ def test_ni_odnogo_absolyutnogo_puti_v_kode_ekranov():
         "приложения:\n" + "\n".join(f"{k}: {v}" for k, v in bad.items()))
 
 
-def test_ekrany_schitayut_put_ot_svoei_papki():
-    """screens/*.js лежат в подпапке — значит «../имя», а не «./имя»."""
+def test_ekrany_schitayut_put_ot_bazy_dokumenta():
+    """Ни одного относительного пути в screens/*.js: код бывает вставлен в страницу."""
+    bad = []
     for p in sorted((ROOT / "screens").glob("*.js")):
-        for m in re.finditer(r"import\((['\"])([^'\"]+)\1", p.read_text("utf-8")):
-            spec = m.group(2)
-            if spec.startswith("."):
-                assert spec.startswith("../"), f"{p.name}: {spec}"
+        src = p.read_text("utf-8")
+        for m in re.finditer(r"import\((['\"])([^'\"]+)\1", src):
+            if m.group(2).startswith("."):
+                bad.append(f"{p.name}: {m.group(2)}")
+        for m in re.finditer(r"(['\"])\.\./[^'\"]+\1", src):
+            bad.append(f"{p.name}: {m.group(0)}")
+    assert not bad, (
+        "путь от папки скрипта неверен, когда код экрана вставлен в страницу "
+        "ленивой сборкой: " + "; ".join(bad))
+
+
+def test_kazhdyi_lenivyi_import_schitaetsya_ot_bazy():
+    """Все динамические импорты экранов — через document.baseURI."""
+    seen = 0
+    for p in sorted((ROOT / "screens").glob("*.js")):
+        src = p.read_text("utf-8")
+        for m in re.finditer(r"import\(([^)]*)", src):
+            arg = m.group(1)
+            if "new URL(" in arg:
+                assert "document.baseURI" in arg, f"{p.name}: {arg[:80]}"
+                seen += 1
+    assert seen >= 25, seen
 
 
 def test_modul_znaet_svoi_adres_sam():

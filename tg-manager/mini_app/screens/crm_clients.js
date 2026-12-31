@@ -978,7 +978,7 @@ function crmAct(op, a, b) {
       {value: 'zero', label: '📥 Загрузить старые переписки'}, {value: 'tools', label: '🧰 Сводка, файлы, QR и сайт'}]);
     if (!active()) return;
     // Сводка, книга продаж, паспорт, архив, QR и сайт — ES-модуль crm_tools.js.
-    if (v === 'tools' || v === 'zero') { try { const m = await import('../crm_tools.js'); v === 'zero' ? m.openZeroImport() : m.openCrmTools(); } catch (e) { toast('⚠️ ' + errRu(e)); } return; }
+    if (v === 'tools' || v === 'zero') { try { const m = await import(new URL('crm_tools.js', document.baseURI)); v === 'zero' ? m.openZeroImport() : m.openCrmTools(); } catch (e) { toast('⚠️ ' + errRu(e)); } return; }
     if (v === 'export') return exportSlice(origin);
     if (v === 'settings') return settings(origin);
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,

@@ -113,7 +113,7 @@ function _ldRender(d) {
 
 // Карточка человека и выбор менеджера — ES-модуль lead_actions.js (S3).
 async function _ldx(fn, arg) {
-  try { const m = await import('../lead_actions.js'); arg ? m[fn](arg, () => _ldLoad()) : m[fn](() => _ldLoad()); }
+  try { const m = await import(new URL('lead_actions.js', document.baseURI)); arg ? m[fn](arg, () => _ldLoad()) : m[fn](() => _ldLoad()); }
   catch (e) { toast('⚠️ ' + errRu(e, 'Раздел не загрузился')); }
 }
 function _ldLead(id) { const l = (_ldView?.data?.leads || []).find(x => Number(x.id) === id); if (l) _ldx('openLeadCard', l); }

@@ -42,6 +42,6 @@ def test_переключатель_пишет_нужный_флаг():
 def test_экран_открывается_с_главной_продаж_и_экранирует_имена():
     js = (APP / "sales_network.js").read_text(encoding="utf-8")
     home = (APP / "screens" / "sales_manager.js").read_text(encoding="utf-8")
-    assert "import('/miniapp/sales_network.js').then(m => m.openSalesNetwork()" in home
+    assert "import(new URL('sales_network.js', document.baseURI)).then(m => m.openSalesNetwork()" in home
     assert "tool('🔎', 'Сеть Infragram', 'infragram')" in home
     assert "esc(s.name)" in js and "esc(s.bot)" in js
