@@ -311,6 +311,35 @@ def test_existing_miniapp_budget_debt_never_increases(tmp_path, monkeypatch):
     assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
 
 
+def test_owner_recorded_raise_allows_exactly_that_total(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    p = _mini_budget(tmp_path)
+    git("add", "-A")
+    git("commit", "-qm", "existing debt")
+
+    def write(total, raise_):
+        data = {"total": total, "index_html": 246470}
+        if raise_ is not None:
+            data["owner_raise"] = raise_
+        p.write_text(json.dumps(data), encoding="utf-8")
+
+    decided = {"total": 1310000, "date": "2026-12-31", "why": "владелец поднял лимит"}
+    write(1310000, decided)
+    assert _push_violations(monkeypatch, tmp_path, ["deploy"]) == []
+    # Записано одно число — разрешено ровно оно, не больше.
+    write(1310001, decided)
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+    # Без даты или без слов владельца запись ничего не разрешает.
+    for broken in ({"total": 1310000, "why": "x"}, {"total": 1310000, "date": "2026-12-31"},
+                   {"total": 1310000, "date": "вчера", "why": "x"}, ["total", 1310000]):
+        write(1310000, broken)
+        assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+    # index_html запись про total не поднимает.
+    p.write_text(json.dumps({"total": 1310000, "index_html": 246471, "owner_raise": decided}),
+                 encoding="utf-8")
+    assert "бюджет Mini App растёт" in _rules(_push_violations(monkeypatch, tmp_path, ["deploy"]))
+
+
 def test_miniapp_budget_staged_increase_and_removal_are_refused(tmp_path, monkeypatch):
     git = _git_repo(tmp_path)
     p = _mini_budget(tmp_path)
