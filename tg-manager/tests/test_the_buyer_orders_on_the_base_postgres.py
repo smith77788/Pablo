@@ -112,3 +112,29 @@ def test_свежий_счёт_виден_но_не_кричит():
             await pool.close()
 
     _run(body())
+
+
+def test_пачка_по_многим_покупателям_не_путает_людей():
+    from services import customer_orders as co
+
+    async def body():
+        pool = await _pool()
+        try:
+            await _order(pool, _OWNER, _PEER, cents=100000, paid=True,
+                         status="paid")
+            await _order(pool, _OWNER, _STRANGER, cents=70000, invoiced_days=12)
+            await _order(pool, _OTHER, _PEER, cents=999000, paid=True,
+                         status="paid")
+            got = await co.for_peers(pool, _OWNER, [_PEER, _STRANGER, 777_000_999])
+            assert set(got) == {_PEER, _STRANGER}, got
+            assert got[_PEER]["paid_n"] == 1 and got[_PEER]["waiting_n"] == 0
+            assert got[_STRANGER]["waiting_n"] == 1
+            assert got[_PEER]["paid_money"] == [{"currency": "RUB",
+                                                 "total_cents": 100000}]
+        finally:
+            await pool.execute(
+                "DELETE FROM bot_sales_orders WHERE owner_id = ANY($1::bigint[])",
+                [_OWNER, _OTHER])
+            await pool.close()
+
+    _run(body())
