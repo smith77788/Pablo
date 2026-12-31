@@ -665,6 +665,9 @@ async function openComplaints(seed = '', category = '') {
     if (generation !== CMP_CATEGORY_LOAD) return;
     const selected = sel.value || category;
     const cats = (d && d.categories) || [];
+    // Адрес ручной подачи и внеплатформенные органы приходят с сервера
+    // (abuse_report.categories_public): экран их не выдумывает.
+    window._CMP_CATS = cats;
     sel.innerHTML = '<option value="">Выберите категорию</option>' +
       cats.map(c=>`<option value="${esc(c.key)}">${esc(c.label)}</option>`).join('');
     const value = sel.querySelectorAll('option');
@@ -807,6 +810,47 @@ function invalidateComplaintDraft() {
   document.getElementById('cmpDraft').value = '';
   document.getElementById('cmpResult').hidden = true;
   document.getElementById('complaintErr').textContent = '';
+  const where = document.getElementById('cmpWhere');
+  if (where) where.innerHTML = '';
+}
+
+// Куда нести черновик руками. Раньше экран отдавал текст и молчал о том,
+// кому его слать, а для CSAM — ещё и о NCMEC с IWF, хотя в боте черновик их
+// называет. Узел создаётся из JS: страница первого открытия не растёт.
+function _cmpWhereNode() {
+  let where = document.getElementById('cmpWhere');
+  if (!where) {
+    const box = document.getElementById('cmpResult');
+    if (!box) return null;
+    where = document.createElement('div');
+    where.id = 'cmpWhere';
+    where.style.marginTop = '8px';
+    box.appendChild(where);
+  }
+  return where;
+}
+
+function _cmpWhereHtml(cat) {
+  if (!cat) return '';
+  const lines = [];
+  if (cat.recipient) {
+    lines.push('<div class="field-note">Адрес для ручной подачи: <b>'
+      + UI.esc(cat.recipient) + '</b></div>');
+  } else {
+    lines.push('<div class="field-note">Почтового адреса для этой категории нет: '
+      + 'подавайте через саму жалобу в Telegram.</div>');
+  }
+  if ((cat.escalate || []).length) {
+    lines.push('<div class="field-note">Вне Telegram, подаёт сам владелец: '
+      + cat.escalate.map(x => UI.esc(x)).join(' · ') + '</div>');
+  }
+  if (cat.key === 'copyright') {
+    lines.push('<div class="field-note">Авторские права: подавайте только как '
+      + 'правообладатель или его представитель.</div>');
+  }
+  lines.push('<div class="field-note">Infragram не открывал публикацию и ничего '
+    + 'не отправлял: это только черновик.</div>');
+  return lines.join('');
 }
 
 function submitComplaint() {
@@ -817,7 +861,14 @@ function submitComplaint() {
       document.getElementById('cmpEvidence').value, category.value && category.selectedOptions[0]?.textContent,
       document.getElementById('cmpContext').value);
     CMP_EVIDENCE_URL = draft.url;
-    document.getElementById('cmpDraft').value = draft.text;
+    const cat = (window._CMP_CATS || []).find(c => c.key === category.value) || null;
+    // Адрес входит и в сам текст: скопированный черновик без получателя
+    // владелец нёс бы «куда-нибудь».
+    document.getElementById('cmpDraft').value = draft.text
+      + (cat && cat.recipient ? '\nАдрес для ручной подачи: ' + cat.recipient : '')
+      + '\nЧерновик. Не отправлен.';
+    const where = _cmpWhereNode();
+    if (where) where.innerHTML = _cmpWhereHtml(cat);
     document.getElementById('cmpResult').hidden = false;
     document.getElementById('cmpOpenEvidence').focus();
   } catch(e) {
