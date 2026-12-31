@@ -1222,7 +1222,8 @@ async function opLaunchFromTemplate() {
   let where = 'на тех же целях';
   if (t.retarget) {
     let ecos = [];
-    try { ecos = (await api('/api/miniapp/ecosystems?limit=100')).ecosystems || []; } catch (_) {}
+    try { ecos = (await api('/api/miniapp/ecosystems?limit=100')).ecosystems || []; }
+    catch (e) { toast('⚠️ Экосистемы не загрузились, запуск пойдёт по тем же целям'); }
     if (ecos.length) {
       const pick = await askChoice('На какие цели', [{value: 'same', label: 'Те же, что в шаблоне'}]
         .concat(ecos.map(e => ({value: String(e.id), label: 'Экосистема «' + e.name + '»'}))));
