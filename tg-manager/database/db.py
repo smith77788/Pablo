@@ -1544,6 +1544,15 @@ async def cancel_operation_broadcast_rows(
     return [int(row["id"]) for row in rows]
 
 
+# Рассылку операции run_broadcast старт не поднимает мимо очереди.
+_HELD_BY_QUEUE = (
+    "EXISTS (SELECT 1 FROM operation_queue oq WHERE oq.op_type = 'run_broadcast' "
+    "AND oq.owner_id = b.created_by AND oq.params->>'broadcast_id' = b.id::text "
+    "AND (oq.scheduled_for > NOW() OR oq.pause_requested IS TRUE "
+    "OR oq.requires_approval IS TRUE OR oq.status NOT IN ('running', 'pending') "
+    "OR b.status = 'pending'))")
+
+
 async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     """Рассылки, оборвавшиеся на рестарте процесса (status running/pending).
 
@@ -1571,28 +1580,21 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
             "WHERE b.status IN ('running', 'pending') AND " + _cancelled_owner)
     except Exception:
         pass
-    try:
-        rows = await pool.fetch(
-            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids,
-                      b.buttons, b.silent, b.scheduled_id, b.created_by, m.token
-               FROM broadcasts b
-               JOIN managed_bots m ON m.bot_id = b.bot_id
-               WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
-                 AND m.token IS NOT NULL
-                 AND NOT """ + _cancelled_owner + """
-               ORDER BY b.id"""
-        )
-    except asyncpg.UndefinedColumnError:
-        rows = await pool.fetch(
-            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids,
-                      m.token
-               FROM broadcasts b
-               JOIN managed_bots m ON m.bot_id = b.bot_id
-               WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
-                 AND m.token IS NOT NULL
-                 AND NOT """ + _cancelled_owner + """
-               ORDER BY b.id"""
-        )
+    rows = None
+    # Без новых колонок — старая проекция; без проверки очереди — ничего.
+    for cols in ("b.buttons, b.silent, b.scheduled_id, b.created_by, ", ""):
+        try:
+            rows = await pool.fetch(
+                "SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids, "
+                + cols + "m.token FROM broadcasts b JOIN managed_bots m ON m.bot_id = b.bot_id "
+                "WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE "
+                "AND m.token IS NOT NULL AND NOT " + _cancelled_owner
+                + " AND NOT " + _HELD_BY_QUEUE + " ORDER BY b.id")
+            break
+        except asyncpg.UndefinedColumnError:
+            continue
+    if rows is None:
+        return []
     from services.token_vault import decrypt_token as _dt
     out: list[dict] = []
     for r in rows:
