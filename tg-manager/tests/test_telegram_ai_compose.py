@@ -1,4 +1,4 @@
-"""HTTP → owner-scoped service → public Telegram RPC; never contacts Telegram."""
+"""Private drafts refused before SDK; owner-scoped tone metadata only, no live Telegram."""
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -74,20 +74,25 @@ async def http(body, *, vault=True, auth=True, peer=9, query='', pool=None):
 
 
 @pytest.mark.parametrize('vault', [True, False])
-@pytest.mark.parametrize('action', ['proofread', 'emojify', 'translate', 'tone'])
-def test_http_to_real_service_rpc(monkeypatch, vault, action):
+@pytest.mark.parametrize('action', [None, 'proofread', 'emojify', 'translate', 'tone'])
+def test_private_text_actions_refused_before_sdk_or_personal_session(monkeypatch, vault, action):
     calls = install(monkeypatch)
-    status, data = asyncio.run(http({'action': action, 'text': 'Черновик', 'language': 'ru', 'tone': 'default:actual-default'}, vault=vault))
-    assert status == 200, data
-    assert data['preview_only'] is True and data['provider'] == 'telegram'
-    assert data['text'] == '</textarea><script>текст</script>'
-    request = calls[-1]
-    assert isinstance(request, Compose) and request.text.text == 'Черновик' and request.text.entities == []
-    assert request.proofread == (True if action == 'proofread' else None)
-    assert request.emojify == (True if action == 'emojify' else None)
-    assert request.translate_to_lang == ('ru' if action == 'translate' else None)
-    if action == 'tone':
-        assert request.tone.tone == 'actual-default'
+    marker = 'SYNTHETIC private customer draft / test credential marker'
+
+    def forbidden_sdk():
+        pytest.fail('Private conversation text must not reach the Telegram AI SDK')
+
+    def forbidden_session(*args, **kwargs):
+        pytest.fail('Private conversation text must not acquire a Telegram session')
+
+    monkeypatch.setattr(ai, '_sdk', forbidden_sdk)
+    monkeypatch.setattr(ai.owner_guard, '_verified_client', forbidden_session)
+    body = {'text': marker, 'language': 'ru', 'tone': 'default:actual-default'}
+    if action is not None:
+        body['action'] = action
+    code, data = asyncio.run(http(body, vault=vault))
+    assert code == 403 and 'внешнему ИИ запрещена' in data['error']
+    assert marker not in str(data) and not calls
 
 
 @pytest.mark.parametrize('vault', [True, False])
@@ -105,24 +110,30 @@ def test_invalid_input_never_calls_telegram(monkeypatch, body):
     assert not calls
 
 
-def test_tones_are_live_and_unknown_tone_is_rejected(monkeypatch):
+@pytest.mark.parametrize('vault', [True, False])
+def test_tones_are_live_metadata_only_even_if_request_includes_a_draft(monkeypatch, vault):
     calls = install(monkeypatch)
-    status, data = asyncio.run(http({'action':'tones'}))
+    marker = 'SYNTHETIC private draft: never send to Telegram AI'
+    status, data = asyncio.run(http({'action':'tones', 'text':marker}, vault=vault))
     assert status == 200 and data['tones'] == [{'key':'default:actual-default','title':'Реальный тон'}]
-    assert asyncio.run(http({'text':'a','action':'tone','tone':'invented'}))[0] == 400
-    assert all(isinstance(c, Tones) for c in calls)
+    assert data['provider'] == 'telegram' and data['preview_only'] is True
+    assert len(calls) == 1 and isinstance(calls[0], Tones)
+    assert vars(calls[0]) == {'hash': 0}
+    assert marker not in str(data)
+    assert asyncio.run(http({'text':'a','action':'tone','tone':'invented'}, vault=vault))[0] == 403
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('error,status,word', [(TimeoutError(),504,'30 секунд'), (type('FloodWaitError',(Exception,),{'seconds':18})(),429,'18 сек'), (type('RpcError',(Exception,),{'message':'AICOMPOSE_FLOOD_PREMIUM'})(),429,'Premium')])
 def test_honest_telegram_errors(monkeypatch, error, status, word):
     install(monkeypatch,error=error)
-    code, data = asyncio.run(http({'text':'a'}))
+    code, data = asyncio.run(http({'action':'tones'}))
     assert code == status and word in data['error']
 
 
 def test_missing_personal_session_explains_connection(monkeypatch):
     calls = install(monkeypatch, connected=False)
-    code, data = asyncio.run(http({'text':'a'}))
+    code, data = asyncio.run(http({'action':'tones'}))
     assert code == 409 and 'личный Telegram' in data['error'] and not calls
 
 

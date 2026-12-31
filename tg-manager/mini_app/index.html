@@ -19278,7 +19278,7 @@ async function openAudienceDna() {
       const er = r.avg_engagement_rate ? r.avg_engagement_rate.toFixed(1).replace('.',',')+'%' : '—';
       const risk = r.churn_risk_pct||0;
       const riskE = risk>40?'🔴':risk>20?'🟡':'🟢';
-      const peaks = (r.peak_hours||[]).slice(0,3).map(h=>h+':00').join(', ')||'—';
+      const peaks = (r.peak_local||[]).slice(0,3).join(', ')||'—';
       const topics = (r.top_topics||[]).slice(0,3).join(', ')||'—';
       const types = (r.best_content_types||[]).slice(0,3).join(', ')||'—';
       const botName = esc(r.first_name||r.username||'Бот');

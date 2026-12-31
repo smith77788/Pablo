@@ -146,13 +146,26 @@ async def gather(pool, owner_id: int) -> dict:
         rep = await crm_repeat.scan(pool, owner_id)
         due = rep["due"]
         if due:
+            # У покупателя бота карточки может не быть вовсе: его номер лежит
+            # прямо в строке, и в контрольную группу он входит по нему, а не
+            # по карточке, которой нет (services/crm_repeat).
+            cids = [d["contact_id"] for d in due if d.get("contact_id")]
             tg = {str(r["id"]): r["telegram_user_id"] for r in await pool.fetch(
                 "SELECT id, telegram_user_id FROM unified_contacts WHERE owner_id = $1 "
                 "AND id = ANY($2::uuid[]) AND telegram_user_id IS NOT NULL",
-                owner_id, [d["contact_id"] for d in due])}
+                owner_id, cids)} if cids else {}
+            no_card = {int(d["tg_user_id"]) for d in due
+                       if not d.get("contact_id") and int(d.get("tg_user_id") or 0)}
             pct = int((await _settings(pool, owner_id)).get("holdout_pct", 10))
-            on = await crm_holdout.split(pool, owner_id, "repeat_due", list(tg.values()), pct)
-            due = [d for d in due if d["contact_id"] not in tg or tg[d["contact_id"]] in on]
+            on = await crm_holdout.split(pool, owner_id, "repeat_due",
+                                         list(tg.values()) + sorted(no_card), pct)
+            def _on(d):
+                cid = d.get("contact_id")
+                if cid:
+                    return cid not in tg or tg[cid] in on
+                num = int(d.get("tg_user_id") or 0)
+                return not num or num in on
+            due = [d for d in due if _on(d)]
         out["repeat"] = (len(due), [d["name"] for d in due[:NAMES]])
         out["comeback"] = (len(rep["comeback"]), [d["name"] for d in rep["comeback"][:NAMES]])
     except Exception:
