@@ -102,6 +102,7 @@ GET /api/miniapp/account/{acc_id}/ban_risk
 GET /api/miniapp/account/{acc_id}/bots
 GET /api/miniapp/account/{acc_id}/channels
 GET /api/miniapp/account/{acc_id}/contacts
+GET /api/miniapp/account/{acc_id}/delete_preview
 GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
 GET /api/miniapp/account/{acc_id}/keep_online
@@ -776,6 +777,7 @@ HEAD /api/miniapp/account/{acc_id}/ban_risk
 HEAD /api/miniapp/account/{acc_id}/bots
 HEAD /api/miniapp/account/{acc_id}/channels
 HEAD /api/miniapp/account/{acc_id}/contacts
+HEAD /api/miniapp/account/{acc_id}/delete_preview
 HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
 HEAD /api/miniapp/account/{acc_id}/keep_online

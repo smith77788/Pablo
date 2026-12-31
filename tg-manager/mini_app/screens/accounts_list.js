@@ -81,10 +81,28 @@ async function toggleAccount(id, button, cardActive, session) {
 }
 
 async function deleteAccount(id, _el) {
-  if (!await confirmDelete('Удалить аккаунт', _el, 'Действие необратимо.')) return;
+  // Подтверждение без последствий — не подтверждение. Владелец соглашался
+  // «удалить аккаунт», а вместе с ним останавливались перехваты слов, ИИ-
+  // менеджеры и прогрев: они держатся на аккаунте без внешнего ключа и после
+  // удаления оставались «активными», ничего не делая. Считает их сервер.
+  let note = 'Действие необратимо.';
   try {
-    await api(`/api/miniapp/account/${id}`, {method:'DELETE'});
-    toast('🗑 Аккаунт удалён');
+    const d = await api('/api/miniapp/account/' + Number(id) + '/delete_preview');
+    const ls = (d && d.lines) || [];
+    if (ls.length) note = 'Действие необратимо.\n\n' + ls.join('\n');
+  } catch (e) {
+    // Последствия не прочитались — об этом надо сказать, а не промолчать:
+    // иначе «необратимо» прозвучит как «ничего больше не затронуто».
+    note = 'Действие необратимо.\n\n⚠️ Не удалось проверить, что ещё держится '
+      + 'на этом аккаунте (' + errRu(e, 'сервер не ответил') + ').';
+  }
+  if (!await confirmDelete('Удалить аккаунт', _el, note)) return;
+  try {
+    const r = await api(`/api/miniapp/account/${id}`, {method:'DELETE'});
+    const done = (r && r.lines) || [];
+    toast('🗑 Аккаунт удалён' + (done.length ? ' · ' + done.length + ' '
+      + plural(done.length, 'последствие', 'последствия', 'последствий') : ''));
+    if (done.length) await askConfirm('Аккаунт удалён.\n\n' + done.join('\n'));
     back(); loadAccounts();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
