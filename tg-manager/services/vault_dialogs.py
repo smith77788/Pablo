@@ -341,6 +341,65 @@ async def waiting_chats(pool, owner_id: int, days: int = 7) -> list[dict]:
 # ── Состояние диалога ────────────────────────────────────────────────────────
 
 _FLAGS = ("pinned", "archived", "muted")
+_BOOL_STATE = (*_FLAGS, "handled", "purchased")
+_STATE_COLUMNS = "pinned, archived, muted, read_at, handled_at, purchased_at, note"
+
+
+class DialogStateUnknown(RuntimeError):
+    """A write result cannot be confirmed from its own returned state."""
+
+    def __init__(self, code: str = "error"):
+        self.code = code
+        super().__init__("Dialog state update was not confirmed")
+
+
+def validate_state_changes(changes: Any) -> dict:
+    """Validate every supplied field before any state mutation."""
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("Invalid dialog state")
+    for key, value in changes.items():
+        if key in _BOOL_STATE:
+            valid = type(value) is bool
+        elif key == "read":
+            valid = value is True  # no operation for 'mark unread'
+        elif key == "note":
+            valid = isinstance(value, str) and len(value) <= 2000
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("Invalid dialog state field")
+    return dict(changes)
+
+
+def _state_payload(row) -> dict:
+    result = {key: row[key] for key in (*_FLAGS, "read_at", "handled_at", "purchased_at", "note")}
+    for key in ("read_at", "handled_at", "purchased_at"):
+        result[key] = _iso(result[key])
+    result["note"] = result["note"] or ""
+    return result
+
+
+def state_confirms_changes(state: Any, changes: dict) -> bool:
+    if not isinstance(state, dict) or set(state) != {
+        *_FLAGS, "read_at", "handled_at", "purchased_at", "note",
+    }:
+        return False
+    if any(type(state[key]) is not bool for key in _FLAGS) or not isinstance(state["note"], str):
+        return False
+    if any(value is not None and (not isinstance(value, str) or not value)
+           for value in (state["read_at"], state["handled_at"], state["purchased_at"])):
+        return False
+    for key, value in changes.items():
+        if key in _FLAGS:
+            actual = state[key]
+            if type(actual) is not bool or actual is not value:
+                return False
+        elif key in ("read", "handled", "purchased"):
+            if (state[key + "_at"] is not None) is not value:
+                return False
+        elif key == "note" and state["note"] != value:
+            return False
+    return True
 
 
 async def set_state(pool, owner_id: int, chat_id: int, **changes: Any) -> dict:
@@ -348,36 +407,51 @@ async def set_state(pool, owner_id: int, chat_id: int, **changes: Any) -> dict:
     pinned/archived/muted: bool; read: True (прочитано сейчас);
     handled: bool (отвечено — входящие до сейчас не ждут ответа);
     purchased: bool; note: str.
-    Возвращает итоговое состояние."""
+    Возвращает состояние, подтверждённое самой записью, а не значениями по умолчанию."""
+    if not changes:
+        return await get_state(pool, owner_id, chat_id)
+    changes = validate_state_changes(changes)
     sets: list[str] = []
     args: list[Any] = [owner_id, int(chat_id)]
     for k in _FLAGS:
-        if k in changes and changes[k] is not None:
-            args.append(bool(changes[k]))
+        if k in changes:
+            args.append(changes[k])
             sets.append(f"{k}=${len(args)}")
     if changes.get("read"):
         sets.append("read_at=now()")
-    if "handled" in changes and changes["handled"] is not None:
+    if "handled" in changes:
         sets.append("handled_at=now()" if changes["handled"] else "handled_at=NULL")
-    if "purchased" in changes and changes["purchased"] is not None:
+    if "purchased" in changes:
         sets.append("purchased_at=COALESCE(purchased_at, now())"
                     if changes["purchased"] else "purchased_at=NULL")
-    if "note" in changes and changes["note"] is not None:
-        args.append(str(changes["note"])[:2000])
+    if "note" in changes:
+        args.append(changes["note"])
         sets.append(f"note=${len(args)}")
-    if not sets:
-        return await get_state(pool, owner_id, chat_id)
-    # Строка создаётся первой отметкой, дальше — обычный UPDATE. Два простых
-    # запроса вместо собранного на лету INSERT … ON CONFLICT с теми же полями.
-    await pool.execute(
-        "INSERT INTO vault_chat_state (owner_id, chat_id) VALUES ($1, $2) "
-        "ON CONFLICT (owner_id, chat_id) DO NOTHING", owner_id, int(chat_id))
-    await pool.execute(
-        f"UPDATE vault_chat_state SET {', '.join(sets)}, updated_at=now() "
-        "WHERE owner_id=$1 AND chat_id=$2", *args)
+    # Сначала создаём строку, затем подтверждаем конкретную запись через
+    # UPDATE RETURNING. Отсутствующая строка не превращается в значения по
+    # умолчанию, а конкурентная запись не подменяет результат отдельным SELECT.
+    try:
+        await pool.execute(
+            "INSERT INTO vault_chat_state (owner_id, chat_id) VALUES ($1, $2) "
+            "ON CONFLICT (owner_id, chat_id) DO NOTHING", owner_id, int(chat_id))
+        row = await pool.fetchrow(
+            f"UPDATE vault_chat_state SET {', '.join(sets)}, updated_at=now() "
+            f"WHERE owner_id=$1 AND chat_id=$2 RETURNING {_STATE_COLUMNS}", *args)
+        if row is None:
+            raise DialogStateUnknown("receipt_missing")
+        state = _state_payload(row)
+        if not state_confirms_changes(state, changes):
+            raise DialogStateUnknown("receipt_mismatch")
+    except DialogStateUnknown:
+        raise
+    except Exception as exc:
+        from services import owner_reason
+        raise DialogStateUnknown(owner_reason.classify(exc).code) from None
     if changes.get("purchased"):
+        # Это существующая дополнительная синхронизация, а не подтверждение
+        # оплаты. Не запускать её после неподтверждённой записи состояния.
         await _purchase_to_layer(pool, owner_id, int(chat_id))
-    return await get_state(pool, owner_id, chat_id)
+    return state
 
 
 async def get_state(pool, owner_id: int, chat_id: int) -> dict:
@@ -387,11 +461,7 @@ async def get_state(pool, owner_id: int, chat_id: int) -> dict:
     if not row:
         return {"pinned": False, "archived": False, "muted": False, "read_at": None,
                 "handled_at": None, "purchased_at": None, "note": ""}
-    d = dict(row)
-    for k in ("read_at", "handled_at", "purchased_at"):
-        d[k] = _iso(d[k])
-    d["note"] = d.get("note") or ""
-    return d
+    return _state_payload(row)
 
 
 async def _purchase_to_layer(pool, owner_id: int, chat_id: int) -> None:
@@ -407,9 +477,9 @@ async def _purchase_to_layer(pool, owner_id: int, chat_id: int) -> None:
         from services import virtual_layer
         await virtual_layer.mark_purchased(pool, owner_id, virtual_layer.USER, cid,
                                            source="vault")
-    except Exception:
-        log.debug("vault_dialogs: purchase→layer failed owner=%s", owner_id,
-                  exc_info=True)
+    except Exception as exc:
+        from services import owner_reason
+        log.warning("vault_purchase_layer_unknown code=%s", owner_reason.classify(exc).code)
 
 
 # ── Карточка диалога ─────────────────────────────────────────────────────────

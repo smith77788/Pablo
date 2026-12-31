@@ -1055,7 +1055,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 """,
                 uid,
             )
-            return _json_resp([dict(r) for r in rows])
+            from services import audience_dna as dna_svc, owner_time
+            zone = await owner_time.owner_zone(pool, uid)
+            return _json_resp([
+                {**dict(r), "peak_local": dna_svc.local_hours(r["peak_hours"], zone)}
+                for r in rows])
         except Exception as exc:
             log.exception("audience_dna_list uid=%d", uid)
             return _owner_reason.response(exc)
@@ -1070,7 +1074,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор бота", 400)
         try:
             from database import db as _db
-            from services import audience_dna as dna_svc
+            from services import audience_dna as dna_svc, owner_time
 
             bot_row = await _db.get_bot(pool, bot_id, uid)
             if not bot_row:
@@ -1082,7 +1086,9 @@ def setup_routes(app: web.Application, pool) -> None:
 
             data = _dna_to_dict(dna)
             data["computed"] = True
-            data["recommendations"] = dna_svc.generate_recommendations(dna)
+            zone = await owner_time.owner_zone(pool, uid)
+            data["peak_local"] = dna_svc.local_hours(dna.peak_hours, zone)
+            data["recommendations"] = dna_svc.generate_recommendations(dna, zone=zone)
             return _json_resp(data)
         except Exception as exc:
             log.exception("audience_dna_profile uid=%d bot=%d", uid, bot_id)
@@ -1098,7 +1104,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор бота", 400)
         try:
             from database import db as _db
-            from services import audience_dna as dna_svc
+            from services import audience_dna as dna_svc, owner_time
 
             bot_row = await _db.get_bot(pool, bot_id, uid)
             if not bot_row:
@@ -1107,7 +1113,9 @@ def setup_routes(app: web.Application, pool) -> None:
             dna = await dna_svc.compute_dna(pool, bot_id, uid)
             data = _dna_to_dict(dna)
             data["computed"] = True
-            data["recommendations"] = dna_svc.generate_recommendations(dna)
+            zone = await owner_time.owner_zone(pool, uid)
+            data["peak_local"] = dna_svc.local_hours(dna.peak_hours, zone)
+            data["recommendations"] = dna_svc.generate_recommendations(dna, zone=zone)
             return _json_resp(data)
         except Exception as exc:
             log.exception("audience_dna_compute uid=%d bot=%d", uid, bot_id)

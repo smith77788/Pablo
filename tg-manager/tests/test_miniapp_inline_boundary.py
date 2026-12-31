@@ -2,8 +2,8 @@
 from collections import Counter
 import json
 from pathlib import Path
-import re
 
+from deploy.scripts.miniapp_inline_guard import inline_function_names as inline_names
 from services.miniapp_lazy import tokenize, top_level_functions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,11 +12,6 @@ MOVED = {
     "openRanking", "loadRanking", "renderRankingChecker", "renderRankingList",
     "renderRankingAlerts", "loadRankingSearchEvents", "renderRankingChart",
 }
-
-
-def inline_names(html):
-    return Counter(f.name for text in re.findall(r"<script>(.*?)</script>", html, re.S)
-                   for f in top_level_functions(tokenize(text)))
 
 
 def test_inline_functions_only_leave_the_monolith():
@@ -29,6 +24,17 @@ def test_inline_functions_only_leave_the_monolith():
 def test_boundary_detects_new_function_and_duplicate():
     sample = "<script>function original(){} function added(){} function original(){}</script>"
     assert inline_names(sample) - Counter({"original": 1}) == Counter({"added": 1, "original": 1})
+
+
+def test_boundary_collects_attributed_case_insensitive_scripts_without_data_or_src():
+    sample = (
+        '<SCRIPT type="text/javascript">async function original(){}</SCRIPT>'
+        '<script defer>function* generator(){}</script>'
+        '<script type="application/json">{"example":"function notCode(){}"}</script>'
+        '<script src="screens/a.js">function ignored(){}</script>'
+        '<!-- <script>function comment(){}</script> -->'
+    )
+    assert inline_names(sample) == Counter({"original": 1, "generator": 1})
 
 
 def test_ranking_overview_has_one_module_owner():

@@ -461,6 +461,19 @@ async def ping_providers(timeout: int = 8) -> list[dict]:
 
     async def _one(p: "AiProvider") -> dict:
         t0 = _time.monotonic()
+        # Самохостинг-модель (свой Ollama/llama.cpp) проверяем иначе: обычный пинг
+        # /chat/completions на упавшем «своём ИИ» даёт только «нет связи», а
+        # владельцу нужна причина — сервер не слушает наружу, модель не загружена
+        # и т.п. (services/ollama_probe на базе проверки из Decepticon).
+        if p.name == "ollama":
+            from services import ollama_probe
+            model = p.models[0] if p.models else ""
+            ok, reason = await ollama_probe.check_self_hosted(
+                p.base_url, model, api_key=p.api_key,
+                reach_timeout=min(float(timeout), 5.0), show_timeout=float(timeout))
+            return {"name": p.name, "ok": ok,
+                    "ms": int((_time.monotonic() - t0) * 1000),
+                    "model": model, "reason": reason}
         try:
             async with aiohttp.ClientSession() as sess:
                 async with sess.post(

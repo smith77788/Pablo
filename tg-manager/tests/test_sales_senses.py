@@ -1,4 +1,4 @@
-"""Голосовое и фото клиента (services/sales_senses): заказ без набора текста."""
+"""Приватные голосовые клиента и фото: локальные правила и передача человеку."""
 from __future__ import annotations
 
 import os
@@ -22,7 +22,7 @@ def test_товар_выбирает_прайс_а_не_модель():
 
 
 @pg
-def test_голосовое_заказ_фото_товар_с_кнопкой(monkeypatch):
+def test_голосовое_человеку_текстовый_заказ_фото_товар_с_кнопкой(monkeypatch):
     from services import sales_desk
     staff, said = [], {"voice": "закажу кофе", "seen": "Чашка, в ней кофе"}
 
@@ -53,10 +53,14 @@ def test_голосовое_заказ_фото_товар_с_кнопкой(mon
 
         async def got(**m):
             return await sales_media.intake(pool, None, "t", BOT, OWN, 7, {"from": {"id": 7}, **m}, {})
+        before = await pool.fetchval("SELECT count(*) FROM bot_sales_orders WHERE owner_id=$1", OWN)
         text = await got(voice={"file_id": "v", "duration": 4})
-        r = await bsp.handle_incoming(pool, BOT, OWN, 7, text, name="Ира")
-        assert r["order_id"] and staff == []
-        assert await got(voice={"file_id": "v", "duration": 999}) == "" and staff, "длинное — человеку"
+        assert text == "" and len(staff) == 1, "голосовое человеку, не в обычный ход"
+        assert await pool.fetchval("SELECT count(*) FROM bot_sales_orders WHERE owner_id=$1", OWN) == before
+        # Existing deliberately typed text continues to drive the sales rules.
+        r = await bsp.handle_incoming(pool, BOT, OWN, 7, "закажу кофе", name="Ира")
+        assert r["order_id"]
+        assert await got(voice={"file_id": "v", "duration": 999}) == "" and len(staff) >= 2
 
         photo = [{"file_id": "p", "file_size": 1}]
         assert await got(photo=photo, caption="такой есть?") == ""

@@ -52,7 +52,7 @@ try {
       document.body.insertAdjacentHTML('beforeend','<div id="oplogHost"><div id="oplogChips" class="lf-chips"></div></div>');
       OPLOG_ID=55; OPLOG_OP=Object.assign({id:55,status:'done',done_items:120,total_items:200,err_cnt:12,retry_targets_ok:true},extra.op||{});
       OPLOG_OUT=o; OPLOG_COUNTS={ok:108,failed:12}; OPLOG_TOTAL=120;
-      OPLOG_FILTER=extra.filter||''; OPLOG_Q=''; OPLOG_ACC=0;
+      OPLOG_FILTER=extra.filter||''; OPLOG_Q=''; OPLOG_ACC=0; OPLOG_OUTC='';
       renderOpLogChips();
       return document.getElementById('oplogOutcomes')?.innerText||'';
     },[OUT,extra||{}]);
@@ -75,6 +75,23 @@ try {
     await p.locator('#oplogOutcomes button',{hasText:'Повторить 12'}).dispatchEvent('click');
     await p.waitForTimeout(200);
     assert.deepEqual(retries.at(-1),{outcomes:['flood_wait']});
+
+    // Отбор целей по коду: нажатие на код — запрос журнала с outcome; «Без
+    // итога» строк журнала не имеет и не отбирается; второе нажатие снимает.
+    const calls=await p.evaluate(()=>{window.__filterCalls=[];window.filterOpLog=s=>{window.__filterCalls.push([s,_opLogQuery(0)]);};return true;});
+    assert.ok(calls);
+    await p.locator('#oplogOutcomes [role=button]',{hasText:'Лимит Telegram'}).dispatchEvent('click');
+    let fc=await p.evaluate(()=>window.__filterCalls);
+    assert.equal(fc.length,1);
+    assert.match(fc[0][1],/[?&]outcome=flood_wait(&|$)/,'the list is asked for one outcome code');
+    assert.equal(await p.locator('#oplogOutcomes [role=button]',{hasText:'Без итога'}).count(),0,'untouched is not a filter');
+    text=await p.evaluate(()=>{renderOpLogChips();return document.getElementById('oplogOutcomes').innerText;});
+    assert.match(text,/Все коды/);
+    assert.doesNotMatch(text,/Повторить|Пустить остаток/,'no retry buttons while the list is narrowed to a code');
+    assert.equal(await p.locator('#oplogOutcomes [aria-pressed=true]').innerText(),'Лимит Telegram');
+    await p.locator('#oplogOutcomes [role=button]',{hasText:'Все коды'}).dispatchEvent('click');
+    fc=await p.evaluate(()=>window.__filterCalls);
+    assert.doesNotMatch(fc.at(-1)[1],/outcome=/,'«Все коды» clears the code filter');
 
     text=await draw({filter:'failed'});
     assert.doesNotMatch(text,/Повторить|Пустить остаток/,'no retry buttons on a narrowed journal');

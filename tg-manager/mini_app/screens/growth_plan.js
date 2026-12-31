@@ -28,7 +28,7 @@ async function gpLoad() {
       : empty('🎯', 'Целей пока нет', 'Поставьте цель каналу или боту: план покажет, успеваете ли вы и чем расти.', {label: '+ Поставить цель', fn: 'gpOpenNew()'});
     return;
   }
-  box.innerHTML = _gpSummary(goals) + goals.map(_gpGoalRow).join('');
+  box.innerHTML = _gpSummary(goals) + goals.map((...a) => _gpGoalRow(...a)).join('');
 }
 
 // Сводка над списком: с десятком целей не видно, сколько из них горит, пока

@@ -77,6 +77,8 @@ async def test_owner_report_preserves_human_text_fallback(monkeypatch):
 
     monkeypatch.setattr(owner_voice, "enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(owner_voice, "hear_owner", AsyncMock(return_value="сколько денег"))
+    from services import sales_senses
+    monkeypatch.setattr(sales_senses, "speech_ready", lambda: True)
     monkeypatch.setattr(owner_voice, "numbers", AsyncMock(return_value={
         "people": 3, "orders": 1, "money": {"UAH": 12345600}, "waiting": 1,
     }))

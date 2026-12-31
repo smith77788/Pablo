@@ -989,7 +989,7 @@ async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
     if (!page.length && rcTotal > checks.length) {
       throw new Error('Не удалось подтвердить данные истории');
     }
-    const rendered = checks.length ? checks.map(_regCheckRow).join('')
+    const rendered = checks.length ? checks.map((...a) => _regCheckRow(...a)).join('')
       : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;

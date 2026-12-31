@@ -1,0 +1,510 @@
+{
+ "spec": ".botmother/05_MASS_ACTION_ENGINE.md",
+ "about": "Трасса исходного ТЗ (27.05.2026), раздел 05: каждое требование, его состояние в проде и где оно в коде. Сторожит deploy/scripts/tz_trace.py и tests/test_tz_trace_keeps_the_spec_in_view.py.",
+ "checked_on": "2026-12-29",
+ "untraced_sections": {
+  "Wave concept": "Названия видов волн, а не умения действия; их трасса — отдельная работа."
+ },
+ "floor": {
+  "done": 15,
+  "partial": 9
+ },
+ "items": [
+  {
+   "section": "Mass Action Engine",
+   "requirement": "single object",
+   "status": "done",
+   "ru": "Одна цель",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "\"/api/miniapp/operation/{op_id}\""
+    }
+   ],
+   "note": "Любая операция ставится на одну цель."
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "multiple selected objects",
+   "status": "done",
+   "ru": "Несколько отмеченных",
+   "anchors": [
+    {
+     "file": "mini_app/screens/account_picker.js",
+     "has": "async function pickAccounts"
+    }
+   ],
+   "note": "Списки с отметками в запусках."
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "all objects in ecosystem",
+   "status": "missing",
+   "ru": "Все объекты экосистемы",
+   "note": "Массовые запуски берут списки id; выбора «вся экосистема» в проде нет.",
+   "open_pr": [
+    1321,
+    1356
+   ]
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "objects by tag",
+   "status": "partial",
+   "ru": "По тегу",
+   "anchors": [
+    {
+     "file": "services/mini_app_accounts.py",
+     "has": "tag: str = \"\""
+    }
+   ],
+   "note": "Срез по тегу есть в списке аккаунтов; запуск берёт отмеченные id, а не сам срез.",
+   "open_pr": [
+    1321
+   ]
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "objects by region",
+   "status": "partial",
+   "ru": "По региону",
+   "anchors": [
+    {
+     "file": "services/mini_app_accounts.py",
+     "has": "geo: str = \"\""
+    }
+   ],
+   "note": "Срез по стране есть в списке аккаунтов; в запуск уходит список id.",
+   "open_pr": [
+    1321
+   ]
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "objects by language",
+   "status": "missing",
+   "ru": "По языку",
+   "note": "Среза по языку для массовых действий нет."
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "objects by status",
+   "status": "partial",
+   "ru": "По статусу",
+   "anchors": [
+    {
+     "file": "services/mini_app_accounts.py",
+     "has": "stage: str"
+    }
+   ],
+   "note": "Срезы по статусу и здоровью есть в списке аккаунтов; в запуск уходит список id.",
+   "open_pr": [
+    1321
+   ]
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "objects by template mismatch",
+   "status": "missing",
+   "ru": "По расхождению с шаблоном",
+   "note": "Выбора целей «не совпадает с шаблоном» нет."
+  },
+  {
+   "section": "Mass Action Engine",
+   "requirement": "objects by search query",
+   "status": "partial",
+   "ru": "По поиску",
+   "anchors": [
+    {
+     "file": "services/mini_app_accounts.py",
+     "has": "q: str"
+    }
+   ],
+   "note": "Поиск есть в списке аккаунтов; в запуск уходит список id.",
+   "open_pr": [
+    1321
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "preview",
+   "status": "partial",
+   "ru": "Предпросмотр",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "PREVIEW_ROUTES"
+    },
+    {
+     "file": "tests/test_a_mass_launch_shows_what_it_will_do.py",
+     "has": "def test_"
+    }
+   ],
+   "note": "Предпросмотр из того же обработчика есть у запусков из PREVIEW_ROUTES, не у всех."
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "simulation",
+   "status": "missing",
+   "ru": "Симуляция",
+   "note": "Прогона «как если бы» без постановки нет; предпросмотр симуляцией не является."
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "estimated duration",
+   "status": "missing",
+   "ru": "Оценка длительности",
+   "note": "Прогноз есть в intelligence_engine, в подтверждение не доходит.",
+   "open_pr": [
+    1323
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "target summary",
+   "status": "done",
+   "ru": "Сводка целей",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "\"Целей: "
+    },
+    {
+     "file": "services/mini_app_api.py",
+     "has": "async def mass_targets"
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "affected assets",
+   "status": "partial",
+   "ru": "Какие ресурсы затронет",
+   "anchors": [
+    {
+     "file": "services/mini_app_api.py",
+     "has": "async def mass_targets"
+    }
+   ],
+   "note": "Имена первых целей показывает mass_targets, и только для части действий."
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "skipped items",
+   "status": "partial",
+   "ru": "Пропуски",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "def "
+    }
+   ],
+   "note": "Пропуски с причинами есть в отчёте после запуска; до запуска не видны.",
+   "open_pr": [
+    1370
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "conflicts",
+   "status": "missing",
+   "ru": "Конфликты",
+   "note": "Конфликты целей до запуска не ищутся."
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "permission problems",
+   "status": "missing",
+   "ru": "Проблемы с правами",
+   "note": "До запуска не видно, у каких целей нет прав или не готов аккаунт.",
+   "open_pr": [
+    1370
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "progress updates",
+   "status": "done",
+   "ru": "Прогресс",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def operation_status"
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "success summary",
+   "status": "done",
+   "ru": "Итог успехов",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def operation_report_pdf"
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "failure summary",
+   "status": "done",
+   "ru": "Итог сбоев",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def operation_report_pdf"
+    },
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "\"/api/miniapp/operations/failures\""
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "retry failed",
+   "status": "done",
+   "ru": "Повтор упавших",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def retry_operation_targets"
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "repeat all",
+   "status": "done",
+   "ru": "Повторить всё",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def retry_operation("
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "duplicate to another ecosystem",
+   "status": "missing",
+   "ru": "Повтор на другой экосистеме",
+   "note": "Копия операции идёт по тем же целям.",
+   "open_pr": [
+    1324
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "save as template",
+   "status": "missing",
+   "ru": "Сохранить как шаблон",
+   "note": "Шаблона из карточки операции нет.",
+   "open_pr": [
+    1332
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "generate report",
+   "status": "done",
+   "ru": "Отчёт",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "report.pdf\""
+    },
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "log.csv\""
+    }
+   ]
+  },
+  {
+   "section": "Every wave must support",
+   "requirement": "history entry",
+   "status": "done",
+   "ru": "История",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "\"/api/miniapp/operations\""
+    }
+   ]
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "what will happen",
+   "status": "done",
+   "ru": "Что произойдёт",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "\"Действие: "
+    }
+   ]
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "which assets are affected",
+   "status": "partial",
+   "ru": "Какие ресурсы",
+   "anchors": [
+    {
+     "file": "services/mini_app_api.py",
+     "has": "async def mass_targets"
+    }
+   ],
+   "note": "Только у части действий и только первые имена."
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "how many assets",
+   "status": "done",
+   "ru": "Сколько ресурсов",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "\"Целей: "
+    }
+   ]
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "estimated duration",
+   "status": "missing",
+   "ru": "Длительность",
+   "open_pr": [
+    1323
+   ]
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "possible conflicts",
+   "status": "missing",
+   "ru": "Возможные конфликты"
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "missing permissions",
+   "status": "missing",
+   "ru": "Нехватка прав",
+   "open_pr": [
+    1370
+   ]
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "skipped items",
+   "status": "missing",
+   "ru": "Что будет пропущено",
+   "note": "Пропуски видны только в отчёте после запуска.",
+   "open_pr": [
+    1370
+   ]
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "safety score",
+   "status": "partial",
+   "ru": "Оценка безопасности",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "check_policy"
+    }
+   ],
+   "note": "Есть только запрет типа операции предохранителем; числовой оценки нет."
+  },
+  {
+   "section": "Operation simulation",
+   "requirement": "recommendations",
+   "status": "missing",
+   "ru": "Рекомендации",
+   "note": "Советов перед запуском нет."
+  },
+  {
+   "section": "Replay",
+   "requirement": "repeat",
+   "status": "done",
+   "ru": "Повторить",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def retry_operation("
+    }
+   ]
+  },
+  {
+   "section": "Replay",
+   "requirement": "retry failed",
+   "status": "done",
+   "ru": "Повтор упавших",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def retry_operation_targets"
+    }
+   ]
+  },
+  {
+   "section": "Replay",
+   "requirement": "repeat selected subset",
+   "status": "missing",
+   "ru": "Повтор по выбранной части",
+   "note": "Повтор есть только по упавшим целям, не по выбранным."
+  },
+  {
+   "section": "Replay",
+   "requirement": "duplicate operation",
+   "status": "done",
+   "ru": "Копия операции",
+   "anchors": [
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "async def clone_operation"
+    }
+   ]
+  },
+  {
+   "section": "Replay",
+   "requirement": "apply to another ecosystem",
+   "status": "missing",
+   "ru": "На другую экосистему",
+   "open_pr": [
+    1324
+   ]
+  },
+  {
+   "section": "Replay",
+   "requirement": "scale up",
+   "status": "missing",
+   "ru": "Масштабировать",
+   "note": "Запустить ту же операцию на большем наборе одной кнопкой нельзя."
+  },
+  {
+   "section": "Replay",
+   "requirement": "save as template",
+   "status": "missing",
+   "ru": "Сохранить как шаблон",
+   "open_pr": [
+    1332
+   ]
+  },
+  {
+   "section": "Replay",
+   "requirement": "schedule again",
+   "status": "missing",
+   "ru": "Запланировать снова",
+   "note": "Копия сбрасывает расписание (CLONE_DROP)."
+  },
+  {
+   "section": "Replay",
+   "requirement": "compare with previous run",
+   "status": "missing",
+   "ru": "Сравнить с прошлым прогоном",
+   "note": "Сравнения прогонов нет."
+  }
+ ]
+}
