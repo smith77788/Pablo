@@ -184,6 +184,26 @@ def setup_routes(app: web.Application, pool) -> None:
                 exc, fallback="Не удалось прочитать состояние бэкапов.")
         return _json_resp(data)
 
+    async def admin_processes(request: web.Request) -> web.Response:
+        """Живые процессы платформы (только для админов). Только чтение.
+
+        РАЗРЫВ. Хартбиты писались в `process_heartbeats` с самого начала, а
+        читали их только сторожа внутри кода. Упавший и не поднявшийся мотор
+        владелец замечал по тишине: операции переставали выполняться, а экран
+        оставался прежним.
+        """
+        uid = _get_uid(request)
+        if not uid or not _is_admin(uid):
+            return _err("Раздел только для владельца платформы", 403)
+        from services import replica_guard as _rg
+        try:
+            data = await _rg.processes(pool)
+        except Exception as exc:
+            log.exception("admin_processes uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список процессов.")
+        return _json_resp(data)
+
     async def admin_stats(request: web.Request) -> web.Response:
         """Системная статистика (только для админов)."""
         uid = _get_uid(request)
@@ -960,4 +980,5 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/admin/user/{user_id}/unban", admin_user_unban)
     app.router.add_get("/api/miniapp/admin/audit", admin_audit)
     app.router.add_get("/api/miniapp/admin/backup", admin_backup)
+    app.router.add_get("/api/miniapp/admin/processes", admin_processes)
     app.router.add_get("/api/miniapp/admin/ops/stats", admin_ops_stats)

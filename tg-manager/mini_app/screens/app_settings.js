@@ -838,6 +838,7 @@ async function openAdminStats() {
     html += _admDiscoveryHtml(s.discovery_words);
     html += _admRarestHtml(s.feature_opens);
     html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
+    html += '<div class="sec">⚙️ Моторы платформы</div><div id="admProcs"><div class="spin-wrap"><div class="spin"></div></div></div>';
     html += '<div class="sec">🗄 Копия базы</div><div id="admBackup"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
     // Своим запросом: он читает общую память лимитов (llm_cooldowns) и
@@ -845,6 +846,7 @@ async function openAdminStats() {
     // таблиц — складывать их в один ответ значит задерживать весь экран.
     loadAdminLlmQuota();
     loadAdminBackup();
+    loadAdminProcesses();
   } catch(e) { txt('adm-stats-body', errHtml(errRu(e), retryCall('openAdminStats'))); }
 }
 
@@ -941,6 +943,51 @@ async function loadAdminBackup() {
       + 'поэтому кнопки на экране у него нет.</div>';
   } catch(e) {
     box.innerHTML = errHtml(errRu(e), 'loadAdminBackup()');
+  }
+}
+
+// Моторы платформы: живые процессы по хартбитам.
+//
+// Хартбиты пишутся в process_heartbeats с самого начала, и читали их только
+// сторожа внутри кода. Упавший и не поднявшийся мотор владелец замечал по
+// тишине: операции переставали выполняться, а экран оставался прежним.
+// Имя машины на экран не выносим — хватает pid и хвоста.
+async function loadAdminProcesses() {
+  const box = document.getElementById('admProcs');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/admin/processes');
+    const mins = s => s < 90 ? num(s) + ' с назад'
+      : (s < 5400 ? num(Math.round(s / 60)) + ' мин назад'
+                  : num(Math.round(s / 3600)) + ' ч назад');
+    let h = '<div class="row"><div class="row-ico">'
+      + (d.alive_executors ? '✅' : '⚠️') + '</div><div class="row-body">'
+      + '<div class="row-name">' + (d.alive_executors
+        ? 'Живых процессов: ' + num(d.alive) + ', из них исполнителей: '
+          + num(d.alive_executors)
+        : 'Живых исполнителей нет — операции сейчас никто не выполняет')
+      + '</div><div class="row-val">живым считается тот, кто бился в последние '
+      + num(d.alive_window_s) + ' с</div></div></div>';
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За сутки не бился ни один процесс. Это не '
+        + '«всё хорошо»: либо платформа не запущена, либо хартбиты не пишутся.</div>';
+    }
+    h += (d.rows || []).map(r => '<div class="row"><div class="row-ico">'
+      + (r.alive ? '🟢' : '🔴') + '</div><div class="row-body">'
+      + '<div class="row-name">' + esc(r.worker) + ' · ' + esc(r.role) + '</div>'
+      + '<div class="row-val">' + (r.alive ? 'бился ' : 'молчит, последний раз ')
+      + mins(r.age_s) + '</div></div></div>').join('');
+    if (d.silent) {
+      h += '<div class="lst-more-note">Молчащих процессов за сутки: ' + num(d.silent)
+        + '. Это либо перезапуск, либо упавший мотор — красные строки выше.</div>';
+    }
+    if (d.alive_executors > 1 && !d.multi_allowed) {
+      h += '<div class="lst-more-note">⚠️ Исполнителей больше одного, а '
+        + 'мульти-режим не включён: они будут мешать друг другу лимитами.</div>';
+    }
+    box.innerHTML = h;
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadAdminProcesses()');
   }
 }
 

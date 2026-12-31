@@ -179,6 +179,57 @@ async def active_process_count(pool) -> int:
         return 0
 
 
+def short_worker(worker_id: str) -> str:
+    """Короткое имя процесса для экрана. ЧИСТАЯ.
+
+    Имя процесса — «хост:pid:хвост». Хост в кадр мини-аппа не нужен: это
+    внутреннее имя машины, а админу на экране хватает pid и хвоста, чтобы
+    отличить процессы друг от друга.
+    """
+    parts = [p for p in str(worker_id or "").split(":") if p]
+    if len(parts) >= 3:
+        return ":".join(parts[-2:])
+    return (parts[-1] if parts else "")[:40]
+
+
+async def processes(pool, *, limit: int = 50) -> dict:
+    """Какие процессы платформы живы сейчас. Только чтение.
+
+    РАЗРЫВ. Хартбиты пишутся в `process_heartbeats` с самого начала, и читали
+    их только сторожа внутри кода: мини-апп не показывал НИ ОДНОГО процесса.
+    Когда мотор падал и не поднимался, владелец узнавал об этом по тишине —
+    операции просто переставали выполняться, а экран был прежним.
+    """
+    rows = await pool.fetch(
+        """SELECT worker_id, role, started_at, last_seen,
+                  EXTRACT(EPOCH FROM (now() - last_seen)) AS age_s,
+                  last_seen > now() - make_interval(secs => $1) AS alive
+             FROM process_heartbeats
+            WHERE last_seen > now() - INTERVAL '1 day'
+            ORDER BY last_seen DESC LIMIT $2""",
+        _ALIVE_WINDOW_SEC, int(limit))
+    out = []
+    for r in rows:
+        out.append({
+            "worker": short_worker(r["worker_id"]),
+            "role": r["role"],
+            "started_at": r["started_at"].isoformat() if r["started_at"] else None,
+            "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None,
+            "age_s": int(r["age_s"] or 0),
+            "alive": bool(r["alive"]),
+        })
+    alive = [r for r in out if r["alive"]]
+    return {
+        "rows": out,
+        "alive": len(alive),
+        "alive_executors": len([r for r in alive if r["role"] in EXECUTOR_ROLES]),
+        "silent": len(out) - len(alive),
+        "alive_window_s": _ALIVE_WINDOW_SEC,
+        "multi_allowed": _multi_allowed(),
+        "sharded_executor": sharded_executor(),
+    }
+
+
 async def acquire_executor_lease(pool, worker_id: str, role: str = "all") -> bool:
     """Track this request so orderly release can fence its acknowledgement."""
     window = _local_lease_windows.setdefault(worker_id, _LocalLeaseWindow())
