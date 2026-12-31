@@ -9487,6 +9487,7 @@
    ],
    "api": [
     "/api/miniapp/accounts/dropouts",
+    "/api/miniapp/accounts/trust_trend",
     "/api/miniapp/immunity",
     "/api/miniapp/infra_health",
     "/api/miniapp/infra_health/anomaly",

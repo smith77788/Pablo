@@ -468,6 +468,29 @@ def setup_routes(app: web.Application, pool) -> None:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    async def accounts_trust_trend(request: web.Request) -> web.Response:
+        """У кого падает доверие. Только чтение.
+
+        РАЗРЫВ. История доверия писалась каждые полчаса и чистилась по сроку, а
+        читать её не читал никто: экран показывал только сегодняшнее число.
+        Аккаунт, у которого доверие сползает третью неделю, и аккаунт, который
+        только что поднялся с нуля, выглядели одинаково.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = max(1, min(180, int(request.query.get("days") or 14)))
+        except (TypeError, ValueError):
+            days = 14
+        from services import trust_engine as _te
+        try:
+            return _json_resp(await _te.falling(pool, uid, days=days))
+        except Exception as exc:
+            log.exception("accounts_trust_trend uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать историю доверия.")
+
     async def accounts_dropouts(request: web.Request) -> web.Response:
         """Кто выбыл из флота за период. Только чтение.
 
@@ -3249,6 +3272,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/accounts/export", accounts_export)
     app.router.add_get("/api/miniapp/accounts/tags", accounts_tags)
     app.router.add_get("/api/miniapp/accounts/dropouts", accounts_dropouts)
+    app.router.add_get("/api/miniapp/accounts/trust_trend", accounts_trust_trend)
     app.router.add_get("/api/miniapp/account/{acc_id}", account_detail)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/start", start_warmup)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/pause", pause_warmup)

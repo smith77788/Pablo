@@ -895,6 +895,7 @@ async function openInfraHealth(keep) {
     txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
     loadImmunity();
     loadDropouts();
+    loadTrustTrend();
   }
   try {
     const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
@@ -1109,5 +1110,54 @@ async function loadDropouts(days) {
   } catch(e) {
     // Пустое место читается как «потерь нет» — поэтому говорим о сбое.
     box.innerHTML = errHtml('Журнал выбытия не прочитался: ' + errRu(e), 'loadDropouts()');
+  }
+}
+
+// У кого падает доверие.
+//
+// История доверия писалась каждые полчаса с самого начала и чистилась по
+// сроку — а читать её не читал НИКТО. Экран показывал только сегодняшнее
+// число: аккаунт, у которого доверие сползает третью неделю, и аккаунт,
+// который только что поднялся с нуля, выглядели одинаково, хотя делать с ними
+// надо противоположное.
+async function loadTrustTrend(days) {
+  let box = document.getElementById('ihTrust');
+  if (!box) {
+    const rec = document.getElementById('ihRecovery');
+    if (!rec) return;
+    box = document.createElement('div');
+    box.id = 'ihTrust';
+    box.className = 'lst';
+    rec.parentNode.insertBefore(box, rec);
+  }
+  if (days) window._IHT_DAYS = Number(days) || 14;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/accounts/trust_trend?days=' + (window._IHT_DAYS || 14));
+    const seg = UI.segmented([{value:'7',label:'7 дней'},{value:'14',label:'14 дней'},
+      {value:'30',label:'30 дней'}], String(d.days || 14), 'loadTrustTrend');
+    let h = '<div class="sec">📉 У кого падает доверие</div>' + seg;
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За ' + num(d.days) + ' дн. падений доверия '
+        + 'больше ' + num(d.min_drop) + '% нет. ' + esc(d.note || '') + '</div>';
+      box.innerHTML = h;
+      return;
+    }
+    h += (d.rows || []).map(r => {
+      const go = r.gone ? '' : 'openAccount(' + Number(r.account_id) + ')';
+      return '<div class="row"' + (go ? ' onclick="' + go + '" role="button" tabindex="0" style="cursor:pointer"' : '')
+        + '><div class="row-ico" style="background:var(--bg-orange-16)">📉</div>'
+        + '<div class="row-body"><div class="row-name">' + esc(r.label)
+        + (r.gone ? ' · карточки уже нет' : '') + '</div>'
+        + '<div class="row-val">' + esc(r.words) + ' · замеров ' + num(r.points)
+        + '</div></div>'
+        + '<div class="row-right" style="color:var(--red)">−' + num(r.drop) + '%</div>'
+        + '</div>';
+    }).join('');
+    h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    box.innerHTML = h;
+  } catch(e) {
+    // Пустое место читалось бы как «доверие у всех ровное».
+    box.innerHTML = errHtml('История доверия не прочиталась: ' + errRu(e), 'loadTrustTrend()');
   }
 }

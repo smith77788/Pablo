@@ -119,6 +119,7 @@ GET /api/miniapp/accounts/keep_online
 GET /api/miniapp/accounts/revive/preview
 GET /api/miniapp/accounts/survival
 GET /api/miniapp/accounts/tags
+GET /api/miniapp/accounts/trust_trend
 GET /api/miniapp/ad_intel
 GET /api/miniapp/ad_intel/ads
 GET /api/miniapp/ad_intel/advertiser/{username}
@@ -783,6 +784,7 @@ HEAD /api/miniapp/accounts/keep_online
 HEAD /api/miniapp/accounts/revive/preview
 HEAD /api/miniapp/accounts/survival
 HEAD /api/miniapp/accounts/tags
+HEAD /api/miniapp/accounts/trust_trend
 HEAD /api/miniapp/ad_intel
 HEAD /api/miniapp/ad_intel/ads
 HEAD /api/miniapp/ad_intel/advertiser/{username}
