@@ -583,6 +583,9 @@ async def _exec_check_channel_rankings(
             _checked, op_id, log_ctx=f"[progress op={op_id}]")
     _rows = [ranking_journal_row(op_id, i, d)
              for i, d in enumerate(res.get("details") or [], 1)]
+    # Замер — снимок на один момент: повтор операции стирает прошлую выдачу и
+    # пишет свежую, иначе строки двух прогонов смешались бы.
+    await _w._safe_execute(pool, "DELETE FROM operation_log WHERE op_id=$1", op_id)
     if _rows:
         await _w._journal_writemany(
             pool,
