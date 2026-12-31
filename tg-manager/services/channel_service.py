@@ -23,7 +23,7 @@ async def get_channel_stats(
 
     Поля результата:
         members       — последнее известное кол-во участников (int | None)
-        posts_published — кол-во публикаций через нас (int)
+        posts_published — записи успешных публикаций в журнале (int | None)
         joined_at     — дата добавления канала в систему (datetime | None)
         title         — название канала (str | None)
         username      — @username канала (str | None)
@@ -45,21 +45,26 @@ async def get_channel_stats(
         username = row["username"]
         joined_at = row["added_at"]
 
-    # Кол-во публикаций: из operation_log шагов со статусом ok
-    # (target содержит channel_id как строку)
-    posts_published: int = 0
+    # Только типы, для которых успешная строка журнала относится к публикации
+    # и target содержит точный Telegram channel_id; это не счётчик всех постов.
+    posts_published: Optional[int] = None
+    if not row:
+        return {"members": None, "posts_published": None, "joined_at": None,
+                "title": None, "username": None}
     try:
         count_row = await pool.fetchrow(
             "SELECT COUNT(*) AS cnt FROM operation_log ol "
             "JOIN operation_queue oq ON oq.id = ol.op_id "
-            "WHERE oq.owner_id=$1 AND ol.target=$2 AND ol.status='ok'",
+            "WHERE oq.owner_id=$1 AND ol.target=$2 AND ol.status='ok' "
+            "AND oq.op_type IN ('mass_publish', 'quick_post', 'bulk_post_chans')",
             owner_id,
             str(channel_id),
         )
-        if count_row:
-            posts_published = int(count_row["cnt"] or 0)
-    except Exception as e:
-        log.warning("get_channel_stats: не удалось получить posts_published: %s", e)
+        count = count_row["cnt"] if count_row else None
+        if type(count) is int and count >= 0:
+            posts_published = count
+    except Exception:
+        log.warning("get_channel_stats: publication journal unavailable")
 
     return {
         "members": None,  # берётся из Telethon при необходимости

@@ -455,7 +455,7 @@ function buildChDetail(d) {
         <div class="row-body"><div class="row-name">Участников</div><div class="row-val">${num(c.member_count||0)}</div></div>
       </div>
       <div class="row"><div class="row-ico" style="background:var(--bg-purple-16)">📝</div>
-        <div class="row-body"><div class="row-name">Публикаций через нас</div><div class="row-val">${num(d.posts_published||0)}</div></div>
+        <div class="row-body"><div class="row-name">Успешных записей о публикациях</div><div class="row-val">${Number.isSafeInteger(d.posts_published)&&d.posts_published>=0?num(d.posts_published):'Недоступно'}</div></div>
       </div>
       ${c.username?`<div class="row">
         <div class="row-ico" style="background:var(--bg-green-16)">🔗</div>
