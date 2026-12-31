@@ -120,7 +120,7 @@
   "screens/ranking_history.js": 5894,
   "screens/resource_actions.js": 6400,
   "screens/resource_activity.js": 4172,
-  "screens/resource_farm.js": 11800,
+  "screens/resource_farm.js": 12568,
   "screens/resource_feed.js": 3823,
   "screens/resource_lab.js": 7924,
   "screens/resource_passport.js": 6367,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1342208
+ "total": 1342976
 }

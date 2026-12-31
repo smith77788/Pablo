@@ -974,3 +974,109 @@ def bot_username_candidates(title: str, rng: random.Random | None = None, *, com
         stem = "b" + stem
     suffix = "bot" if compact else "_bot"
     return [f"{stem}{rng.randint(100, 99999)}{suffix}" for _ in range(4)]
+
+
+# ── Как идёт отлёжка ─────────────────────────────────────────────────────────
+#
+# РАЗРЫВ, который это закрывает: ферма наполняет ресурсы по расписанию, и
+# каждый слот пишется в `farm_post_log` с исходом (ok=TRUE — пост ушёл,
+# ok=FALSE с причиной — не ушёл, NULL — слот занят и ещё не решён). Этого
+# журнала не читал ни один маршрут мини-аппа: экран показывал, что ресурсы
+# «отлёживаются», а постов в них могло не быть вовсе. Пустой канал Telegram
+# считает свежим, то есть вся отлёжка в этом случае впустую.
+
+#: Коды отказов постинга фермы — словами владельца.
+POST_ERROR_RU = {
+    "flood": "Telegram попросил подождать",
+    "forbidden": "аккаунту запрещено писать в этот ресурс",
+    "no_text": "нечего публиковать — нет текста",
+    "no_account": "ресурсу не назначен аккаунт",
+    "session": "сессия аккаунта не открылась",
+}
+
+
+def post_error_words(error: str) -> str:
+    """Причина отказа по-русски; незнакомую показываем как есть, не пряча."""
+    raw = (error or "").strip()
+    if not raw:
+        return "причина не записана"
+    low = raw.lower()
+    for key, words in POST_ERROR_RU.items():
+        if key in low:
+            return words
+    return raw[:160]
+
+
+def posting_words(d: dict) -> str:
+    """Одна строка о том, как идёт наполнение ресурсов."""
+    posted = int(d.get("posted") or 0)
+    failed = int(d.get("failed") or 0)
+    waiting = int(d.get("waiting") or 0)
+    if not (posted or failed or waiting):
+        return ("за это окно ферма не публиковала ничего — ресурсы просто "
+                "лежат, а Telegram считает пустой ресурс свежим")
+    bits = [f"ушло постов {posted}"]
+    if failed:
+        bits.append(f"не ушло {failed}")
+    if waiting:
+        bits.append(f"занятых слотов без исхода {waiting}")
+    if d.get("silent_resources"):
+        bits.append(f"ресурсов без единого поста {int(d['silent_resources'])}")
+    return "; ".join(bits)
+
+
+async def posting_health(pool, owner_id: int, *, days: int = 7,
+                         limit: int = 20) -> dict:
+    """Исходы наполнения ресурсов фермы за окно владельца."""
+    days = max(1, min(int(days or 7), 365))
+    limit = max(1, min(int(limit or 20), 100))
+    row = await pool.fetchrow(
+        "SELECT count(*) FILTER (WHERE ok IS TRUE)  AS posted, "
+        "       count(*) FILTER (WHERE ok IS FALSE) AS failed, "
+        "       count(*) FILTER (WHERE ok IS NULL)  AS waiting, "
+        "       max(posted_at) AS last_post "
+        "  FROM farm_post_log WHERE owner_id=$1 "
+        "   AND created_at > now() - make_interval(days => $2)",
+        int(owner_id), days)
+    # Ресурсы в отлёжке, в которых не было НИ ОДНОГО поста: именно они
+    # выглядят выдержанными, не будучи ими.
+    silent = int(await pool.fetchval(
+        "SELECT count(*) FROM farm_resources r WHERE r.owner_id=$1 "
+        # Ровно те статусы, в которых ресурс ещё наш и его ведут
+        # (TENDED_STATUSES): «отлёживается», «срок выдержан», «в заказе».
+        "AND r.status = ANY($2::text[]) "
+        "AND NOT EXISTS (SELECT 1 FROM farm_post_log l "
+        "                 WHERE l.resource_id=r.id AND l.ok IS TRUE)",
+        int(owner_id), list(TENDED_STATUSES)) or 0)
+    fails = await pool.fetch(
+        "SELECT l.id, l.resource_id, l.slot_at, l.error, r.title, r.kind "
+        "  FROM farm_post_log l LEFT JOIN farm_resources r ON r.id = l.resource_id "
+        " WHERE l.owner_id=$1 AND l.ok IS FALSE "
+        "   AND l.created_at > now() - make_interval(days => $2) "
+        " ORDER BY l.slot_at DESC LIMIT $3",
+        int(owner_id), days, limit)
+    failed_total = int(await pool.fetchval(
+        "SELECT count(*) FROM farm_post_log WHERE owner_id=$1 AND ok IS FALSE "
+        "AND created_at > now() - make_interval(days => $2)",
+        int(owner_id), days) or 0)
+    out = {
+        "days": days,
+        "posted": int(row["posted"] or 0) if row else 0,
+        "failed": int(row["failed"] or 0) if row else 0,
+        "waiting": int(row["waiting"] or 0) if row else 0,
+        "last_post": (row["last_post"].isoformat()
+                      if row and row["last_post"] else None),
+        "silent_resources": silent,
+        "failures": [{
+            "id": int(f["id"]), "resource_id": int(f["resource_id"]),
+            "title": f["title"] or f"#{int(f['resource_id'])}",
+            "kind": f["kind"] or "",
+            "slot_at": f["slot_at"].isoformat() if f["slot_at"] else None,
+            "words": post_error_words(f["error"]),
+        } for f in (fails or [])],
+        "failed_total": failed_total,
+        "note": ("Отлёжка считается по ВОЗРАСТУ ресурса, а наполнение идёт "
+                 "отдельно: ресурс может быть «готов» и при этом пустым."),
+    }
+    out["words"] = posting_words(out)
+    return out

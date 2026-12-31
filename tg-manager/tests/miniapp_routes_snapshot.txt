@@ -355,6 +355,7 @@ GET /api/miniapp/farm/jobs
 GET /api/miniapp/farm/meta
 GET /api/miniapp/farm/orders
 GET /api/miniapp/farm/orders/{oid}
+GET /api/miniapp/farm/posting
 GET /api/miniapp/farm/profiles
 GET /api/miniapp/farm/profiles/{pid}
 GET /api/miniapp/farm/resources
@@ -1024,6 +1025,7 @@ HEAD /api/miniapp/farm/jobs
 HEAD /api/miniapp/farm/meta
 HEAD /api/miniapp/farm/orders
 HEAD /api/miniapp/farm/orders/{oid}
+HEAD /api/miniapp/farm/posting
 HEAD /api/miniapp/farm/profiles
 HEAD /api/miniapp/farm/profiles/{pid}
 HEAD /api/miniapp/farm/resources

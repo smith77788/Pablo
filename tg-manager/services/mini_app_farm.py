@@ -19,6 +19,7 @@ from services.resource_lifecycle.store import LifecycleError
 
 
 def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import _err, _get_uid, _json_resp, bad_body_response, log
 
     async def _body(request):
@@ -85,6 +86,30 @@ def setup_routes(app: web.Application, pool) -> None:
             "acc_id": _int(q.get("acc")), "q": q.get("q", "")[:64],
             "sort": q.get("sort", "created_desc"),
         }
+
+    async def farm_posting(request: web.Request) -> web.Response:
+        """Как идёт наполнение ресурсов: GET /api/miniapp/farm/posting?days=.
+
+        Журнал `farm_post_log` не читал ни один маршрут: экран показывал, что
+        ресурсы отлёживаются, а постов в них могло не быть вовсе — и тогда вся
+        отлёжка впустую, Telegram считает пустой ресурс свежим.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = int(request.query.get("days") or 7)
+        except (TypeError, ValueError):
+            return _err("Неверное число дней", 400)
+        if not 1 <= days <= 365:
+            return _err("Окно — от 1 до 365 дней", 400)
+        try:
+            data = await rf.posting_health(pool, uid, days=days)
+        except Exception as exc:
+            log.exception("farm_posting uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать журнал наполнения.")
+        return _json_resp({"ok": True, **data})
 
     async def farm_resources(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -301,6 +326,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/farm/meta", farm_meta)
     app.router.add_get("/api/miniapp/farm/summary", farm_summary)
     app.router.add_get("/api/miniapp/farm/resources", farm_resources)
+    app.router.add_get("/api/miniapp/farm/posting", farm_posting)
     app.router.add_get("/api/miniapp/farm/catalogue", farm_catalogue_list)
     app.router.add_put("/api/miniapp/farm/catalogue", farm_catalogue_set)
     app.router.add_get("/api/miniapp/farm/export", farm_export)
