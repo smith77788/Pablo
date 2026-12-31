@@ -1,4 +1,4 @@
-"""Telegram-native preview, https://core.telegram.org/api/ai (no sending or LLM fallback)."""
+"""Telegram AI metadata only for private dialogs, with no draft egress or fallback."""
 from __future__ import annotations
 
 import asyncio
@@ -55,38 +55,32 @@ async def preview(pool, owner_id: int, body: dict) -> dict:
     language = body.get('language', '')
     if action == 'translate' and (not isinstance(language, str) or not re.fullmatch(r'[a-z]{2,3}(?:-[A-Za-z]{2,4})?', language)):
         raise ComposeError('Укажите код языка перевода, например ru или en')
-    Compose, GetTones, Text, DefaultTone, IdTone = _sdk()
+    # A private conversation draft is arbitrary/mixed data. Clicking the
+    # native Telegram AI button selects a destination, not consent to export
+    # client PII or credentials. No trusted public-only provenance is available
+    # here; do not try an external model or even acquire a Telegram AI session.
+    if action != 'tones':
+        raise ComposeError('Передача черновиков личных диалогов внешнему ИИ запрещена.', 403)
+    _, GetTones, _, DefaultTone, IdTone = _sdk()
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
             async with owner_guard._verified_client(pool, owner_id) as (client, _, __):
                 if client is None:
                     raise ComposeError('Подключите свой личный Telegram-аккаунт в разделе «Аккаунты». Бизнес-подключения бота для Telegram ИИ недостаточно.', 409)
-                tone = None
-                if action in ('tones', 'tone'):
-                    result = await client(GetTones(hash=0))
-                    tones = []
-                    for item in getattr(result, 'tones', []):
-                        if isinstance(getattr(item, 'tone', None), str):
-                            key, value = 'default:' + item.tone, DefaultTone(tone=item.tone)
-                        elif isinstance(getattr(item, 'id', None), int) and isinstance(getattr(item, 'access_hash', None), int):
-                            key, value = 'id:' + str(item.id), IdTone(id=item.id, access_hash=item.access_hash)
-                        else:
-                            continue
-                        tones.append({'key': key, 'title': str(item.title)})
-                        if key == body.get('tone'):
-                            tone = value
-                    if action == 'tones':
-                        return {'tones': tones, 'provider': 'telegram', 'preview_only': True}
-                    if tone is None:
-                        raise ComposeError('Этот тон сейчас недоступен. Обновите список тонов Telegram.')
-                result = await client(Compose(text=Text(text=text, entities=[]),
-                    proofread=True if action == 'proofread' else None,
-                    emojify=True if action == 'emojify' else None,
-                    translate_to_lang=language if action == 'translate' else None, tone=tone))
-                output = getattr(getattr(result, 'result_text', None), 'text', None)
-                if not isinstance(output, str) or not output.strip():
-                    raise ComposeError('Telegram не вернул текст предпросмотра.', 502)
-                return {'text': output, 'provider': 'telegram', 'preview_only': True}
+                # Metadata only: never pass the supplied draft to Telegram.
+                result = await client(GetTones(hash=0))
+                tones = []
+                for item in getattr(result, 'tones', []):
+                    if isinstance(getattr(item, 'tone', None), str):
+                        key = 'default:' + item.tone
+                        DefaultTone(tone=item.tone)
+                    elif isinstance(getattr(item, 'id', None), int) and isinstance(getattr(item, 'access_hash', None), int):
+                        key = 'id:' + str(item.id)
+                        IdTone(id=item.id, access_hash=item.access_hash)
+                    else:
+                        continue
+                    tones.append({'key': key, 'title': str(item.title)})
+                return {'tones': tones, 'provider': 'telegram', 'preview_only': True}
     except ComposeError:
         raise
     except owner_guard.OwnerTelegramError as exc:
