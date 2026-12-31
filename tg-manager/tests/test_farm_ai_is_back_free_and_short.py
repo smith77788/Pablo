@@ -121,3 +121,36 @@ def test_the_farm_publishes_the_short_ai_post(monkeypatch):
     text, src = _run(ops._make_text(P(), 1, {"id": 1, "title": "Кофейня"},
                                     {"ai_share": 100}, random.Random(1)))
     assert src == "ai" and len(text) <= 50 and text.startswith("Утро")
+
+
+def test_farm_requests_are_spread_over_the_day(monkeypatch):
+    """Владелец 29.12.2026: «Растянуть». Сотня запросов за минуты ставила
+    бесплатные модели на паузу: из 155 постов текст ИИ получали 6."""
+    monkeypatch.delenv("LLM_FARM_MIN_GAP_S", raising=False)
+    for name in ("GROQ", "GEMINI", "OPENROUTER"):
+        monkeypatch.delenv(f"LLM_BG_FARM_DAILY_{name}", raising=False)
+    gap = llm_share.farm_gap_seconds(["groq", "gemini", "openrouter", "openai"])
+    assert gap == 86400 / (50 + 30 + 5), "доля фермы делится на сутки; платные не в счёт"
+    assert llm_share.farm_gap_seconds([]) == 0.0
+    monkeypatch.setenv("LLM_FARM_MIN_GAP_S", "5")
+    assert llm_share.farm_gap_seconds(["groq"]) == 5.0
+    monkeypatch.delenv("LLM_FARM_MIN_GAP_S")
+    llm_share._FARM_PACE["next"] = 0.0
+    assert llm_share.farm_pace_refusal(["groq"], now=1000.0) is None
+    assert llm_share.farm_pace_refusal(["groq"], now=1001.0) == llm_share.REFUSED_FARM_PACE
+    assert llm_share.farm_pace_refusal(["groq"], now=1000.0 + 86400 / 50) is None
+
+
+def test_an_early_farm_request_waits_without_calling_anyone(monkeypatch):
+    pool, calls = _setup(monkeypatch)
+    monkeypatch.delenv("LLM_FARM_MIN_GAP_S", raising=False)
+    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
+    assert _run(ai_gateway.complete("p", system="s", share=llm_share.FARM))
+    second = _run(ai_gateway.chat([{"role": "user", "content": "p"}],
+                                  task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
+    assert calls == ["g1"], "второй запрос фермы ждёт своего шага и наружу не идёт"
+    assert not second.ok and second.rationed
+    assert pool.used["groq:bg:farm"] == 1
+    # CRM и клиенты шагом фермы не держатся.
+    assert _run(ai_gateway.complete("p", system="s"))
+    assert calls == ["g1", "g1"]

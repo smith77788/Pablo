@@ -126,7 +126,12 @@ def test_active_filter_is_server_side(fn):
 def test_every_picker_has_search(anchor):
     """Без поиска аккаунт за пределами показанных недостижим ничем."""
     src = miniapp_source()
-    assert f"accPickerSearchBox('{anchor}'" in src, f"у пикера {anchor} нет поиска"
+    # accPickerScoped — тот же поиск плюс выбор экосистемы над списком
+    # (screens/account_picker.js); сам поиск он ставит через accPickerSearchBox.
+    assert (f"accPickerSearchBox('{anchor}'" in src
+            or f"accPickerScoped('{anchor}'" in src), f"у пикера {anchor} нет поиска"
+    assert "accPickerSearchBox(anchorId, reload)" in _body("accPickerScoped"), (
+        "accPickerScoped обязан ставить тот же серверный поиск")
 
 
 def test_helper_asks_for_the_server_maximum_and_reads_the_page():

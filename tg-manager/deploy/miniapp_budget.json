@@ -15,7 +15,7 @@
   "screens/app_accounts.js": 24324,
   "screens/app_bot_people.js": 15501,
   "screens/app_bot_tools.js": 25624,
-  "screens/app_campaigns.js": 24576,
+  "screens/app_campaigns.js": 24604,
   "screens/app_channels.js": 14592,
   "screens/app_complaints_audience.js": 23642,
   "screens/app_contact_groups.js": 20099,
@@ -25,8 +25,8 @@
   "screens/app_links_proxies.js": 26558,
   "screens/app_mesh_intel.js": 22622,
   "screens/app_operations.js": 21800,
-  "screens/app_presence.js": 22413,
-  "screens/app_settings.js": 21133,
+  "screens/app_presence.js": 21680,
+  "screens/app_settings.js": 21132,
   "screens/app_shell.js": 19200,
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
@@ -85,7 +85,7 @@
   "screens/instagram_sync.js": 3565,
   "screens/instagram_tools.js": 5571,
   "screens/integrations.js": 10408,
-  "screens/invite.js": 16852,
+  "screens/invite.js": 16757,
   "screens/lead_desk.js": 3776,
   "screens/leads.js": 4617,
   "screens/live_dictation.js": 4239,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1309915
+ "total": 1311168
 }

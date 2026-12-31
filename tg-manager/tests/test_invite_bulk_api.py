@@ -257,3 +257,50 @@ def test_endpoint_passes_the_flag_through():
     seg = api_function("mass_inviter_submit")
     assert 'body.get("bulk_api") is not None' in seg
     assert 'params["bulk_api"]' in seg
+
+
+# ── Явный батч владельца обходит АВТО-предохранитель (жалоба 16.12.2026) ──────
+# «Указал размер батча, а приглашает по одному»: авто-предохранитель пакета
+# (откат после серии флудов) молча отменял пакетный путь. Явный выбор владельца
+# важнее авто (принцип уже закреплён для размера батча в op_worker) — поэтому
+# заданный батч обходит АВТО-предохранитель, но НЕ kill-выключатель и не обычный
+# чат, и живые флуды всё так же тормозят.
+
+def test_open_breaker_downgrades_to_one_by_one(monkeypatch):
+    from services import mass_rollout
+    monkeypatch.setattr(mass_rollout, "bulk_breaker_open", lambda: True)
+    c = _Client()
+    _patch_engine(monkeypatch, c)
+    res = _run(mie.invite_batch("s", {"id": 1}, "@grp", ["@a", "@b", "@c"], 1.0, bulk=True))
+    assert not res.get("bulk") and c.invite_calls == 3, (
+        f"при открытом предохранителе без обхода — поштучно: {res}, {c.invite_calls}")
+
+
+def test_explicit_batch_bypasses_open_breaker(monkeypatch):
+    from services import mass_rollout
+    monkeypatch.setattr(mass_rollout, "bulk_breaker_open", lambda: True)
+    c = _Client()
+    _patch_engine(monkeypatch, c)
+    res = _run(mie.invite_batch("s", {"id": 1}, "@grp", ["@a", "@b", "@c"], 1.0,
+                                bulk=True, bulk_breaker_bypass=True))
+    assert res.get("bulk") is True and c.invite_calls == 1, (
+        f"явный батч должен обойти авто-предохранитель и уйти одним запросом: "
+        f"{res}, вызовов {c.invite_calls}")
+
+
+def test_bypass_does_not_resurrect_killed_bulk(monkeypatch):
+    # kill-выключатель применяется в op_worker (bulk=False сюда). Обход НЕ должен
+    # воскрешать явно выключенный пакет: bulk=False остаётся поштучным.
+    from services import mass_rollout
+    monkeypatch.setattr(mass_rollout, "bulk_breaker_open", lambda: True)
+    c = _Client()
+    _patch_engine(monkeypatch, c)
+    res = _run(mie.invite_batch("s", {"id": 1}, "@grp", ["@a", "@b", "@c"], 1.0,
+                                bulk=False, bulk_breaker_bypass=True))
+    assert not res.get("bulk") and c.invite_calls == 3
+
+
+def test_executor_passes_explicit_batch_as_breaker_bypass():
+    src = worker_source()
+    assert "_bulk_breaker_bypass = bool(_batch_explicit and _bulk_api)" in src
+    assert "bulk_breaker_bypass=_bulk_breaker_bypass" in src
