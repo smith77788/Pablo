@@ -214,16 +214,21 @@ def test_shared_link_shows_the_checkup_and_credits_the_sharer(pool, monkeypatch)
     async def answer(text, **kw):
         out.append(text)
 
-    async def clear():
-        return None
-
+    # Настоящий FSMContext в памяти: обработчик ставит шаг, отметку срока
+    # шага (bot/utils/fresh_step) и читает её; самодельная заглушка каждый
+    # раз отставала от нового метода.
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+    state = FSMContext(storage=MemoryStorage(),
+                       key=StorageKey(bot_id=1, chat_id=FRIEND, user_id=FRIEND))
     msg = SimpleNamespace(from_user=SimpleNamespace(id=FRIEND, username="friend", first_name="Друг"),
                           answer=answer, bot=_Bot())
     for _ in range(2):
         _run(door.open_shared(msg, SimpleNamespace(args="ck_" + c["token"]),
-                              SimpleNamespace(clear=clear), pool))
+                              state, pool))
     assert "Разбор канала «Мебель»" in out[0] and "@имя" in out[1]
     assert _run(pool.fetchval("SELECT count(*) FROM platform_referrals WHERE referrer_id=$1 AND referred_id=$2",
                               USER, FRIEND)) == 1
-    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), SimpleNamespace(clear=clear), pool))
+    _run(door.open_shared(msg, SimpleNamespace(args="ck_nope"), state, pool))
     assert "уже удалён" in out[-1]

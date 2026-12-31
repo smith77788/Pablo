@@ -1,10 +1,13 @@
-"""Telegram-native preview, https://core.telegram.org/api/ai (no sending or LLM fallback)."""
+"""Telegram AI metadata only for private dialogs, with no draft egress or fallback."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 from services import owner_telegram_guard as owner_guard
+
+log = logging.getLogger(__name__)
 
 MAX_TEXT = 4096
 TIMEOUT_SECONDS = 30
@@ -52,38 +55,32 @@ async def preview(pool, owner_id: int, body: dict) -> dict:
     language = body.get('language', '')
     if action == 'translate' and (not isinstance(language, str) or not re.fullmatch(r'[a-z]{2,3}(?:-[A-Za-z]{2,4})?', language)):
         raise ComposeError('Укажите код языка перевода, например ru или en')
-    Compose, GetTones, Text, DefaultTone, IdTone = _sdk()
+    # A private conversation draft is arbitrary/mixed data. Clicking the
+    # native Telegram AI button selects a destination, not consent to export
+    # client PII or credentials. No trusted public-only provenance is available
+    # here; do not try an external model or even acquire a Telegram AI session.
+    if action != 'tones':
+        raise ComposeError('Передача черновиков личных диалогов внешнему ИИ запрещена.', 403)
+    _, GetTones, _, DefaultTone, IdTone = _sdk()
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
             async with owner_guard._verified_client(pool, owner_id) as (client, _, __):
                 if client is None:
                     raise ComposeError('Подключите свой личный Telegram-аккаунт в разделе «Аккаунты». Бизнес-подключения бота для Telegram ИИ недостаточно.', 409)
-                tone = None
-                if action in ('tones', 'tone'):
-                    result = await client(GetTones(hash=0))
-                    tones = []
-                    for item in getattr(result, 'tones', []):
-                        if isinstance(getattr(item, 'tone', None), str):
-                            key, value = 'default:' + item.tone, DefaultTone(tone=item.tone)
-                        elif isinstance(getattr(item, 'id', None), int) and isinstance(getattr(item, 'access_hash', None), int):
-                            key, value = 'id:' + str(item.id), IdTone(id=item.id, access_hash=item.access_hash)
-                        else:
-                            continue
-                        tones.append({'key': key, 'title': str(item.title)})
-                        if key == body.get('tone'):
-                            tone = value
-                    if action == 'tones':
-                        return {'tones': tones, 'provider': 'telegram', 'preview_only': True}
-                    if tone is None:
-                        raise ComposeError('Этот тон сейчас недоступен. Обновите список тонов Telegram.')
-                result = await client(Compose(text=Text(text=text, entities=[]),
-                    proofread=True if action == 'proofread' else None,
-                    emojify=True if action == 'emojify' else None,
-                    translate_to_lang=language if action == 'translate' else None, tone=tone))
-                output = getattr(getattr(result, 'result_text', None), 'text', None)
-                if not isinstance(output, str) or not output.strip():
-                    raise ComposeError('Telegram не вернул текст предпросмотра.', 502)
-                return {'text': output, 'provider': 'telegram', 'preview_only': True}
+                # Metadata only: never pass the supplied draft to Telegram.
+                result = await client(GetTones(hash=0))
+                tones = []
+                for item in getattr(result, 'tones', []):
+                    if isinstance(getattr(item, 'tone', None), str):
+                        key = 'default:' + item.tone
+                        DefaultTone(tone=item.tone)
+                    elif isinstance(getattr(item, 'id', None), int) and isinstance(getattr(item, 'access_hash', None), int):
+                        key = 'id:' + str(item.id)
+                        IdTone(id=item.id, access_hash=item.access_hash)
+                    else:
+                        continue
+                    tones.append({'key': key, 'title': str(item.title)})
+                return {'tones': tones, 'provider': 'telegram', 'preview_only': True}
     except ComposeError:
         raise
     except owner_guard.OwnerTelegramError as exc:
@@ -103,6 +100,60 @@ async def preview(pool, owner_id: int, body: dict) -> dict:
         raise ComposeError('Telegram ИИ сейчас недоступен. Проверьте подключение и попробуйте позже.', 503) from None
 
 
+async def _known_peer(pool, owner_id: int, peer: int, *, vault: bool) -> bool:
+    """Owner-bound existence only. Never load or decrypt a conversation body.
+
+    The direct Vault route historically admits archived rows (even deleted).
+    Unified Inbox requires a non-deleted Vault message, as get_thread does.
+    Bot history must contain a role-bearing turn; an empty/malformed/non-array
+    history is not itself a message. Relay ownership follows the managed bot.
+    A positively verified source is enough; any otherwise inconclusive read
+    must not turn into a false 404 or an external request.
+    """
+    vault_read = """SELECT EXISTS (
+        SELECT 1 FROM vault_messages WHERE owner_id=$1 AND chat_id=$2)"""
+    inbox_reads = (
+        """SELECT EXISTS (
+            SELECT 1 FROM inbox_messages WHERE owner_id=$1 AND peer_user_id=$2)""",
+        """SELECT EXISTS (
+            SELECT 1 FROM vault_messages
+            WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted)""",
+        """SELECT EXISTS (
+            SELECT 1 FROM bot_sales_dialogs d
+            WHERE d.owner_id=$1 AND d.customer_chat_id=$2
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(d.history)='array'
+                         THEN d.history ELSE '[]'::jsonb END
+                ) AS turns(turn)
+                WHERE jsonb_typeof(turn)='object'
+                  AND turn->>'role' IN ('user','assistant')
+              ))""",
+        """SELECT EXISTS (
+            SELECT 1 FROM relay_messages m
+            JOIN relay_sessions s ON s.id=m.session_id
+            JOIN managed_bots b ON b.bot_id=s.bot_id
+            WHERE b.added_by=$1 AND s.user_id=$2)""",
+    )
+    unavailable = False
+    for query in (vault_read,) if vault else inbox_reads:
+        try:
+            exists = await pool.fetchval(query, owner_id, peer)
+        except Exception:
+            # A failed source cannot supply negative proof. Do not log raw
+            # driver text: it may contain private values.
+            unavailable = True
+            continue
+        if type(exists) is not bool:
+            unavailable = True
+            continue
+        if exists:
+            return True
+    if unavailable:
+        raise ComposeError('Не удалось проверить доступ к диалогу. Попробуйте позже.', 503)
+    return False
+
+
 async def handle(request, pool, *, vault: bool):
     from services.mini_app_api import _err, _get_uid, _json_resp
     uid = _get_uid(request)
@@ -119,11 +170,11 @@ async def handle(request, pool, *, vault: bool):
             raise TypeError
     except (ValueError, TypeError, KeyError):
         return _err('Неверный запрос', 400)
-    if vault:
-        known = await pool.fetchval('SELECT 1 FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 LIMIT 1', uid, peer)
-    else:
-        from services import unified_inbox
-        known = (await unified_inbox.get_thread(pool, uid, peer, limit=1)).get('messages')
+    try:
+        known = await _known_peer(pool, uid, peer, vault=vault)
+    except ComposeError as exc:
+        log.warning('telegram_ai_compose: dialogue scope unavailable')
+        return _err(str(exc), exc.status)
     if not known:
         return _err('Диалог не найден в вашей переписке', 404)
     try:

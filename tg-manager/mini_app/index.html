@@ -14743,7 +14743,7 @@ async function openOpDetail(opId) {
     // показывал бы снова все.
     const _sameOp = String(OPLOG_ID) === String(o.id);
     OPLOG_ID = o.id; OPLOG_OP = o;
-    if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
+    if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_OUTC = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_OUT = []; OPLOG_LOADING = false;
     const geoCounters = _opGeoCountersAllowed(o);
     // Экран по ТЗ владельца (screens/op_detail_kit.js): шапка, «что
@@ -14954,7 +14954,7 @@ async function openOpDetail(opId) {
           if (typeof opDetTab === 'function') opDetTab('targets');
           if (key === null) { focus(); return; }
           clearTimeout(OPLOG_T);
-          OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = '';
+          OPLOG_Q = OPLOG_OUTC = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = '';
           const search = document.getElementById('oplogSearch');
           if (search) search.value = '';
           const pending = filterOpLog(key);
@@ -14986,14 +14986,7 @@ const OPLOG_PAGE = 200;
 const OPLOG_READ_INITIAL = new WeakMap();
 let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {}, OPLOG_OUT = [], OPLOG_OP = null,
     OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null,
-    OPLOG_ACC = 0, OPLOG_ACC_NAME = '', OPLOG_REV = 0;
-function _opLogQuery(offset) {
-  let u = '/api/miniapp/operation/' + OPLOG_ID + '/log?limit=' + OPLOG_PAGE + '&offset=' + offset;
-  if (OPLOG_FILTER) u += '&status=' + encodeURIComponent(OPLOG_FILTER);
-  if (OPLOG_Q) u += '&q=' + encodeURIComponent(OPLOG_Q);
-  if (OPLOG_ACC) u += '&acc=' + OPLOG_ACC;
-  return u;
-}
+    OPLOG_ACC = 0, OPLOG_ACC_NAME = '', OPLOG_REV = 0, OPLOG_OUTC = '';
 // У операции на две тысячи целей вопрос «а @ivan-то позвали?» решался только
 // прокруткой. Поиск идёт по цели И по сообщению: причина отказа («Privacy
 // restricted») — второй способ найти нужные строки. Счётчики и срезы сервер
@@ -19285,7 +19278,7 @@ async function openAudienceDna() {
       const er = r.avg_engagement_rate ? r.avg_engagement_rate.toFixed(1).replace('.',',')+'%' : '—';
       const risk = r.churn_risk_pct||0;
       const riskE = risk>40?'🔴':risk>20?'🟡':'🟢';
-      const peaks = (r.peak_hours||[]).slice(0,3).map(h=>h+':00').join(', ')||'—';
+      const peaks = (r.peak_local||[]).slice(0,3).join(', ')||'—';
       const topics = (r.top_topics||[]).slice(0,3).join(', ')||'—';
       const types = (r.best_content_types||[]).slice(0,3).join(', ')||'—';
       const botName = esc(r.first_name||r.username||'Бот');
