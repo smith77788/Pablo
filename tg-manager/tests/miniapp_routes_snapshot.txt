@@ -205,6 +205,7 @@ GET /api/miniapp/bots/mass/preview
 GET /api/miniapp/broadcast/best_time
 GET /api/miniapp/broadcast/recipients
 GET /api/miniapp/broadcast/{bc_id}/analytics
+GET /api/miniapp/broadcast/{bc_id}/resend/preview
 GET /api/miniapp/broadcasts
 GET /api/miniapp/budget_radar
 GET /api/miniapp/campaign/chats
@@ -876,6 +877,7 @@ HEAD /api/miniapp/bots/mass/preview
 HEAD /api/miniapp/broadcast/best_time
 HEAD /api/miniapp/broadcast/recipients
 HEAD /api/miniapp/broadcast/{bc_id}/analytics
+HEAD /api/miniapp/broadcast/{bc_id}/resend/preview
 HEAD /api/miniapp/broadcasts
 HEAD /api/miniapp/budget_radar
 HEAD /api/miniapp/campaign/chats

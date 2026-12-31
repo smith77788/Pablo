@@ -1272,12 +1272,13 @@ async def mass_broadcast_with_scheduling(
     }
 
 
-async def resend_undelivered(pool: asyncpg.Pool, owner_id: int, bc_id: int) -> dict:
-    """Повторная рассылка ТОЛЬКО недоставленным получателям исходной рассылки.
+async def undelivered_selection(pool: asyncpg.Pool, owner_id: int, bc_id: int) -> dict:
+    """Кто НЕ получил рассылку — ОДИН отбор на продукт.
 
-    Недоставленные = активные подписчики бота, которых нет в broadcast_delivery_log
-    исходной рассылки. Единая реализация для mini-app и бота. Скоупится по
-    created_by/added_by (владелец). Возвращает {ok, broadcast_id, op_id, total_users}
+    Отсюда берут и предпросмотр («скольким уйдёт повтор»), и сам повтор:
+    два отбора означали бы, что число в подтверждении и число в работе —
+    это два разных числа. Скоупится по created_by/added_by (владелец).
+    Возвращает {ok: True, bot_id, text, widget_id, undelivered: [user_id]}
     или {ok: False, error, code}.
     """
     async def _sfrow(q, *a):
@@ -1351,6 +1352,49 @@ async def resend_undelivered(pool: asyncpg.Pool, owner_id: int, bc_id: int) -> d
     if not undelivered:
         return {"ok": False,
                 "error": "Все активные подписчики уже получили рассылку", "code": 400}
+    return {"ok": True, "bot_id": bot_id_int, "text": text,
+            "widget_id": widget_id, "undelivered": undelivered}
+
+
+def _recipients_word(n: int) -> str:
+    """«получателю / получателям» — по-русски, без «получателей(я)»."""
+    return "получателю" if n % 10 == 1 and n % 100 != 11 else "получателям"
+
+
+async def undelivered_preview(pool: asyncpg.Pool, owner_id: int, bc_id: int) -> dict:
+    """Предпросмотр повтора: скольким уйдёт — БЕЗ постановки операции.
+
+    Кнопка «Отправить недоставленным» спрашивала «повторно тем, кто её НЕ
+    получил?» и не называла числа, а отказы — вычищенный журнал доставки,
+    удалённый бот, пустой текст, «все уже получили» — владелец узнавал
+    ПОСЛЕ нажатия. Отбор тот же, что у самой отправки.
+    """
+    sel = await undelivered_selection(pool, owner_id, bc_id)
+    if not sel.get("ok"):
+        return sel
+    total = len(sel["undelivered"])
+    words = ("повтор уйдёт " + str(total) + " " + _recipients_word(total)
+             + ", которым рассылка не дошла")
+    if sel.get("widget_id"):
+        words += "; это рассылка-виджет — повторится виджетом"
+    return {"ok": True, "broadcast_id": bc_id, "total_users": total,
+            "is_widget": bool(sel.get("widget_id")), "words": words}
+
+
+async def resend_undelivered(pool: asyncpg.Pool, owner_id: int, bc_id: int) -> dict:
+    """Повторная рассылка ТОЛЬКО недоставленным получателям.
+
+    Отбор берётся из `undelivered_selection` — той же двери, что и у
+    предпросмотра. Возвращает {ok, broadcast_id, op_id, total_users} или
+    {ok: False, error, code}.
+    """
+    sel = await undelivered_selection(pool, owner_id, bc_id)
+    if not sel.get("ok"):
+        return sel
+    bot_id_int = int(sel["bot_id"])
+    text = sel["text"]
+    widget_id = sel.get("widget_id")
+    undelivered = sel["undelivered"]
     total = len(undelivered)
     import json as _json
     new_bc = None

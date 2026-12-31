@@ -636,8 +636,15 @@ async function saveTextAsTpl(taId) {
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось сохранить')); }
 }
 
+// Повтор недоставленным сперва показывает ЧИСЛО: подтверждать «только тем,
+// кто не получил» вслепую владелец не должен, а отказы (журнал доставки
+// вычищен, все уже получили, бота нет) видно ДО тапа, а не после.
 async function resendBcast(id) {
-  if (!await askConfirm('Отправить рассылку повторно только тем, кто её НЕ получил?')) return;
+  let plan;
+  try {
+    plan = await api('/api/miniapp/broadcast/' + id + '/resend/preview');
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать недоставленных')); return; }
+  if (!await askConfirm('Отправить повторно? ' + plan.words + '.')) return;
   try {
     const d = await api('/api/miniapp/broadcast/'+id+'/resend', {method:'POST'});
     tg.HapticFeedback?.notificationOccurred('success');

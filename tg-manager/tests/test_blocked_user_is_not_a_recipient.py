@@ -178,9 +178,18 @@ def test_bot_segments_skip_blocked():
 
 
 def test_resend_undelivered_skips_blocked():
+    """31.12.2026 отбор недоставленных уехал в общую дверь.
+
+    `broadcaster.undelivered_selection` зовут и предпросмотр повтора, и сам
+    повтор, поэтому гарантия проверяется у двери: тело `resend_undelivered`
+    запроса больше не содержит, и тест, читавший его, сломался бы молча.
+    """
     from services import broadcaster
 
-    src = inspect.getsource(broadcaster.resend_undelivered)
+    assert ("undelivered_selection"
+            in inspect.getsource(broadcaster.resend_undelivered)), (
+        "повтор обязан брать получателей из общей двери")
+    src = inspect.getsource(broadcaster.undelivered_selection)
     assert "bot_users" in src
     _sel = src[src.index("FROM bot_users"):]
     assert "is_blocked" in _sel, (
