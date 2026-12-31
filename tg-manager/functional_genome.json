@@ -6817,6 +6817,13 @@
    "title": "Результат проверки",
    "depth": 1
   },
+  "control:opc-eco": {
+   "kind": "control",
+   "where": "js:openOpClone",
+   "control": "select",
+   "title": "На какие цели",
+   "depth": 1
+  },
   "control:oplogSearch": {
    "kind": "control",
    "where": "js:openOpDetail",

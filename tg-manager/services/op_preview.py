@@ -59,6 +59,7 @@ PREVIEW_ROUTES: frozenset[str] = frozenset({
     "/api/miniapp/cb/community/{cid}/deploy",
     "/api/miniapp/cb/community/{cid}/club/{club}/invite",
     "/api/miniapp/direct_invites/run",
+    "/api/miniapp/op_template/{tpl_id}/launch",
 })
 
 _ACCOUNT_LISTS = ("account_ids", "acc_ids", "accounts")
@@ -128,6 +129,14 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
             blocked = str(policy.get("reason") or "Этот тип операций сейчас на паузе ради безопасности флота")
     except Exception:
         log.debug("op_preview: immunity check unavailable for %s", op_type, exc_info=True)
+    undo = _undo(op_type)
+    lines.append(undo["line"])
+    readiness = await _readiness(pool, owner_id, params or {})
+    if readiness:
+        lines.extend(readiness.pop("lines"))
+    forecast = await _forecast(pool, owner_id, op_type, int(total_items or 0), accounts)
+    if forecast:
+        lines.extend(forecast.pop("lines"))
     return {
         "preview": True,
         "op_type": op_type,
@@ -137,8 +146,182 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
         "accounts": accounts,
         "scheduled_for": _iso(scheduled_for),
         "blocked": blocked,
+        "forecast": forecast,
+        "not_ready": readiness,
+        "undo": undo["kind"],
         "lines": lines,
     }
+
+
+def _undo(op_type: str) -> dict[str, str]:
+    """Можно ли отменить — до запуска (ТЗ 27.05, раздел 14: «whether it can be undone»).
+
+    Признак берётся из реестра операций, а не пишется заново: типы с окном
+    IRREVERSIBLE_DEDUP_WINDOW_SEC шина и так помечает как те, чей результат
+    отменить нельзя (сообщение ушло людям, пост опубликован, инвайт отправлен).
+    Про остальные обещания «откатится» не даём: остановить можно, а что
+    успело выполниться, остаётся.
+    """
+    from services.operation_bus import IRREVERSIBLE_DEDUP_WINDOW_SEC, OP_REGISTRY
+
+    meta = OP_REGISTRY.get(op_type) or {}
+    if meta.get("dedup_window_sec") == IRREVERSIBLE_DEDUP_WINDOW_SEC:
+        return {"kind": "irreversible",
+                "line": "Отменить нельзя: что уйдёт в Telegram, увидят люди. "
+                        "Остановить на ходу можно в «Очереди операций»."}
+    return {"kind": "stoppable",
+            "line": "Остановить на ходу можно в «Очереди операций»; что успеет выполниться, само не откатится."}
+
+
+def _account_ids(params: dict) -> list[int]:
+    for key in _ACCOUNT_LISTS:
+        value = params.get(key)
+        if isinstance(value, (list, tuple, set)):
+            return _ints(value)
+    for key in _ACCOUNT_ONE:
+        if params.get(key):
+            return _ints([params.get(key)])
+    return []
+
+
+def _ints(values) -> list[int]:
+    out: list[int] = []
+    for v in values:
+        if isinstance(v, bool):
+            continue
+        try:
+            out.append(int(v))
+        except (TypeError, ValueError):
+            continue
+    return list(dict.fromkeys(out))
+
+
+def _reasons_ru(counts: dict[str, int]) -> str:
+    return ", ".join(f"{k} — {v}" for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+# Почему аккаунт сейчас не годится в работу: то же условие, что у «Активных»
+# (mini_app_api.ACTIVE_ACC_SQL), только разложенное по причинам. Порядок CASE —
+# от самой тяжёлой причины к лёгкой: забаненный на остывании считается забаненным.
+_ACC_REASON_SQL = (
+    "CASE WHEN COALESCE(acc_status,'ok') IN ({dead}) THEN COALESCE(acc_status,'ok') "
+    "WHEN NOT COALESCE(is_active, FALSE) THEN 'off' "
+    "WHEN session_str IS NULL THEN 'no_session' "
+    "WHEN cooldown_until IS NOT NULL AND cooldown_until > now() THEN 'cooldown' "
+    "ELSE NULL END")
+
+_EXTRA_RU = {"off": "выключен", "no_session": "нет сессии", "cooldown": "на остывании",
+             "missing": "не найден у вас"}
+
+
+async def _readiness(pool, owner_id: int, params: dict) -> dict | None:
+    """Какие из выбранных целей сейчас не готовы и почему (ТЗ, раздел 05).
+
+    Подтверждение называло «Аккаунтов флота: 40», а потом в отчёте половина
+    оказывалась забаненной или на остывании — владелец узнавал это после запуска.
+    Здесь — до: сколько из выбранных аккаунтов сейчас не годятся в работу и по
+    какой причине, и у скольких выбранных каналов аккаунт-админ не готов или сам
+    канал пропал из Telegram. Только чтение; если запрос не прошёл — строк нет.
+    """
+    acc_ids = _account_ids(params)
+    ch_ids = _ints(params.get("channel_ids") or []) if isinstance(
+        params.get("channel_ids"), (list, tuple, set)) else []
+    if not acc_ids and not ch_ids:
+        return None
+    try:
+        from services import account_status as st
+        out: dict[str, Any] = {"lines": []}
+        if acc_ids:
+            rows = await pool.fetch(
+                f"SELECT id, {_ACC_REASON_SQL.format(dead=st.sql_dead_list())} AS why "
+                "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
+                owner_id, acc_ids)
+            found = {r["id"] for r in rows}
+            counts: dict[str, int] = {}
+            for r in rows:
+                if r["why"]:
+                    label = _EXTRA_RU.get(r["why"]) or st.ru_label(r["why"])
+                    counts[label] = counts.get(label, 0) + 1
+            missing = len([i for i in acc_ids if i not in found])
+            if missing:
+                counts[_EXTRA_RU["missing"]] = missing
+            n = sum(counts.values())
+            out["accounts"] = {"total": len(acc_ids), "not_ready": n, "reasons": counts}
+            if n:
+                out["lines"].append(
+                    f"Не готовы сейчас: {n} из {len(acc_ids)} аккаунтов ({_reasons_ru(counts)})")
+        if ch_ids:
+            rows = await pool.fetch(
+                "SELECT mc.channel_id, COALESCE(mc.gone_streak,0) > 0 AS gone, "
+                f"a.id IS NULL AS no_admin, {_ACC_REASON_SQL.format(dead=st.sql_dead_list())} AS why "
+                "FROM managed_channels mc LEFT JOIN tg_accounts a "
+                "ON a.id = mc.acc_id AND a.owner_id = mc.owner_id "
+                "WHERE mc.owner_id=$1 AND mc.channel_id = ANY($2::bigint[])",
+                owner_id, ch_ids)
+            counts = {}
+            for r in rows:
+                if r["gone"]:
+                    label = "канал не виден в Telegram"
+                elif r["no_admin"]:
+                    label = "нет аккаунта-админа"
+                elif r["why"]:
+                    label = "аккаунт-админ не готов"
+                else:
+                    continue
+                counts[label] = counts.get(label, 0) + 1
+            # Каналы, которых нет в managed_channels, не считаем «не найденными»:
+            # часть запусков передаёт в channel_ids не Telegram-id, а свои
+            # номера, и честного вывода о них отсюда не сделать.
+            n = sum(counts.values())
+            out["channels"] = {"total": len(ch_ids), "not_ready": n, "reasons": counts}
+            if n:
+                out["lines"].append(
+                    f"Не готовы сейчас: {n} из {len(ch_ids)} каналов ({_reasons_ru(counts)})")
+        return out
+    except Exception:
+        log.debug("op_preview: readiness unavailable", exc_info=True)
+        return None
+
+
+def _minutes_ru(m: int) -> str:
+    if m < 1:
+        return "меньше минуты"
+    if m < 60:
+        return f"{m} мин"
+    h, rest = divmod(m, 60)
+    return f"{h} ч" + (f" {rest} мин" if rest else "")
+
+
+async def _forecast(pool, owner_id: int, op_type: str, items: int, accounts: int) -> dict | None:
+    """Сколько займёт и сколько, вероятно, не выйдет (ТЗ, разделы 05 и 11).
+
+    Прогноз давно считал intelligence_engine.predict_operation (история ваших
+    запусков этого типа и темп аккаунтов), но в подтверждение запуска он не
+    доходил. Только чтение; если прогноз не успел или упал — строк нет, а
+    подтверждение работает как раньше.
+    """
+    if items <= 0:
+        return None
+    try:
+        import asyncio
+
+        from services import intelligence_engine
+        p = await asyncio.wait_for(
+            intelligence_engine.predict_operation(pool, owner_id, op_type, items, accounts or None), 2.5)
+    except Exception:
+        log.debug("op_preview: forecast unavailable for %s", op_type, exc_info=True)
+        return None
+    lo, hi = int(p.estimated_minutes_min or 0), int(p.estimated_minutes_max or 0)
+    est = int(p.estimated_minutes or 0)
+    when = _minutes_ru(est) if lo == hi or not hi else f"{_minutes_ru(lo)} – {_minutes_ru(hi)}"
+    basis = "по вашим прошлым запускам" if p.confidence in ("medium", "high") else "грубо, истории запусков мало"
+    lines = [f"Займёт: около {when} ({basis})"]
+    fail = int(p.expected_failed_items or 0)
+    if fail > 0:
+        lines.append(f"Может не выйти: около {fail} из {items}. Их можно будет повторить из карточки операции")
+    return {"minutes": est, "minutes_min": lo, "minutes_max": hi,
+            "success_probability": round(float(p.success_probability or 0), 3),
+            "expected_failed": fail, "confidence": p.confidence, "lines": lines}
 
 
 def _route_of(request: web.Request) -> str | None:
