@@ -11125,7 +11125,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
-    vaultAnalyticsRetire();
+    if(typeof vaultAnalyticsRetire==='function') vaultAnalyticsRetire();
     if(_accChannelsView) _clearAccountChannelView(true);
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
@@ -12485,7 +12485,7 @@ function back() {
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
-  if (prev === 's-vault') vaultAnalyticsRetire();
+  if (prev === 's-vault' && typeof vaultAnalyticsRetire === 'function') vaultAnalyticsRetire();
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-accchannels') _checkAccountChannelView();
@@ -16102,31 +16102,6 @@ async function openVault(refreshOnly, folder) {
   if (current() && view.ready) loadVaultAnalytics();
 }
 
-function vaultAnalyticsBound(view) {
-  return !!TK && view?.owner === VAULT_OWNER_ID && view.scope === _editorScope &&
-    view.scope.token === TK && view.scope.proof &&
-    view.scope.proof === _deviceProof && view.scope.proof === _editorProof();
-}
-function vaultAnalyticsRetire() {
-  const el = document.getElementById('vaultAnalytics');
-  if (el && !vaultAnalyticsBound(el._vaultView)) {
-    el._vaultView = null;
-    el.innerHTML = '';
-  }
-}
-function vaultAnalyticsCurrent(el, view) {
-  return vaultAnalyticsBound(view) && el?._vaultView === view &&
-    el === document.getElementById('vaultAnalytics') &&
-    !!document.getElementById('s-vault')?.classList.contains('show');
-}
-function vaultAnalyticsOpenChat(cid) {
-  const el = document.getElementById('vaultAnalytics');
-  if (vaultAnalyticsCurrent(el, el?._vaultView)) openVaultChat(cid);
-  else vaultAnalyticsRetire();
-}
-document.addEventListener('visibilitychange', vaultAnalyticsRetire);
-for (const event of ['storage','focus','pageshow']) window.addEventListener(event,vaultAnalyticsRetire);
-try { tg.onEvent('activated', vaultAnalyticsRetire); } catch (_) {}
 
 // Аналитика диалогов Хранилища — вспомогательная, fail-open (не мешает списку).
 async function loadVaultAnalytics() {

@@ -694,3 +694,31 @@ function vaultBubble(m) {
       <div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${m.edited?'изм. ':''}${time}${out?' ✓':''}</div>
     </div></div>`;
 }
+
+// Аналитика Хранилища привязана к сеансу и владельцу, который её запросил:
+// после смены сеанса, владельца или ухода с экрана старая сводка гаснет.
+function vaultAnalyticsBound(view) {
+  return !!TK && view?.owner === VAULT_OWNER_ID && view.scope === _editorScope &&
+    view.scope.token === TK && view.scope.proof &&
+    view.scope.proof === _deviceProof && view.scope.proof === _editorProof();
+}
+function vaultAnalyticsRetire() {
+  const el = document.getElementById('vaultAnalytics');
+  if (el && !vaultAnalyticsBound(el._vaultView)) {
+    el._vaultView = null;
+    el.innerHTML = '';
+  }
+}
+function vaultAnalyticsCurrent(el, view) {
+  return vaultAnalyticsBound(view) && el?._vaultView === view &&
+    el === document.getElementById('vaultAnalytics') &&
+    !!document.getElementById('s-vault')?.classList.contains('show');
+}
+function vaultAnalyticsOpenChat(cid) {
+  const el = document.getElementById('vaultAnalytics');
+  if (vaultAnalyticsCurrent(el, el?._vaultView)) openVaultChat(cid);
+  else vaultAnalyticsRetire();
+}
+try { document.addEventListener('visibilitychange', vaultAnalyticsRetire); } catch (_) {}
+try { for (const event of ['storage','focus','pageshow']) window.addEventListener(event,vaultAnalyticsRetire); } catch (_) {}
+try { tg.onEvent('activated', vaultAnalyticsRetire); } catch (_) {}
