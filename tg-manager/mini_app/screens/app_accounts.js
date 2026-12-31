@@ -909,7 +909,23 @@ async function runAccMass(op) {
     if (!confirmStillCurrent()) return;
     if (over && !await askConfirm(`Под фильтром ${num(confirmedTotal)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
     if (!confirmStillCurrent()) return;
-    if (confirmMsg && !await askConfirm(confirmMsg)) return;
+    // Удаление необратимо, а статус аккаунта проверяется не постоянно: среди
+    // отмеченных может оказаться ЖИВОЙ со старым состоянием «мёртв». Что
+    // именно будет стёрто, считает сервер — и говорит ДО подтверждения.
+    let wipe = '';
+    if (op === 'delete') {
+      let plan;
+      try {
+        plan = await api('/api/miniapp/accounts/mass/preview', {
+          method:'POST', body:JSON.stringify({account_ids: selection.account_ids || []}),
+          editorScope:session, editorActive:ticket.current,
+        });
+      } catch(e) { toast('⚠️ '+errRu(e,'Не удалось проверить, что будет стёрто')); return; }
+      if (!ticket.current()) return;
+      wipe = '\n\n' + plan.words
+        + (plan.alive ? '\nЖивые аккаунты удалять не обязательно: сперва «Проверить».' : '');
+    }
+    if (confirmMsg && !await askConfirm(confirmMsg + wipe)) return;
     if (!confirmStillCurrent()) return;
     const r = await api('/api/miniapp/accounts/mass', {
       method:'POST', body:JSON.stringify({op, ...selection}),
