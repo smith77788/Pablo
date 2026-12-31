@@ -13,7 +13,7 @@ let temp,browser;
 before(async()=>{
   temp=fs.mkdtempSync(path.join(os.tmpdir(),'bot-catalogue-session-'));
   execFileSync(process.env.PYTHON||'python3',['-c',
-    'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1],sys.argv[2])',
+    'from services.miniapp_lazy import build_dir; import os,sys; build_dir(sys.argv[1],sys.argv[2],lazy=os.environ.get("BOT_CATALOGUE_FULL")!="1")',
     process.env.BOT_CATALOGUE_SOURCE_DIR || path.join(root,'mini_app'),temp],{cwd:root});
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
@@ -51,7 +51,7 @@ async function fixture(t,width,paired,cached) {
     }
     if(route==='/api/miniapp/bots'&&req.method()==='GET'){
       await new Promise(resolve=>reads.push({
-        offset:u.searchParams.get('offset'),sort:u.searchParams.get('sort'),auth:req.headers().authorization,
+        offset:u.searchParams.get('offset'),sort:u.searchParams.get('sort'),q:u.searchParams.get('q'),auth:req.headers().authorization,
         reply:async (json,status=200)=>{await r.fulfill({status,json});resolve();},
       }));
       return;
@@ -706,3 +706,61 @@ for(const width of [320,390])test(`${width}px discovered bot management follows 
   assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'same bearer with different proof cannot open late result');
   assert.deepEqual(writes,[]);
 });
+
+// Catalogue observations must belong to the current snapshot and signed owner.
+for (const width of [320,390]) {
+  test(`${width}px: bot observation from previous owner cannot colour a warm list`,async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const old={...bots('Fixture original owner',45,73),counts:{total:73,ok:67,off:6,problem:0}};
+    await (await next()).reply(old);
+    await enterBots(p,next,old);
+    const chips=p.locator('#botFilterChips');
+    await chips.getByText('Все 73',{exact:true}).waitFor();
+    await p.locator('#botSearch').fill('needle');
+    const oldSearch=await next();
+    assert.equal(oldSearch.q,'needle');
+    await oldSearch.reply(bots('Fixture needle',46));
+    await list(p).getByText('Fixture needle',{exact:true}).waitFor();
+    await p.evaluate(()=>{
+      tg.initData='fixture-replacement-proof';tg.initDataUnsafe.user.id=2;
+      TK='fixture-replacement';_deviceProof=_editorProof();
+      window.dispatchEvent(new Event('focus'));
+      const query='/api/miniapp/bots?limit='+BOT_PAGE+'&offset=0'+fleetSortQS('bots');
+      setCache('infragram_cache_bots:2',{query,bots:[{bot_id:47,bot_id_text:'47',first_name:'New owner cached bot',is_active:true}]});
+      window.newOwnerCatalogue=loadBots();
+    });
+    const fresh=await next();
+    assert.equal(fresh.auth,'Bearer fixture-replacement');
+    await list(p).getByText('New owner cached bot',{exact:true}).waitFor();
+    const observation=await p.evaluate(()=>({counts:BOT_COUNTS,search:BOT_SEARCH_SERVER,visible:document.getElementById('botFilterChips').textContent}));
+    await fresh.reply(bots('New owner verified bot',48));
+    await p.evaluate(()=>window.newOwnerCatalogue);
+    assert.deepEqual({counts:observation.counts,search:observation.search,oldTotal:observation.visible.includes('Все 73'),newTotal:observation.visible.includes('Все 1')},{counts:null,search:'',oldTotal:false,newTotal:true});
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: refresh retires previous bot search receipts and late results`,async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const initial=bots('Fixture Alpha',45,4);
+    await (await next()).reply(initial);
+    await enterBots(p,next,initial);
+    const query=p.locator('#botSearch');
+    await query.fill('needle');
+    const search=await next(); assert.equal(search.q,'needle');
+    await search.reply(bots('Fixture needle',46));
+    await list(p).getByText('Fixture needle',{exact:true}).waitFor();
+    await p.evaluate(()=>{window.newCatalogue=loadBots();});
+    await (await next()).reply(bots('Fixture refreshed Alpha',47,4));
+    await p.evaluate(()=>window.newCatalogue);
+    const oldClaim=await p.locator('#botLoadMore').textContent();
+    await query.fill('late');
+    const late=await next(); assert.equal(late.q,'late');
+    await p.evaluate(()=>{window.finalCatalogue=loadBots();});
+    await (await next()).reply(bots('Fixture newest Alpha',48,4));
+    await p.evaluate(()=>window.finalCatalogue);
+    await late.reply(bots('Fixture late obsolete',49));
+    await p.waitForTimeout(150);
+    assert.deepEqual({oldClaim:oldClaim.includes('искали по всем ботам'),ids:await p.evaluate(()=>BOTS.map(b=>b.bot_id))},{oldClaim:false,ids:[48]});
+    assert.equal(await list(p).getByText('Fixture late obsolete',{exact:true}).count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}

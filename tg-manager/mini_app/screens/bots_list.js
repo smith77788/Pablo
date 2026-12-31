@@ -28,7 +28,8 @@ function _botListSession() {
     _botListBusy = BOT_LOADING = false;
     _botListSort = null;
     clearTimeout(_botSearchT);
-    BOT_SEARCH = ''; BOT_FILTER = 'all';
+    BOT_SEARCH = BOT_SEARCH_SERVER = ''; BOT_FILTER = 'all';
+    BOT_COUNTS = null;
     const search = document.getElementById('botSearch');
     if (search) search.value = '';
     BOTS = [];
@@ -121,6 +122,7 @@ async function loadBots() {
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
     BOTS = d.bots||[];
+    BOT_SEARCH_SERVER = '';
     BOT_OFFSET = BOTS.length;
     BOT_TOTAL = (d.total!=null?d.total:BOTS.length);
     BOT_COUNTS = d.counts || null;
@@ -231,10 +233,11 @@ function handleBotSearch(v) {
     // поэтому оговорка «среди загруженных» в renderBotLoadMore остаётся: она
     // честна ровно тогда, когда на сервер мы не ходили.
     if (_botListBusy || BOT_LOADING) return;
+    const gen = _botListGen;
     try {
       const d = await api('/api/miniapp/bots?limit=200&q=' + encodeURIComponent(needle),
                           {editorScope:scope});
-      if (BOT_SEARCH !== needle || _botListSession() !== scope) return;
+      if (BOT_SEARCH !== needle || _botListSession() !== scope || gen !== _botListGen) return;
       BOT_SEARCH_SERVER = needle;
       const known = new Set(BOTS.map(b => String(b.bot_id)));
       let added = 0;
