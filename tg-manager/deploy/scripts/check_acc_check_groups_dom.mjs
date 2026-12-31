@@ -30,7 +30,7 @@ try {
       if(p.endsWith('/telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
       if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub',user_id:1}});
       if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts,stats:{total:4,by_stage:{}},
-        page:{filtered_total:4,has_more:false},resource_menu:true}});
+        page:{offset:0,limit:100,filtered_total:4,has_more:false},resource_menu:true}});
       if(p==='/api/miniapp/accounts/mass'&&request.method()==='POST'){
         mass.push(request.postDataJSON());
         return route.fulfill({json:{ok:true,op_id:777,count:4,capped:0}});

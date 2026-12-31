@@ -35,7 +35,7 @@ try{
             source_total:1000,max_selection:500,next_offset:50}});
           return route.fulfill({json:{presets:[{key:'country_ua',label:'Украина',count:1000}]}});
         }
-        if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts:[{id:9,first_name:'Fixture owner',is_active:true}],page:{has_more:false}}});
+        if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts:[{id:9,first_name:'Fixture owner',is_active:true}],page:{offset:0,limit:100,filtered_total:1,has_more:false}}});
         if(p==='/api/miniapp/global_presence' && req.method()==='POST')return route.fulfill({json:{plan_id:'9007199254741011',targets:1000}});
         if(p==='/api/miniapp/global_presence' && req.method()==='GET') {
           listReads++;
