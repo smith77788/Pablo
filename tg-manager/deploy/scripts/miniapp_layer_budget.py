@@ -63,8 +63,8 @@ def measure_file(rel: str, root: str = APP) -> int:
     with open(os.path.join(root, rel), encoding="utf-8") as f:
         src = f.read()
     if rel == INDEX:
-        return len(miniapp_gzip.compress(mm.minify_html(src).encode(), full_html=True))
-    return len(miniapp_gzip.compress(mm.strip_js(src).encode(), static_js=True))
+        return len(miniapp_gzip.full_page(root, mm.minify_html(src).encode(), stamped=False))
+    return len(miniapp_gzip.static_asset(os.path.join(root, rel), mm.safe(mm.strip_js, src, os.path.basename(rel)).encode()))
 
 
 def modules(root: str = APP) -> list[str]:
@@ -84,11 +84,13 @@ def load(path: str = BUDGET) -> dict:
         return json.load(f)
 
 
-def check(sizes: Mapping[str, int], budget: Mapping, *, index_slack: int = 0) -> list[str]:
+def check(sizes: Mapping[str, int], budget: Mapping, *, index_slack: int = 0,
+          total_slack: int | None = None) -> list[str]:
     """Нарушения бюджета по-русски; пустой список — всё в рамках.
 
     index_slack — допуск на отметки версий `?v=…`, которые сервер вписывает в
     страницу (их меряют тесты отдачи, а не этот скрипт).
+    total_slack=0 проверяет фактическую сумму HTTP без допуска на штампы.
     """
     bad: list[str] = []
     mods: Mapping[str, int] = budget["modules"]
@@ -108,7 +110,7 @@ def check(sizes: Mapping[str, int], budget: Mapping, *, index_slack: int = 0) ->
     for rel in sorted(set(mods) - set(sizes)):
         bad.append(f"{rel}: записан в бюджете, но файла нет — удалите строку")
     total = sum(sizes.values())
-    if total > budget["total"] + index_slack:
+    if total > budget["total"] + (index_slack if total_slack is None else total_slack):
         bad.append(f"сумма слоёв {total} Б gzip больше общего потолка {budget['total']} Б")
     return bad
 

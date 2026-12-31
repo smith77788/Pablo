@@ -87,6 +87,7 @@ async function openBot(botId) {
     CUR_BOT.d = d;
     txt('bd-body', buildBotDetail(d));
     resourceMenu(actual);
+    import('/miniapp/object_next.js').then(m => m.default('bot', expected, document.getElementById('bdNext'), active)).catch(() => {});
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
     if (!visible()) return;
@@ -217,6 +218,7 @@ function buildBotDetail(d) {
       {ico:'🔥',lbl:'Активность',     fn:`openEngagement(${bid})`},
       {ico:'💬',lbl:'Что пишут',      fn:`openBotWords(${bid})`},
       {ico:'🔍',lbl:'Позиции',        fn:`openRanking()`},
+      {ico:'📈',lbl:'SEO-пульс',      requiresActive:true, fn:`import('/miniapp/seo_pulse.js').then(m=>m.default(${bid}))`},
       {ico:'🧬',lbl:'ДНК аудит.',     fn:`openAudienceDna()`},
       {ico:'🧠',lbl:'ИИ Память',      fn:`openAiMemory()`},
     ]},
@@ -273,6 +275,7 @@ function buildBotDetail(d) {
       <div class="kpi-col"><div class="kpi-val" style="color:var(--orange)">${num(d.active_funnels)}</div><div class="kpi-lbl">Воронок</div></div>
       <div class="kpi-col"><div class="kpi-val" style="color:var(--blue)">${num(d.auto_replies)}</div><div class="kpi-lbl">Авто-отв.</div></div>
     </div>
+    <div id="bdNext"></div>
     <div class="ui-resource-actions" role="group" aria-label="Основные действия бота">
       ${b.is_active
         ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`

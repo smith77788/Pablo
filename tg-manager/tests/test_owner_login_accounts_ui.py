@@ -130,7 +130,9 @@ const context={askConfirm:async()=>confirmed,tg:{HapticFeedback:{notificationOcc
   loadAccOwnerSessions:()=>refreshed++,openDevices:()=>opened++,
   api:async()=>{requests++;if(fail)throw new Error('503');return {revoked:1}}};
 const deviceStart=html.indexOf('async function revokeDevice(id) {');
-const deviceEnd=html.indexOf('// ── Сводка',deviceStart);
+// Конец функции — следующий заголовок раздела, а не «Сводка»: сводка
+// уехала в screens/dashboard.js и в странице может стоять раньше.
+const deviceEnd=html.indexOf('\n// ── ',deviceStart);
 vm.createContext(context);vm.runInContext(html.slice(start,end)+html.slice(deviceStart,deviceEnd),context);
 (async()=>{
 await vm.runInContext('ownSessRevoke(7)',context);

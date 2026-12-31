@@ -48,7 +48,7 @@ test(width+'px Accounts channel preview '+ending,async t=>{
     if(req.method()==='POST'&&['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(name))
       return r.fulfill({json:{ok:true}});
     if(name.startsWith('/api/')&&req.method()!=='GET'){writes.push(name);return r.abort();}
-    if(name==='/api/miniapp/accounts')return r.fulfill({json:{accounts:[],page:{filtered_total:0,has_more:false}}});
+    if(name==='/api/miniapp/accounts')return r.fulfill({json:{accounts:[],page:{offset:0,limit:100,filtered_total:0,has_more:false}}});
     if(name==='/api/miniapp/channels'&&u.searchParams.get('limit')==='20'){
       if(!hold)return r.fulfill({json:response('Первое превью',1)});
       return new Promise(resolve=>pending.push(async(status,body)=>{

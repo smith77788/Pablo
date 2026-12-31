@@ -82,6 +82,12 @@ function _ldRender(d) {
     ? `👩‍💼 Менеджер: <b>${esc(m.label)}</b> — ${m.listening ? 'принимает ответы' : 'подключается…'}`
     : '👩‍💼 Менеджер не назначен.';
   const stats = `За 7 дней: пришло <b>${st.total || 0}</b> (запустили бота ${st.starts || 0}, вступили ${st.joins || 0}, заявок ${st.requests || 0}), в CRM ${st.in_crm || 0}, ответов менеджеру <b>${st.replies || 0}</b>.`;
+  // Наш же покупатель среди «новых людей»: однажды купил у бота, потом пришёл
+  // в канал — и список звал его новым, а продавец писал ему как незнакомцу.
+  // Висящий счёт — это ещё и деньги, поэтому он красный, а не серый.
+  const _ldBuyer = o => (o && o.note)
+    ? `<div class="li-sub" style="white-space:normal;color:${o.overdue ? 'var(--danger)' : 'var(--hint)'}">${o.overdue ? '💳' : '🧾'} ${esc(o.note)}</div>`
+    : '';
   const leads = (d.leads || []).map(l => {
     // Номера может не быть вовсе: «ID undefined» читается как поломка.
     const _lid = Number(l.tg_user_id || 0);
@@ -91,7 +97,7 @@ function _ldRender(d) {
       l.replies ? `ответов: ${l.replies}` : '', l.in_crm ? 'в CRM' : ''].filter(Boolean).join(' · ');
     return `<div class="tap" role="button" tabindex="0" onclick="_ldLead(${Number(l.id)})" style="padding:8px 0;border-top:1px solid var(--sep)">
       <div style="font-size:var(--fs-base)">${esc(who)} <span style="color:var(--hint);font-size:var(--fs-sm)">${esc(_ldWhen(l.last_at))}</span></div>
-      <div class="li-sub" style="white-space:normal">${esc(tail)}</div></div>`;
+      <div class="li-sub" style="white-space:normal">${esc(tail)}</div>${_ldBuyer(l.orders)}</div>`;
   }).join('') || '<div class="li-sub" style="padding:8px 0">Пока никого. Новые люди появятся здесь после первого уведомления.</div>';
   const tpls = (d.templates || []).map(t => `<div class="row" style="padding:8px 0;border-top:1px solid var(--sep);display:flex;gap:8px;align-items:flex-start">
       <div style="flex:1;min-width:0"><div class="row-name" style="font-size:var(--fs-base)">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:var(--fs-sm)">встроенный</span>'}</div>

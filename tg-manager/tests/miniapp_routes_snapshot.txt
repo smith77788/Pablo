@@ -407,6 +407,8 @@ GET /api/miniapp/instagram/sync
 GET /api/miniapp/instagram/templates
 GET /api/miniapp/instagram/threads
 GET /api/miniapp/integrations
+GET /api/miniapp/intents
+GET /api/miniapp/intents/{intent_id}
 GET /api/miniapp/invite/account/{acc_id}
 GET /api/miniapp/invite/advice
 GET /api/miniapp/invite/analytics
@@ -492,6 +494,7 @@ GET /api/miniapp/notary/{watch_id}
 GET /api/miniapp/notifications
 GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
+GET /api/miniapp/object/{kind}/{obj_id}/next
 GET /api/miniapp/onboarding
 GET /api/miniapp/op_templates
 GET /api/miniapp/operation/{op_id}
@@ -598,6 +601,7 @@ GET /api/miniapp/semantic_memory
 GET /api/miniapp/semantic_memory/{bot_id}
 GET /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 GET /api/miniapp/seo
+GET /api/miniapp/seo/history
 GET /api/miniapp/settings
 GET /api/miniapp/shield
 GET /api/miniapp/spaces
@@ -1024,6 +1028,8 @@ HEAD /api/miniapp/instagram/sync
 HEAD /api/miniapp/instagram/templates
 HEAD /api/miniapp/instagram/threads
 HEAD /api/miniapp/integrations
+HEAD /api/miniapp/intents
+HEAD /api/miniapp/intents/{intent_id}
 HEAD /api/miniapp/invite/account/{acc_id}
 HEAD /api/miniapp/invite/advice
 HEAD /api/miniapp/invite/analytics
@@ -1109,6 +1115,7 @@ HEAD /api/miniapp/notary/{watch_id}
 HEAD /api/miniapp/notifications
 HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
+HEAD /api/miniapp/object/{kind}/{obj_id}/next
 HEAD /api/miniapp/onboarding
 HEAD /api/miniapp/op_templates
 HEAD /api/miniapp/operation/{op_id}
@@ -1213,6 +1220,7 @@ HEAD /api/miniapp/semantic_memory
 HEAD /api/miniapp/semantic_memory/{bot_id}
 HEAD /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 HEAD /api/miniapp/seo
+HEAD /api/miniapp/seo/history
 HEAD /api/miniapp/settings
 HEAD /api/miniapp/shield
 HEAD /api/miniapp/spaces
@@ -1727,6 +1735,7 @@ POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
 POST /api/miniapp/intent/plan
+POST /api/miniapp/intents/{intent_id}/strategy
 POST /api/miniapp/invite/consent/campaign
 POST /api/miniapp/invite/consent/import
 POST /api/miniapp/invite/consent/import_bot
@@ -1838,6 +1847,7 @@ POST /api/miniapp/notify_routes
 POST /api/miniapp/notify_routes/{route_id}/test
 POST /api/miniapp/notify_topics
 POST /api/miniapp/notify_topics/check
+POST /api/miniapp/notify_topics/mode
 POST /api/miniapp/notify_topics/reset
 POST /api/miniapp/onboarding/goal
 POST /api/miniapp/op_chain/launch
@@ -1976,6 +1986,7 @@ POST /api/miniapp/seo/analyze
 POST /api/miniapp/seo/apply
 POST /api/miniapp/seo/apply_all
 POST /api/miniapp/seo/apply_bot
+POST /api/miniapp/seo/bot/{bot_id}/check
 POST /api/miniapp/settings
 POST /api/miniapp/sheets/check
 POST /api/miniapp/sheets/connect

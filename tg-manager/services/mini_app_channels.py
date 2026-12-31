@@ -662,13 +662,15 @@ def setup_routes(app: web.Application, pool) -> None:
             ],
         }
         # Публикаций через нас — из channel_service (единственный источник этой метрики).
-        posts_published = 0
+        posts_published = None
         try:
             from services import channel_service
             stats = await channel_service.get_channel_stats(pool, ch_id, uid)
-            posts_published = int(stats.get("posts_published") or 0)
+            count = stats.get("posts_published")
+            if type(count) is int and count >= 0:
+                posts_published = count
         except Exception:
-            log.debug("channel_detail: posts_published failed ch=%d", ch_id)
+            log.debug("channel_detail: publication journal unavailable")
         return _json_resp({
             "channel": {**dict(ch), "channel_id_text": str(ch["channel_id"]),
                         "role": managed_channel_role(ch),
@@ -1986,3 +1988,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/channels/removed", channels_removed)
     app.router.add_post("/api/miniapp/channel/{ch_id}/restore", channel_restore)
     app.router.add_post("/api/miniapp/channel/{ch_id}/replace", channel_replace)
+    # «Что дальше» на карточках аккаунта, канала и бота (services/object_next).
+    from services import mini_app_object_next
+    mini_app_object_next.setup_routes(app, pool)

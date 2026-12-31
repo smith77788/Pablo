@@ -94,3 +94,54 @@ async def test_topics_project_and_outbox_on_a_real_database():
         finally:
             await cleanup()
             T.invalidate()
+
+
+@pytest.mark.asyncio
+async def test_topic_modes_digest_and_counts_on_a_real_database():
+    import asyncpg
+
+    T.invalidate()
+    async with asyncpg.create_pool(os.environ["INFRAGRAM_TEST_DSN"], min_size=1) as pool:
+        async def cleanup():
+            for table in ("notification_topic_threads", "notification_topic_settings",
+                          "notification_topic_held", "notification_topic_counts"):
+                await pool.execute(f"DELETE FROM {table} WHERE owner_id=$1", OWNER)
+
+        await cleanup()
+        try:
+            await pool.execute(
+                "INSERT INTO notification_topic_settings (owner_id, mode) VALUES ($1, 'dm')", OWNER)
+            assert await T.set_topic_mode(pool, OWNER, "c:stats", "batch")
+            assert await T.set_topic_mode(pool, OWNER, "c:advice", "quiet")
+            s = await T.load_settings(pool, OWNER)
+            assert s["topic_modes"] == {"c:stats": "batch", "c:advice": "quiet"}
+            bot = _Bot()
+
+            assert await T.send(pool, bot, OWNER, "reports", "<b>отчёт 1</b>") is T.HELD
+            assert await T.send(pool, bot, OWNER, "reports", "отчёт 2", parse_mode=None) is T.HELD
+            await T.send(pool, bot, OWNER, "advice", "совет")
+            stats_thread = await T._get_thread(pool, OWNER, OWNER, "c:stats")
+            assert stats_thread
+            assert await T.key_for_thread(pool, OWNER, OWNER, stats_thread) == "c:stats"
+
+            # Час не вышел — сводка ждёт.
+            assert await T.flush_due(pool, bot) == 0
+            # Вышел — одна сводка в тему, отложенное убрано.
+            assert await T.flush_due(pool, bot, every_s=0) == 1
+            chat, text, thread = bot.sent[-1]
+            assert (chat, thread) == (OWNER, stats_thread)
+            assert "2 уведомления" in text and "<b>отчёт 1</b>" in text and "отчёт 2" in text
+            assert await pool.fetchval(
+                "SELECT count(*) FROM notification_topic_held WHERE owner_id=$1", OWNER) == 0
+
+            # Сводку сменили на «со звуком» — отложенное уходит сразу, не дожидаясь часа.
+            assert await T.send(pool, bot, OWNER, "reports", "отчёт 3") is T.HELD
+            assert await T.set_topic_mode(pool, OWNER, "c:stats", "loud")
+            assert await T.flush_due(pool, bot) == 1
+            assert (await T.load_settings(pool, OWNER))["topic_modes"] == {"c:advice": "quiet"}
+
+            counts = await T.counts_24h(pool, OWNER)
+            assert counts["c:stats"] >= 3 and counts["c:advice"] == 1
+        finally:
+            await cleanup()
+            T.invalidate()

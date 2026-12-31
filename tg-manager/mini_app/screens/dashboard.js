@@ -457,3 +457,174 @@ function _udRenderMore() {
     'Все детальные дашборды и статистики — в одном месте:</div>' +
     `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${tiles}</div>`;
 }
+
+// ── Сводка: цифры за сутки и ряды по дням ─────────────────────────────
+// Модуль analytics_dashboard считает это давно (аккаунты, операции, аудитория,
+// здоровье, оценка выручки), но ни один экран его не открывал.
+let DASH_METRIC = 'operations';
+let DASH_DAYS = 30;
+
+// Table is needed only when opening the historical dashboard. Keep it out of bootstrap.
+function dashboardMetrics() {
+  return {
+  operations: {t:'Операции',  key:'total',      lbl:'операций за день',
+               src:'журнал операций'},
+  accounts:   {t:'Аккаунты',  key:'total',      lbl:'аккаунтов',
+               src:'снимки здоровья аккаунтов'},
+  audience:   {t:'Аудитория', key:'new_users',  lbl:'новых человек за день',
+               src:'первое касание в ваших ботах'},
+  health:     {t:'Здоровье',  key:'avg_health', lbl:'средний балл здоровья',
+               src:'снимки здоровья аккаунтов'},
+  };
+}
+
+// Метрика и период графика помнятся: владелец смотрит обычно одно и то же,
+// а экран каждый раз открывался на «Операции · 30 дней».
+function openDashboard() {
+  push('s-dashboard');
+  const p = loadFormPrefs('dash');
+  if (dashboardMetrics()[p.metric]) DASH_METRIC = p.metric;
+  if ([7,30,90].includes(Number(p.days))) DASH_DAYS = Number(p.days);
+  _dashMarkChips();
+  loadDashboard();
+}
+function _dashMarkChips() {
+  document.querySelectorAll('#dashMetricChips .chip').forEach(c =>
+    c.classList.toggle('on', (c.getAttribute('onclick')||'').includes("'"+DASH_METRIC+"'")));
+  document.querySelectorAll('#dashDayChips .chip').forEach(c =>
+    c.classList.toggle('on', (c.getAttribute('onclick')||'').includes('('+DASH_DAYS+',')));
+}
+
+async function loadDashboard() {
+  txt('dashKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const d = await api('/api/miniapp/analytics/dashboard');
+    const a = d.accounts||{}, o = d.operations_24h||{}, au = d.audience||{}, h = d.health||{};
+    // Панель — первое, что видит владелец, и каждое её число отвечает на
+    // вопрос «а какие именно?». Раньше это был просто текст: чтобы увидеть те
+    // самые упавшие операции или забаненные аккаунты, надо было уйти в другой
+    // раздел и повторить срез руками. Переходы существовали, панель ими не
+    // пользовалась.
+    const card = (val, lbl, color, go) =>
+      `<div class="kpi-card${go?' tap-card':''}" style="min-width:64px;text-align:center"`
+      + (go?` onclick="${go}" role="button" tabindex="0" aria-label="${lbl}: открыть"`:'')
+      + `><div class="kpi-val"${color?` style="color:${color}"`:''}>${val}</div>`
+      + `<div class="kpi-lbl">${lbl}${go?' ›':''}</div></div>`;
+    let html = card(num(a.active||0)+' / '+num(a.total||0), 'Аккаунты в строю', '',
+                    "healthGoAccounts('active')");
+    // Бан и спам-блок были одной цифрой на два разных среза: открыть можно
+    // только один из них, то есть честного перехода у такой плитки нет.
+    if (a.banned) html += card(num(a.banned), 'Забанены', 'var(--red)',
+                               "healthGoAccounts('banned')");
+    if (a.spamblock) html += card(num(a.spamblock), 'Спамблок', 'var(--orange)',
+                                  "healthGoAccounts('spamblock')");
+    html += card(num(o.total||0), 'Операций за сутки', '', "opsGo(null)");
+    if (o.failed) html += card(num(o.failed), 'С ошибкой', 'var(--red)', "opsGo('failed')");
+    if (o.running) html += card(num(o.running), 'Сейчас в работе', 'var(--blue)', "opsGo('running')");
+    html += card(num(au.total_users||0), 'Аудитория', '', "openNewUsers()");
+    html += card('+'+num(au.new_7d||0), 'За неделю', 'var(--green)', "openNewUsers()");
+    html += card(h.avg_trust != null ? String(h.avg_trust).replace('.',',') : '—', 'Средний траст', '',
+                 "openHealth()");
+    if (h.accounts_at_risk) html += card(num(h.accounts_at_risk), 'Под риском', 'var(--orange)',
+                                         "openHealth()");
+    txt('dashKpi', html);
+  } catch(e) {
+    // Нули вместо цифр — утверждение, которого мы не проверяли.
+    txt('dashKpi', errHtml(errRu(e), 'loadDashboard()'));
+  }
+  loadDashboardSeries();
+}
+
+async function loadDashboardSeries() {
+  const metrics = dashboardMetrics();
+  const meta = metrics[DASH_METRIC] || metrics.operations;
+  txt('dashSeriesNote', 'Источник: ' + meta.src + ' · ' + meta.lbl);
+  const box = document.getElementById('dashSeriesEmpty');
+  const cv = document.getElementById('dashChart');
+  if (box) { box.style.display = 'block'; box.textContent = 'Считаю…'; }
+  if (cv) cv.style.display = 'none';
+  try {
+    const d = await api('/api/miniapp/analytics/historical?metric=' + encodeURIComponent(DASH_METRIC)
+                        + '&days=' + DASH_DAYS);
+    const rows = d.data || [];
+    const pts = rows.map(r => ({ date: r.date, value: Number(r[meta.key] || 0) }));
+    if (!pts.length) {
+      // Пусто по-разному: за период замеров нет — это не поломка и не ноль.
+      if (box) { box.textContent = 'За выбранный период записей нет.'; box.style.display = 'block'; }
+      txt('dashSeriesSum', '');
+      return;
+    }
+    if (box) box.style.display = 'none';
+    dashDrawChart(pts);
+    const sum = pts.reduce((s,p)=>s+p.value, 0);
+    const last = pts[pts.length-1];
+    txt('dashSeriesSum', DASH_METRIC === 'health'
+      ? `Последний замер: ${last.value} · дней с замерами: ${num(pts.length)}`
+      : `Всего за период: ${num(Math.round(sum))} · дней с записями: ${num(pts.length)}`);
+  } catch(e) {
+    // Ошибку — в слот пустого состояния, а не во всю обёртку: обёртка держит
+    // canvas, и после её перезаписи «Повторить» находило null и график
+    // пропадал до перезапуска приложения.
+    if (cv) cv.style.display = 'none';
+    if (box) { box.style.display = 'block'; box.innerHTML = errHtml(errRu(e), 'loadDashboardSeries()'); }
+    txt('dashSeriesSum', '');
+  }
+}
+
+// Простой линейный график по дням. Без библиотеки: одна метрика, один ряд.
+function dashDrawChart(pts) {
+  const canvas = document.getElementById('dashChart');
+  if (!canvas) return;
+  canvas.style.display = 'block';
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const W = rect.width - 24, H = 150;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, W, H);
+  const vals = pts.map(p => p.value);
+  const max = Math.max(...vals, 1), min = Math.min(...vals, 0);
+  const span = (max - min) || 1;
+  const x = i => pts.length > 1 ? (i / (pts.length - 1)) * (W - 30) + 20 : W / 2;
+  const y = v => H - 22 - ((v - min) / span) * (H - 40);
+  // Ось: минимум и максимум подписаны, иначе линия — украшение без масштаба.
+  ctx.strokeStyle = 'rgba(128,128,128,.25)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(20, y(max)); ctx.lineTo(W - 6, y(max));
+  ctx.moveTo(20, y(min)); ctx.lineTo(W - 6, y(min)); ctx.stroke();
+  ctx.fillStyle = 'rgba(128,128,128,.85)'; ctx.font = '10px -apple-system, sans-serif';
+  ctx.fillText(String(max), 0, y(max) + 3);
+  ctx.fillText(String(min), 0, y(min) + 3);
+  ctx.beginPath(); ctx.strokeStyle = (getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#4a98ea'); ctx.lineWidth = 2;
+  pts.forEach((p, i) => { i ? ctx.lineTo(x(i), y(p.value)) : ctx.moveTo(x(i), y(p.value)); });
+  ctx.stroke();
+  ctx.fillStyle = (getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#4a98ea');
+  pts.forEach((p, i) => { ctx.beginPath(); ctx.arc(x(i), y(p.value), 2.5, 0, 6.3); ctx.fill(); });
+  // Крайние даты — чтобы график читался без легенды.
+  const shortDate = s => String(s || '').slice(5).split('-').reverse().join('.');
+  ctx.fillStyle = 'rgba(128,128,128,.85)';
+  ctx.fillText(shortDate(pts[0].date), 14, H - 5);
+  if (pts.length > 1) {
+    const t = shortDate(pts[pts.length-1].date);
+    ctx.fillText(t, W - 6 - ctx.measureText(t).width, H - 5);
+  }
+}
+
+// ── Сводка: цифры за сутки и ряды по дням ───────────────────────
+function dashSetMetric(m, el) {
+  DASH_METRIC = m;
+  saveFormPrefs('dash', {metric: m});
+  document.querySelectorAll('#dashMetricChips .chip').forEach(c=>c.classList.remove('on'));
+  if (el) el.classList.add('on');
+  loadDashboardSeries();
+}
+
+function dashSetDays(n, el) {
+  DASH_DAYS = n;
+  saveFormPrefs('dash', {days: n});
+  document.querySelectorAll('#dashDayChips .chip').forEach(c=>c.classList.remove('on'));
+  if (el) el.classList.add('on');
+  loadDashboardSeries();
+}
+

@@ -15,8 +15,8 @@
   "screens/app_accounts.js": 24324,
   "screens/app_bot_people.js": 15501,
   "screens/app_bot_tools.js": 25624,
-  "screens/app_campaigns.js": 24604,
-  "screens/app_channels.js": 14592,
+  "screens/app_campaigns.js": 24832,
+  "screens/app_channels.js": 14848,
   "screens/app_complaints_audience.js": 23642,
   "screens/app_contact_groups.js": 20099,
   "screens/app_contacts.js": 24320,
@@ -51,8 +51,8 @@
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 17408,
-  "screens/crm_inbox.js": 10496,
-  "screens/dashboard.js": 6400,
+  "screens/crm_inbox.js": 11008,
+  "screens/dashboard.js": 8300,
   "screens/deals_board.js": 12544,
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
@@ -85,7 +85,7 @@
   "screens/instagram_sync.js": 3565,
   "screens/instagram_tools.js": 5571,
   "screens/integrations.js": 10408,
-  "screens/invite.js": 16757,
+  "screens/invite.js": 17024,
   "screens/lead_desk.js": 3776,
   "screens/leads.js": 4617,
   "screens/live_dictation.js": 4239,
@@ -127,7 +127,7 @@
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 6675,
   "screens/sales_growth.js": 5120,
-  "screens/sales_manager.js": 34816,
+  "screens/sales_manager.js": 35072,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
   "screens/spaces.js": 16680,
@@ -145,5 +145,6 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1311168
+ "total": 1313536,
+ "owner_raise": {"total": 1313536, "date": "2026-12-31", "why": "Владелец 31.12.2026: поднять лимит под PR с новыми экранами (пакет #1489)"}
 }

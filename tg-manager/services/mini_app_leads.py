@@ -462,6 +462,23 @@ def setup_routes(app: web.Application, pool) -> None:
             "in_crm": bool(r["in_crm"]),
             "last_at": max(x for x in (r["last_event_at"], r["last_inbound_at"]) if x).isoformat(),
         } for r in rows or ()]
+        # Среди «новых людей» бывают наши же покупатели: человек однажды купил
+        # у бота, потом пришёл в канал — и список звал его новым. Продавец
+        # писал ему как незнакомцу, а у иного ещё и счёт висит неоплаченный.
+        # Сводки берутся ПАЧКОЙ одним запросом (services/customer_orders).
+        try:
+            from services import customer_orders as _co
+
+            _buy = await _co.for_peers(pool, uid, [x["tg_user_id"] for x in leads])
+            for _l in leads:
+                _got = _buy.get(int(_l["tg_user_id"]))
+                if _got:
+                    _l["orders"] = {"paid_n": _got["paid_n"],
+                                    "waiting_n": _got["waiting_n"],
+                                    "note": _co.note(_got),
+                                    "overdue": _co.overdue(_got)}
+        except Exception:
+            log.warning("leads desk: заказы не прочитаны uid=%s", uid, exc_info=True)
         return _json_resp({
             "manager": ({"label": _ld.account_label(mgr), "listening": bool(listening)}
                         if mgr else None),

@@ -16,9 +16,9 @@ def _fn(name):
 
 def _run(body):
     js = (
-        "const calls=[],toasts=[];let reopened=0;let _igWhId=4;"
+        "const calls=[],toasts=[];let reopened=0;let _igWhId=4,_igWhFailedOnly,_igWhItems;"
         "const plural=(n,a,b,c)=>c;const askConfirm=async()=>true;const toast=m=>toasts.push(m);"
-        "function openWebhook(){reopened++;}function _igRenderWebhook(){}"
+        "function openWebhook(){reopened++;}"
         "async function api(p,o){calls.push(p);if(p.includes('/9/'))throw new Error('x');}"
         + _fn("igFailedDeliveries") + _fn("igToggleFailedOnly") + _fn("igRedeliverFailed") + body
     )
@@ -37,7 +37,7 @@ def test_failed_are_failed_and_skipped_only():
 
 def test_retry_all_failed_sequentially_and_counts():
     r = _run(
-        "_igRenderWebhook.items=[{id:8,status:'failed'},{id:5,status:'delivered'},{id:9,status:'skipped'}];"
+        "_igWhItems=[{id:8,status:'failed'},{id:5,status:'delivered'},{id:9,status:'skipped'}];"
         "igRedeliverFailed().then(()=>console.log(JSON.stringify({calls,toasts,reopened})))"
     )
     assert r["calls"] == ["/api/miniapp/webhook_delivery/8/retry", "/api/miniapp/webhook_delivery/9/retry"]
@@ -46,8 +46,8 @@ def test_retry_all_failed_sequentially_and_counts():
 
 
 def test_filter_toggles_and_list_uses_it():
-    r = _run("igToggleFailedOnly();const a=_igRenderWebhook.failedOnly;igToggleFailedOnly();"
-             "console.log(JSON.stringify([a,_igRenderWebhook.failedOnly,reopened]))")
+    r = _run("igToggleFailedOnly();const a=_igWhFailedOnly;igToggleFailedOnly();"
+             "console.log(JSON.stringify([a,_igWhFailedOnly,reopened]))")
     assert r == [True, False, 2]
     assert "?failed=1" in _fn("openWebhook")
     assert "h += items.map(it =>" in _fn("_igRenderWebhook")
