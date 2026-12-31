@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 from services import owner_telegram_guard as owner_guard
+
+log = logging.getLogger(__name__)
 
 MAX_TEXT = 4096
 TIMEOUT_SECONDS = 30
@@ -103,6 +106,60 @@ async def preview(pool, owner_id: int, body: dict) -> dict:
         raise ComposeError('Telegram ИИ сейчас недоступен. Проверьте подключение и попробуйте позже.', 503) from None
 
 
+async def _known_peer(pool, owner_id: int, peer: int, *, vault: bool) -> bool:
+    """Owner-bound existence only. Never load or decrypt a conversation body.
+
+    The direct Vault route historically admits archived rows (even deleted).
+    Unified Inbox requires a non-deleted Vault message, as get_thread does.
+    Bot history must contain a role-bearing turn; an empty/malformed/non-array
+    history is not itself a message. Relay ownership follows the managed bot.
+    A positively verified source is enough; any otherwise inconclusive read
+    must not turn into a false 404 or an external request.
+    """
+    vault_read = """SELECT EXISTS (
+        SELECT 1 FROM vault_messages WHERE owner_id=$1 AND chat_id=$2)"""
+    inbox_reads = (
+        """SELECT EXISTS (
+            SELECT 1 FROM inbox_messages WHERE owner_id=$1 AND peer_user_id=$2)""",
+        """SELECT EXISTS (
+            SELECT 1 FROM vault_messages
+            WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted)""",
+        """SELECT EXISTS (
+            SELECT 1 FROM bot_sales_dialogs d
+            WHERE d.owner_id=$1 AND d.customer_chat_id=$2
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(d.history)='array'
+                         THEN d.history ELSE '[]'::jsonb END
+                ) AS turns(turn)
+                WHERE jsonb_typeof(turn)='object'
+                  AND turn->>'role' IN ('user','assistant')
+              ))""",
+        """SELECT EXISTS (
+            SELECT 1 FROM relay_messages m
+            JOIN relay_sessions s ON s.id=m.session_id
+            JOIN managed_bots b ON b.bot_id=s.bot_id
+            WHERE b.added_by=$1 AND s.user_id=$2)""",
+    )
+    unavailable = False
+    for query in (vault_read,) if vault else inbox_reads:
+        try:
+            exists = await pool.fetchval(query, owner_id, peer)
+        except Exception:
+            # A failed source cannot supply negative proof. Do not log raw
+            # driver text: it may contain private values.
+            unavailable = True
+            continue
+        if type(exists) is not bool:
+            unavailable = True
+            continue
+        if exists:
+            return True
+    if unavailable:
+        raise ComposeError('Не удалось проверить доступ к диалогу. Попробуйте позже.', 503)
+    return False
+
+
 async def handle(request, pool, *, vault: bool):
     from services.mini_app_api import _err, _get_uid, _json_resp
     uid = _get_uid(request)
@@ -119,11 +176,11 @@ async def handle(request, pool, *, vault: bool):
             raise TypeError
     except (ValueError, TypeError, KeyError):
         return _err('Неверный запрос', 400)
-    if vault:
-        known = await pool.fetchval('SELECT 1 FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 LIMIT 1', uid, peer)
-    else:
-        from services import unified_inbox
-        known = (await unified_inbox.get_thread(pool, uid, peer, limit=1)).get('messages')
+    try:
+        known = await _known_peer(pool, uid, peer, vault=vault)
+    except ComposeError as exc:
+        log.warning('telegram_ai_compose: dialogue scope unavailable')
+        return _err(str(exc), exc.status)
     if not known:
         return _err('Диалог не найден в вашей переписке', 404)
     try:
