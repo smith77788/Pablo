@@ -30,3 +30,6 @@ node_modules/
 .env.*
 venv/
 .venv/
+
+# Generated compressed representations; rebuilt in the image stage.
+mini_app-packed/
