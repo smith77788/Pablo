@@ -273,6 +273,7 @@ function openMassPub(projectId, channelId) {
   { const _pc=document.getElementById('mpPickCount'); if(_pc) _pc.textContent='0'; }
   { const _mc=document.getElementById('mpChannels'); if(_mc) _mc.dataset.loaded=''; }
   if (typeof mpScopeToggle === 'function') mpScopeToggle();
+  if (typeof mpEcoInit === 'function') mpEcoInit();
   buildMpPresets();
   push('s-masspub');
   loadMpTargets();
@@ -524,8 +525,9 @@ function mpScopeToggle() {
     loadMpChannelPicker();
   } else {
     if (wrap) wrap.style.display = 'none';
-    if (canaryField) canaryField.style.display = scope === 'project' ? 'none' : '';
+    if (canaryField) canaryField.style.display = (scope === 'project' || scope === 'eco') ? 'none' : '';
   }
+  if (typeof mpEcoToggle === 'function') mpEcoToggle(scope);
 }
 
 function mpChanSearch() {
@@ -630,7 +632,7 @@ async function sendMassPublish() {
     errEl.style.display='block';
     return;
   }
-  if (scope !== 'pick' && MP_TOTAL === 0) {
+  if (scope !== 'pick' && scope !== 'eco' && MP_TOTAL === 0) {
     errEl.textContent='Публиковать некуда: ни одного вашего канала не найдено. Создайте канал в «Фабрике каналов» или импортируйте существующие.';
     errEl.style.display='block'; return;
   }
@@ -709,11 +711,21 @@ async function sendMassPublish() {
   // назвать число адресатов. Раньше оно спрашивало «во ВСЕ ваши каналы?», и
   // человек подтверждал, не зная, три их или триста.
   let channel_ids = null;
+  let ecoSelect = null;
   if (projectId) {
     const when = scheduled_for ? '\nЗапуск: '+dt(scheduled_for) : '';
     if (!(await askConfirm(edNote+'Опубликовать в '+num(projectTargets.length)+' '+plural(projectTargets.length,'канале','каналах','каналах')+' проекта?\n\n'
         + _mpChList(projectTargets, 12) + when + _repNote))) return;
     channel_ids = projectTargets.map(channel => channel.channel_id_text ?? channel.channel_id);
+  } else if (scope === 'eco') {
+    // Вся экосистема: цели решает сервер тем же выбором, что посчитал число
+    // в подтверждении (services/target_sets.py). Канарейка тут не нужна —
+    // набор ограничен экосистемой.
+    const when = scheduled_for
+      ? '\n\nЗапуск: '+dt(scheduled_for)+'. До этого операцию можно отменить в «Очереди операций».'
+      : '\n\nПосле старта публикацию нельзя отменить.';
+    ecoSelect = await mpEcoConfirm(edNote, when + _repNote);
+    if (!ecoSelect) return;
   } else if (scope === 'pick') {
     // Ручной выбор каналов (поглощённый «Быстрый пост»): публикуем ровно в
     // отмеченные. Канарейка тут не нужна — набор и так ограничен вручную.
@@ -763,6 +775,7 @@ async function sendMassPublish() {
   try {
     const payload = {text, delay};
     if (channel_ids) payload.channel_ids = channel_ids;
+    if (ecoSelect) payload.channel_select = ecoSelect;
     if (projectId) payload.project_id = projectId;
     if (projectChannelId !== null) payload.project_channel_id = projectChannelId;
     { const _p=document.getElementById('mpPillar'); if (_p && _p.value) payload.pillar = _p.value; }
@@ -2119,4 +2132,66 @@ function autoregProFilter(filter, el) {
   if(el) el.classList.add('on');
   _arpFilter = filter;
   autoregProApplyFilter();
+}
+
+// «Каналы экосистемы» в массовой публикации (ТЗ 27.05, раздел 05). Цели решает
+// сервер тем же выбором {kind:'channel', ecosystem:N}, что считает число здесь
+// (services/target_sets.py, /api/miniapp/targets/resolve): числу в подтверждении
+// и числу в операции разойтись негде.
+function mpEcoInit() {
+  const sel = document.getElementById('mpScope');
+  if (!sel || sel.querySelector('[value=eco]')) return;
+  sel.add(new Option('Каналы и группы экосистемы', 'eco'));
+  sel.closest('.field').insertAdjacentHTML('afterend', '<div class="field" id="mpEcoWrap" style="display:none">'
+    + '<label for="mpEco">Экосистема</label><select id="mpEco" onchange="mpEcoCount()"></select><div id="mpEcoNote" class="field-note"></div></div>');
+}
+
+async function mpEcoToggle(scope) {
+  const wrap = document.getElementById('mpEcoWrap'), box = document.getElementById('mpEco');
+  if (!wrap) return;
+  wrap.style.display = scope === 'eco' ? '' : 'none';
+  if (scope !== 'eco') return;
+  if (!box.options.length) {
+    try {
+      const d = await api('/api/miniapp/ecosystems?limit=100');
+      box.innerHTML = (d.ecosystems || []).map(e => `<option value="${esc(String(e.id))}">${esc(e.name || 'Экосистема #' + e.id)}</option>`).join('');
+    } catch (e) { mpEcoNote(errRu(e, 'Экосистемы не загрузились')); return; }
+    if (!box.options.length) return mpEcoNote('Экосистем пока нет. Создайте её в разделе «Экосистемы».');
+  }
+  mpEcoCount();
+}
+
+function mpEcoNote(t) { const n = document.getElementById('mpEcoNote'); if (n) n.textContent = t; }
+
+// Сколько каналов возьмёт выбранная экосистема: {select, count, sample} или {error}.
+async function mpEcoResolve() {
+  const id = +document.getElementById('mpEco')?.value;
+  if (!(id > 0)) return {error: 'Выберите экосистему'};
+  const select = {kind: 'channel', ecosystem: id};
+  try {
+    const d = await api('/api/miniapp/targets/resolve', {method: 'POST', body: JSON.stringify({select})});
+    return {select, count: +d.count || 0, sample: d.sample || []};
+  } catch (e) { return {error: errRu(e, 'Не удалось посчитать цели')}; }
+}
+
+function mpEcoWords(r) {
+  return num(r.count) + ' ' + plural(r.count, 'канал', 'канала', 'каналов')
+    + (r.sample.length ? ': ' + r.sample.join(', ') + (r.count > r.sample.length ? '…' : '') : '');
+}
+
+async function mpEcoCount() {
+  const id = document.getElementById('mpEco')?.value;
+  mpEcoNote('Считаю каналы…');
+  const r = await mpEcoResolve();
+  if (document.getElementById('mpEco')?.value !== id) return;   // человек уже выбрал другую
+  mpEcoNote(r.error || (r.count ? 'Пост уйдёт в ' + mpEcoWords(r) : 'В этой экосистеме нет ваших каналов и групп.'));
+}
+
+// Подтверждение публикации в экосистему. Возвращает выбор для запроса или null.
+async function mpEcoConfirm(prefix, suffix) {
+  const r = await mpEcoResolve();
+  if (r.error || !r.count) { toast(r.error || 'В этой экосистеме нет ваших каналов и групп'); return null; }
+  const name = document.getElementById('mpEco').selectedOptions[0]?.textContent || '';
+  return await askConfirm(prefix + 'Опубликовать в ' + mpEcoWords(r) + '\n\nЭкосистема «' + name + '».' + suffix)
+    ? r.select : null;
 }
