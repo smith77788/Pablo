@@ -379,7 +379,13 @@ async def _exec_entity_analysis(
     # проверку отмены. Здесь цикл был по шести форматтерам в памяти, то есть
     # находка ложная, — но прятать её записью в реестр исключений хуже, чем
     # убрать цикл из исполнителя вовсе.
-    pages = _w._entity_report_pages(_ea, data)
+    # Часы в отчёте — по поясу владельца операции, как в боте.
+    from services import owner_time as _ot
+    _tok = _ot.set_zone(await _ot.owner_zone(pool, owner_id))
+    try:
+        pages = _w._entity_report_pages(_ea, data)
+    finally:
+        _ot.reset_zone(_tok)
 
     try:
         export = _w._plain_text(_ea.format_export(data))[:8000]

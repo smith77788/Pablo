@@ -263,8 +263,10 @@ async def _live_phone(pool, owner_id, lead_id, ident, *, chat_id=0):
             if live is not None:
                 # Менеджер держит живое соединение (слушает ответы): второй
                 # коннект той же сессии убил бы ключ — спрашиваем его клиентом.
+                from services.owner_time import owner_zone
                 r = await asyncio.wait_for(account_console.profile_via_client(
-                    live, uid, None, deep, ident.get("username") or None),
+                    live, uid, None, deep, ident.get("username") or None,
+                    await owner_zone(pool, int(owner_id))),
                     timeout=LIVE_TIMEOUT_S)
             else:
                 acc = await db.get_account_for_telethon(pool, acc_id, int(owner_id))
