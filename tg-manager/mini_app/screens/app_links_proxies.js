@@ -2154,7 +2154,7 @@ async function mpEcoToggle(scope) {
   if (!box.options.length) {
     try {
       const d = await api('/api/miniapp/ecosystems?limit=100');
-      box.innerHTML = (d.ecosystems || []).map(e => `<option value="${Number(e.id)}">${esc(e.name || 'Экосистема #' + e.id)}</option>`).join('');
+      box.innerHTML = (d.ecosystems || []).map(e => `<option value="${esc(String(e.id))}">${esc(e.name || 'Экосистема #' + e.id)}</option>`).join('');
     } catch (e) { mpEcoNote(errRu(e, 'Экосистемы не загрузились')); return; }
     if (!box.options.length) return mpEcoNote('Экосистем пока нет. Создайте её в разделе «Экосистемы».');
   }
