@@ -6,7 +6,7 @@
   "Wave concept": "Названия видов волн, а не умения действия; их трасса — отдельная работа."
  },
  "floor": {
-  "done": 15,
+  "done": 16,
   "partial": 9
  },
  "items": [
@@ -502,9 +502,19 @@
   {
    "section": "Replay",
    "requirement": "compare with previous run",
-   "status": "missing",
+   "status": "done",
    "ru": "Сравнить с прошлым прогоном",
-   "note": "Сравнения прогонов нет."
+   "note": "Итог завершённой операции сравнивает её с прошлым прогоном той же работы: доля выполненного, ошибки, длительность.",
+   "anchors": [
+    {
+     "file": "services/op_screen.py",
+     "has": "def compare_prev("
+    },
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "prev=await _prev_run(uid, op_id, d, _psc)"
+    }
+   ]
   }
  ]
 }

@@ -952,11 +952,42 @@ def setup_routes(app: web.Application, pool) -> None:
                     else _json_sc.loads(_prm_raw or "{}"))
             from services.owner_time import owner_zone as _oz
             d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {}, executor_result=_res,
-                                      zone=await _oz(pool, uid))
+                                      zone=await _oz(pool, uid),
+                                      prev=await _prev_run(uid, op_id, d, _psc))
         except Exception as _e:
             log.debug("operation_status screen op=%s: %s", op_id, _e)
             d["screen"] = None
         return _json_resp(d)
+
+    async def _prev_run(uid, op_id, d, params) -> dict | None:
+        """Прошлый завершённый прогон той же работы — для «Сравнить с прошлым
+        прогоном» (ТЗ 05). Предок по повтору или копии, а если его нет —
+        последняя более ранняя операция того же типа и названия владельца.
+        Ошибка чтения — без сравнения, экран операции от неё не падает."""
+        from services import op_screen as _osc2
+        if str(d.get("lifecycle") or "") not in _osc2.TERMINAL or not _osc2._dt(d.get("created_at")):
+            return None
+        params = params if isinstance(params, dict) else {}
+        parent = 0
+        for k in ("retry_of_op", "cloned_from_op", "retry_of", "source_op_id"):
+            parent = validate_integer(str(params.get(k) or ""), min_val=1) or 0
+            if parent:
+                break
+        _err = ("(SELECT COUNT(*) FROM operation_log ol WHERE ol.op_id=q.id AND ol.status='error'"
+                + _obus.REAL_TARGET_SQL.replace("target", "ol.target") + ") AS err_cnt")
+        try:
+            row = await pool.fetchrow(
+                "SELECT q.id, q.total_items, q.done_items, q.created_at, q.started_at, "
+                "q.finished_at, " + _err + " FROM operation_queue q "
+                "WHERE q.owner_id=$1 AND q.id<>$2 AND q.op_type=$3 AND q.finished_at IS NOT NULL "
+                "AND q.created_at < $4 AND (q.id=$5 OR ($5=0 AND COALESCE(q.label,'')=$6)) "
+                "ORDER BY q.created_at DESC LIMIT 1",
+                uid, op_id, str(d.get("op_type") or ""), _osc2._dt(d.get("created_at")), parent,
+                str(d.get("label") or ""))
+        except Exception as _e:
+            log.debug("operation_status prev run op=%s: %s", op_id, _e)
+            return None
+        return dict(row) if row else None
 
     async def _dm_campaign_for_op(uid, params) -> dict | None:
         """Строка DM-кампании операции (скоуп владельца) или None."""
