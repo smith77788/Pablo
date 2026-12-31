@@ -1531,6 +1531,7 @@ POST /api/miniapp/bot/add
 POST /api/miniapp/bot/{bot_id}/audience/scan
 POST /api/miniapp/bot/{bot_id}/auto_reply
 POST /api/miniapp/bot/{bot_id}/automation
+POST /api/miniapp/bot/{bot_id}/automation/{rule_id}
 POST /api/miniapp/bot/{bot_id}/automation/{rule_id}/active
 POST /api/miniapp/bot/{bot_id}/avatar
 POST /api/miniapp/bot/{bot_id}/deeplink

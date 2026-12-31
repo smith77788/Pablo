@@ -29,7 +29,7 @@
   "screens/app_settings.js": 22400,
   "screens/app_shell.js": 20224,
   "screens/audience_per_bot.js": 2853,
-  "screens/bot_automation.js": 4329,
+  "screens/bot_automation.js": 5097,
   "screens/bot_detail.js": 15648,
   "screens/bot_factory.js": 6687,
   "screens/bot_loadtest.js": 3305,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1342976
+ "total": 1343744
 }
