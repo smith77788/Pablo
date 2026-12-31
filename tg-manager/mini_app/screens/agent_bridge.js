@@ -2,8 +2,7 @@
 let agentBridgeConfig = '';
 function agentBridgeEnsureScreen() {
   if (document.getElementById('s-agentbridge')) return;
-  const screen = document.createElement('div');
-  const host = document.getElementById('s-integrations');
+  const screen = document.createElement('div'), host = document.getElementById('s-integrations');
   screen.id = 's-agentbridge'; screen.className = 'screen';
   screen.innerHTML = `<div class="hdr"><button type="button" class="back" onclick="back()" aria-label="Назад">←</button><div class="hdr-title">ИИ-агенты</div></div><div class="sub-sb" id="agentBridgeBody"></div>`;
   (host ? host.parentElement : document.body).appendChild(screen);
@@ -13,7 +12,7 @@ async function openAgentBridge() {
   agentBridgeConfig = '';
   // Номер запроса — на элементе, не на функции: свойство функции держало бы
   // весь экран в странице первого открытия (services/miniapp_lazy.py).
-  const box = document.getElementById('agentBridgeBody'), seq = box.dataset.seq = String(-~box.dataset.seq);
+  const box = document.getElementById('agentBridgeBody'), seq = box.dataset.seq = -~box.dataset.seq + '';
   txt('agentBridgeBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const data = await api('/api/miniapp/agent-bridge/config');
@@ -44,8 +43,7 @@ function agentBridgeCopy() {
 }
 function agentBridgeDownload() {
   if (!agentBridgeConfig) return;
-  const blob = new Blob([agentBridgeConfig], {type:'application/json'});
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(new Blob([agentBridgeConfig], {type:'application/json'}));
   const link = document.createElement('a'); link.href = url; link.download = 'infragram-mcp.json';
   document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
 }
