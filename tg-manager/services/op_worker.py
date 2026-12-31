@@ -13583,6 +13583,7 @@ from services.op_drivers.broadcast import (  # noqa: E402,F401  (после вс
     _exec_group_announce,
     _exec_mass_publish,
     _exec_network_broadcast,
+    _create_single_broadcast_receipt,
     _exec_run_broadcast,
     _group_announces_today,
     group_announce_cap,

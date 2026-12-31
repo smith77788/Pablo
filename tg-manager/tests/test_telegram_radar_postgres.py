@@ -40,18 +40,25 @@ def _run(coro):
     return _LOOP.run_until_complete(coro)
 
 
-async def _seed(pool):
+async def _drop_synthetic(conn, ids, ops):
+    await conn.execute("DELETE FROM telegram_radar_posts WHERE period_end >= $1::timestamptz - interval '40 days'", END)
+    await conn.execute("DELETE FROM operation_log WHERE op_id = ANY($1::int[])", ops)
+    await conn.execute("DELETE FROM operation_queue WHERE id = ANY($1::int[])", ops)
+    await conn.execute("DELETE FROM account_flood_log WHERE account_id = ANY($1::bigint[])", ids)
+    await conn.execute("DELETE FROM account_status_events WHERE acc_id = ANY($1::bigint[])", ids)
+    await conn.execute("DELETE FROM tg_accounts WHERE id = ANY($1::bigint[])", ids)
+
+
+def _synthetic_keys():
     from tests import telegram_radar_synthetic as syn
     data = syn.generate(END)
-    ids = [a["id"] for a in data["tg_accounts"]]
-    ops = [q["id"] for q in data["operation_queue"]]
+    return data, [a["id"] for a in data["tg_accounts"]], [q["id"] for q in data["operation_queue"]]
+
+
+async def _seed(pool):
+    data, ids, ops = _synthetic_keys()
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM telegram_radar_posts WHERE period_end >= $1::timestamptz - interval '40 days'", END)
-        await conn.execute("DELETE FROM operation_log WHERE op_id = ANY($1::int[])", ops)
-        await conn.execute("DELETE FROM operation_queue WHERE id = ANY($1::int[])", ops)
-        await conn.execute("DELETE FROM account_flood_log WHERE account_id = ANY($1::bigint[])", ids)
-        await conn.execute("DELETE FROM account_status_events WHERE acc_id = ANY($1::bigint[])", ids)
-        await conn.execute("DELETE FROM tg_accounts WHERE id = ANY($1::bigint[])", ids)
+        await _drop_synthetic(conn, ids, ops)
         await conn.executemany(
             "INSERT INTO tg_accounts(id, owner_id, phone, session_str, tg_user_id, warmup_level) "
             "VALUES ($1, $2, $3, 'synthetic', $4, $5)",
@@ -104,8 +111,22 @@ def pool():
         return p
 
     p = _run(_boot())
-    yield p
-    _run(p.close())
+    try:
+        yield p
+    finally:
+        # ~25 тыс. строк журнала датированы 2031 годом. В общей базе части CI
+        # они иначе остаются «самыми свежими» навсегда, и любая лента «новые
+        # сверху с пределом» (журнал платформы, LIMIT 200) видит только их:
+        # test_the_window_is_the_same_one_the_screen_offers падал, когда
+        # раскладка частей ставила его после этого модуля.
+        async def _cleanup():
+            _, ids, ops = _synthetic_keys()
+            async with p.acquire() as conn:
+                await _drop_synthetic(conn, ids, ops)
+        try:
+            _run(_cleanup())
+        finally:
+            _run(p.close())
 
 
 @pytest.fixture(autouse=True)

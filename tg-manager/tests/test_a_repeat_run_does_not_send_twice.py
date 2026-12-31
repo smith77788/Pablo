@@ -179,7 +179,13 @@ def test_a_new_broadcast_row_is_never_created_without_a_mark():
         if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
             continue
         body = "".join(lines[node.lineno - 1:(node.end_lineno or node.lineno)])
-        if re.search(r"\b_?db\.create_broadcast\(", body):
+        if node.name == "_create_single_broadcast_receipt":
+            # Сама дверь атомарной записи: заводит строку только для попытки,
+            # у которой ещё нет broadcast_id, и в той же транзакции её
+            # закрепляет. Её вызов — тоже заведение рассылки (ниже).
+            assert "params->>'broadcast_id' IS NULL" in body, body
+            continue
+        if re.search(r"\b_?db\.create_broadcast\(|\b_create_single_broadcast_receipt\(", body):
             creators[node.name] = body
     assert len(creators) >= 2, (
         f"нашлось {len(creators)} мест, заводящих рассылку, — измеритель ослеп "
