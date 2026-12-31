@@ -248,6 +248,7 @@ async function loadDeeplinks(more) {
         </div>
         <div class="row-right" style="display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
           <button class="btn btn-s" style="padding:5px 10px;min-width:0;font-size:var(--fs-sm)" onclick="dlShare(${i})" aria-label="Переслать">📨</button>
+          <button class="btn btn-s" style="padding:5px 10px;min-width:0;font-size:var(--fs-sm)" onclick="renameDl(${Number(l.id)}, '${escJs(String(l.name || ''))}')" aria-label="Переименовать ссылку">✏️</button>
           <button class="btn btn-d" style="padding:5px 10px;min-width:0;font-size:var(--fs-sm)" onclick="deleteDl(${Number(l.id)}, this)" aria-label="Удалить">✕</button>
         </div>
       </div>
@@ -281,6 +282,24 @@ async function saveDl() {
     loadDeeplinks();
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent='➕ Создать'; }
+}
+
+// Имя — единственное, что у ссылки можно поправить безопасно: start_param уже
+// роздан людям, а клики и уникальные посетители накоплены на этой строке.
+// Раньше опечатка в названии означала «удалить и создать заново» — с потерей
+// и ссылки, и счётчиков.
+async function renameDl(linkId, current) {
+  const said = await askPrompt('Название ссылки', {value: current});
+  if (said === null || said === undefined) return;
+  const name = String(said).trim();
+  if (!name) { toast('⚠️ Назовите ссылку'); return; }
+  if (name === String(current || '').trim()) return;
+  try {
+    const r = await api('/api/miniapp/deeplink/' + Number(linkId),
+                        {method: 'POST', body: JSON.stringify({name})});
+    toast('✏️ Теперь «' + (r.name || name) + '»');
+    loadDeeplinks();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переименовать')); }
 }
 
 async function deleteDl(linkId, _el) {

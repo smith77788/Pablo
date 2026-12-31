@@ -1709,6 +1709,7 @@ POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
 POST /api/miniapp/crm_connections/{wh_id}/backfill
 POST /api/miniapp/crosspost/run
+POST /api/miniapp/deeplink/{link_id}
 POST /api/miniapp/devices/revoke
 POST /api/miniapp/direct_invites/compile
 POST /api/miniapp/direct_invites/run

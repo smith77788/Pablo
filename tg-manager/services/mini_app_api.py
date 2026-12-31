@@ -3865,6 +3865,47 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
 
+    async def rename_deeplink(request: web.Request) -> web.Response:
+        """Переименовать ссылку. Сам start_param не меняется НИКОГДА.
+
+        Имя — то, чем владелец отличает ссылки друг от друга, и единственное,
+        что можно поправить безопасно: start_param уже роздан людям, а клики и
+        уникальные посетители накоплены на этой строке. Раньше правка имени
+        означала «удалить и создать заново» — с потерей и ссылки, и счётчиков.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            link_id = int(request.match_info["link_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор ссылки", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
+        name = validate_string(body.get("name"), max_len=200)
+        if not name or not name.strip():
+            return _err("Назовите ссылку", 400)
+        try:
+            row = await pool.fetchrow(
+                """UPDATE bot_deep_links SET name=$3 WHERE id=$1
+                   AND bot_id IN (
+                       SELECT bot_id FROM managed_bots WHERE added_by=$2
+                        AND deleted_at IS NULL)
+                   RETURNING id, name, start_param, click_count""",
+                link_id, uid, name.strip())
+        except Exception as e:
+            log.warning("rename_deeplink link=%d uid=%d: %s", link_id, uid, e)
+            return _owner_reason.response(e, fallback="Не удалось переименовать")
+        if row is None:
+            return _err("Ссылка не найдена — возможно, она удалена", 404)
+        return _json_resp({"ok": True, "id": int(row["id"]), "name": row["name"],
+                           "start_param": row["start_param"],
+                           "click_count": int(row["click_count"] or 0)})
+
     async def delete_deeplink(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -12353,6 +12394,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/payments", payments_history)
     app.router.add_get("/api/miniapp/referral", referral)
     # Deeplinks
+    app.router.add_post("/api/miniapp/deeplink/{link_id}", rename_deeplink)
     app.router.add_delete("/api/miniapp/deeplink/{link_id}", delete_deeplink)
     # Engagement segments
     # Bot Stats (detailed)
