@@ -232,6 +232,65 @@ SELECT COUNT(*) AS outages,
 """
 
 
+_BY_PROXY_SQL = """
+SELECT o.proxy_id,
+       COUNT(*) AS outages,
+       COUNT(*) FILTER (WHERE o.ended_at IS NULL) AS open_now,
+       MAX(o.started_at) AS last_started_at,
+       COALESCE(MAX(o.accounts) FILTER (WHERE o.ended_at IS NULL), 0) AS accounts_now,
+       COALESCE(SUM(o.accounts * EXTRACT(EPOCH FROM (
+           LEAST(COALESCE(o.ended_at, now()), now())
+           - GREATEST(o.started_at, now() - make_interval(days => $2)))) / 3600.0),
+                0) AS account_hours,
+       up.label, up.geo_country, up.is_alive, up.proxy_url
+  FROM proxy_outages o
+  LEFT JOIN user_proxies up ON up.id = o.proxy_id AND up.owner_id = o.owner_id
+ WHERE o.owner_id = $1
+   AND COALESCE(o.ended_at, now()) > now() - make_interval(days => $2)
+ GROUP BY o.proxy_id, up.label, up.geo_country, up.is_alive, up.proxy_url
+ ORDER BY account_hours DESC, outages DESC, o.proxy_id
+ LIMIT $3
+"""
+
+
+async def proxy_downtime_by_proxy(pool, owner_id: int, *, days: int = 30,
+                                  limit: int = 20) -> list[dict]:
+    """Какие ИМЕННО прокси падают. Только чтение.
+
+    РАЗРЫВ. Сводка выживаемости считала простой флота из-за прокси одним
+    числом: «7 падений, 2 идут сейчас, 134 аккаунто-часа». Действие у владельца
+    при этом ровно одно — заменить ТОТ САМЫЙ прокси, который падает, а какой
+    это, сводка не говорила. Экран прокси показывал только «жив/мёртв сейчас»:
+    прокси, падавший шесть раз за месяц и поднявшийся к утру, выглядел там
+    здоровым.
+
+    Адрес прокси наружу не отдаётся — его маскирует вызывающий слой; здесь
+    только метка, страна и зашифрованная строка для маскировки.
+    """
+    try:
+        rows = await pool.fetch(_BY_PROXY_SQL, int(owner_id), int(days), int(limit))
+    except Exception as exc:
+        log.debug("proxy_downtime_by_proxy owner=%s: %s", owner_id, exc)
+        raise
+    out = []
+    for r in rows:
+        out.append({
+            "proxy_id": int(r["proxy_id"]),
+            "outages": int(r["outages"] or 0),
+            "open_now": int(r["open_now"] or 0),
+            "accounts_now": int(r["accounts_now"] or 0),
+            "account_hours": round(float(r["account_hours"] or 0.0), 1),
+            "last_started_at": (r["last_started_at"].isoformat()
+                                if r["last_started_at"] else None),
+            "label": r["label"] or "",
+            "geo": r["geo_country"] or "",
+            "alive": (None if r["is_alive"] is None else bool(r["is_alive"])),
+            "proxy_url": r["proxy_url"] or "",
+            "gone": r["proxy_url"] is None,
+        })
+    return out
+
+
 async def fetch_proxy_downtime(pool, owner_id: int) -> dict:
     """Простой аккаунтов из-за мёртвых прокси за 30 дней (schema_v316).
 

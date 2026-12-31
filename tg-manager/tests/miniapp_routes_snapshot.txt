@@ -570,6 +570,7 @@ GET /api/miniapp/proxies
 GET /api/miniapp/proxies/isolation_check
 GET /api/miniapp/proxy/export
 GET /api/miniapp/proxy/{proxy_id}/history
+GET /api/miniapp/proxy_outages
 GET /api/miniapp/proxy_stats
 GET /api/miniapp/ranking
 GET /api/miniapp/ranking/history/{keyword_id}
@@ -1228,6 +1229,7 @@ HEAD /api/miniapp/proxies
 HEAD /api/miniapp/proxies/isolation_check
 HEAD /api/miniapp/proxy/export
 HEAD /api/miniapp/proxy/{proxy_id}/history
+HEAD /api/miniapp/proxy_outages
 HEAD /api/miniapp/proxy_stats
 HEAD /api/miniapp/ranking
 HEAD /api/miniapp/ranking/history/{keyword_id}
