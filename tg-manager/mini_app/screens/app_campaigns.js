@@ -2028,3 +2028,110 @@ async function _dmAudienceNote(id) {
     return '\n\nАудиторию посчитать не удалось (' + errRu(e) + ').';
   }
 }
+
+// ── Запущенные кампании (волны по нескольким ресурсам) ──────────────────────
+//
+// Запустить кампанию было можно, посмотреть одну — по идентификатору, а
+// списка не было: id жил в памяти экрана, и закрытое приложение уносило волну
+// навсегда. Раздел создаёт себе место само (разметка страницы только
+// сокращается) и зовётся из загрузки экрана рассылок.
+// GET /api/miniapp/campaigns/launched
+function _waveBox() {
+  let box = document.getElementById('waveList');
+  if (box) return box;
+  const anchor = document.getElementById('cmpList');
+  if (!anchor || !anchor.parentNode) return null;
+  box = document.createElement('div');
+  box.id = 'waveList';
+  anchor.parentNode.insertBefore(box, anchor.nextSibling);
+  return box;
+}
+
+async function loadLaunchedCampaigns() {
+  const box = _waveBox(); if (!box) return;
+  box.innerHTML = _spinnerHtml;
+  let d;
+  try {
+    d = await api('/api/miniapp/campaigns/launched?limit=20&offset=0');
+    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total))
+      throw new Error('Кампании не загрузились');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Кампании не загрузились'),
+                            'loadLaunchedCampaigns()');
+    return;
+  }
+  window._WAVES = {rows: d.items, total: d.total, note: d.note};
+  _wavePaint();
+}
+
+async function waveMore() {
+  const st = window._WAVES; if (!st) return;
+  const d = await api('/api/miniapp/campaigns/launched?limit=20&offset=' + st.rows.length)
+    .catch(e => { toast('Не дочитал список: ' + errRu(e, 'ошибка')); throw e; });
+  if (d?.ok !== true || !Array.isArray(d.items)) { toast('Не дочитал список'); return; }
+  st.rows = st.rows.concat(d.items);
+  if (Number.isSafeInteger(d.total)) st.total = d.total;
+  _wavePaint();
+}
+
+function _wavePaint() {
+  const st = window._WAVES, box = document.getElementById('waveList');
+  if (!st || !box) return;
+  const head = '<div class="sec-row" style="margin-top:4px"><div class="sec">'
+    + 'Кампании по нескольким ресурсам</div></div>';
+  if (!st.total) {
+    box.innerHTML = head + '<div class="lst-more-note">Таких кампаний ещё не было. '
+      + 'Здесь окажется каждая запущенная волна — вместе с тем, что по ней уже '
+      + 'сделано.</div>';
+    return;
+  }
+  box.innerHTML = head + '<div class="lst">' + st.rows.map(c => `<div class="li tap"
+      onclick="openCampaignProgress(${Number(c.id)})">
+      <div class="ava ava-orange">🌊</div>
+      <div class="li-body"><div class="li-name">${esc(c.name || 'Кампания')}</div>
+      <div class="li-sub">${esc(c.words || '')}</div></div>
+      <span class="badge ${c.failed || c.status === 'failed' ? 'bad' : (c.running ? 'warn' : 'ok')}">${esc(c.status_ru || '')}</span>
+    </div>`).join('') + '</div>'
+    + UI.more({shown: st.rows.length, total: st.total, fn: 'waveMore'})
+    + '<div class="lst-more-note">' + esc(st.note || '') + '</div>';
+}
+
+// Окно карточки создаём в коде: разметка страницы только сокращается.
+function _waveModal(inner) {
+  let el = document.getElementById('mo-wave');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'mbg';
+    el.id = 'mo-wave';
+    el.addEventListener('click', ev => { if (ev.target === el) closeModal('mo-wave'); });
+    document.body.appendChild(el);
+  }
+  el.innerHTML = '<div class="modal">'
+    + '<div class="modal-x" onclick="closeModal(\'mo-wave\')" role="button" tabindex="0" aria-label="Закрыть">✕</div>'
+    + inner + '</div>';
+  return el;
+}
+
+// Карточка одной кампании: тот же прогресс, но по видам ресурсов.
+async function openCampaignProgress(cid) {
+  if (!Number.isSafeInteger(cid) || cid <= 0) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/campaign/' + encodeURIComponent(cid));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Кампания не открылась')); return; }
+  const kinds = d.kinds || {}, t = d.totals || {};
+  const names = {channels: 'Каналы', chats: 'Группы', bots: 'Боты', dm: 'Личные сообщения'};
+  const rows = Object.keys(kinds).map(k => {
+    const v = kinds[k] || {};
+    return `<div class="li"><div class="ava ava-orange">📦</div>
+      <div class="li-body"><div class="li-name">${esc(names[k] || k)}</div>
+      <div class="li-sub">сделано ${num(v.done || 0)} из ${num(v.total || 0)} · операций ${num(v.ops || 0)}`
+      + (v.failed ? ' · сорвалось ' + num(v.failed) : '') + '</div></div></div>';
+  }).join('');
+  _waveModal(`<div class="modal-title">🌊 ${esc(d.name || 'Кампания')}</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:8px">${esc(window._WAVES?.rows?.find(x => x.id === cid)?.words || '')}</div>
+    <div class="lst">${rows || '<div class="lst-more-note">Операций по кампании ещё нет.</div>'}</div>
+    <div class="lst-more-note">Всего: сделано ${num(t.done || 0)} из ${num(t.total || 0)}, операций ${num(t.ops || 0)}${t.failed ? ', сорвалось ' + num(t.failed) : ''}.</div>
+    <button class="btn btn-s" style="width:100%;margin-top:8px" onclick="closeModal('mo-wave');openOps()">⚙️ Открыть операции</button>`);
+  showModal('mo-wave');
+}

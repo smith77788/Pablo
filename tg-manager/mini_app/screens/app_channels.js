@@ -991,6 +991,8 @@ async function loadBroadcasts() {
     BCAST_COUNTS = bd.counts || {};
     renderBcasts(BCAST_ROWS);
     renderCmps(cd.campaigns||[]);
+    // Волны по нескольким ресурсам — свой раздел: раньше их не было нигде.
+    if (typeof loadLaunchedCampaigns === 'function') loadLaunchedCampaigns();
     FUN_ROWS = fd.funnels||[];
     FUN_PAGE = fd.page||null;
     FUN_HOURS = fd.recipient_time||null;

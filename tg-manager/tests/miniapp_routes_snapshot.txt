@@ -209,6 +209,7 @@ GET /api/miniapp/budget_radar
 GET /api/miniapp/campaign/chats
 GET /api/miniapp/campaign/{campaign_id}
 GET /api/miniapp/campaigns
+GET /api/miniapp/campaigns/launched
 GET /api/miniapp/catalog_counters
 GET /api/miniapp/cb/community/{cid}
 GET /api/miniapp/cb/community/{cid}/agents
@@ -875,6 +876,7 @@ HEAD /api/miniapp/budget_radar
 HEAD /api/miniapp/campaign/chats
 HEAD /api/miniapp/campaign/{campaign_id}
 HEAD /api/miniapp/campaigns
+HEAD /api/miniapp/campaigns/launched
 HEAD /api/miniapp/catalog_counters
 HEAD /api/miniapp/cb/community/{cid}
 HEAD /api/miniapp/cb/community/{cid}/agents

@@ -461,3 +461,83 @@ async def campaign_status(pool, owner_id: int, campaign_id: int) -> Optional[dic
             "status": camp["status"],
             "created_at": created.isoformat() if created else None,
             "kinds": kinds, "totals": agg}
+
+
+# ── Список запущенных кампаний ─────────────────────────────────────────────
+#
+# РАЗРЫВ, который это закрывает: запустить кампанию было можно
+# (`launch_campaign`), посмотреть одну — тоже (`campaign_status`, по id), а
+# СПИСОК своих кампаний взять было негде. Идентификатор жил в памяти экрана,
+# и закрытое мини-приложение уносило волну навсегда: ни истории, ни отчёта.
+
+#: Статусы кампании по-русски: экран не показывает английские коды.
+STATUS_RU = {
+    "running": "идёт",
+    "partial": "запустилась частично",
+    "failed": "не запустилась",
+    "done": "завершена",
+    "cancelled": "отменена",
+}
+
+
+def campaign_words(row: dict) -> str:
+    """Строка о кампании: что с ней и сколько уже сделано."""
+    st = STATUS_RU.get(row.get("status") or "", row.get("status") or "неизвестно")
+    ops = int(row.get("ops") or 0)
+    if not ops:
+        return f"{st}; ни одной операции не поставлено"
+    done, total = int(row.get("done") or 0), int(row.get("total") or 0)
+    part = f"{done} из {total}" if total else f"{done}"
+    tail = ""
+    if row.get("failed"):
+        tail = f", сорвалось операций: {int(row['failed'])}"
+    return f"{st}; сделано {part}, операций {ops}{tail}"
+
+
+_LIST_SQL = """
+SELECT c.id, c.name, c.status, c.created_at,
+       COUNT(q.id)                                        AS ops,
+       COALESCE(SUM(COALESCE(q.done_items, 0)), 0)        AS done,
+       COALESCE(SUM(COALESCE(q.total_items, 0)), 0)       AS total,
+       COUNT(*) FILTER (WHERE q.status IN ('pending', 'running'))   AS running,
+       COUNT(*) FILTER (WHERE q.status IN ('failed', 'cancelled'))  AS failed
+  FROM broadcast_campaigns c
+  LEFT JOIN broadcast_campaign_ops o ON o.campaign_id = c.id
+  LEFT JOIN operation_queue q ON q.id = o.op_id
+ WHERE c.owner_id = $1
+ GROUP BY c.id, c.name, c.status, c.created_at
+ ORDER BY c.created_at DESC
+ LIMIT $2 OFFSET $3
+"""
+
+
+async def list_campaigns(pool, owner_id: int, *, limit: int = 20,
+                         offset: int = 0) -> dict:
+    """Кампании владельца с их настоящим прогрессом — одной выборкой.
+
+    Прогресс считается здесь же, а не запросом на строку: сотня кампаний не
+    должна превращаться в сотню запросов.
+    """
+    limit = max(1, min(int(limit or 20), 100))
+    offset = max(0, int(offset or 0))
+    total = int(await pool.fetchval(
+        "SELECT count(*) FROM broadcast_campaigns WHERE owner_id=$1",
+        int(owner_id)) or 0)
+    rows = await pool.fetch(_LIST_SQL, int(owner_id), limit, offset)
+    items = []
+    for r in rows:
+        created = r["created_at"]
+        row = {
+            "id": int(r["id"]), "name": r["name"] or "Без названия",
+            "status": r["status"],
+            "status_ru": STATUS_RU.get(r["status"] or "", r["status"] or ""),
+            "created_at": created.isoformat() if created else None,
+            "ops": int(r["ops"] or 0), "done": int(r["done"] or 0),
+            "total": int(r["total"] or 0),
+            "running": int(r["running"] or 0), "failed": int(r["failed"] or 0),
+        }
+        row["words"] = campaign_words(row)
+        items.append(row)
+    return {"items": items, "total": total,
+            "note": ("«Сделано» считается по операциям кампании: пока операция "
+                     "в очереди, её числа нулевые.")}
