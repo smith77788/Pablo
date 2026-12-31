@@ -113,6 +113,14 @@ def setup_routes(app: web.Application, pool) -> None:
     # Режимы задержки массового вступления. Единственный потребитель —
     # `_mass_membership_op`, уехавший сюда вместе с ручками.
     _JOIN_DELAY_MODES = ("fast", "normal", "slow", "smart")
+    # Какие аккаунты вообще возьмёт массовое вступление/выход — ОДИН отбор
+    # на продукт: его читает и прогноз, и сам запуск. Два одинаковых запроса
+    # рядом означали бы, что число в подтверждении и число в работе могут
+    # разойтись после любой правки одного из них.
+    _READY_ACCOUNTS_SQL = (
+        "SELECT id FROM tg_accounts WHERE id = ANY($1::bigint[]) AND owner_id=$2 "
+        "AND is_active AND session_str IS NOT NULL"
+    )
 
     @_cached_user()
     async def channels(request: web.Request) -> web.Response:
@@ -1815,6 +1823,58 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("channels_bulk_create uid=%d", uid)
             return _owner_reason.response(exc)
 
+    async def channels_bulk_membership_preview(request: web.Request) -> web.Response:
+        """Сколько займёт массовое вступление/выход и чем рискует.
+
+        POST /api/miniapp/channels/bulk_membership/preview — ТОЛЬКО чтение:
+        операция не ставится. Подтверждение называло «всего действий: N» и
+        молчало о времени и о флуд-риске, хотя бот перед таким запуском
+        показывает прогноз (services/capacity_planner). Отбор аккаунтов — тот
+        же, что у самого запуска: число в прогнозе и число в работе совпадают.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            data = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        kind = "leave" if str(data.get("kind") or "join") == "leave" else "join"
+        raw = data.get("targets") or data.get("links") or data.get("channels") or []
+        if isinstance(raw, str):
+            raw = re.split(r"[\s,;]+", raw)
+        targets = [t.strip() for t in raw if isinstance(t, str) and t.strip()][:500]
+        if not targets:
+            return _err("Укажите хотя бы один канал/группу", 400)
+        acc_ids = [int(x) for x in (data.get("account_ids") or []) if str(x).isdigit()]
+        if not acc_ids:
+            return _err("Выберите хотя бы один аккаунт", 400)
+        rows = await _safe_fetch(pool, _READY_ACCOUNTS_SQL, acc_ids, uid)
+        ready_ids = [r["id"] for r in (rows or [])]
+        if not ready_ids:
+            return _err("Нет доступных активных аккаунтов из выбранных", 400)
+        total = len(targets) * len(ready_ids)
+        try:
+            from services import capacity_planner, infra_orchestrator
+            plan = await capacity_planner.plan_operation(
+                pool, uid, "join", total, account_ids=ready_ids)
+            when, why = await infra_orchestrator.start_time_for_op(
+                pool, uid, "bulk_join" if kind == "join" else "bulk_leave")
+        except Exception as exc:
+            log.exception("channels_bulk_membership_preview uid=%d", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось рассчитать прогноз операции.")
+        return _json_resp({
+            "ok": True, "kind": kind, "targets": len(targets),
+            "accounts": len(ready_ids), "skipped_accounts": len(acc_ids) - len(ready_ids),
+            "total_items": total, "risk_level": plan.risk_level,
+            "estimated_minutes": int(round(plan.estimated_minutes)),
+            "recommended_accounts": plan.recommended_accounts,
+            "warnings": list(plan.warnings),
+            "words": capacity_planner.plan_words(plan),
+            **infra_orchestrator.deferred_fields(when, why),
+        })
+
     async def _mass_membership_op(request: web.Request, kind: str) -> web.Response:
         """Массовое вступление/выход по списку чатов (паритет с ботом).
 
@@ -1846,13 +1906,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if delay_mode not in _JOIN_DELAY_MODES:
             delay_mode = "smart"
 
-        # Аккаунты — только свои и живые, иначе операция провалится уже в воркере.
-        rows = await _safe_fetch(
-            pool,
-            "SELECT id FROM tg_accounts WHERE id = ANY($1::bigint[]) AND owner_id=$2 "
-            "AND is_active AND session_str IS NOT NULL",
-            acc_ids, uid,
-        )
+        # Аккаунты — только свои и живые, иначе операция провалится уже в
+        # воркере. Отбор общий с прогнозом (_READY_ACCOUNTS_SQL).
+        rows = await _safe_fetch(pool, _READY_ACCOUNTS_SQL, acc_ids, uid)
         acc_ids = [r["id"] for r in (rows or [])]
         if not acc_ids:
             return _err("Нет доступных активных аккаунтов из выбранных", 400)
@@ -1986,6 +2042,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channels/bulk_create", channels_bulk_create)
     app.router.add_post("/api/miniapp/channels/reclassify", channels_reclassify)
     app.router.add_post("/api/miniapp/channels/bulk_post", channels_bulk_post)
+    app.router.add_post("/api/miniapp/channels/bulk_membership/preview",
+                        channels_bulk_membership_preview)
     app.router.add_post("/api/miniapp/channels/bulk_join", channels_bulk_join)
     app.router.add_post("/api/miniapp/channels/bulk_leave", channels_bulk_leave)
     app.router.add_get("/api/miniapp/channels", channels)

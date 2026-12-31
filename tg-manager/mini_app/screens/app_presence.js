@@ -979,8 +979,19 @@ async function submitMassMembership(kind) {
   const delay = document.getElementById('mjDelay')?.value || 'smart';
   const isJoin = kind === 'join';
   const word = isJoin ? 'вступить в' : 'выйти из';
+  // Прогноз ДО подтверждения: сколько займёт и чем рискует. Считает сервер
+  // той же дверью, что и бот (capacity_planner), по тем же аккаунтам, что
+  // возьмёт сам запуск. Сбой прогноза не выдаём за согласие владельца.
+  let plan;
+  try {
+    plan = await api('/api/miniapp/channels/bulk_membership/preview', {method:'POST',
+      body: JSON.stringify({kind, targets, account_ids: accIds})});
+  } catch(e) { errEl.textContent = errRu(e,'Не удалось рассчитать прогноз'); return; }
+  const skipped = Number(plan.skipped_accounts || 0);
   // Действие затрагивает реальные аккаунты и обратимо только вручную → подтверждаем.
-  if (!await askConfirm(`Массово ${word} ${targets.length} ${plural(targets.length,'чате','чатах','чатах')} с ${accIds.length} ${plural(accIds.length,'аккаунта','аккаунтов','аккаунтов')}?\n\nТемп: ${document.getElementById('mjDelay').selectedOptions[0].textContent}\nВсего действий: ${targets.length*accIds.length}`)) return;
+  if (!await askConfirm(`Массово ${word} ${targets.length} ${plural(targets.length,'чате','чатах','чатах')} с ${plan.accounts} ${plural(plan.accounts,'аккаунта','аккаунтов','аккаунтов')}?\n\nТемп: ${document.getElementById('mjDelay').selectedOptions[0].textContent}\nВсего действий: ${plan.total_items}\nПрогноз: ${plan.words}`
+      + (skipped ? `\nНе возьмём аккаунтов: ${skipped} (выключены или без сессии)` : '')
+      + (plan.note ? `\n${plan.note}` : ''))) return;
   try {
     // URL пишем целиком, а не склейкой: статические гейты (мёртвые роуты)
     // не умеют разрешать динамические пути, да и грепается так честнее.

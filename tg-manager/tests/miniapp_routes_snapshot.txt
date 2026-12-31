@@ -1652,6 +1652,7 @@ POST /api/miniapp/channels/bulk_delete
 POST /api/miniapp/channels/bulk_edit
 POST /api/miniapp/channels/bulk_join
 POST /api/miniapp/channels/bulk_leave
+POST /api/miniapp/channels/bulk_membership/preview
 POST /api/miniapp/channels/bulk_post
 POST /api/miniapp/channels/description_plan
 POST /api/miniapp/channels/description_plan/{plan_id}/probe
