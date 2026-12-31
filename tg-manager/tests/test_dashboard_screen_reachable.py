@@ -23,6 +23,13 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
 MOD = os.path.join(ROOT, "services", "analytics_dashboard.py")
+DASH = os.path.join(ROOT, "mini_app", "screens", "dashboard.js")
+
+
+@functools.lru_cache(maxsize=1)
+def _dashboard() -> str:
+    with open(DASH, encoding="utf-8") as f:
+        return f.read()
 
 
 @functools.lru_cache(maxsize=1)
@@ -32,7 +39,7 @@ def _html() -> str:
 
 
 def _js_func(name: str) -> str:
-    h = _html()
+    h = _dashboard()
     m = re.search(r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", h)
     assert m, f"функция {name} в мини-аппе не найдена"
     depth = 0
@@ -63,8 +70,8 @@ def test_screen_reads_both_routes():
 
 def test_every_metric_reads_its_own_key():
     """У метрик разные поля в ответе; общий `value` вернул бы нули везде."""
-    h = _html()
-    m = re.search(r"const DASH_METRICS\s*=\s*\{(.*?)\n\};", h, re.S)
+    h = _dashboard()
+    m = re.search(r"function dashboardMetrics\(\)\s*\{\s*return\s*\{(.*?)\n\s*\};", h, re.S)
     assert m, "таблицы метрик нет"
     table = m.group(1)
     with open(MOD, encoding="utf-8") as f:
@@ -79,8 +86,8 @@ def test_every_metric_reads_its_own_key():
 
 def test_source_of_numbers_is_named():
     """Цифра без источника — утверждение, которое нечем проверить."""
-    h = _html()
-    m = re.search(r"const DASH_METRICS\s*=\s*\{(.*?)\n\};", h, re.S)
+    h = _dashboard()
+    m = re.search(r"function dashboardMetrics\(\)\s*\{\s*return\s*\{(.*?)\n\s*\};", h, re.S)
     table = m.group(1)
     assert table.count("src:") == 4, "не у каждой метрики назван источник"
     assert "dashSeriesNote" in _js_func("loadDashboardSeries"), "источник не выводится на экран"
@@ -95,7 +102,7 @@ def test_empty_period_is_not_zero_and_error_is_not_empty():
 
 def test_owner_payments_are_not_called_revenue():
     """payments.user_id = владелец — это его расходы, не выручка."""
-    h = _html()
+    h = _html() + _dashboard()
     assert "revenue_30d_usd" not in h, (
         "на экран попала «выручка», которая на деле — платежи владельца")
 

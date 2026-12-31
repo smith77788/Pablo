@@ -251,23 +251,6 @@ async function revokeDevice(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-// ── Сводка: цифры за сутки и ряды по дням ───────────────────────
-function dashSetMetric(m, el) {
-  DASH_METRIC = m;
-  saveFormPrefs('dash', {metric: m});
-  document.querySelectorAll('#dashMetricChips .chip').forEach(c=>c.classList.remove('on'));
-  if (el) el.classList.add('on');
-  loadDashboardSeries();
-}
-
-function dashSetDays(n, el) {
-  DASH_DAYS = n;
-  saveFormPrefs('dash', {days: n});
-  document.querySelectorAll('#dashDayChips .chip').forEach(c=>c.classList.remove('on'));
-  if (el) el.classList.add('on');
-  loadDashboardSeries();
-}
-
 // ── Группы контактов ────────────────────────────────────────────
 async function openContactGroups() {
   push('s-contactgroups');
