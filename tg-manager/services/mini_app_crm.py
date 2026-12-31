@@ -87,9 +87,11 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 from services import refusal_words as _rw
                 await _rw.mark_threads(pool, uid, out.get("threads") or [])
-            except Exception:
-                log.warning("inbox_list: просьбы не писать не проверены",
-                            exc_info=True)
+            except Exception as opt_out_exc:
+                # Свою причину называем здесь же: owner_reason ниже — для
+                # сбоя всего списка, а этот сбой список не ломает.
+                log.warning("inbox_list: просьбы не писать не проверены: %s",
+                            opt_out_exc, exc_info=True)
             return _json_resp(out)
         except Exception as exc:
             log.exception("inbox_list uid=%s", uid)

@@ -37,7 +37,7 @@ def _fake_home(tmp_path: Path, script: str) -> Path:
 ECHO = r'''
 import json, os, sys
 pcm = sys.stdin.buffer.read()
-print(json.dumps({"text": "привет %d" % (len(pcm) // 4), "lang": "ru", "seconds": len(pcm) / 64000,
+print(json.dumps({"text": "привет %d" % (len(pcm) // 4), "lang": "ru", "seconds": len(pcm) / 64000, "speech": bool(pcm),
                   "argv": sys.argv[1:], "env": sorted(os.environ)}))
 '''
 
@@ -93,12 +93,12 @@ async def test_аргументы_распознавателя(fake):
 
     async def run(argv, data, timeout):
         seen.append(argv)
-        return 0, b'{"text": "ok"}'
+        return 0, b'{"text": "ok", "lang": "ru", "speech": true, "seconds": 0.0}'
 
     old = local_stt._run
     local_stt._run = run
     try:
-        await local_stt.recognize_pcm(b"\0" * 8)
+        assert await local_stt.recognize_pcm(b"\0" * 8) is not None
     finally:
         local_stt._run = old
     assert seen[0][0] == str(exe)

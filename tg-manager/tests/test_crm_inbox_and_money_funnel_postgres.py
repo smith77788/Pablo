@@ -278,3 +278,25 @@ def test_the_no_card_filter_reads_the_whole_mailbox(pool, monkeypatch):
     assert {t["peer_user_id"] for t in whole["threads"]} == {PEER_A, PEER_B}
     assert whole["unknown"] is False and whole["no_card"] == 1, \
         "число для чипа видно и без включённого отбора"
+
+
+@pytest.mark.parametrize("source_fragment", [
+    "SELECT account_id, msg_date", "SELECT direction, COALESCE",
+    "FROM bot_sales_dialogs d LEFT JOIN", "FROM relay_messages m",
+])
+def test_thread_source_failure_is_not_empty_on_real_schema(pool, monkeypatch, source_fragment):
+    from services import unified_inbox as ui
+    monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: t[4:])
+
+    class FailingOnce(_Strict):
+        async def fetch(self, q, *a):
+            if source_fragment in q:
+                raise RuntimeError("synthetic private read failure")
+            return await super().fetch(q, *a)
+
+    with pytest.raises(ui.ThreadReadUnavailable):
+        _run(ui.get_thread(FailingOnce(pool), OWNER, PEER_A))
+    confirmed = _run(ui.get_thread(_Strict(pool), OWNER, PEER_A))
+    assert confirmed["messages"]
+    foreign = _run(ui.get_thread(_Strict(pool), OWNER + 1, PEER_A))
+    assert foreign["messages"] == []

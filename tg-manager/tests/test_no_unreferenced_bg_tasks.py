@@ -25,8 +25,13 @@ def test_auto_responder_inactivity_sweep_has_ref():
         "fire-and-forget без ссылки → GC-риск для фонового sweep"
     )
     # ссылка удержана на уровне модуля (или иным способом), а не потеряна
-    assert "_inactivity_sweep_task = asyncio.create_task(run_inactivity_sweep" in src, (
+    # run() держит ссылку дважды: в модульной переменной и в своём списке
+    # owned, который дожидается при остановке (start_owned).
+    assert "_inactivity_sweep_task = start_owned(run_inactivity_sweep" in src, (
         "sweep должен запускаться с удержанием ссылки"
+    )
+    assert "task = asyncio.create_task(coro)" in src and "owned.append(task)" in src, (
+        "start_owned должен создавать задачу и удерживать её в owned"
     )
     assert "_inactivity_sweep_task" in inspect.getsource(auto_responder), (
         "ссылка на sweep должна существовать на уровне модуля"

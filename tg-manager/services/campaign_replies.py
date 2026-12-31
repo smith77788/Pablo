@@ -219,6 +219,10 @@ async def for_many(pool, owner_id: int, campaign_ids) -> dict[int, dict]:
 
 # Кто именно ответил. Доля отвечает «сколько», а разговор ведут с людьми:
 # из отчёта надо попадать в саму переписку, а не считать проценты (замысел 8).
+# Порядок добит первичным ключом строки журнала: без него у двух ответов одной
+# секунды (а в рассылке это обычное дело) порядок между страницами мог
+# перемешаться, и на границе страницы один ответивший пропадал, а другой
+# приходил дважды — пропадал ровно тот, ради кого отчёт и открывают.
 _WHO_SQL = f"""
 SELECT l.tg_user_id, l.variant, l.sent_at, l.username,
        (SELECT min(m.msg_date) FROM inbox_messages m
@@ -238,7 +242,7 @@ SELECT l.tg_user_id, l.variant, l.sent_at, l.username,
                   AND m.peer_user_id = l.tg_user_id
                   AND m.msg_date > l.sent_at
                   AND m.msg_date < l.sent_at + INTERVAL '{WINDOW_DAYS} days')
- ORDER BY reply_at DESC NULLS LAST
+ ORDER BY reply_at DESC NULLS LAST, l.id
  LIMIT $3 OFFSET $4
 """
 

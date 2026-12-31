@@ -498,7 +498,7 @@ async function mgRunTranslate() {
     const r = await api(`/api/miniapp/bot/${botId}/multigeo/translate`, {method:'POST', body:JSON.stringify({
       source_lang: src, target_langs: targets, translate_name: document.getElementById('mgt-name').checked})});
     MG_DRAFTS = Object.entries(r.drafts||{}).map(([lang,f])=>({lang, ...f}));
-    const failed = (r.failed||[]).map(mgLangLabel);
+    const failed = (r.failed||[]).map((...a) => mgLangLabel(...a));
     mgRenderDrafts(failed);
   } catch(e) { err.textContent = errRu(e); }
   finally { btn.disabled = false; btn.textContent='🪄 Подготовить черновики'; }
@@ -1612,7 +1612,7 @@ function _renderDnaProfile(d) {
   const risk = d.churn_risk_pct||0;
   const riskE = risk>40?'🔴':risk>20?'🟡':'🟢';
   const hours = (d.peak_hours||[]);
-  const peaksH = hours.map(h=>h+':00').join(', ')||'нет данных';
+  const peaksH = (d.peak_local||hours.map(h=>h+':00 UTC')).join(', ')||'нет данных';
   const peaksD = (d.peak_days||[]).join(', ')||'нет данных';
   const topics = (d.top_topics||[]);
   const types = (d.best_content_types||[]).join(', ')||'нет данных';
@@ -1620,7 +1620,7 @@ function _renderDnaProfile(d) {
   const bid = Number(d.bot_id||_dnaDetailBotId||0);
   // Раньше это была стена фактов без единого действия. Теперь каждая строка,
   // из которой есть что сделать, — кнопка.
-  let h = `<div class="li${hours.length?' tap':''}"${hours.length?` onclick="dnaBcastAtPeak(${hours[0]})" role="button" tabindex="0"`:''}>
+  let h = `<div class="li${hours.length?' tap':''}"${hours.length?` onclick="dnaBcastAtPeak(${hours[0]},'${escJs((d.peak_local||[])[0]||'')}')" role="button" tabindex="0"`:''}>
       <div class="li-body"><div class="li-name">⏰ Пик активности: ${esc(peaksH)}</div>
         <div class="li-sub wrap">${esc(peaksD)}${hours.length?' · нажмите, чтобы запланировать рассылку на пиковый час':''}</div></div>${hours.length?'<span class="chev">›</span>':''}</div>
     <div class="li${risk>0?' tap':''}"${risk>0?' onclick="dnaReactivate()" role="button" tabindex="0"':''}>
@@ -1644,7 +1644,7 @@ function _renderDnaProfile(d) {
 
 // Рассылка в пиковый час: в форме есть только фиксированные «через N часов»,
 // поэтому нужную задержку досыпаем отдельным пунктом и выбираем её.
-function dnaBcastAtPeak(hour) {
+function dnaBcastAtPeak(hour, local) {
   const now = new Date();
   let mins = Math.round((hour - now.getUTCHours()) * 60 - now.getUTCMinutes());
   while (mins <= 0) mins += 1440;
@@ -1652,7 +1652,7 @@ function dnaBcastAtPeak(hour) {
   const sc = document.getElementById('bcastSchedule');
   if (sc) {
     const hrs = Math.floor(mins/60), rest = mins%60;
-    const label = `⏰ В пик активности (${hour}:00 UTC, через ${hrs} ч ${rest} мин)`;
+    const label = `⏰ В пик активности (${local||hour+':00 UTC'}, через ${hrs} ч ${rest} мин)`;
     let opt = document.getElementById('bcastSchedulePeak');
     if (!opt) { opt = document.createElement('option'); opt.id = 'bcastSchedulePeak'; sc.appendChild(opt); }
     opt.value = String(mins); opt.textContent = label;
