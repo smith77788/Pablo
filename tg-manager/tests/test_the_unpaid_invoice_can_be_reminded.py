@@ -62,7 +62,7 @@ def test_оба_сообщения_клиенту_идут_одной_дверь
     src = (ROOT / "services" / "sales_orders.py").read_text("utf-8")
     assert "async def _send_to_customer(" in src
     i = src.index("async def remind_payment(")
-    assert "_send_to_customer(pool, http, order, msg)" in src[i:i + 600]
+    assert "_send_to_customer(pool, http, order, msg, strict_delivery=True)" in src[i:i + 600]
     j = src.index("async def notify_customer(")
     assert "_send_to_customer(pool, http, order, msg," in src[j:j + 600], (
         "второй отправщик разошёлся бы с первым на бизнес-аккаунтах")

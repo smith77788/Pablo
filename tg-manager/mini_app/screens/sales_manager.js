@@ -1460,8 +1460,8 @@ function _spOrdQuery() {
 
 // Напоминание по одному счёту стоит на карточке заказа, но забытых счетов
 // бывает десяток, и обойти их по одному — работа, которую никто не делает.
-// Предпросмотр считает СЕРВЕР: сколько ждёт, скольким сегодня уже напоминали
-// и скольким уйдёт сейчас. Сообщения уходят живым людям, поэтому цифры
+// Предпросмотр считает СЕРВЕР: сколько счётов ждёт, где действует
+// защита от повтора и сколько запланировано отправить. Сообщения уходят живым людям, поэтому цифры
 // показываются ДО отправки, а не после.
 // Переписка живёт в своём модуле, и он грузится позже этого: честнее сказать
 // «ещё не загрузилось», чем молча ничего не сделать по тапу.
@@ -1480,30 +1480,28 @@ async function spRemindAllUnpaid() {
   try {
     d = await api('/api/miniapp/sales/orders/payment_reminders');
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать счета')); return; }
-  const will = Number(d.will_send || 0);
+  const will = Number(d.will_send || 0), guarded = Number(d.protected_today ?? d.reminded_today ?? 0);
   if (!will) {
-    toast('ℹ️ ' + (Number(d.reminded_today || 0)
-      ? 'По забытым счетам уже напоминали сегодня'
-      : 'Забытых счетов нет — напоминать не о чем'));
+    toast(guarded ? 'ℹ️ Защита от повтора' : 'ℹ️ Напоминать не о чем');
     return;
   }
-  let msg = 'Напомнить об оплате ' + num(will) + ' '
-    + plural(will, 'покупателю', 'покупателям', 'покупателям') + '?\n\n'
-    + 'Сообщение уйдёт от того же бота, что вёл заказ.';
-  if (d.reminded_today) {
-    msg += '\nЕщё ' + num(d.reminded_today) + ' пропустим: им сегодня уже напоминали.';
+  let msg = 'Напомнить по ' + num(will) + ' '
+    + plural(will, 'счёту', 'счетам', 'счетам') + '?\n\n'
+    + 'От бота, который вёл заказ.';
+  if (guarded) {
+    msg += '\nЗащита от повтора: ' + num(guarded) + '.';
   }
-  if (d.left) msg += '\nОстанется на следующий раз: ' + num(d.left) + '.';
+  if (d.left) msg += '\nОстанется: ' + num(d.left) + '.';
   if (!await askConfirm(msg)) return;
   try {
     const r = await api('/api/miniapp/sales/orders/payment_reminders',
                         {method: 'POST', body: JSON.stringify({})});
-    const parts = ['✅ Напомнили: ' + num(r.sent || 0)];
+    const parts = ['✅ Отправка подтверждена: ' + num(r.sent || 0)];
     if (r.failed) parts.push('не ушло: ' + num(r.failed));
     if (r.left) parts.push('осталось: ' + num(r.left));
     toast(parts.join(' · '));
     spOrders(null);
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминания не ушли')); }
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Результат не подтверждён')); }
 }
 
 async function spExportOrdersCsv() {
@@ -2766,11 +2764,11 @@ function _spAwaitsPayment(o) {
 
 async function spOrdRemindPayment(oid) {
   if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '?\n\n'
-      + 'Сообщение придёт ему от того же бота, что вёл заказ. Чаще одного раза '
+      + 'От бота, который вёл заказ. Чаще одного раза '
       + 'в сутки напоминание не уходит: это была бы не вежливость, а давление.')) return;
   try {
     await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
       {method: 'POST'});
-    toast('⏰ Напоминание отправлено покупателю');
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминание не ушло')); }
+    toast('⏰ Отправка подтверждена');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Результат не подтверждён')); }
 }
