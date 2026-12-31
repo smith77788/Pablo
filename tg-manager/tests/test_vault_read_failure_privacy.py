@@ -53,7 +53,7 @@ async def request(monkeypatch, pool, path, *, admin=False):
 
 def assert_private_logs(caplog, operation, reason="error"):
     records = [r for r in caplog.records if r.name in (
-        "services.mini_app_api", "services.vault_service")]
+        api.__name__, "services.vault_service")]
     relevant = [r for r in records if operation in r.getMessage()]
     assert relevant, "failure must remain observable"
     for record in relevant:
