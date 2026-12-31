@@ -513,8 +513,10 @@ async def _exec_ad_intel_scan(
     try:
         result = await _ai.scan_channel_ads(pool, channel, account_id, owner_id)
         if result.get("status") == "error":
-            return {"status": "failed",
-                    "summary": f"⚠️ {result.get('error') or 'Сканирование не удалось'}"}
+            _err = str(result.get('error') or 'Сканирование не удалось')
+            await _w._journal_error(pool, op_id, 1, f"@{channel}", _err,
+                                    where="ad_intel_scan", acc_id=account_id)
+            return {"status": "failed", "summary": f"⚠️ {_err}"}
 
         ad_posts = result.get("ad_posts_found", 0)
         new_posts = result.get("new_ad_posts", 0)
@@ -525,6 +527,10 @@ async def _exec_ad_intel_scan(
                    f"качество {float(result.get('quality_score') or 0):.0f}/100")
         if flags:
             summary += f". ⚠️ {flags[0]}"
+        await _w._journal_done(
+            pool, op_id, 1, f"@{channel}",
+            f"рекламных постов {ad_posts} (новых {new_posts}), рекламодателей {advs}",
+            acc_id=account_id)
         return {
             "status": "done",
             "channel": channel,
@@ -534,8 +540,10 @@ async def _exec_ad_intel_scan(
         }
     except Exception as exc:
         _w.log.exception("_exec_ad_intel_scan op=%d channel=%s", op_id, channel)
-        return {"status": "failed",
-                "summary": f"⚠️ {_ai.channel_open_error(channel, exc)}"}
+        _err = _ai.channel_open_error(channel, exc)
+        await _w._journal_error(pool, op_id, 1, f"@{channel}", str(_err),
+                                where="ad_intel_scan", acc_id=account_id)
+        return {"status": "failed", "summary": f"⚠️ {_err}"}
 
 
 def _phone_target(phone) -> str:
@@ -804,8 +812,14 @@ async def _exec_gift_scan(
             gifts = await _gi.GiftInventoryService.scan_account_gifts(pool, account_id, owner_id)
             all_gifts.extend(gifts)
             accounts_ok += 1
+            await _w._journal_account_outcome(
+                pool, op_id, 1, dict(row), ok=True,
+                message=f"подарков найдено: {len(gifts)}")
         except Exception as exc:
             _w.log.warning("_exec_gift_scan account=%d: %s", account_id, exc)
+            await _w._journal_account_outcome(
+                pool, op_id, 1, dict(row), ok=False,
+                message=f"скан подарков не удался: {str(exc)[:200]}")
 
         await _w._safe_execute(
                 pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
