@@ -217,6 +217,7 @@ function buildBotDetail(d) {
       {ico:'🔥',lbl:'Активность',     fn:`openEngagement(${bid})`},
       {ico:'💬',lbl:'Что пишут',      fn:`openBotWords(${bid})`},
       {ico:'🔍',lbl:'Позиции',        fn:`openRanking()`},
+      {ico:'📈',lbl:'SEO-пульс',      requiresActive:true, fn:`import('/miniapp/seo_pulse.js').then(m=>m.default(${bid}))`},
       {ico:'🧬',lbl:'ДНК аудит.',     fn:`openAudienceDna()`},
       {ico:'🧠',lbl:'ИИ Память',      fn:`openAiMemory()`},
     ]},
