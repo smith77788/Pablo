@@ -58,6 +58,17 @@ class Pool:
             raise self.failure(MARKER)
         return self.rows.get(source, [])
 
+    async def fetchval(self, sql, *args):
+        # telegram_ai_compose._known_peer: owner-bound EXISTS per source,
+        # no conversation body is read.
+        assert args == (OWNER, PEER)
+        source = next((k for k, mark in SOURCES.items() if mark in sql), None)
+        if source is not None:
+            self.reads.append(source)
+        if source and source == self.fail:
+            raise self.failure(MARKER) if isinstance(self.failure, type) else RuntimeError(MARKER)
+        return bool(self.rows.get(source))
+
 
 @pytest.mark.parametrize("source", SOURCES)
 @pytest.mark.parametrize("failure", [RuntimeError, asyncpg.UndefinedTableError, None, {}, '', ()])
