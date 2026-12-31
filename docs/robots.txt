@@ -1,0 +1,17 @@
+# Served within /Pablo/ on a GitHub Pages project site.
+# Crawler policy is determined by the host-origin /robots.txt, not this subpath.
+User-agent: OAI-SearchBot
+User-agent: GPTBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: PerplexityBot
+User-agent: Googlebot
+User-agent: Google-Extended
+User-agent: Bingbot
+Allow: /
+
+User-agent: *
+Allow: /
+
+Sitemap: https://smith77788.github.io/Pablo/sitemap.xml

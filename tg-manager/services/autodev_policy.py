@@ -54,6 +54,12 @@ PROTECTED_SUFFIXES = (".session", ".env", ".sql", ".db", ".sqlite", ".pem", ".ke
 
 MAX_FILES = 6
 MAX_CHANGED_LINES = 400
+# Сколько строк существующего файла правка может удалить. PR #1150 (26.12)
+# бесплатная модель переписала services/bot_mesh.py целиком — 278 строк ушло,
+# с ними ядро защиты от петель между ботами. Правка агента точечная: большее
+# удаление — отказ, а не PR.
+MAX_DELETED_LINES = 80
+MAX_DELETED_SHARE = 0.34
 MAX_FILE_BYTES = 400_000
 
 # Правка, в которой встречается что-то из этого, отклоняется целиком: агенту
@@ -70,6 +76,12 @@ _FORBIDDEN_SNIPPETS = (
     ("pytest.mark.skip", "пропуск тестов"),
     ("noqa: autodev", "обход рамок агента"),
 )
+# PR #1471 (30.12): `@router.inline_query()` без фильтра в intent_engine,
+# чей роутер подключён раньше share_cards, перехватил бы все инлайн-запросы
+# бота. Новый обработчик без фильтра — отказ.
+_CATCH_ALL_RE = re.compile(
+    r"@\w*router\.(message|inline_query|callback_query|chosen_inline_result|"
+    r"business_message|channel_post)\(\s*\)")
 _SECRET_RE = re.compile(
     r"(sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|\d{8,10}:[A-Za-z0-9_-]{30,})")
@@ -139,6 +151,105 @@ class EditResult:
         return not self.errors and bool(self.files)
 
 
+def _deleted_lines(old: str, new: str) -> int:
+    import difflib
+    return sum(1 for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+               if line.startswith("-") and not line.startswith("---"))
+
+
+def rewrites_file(old: str | None, new: str) -> str:
+    """Причина отказа, если правка выкидывает слишком много старого кода. ЧИСТАЯ."""
+    if not old:
+        return ""
+    total = len(old.splitlines())
+    gone = _deleted_lines(old, new)
+    if gone > MAX_DELETED_LINES or (total >= 30 and gone > total * MAX_DELETED_SHARE):
+        return (f"удалено {gone} строк из {total}: файл переписывается, а не правится "
+                "точечно")
+    return ""
+
+
+_ASSERT_RE = re.compile(r"^\s*(assert\b|with pytest\.raises\b|pytest\.fail\b)", re.MULTILINE)
+
+
+def weakens_test(path: str, old: str | None, new: str) -> str:
+    """Причина отказа, если правка ослабляет существующий тест. ЧИСТАЯ.
+
+    PR #1350 (29.12) назвался «изобретением», а на деле в существующем тесте
+    два строгих assert про экран зеркала заменил одним через `or` — проверка
+    перестала что-либо ловить. Агенту нельзя подгонять тесты под код: число
+    проверок в существующем тестовом файле не уменьшается.
+    """
+    if not path.startswith("tg-manager/tests/") or not old:
+        return ""
+    before, after = len(_ASSERT_RE.findall(old)), len(_ASSERT_RE.findall(new))
+    if after < before:
+        return f"ослабляет тест: проверок было {before}, стало {after}"
+    return ""
+
+
+def _defined_functions(source: str) -> set[str]:
+    import ast
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:
+        return set()
+    return {n.name for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def uncalled_new_functions(files: dict[str, str], originals: dict[str, str | None]) -> list[str]:
+    """Новые функции продукта, которые ничто в правке не вызывает. ЧИСТАЯ.
+
+    PR #1412 (30.12) добавил recompute_campaign_cascade в services/virtual_layer.py
+    и тест на неё — но ни один код продукта её не зовёт, так что для пользователя
+    не изменилось ничего (а запрос внутри ещё и не смотрел на campaign_id).
+    Функция считается подключённой, если её имя встречается в продуктовом
+    файле правки где-то кроме её собственного объявления. Скрытые (_name)
+    функции и методы-обработчики с декоратором тоже должны быть вызваны: иначе
+    это мёртвый код.
+    """
+    product = {p: c for p, c in files.items() if p.endswith(".py")
+               and not p.startswith("tg-manager/tests/")}
+    missing: list[str] = []
+    for path, content in product.items():
+        new = _defined_functions(content) - _defined_functions(originals.get(path) or "")
+        for name in sorted(new):
+            pattern = re.compile(rf"\b{re.escape(name)}\b")
+            uses = sum(len(pattern.findall(c)) for c in product.values())
+            defs = len(re.findall(rf"\bdef\s+{re.escape(name)}\b", "\n".join(product.values())))
+            decorated = re.search(rf"@[^\n]+\n\s*(async\s+)?def\s+{re.escape(name)}\b", content)
+            if uses - defs < 1 and not decorated:
+                missing.append(name)
+    return missing
+
+
+_WORD_RE = re.compile(r"[a-zа-яё0-9_]{4,}", re.IGNORECASE)
+_STOP = {"тесты", "тест", "добавить", "покрыть", "чистой", "чистую", "чистого", "логики",
+         "логику", "модуля", "починить", "исправить", "сделать", "автономно", "testy"}
+
+
+def _stems(title: str) -> set[str]:
+    return {w.lower()[:6] for w in _WORD_RE.findall(str(title or ""))
+            if w.lower() not in _STOP}
+
+
+def is_repeat(title: str, done: list[str], threshold: float = 0.5) -> str:
+    """Заголовок из уже сделанных, если новая задача по сути повторяет его. ЧИСТАЯ.
+
+    С 24 по 26.12 агент четыре раза взял «тесты распада виртуального слоя»:
+    влитые PR не попадали в список открытых, и модель видела ту же дыру снова.
+    """
+    mine = _stems(title)
+    if not mine:
+        return ""
+    for other in done:
+        theirs = _stems(other)
+        if theirs and len(mine & theirs) / len(mine | theirs) >= threshold:
+            return other
+    return ""
+
+
 def _changed_lines(old: str, new: str) -> int:
     import difflib
     return sum(1 for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
@@ -151,6 +262,9 @@ def _forbidden(path: str, text: str) -> list[str]:
             for snippet, why in _FORBIDDEN_SNIPPETS if snippet in text]
     if _SECRET_RE.search(text):
         errs.append(f"{path}: похоже на секрет или токен")
+    for kind in _CATCH_ALL_RE.findall(text):
+        errs.append(f"{path}: обработчик @router.{kind}() без фильтра перехватит все апдейты "
+                    "этого типа, в том числе чужие обработчики, подключённые позже; нужен фильтр")
     return errs
 
 
@@ -221,12 +335,26 @@ def apply_edits(edits: Any, originals: dict[str, str | None]) -> EditResult:
                 res.errors.append(f"{path}: не компилируется ({exc.msg}, строка {exc.lineno})")
         if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             res.errors.append(f"{path}: файл больше {MAX_FILE_BYTES} байт")
+        why = rewrites_file(originals.get(path), content)
+        if why:
+            res.errors.append(f"{path}: {why}")
         res.changed_lines += _changed_lines(originals.get(path) or "", content)
         res.files[path] = content
     if res.changed_lines > MAX_CHANGED_LINES:
         res.errors.append(f"правка слишком большая: {res.changed_lines} строк из {MAX_CHANGED_LINES}")
     if work and not any(p.startswith("tg-manager/tests/") for p in work):
         res.errors.append("в правке нет теста: каждое изменение идёт с тестом, который падает без него")
+    for path, content in res.files.items():
+        why = weakens_test(path, originals.get(path), content)
+        if why:
+            res.errors.append(f"{path}: {why}")
+    for name in uncalled_new_functions(res.files, originals):
+        res.errors.append(f"новая функция {name} нигде в продукте не вызывается: правка ничего "
+                          "не меняет для пользователя, подключи её к месту вызова")
+    if res.files and all(p.startswith("tg-manager/tests/") and originals.get(p) is not None
+                         for p in res.files):
+        res.errors.append("правка меняет только существующие тесты и не трогает продукт: "
+                          "это не задача, а подгонка проверок")
     # Дубли ошибок от повторной проверки одного и того же файла.
     res.errors = list(dict.fromkeys(res.errors))
     return res

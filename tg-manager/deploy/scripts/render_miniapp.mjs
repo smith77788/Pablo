@@ -131,6 +131,33 @@ await page.addInitScript(() => {
 // отменяем совсем: `onload` не наступает, перезагрузки нет. Обход проверяет
 // приложение, а не доступность telegram.org, и локальная копия SDK в
 // репозитории есть (mini_app/telegram-web-app.js).
+// Своё окно ввода приложения (`askPrompt`) ждёт нажатия «ОК» и без него не
+// возвращается НИКОГДА: функция за ним выглядела как «НЕ ВЕРНУЛАСЬ за 15 с»
+// (в прогоне 25.12.2026 — `saveCurrentSegment`), то есть мерка обвиняла экран
+// в вечном спиннере, которого у живого человека нет. Диалоги Telegram уже
+// отвечают заглушкой; это — то же самое для окна, нарисованного самим
+// приложением: ждём появления поля, подставляем значение и жмём «ОК».
+// Нажимаем именно кнопку, а не подменяем askPrompt: подмена проверяла бы
+// мерку, а не приложение — нажатие проходит тот же путь, что у человека.
+await page.addInitScript(() => {
+  const NAME = 'Проба обхода';
+  const press = () => {
+    const field = document.getElementById('_apf');
+    const ok = document.getElementById('_apo');
+    if (!field || !ok) return;
+    if (!field.value) field.value = NAME;
+    window.__askPromptAnswered = (window.__askPromptAnswered || 0) + 1;
+    ok.click();
+  };
+  const start = () => {
+    try {
+      new MutationObserver(press).observe(document.body, {childList: true, subtree: true});
+      press();
+    } catch (_) {}
+  };
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', start, {once: true});
+});
 await page.route('**://telegram.org/**', (route) => route.abort());
 await page.route('**://*.telegram.org/**', (route) => route.abort());
 await page.addInitScript((mode) => {
@@ -2173,6 +2200,30 @@ if (sweepMode) {
     + ` | действия вернулись=${as_.back > 0} (было ${as_.before})`);
   if (!as_.ran || !as_.silent || !(as_.back > 0)) {
     console.log('МЕРКА ДЕЙСТВИЙ СЛЕПА — «мёртвых экранов нет» ничего не означает');
+    process.exitCode = 2;
+  }
+  // Ответчик на своё окно ввода обязан показать, что он живой: иначе «находок
+  // нет» не отличить от «окно ни разу не появилось», а разница в том, прошла
+  // ли мерка через функции, которые спрашивают название.
+  const ap_ = await page.evaluate(() => {
+    const bg = document.createElement('div');
+    bg.className = 'mbg show';
+    bg.innerHTML = '<div class="modal"><input id="_apf" class="input-l" type="text">'
+      + '<button id="_apo">ОК</button></div>';
+    let pressed = false;
+    document.body.appendChild(bg);
+    bg.querySelector('#_apo').addEventListener('click', () => { pressed = true; });
+    return new Promise(res => setTimeout(() => {
+      const value = (document.getElementById('_apf') || {}).value || '';
+      try { document.body.removeChild(bg); } catch (_) {}
+      res({ pressed, value });
+    }, 120));
+  });
+  console.log(`самопроверка ответчика на своё окно ввода: «ОК» нажата=${ap_.pressed}`
+    + ` | значение подставлено=${Boolean(ap_.value)}`);
+  if (!ap_.pressed) {
+    console.log('ОТВЕТЧИК НА ОКНО ВВОДА МОЛЧИТ — «НЕ ВЕРНУЛАСЬ» у функций '
+      + 'с вопросом ничего не означает');
     process.exitCode = 2;
   }
   // Признак состояния ошибки тоже обязан показать, что видит: кладём на экран

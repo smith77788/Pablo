@@ -264,6 +264,15 @@ async def get_realtime_metrics(pool: asyncpg.Pool, owner_id: int) -> dict[str, A
             "account_status": {
                 r["status"]: r["cnt"] for r in status_dist
             },
+            # Подписи статусов — из единственного словаря
+            # (services/account_status.ru_label), а не из своего набора слов на
+            # экране. Экран диагностики писал «заблокирован» и «удалён» там, где
+            # весь остальной продукт говорит «забанен» и «аккаунт удалён»: один
+            # и тот же аккаунт читался по-разному на соседних экранах.
+            "account_status_ru": {
+                r["status"]: _acc_status.ru_label(r["status"]) for r in status_dist
+                if str(r["status"] or "").strip().lower() in _acc_status.RU_LABEL
+            },
             "queue_depth": {
                 r["op_type"]: r["cnt"] for r in queue_depth
             },

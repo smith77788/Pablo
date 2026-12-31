@@ -2530,7 +2530,9 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
            # И без аккаунта с менеджером продаж: массовая операция брала его
            # в аренду, и слушатель терял сессию, а клиенты — ответы.
            " AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p "
-           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)")
+           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)"
+           " AND NOT EXISTS (SELECT 1 FROM sales_persona_extra e "
+           "WHERE e.kind = 'account' AND e.target_id = tg_accounts.id AND e.owner_id=$1)")
         + " ORDER BY id",
         *([uid, wanted] if wanted else [uid]),
     )
@@ -3121,6 +3123,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.middlewares.append(cache_invalidate_middleware)
     app.middlewares.append(compress_middleware)
     app.middlewares.append(plan_gate_middleware)
+    # Предпросмотр запуска (?preview=1): обработчик проходит свой путь до
+    # постановки и вместо неё отвечает, что встанет. Ближе к ручке, чем
+    # страховки выше: те ловят Exception, а предпросмотр — BaseException.
+    from services import op_preview as _op_preview
+    app.middlewares.append(_op_preview.make_middleware(_json_resp, _err))
     # Apply security middleware (rate limiting + security headers)
     app.middlewares.append(security_middleware())
 
@@ -3352,6 +3359,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import owner_sessions as _os
         sid = await _os.open_session(pool, user["user_id"], login_kind,
                                      _os.request_meta(request))
+        # Пояс устройства — пояс владельца, пока он не выбрал свой в Настройках:
+        # иначе тихие часы и время в боте у него шли по Москве. Вход от этого
+        # не зависит.
+        try:
+            from services import quiet_hours as _qh
+            await _qh.note_device_zone(pool, user["user_id"], body.get("tz"))
+        except Exception as exc:
+            log.warning("auth: device zone not saved (%s)", type(exc).__name__)
         # Сессия ВСЕГДА на основном токене: её проверяет _get_uid по основному.
         # Окно записи — час от подписи Telegram (mini_app_auth.WRITE_WINDOW):
         # перехваченная initData сутки годится для входа, но не для изменений.
@@ -4773,6 +4788,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(
                 "Контент заблокирован политикой платформы: "
                 f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
+        from services import spintax_ai
+        if spintax_ai.unavailable_reason():
+            return _err(spintax_ai.unavailable_reason(), 409)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)
@@ -5955,7 +5973,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (TypeError, ValueError):
             return 60
 
-    def _persona_fields(body: dict) -> dict:
+    def _persona_fields(body: dict, *, local_only: bool = False) -> dict:
         """Поля персоны из тела запроса — проверенные и обрезанные."""
         interests_raw = body.get("interests", "")
         if isinstance(interests_raw, list):
@@ -5996,9 +6014,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "memory_enabled": body.get("memory_enabled", True) not in (False, 0, "0", "false"),
             # «Мотор» персоны (schema_v345). Провайдер — только из настроенных
             # на платформе: имя чужого провайдера молча не сработало бы никогда.
-            "ai_provider": provider if provider in _configured_provider_names() else "",
+            "ai_provider": provider if not local_only and provider in _configured_provider_names() else "",
             "ai_model": (str(body.get("ai_model") or "").strip()[:96]
-                         if provider in _configured_provider_names() else ""),
+                         if not local_only and provider in _configured_provider_names() else ""),
             "creativity": _creativity(body.get("creativity")),
             "quality": quality if quality in _PERSONA_QUALITY else "fast",
             "split_messages": body.get("split_messages", True) not in (False, 0, "0", "false"),
@@ -6261,8 +6279,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     async def persona_preview(request: web.Request) -> web.Response:
         """Как персона ответит на реплику — до того, как она заговорит в чатах.
 
-        Данные формы, а не сохранённая запись: владелец подбирает характер и
-        сразу видит голос. Ответ модели — только показ, наружу не уходит.
+        Данные формы и собственная память владельца: только локальный разбор.
+        Ответ модели — только показ, ничего не отправляем собеседнику.
         """
         uid = _get_uid(request)
         if not uid:
@@ -6271,14 +6289,28 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
-        f = _persona_fields(body)
-        if not f["persona_name"]:
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        if not (validate_string(body.get("persona_name"), max_len=64) or "").strip():
             return _err("Сначала укажите имя персоны", 400)
+        from services import persona_voice as _pv
+
+        def private_unavailable():
+            return _json_resp({"ok": False, "privacy_blocked": True,
+                               "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
+
+        # Личные образцы и память не собираем даже в промпт, пока владелец не
+        # открыл их моделям (ai_gateway.DIALOG_AI_EXTERNAL, 28.12 «Открыть и их»)
+        # и нет локальной модели.
+        if not _pv.private_model_ready():
+            return private_unavailable()
+        from services import ai_gateway
+        private = not ai_gateway.DIALOG_AI_EXTERNAL
+        f = _persona_fields(body, local_only=private)
         message = (str(body.get("message") or "").strip()[:500]
                    or "Привет! Как тебе последние новости в твоей теме?")
         from services import chat_warmup as _cw
         from services import persona_engine as _pe
-        from services import persona_voice as _pv
         persona = _pe.PersonaProfile(
             persona_id=0, account_id=0, name=f["persona_name"], bio=f["bio"] or "",
             age=f["age"], interests=f["interests"], speech_style=f["speech_style"],
@@ -6310,7 +6342,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     if mem:
                         voice.prompt += "\n\n" + mem
             except Exception:
-                log.warning("persona_preview uid=%d: память персоны не прочитана", uid)
+                log.warning("persona_preview: память персоны не прочитана")
         # Тот же промпт и та же доводка, что у живой реплики в чате.
         asked = {"id": 1, "sender_name": "Собеседник", "text": message, "is_fleet": False}
         system, user = _cw.build_dialogue_prompt(
@@ -6318,7 +6350,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # Тот же «мотор», что у живой реплики: выбранная модель, смелость, и
         # для «лучшего» — три варианта и судья. Владелец видит и варианты, и
         # почему выбран этот: так настраивают голос, а не гадают.
-        from services import ai_gateway
         n = 3 if f["quality"] == "best" else 1
         try:
             outs = await asyncio.gather(*[ai_gateway.chat(
@@ -6326,17 +6357,19 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                  {"role": "user", "content": user}],
                 task=ai_gateway.TASK_ASSISTANT, owner_id=uid, max_tokens=200,
                 temperature=_pe.temperature_for(persona),
-                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"],
+                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"], local_only=private,
             ) for _ in range(n)])
         except Exception:
-            log.exception("persona_preview uid=%d", uid)
+            log.warning("persona_preview: модель недоступна")
             return _err("ИИ сейчас недоступен — попробуйте позже", 422)
+        if any(r.privacy_blocked for r in outs):
+            return private_unavailable()
         cands = [_pv.enforce_style(_cw.sanitize_reply(r.text), persona)
                  for r in outs if r.text]
         cands = [c for c in cands if c]
         if not cands:
             if not any(r.text for r in outs):
-                return _err("ИИ не ответил: проверьте ключи ИИ в настройках", 422)
+                return _err(("Локальная модель" if private else "ИИ") + " не ответил — попробуйте позже", 422)
             return _err("Ответ модели не прошёл проверку образа — попробуйте ещё раз", 422)
         reply, info = await _pv.pick_best(cands, voice, context=f"Собеседник: {message}",
                                           owner_id=uid, use_judge=len(cands) > 1)
@@ -6765,14 +6798,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    WHERE a.user_id=$1""",
                 uid,
             )
-            referral_count = await pool.fetchval(
-                "SELECT COUNT(*) FROM platform_referrals WHERE referrer_id=$1", uid
-            )
-            paid_count = await pool.fetchval(
-                """SELECT COUNT(*) FROM platform_referrals r
-                   WHERE r.referrer_id=$1 AND r.paid_at IS NOT NULL""",
+            # Все три числа — одним проходом по индексу referrer_id вместо
+            # двух отдельных COUNT. Чипы «🚀 Активны» и «📋 Без активности»
+            # стояли БЕЗ числа, хотя срез за ними есть: человек не знал,
+            # стоит ли туда заходить, и пустой чип вёл в пустой список.
+            # Правила среза здесь ровно те же, что в _ref_st ниже.
+            _ref_agg = await pool.fetchrow(
+                """SELECT COUNT(*) AS all_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NOT NULL) AS paid_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NULL
+                                             AND r.activated_at IS NOT NULL) AS active_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NULL
+                                             AND r.activated_at IS NULL) AS pending_n
+                   FROM platform_referrals r WHERE r.referrer_id=$1""",
                 uid,
             )
+            referral_count = _ref_agg["all_n"] if _ref_agg else 0
+            paid_count = _ref_agg["paid_n"] if _ref_agg else 0
             # Список страницами и со срезом по состоянию. Раньше — последние 20
             # без смещения: рядом стояло «Рефералов: 57», а 21-го не было видно.
             _ref_st = {"paid": " AND r.paid_at IS NOT NULL",
@@ -6823,6 +6865,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "total_earned": float(amb_row["total_commission"] or 0) if amb_row else 0,
                 "referral_count": int(referral_count or 0),
                 "paid_count": int(paid_count or 0),
+                "active_count": int((_ref_agg and _ref_agg["active_n"]) or 0),
+                "pending_count": int((_ref_agg and _ref_agg["pending_n"]) or 0),
                 "status": st_key,
                 "shown_total": int(shown_total or 0),
                 "page": {"offset": off, "limit": lim,
@@ -7743,6 +7787,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # отправками: раньше на экране было только «0/5000 отправлено», и
             # пользователь не знал, что это недели, а не часы.
             from services.dm_engine import estimate_duration_seconds as _eta
+            # Доля ответов прямо в списке: кампании сравнивают здесь, а не
+            # открывая отчёт каждой по очереди. Один запрос на всю страницу
+            # (services/campaign_replies.py), сбой — просто нет ключа.
+            from services import campaign_replies as _cr
+            _repl = await _cr.for_many(pool, uid, [r["id"] for r in rows])
             out = []
             for r in rows:
                 d = dict(r)
@@ -7763,6 +7812,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 d["remaining"] = _remaining
                 d["eta_seconds"] = _eta(d.get("target_type"), d["pace"], _remaining)
                 d["created_at"] = r["created_at"].isoformat() if r["created_at"] else None
+                _rr = _repl.get(int(r["id"]))
+                if _rr and _rr.get("share") is not None:
+                    d["reply_share"] = _rr["share"]
+                    d["reply_measured"] = _rr["measured"]
                 out.append(d)
             return _json_resp({"campaigns": out, "total": int(total or 0),
                                "status_counts": status_counts,
@@ -7906,6 +7959,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _nf = (body.get("name_fallback") or "").strip()
         if _nf:
             _params["name_fallback"] = _nf[:32]
+        # A/B-варианты текста (services/dm_variants.py): дополнительные тексты
+        # рядом с основным. Их не было — кампания с одним текстом как прежде.
+        from services import dm_variants as _dv
+        _vs = _dv.clean(body.get("variants"))
+        if _vs:
+            _params["variants"] = _vs
         if cohort_type:
             _params["cohort_type"] = cohort_type
         if import_list:
@@ -9745,7 +9804,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err("У поста @PostBot свои вложения: уберите описание картинки", 400)
             if not _ai_image_available():
                 from services import va_image
-                return _err(va_image.privacy_reason(), 400)
+                return _err(va_image.unavailable_reason(), 400)
             params["media_prompt"] = _mprompt
             params["media_type"] = "photo"
             # «Без картинки не публиковать»: иначе при сбое генерации пост
@@ -10713,7 +10772,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import anomaly_detector
         n = await anomaly_detector.resolve_all_anomalies(pool, uid)
         if n < 0:
-            return _err(_INTERNAL_ERROR, 500)
+            # Отказ движка, а не исключение: «Повторите позже» здесь неверно —
+            # повтор ничего не изменит, пока не ответит база.
+            return _err("Отметки не сняты: не удалось записать в базу.", 500)
         return _json_resp({"ok": True, "resolved": n})
 
     async def infra_health_mute(request: web.Request) -> web.Response:
@@ -10738,7 +10799,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if hours is None:
             return _err("Срок — от 0 до 720 часов")
         if not await anomaly_detector.mute(pool, uid, a_type, hours):
-            return _err(_INTERNAL_ERROR, 500)
+            return _err("Напоминание не отложено: не удалось записать в базу.", 500)
         return _json_resp({"ok": True, "hours": hours})
 
     async def infra_health_overview(request: web.Request) -> web.Response:
@@ -12023,6 +12084,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
     mini_app_mimvox.setup_routes(app, pool)
+    # Обещания по всем клиентам одним экраном (services/mini_app_promises).
+    from services import mini_app_promises
+    mini_app_promises.setup_routes(app, pool)
+
+    # Цифры экрана «Рост продаж» прямо в приложении (services/mini_app_sales_growth).
+    from services import mini_app_sales_growth
+    mini_app_sales_growth.setup_routes(app, pool)
     mini_app_cf.setup_routes(app, pool)
     mini_app_content.setup_routes(app, pool)
     mini_app_clone_adapt.setup_routes(app, pool)
@@ -12036,6 +12104,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Бизнес-бот аккаунта: кого видит бот и «Отключить» (services/mini_app_business_bot).
     from services import mini_app_business_bot
     mini_app_business_bot.setup_routes(app, pool)
+    # «Держать в сети»: режимы аккаунта и флота (services/mini_app_keep_online).
+    from services import mini_app_keep_online
+    mini_app_keep_online.setup_routes(app, pool)
+    # Раскладка после проверки аккаунтов (R8, services/mini_app_check_groups).
+    from services import mini_app_check_groups
+    mini_app_check_groups.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
@@ -12910,15 +12984,59 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Неизвестный исход шага", 400)
         limit = _list_limit(request, 200, 1000)
         offset = _list_offset(request)
+        # Окно журнала: неделя или месяц. Уборка держит строки 30 суток, а
+        # экран брал только неделю — и двухнедельная операция выглядела
+        # стёртой, хотя лежит в базе.
+        from services.operation_evidence import audit_days
+        days = audit_days(request.query.get("days"))
         try:
-            entries, total = await audit_page(pool, uid, limit, offset, q, verdict)
-            return _json_resp({"entries": entries, "page": _page_meta(offset, limit, len(entries), total)})
+            entries, total = await audit_page(pool, uid, limit, offset, q, verdict, days)
+            return _json_resp({"entries": entries, "days": days,
+                               "page": _page_meta(offset, limit, len(entries), total)})
         except Exception as exc:
             log.exception("audit_trail")
             return _owner_reason.response(exc)
 
+    async def audit_csv_file(request: web.Request) -> web.Response:
+        """Журнал действий файлом, с тем же отбором, что на экране.
+
+        Журнал без выгрузки — не журнал: разобраться, почему вчера сорвалась
+        рассылка, листая по двести строк в телефоне, нельзя, а приложить это
+        к разбору с напарником — тем более.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.operation_evidence import (
+            AUDIT_EXPORT,
+            VERDICTS,
+            audit_csv,
+            audit_days,
+            audit_page,
+        )
+
+        q = (request.query.get("q") or "").strip()[:120]
+        verdict = request.query.get("verdict", "")
+        if verdict and verdict not in VERDICTS:
+            return _err("Неизвестный исход шага", 400)
+        try:
+            # Потолок свой и назван здесь, а итог приходит рядом: файл,
+            # который молчит об обрезке, выдаёт себя за весь журнал.
+            entries, total = await audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict,
+                                              audit_days(request.query.get("days")))
+        except Exception:
+            log.exception("audit_csv uid=%s", uid)
+            return _err("Не удалось собрать файл журнала.", 500)
+        if not entries:
+            return _err("По этому отбору записей нет: собирать нечего", 404)
+        return web.Response(
+            body=audit_csv(entries, total), content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-audit.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     app.router.add_get("/api/miniapp/team/members", team_members)
     app.router.add_get("/api/miniapp/audit", audit_trail)
+    app.router.add_get("/api/miniapp/audit.csv", audit_csv_file)
 
     # ── Session Import ───────────────────────────────────────────────────────
 

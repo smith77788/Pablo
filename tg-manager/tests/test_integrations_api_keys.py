@@ -183,7 +183,5 @@ def test_bot_and_miniapp_issue_keys_through_the_same_door():
     """Две выдачи с разной логикой — и привели к ключам, которые нигде не работали."""
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    bot = open(os.path.join(root, "bot", "handlers", "api_hub.py"), encoding="utf-8").read()
     app = open(os.path.join(root, "services", "mini_app_integrations.py"), encoding="utf-8").read()
-    assert "_keys.create_key(" in bot and "INSERT INTO api_keys" not in bot
     assert "_keys.create_key(" in app and "INSERT INTO api_keys" not in app

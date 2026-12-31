@@ -13,6 +13,10 @@ from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
+# Canonical route for catalogue and strict admission; the existing manual
+# configuration default remains unchanged and is checked for equality in tests.
+OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+
 # Переопределения ключей из БД (platform_settings) имеют приоритет над env.
 # Позволяет настраивать AI-ключи из UI (без доступа к переменным окружения) —
 # иначе narrative/growth/ai-assistant/SEO-AI не работают без правки env.
@@ -48,6 +52,27 @@ _GROQ_REPLACEMENTS = {
     "gemma2-9b-it": "openai/gpt-oss-20b",
     "qwen/qwen3.6-27b": "qwen/qwen3.8-27b",
 }
+
+
+# Модели-«рассуждатели» бесплатных провайдеров: без подсказки они тратят весь
+# потолок ответа на рассуждения и отдают пустой текст. 27.12.2026 в журнале
+# прода Groq gpt-oss-20b раз за разом давал ферме «пустой ответ»: бесплатный
+# запрос сгорал впустую, а ферма шла дальше по цепочке. Рассуждения для
+# коротких текстов (посты, реплики, выжимки) не нужны — выключаем или режем.
+def extra_params(provider: str, model: str) -> dict:
+    """Параметры запроса, которые модель понимает сверх OpenAI. ЧИСТАЯ.
+
+    Пустой словарь — ничего не добавлять (другие провайдеры чужие поля
+    отвергают с ошибкой 400)."""
+    name = (provider or "").lower()
+    low = (model or "").lower()
+    if name == "groq" and "gpt-oss" in low:
+        return {"reasoning_effort": "low", "include_reasoning": False}
+    if name == "groq" and "qwen3" in low:
+        return {"reasoning_effort": "none"}
+    if name == "gemini" and "gemini-2.5-flash" in low:
+        return {"reasoning_effort": "none"}
+    return {}
 
 
 def normalize_models(provider: str, models: list[str]) -> list[str]:
@@ -116,6 +141,59 @@ def free_text_models(catalog) -> list[str]:
     return rank_free_models(ids)
 
 
+
+def zero_rate_text_catalog(catalog) -> list[str]:
+    """Explicit zero-rate/text metadata only, not proof of an actual invoice."""
+    from decimal import Decimal, InvalidOperation
+
+    admitted = []
+    for model in catalog if isinstance(catalog, list) and len(catalog) <= 4096 else []:
+        if not isinstance(model, dict):
+            continue
+        architecture = model.get("architecture")
+        pricing = model.get("pricing")
+        if (not isinstance(architecture, dict)
+                or not isinstance(architecture.get("output_modalities"), list)
+                or "text" not in architecture["output_modalities"]
+                or not isinstance(pricing, dict)
+                or not {"prompt", "completion"} <= set(pricing)):
+            continue
+        try:
+            if not all(type(v) in (str, int, float) and Decimal(str(v)).is_finite()
+                       and Decimal(str(v)) == 0 for v in pricing.values()):
+                continue
+        except (InvalidOperation, ValueError):
+            continue
+        admitted.append(model)
+    return free_text_models(admitted)
+
+
+async def verified_va_free_text_models(provider) -> list[str]:
+    """One bounded public catalogue GET on the canonical route; no key on the GET."""
+    if provider.name != "openrouter" or provider.base_url not in (
+            OPENROUTER_DEFAULT_BASE_URL, OPENROUTER_DEFAULT_BASE_URL + "/"):
+        return []
+    import json
+    import aiohttp
+    try:
+        async with aiohttp.ClientSession(trust_env=False) as session:
+            async with session.get(OPENROUTER_DEFAULT_BASE_URL + "/models",
+                                   allow_redirects=False,
+                                   timeout=aiohttp.ClientTimeout(total=8)) as response:
+                if response.status != 200:
+                    return []
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(body) + len(chunk) > 2 * 1024 * 1024:
+                        return []
+                    body.extend(chunk)
+                data = json.loads(body)
+                return zero_rate_text_catalog(data.get("data")) if isinstance(data, dict) else []
+    except Exception:
+        # Public metadata may be unavailable; no fallback to claimed free provider.
+        return []
+
+
 def openrouter_models() -> list[str]:
     explicit = [v for v in (_env("OPENROUTER_MODELS", ""), _env("OPENROUTER_MODEL", ""))
                 if v.strip()]
@@ -138,7 +216,7 @@ async def refresh_openrouter_models(*, force: bool = False, timeout: float = 10.
     if not force and (fresh or (_OR_LIVE["key"] == key and now - _OR_LIVE["tried"] < _OR_RETRY_S)):
         return list(_OR_LIVE["models"])
     _OR_LIVE["tried"], _OR_LIVE["key"] = now, key
-    base = _env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+    base = _env("OPENROUTER_BASE_URL", OPENROUTER_DEFAULT_BASE_URL).rstrip("/")
     try:
         import aiohttp
         async with aiohttp.ClientSession() as sess:
@@ -170,7 +248,7 @@ def _provider(
     return AiProvider(name=name, api_key=api_key, base_url=base_url, models=models)
 
 
-def ai_missing_hint(what: str, *, admin: bool) -> str:
+def ai_missing_hint(what: str, *, admin: bool, local_only: bool = False) -> str:
     """Что сказать, когда ИИ не подключён, — по роли того, кто читает.
 
     Ключи ИИ платформенные: их задаёт администратор платформы (/admin в боте).
@@ -178,8 +256,16 @@ def ai_missing_hint(what: str, *, admin: bool) -> str:
     и он ищет то, чего не найдёт. Поэтому владелец читает, ЧЬЯ это настройка, а
     администратор — где именно она лежит. ``what`` — что именно не работает
     без ИИ, одной фразой («флот вступает в чат, но писать ему нечем»).
+    Для приватного пути local_only=True: не советуем внешние ключи и
+    не обещаем, что подключение модели само возобновит действия.
     """
     what = (what or "").strip().rstrip(".")
+    if local_only:
+        if admin:
+            return (f"{what}. Проверьте наличие подтверждённого локального пути; "
+                    "внешние модели здесь не используются.")
+        return (f"{what}. За проверку локального пути отвечает администратор платформы; "
+                "с вашей стороны настраивать нечего.")
     if admin:
         return (f"Не задан ни один ключ ИИ: {what}. Задайте ключ Anthropic или "
                 "провайдера (OpenRouter, Groq, Gemini) в боте: /admin → "
@@ -187,6 +273,18 @@ def ai_missing_hint(what: str, *, admin: bool) -> str:
     return (f"ИИ на платформе сейчас не подключён: {what}. Ключи ИИ задаёт "
             "администратор платформы, с вашей стороны настраивать нечего — "
             "сообщите ему. Как только ИИ подключат, всё заработает само.")
+
+
+def cloudflare_credentials(raw: str, account_env: str = "") -> tuple[str, str]:
+    """(номер аккаунта, токен) Cloudflare из «аккаунт:токен» или токена и
+    отдельного номера. ЧИСТАЯ. Чего-то нет — пустые строки."""
+    raw = (raw or "").strip()
+    account = (account_env or "").strip()
+    if ":" in raw:
+        account, raw = (part.strip() for part in raw.split(":", 1))
+    if not account or not raw:
+        return "", ""
+    return account, raw
 
 
 def configured_providers() -> list[AiProvider]:
@@ -233,6 +331,9 @@ def configured_providers() -> list[AiProvider]:
                     [
                         os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
                         "openai/gpt-oss-20b",
+                        # У Groq дневной лимит у каждой модели свой: третья
+                        # модель — ещё один бесплатный дневной запас.
+                        "qwen/qwen3.8-27b",
                     ]
                 ),
             ),
@@ -257,6 +358,11 @@ def configured_providers() -> list[AiProvider]:
                         # gemini-1.5-flash Google снял (404 на каждый вызов):
                         # запасной — лёгкая модель того же поколения.
                         "gemini-2.0-flash-lite",
+                        # Бесплатный дневной лимит Gemini считается по модели:
+                        # каждая следующая — свой запас. Снятую модель шлюз
+                        # запоминает и больше не пробует (llm_gate.note_retired).
+                        "gemini-2.5-flash-lite",
+                        "gemini-2.5-flash",
                     ]
                 ),
             ),
@@ -264,13 +370,46 @@ def configured_providers() -> list[AiProvider]:
         if provider:
             providers["gemini"] = provider
 
+    # SambaNova — бесплатный уровень без карты, OpenAI-совместимый. Лимит на
+    # каждую модель свой (порядка 20 запросов в сутки), поэтому моделей несколько.
+    sambanova_key = _key("SAMBANOVA_API_KEY")
+    if sambanova_key:
+        provider = _provider(
+            name="sambanova",
+            api_key=sambanova_key,
+            base_url=_env("SAMBANOVA_BASE_URL", "https://api.sambanova.ai/v1"),
+            models=_csv_env("SAMBANOVA_MODELS",
+                            "Meta-Llama-3.3-70B-Instruct,DeepSeek-V3.1,gpt-oss-120b"),
+        )
+        if provider:
+            providers["sambanova"] = provider
+
+    # Cloudflare Workers AI — бесплатная дневная квота (10 000 «нейронов»).
+    # Адрес содержит номер аккаунта, поэтому ключ можно задать одной строкой
+    # «номер_аккаунта:токен» (так его и вставляют в мини-аппе), либо токен
+    # отдельно и номер в CLOUDFLARE_ACCOUNT_ID.
+    cf_account, cf_token = cloudflare_credentials(_key("CLOUDFLARE_AI_KEY"),
+                                                  _env("CLOUDFLARE_ACCOUNT_ID", ""))
+    if cf_account and cf_token:
+        provider = _provider(
+            name="cloudflare",
+            api_key=cf_token,
+            base_url=f"https://api.cloudflare.com/client/v4/accounts/{cf_account}/ai/v1",
+            models=_csv_env("CLOUDFLARE_MODELS",
+                            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        )
+        if provider:
+            providers["cloudflare"] = provider
+
     # Ollama — local/self-hosted LLM, no API key required.
     # Set OLLAMA_BASE_URL to your server, e.g. http://1.2.3.4:11434/v1
     ollama_url = os.getenv("OLLAMA_BASE_URL", "")
     if ollama_url:
         provider = _provider(
             name="ollama",
-            api_key="ollama",  # Ollama ignores the key; non-empty to pass validation
+            # Ollama ключ не проверяет; сервер llama.cpp (своя модель на
+            # Railway) — проверяет, его ключ задаётся в OLLAMA_API_KEY.
+            api_key=_env("OLLAMA_API_KEY", "").strip() or "ollama",
             base_url=ollama_url.rstrip("/"),
             models=_csv_env(
                 "OLLAMA_MODELS",
@@ -281,9 +420,9 @@ def configured_providers() -> list[AiProvider]:
             providers["ollama"] = provider
 
     default_order = (
-        "ollama,openai,openrouter,groq,gemini"
+        "ollama,openai,openrouter,groq,gemini,cloudflare,sambanova"
         if "ollama" in providers
-        else "openai,openrouter,groq,gemini"
+        else "openai,openrouter,groq,gemini,cloudflare,sambanova"
     )
     order = _csv_env("AI_PROVIDER_ORDER", default_order)
     ordered = [providers[name] for name in order if name in providers]
@@ -322,6 +461,19 @@ async def ping_providers(timeout: int = 8) -> list[dict]:
 
     async def _one(p: "AiProvider") -> dict:
         t0 = _time.monotonic()
+        # Самохостинг-модель (свой Ollama/llama.cpp) проверяем иначе: обычный пинг
+        # /chat/completions на упавшем «своём ИИ» даёт только «нет связи», а
+        # владельцу нужна причина — сервер не слушает наружу, модель не загружена
+        # и т.п. (services/ollama_probe на базе проверки из Decepticon).
+        if p.name == "ollama":
+            from services import ollama_probe
+            model = p.models[0] if p.models else ""
+            ok, reason = await ollama_probe.check_self_hosted(
+                p.base_url, model, api_key=p.api_key,
+                reach_timeout=min(float(timeout), 5.0), show_timeout=float(timeout))
+            return {"name": p.name, "ok": ok,
+                    "ms": int((_time.monotonic() - t0) * 1000),
+                    "model": model, "reason": reason}
         try:
             async with aiohttp.ClientSession() as sess:
                 async with sess.post(

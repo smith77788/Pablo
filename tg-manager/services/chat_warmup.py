@@ -8,8 +8,8 @@
 случайные шаблоны реакций).
 
 Композиция существующих модулей:
-  • spintax_ai.complete — генерация реплики по контексту с каскадом провайдеров:
-    Claude Opus (ключ/ambient) → бесплатный fallback Groq/OpenRouter/Gemini;
+  • generate_reply_detailed — приватная генерация закрыта до подтверждения
+    безопасного локального пути; автоматические ходы не выполняются;
   • account_manager (_make_client / send / join) — чтение и отправка флотом;
   • op_worker.try_claim_account — атомарный захват сессии (без AUTH_KEY_DUPLICATED);
   • fleet_governor / geo_tempo — человеческий темп, тишина под давлением;
@@ -17,7 +17,7 @@
   • persona_engine (опц.) — характер аккаунта для устойчивого стиля.
 
 Слои: ЧИСТОЕ ядро (plan_turn / build_dialogue_prompt / sanitize_reply) —
-юнит-тестируемо; generate_reply — LLM; фоновый loop run() — как ghost_engine.
+юнит-тестируемо; generate_reply — закрытая граница; фоновый loop run().
 
 Режимы (mode):
   • seed   — флот общается ТОЛЬКО между собой по темам (оживить тихий чат);
@@ -356,16 +356,15 @@ def sanitize_reply(text: str, max_len: int = MAX_REPLY_LEN) -> str:
 
 # ── LLM-генерация реплики ────────────────────────────────────────────────────
 
+def private_generation_block_reason() -> str:
+    """No verified local-only, authorized automatic dialogue generator is registered."""
+    return ("Локальная модель для автоматической переписки не подтверждена; "
+            "внешняя передача запрещена. Автоматические ходы недоступны.")
+
+
 async def generate_reply(persona_desc: str, recent: list[dict], target: dict | None,
                          topics: str, mode: str) -> str | None:
-    """Сгенерировать осмысленную реплику по контексту. None — если LLM недоступен
-    или ответ пустой/не прошёл очистку (лучше пропустить ход, чем слать мусор:
-    осмысленность важнее активности).
-
-    Каскад: сначала Claude (ключ/ambient), затем ФИКСИРОВАННАЯ Groq-модель
-    действующую текстовую модель Groq, затем прочие
-    OpenAI-совместимые провайдеры (OpenRouter/Gemini) через spintax_ai. Так
-    разогрев работает даже без ключа Anthropic — достаточно бесплатного Groq."""
+    """Приватная автоматическая переписка недоступна без безопасного локального пути."""
     text, _ = await generate_reply_detailed(persona_desc, recent, target, topics, mode)
     return text
 
@@ -375,94 +374,16 @@ async def generate_reply_detailed(persona_desc: str, recent: list[dict],
                                   mode: str, *, lang: str | None = None,
                                   reply_len: str | None = None,
                                   engine: dict | None = None) -> tuple[str | None, str]:
-    """То же самое, но вместе с ПРИЧИНОЙ, если реплики нет.
+    """Mixed dialogue and persona memory must never be routed to external models.
 
-    `engine` — «мотор» персоны: {provider, model, temperature, owner_id}. Если
-    владелец выбрал персоне модель, она идёт ПЕРВОЙ через единый шлюз (учёт
-    расхода на владельца, паузы лимитов), а общий каскад — в запас.
-
-    Зачем отдельная функция. Каскад провайдеров глотал ошибки каждого: ключ
-    неверный, квота кончилась, провайдер не отвечает — снаружи всё это
-    выглядело одинаково («реплики нет»), и разогрев молчал без объяснений. А
-    действия у владельца разные: неверный ключ надо менять, перегрузку —
-    переждать. Возвращаем (текст|None, причина по-русски); причина пустая,
-    когда текст есть.
-
-    Контракт `generate_reply` не меняется: она тонкая обёртка над этой.
+    No verified local automatic dialogue path exists. Do not build a prompt,
+    discover providers, use an external fallback, or invent a substitute reply.
     """
-    errors: list[str] = []
-    try:
-        from services import ai_claude, spintax_ai
-        from services.ai_providers import configured_providers
-        # Нет ни Claude, ни настроенных провайдеров → писать нечем.
-        if not (ai_claude.enabled() or configured_providers()):
-            return None, _no_text_reason()
-        system, user = build_dialogue_prompt(persona_desc, recent, target, topics, mode,
-                                             lang=lang, reply_len=reply_len)
-        raw = None
-        eng = engine or {}
-        # 0) Модель, выбранная персоне владельцем.
-        if eng.get("provider"):
-            from services import ai_gateway
-            r = await ai_gateway.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                task=ai_gateway.TASK_CUSTOMER, owner_id=eng.get("owner_id"),
-                max_tokens=300, temperature=float(eng.get("temperature") or 0.9),
-                prefer_provider=str(eng["provider"]), prefer_model=str(eng.get("model") or ""))
-            raw = r.text
-            if not raw and r.errors:
-                errors.append("Модель персоны: " + "; ".join(r.errors)[:160])
-        # 1) Claude Opus — предпочтительный путь.
-        if not (raw and raw.strip()) and ai_claude.enabled():
-            try:
-                raw = await ai_claude.complete(system, user, timeout=60.0)
-            except Exception as e:
-                raw = None
-                errors.append(f"Claude: {e}")
-        # 2) Groq на зафиксированной llama-3.3-70b.
-        if not (raw and raw.strip()):
-            raw, _err = await _groq_complete_detailed(system, user)
-            if _err:
-                errors.append(f"Groq: {_err}")
-        # 3) Остальные провайдеры (OpenRouter/Gemini) — общий каскад spintax_ai.
-        if not (raw and raw.strip()):
-            try:
-                raw = await spintax_ai.complete(system, user)
-            except Exception as e:
-                raw = None
-                errors.append(f"Остальные провайдеры: {e}")
-        clean = sanitize_reply(raw or "", REPLY_LEN_MAX.get(
-            (reply_len or "short").lower(), MAX_REPLY_LEN)) or None
-        if clean:
-            return clean, ""
-        if errors:
-            return None, "Провайдеры ответили ошибкой — " + "; ".join(errors)[:200]
-        if raw and raw.strip():
-            # Текст был, но очистка его забраковала: самораскрытие ИИ или мусор.
-            return None, "Ответ модели не прошёл очистку — ход пропущен"
-        return None, _no_text_reason()
-    except Exception as e:
-        log.debug("chat_warmup.generate_reply failed: %s", e)
-        return None, f"Генерация сорвалась: {e}"
+    return None, private_generation_block_reason()
 
 
 def _no_text_reason() -> str:
-    """Почему реплики нет: совсем нечем писать или модель не ответила сейчас."""
-    try:
-        from services import ai_claude
-        from services.ai_providers import configured_providers
-
-        if ai_claude.enabled() or configured_providers():
-            return ("Модель не вернула текст — ход пропущен "
-                    "(обычно временно: перегрузка или таймаут провайдера)")
-    except Exception:
-        return "Текст не сгенерирован: генератор ответов недоступен"
-    # Запись журнала читают и владелец, и администратор платформы, а роль в
-    # момент записи неизвестна. Поэтому текст честен для обоих: ЧЬЯ это
-    # настройка и где она лежит. «Задайте ключ в админ-меню» было тупиком для
-    # владельца — такого меню у него нет.
-    return ("Не задан ни один ключ ИИ — флот вступил в чат, но писать ему нечем. "
-            "Ключи ИИ задаёт администратор платформы: в боте /admin → «🤖 AI-ключи»")
+    return private_generation_block_reason()
 
 
 async def _groq_complete(system: str, user: str, timeout: float = 45.0) -> str | None:
@@ -1125,7 +1046,7 @@ async def diagnose(pool, owner_id: int, session: dict) -> dict:
     Владельцу, у которого разогрев «активен, а флот молчит», ответ нужен в ту
     секунду, когда он открыл экран, — и все данные для него уже лежат в базе:
     статус аккаунта, пауза Telegram, карантин по здоровью, захват под операцию,
-    наличие ключа ИИ. Проверяем ровно те условия, по которым ход отказывается
+    доступность приватной генерации. Проверяем условия, по которым ход отказывается
     говорить, и в том же порядке.
 
     Возвращает {"ready": N, "accounts": [{label, ok, reason}], "global": [причины]}.
@@ -1167,16 +1088,8 @@ async def diagnose(pool, owner_id: int, session: dict) -> dict:
             if not out["ready"]:
                 out["global"].append(
                     "Ни один аккаунт сессии сейчас не может сделать ход")
-        try:
-            from services import ai_claude
-            from services.ai_providers import configured_providers
-
-            if not (ai_claude.enabled() or configured_providers()):
-                out["global"].append(
-                    "Не задан ни один ключ ИИ: разогрев пишет только тексты, "
-                    "которые сочиняет модель")
-        except Exception:
-            log.debug("chat_warmup.diagnose: статус ИИ недоступен", exc_info=True)
+        if session.get("status", "active") == "active":
+            out["global"].append(private_generation_block_reason())
     except Exception as exc:
         log.debug("chat_warmup.diagnose: %s", exc)
     return out
@@ -1569,6 +1482,12 @@ async def preflight(pool, session: dict) -> tuple[bool, set[int]]:
                             f"Каждый аккаунт сессии уже написал {_per_acc} реплик за сутки "
                             "(лимит на аккаунт) — ждём", code=_oc.NOT_DUE)
                 return False, set()
+    # Все режимы этой сессии допускают ИИ-реплики и не имеют отдельной
+    # разрешённой безмодельной задачи. Не подменяем заблокированный ход реакцией.
+    reason = private_generation_block_reason()
+    if reason:
+        await _skip(pool, session, reason, code=_oc.NOTHING_TO_SAY)
+        return False, set()
     return True, _capped
 
 

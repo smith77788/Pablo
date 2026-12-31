@@ -25,8 +25,7 @@ try {
     if (step === '7/simulate') return data.simulate;
     if (step === '7/ask') {
       const n = calls.filter(c => c.step === '7/ask').length;
-      return n === 1 ? {ok: false, privacy_blocked: true, answer: '', refs: [], dropped_refs: 0}
-        : n === 2 ? {ok: true, privacy_blocked: true, answer: 'НЕ ПОКАЗЫВАТЬ', refs: []}
+      return n === 1 ? {ok: true, answer: 'Готовы к созданию: 3', refs: [], dropped_refs: 0}
         : {ok: false, answer: '', refs: [], dropped_refs: 0};
     }
     if (step === '7/approve') return {approval: approval = {id: 5, version_no: 1, status: 'approved', addresses: body.addresses, approved_at: new Date().toISOString(), plans: []}};
@@ -114,14 +113,10 @@ try {
   await fits('проверка');
   await page.fill('#goAsk', 'Синтетический вопрос');
   await tap('Спросить');
-  await page.waitForFunction(() => /Локальная модель недоступна/.test(document.querySelector('#goAnswer')?.textContent || ''));
-  assert.match(await page.locator('#goAnswer').innerText(), /внешн/i);
-  await fits('приватный отказ');
+  await page.waitForFunction(() => /Готовы к созданию: 3/.test(document.querySelector('#goAnswer')?.textContent || ''));
+  await fits('ответ по проекту');
   await tap('Спросить');
-  await page.waitForFunction(() => /Локальная модель недоступна/.test(document.querySelector('#goAnswer')?.textContent || ''));
-  assert.doesNotMatch(await page.locator('#goAnswer').innerText(), /НЕ ПОКАЗЫВАТЬ/);
-  await tap('Спросить');
-  await page.waitForFunction(() => /Модель сейчас не отвечает/.test(document.querySelector('#goAnswer')?.textContent || ''));
+  await page.waitForFunction(() => /Ответа сейчас нет/.test(document.querySelector('#goAnswer')?.textContent || ''));
   assert.doesNotMatch(await page.locator('#goAnswer').innerText(), /внешн/i);
   await tap('Сборка');
   await tap('Компоненты');

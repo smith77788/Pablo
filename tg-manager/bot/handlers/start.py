@@ -11,6 +11,7 @@ from bot.keyboards import main_menu
 from bot.utils.subscription import get_plan, PLAN_EMOJIS, is_platform_admin, plan_name_ru
 from database import db
 from bot.callbacks import (
+    SellerCb,
     BotCb,
     BmCb,
     AccCb,
@@ -19,12 +20,10 @@ from bot.callbacks import (
     ProxyCb,
     VisCb,
     PromoCb,
-    CompCb,
     ChanFactCb,
     EcoCb,
     ClustMCb,
     WarmupCb,
-    ParserCb,
     HealthCb,
     MassOpCb,
     MassPubCb,
@@ -37,9 +36,6 @@ from bot.callbacks import (
     RefCb,
     TopoCb,
     RegCb,
-    DmCb,
-    QuickPostCb,
-    SpinCb,
     OnbCb,
     VaultCb,
 )
@@ -182,16 +178,13 @@ async def _onboarding_message(pool: asyncpg.Pool, uid: int):
     url = _valid_mini_app_url(MINI_APP_URL)
     if url:
         kb.button(text="🚀 Открыть быстрый старт", web_app=WebAppInfo(url=app_route(url, "onboarding")))
-    acc_step = next((st for st in d["steps"] if st["id"] == "accounts"), None)
-    if acc_step and not acc_step["done"]:
-        kb.button(text="📱 Подключить аккаунт здесь", callback_data=AccCb(action="add"))
-    bot_step = next((st for st in d["steps"] if st["id"] == "bot"), None)
-    if bot_step and not bot_step["done"]:
-        kb.button(text="🤖 Подключить бота здесь", callback_data=BotCb(action="add"))
-    vault_step = next((st for st in d["steps"] if st["id"] == "vault"), None)
-    if vault_step and not vault_step["done"]:
-        kb.button(text="🗄 Подключить Хранилище диалогов",
-                  callback_data=VaultCb(a="how"))
+    todo = {st["id"] for st in d["steps"] if not st["done"]}
+    for step, label, cb in (("shop", "🛍 Открыть магазин здесь", "sh:new"),
+                            ("accounts", "📱 Подключить аккаунт здесь", AccCb(action="add")),
+                            ("bot", "🤖 Подключить бота здесь", BotCb(action="add")),
+                            ("vault", "🗄 Подключить Хранилище диалогов", VaultCb(a="how"))):
+        if step in todo:
+            kb.button(text=label, callback_data=cb)
     plan_step = next((st for st in d["steps"] if st["id"] == "plan"), None)
     if plan_step and not plan_step["done"] and plan_step.get("action"):
         kb.button(text="💳 Подписка", callback_data=SubCb(action="menu"))
@@ -215,8 +208,8 @@ def _onboarding_goal_message(d: dict):
     lines = [f"{escape(g['title'])} — <i>{escape(g['desc'])}</i>" for g in d["goals"]]
     text = (
         "👋 <b>Добро пожаловать в Infragram!</b>\n\n"
-        "🔎 <b>Есть канал?</b> Пришлите его @имя. Покажу, что мешает расти, и напишу "
-        "три готовых поста. Номер и настройка не нужны.\n\n"
+        "🔎 <b>Есть канал?</b> Пришлите его @имя и выберите, что сделать: разбор и "
+        "три готовых поста, дату создания или магазин по его постам. Номер и настройка не нужны.\n\n"
         "🚀 <b>Или выберите цель</b> — покажу короткий путь именно к ней. "
         "Сменить можно в любой момент.\n\n" + "\n".join(lines)
     )
@@ -352,6 +345,14 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
                 spawn(_record_reentry_safe(pool, uid, days_absent))
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
+
+    if message.chat.type == "private":
+        # Каналы, куда бота добавили до первого /start: их кнопок человек ещё не видел.
+        try:
+            from bot.handlers.channel_checkup import announce_pending
+            await announce_pending(message, pool)
+        except Exception:
+            log_exc_swallow(log, "Не удалось показать каналы, добавленные до запуска бота")
 
     if is_workspace_start(start_param):
         from bot.handlers.inline_workspace import open_workspace
@@ -704,8 +705,8 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
 
 _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["instagram", "инстаграм", "инста"], "📸 Инстаграм · Общение и CRM", BmCb(action="instagram").pack()),
-    # keywords, button_text, callback_data (packed via .pack() — точная арность!)
-    (["пост", "опубликовать", "publish", "quick post"], "✍️ Быстрый пост", QuickPostCb(action="start").pack()),
+    # keywords, button_text, callback_data (.pack()) или «app:<маршрут>» мини-аппа
+    (["пост", "опубликовать", "publish", "quick post"], "✍️ Быстрый пост", "app:channels"),
     (["рассылка", "broadcast", "сообщение всем"], "📢 Рассылки & Связь", BmCb(action="comms").pack()),
     (["аккаунт", "аккаунты", "account", "телефон"], "📱 Аккаунты", AccCb(action="menu").pack()),
     (["бот", "боты", "мои боты", "bot"], "🤖 Мои боты", BotCb(action="list", page=0).pack()),
@@ -714,12 +715,12 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["прокси", "proxy", "vpn"], "🌐 Прокси", ProxyCb(action="menu").pack()),
     (["позиция", "позиции", "поиск", "ranking", "keyword"], "📊 Позиции в поиске", VisCb(action="dashboard").pack()),
     (["продвижение", "promo", "накрутка", "подписчики"], "🚀 Продвижение", PromoCb(action="menu").pack()),
-    (["конкурент", "competitors", "analyse"], "🏆 Конкуренты", CompCb(action="menu").pack()),
+    (["конкурент", "competitors", "analyse"], "🏆 Конкуренты", "app:section:overview"),
     (["seo", "сео", "описание", "title"], "📈 SEO", ChanFactCb(action="seo_pick").pack()),
     (["экосистема", "ecosystem", "сеть"], "🌐 Экосистемы", EcoCb(action="menu").pack()),
     (["кластер", "cluster"], "🔗 Кластеры", ClustMCb(action="menu").pack()),
     (["разогрев", "warmup", "прогрев"], "🌡 Разогрев аккаунтов", WarmupCb(action="menu").pack()),
-    (["парсер", "аудитория", "parser"], "🔍 Парсер аудитории", ParserCb(action="menu").pack()),
+    (["парсер", "аудитория", "parser"], "🔍 Парсер аудитории", "app:section:audience"),
     (["здоровье", "health", "статус аккаунтов"], "❤️ Здоровье", HealthCb(action="menu").pack()),
     (["очередь", "операции", "queue", "задачи"], "📋 Очередь операций", MassOpCb(action="queue").pack()),
     (["публикация", "рассылка", "масспаблиш", "массовая публикация", "пост",
@@ -734,10 +735,11 @@ _NAV_MAP: list[tuple[list[str], str, str]] = [
     (["workspace", "пространство", "команда"], "🏢 Пространства", WorkspaceCb(action="menu").pack()),
     (["реферал", "реф", "referral"], "👥 Рефералы", RefCb(action="menu").pack()),
     (["топология", "topology", "карта"], "🗺️ Топология", TopoCb(action="menu").pack()),
+    (["продавец", "проверить", "мошенник", "seller"], "🔎 Проверить продавца", SellerCb(action="again").pack()),
     (["регистрация", "дата", "regdate", "возраст"], "🔍 Дата регистрации", RegCb(action="start").pack()),
     (["анализ", "analyse", "analyze"], "🔬 Полный анализ", RegCb(action="analyze_start").pack()),
-    (["лс", "дм", "dm", "директ", "личное сообщение", "личные сообщения"], "📨 Кампании в ЛС", DmCb(action="menu").pack()),
-    (["spin", "спин", "спинтакс", "spintax", "рандомизация", "синонимы", "уникализация"], "🎲 Spintax", SpinCb(action="menu").pack()),
+    (["лс", "дм", "dm", "директ", "личное сообщение", "личные сообщения"], "📨 Кампании в ЛС", "app:section:messages"),
+    (["spin", "спин", "спинтакс", "spintax", "рандомизация", "синонимы", "уникализация"], "🎲 Spintax", "app:section:messages"),
 ]
 
 
@@ -825,8 +827,9 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
     kb = InlineKeyboardBuilder()
     for label, app in obj_buttons:
         kb.button(text=label, web_app=app)
+    from bot.utils.app_door import nav_button
     for label, cb_str in matches[:8]:
-        kb.button(text=label, callback_data=cb_str)
+        nav_button(kb, label, cb_str)
     kb.adjust(1)
 
     text = f"🔍 <b>Результаты по «{html.escape(raw_query)}»</b>"

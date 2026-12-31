@@ -155,11 +155,47 @@ async function _udLoad() {
 // Переходы на экраны — по явному списку, а не по имени функции из ответа
 // сервера: иначе переименование экрана превращает кнопку в мёртвую, а бэкенд
 // начинает знать про устройство фронта.
-const _UD_SCREENS = {
-  health:   () => (typeof openHealth === 'function') && openHealth(),
-  bots:     () => { push('s-bots'); if (typeof loadBots === 'function') loadBots(); },
-  channels: () => (typeof openChannels === 'function') && openChannels(),
-};
+// Карта открывашек держится в ФУНКЦИИ, а не объектом верхнего уровня:
+// объект попадает в первое открытие мини-аппа у каждого владельца, а функция
+// уезжает в ленивый кусок экрана (services/miniapp_lazy). Зовут её только
+// вызовом: голая ссылка на имя вернула бы карту обратно в страницу.
+function _udScreens() {
+  return {
+    health:   () => (typeof openHealth === 'function') && openHealth(),
+    bots:     () => { push('s-bots'); if (typeof loadBots === 'function') loadBots(); },
+    channels: () => (typeof openChannels === 'function') && openChannels(),
+    // Ждущие ответа: открываем сразу отбор ждущих, а не весь ящик — иначе
+    // владелец ищет тех же людей руками.
+    deals: () => (typeof openDeals === 'function') && openDeals(),
+    // Забытые сделки: открываем доску сразу с отбором «⏳ Без движения», а не
+    // всю доску — иначе владелец ищет те же сделки руками.
+    deals_stale: () => (typeof openDeals === 'function') && openDeals(true),
+    // Кому пора: открываем доску сразу с отбором «⏰ Пора», а не всю доску —
+    // иначе владелец ищет те же карточки руками.
+    deals_due: () => (typeof openDealsDue === 'function') && openDealsDue(),
+    // Флот: ведём на экран аккаунтов — там прокси и назначаются.
+    fleet: () => (typeof openHealth === 'function') && openHealth(),
+    contacts: () => (typeof openContacts === 'function') && openContacts(),
+    growth: () => (typeof openSalesGrowth === 'function') && openSalesGrowth(),
+    promises: () => (typeof openPromises === 'function') && openPromises(),
+    // Просят то, чего нет: открываем вкладку желаний, а с ждущими — сразу
+    // их отбор. Раньше карточка вела в «Клиентов», и владелец искал тех же
+    // людей руками по всему списку.
+    // Срок сегодня: открываем обещания сразу с отбором «📅 Сегодня».
+    promises_today: () => (typeof openPromises === 'function') && openPromises('today'),
+    wishes: () => (typeof openPromises === 'function') && openPromises('wishes'),
+    wishes_waiting: () => (typeof openPromises === 'function') && openPromises('waiting'),
+    // Мусорные заявки: ведём в воронку денег — доли по ссылкам считаются там.
+    money_funnel: () => (typeof openMoneyFunnel === 'function') && openMoneyFunnel(),
+    // Молчаливая рассылка: ведём в список кампаний — отчёт с долей ответов
+    // открывается оттуда по самой кампании.
+    dm_campaigns: () => (typeof openDmCampaigns === 'function') && openDmCampaigns(),
+    // Неоплаченные счета: ведём в заказы — отменить или напомнить можно там.
+    sales_orders: () => (typeof spOrders === 'function') && spOrders(''),
+    inbox_waiting: () => (typeof openInboxWaiting === 'function')
+      ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
+  };
+}
 
 const _UD_SEV = {
   high:   { color: 'var(--red,#ef4444)',    ico: '🔴' },
@@ -174,7 +210,7 @@ async function _udAct(idx) {
   if (!it || !it.action) return;
   const a = it.action;
   // Неизвестный экран — сказать, а не молчать: немая кнопка выглядит сломанной.
-  if (a.screen) { const go = _UD_SCREENS[a.screen]; if (go) go(); else toast('⚠️ Раздел недоступен'); return; }
+  if (a.screen) { const go = _udScreens()[a.screen]; if (go) go(); else toast('⚠️ Раздел недоступен'); return; }
   if (!a.endpoint) return;
   const btn = document.getElementById('udBtn' + idx);
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
@@ -199,13 +235,38 @@ function _udRenderAttention(d) {
       '<div style="font-size:40px">✅</div>' +
       '<div style="font-weight:700;margin-top:10px">Всё в порядке</div>' +
       '<div style="color:var(--hint);font-size:var(--fs-md);margin-top:6px">' +
-      'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
+      'Никто не ждёт ответа дольше суток, сделки не стоят, упавших операций, ' +
+      'мёртвых прокси и молчащих ботов нет.</div></div>';
   }
   const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
-    (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
+    (_UD_ITEMS.some(it => it.kind === 'promises_unavailable') ? 'Часть данных не подтверждена'
+      : d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
-  return head + _UD_ITEMS.map((it, i) => {
+  // Деньги и техника — разные беды, и смотрят на них по-разному. Пока карточки
+  // шли одной кучей, «ждут ответа» терялось между мёртвым прокси и карантином
+  // аккаунта. Внутри групп порядок прежний — по важности.
+  const money = new Set(['inbox_waiting', 'deals_stale', 'repeat_due', 'author_rate_unset',
+    'promises_ours_overdue', 'promises_theirs_overdue', 'promises_unavailable', 'wishes_waiting',
+    'junk_campaign', 'campaign_silent', 'orders_unpaid', 'reply_slow']);
+  const parts = [[], []];
+  _UD_ITEMS.forEach((it, i) => parts[money.has(it.kind) ? 0 : 1].push(i));
+  // Имя функции передаём не ссылкой, а вызовом: ссылка-значение оставила бы
+  // _udCard в первом открытии приложения у всех.
+  const group = (title, idx) => idx.length
+    ? '<div class="sec" style="margin:4px 0 8px">' + title + '</div>' + idx.map(function (i) { return _udCard(i); }).join('')
+    : '';
+  // Одна группа — заголовки не нужны: они бы делали вид, что есть вторая.
+  if (!parts[0].length || !parts[1].length) return head + _UD_ITEMS.map((_, i) => _udCard(i)).join('');
+  return head + group('💰 Деньги и клиенты', parts[0]) + group('🔧 Техника', parts[1]);
+}
+
+// Одна карточка по её номеру в _UD_ITEMS: номер нужен кнопке, потому что
+// _udAct ищет действие по тому же номеру.
+function _udCard(i) {
+  const it = _UD_ITEMS[i];
+  if (!it) return '';
+  {
     const sev = _UD_SEV[it.severity] || _UD_SEV.info;
     const a = it.action;
     const btn = a
@@ -220,7 +281,7 @@ function _udRenderAttention(d) {
       `<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:var(--fs-base)">${esc(it.title)}</div>` +
       `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
-  }).join('');
+  }
 }
 
 // ── Вкладка «Аналитика» ─────────────────────────────────────────────────────

@@ -156,7 +156,7 @@ function _farmResources() {
   if (!FARM_LIST.length) return h + UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
     ? 'Нет подходящих ресурсов' : 'Ферма пуста. Откройте «Создание».');
   return h + '<button class="btn btn-s" type="button" onclick="farmAddPicked()">Сохранить в «Каналы и чаты»</button>' +
-    FARM_LIST.map(_farmRow).join('') + _farmPager();
+    FARM_LIST.map((...a) => _farmRow(...a)).join('') + _farmPager();
 }
 
 const _farmPager=()=>UI.more({shown:FARM_LIST.length,total:FARM_TOTAL,fn:'farmMore'});
@@ -227,7 +227,7 @@ async function farmMore() {
     const ids=rows.map(r=>r.resource_id_text||(Number.isSafeInteger(r.id)&&String(r.id)));
     if (!list.items.length||ids.includes(false)||new Set(ids).size!==ids.length) return toast('Обновите Ферму.');
     const last=pager.contains(document.activeElement)&&pager.previousElementSibling;
-    pager.insertAdjacentHTML('beforebegin',list.items.map(_farmRow).join(''));
+    pager.insertAdjacentHTML('beforebegin',list.items.map((...a) => _farmRow(...a)).join(''));
     FARM_LIST=rows; FARM_TOTAL=list.total;
     pager.outerHTML=_farmPager();
     last?.nextElementSibling?.firstElementChild?.focus();
@@ -585,7 +585,7 @@ async function _farmContent(editorScope,editorActive) {
   const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [],
     purpose: '', language: 'ru', backup_admin: false };
   const opt = (o, val) => Object.keys(o).map(k => '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(o[k]) + '</option>').join('');
-  let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
+  let h = UI.block('Публикации', UI.button('Ручной план без ИИ', 'openResourceDraft', 'new')) + UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
     '<input id="farm-p-name" placeholder="Название профиля" value="' + UI.esc(p.name) + '" class="inp" style="flex:1 1 100%">' +
     '<select id="farm-p-preset" class="inp" style="flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(presets).map(([k, v]) => [k, 'Пресет: ' + v])), p.preset) + '</select>' +

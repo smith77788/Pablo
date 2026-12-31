@@ -30,6 +30,13 @@ _CARD = {"CARD_PROVIDER_TOKEN": "381764678:TEST:12345", "CARD_CURRENCY": "rub",
          "CARD_PER_USD": "95"}
 
 
+# Способы, выключенные для подписки 26.12.2026 (TON, Stars, карта), проверяются
+# включёнными: их код остаётся и возвращается переменной SUB_PAY_METHODS.
+@pytest.fixture(autouse=True)
+def _all_sub_pay_methods_on(monkeypatch):
+    monkeypatch.setenv("SUB_PAY_METHODS", "USDT_TRC20,TON,XTR,CARD")
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     from bot.handlers import subscription as sh
@@ -172,6 +179,7 @@ class _Bot:
 
 def _patch_daily(monkeypatch, *, enabled):
     from database import db
+    from services import weekly_report as wr_mod
     from services.organism import digest, spine
 
     keys = []
@@ -187,6 +195,14 @@ def _patch_daily(monkeypatch, *, enabled):
         assert state_key == "digest_metrics_daily", "база трендов сводки — своя"
         return {"headline": "ok", "has_prev": True, "sections": [], "recommendations": []}
 
+    # Окно сводки считается по часам ВЛАДЕЛЬЦА (services/weekly_report.owner_zone,
+    # круг 35). На поддельном пуле пояс не прочитать, и продукт сознательно
+    # берёт умолчание Europe/Moscow — тогда 09:00 UTC это уже 12:00 по владельцу,
+    # то есть мимо окна. Тест проверяет согласие владельца, а не пояс: держим UTC.
+    async def _zone(pool, owner_id):
+        return datetime.timezone.utc
+
+    monkeypatch.setattr(wr_mod, "owner_zone", _zone)
     monkeypatch.setattr(spine, "state_get", _state_get)
     monkeypatch.setattr(db, "notify_dedup_ok", _dedup)
     monkeypatch.setattr(digest, "build", _build)

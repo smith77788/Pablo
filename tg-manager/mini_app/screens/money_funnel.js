@@ -58,6 +58,7 @@ async function openMoneyFunnel(days) {
   _mfDays = _mfPickDays(days);
   _mfScreen();
   push('s-moneyfunnel');
+  try { crmAct('look', 's-moneyfunnel'); } catch (e) { /* облик CRM — украшение, экран работает и без него */ }
   const body = document.getElementById('s-moneyfunnel-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
@@ -73,12 +74,12 @@ async function openMoneyFunnel(days) {
     out += '<div style="margin:4px 16px 0">';
     out += steps.map(function (s) {
       const w = top ? Math.max(4, Math.round((s.count || 0) / top * 100)) : 4;
-      return '<div style="margin-bottom:8px">' +
+      return '<div class="mf-step" style="margin-bottom:8px">' +
         '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md)">' +
           '<span>' + esc(s.label) + '</span>' +
           '<span><b>' + num(s.count || 0) + '</b>' + (s.rate != null ? ' · ' + _mfPct(s.rate) : '') + '</span></div>' +
-        '<div style="height:8px;background:var(--bg2);border-radius:4px;margin-top:3px">' +
-          '<div style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
+        '<div class="mf-bar" style="height:8px;background:var(--bg2);border-radius:4px;margin-top:3px">' +
+          '<div class="mf-fill" style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
         '</div>';
     }).join('');
     out += '</div>';
@@ -126,6 +127,7 @@ async function openMoneyFunnel(days) {
       '</div>';
     }).join('');
     out += '</div>';
+    out += _mfJunkHtml(d.join_junk);
     out += '<div style="margin:8px 16px 20px;font-size:var(--fs-xs);color:var(--hint);line-height:1.45">' +
       'Событие засчитывается последней кампании, написавшей человеку не раньше чем за ' + num(d.window_days || 30) +
       ' дней до него. Лид — человек, который ответил. «Без рассылки» — подписки, ответы и покупки людей, которым кампании не писали.</div>';
@@ -194,4 +196,51 @@ function mfExportCsv() {
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   toast('⬇️ Таблица выгружена');
+}
+
+// Мусорные подписчики по ссылкам приглашения. Кампания, где восемь заявок из
+// десяти — накрутка, в счётчике подписчиков выглядит ЛУЧШЕ честной: мусора
+// всегда больше. Приметы — без аватара, свежий аккаунт, общая волна; мусором
+// считается только совпадение примет (services/junk_filter.py). Заявки мы не
+// отклоняем и не советуем отклонить: это решение владельца.
+function _mfJunkHtml(j) {
+  const rows = (j && j.campaigns) || [];
+  if (!rows.length) return '';
+  const min = Number((j && j.min_for_share) || 20);
+  // Файл — чтобы показать рекламной площадке и вернуть деньги: словами в
+  // переписке с площадкой не спорят. Срез берёт тот же, что и экран.
+  let out = '<div class="sec-row"><div class="sec">Заявки по ссылкам</div>'
+    + '<span class="sec-btn" onclick="mfJunkCsv()" role="button" tabindex="0">⬇️ CSV</span></div>'
+    + '<div class="lst" style="margin:0 16px">';
+  out += rows.map(function (r) {
+    const sh = (r.share === null || r.share === undefined) ? null : Number(r.share);
+    // Доли нет вовсе, пока заявок мало: «100% мусора» из одной заявки — это
+    // не измерение, а повод закрыть работающую кампанию.
+    const val = sh === null
+      ? '<span style="color:var(--hint)">заявок мало</span>'
+      : '<b style="color:' + (sh >= 50 ? 'var(--red)' : sh >= 25 ? 'var(--orange,#f59e0b)' : 'var(--green)') + '">'
+        + sh + '% мусора</b>';
+    return '<div class="row" style="display:block">'
+      + '<div class="row-body"><div class="row-name">' + (r.named ? '🔗 ' : '')
+        + esc(r.link_name || '') + '</div><div class="row-val">' + val + '</div></div>'
+      + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">'
+        + 'заявок ' + num(r.total || 0) + ' · с приметами ' + num(r.junk || 0)
+        + (sh === null ? ' · доля считается от ' + num(min) : '') + '</div>'
+      + '</div>';
+  }).join('');
+  out += '</div><div style="margin:6px 16px 0;font-size:var(--fs-xs);color:var(--hint);line-height:1.45">'
+    + 'Приметы заявки: нет аватара, аккаунт свежий (оценка по номеру), пришёл в общей волне по той же '
+    + 'ссылке. Мусором считается только совпадение двух примет: свежий аккаунт без аватара бывает и у '
+    + 'настоящего покупателя. Заявки мы не отклоняем — решение за вами.</div>';
+  return out;
+}
+
+// Заявки по ссылкам файлом — показать рекламной площадке и вернуть деньги:
+// словами с площадкой не спорят. Период берём тот же, что на экране: файл за
+// другой срок разошёлся бы с долями, которые владелец только что прочитал.
+// Собирает файл СЕРВЕР тем же срезом (junk_filter.by_campaign), а не экран из
+// загруженного: вторая сборка разошлась бы с первой.
+function mfJunkCsv() {
+  return openTicketLink('/api/miniapp/join_junk.csv?days=' + _mfDays,
+    '✅ Файл заявок по ссылкам открывается…');
 }

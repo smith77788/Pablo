@@ -415,58 +415,6 @@ def test_exec_exception_is_explained(monkeypatch):
 # ── D11: бот идёт через шину ────────────────────────────────────────────────
 
 
-def test_bot_does_not_parse_by_itself():
-    src = _read("bot/handlers/audience_parser.py")
-    for fn in ("parse_members(", "parse_active_users(", "parse_commenters("):
-        assert fn not in src, f"бот снова разбирает сам: {fn}"
-    assert '"parse_audience"' in src and "operation_bus.submit(" in src
-
-
-def test_bot_submits_parse_to_the_bus(monkeypatch):
-    from bot.handlers import audience_parser as ap
-    from services import infra_orchestrator, operation_bus
-
-    submitted = {}
-
-    async def _submit(pool, owner_id, op_type, params, **kw):
-        submitted.update(owner=owner_id, op=op_type, params=params, label=kw.get("label"))
-        return 321
-
-    async def _ready(pool, owner_id):
-        return True, ""
-
-    monkeypatch.setattr(operation_bus, "submit", _submit)
-    monkeypatch.setattr(infra_orchestrator, "is_ready_for_op", _ready)
-
-    class _State:
-        async def get_data(self):
-            return {"parse_source": "@grp", "parse_type": "comments"}
-
-        async def clear(self):
-            pass
-
-    sent = []
-
-    class _Target:
-        async def answer(self, text, **kw):
-            sent.append(text)
-
-    asyncio.run(ap._start_parse(_Target(), _State(), None, 7, 800, days_back=7))
-
-    assert submitted["op"] == "parse_audience" and submitted["owner"] == 7
-    assert submitted["params"] == {"source_ref": "@grp", "parse_type": "comments",
-                                   "limit": 800, "days_back": 7}
-    assert "комментаторов" in submitted["label"]
-    assert sent and "#321" in sent[-1]
-
-
-def test_bot_plan_gate_is_the_bus_plan():
-    from bot.handlers import audience_parser as ap
-    from services.operation_bus import OP_REGISTRY
-
-    assert ap._parse_plan() == OP_REGISTRY["parse_audience"]["min_plan"]
-
-
 # ── D26: подписи и выгрузка ─────────────────────────────────────────────────
 
 

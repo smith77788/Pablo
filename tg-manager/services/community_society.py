@@ -414,28 +414,42 @@ async def moderate_listing(pool: asyncpg.Pool, community_id: int, listing_id: in
     return _row(r) if r else None
 
 
-def listing_text(listing: dict[str, Any], *, verified: bool = False) -> str:
+def _listing_parts(listing: dict[str, Any], verified: bool) -> tuple[str, str, list[str], str, str, list[str]]:
     kind = LISTING_KINDS.get(listing["kind"], "Публикация")
     head = f"{'✅ ' if verified else ''}{kind}: {listing['title']}"
-    parts = [head]
-    if listing.get("body"):
-        parts += ["", listing["body"]]
     meta = []
     if listing.get("category"):
         meta.append(f"Категория: {listing['category']}")
     if listing.get("price") is not None:
         meta.append(f"Цена: {float(listing['price']):,.0f} ₽".replace(",", " "))
+    hint = ""
+    if listing.get("kind") in ("offer", "service") and listing.get("status") in ("approved", "published"):
+        hint = "Заказать: ответьте на это сообщение командой /order и коротко опишите задачу"
+    return (head, listing.get("body") or "", meta, hint, listing.get("author_name") or "",
+            list(listing.get("tags") or []))
+
+
+def listing_text(listing: dict[str, Any], *, verified: bool = False) -> str:
+    head, body, meta, hint, author, tags = _listing_parts(listing, verified)
+    parts = [head]
+    if body:
+        parts += ["", body]
     if meta:
         parts += [""] + meta
-    if listing.get("kind") in ("offer", "service") and listing.get("status") in ("approved", "published"):
-        meta_hint = "Заказать: ответьте на это сообщение командой /order и коротко опишите задачу"
-        parts += ["", meta_hint]
-    author = listing.get("author_name")
+    if hint:
+        parts += ["", hint]
     if author:
         parts += ["", f"Автор: {author}"]
-    if listing.get("tags"):
-        parts.append(" ".join("#" + t for t in listing["tags"]))
+    if tags:
+        parts.append(" ".join("#" + t for t in tags))
     return "\n".join(parts)[:4096]
+
+
+def listing_post(listing: dict[str, Any], *, verified: bool = False):
+    """То же объявление для оформленной публикации (community_post_format):
+    текст автора выводится как есть, разметка в нём не действует."""
+    from services import community_post_format as pf
+    return pf.listing_post(*_listing_parts(listing, verified))
 
 
 def section_for_listing(cfg: dict[str, Any], kind: str) -> Optional[str]:
@@ -558,16 +572,29 @@ async def event_list(pool: asyncpg.Pool, community_id: int) -> list[dict[str, An
     return out
 
 
+def _event_when(ev: dict[str, Any]) -> str:
+    dt = ev.get("starts_at")
+    if not dt:
+        return ""
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt)
+    return dt.astimezone(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M") + " (МСК)"
+
+
 def event_text(ev: dict[str, Any]) -> str:
     parts = [f"📅 {ev['title']}"]
-    if ev.get("starts_at"):
-        dt = ev["starts_at"]
-        if isinstance(dt, str):
-            dt = datetime.fromisoformat(dt)
-        parts.append("Когда: " + dt.astimezone(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M") + " (МСК)")
+    when = _event_when(ev)
+    if when:
+        parts.append("Когда: " + when)
     if ev.get("details"):
         parts += ["", ev["details"]]
     return "\n".join(parts)[:4096]
+
+
+def event_post(ev: dict[str, Any]):
+    """Событие для оформленной публикации: заголовок, время цитатой, описание."""
+    from services import community_post_format as pf
+    return pf.event_post(ev["title"], _event_when(ev), ev.get("details") or "")
 
 
 # ── Закрытые клубы ───────────────────────────────────────────────────────────

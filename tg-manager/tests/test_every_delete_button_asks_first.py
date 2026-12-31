@@ -80,15 +80,16 @@ def test_ask_step_offers_the_original_action_and_a_way_back():
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
 
-    from bot.callbacks import DmCb
-    from bot.handlers import dm_campaigns
+    from bot.callbacks import ResourceActCb
+    from bot.handlers import account_warmup
 
     cb = MagicMock()
     cb.answer = AsyncMock()
     cb.message.edit_text = AsyncMock()
-    asyncio.run(dm_campaigns.cb_dmcb_delete_ask(cb, DmCb(action="delete_ask", campaign_id=5)))
+    asyncio.run(account_warmup.cb_resourceactcb_delete_ask(
+        cb, ResourceActCb(action="delete_ask", session_id=5)))
     text = cb.message.edit_text.await_args.args[0]
     rows = cb.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
-    assert "Удалить кампанию?" in text and "Отменить это будет нельзя" in text
-    assert rows[0][0].callback_data == DmCb(action="delete", campaign_id=5).pack()
-    assert rows[1][0].callback_data == DmCb(action="detail", campaign_id=5).pack()
+    assert "Удалить сессию активности?" in text and "Отменить это будет нельзя" in text
+    assert rows[0][0].callback_data == ResourceActCb(action="delete", session_id=5).pack()
+    assert rows[1][0].callback_data == ResourceActCb(action="list").pack()

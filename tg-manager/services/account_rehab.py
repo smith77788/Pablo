@@ -35,6 +35,8 @@ import random
 import re
 from typing import Any, Optional
 
+from services import owner_time as _ot
+
 log = logging.getLogger(__name__)
 
 # ── Темп/пороги ───────────────────────────────────────────────────────────────
@@ -50,7 +52,16 @@ _MAX_RECHECKS = 8            # после стольких безуспешны�
 # частить бессмысленно и подозрительно; растягиваем интервал.
 _RECHECK_BACKOFF_H = (6, 12, 24, 24, 48, 48, 72, 72)
 
-_DEAD_STATUSES = ("banned", "deactivated", "deleted", "session_expired")
+# Терминальное для реабилитации — то, что НЕ снимается апелляцией и прогревом:
+# безвозвратно потерянные плюс просроченная сессия. Набор берём из словаря
+# статусов (services/account_status.py), а не переписываем рядом: словарь
+# разбит на группы именно для этого, и седьмой статус иначе тихо выпал бы
+# отсюда, продолжая кружить в реабилитации. Спам-блок и заморозка сюда НЕ
+# входят намеренно — ими реабилитация как раз и занимается.
+from services import account_status as _acc_vocab  # словарь статусов: без зависимостей, цикла нет
+
+_DEAD_STATUSES = tuple(sorted(
+    _acc_vocab.LOST_STATUSES | _acc_vocab.SESSION_STATUSES))
 
 # Заморозка — не «мёртвый» и не спам-блок. Аккаунт в режиме «только чтение»
 # снимается ТОЛЬКО апелляцией, которую подаёт сам владелец: @SpamBot ведёт в
@@ -614,7 +625,7 @@ async def _process(pool, r: dict) -> None:
         await _log_event(pool, acc_id, owner_id, "appeal", st or "")
         if rel:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             rel.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _ot.show(pool, owner_id, rel))
         return
 
     if phase == "warming":
@@ -690,7 +701,7 @@ async def _process(pool, r: dict) -> None:
             kind = "temp"
             if not release_at or rel != release_at:
                 await _log_event(pool, acc_id, owner_id, "release_date", "",
-                                 rel.strftime("%d.%m.%Y %H:%M UTC"))
+                                 await _ot.show(pool, owner_id, rel))
         rel_eff = rel or release_at
         await _log_event(pool, acc_id, owner_id, "recheck",
                          status if status != "spamblock" else (kind or "spamblock"))
@@ -1126,7 +1137,7 @@ async def record_manual_appeal(pool, owner_id: int, acc_id: int, status: str,
         await _log_event(pool, acc_id, owner_id, "manual_appeal", status)
         if release_at is not None:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             release_at.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _ot.show(pool, owner_id, release_at))
     except Exception as e:
         log.warning("rehab: ручная аппеляция acc=%s не учтена: %s", acc_id, e)
 

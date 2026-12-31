@@ -77,7 +77,7 @@ function _nrRenderList() {
   const routes = d.routes || [];
   const ev = d.events || {};
   const rows = routes.map(r => {
-    const bots = r.bot_ids == null ? 'все боты' : r.bot_ids.map(_nrBotName).join(', ');
+    const bots = r.bot_ids == null ? 'все боты' : r.bot_ids.map((...a) => _nrBotName(...a)).join(', ');
     const events = (r.events || []).map(e => ev[e] || e).join(' · ');
     return `<div class="li">
       <button class="btn btn-s li-body" style="display:block;flex:1;min-width:0;min-height:44px;text-align:left" onclick="nrouteOpen(${Number(r.id)})">

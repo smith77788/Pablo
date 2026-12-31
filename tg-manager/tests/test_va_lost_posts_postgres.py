@@ -153,9 +153,10 @@ def test_cross_promotion_really_reaches_the_plan(pool, stubs):  # noqa: F811
             await pool.execute(
                 "INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username) "
                 "VALUES($1,$2,$3,$4,$4) ON CONFLICT DO NOTHING", OWNER, acc, CID + n, name)
+            # Тематика соседа обязательна: без неё не понять, нужен ли он этим читателям.
             await pool.execute(
-                "INSERT INTO va_channel_admin(owner_id, channel_id, enabled, setup_done) "
-                "VALUES($1,$2,TRUE,TRUE)", OWNER, CID + n)
+                "INSERT INTO va_channel_admin(owner_id, channel_id, enabled, setup_done, topic) "
+                "VALUES($1,$2,TRUE,TRUE,$3)", OWNER, CID + n, f"Мебель {name}")
         try:
             topics = []
             for published in (10, 22):

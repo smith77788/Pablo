@@ -48,7 +48,7 @@ function _auditTone(a) {
 function infraAuditRowHtml(a) {
   const kind = _auditTone(a);
   const tone = _AUDIT_TONE[kind] || _AUDIT_TONE.fail;
-  const when = a.occurred_at ? new Date(a.occurred_at).toLocaleString('ru-RU') : '';
+  const when = a.occurred_at ? dt(a.occurred_at) : '';
   const short = v => v.length > 64 ? v.slice(0, 63) + '…' : v;
   const sub = [when, a.account_label, a.target].filter(Boolean).map(v => esc(short(String(v)))).join(' · ');
   return `<details><summary class="row tap" style="min-height:44px">
@@ -136,7 +136,7 @@ async function openInfra() {
         'Пул — группа аккаунтов под одну задачу: «Инвайт», «Прогрев», «Резерв». Откройте пул в списке аккаунтов, выберите «Весь срез» — и любое массовое действие пойдёт только по нему',
         {label: '➕ Создать пул', fn: 'infraPoolCreate()'}));
     } else {
-      txt('infraPools', actions + INFRA_POOLS.map(_infraPoolRow).join('')
+      txt('infraPools', actions + INFRA_POOLS.map((...a) => _infraPoolRow(...a)).join('')
         + (INFRA_UNPOOLED.total ? `<div class="row tap" onclick="healthGoAccounts('all','','__none__')" role="button" tabindex="0">
             <div class="row-ico" style="background:var(--sep)">⚪</div>
             <div class="row-body"><div class="row-name">Без пула</div>

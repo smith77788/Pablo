@@ -10,7 +10,16 @@ import pytest
 from services import community_cover as cover
 from services import community_post_format as pf
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+def _png() -> bytes:
+    import io
+
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (64, 36), (30, 60, 90)).save(out, "PNG")
+    return out.getvalue()
+
+
+PNG = _png()
 URL = "https://infragram.example/media/u/" + "a" * 32
 
 
@@ -19,24 +28,32 @@ def _run(coro):
 
 
 def test_cover_line_round_trip():
-    body = "> крючок\n\nТекст"
+    body = "Вступление в два предложения.\n\n## Часть\nТекст"
     with_img = cover.with_cover(body, URL)
-    assert with_img.startswith(f"![]({URL})\n\n> крючок") and cover.has_cover(with_img)
+    # Как в постах каналов: заголовок → вступление → картинка → остальное.
+    assert with_img == f"Вступление в два предложения.\n\n![]({URL})\n\n## Часть\nТекст"
+    assert cover.has_cover(with_img)
     # Вторую обложку не добавляем, старую можно заменить.
     assert cover.with_cover(with_img, URL + "b") == with_img
     assert cover.strip_cover(with_img) == body
+    assert cover.with_cover(cover.strip_cover(with_img), URL + "b").count("![](") == 1
     assert cover.with_cover(body, "") == body
+    # Тело из одного абзаца — картинка сверху; старая обложка сверху тоже снимается.
+    assert cover.with_cover("Текст", URL) == f"![]({URL})\n\nТекст"
+    assert cover.strip_cover(f"![]({URL})\n\nТекст") == "Текст"
 
 
-def test_cover_renders_above_text_in_every_style():
-    body = cover.with_cover("> крючок\n\nТекст поста", URL)
+def test_cover_renders_under_the_intro_in_every_style():
+    body = cover.with_cover("Зачем читать.\n\nТекст поста", URL)
     rich, html_, plain = pf.build_attempts("Заголовок", body, style="rich")
     h = rich[2]["rich_message"]["html"]
-    assert h.startswith(f'<h2>Заголовок</h2><figure><img src="{URL}"/></figure><blockquote>')
+    assert h.startswith(f'<h1>Заголовок</h1><p>Зачем читать.</p><figure><img src="{URL}"/></figure><p>Текст')
+    # В обычном сообщении картинка — большое превью над текстом.
     assert html_[2]["link_preview_options"] == {"url": URL, "prefer_large_media": True, "show_above_text": True}
     assert URL not in html_[2]["text"]
     preview = pf.preview_html("Заголовок", body)
     assert f'<img src="/media/u/{"a" * 32}"' in preview
+    assert preview.index("Зачем читать") < preview.index("<img")
 
 
 def _providers(monkeypatch, names):
@@ -59,7 +76,8 @@ def test_only_free_generators_in_order(monkeypatch):
     monkeypatch.setattr(cover, "_pollinations", fake("pollinations", PNG))
     # OpenAI подключён, но он платный — его генератор не зовётся вовсе.
     _providers(monkeypatch, ["openai", "gemini", "openrouter"])
-    assert _run(cover.generate_free_image("scene")) == PNG
+    # Готовая обложка — целая картинка, приведённая к JPEG.
+    assert _run(cover.generate_free_image("scene")).startswith(b"\xff\xd8")
     assert calls == ["gemini", "openrouter", "pollinations"]
 
 
@@ -77,7 +95,7 @@ def test_first_success_wins_and_errors_fall_through(monkeypatch):
     monkeypatch.setattr(cover, "_openrouter", ok)
     monkeypatch.setattr(cover, "_pollinations", never)
     _providers(monkeypatch, ["gemini", "openrouter"])
-    assert _run(cover.generate_free_image("scene")) == PNG
+    assert _run(cover.generate_free_image("scene")).startswith(b"\xff\xd8")
 
 
 def test_gemini_and_openrouter_answers_are_parsed(monkeypatch):

@@ -228,24 +228,60 @@ async def _gather_features(
     except Exception:
         log_exc_swallow(log, "immunity: gather account features failed")
 
+    # Что аккаунт делал за 72ч до события. Исполнитель цели лежит в
+    # operation_log.acc_id (schema_v396), а НЕ в target: в target журнал пишет
+    # саму цель — ссылку на чат, юзернейм, «Имя · #id». Раньше окно читалось
+    # по `target = str(acc_id)` и было пустым ВСЕГДА: сигнатура выходила
+    # «idle», и предохранитель не мог взвестись ни на одном шторме.
+    # Часть исполнителей acc_id в журнал не пишет — для них тип операции
+    # берётся из operation_audit (итог операции по каждому выбранному
+    # аккаунту): одна операция там — одно действие, этого хватает, чтобы тип
+    # попал в сигнатуру.
+    # Служебные строки журнала (выдача админки, сверка, отказ аккаунту) —
+    # не действия над целями: без фильтра одна такая строка считалась бы
+    # сбоем типа операции.
+    from services import operation_bus as _bus
+
     try:
         rows = await pool.fetch(
-            """SELECT q.op_type,
-                      COUNT(*) AS c,
-                      COUNT(*) FILTER (WHERE l.status = 'error') AS errors
-               FROM operation_log l
-               JOIN operation_queue q ON q.id = l.op_id
-               WHERE l.target = $1
-                 AND l.created_at > $2::timestamptz - INTERVAL '72 hours'
-                 AND l.created_at <= $2::timestamptz
-               GROUP BY q.op_type""",
-            str(acc_id), at,
+            """WITH log AS (
+                   SELECT q.op_type,
+                          COUNT(*) AS c,
+                          COUNT(*) FILTER (WHERE l.status = 'error') AS errors
+                   FROM operation_log l
+                   JOIN operation_queue q ON q.id = l.op_id
+                   WHERE l.acc_id = $1
+                     AND l.created_at > $2::timestamptz - INTERVAL '72 hours'
+                     AND l.created_at <= $2::timestamptz"""
+            + _bus.REAL_TARGET_SQL +
+            """
+                   GROUP BY q.op_type
+               ), audit AS (
+                   SELECT a.action AS op_type,
+                          COUNT(DISTINCT a.operation_id) AS c,
+                          COUNT(DISTINCT a.operation_id)
+                              FILTER (WHERE a.result = 'failed') AS errors
+                   FROM operation_audit a
+                   WHERE a.account_id = $1
+                     AND a.operation_id IS NOT NULL
+                     AND a.occurred_at > $2::timestamptz - INTERVAL '72 hours'
+                     AND a.occurred_at <= $2::timestamptz
+                   GROUP BY a.action
+               )
+               SELECT COALESCE(log.op_type, audit.op_type) AS op_type,
+                      CASE WHEN log.op_type IS NOT NULL THEN log.c ELSE audit.c END AS c,
+                      CASE WHEN log.op_type IS NOT NULL THEN log.errors
+                           ELSE audit.errors END AS errors
+               FROM log FULL OUTER JOIN audit ON audit.op_type = log.op_type""",
+            int(acc_id), at,
         )
         total = 0
         errors = 0
         for r in rows:
-            feats["op_counts"][r["op_type"]] = int(r["c"])
-            total += int(r["c"])
+            if not r["op_type"]:
+                continue
+            feats["op_counts"][r["op_type"]] = int(r["c"] or 0)
+            total += int(r["c"] or 0)
             errors += int(r["errors"] or 0)
         feats["actions_72h"] = total
         feats["error_rate"] = (errors / total) if total else 0.0
@@ -256,7 +292,11 @@ async def _gather_features(
 
 
 async def _survivor_stats(pool, owner_id: Optional[int], geo: Optional[str]) -> dict[str, Any]:
-    """Медиана действий за 72ч у ЖИВЫХ аккаунтов той же гео (для сравнения)."""
+    """Медиана действий за 72ч у ЖИВЫХ аккаунтов той же гео (для сравнения).
+
+    Действие аккаунта — строка журнала с его acc_id (см. _gather_features):
+    по target этот join не находил ни одной строки, и медиана была нулём."""
+    from services import operation_bus as _bus
     from services.logger import log_exc_swallow
     try:
         row = await pool.fetchrow(
@@ -265,8 +305,10 @@ async def _survivor_stats(pool, owner_id: Optional[int], geo: Optional[str]) -> 
                  SELECT a.id, COUNT(l.*) AS cnt
                  FROM tg_accounts a
                  LEFT JOIN user_proxies p ON p.id = a.proxy_id
-                 LEFT JOIN operation_log l ON l.target = a.id::text
-                      AND l.created_at > now() - INTERVAL '72 hours'
+                 LEFT JOIN operation_log l ON l.acc_id = a.id
+                      AND l.created_at > now() - INTERVAL '72 hours'"""
+            + _bus.REAL_TARGET_SQL +
+            """
                  WHERE a.owner_id = $1 AND a.is_active = TRUE
                    AND a.acc_status = 'active'
                    AND ($2::text IS NULL OR p.geo_country = $2)

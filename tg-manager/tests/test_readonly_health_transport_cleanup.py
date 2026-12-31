@@ -193,7 +193,19 @@ async def test_next_queued_health_read_stays_out_until_teardown_is_confirmed(mon
     monkeypatch.setattr(account_health, "load_from_db", nothing)
     monkeypatch.setattr(am, "_make_client", make)
     monkeypatch.setattr(am, "_HEALTH_CLOSE_WAIT_S", 0.02)
+    # Изоляция от соседей по части CI: воркер — общий модуль, и операция,
+    # которую другой файл оставил «активной» в этом процессе или «ожидающей» в
+    # базе той же части, занимала единственный слот (slot_cap=1) — тогда наша
+    # операция не запускалась и проверка падала не по своей причине. Какие
+    # файлы окажутся соседями, решает раскладка tests/sharding.py: она меняется
+    # с каждым новым файлом тестов.
+    monkeypatch.setattr(worker, "_active_op_ids", set())
+    monkeypatch.setattr(worker, "_active_op_tasks", set())
+    monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        parked = [r["id"] for r in await pool.fetch(
+            "UPDATE operation_queue SET status='paused' WHERE status='pending' AND owner_id<>$1 "
+            "RETURNING id", owner)]
         await pool.execute("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT")
         await pool.execute("INSERT INTO platform_users(user_id,settings_json) VALUES($1,'{}')", owner)
         aid = await pool.fetchval(
@@ -210,8 +222,27 @@ async def test_next_queued_health_read_stays_out_until_teardown_is_confirmed(mon
                 owner, json.dumps({"account_ids": [aid], "check_spambot": False}),
             )
             ids.append(oid)
-            await worker._process_pending(pool, None, slot_cap=1)
-            task, = [t for t in worker._active_op_tasks if t.get_name() == f"op:{oid}"]
+            # Потолок — «одна операция СВЕРХ уже занятых слотов». Голый slot_cap=1
+            # отдавал проход впустую, если в _active_op_ids остался хвост
+            # соседнего теста по этой же части CI: слотов «ноль», операция не
+            # стартует, и падал распаковщик ниже, а не то, что здесь проверяют.
+            # Проход берёт из очереди и чужие pending-строки, оставленные
+            # соседями по этой же части CI, а голый slot_cap=1 отдавал
+            # единственный слот первой попавшейся. Поэтому зовём проход, пока
+            # не стартует именно наша, каждый раз давая слот сверх занятых.
+            started: list = []
+            for _ in range(20):
+                cap = 1 + len(worker._active_op_ids)
+                await worker._process_pending(pool, None, slot_cap=cap)
+                started = [t for t in worker._active_op_tasks
+                           if t.get_name() == f"op:{oid}"]
+                if started:
+                    break
+                await asyncio.sleep(0.05)
+            assert len(started) == 1, (
+                f"операция {oid} не стартовала: активны "
+                f"{sorted(worker._active_op_ids)}")
+            task = started[0]
             await asyncio.wait_for(asyncio.shield(task), 5)
             row = await pool.fetchrow("SELECT status, result FROM operation_queue WHERE id=$1", oid)
             return row["status"], json.loads(row["result"])
@@ -231,6 +262,7 @@ async def test_next_queued_health_read_stays_out_until_teardown_is_confirmed(mon
             assert opens == [stored, stored] and recovered.close_calls == 1
         finally:
             first.unblock.set()
+            await pool.execute("UPDATE operation_queue SET status='pending' WHERE id=ANY($1::bigint[])", parked)
             await pool.execute("DELETE FROM operation_queue WHERE id=ANY($1::bigint[])", ids)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             await pool.execute("DELETE FROM platform_users WHERE user_id=$1", owner)

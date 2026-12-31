@@ -227,6 +227,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("; ".join(errors[:5]), 400)
         try:
             if install:
+                clean = _ca.with_own_topic(clean, await _ca.get_admin(pool, uid, cid))
                 await _ca.install(pool, uid, cid, clean)
             else:
                 await _ca.save_settings(pool, uid, cid, clean)

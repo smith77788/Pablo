@@ -78,8 +78,8 @@ def chat_export(data) -> bool:
                                        or isinstance(data.get("chats"), dict))
 
 
-async def fetch_html(url: str) -> str:
-    """Публичная страница как есть. SourceError — понятная причина для владельца."""
+async def get(url: str) -> tuple[str, str]:
+    """(HTML, конечный адрес) публичной страницы. SourceError — причина для владельца."""
     import aiohttp
 
     from services import security
@@ -100,17 +100,23 @@ async def fetch_html(url: str) -> str:
                     if "html" not in ctype and "text" not in ctype:
                         raise SourceError("По ссылке не страница, а файл: загрузите его файлом")
                     raw = await r.content.read(MAX_BYTES)
-                    return raw.decode(r.charset or "utf-8", errors="replace")
+                    body = raw.decode(r.charset or "utf-8", errors="replace")
             except SourceError:
                 raise
             except Exception:
                 raise SourceError("Сайт не открылся: проверьте ссылку или попробуйте позже")
+            return body, cur
     raise SourceError("Слишком много переадресаций: дайте прямую ссылку на страницу")
+
+
+async def fetch_html(url: str) -> str:
+    """Публичная страница как есть. SourceError — понятная причина для владельца."""
+    return (await get(url))[0]
 
 
 async def fetch(url: str, max_chars: int = MAX_TEXT) -> str:
     """Текст публичной страницы. SourceError — понятная причина для владельца."""
-    text = page_text(await fetch_html(url), url, max_chars)
+    text = page_text(*await get(url), max_chars)
     if len(text) < 80:
         raise SourceError("На странице почти нет текста. Дайте ссылку на страницу "
                           "с товарами или условиями")

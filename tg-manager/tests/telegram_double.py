@@ -36,6 +36,17 @@ _TL_TYPES: dict[str, type] = {}
 _TL_REQUESTS: dict[str, type] = {}
 
 
+# Порядок позиционных аргументов запросов, как в Telethon (продукт иногда
+# передаёт их без имён).
+_POSITIONAL = {
+    "GetParticipantsRequest": ("channel", "filter", "offset", "limit", "hash"),
+    "GetParticipantRequest": ("channel", "participant"),
+    "InviteToChannelRequest": ("channel", "users"),
+    "JoinChannelRequest": ("channel",),
+    "LeaveChannelRequest": ("channel",),
+}
+
+
 class TLObject:
     """Объект Telegram в двойнике: атрибуты из конструктора, отсутствующие — None."""
 
@@ -276,6 +287,9 @@ class FakeTelegramClient:
         name = type(request).__name__
         acc = await self._gate(name)
         params = request.to_dict() if isinstance(request, TLObject) else {}
+        # Позиционные аргументы запроса — под их именами в Telethon.
+        for key, value in zip(_POSITIONAL.get(name, ()), getattr(request, "_args", ()) or ()):
+            params.setdefault(key, value)
         acc.calls.append((name, params))
         handler = getattr(self.double, f"_on_{name}", None)
         if handler is not None:
@@ -297,7 +311,59 @@ class FakeTelegramClient:
     async def get_dialogs(self, *a, **k):
         acc = await self._gate("get_dialogs")
         acc.calls.append(("get_dialogs", dict(k)))
-        return []
+        # Диалоги — чаты и каналы, где аккаунт состоит.
+        out = []
+        for ch_id, members in self.double.members.items():
+            ch = self.double.entities.get(ch_id)
+            if ch is None or acc.user_id not in members:
+                continue
+            out.append(tl_type("Dialog")(
+                id=-1000000000000 - ch.id, entity=ch, name=ch.title, title=ch.title,
+                is_user=False, is_group=bool(ch.megagroup), is_channel=True,
+                unread_count=1, archived=False, pinned=False))
+        for peer in self.double.private.get(acc.user_id, []):
+            out.append(tl_type("Dialog")(
+                id=peer.id, entity=peer, name=peer.first_name, title=peer.first_name,
+                is_user=True, is_group=False, is_channel=False,
+                unread_count=1, archived=False, pinned=False))
+        return out
+
+    async def iter_dialogs(self, *a, **k):
+        """Те же диалоги, что get_dialogs, но перебором (как в Telethon)."""
+        for d in await self.get_dialogs(*a, **k):
+            yield d
+
+    async def delete_dialog(self, entity, *a, **kwargs):
+        """Выход из чата с удалением диалога: аккаунт больше не участник."""
+        acc = await self._gate("delete_dialog")
+        acc.calls.append(("delete_dialog", {"entity": entity, **kwargs}))
+        ent = getattr(entity, "entity", entity)  # Dialog или сам чат
+        if isinstance(ent, int) and ent < -1000000000000:
+            ent = -ent - 1000000000000
+        try:
+            ent = self.double.resolve(ent)
+        except ValueError:
+            return
+        peers = self.double.private.get(acc.user_id, [])
+        if ent in peers:  # личный диалог: исчезает из списка аккаунта
+            peers.remove(ent)
+            return
+        members = self.double.members.get(int(getattr(ent, "id", 0) or 0))
+        if members is not None and acc.user_id in members:
+            members.remove(acc.user_id)
+
+    async def get_messages(self, entity, *a, limit=None, **kwargs):
+        """Последние сообщения канала, новые первыми (как в Telethon)."""
+        acc = await self._gate("get_messages")
+        acc.calls.append(("get_messages", {"entity": entity, "limit": limit, **kwargs}))
+        cid = getattr(entity, "channel_id", None) or getattr(entity, "id", None)
+        msgs = list(reversed(self.double.posts.get(int(cid or 0), [])))
+        return msgs[:limit] if limit else msgs
+
+    async def send_read_acknowledge(self, entity, *a, **kwargs):
+        acc = await self._gate("send_read_acknowledge")
+        acc.calls.append(("send_read_acknowledge", {"entity": entity, **kwargs}))
+        return True
 
     async def send_message(self, entity, message="", **kwargs):
         acc = await self._gate("send_message")
@@ -336,6 +402,12 @@ class TelegramDouble:
         # Telegram не добавляет из-за приватности.
         self.members: dict[int, list[int]] = {}
         self.privacy: set[int] = set()
+        # Личные переписки: user_id аккаунта → собеседники (диалоги-ЛС).
+        self.private: dict[int, list[Any]] = {}
+        # Посты каналов: id канала → сообщения по порядку (последнее — новое),
+        # и что закреплено в каком канале.
+        self.posts: dict[int, list[Any]] = {}
+        self.pinned: dict[int, int] = {}
         # Часы Telegram, даты вступлений и журнал действий чата.
         self.clock = lambda: datetime.now(timezone.utc)
         self.joined: dict[tuple[int, int], datetime] = {}
@@ -392,6 +464,12 @@ class TelegramDouble:
                 setattr(acc, k, p[k])
         return acc.user()
 
+    def _on_UpdatePinnedMessageRequest(self, acc: FakeAccount, p: dict):
+        peer = p.get("peer")
+        cid = int(getattr(peer, "channel_id", None) or getattr(peer, "id", 0) or 0)
+        self.pinned[cid] = int(p.get("id") or 0)
+        return tl_type("Updates")(updates=[], users=[], chats=[])
+
     def _on_CreateChannelRequest(self, acc: FakeAccount, p: dict):
         ch = tl_type("Channel")(id=next(self._ids), access_hash=next(self._ids),
                                 title=p.get("title"), about=p.get("about"), username=None,
@@ -442,9 +520,13 @@ class TelegramDouble:
         ch = p.get("channel")
         ch_id = int(getattr(ch, "id", None) or getattr(ch, "channel_id", None) or 0)
         old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        uids = self.members.get(ch_id, [])[-int(p.get("limit") or 0):]
+        # Как Telegram: участники и рядом сами пользователи (кого двойник знает).
+        users = [self.entities[u] for u in uids
+                 if isinstance(self.entities.get(u), tl_type("User"))]
         return tl_type("ChannelParticipants")(participants=[
             tl_type("ChannelParticipant")(user_id=uid, date=self.joined.get((ch_id, uid), old))
-            for uid in self.members.get(ch_id, [])][-int(p.get("limit") or 0):], users=[], chats=[ch])
+            for uid in uids], users=users, chats=[ch])
 
     def _on_GetStateRequest(self, acc: FakeAccount, p: dict):
         return tl_type("State")(date=self.clock())

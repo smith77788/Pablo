@@ -17,7 +17,8 @@ TEST = "tg-manager/tests/test_demo.py"
 
 
 class FakeGitHub:
-    def __init__(self, prs=None, checks=None, files=None):
+    def __init__(self, prs=None, checks=None, files=None, closed=None):
+        self.closed = list(closed or [])
         self.prs = list(prs or [])
         self.checks = dict(checks or {})
         self.files = {SVC: "def f():\n    return 1\n", "tg-manager/CLAUDE.md": "правила",
@@ -40,6 +41,9 @@ class FakeGitHub:
 
     async def check_runs(self, sha):
         return self.checks.get(sha, [])
+
+    async def recent_closed(self, prefix, limit=40):
+        return list(getattr(self, "closed", []))
 
     async def job_log_tail(self, job_id, lines=120):
         return "FAILED tests/test_demo.py::test_x - assert 1 == 2"
@@ -322,3 +326,97 @@ async def test_plan_with_prose_around_json_opens_pr(env):
     answer = "Посмотрел бэклог {и сбои}.\n```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"
     out = await autodev.run_once(None, None, gh=gh, ask=scripted(answer, CHANGE))
     assert out.get("pr") == 501
+
+
+
+# ── повторы и переписывание файлов (24–26.12) ────────────────────────────────
+
+DONE = [{"number": 1002, "title": "Автономно: Покрыть тестами чистую логику распада виртуального слоя",
+         "merged": True}]
+REPEAT = dict(PLAN, title="Тесты чистой логики распада виртуального слоя")
+
+
+async def test_repeat_of_merged_task_is_replaced_by_another(env):
+    gh = FakeGitHub(closed=DONE)
+    ask = scripted(REPEAT, PLAN, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out.get("pr") == 501
+    assert "повторяет уже сделанную" in ask.calls[1]
+    assert "#1002" in ask.calls[0]          # влитые PR видны при выборе
+
+
+async def test_two_repeats_open_nothing(env):
+    gh = FakeGitHub(closed=DONE)
+    out = await autodev.run_once(None, None, gh=gh, ask=scripted(REPEAT, REPEAT))
+    assert "повтор" in out["skipped"] and not gh.branches
+    assert "повтор" in autodev.outcome_message(out)
+
+
+# ── главное требование владельца: изобретения, а не тесты «школьного уровня» ──
+
+INVENTIONS = """## Часть 2. 50 изобретений
+
+### Покупатель
+
+1. **Покупки из любого чата.** Бот показывает предложения продавцов. ⬜
+2. **Проверка продавца.** Вердикт по пересылке.
+   ✅ (`services/seller_check.py`)
+3. **Подарки за Stars.** Реклама в профилях. 💰
+4. **Модель-клиент.** Песочница правок. 🔨 (PR #1084)
+
+## Часть 3. Что дальше
+текст
+"""
+
+
+def test_only_unfinished_inventions_without_money_reach_the_planner():
+    got = autodev.open_inventions(INVENTIONS)
+    assert "Покупки из любого чата" in got and "Модель-клиент" in got
+    assert "Проверка продавца" not in got          # уже в проде
+    assert "Подарки за Stars" not in got           # деньги — решение владельца
+    assert "Часть 3" not in got
+
+
+async def test_planner_sees_owner_requirement_and_open_inventions(env):
+    gh = FakeGitHub(files={"tg-manager/docs/INVENTIONS_50.md": INVENTIONS,
+                           "tg-manager/docs/OWNER_REQUIREMENTS.md": "Главное требование: изобретения"})
+    ask = scripted(PLAN, CHANGE)
+    await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert "Главное требование: изобретения" in ask.calls[0]
+    assert "Покупки из любого чата" in ask.calls[0]
+    assert "изобретения, а не мелкие правки" in autodev.PLAN_SYSTEM
+
+
+
+# ── правило владельца 30.12: тупик — не повод останавливаться ────────────────
+
+BAD = dict(CHANGE, edits=CHANGE["edits"][:1])   # без теста — рамки отвергнут
+OTHER = dict(PLAN, title="Пауза операций не теряется при рестарте")
+
+
+async def test_three_different_approaches_before_giving_up(env):
+    gh = FakeGitHub()
+    ask = scripted(PLAN, BAD, BAD, BAD)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert len(out["attempts"]) == autodev.CODE_ATTEMPTS == 3
+    assert "Попытка 1:" in ask.calls[2] and "Попытка 2:" in ask.calls[3]
+    assert "другим путём" in ask.calls[3]
+    text = autodev.outcome_message(out)
+    assert "разными подходами" in text and "1)" in text and "3)" in text and "Дальше:" in text
+
+
+async def test_failed_task_is_followed_by_another_in_the_same_run(env):
+    store, _notes = env
+    gh = FakeGitHub()
+    ask = scripted(PLAN, BAD, BAD, BAD, OTHER, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out.get("pr") == 501
+    assert out["earlier"][0]["title"] == "Починить f"
+    assert any(h["title"] == "Починить f" and h["result"] == "не вышло"
+               for h in store["state"]["history"])
+
+
+def test_owner_rule_is_verbatim_in_both_prompts():
+    quote = "даде если ты упрешься в технологический тупик"
+    assert quote in autodev.PLAN_SYSTEM and quote in autodev.CODE_SYSTEM
+    assert "проверяются кодом и остаются" in autodev.OWNER_DEAD_END_RULE

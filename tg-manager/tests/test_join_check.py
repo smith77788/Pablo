@@ -175,6 +175,13 @@ def test_handler_order_fleet_then_check_then_owner(monkeypatch, store):
     monkeypatch.setattr(jr, "_cjr_dict", lambda e: e.data)
     monkeypatch.setattr(jc.cg, "is_guarded", guarded)
     monkeypatch.setattr(join_own_fleet, "own_fleet_owner", fleet)
+    from services import lead_desk
+    leads = []
+
+    async def record_lead(pool, owner_id, ident, **kw):
+        leads.append((owner_id, ident["id"], kw["kind"], kw["chat_id"]))
+        return 1
+    monkeypatch.setattr(lead_desk, "record_lead", record_lead)
     bot = _Bot()
 
     def ev(uid, dm=True):
@@ -187,6 +194,9 @@ def test_handler_order_fleet_then_check_then_owner(monkeypatch, store):
     assert bot.approved == [(CHAT, 111)]
     assert [s[0] for s in bot.sent] == [USER]
     assert notified == [999]
+    # Заявитель, которого бот проверяет сам, остаётся во «Входящих» владельца;
+    # свой аккаунт флота лидом не записывается.
+    assert leads == [(7, USER, "join_request", CHAT)]
 
 
 def test_open_chat_button_after_approval():

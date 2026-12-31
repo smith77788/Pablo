@@ -6,9 +6,10 @@
 мини-аппа, — чтобы одну функцию не искали в двух разных местах.
 
 Прежнее меню из восьми разделов по устройству системы («Активы & Сети»,
-«Мониторинг & Защита» …) не удалено: оно живёт за кнопкой «🧰 Все
-инструменты бота» (`BmCb(action="tools")`), и все его подразделы работают как
-раньше.
+«Мониторинг & Защита» …) живёт за кнопкой «🧰 Все инструменты бота»
+(`BmCb(action="tools")`). С 25.12.2026 в нём только то, что бот делает сам;
+разделы, которые мини-апп закрывает целиком (парсер, ДНК, нарратив, A/B,
+расписание и др.), открывает дверь «Остальное — в приложении».
 """
 
 from __future__ import annotations
@@ -25,10 +26,9 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from bot.utils.op_names import op_name, status_label
+from bot.utils.op_names import status_label
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 
-import os as _os
 from aiogram.types import WebAppInfo as _WebAppInfo
 from config import MINI_APP_URL as _MINI_APP_URL
 from bot.utils.owner_error import owner_error
@@ -61,7 +61,6 @@ _APP_URL = _valid_mini_app_url(_MINI_APP_URL)
 from bot.callbacks import (
     NOTIFY_SETTINGS_ORIGIN,
     AccCb,
-    AdIntelCb,
     AiCb,
     AssetTplCb,
     BmCb,
@@ -72,13 +71,9 @@ from bot.callbacks import (
     CleanerCb,
     ClustMCb,
     CommandsCb,
-    CompCb,
     ContentMeshCb,
-    DnaCb,
     ErrorReportCb,
-    FunnelCb,
     GeoPresenceCb,
-    GhostCb,
     GroupFCb,
 
     HealthCb,
@@ -86,30 +81,21 @@ from bot.callbacks import (
     IntentCb,
     MassOpCb,
     MassPubCb,
-    MemCb,
     NetBcCb,
     NetworkCb,
-    OsintCb,
-    NarrCb,
-    ParserCb,
-    KwCb,
     GuardCb,
-    PersonaCb,
     PromoCb,
     ProxyCb,
-    QuickPostCb,
     RankCb,
     RefCb,
     RelayCb,
+    FunnelCb,
     RegCb,
-    ScheduleCb,
     SelfPromoCb,
     ShieldCb,
     StarsCb,
     SubCb,
     AutoReplyCb,
-    DmCb,
-    SpinCb,
     StrikeCb,
     HostCb,
     TopoCb,
@@ -117,18 +103,9 @@ from bot.callbacks import (
     WarmupCb,
     WorkspaceCb,
     EcoCb,
-    GraphCb,
-    ApiHubCb,
-    ComplianceCb,
     NodesCb,
-    BoostCb,
     InviterCb,
-    ProfileSetterCb,
-    PhoneCheckerCb,
-    ReporterCb,
-    ContentClonerCb,
     AutoRegCb,
-    GrowthCb,
 )
 from bot.states import OpPlannerFSM
 from bot.utils.subscription import require_plan, locked_text
@@ -214,6 +191,45 @@ def _app_button(kb, text: str, screen: str = "") -> bool:
     return True
 
 
+def _app_info(screen: str = ""):
+    """Адрес мини-аппа на разделе для кнопки web_app; без адреса — None."""
+    if not _APP_URL:
+        return None
+    from services.app_links import app_route
+    return _WebAppInfo(url=app_route(_APP_URL, screen))
+
+
+def _add_buttons(kb, buttons) -> None:
+    """Кнопки раздела: callback — действие в боте, WebAppInfo — дверь в мини-апп."""
+    for text, cb in buttons:
+        if isinstance(cb, _WebAppInfo):
+            kb.button(text=text, web_app=cb)
+        else:
+            kb.button(text=text, callback_data=cb)
+
+
+def _pairs(n: int) -> list[int]:
+    return [2] * (n // 2) + ([1] if n % 2 else [])
+
+
+def _hub_kb(buttons: list, back, door_screen: str):
+    """Подменю «Все инструменты»: дверь в раздел мини-аппа, кнопки бота, «Назад».
+
+    Разделы, которые есть в мини-аппе целиком (парсер, ДНК, нарратив, A/B …),
+    из бота убраны 25.12.2026: их открывает дверь «Остальное — в приложении».
+    """
+    kb = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if _app_button(kb, "🌐 Остальное — в приложении", door_screen):
+        rows.append(1)
+    _add_buttons(kb, buttons)
+    rows += _pairs(len(buttons))
+    kb.button(text="◀️ Назад", callback_data=back)
+    rows.append(1)
+    kb.adjust(*rows)
+    return kb.as_markup()
+
+
 def _main_menu_kb(live: dict | None = None):
     """Главное меню: Итоги, шесть разделов по задачам, уведомления и двери.
 
@@ -283,20 +299,14 @@ def _section_buttons(key: str, plan: str = "free") -> list[tuple[str, object]]:
 
     if key == "audience":
         return [
-            ("👥 Парсер аудитории", ParserCb(action="menu")),
-            ("🎯 Перехватчик лидов", KwCb(action="menu")),
             ("📨 Инвайтер", InviterCb(action="menu")),
             ("📇 Контакты", ContactsHubCb(action="menu")),
-            ("🧬 ДНК аудитории", DnaCb(action="menu")),
-            ("🕵️ Поиск по нику", OsintCb(action="menu")),
         ]
     if key == "messages":
         return [
             ("📸 Инстаграм · Общение и CRM", BmCb(action="instagram")),
             ("📢 Рассылка через бота", BotCb(action="list", page=0)),
             ("🌐 Рассылка по сети ботов", NetBcCb(action="choose_target")),
-            ("📨 Личные сообщения", DmCb(action="menu")),
-            ("📅 Расписание", BmCb(action="schedules")),
             ("🤖 Авто-ответы", BmCb(action="pick_bot_for", sub="ar")),
             ("🔗 Воронки", BmCb(action="pick_bot_for", sub="fn")),
             (f"{_lock(plan, 'starter')}📤 Публикация в каналы", MassPubCb(action="menu")),
@@ -308,16 +318,11 @@ def _section_buttons(key: str, plan: str = "free") -> list[tuple[str, object]]:
             ("👥 Группы", GroupFCb(action="menu")),
             ("🏭 Фабрика каналов", ChanFactCb(action="menu")),
             ("🚀 Продвижение ботов", PromoCb(action="menu")),
-            ("🚀 Накрутка", BoostCb(action="menu")),
             (f"{_lock(plan, 'enterprise')}⚔️ Массовые жалобы", StrikeCb(action="menu")),
         ]
     if key == "sales":
-        return [
-            ("💬 Ответы оператора", BmCb(action="pick_bot_for", sub="relay")),
-            ("📇 Контакты и сделки", ContactsHubCb(action="menu")),
-            ("⭐ Звёзды", StarsCb(action="menu")),
-            ("👥 Рефералы", RefCb(action="menu")),
-        ]
+        from bot.utils.sales_section import buttons
+        return buttons()
     if key == "accounts":
         return [
             ("📱 TG-аккаунты", AccCb(action="menu")),
@@ -338,13 +343,12 @@ def _section_kb(key: str, plan: str = "free", live_buttons: list | None = None):
     kb = InlineKeyboardBuilder()
     rows: list[int] = []
     for text, cb in live_buttons or []:
-        kb.button(text=text, callback_data=cb)
+        _add_buttons(kb, [(text, cb)])
         rows.append(1)
     if _app_button(kb, "🌐 Открыть раздел в приложении", f"section:{key}"):
         rows.append(1)
     btns = _section_buttons(key, plan)
-    for text, cb in btns:
-        kb.button(text=text, callback_data=cb)
+    _add_buttons(kb, btns)
     rows += [2] * (len(btns) // 2) + ([1] if len(btns) % 2 else [])
     kb.button(text="🏠 Главное меню", callback_data=BmCb(action="main"))
     rows.append(1)
@@ -369,117 +373,80 @@ def _assets_kb():
 def _operations_kb(plan: str = "free"):
     from bot.callbacks import PackCb
 
-    kb = InlineKeyboardBuilder()
-    kb.button(text=f"{_lock(plan,'enterprise')}⚔️ Массовые жалобы", callback_data=StrikeCb(action="menu"))
-    kb.button(text="🖥️ Аренда сервера", callback_data=HostCb(action="menu"))
-    kb.button(text=f"{_lock(plan,'enterprise')}🌍 Гео-сеть: создать", callback_data=GeoPresenceCb(action="menu"))
-    kb.button(text=f"{_lock(plan,'starter')}📤 Публикация", callback_data=MassPubCb(action="menu"))
-    kb.button(text=f"{_lock(plan,'starter')}✍️ Быстрый пост", callback_data=QuickPostCb(action="start"))
-    kb.button(text="🚀 Накрутка", callback_data=BoostCb(action="menu"))
-    kb.button(text="👥 Инвайтер", callback_data=InviterCb(action="menu"))
-    kb.button(text="📋 Контент-клонер", callback_data=ContentClonerCb(action="menu"))
-    kb.button(text="⚡ Массовые действия", callback_data=BmCb(action="bulk_ops"))
-    kb.button(text=f"{_lock(plan,'starter')}🔗 Связки (бот+каналы)", callback_data=PackCb(action="menu"))
-    kb.button(text="🎁 Подарки", callback_data="gt:main")
-    kb.button(text="📋 Очередь задач", callback_data=MassOpCb(action="queue"))
-    kb.button(text=f"{_lock(plan,'starter')}⏱️ Планировщик", callback_data=BmCb(action="op_planner"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 2, 2, 2, 1, 1)
-    return kb.as_markup()
+    return _hub_kb([
+        (f"{_lock(plan,'enterprise')}⚔️ Массовые жалобы", StrikeCb(action="menu")),
+        ("🖥️ Аренда сервера", HostCb(action="menu")),
+        (f"{_lock(plan,'enterprise')}🌍 Гео-сеть: создать", GeoPresenceCb(action="menu")),
+        (f"{_lock(plan,'starter')}📤 Публикация", MassPubCb(action="menu")),
+        ("👥 Инвайтер", InviterCb(action="menu")),
+        ("⚡ Массовые действия", BmCb(action="bulk_ops")),
+        (f"{_lock(plan,'starter')}🔗 Связки (бот+каналы)", PackCb(action="menu")),
+        ("🎁 Подарки", "gt:main"),
+        ("📋 Очередь задач", MassOpCb(action="queue")),
+        (f"{_lock(plan,'starter')}⏱️ Планировщик", BmCb(action="op_planner")),
+    ], BmCb(action="main"), "section:channels")
 
 
 def _comms_kb():
-    kb = InlineKeyboardBuilder()
-    kb.button(text="📸 Инстаграм · Общение и CRM", callback_data=BmCb(action="instagram"))
-    kb.button(text="📢 Рассылка через бота", callback_data=BotCb(action="list", page=0))
-    kb.button(text="🌐 Рассылка по сети", callback_data=NetBcCb(action="choose_target"))
-    kb.button(text="📨 Личные сообщения (DM)", callback_data=DmCb(action="menu"))
-    kb.button(text="📅 Расписание рассылок", callback_data=BmCb(action="schedules"))
-    kb.button(text="💬 Ответы оператора", callback_data=BmCb(action="pick_bot_for", sub="relay"))
-    kb.button(text="🤖 Авто-ответы бота", callback_data=BmCb(action="pick_bot_for", sub="ar"))
-    kb.button(text="🔗 Воронки (цепочки)", callback_data=BmCb(action="pick_bot_for", sub="fn"))
-    kb.button(text="🎲 Spintax (рандомизация)", callback_data=SpinCb(action="menu"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(1, 2, 2, 2, 2, 1)
-    return kb.as_markup()
+    return _hub_kb([
+        ("📸 Инстаграм · Общение и CRM", BmCb(action="instagram")),
+        ("📢 Рассылка через бота", BotCb(action="list", page=0)),
+        ("🌐 Рассылка по сети", NetBcCb(action="choose_target")),
+        ("💬 Ответы оператора", BmCb(action="pick_bot_for", sub="relay")),
+        ("🤖 Авто-ответы бота", BmCb(action="pick_bot_for", sub="ar")),
+        ("🔗 Воронки (цепочки)", BmCb(action="pick_bot_for", sub="fn")),
+    ], BmCb(action="main"), "section:messages")
 
 
 def _analytics_kb(plan: str = "free"):
-    kb = InlineKeyboardBuilder()
-    kb.button(text="📈 Дашборд метрик", callback_data=BmCb(action="metrics_dashboard"))
-    kb.button(text="🔎 Ключевые слова", callback_data=BmCb(action="pick_bot_for", sub="rank"))
-    kb.button(text="📊 Позиции в поиске", callback_data=VisCb(action="dashboard"))
-    kb.button(text="🏆 Конкуренты", callback_data=CompCb(action="menu"))
-    kb.button(text="📈 SEO-аудит", callback_data=ChanFactCb(action="seo_pick"))
-    kb.button(text="🎯 Разведка рекламы", callback_data=AdIntelCb(action="menu"))
-    kb.button(text="🧬 ДНК аудитории", callback_data=DnaCb(action="menu"))
-    kb.button(text="🕸️ Граф связей", callback_data=TopoCb(action="menu"))
-    kb.button(text="🌐 Граф аудитории", callback_data=GraphCb(action="menu"))
-    kb.button(text="📅 Анализ регистраций", callback_data=RegCb(action="analyze_start"))
-    kb.button(text=f"{_lock(plan,'enterprise')}🧠 Поведение пользов.", callback_data=BmCb(action="behavioral"))
-    kb.button(text="🔔 Алерты", callback_data=BmCb(action="alerts"))
-    kb.button(text=f"{_lock(plan,'starter')}📋 Отчёты", callback_data=BmCb(action="vis_reports"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 2, 2, 1)
-    return kb.as_markup()
+    return _hub_kb([
+        ("📈 Дашборд метрик", BmCb(action="metrics_dashboard")),
+        ("🔎 Ключевые слова", BmCb(action="pick_bot_for", sub="rank")),
+        ("📊 Позиции в поиске", VisCb(action="dashboard")),
+        ("📈 SEO-аудит", ChanFactCb(action="seo_pick")),
+        ("🕸️ Граф связей", TopoCb(action="menu")),
+        ("📅 Анализ регистраций", RegCb(action="analyze_start")),
+        (f"{_lock(plan,'enterprise')}🧠 Поведение пользов.", BmCb(action="behavioral")),
+        ("🔔 Алерты", BmCb(action="alerts")),
+        (f"{_lock(plan,'starter')}📋 Отчёты", BmCb(action="vis_reports")),
+    ], BmCb(action="main"), "section:overview")
 
 
 def _monitoring_kb():
-    kb = InlineKeyboardBuilder()
-    kb.button(text="❤️ Здоровье акк.", callback_data=HealthCb(action="menu"))
-    kb.button(text="🔥 Прогрев акк.", callback_data=WarmupCb(action="menu"))
-    kb.button(text="👥 Парсер аудитории", callback_data=ParserCb(action="menu"))
-    kb.button(text="🎯 Перехватчик лидов", callback_data=KwCb(action="menu"))
-    kb.button(text="🛡 Модератор чатов", callback_data=GuardCb(action="menu"))
-    kb.button(text="🧹 Очиститель акк.", callback_data=CleanerCb(action="menu"))
-    kb.button(text="🎨 Сеттер профилей", callback_data=ProfileSetterCb(action="menu"))
-    kb.button(text="📱 Чекер номеров", callback_data=PhoneCheckerCb(action="menu"))
-    kb.button(text="🚨 Репортер", callback_data=ReporterCb(action="menu"))
-    kb.button(text="🌐 Прокси", callback_data=ProxyCb(action="menu"))
-    kb.button(text="📊 Инфра-аналитика", callback_data=InfraCb(action="menu"))
-    kb.button(text="👻 Призрак", callback_data=GhostCb(action="menu"))
-    # «Физика» (риск бана по аккаунтам) — раздел «Защиты аккаунтов», как в мини-аппе.
-    kb.button(text="🛡️ Защита аккаунтов", callback_data=ShieldCb(action="menu"))
-    kb.button(text="📡 Ноды (форум-пространство)", callback_data=NodesCb(action="menu"))
-    kb.button(text="🤖 Авторег (SMS API)", callback_data=AutoRegCb(action="menu"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 2, 2, 2, 1, 1)
-    return kb.as_markup()
+    return _hub_kb([
+        ("❤️ Здоровье акк.", HealthCb(action="menu")),
+        ("🔥 Прогрев акк.", WarmupCb(action="menu")),
+        ("🛡 Модератор чатов", GuardCb(action="menu")),
+        ("🧹 Очиститель акк.", CleanerCb(action="menu")),
+        ("🌐 Прокси", ProxyCb(action="menu")),
+        ("📊 Инфра-аналитика", InfraCb(action="menu")),
+        # «Физика» (риск бана по аккаунтам) — раздел «Защиты аккаунтов», как в мини-аппе.
+        ("🛡️ Защита аккаунтов", ShieldCb(action="menu")),
+        ("📡 Ноды (форум-пространство)", NodesCb(action="menu")),
+        ("🤖 Авторег (SMS API)", AutoRegCb(action="menu")),
+    ], BmCb(action="main"), "section:accounts")
 
 
 def _settings_kb(plan: str = "free"):
-    kb = InlineKeyboardBuilder()
-    kb.button(text="💳 Подписка & Тариф", callback_data=SubCb(action="menu"))
-    kb.button(text="👥 Рефералы", callback_data=RefCb(action="menu"))
-    kb.button(text=f"{_lock(plan,'enterprise')}🤖 ИИ-ассистент", callback_data=AiCb(action="start"))
-    kb.button(text="🔔 Уведомления", callback_data=BmCb(action="notifications", page=NOTIFY_SETTINGS_ORIGIN))
-    kb.button(text="🤖 Команды бота", callback_data=BmCb(action="pick_bot_for", sub="cmd"))
-    kb.button(text=f"{_lock(plan,'starter')}📄 Шаблоны", callback_data=AssetTplCb(action="menu"))
-    kb.button(text=f"{_lock(plan,'enterprise')}🏢 Пространства", callback_data=WorkspaceCb(action="menu"))
-    kb.button(text="🔑 API доступ", callback_data=ApiHubCb(action="menu"))
-    kb.button(text="🎭 Персоны", callback_data=PersonaCb(action="menu"))
-    kb.button(text="🧠 ИИ Память", callback_data=MemCb(action="menu", bot_id=0))
-    kb.button(text="🐛 Сообщить об ошибке", callback_data=ErrorReportCb(action="start"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 2, 2, 1)
-    return kb.as_markup()
+    return _hub_kb([
+        ("💳 Подписка & Тариф", SubCb(action="menu")),
+        ("👥 Рефералы", RefCb(action="menu")),
+        (f"{_lock(plan,'enterprise')}🤖 ИИ-ассистент", AiCb(action="start")),
+        ("🔔 Уведомления", BmCb(action="notifications", page=NOTIFY_SETTINGS_ORIGIN)),
+        ("🤖 Команды бота", BmCb(action="pick_bot_for", sub="cmd")),
+        (f"{_lock(plan,'starter')}📄 Шаблоны", AssetTplCb(action="menu")),
+        (f"{_lock(plan,'enterprise')}🏢 Пространства", WorkspaceCb(action="menu")),
+        ("🐛 Сообщить об ошибке", ErrorReportCb(action="start")),
+    ], BmCb(action="main"), "section:settings")
 
 
 def _growth_kb(plan: str = "free"):
-    from bot.callbacks import CloneAdaptCb, AutoFunnelCb
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="🚀 Продвижение ботов", callback_data=PromoCb(action="menu"))
-    kb.button(text="⭐ Звёзды", callback_data=StarsCb(action="menu"))
-    kb.button(text="🕸️ Сеть контента", callback_data=ContentMeshCb(action="menu"))
-    kb.button(text="⚡ Авто-воронки", callback_data=AutoFunnelCb(action="menu"))
-    kb.button(text="📖 Нарратив", callback_data=NarrCb(action="menu"))
-    kb.button(text="🔀 Клон и адаптация", callback_data=CloneAdaptCb(action="menu"))
-    kb.button(text="🌱 Агент роста", callback_data=GrowthCb(action="menu"))
-    kb.button(text="📣 Самопиар", callback_data=SelfPromoCb(action="menu"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 1)
-    return kb.as_markup()
+    return _hub_kb([
+        ("🚀 Продвижение ботов", PromoCb(action="menu")),
+        ("⭐ Звёзды", StarsCb(action="menu")),
+        ("🕸️ Сеть контента", ContentMeshCb(action="menu")),
+        ("📣 Самопиар", SelfPromoCb(action="menu")),
+    ], BmCb(action="main"), "section:channels")
 
 
 # keep old function as alias so back-buttons from other handlers still work
@@ -895,13 +862,15 @@ async def _audience_live(pool: asyncpg.Pool, uid: int) -> tuple[str, list]:
     people = int(row["people"] or 0) if row else 0
     running = int(row["running"] or 0) if row else 0
     buttons: list = []
-    if running:
-        buttons.append((f"🔄 Идёт сбор аудитории: {running}", ParserCb(action="runs")))
+    # Сбор аудитории (парсер) живёт в мини-аппе: ход сбора и первый сбор — там.
+    app = _app_info("section:audience")
+    if running and app:
+        buttons.append((f"🔄 Идёт сбор аудитории: {running}", app))
     if not people and not running:
         return (
             "\n\n<i>Базы пока нет — соберите участников канала или группы, "
             "и их можно будет пригласить или написать им.</i>",
-            [("👥 Собрать первую аудиторию", ParserCb(action="menu"))],
+            [("👥 Собрать первую аудиторию", app)] if app else [],
         )
     last_id = row["last_run_id"] if row else None
     if last_id:
@@ -964,8 +933,11 @@ async def _messages_live(pool: asyncpg.Pool, uid: int) -> tuple[str, list]:
         else:
             done = int(d["sent_count"] or 0) + int(d["fail_count"] or 0)
             label = f"📨 «{name}»: {done} из {int(d['total_targets'] or 0)}"
-        buttons.append((label, DmCb(action="detail", campaign_id=d["id"])))
-    if not buttons:
+        # Карточка кампании в личку — в мини-аппе (раздел «Сообщения»).
+        app = _app_info("section:messages")
+        if app:
+            buttons.append((label, app))
+    if not bcs and not dms:
         return "\n\n<i>Сейчас ничего не отправляется.</i>", []
     parts = []
     if bcs:
@@ -2068,7 +2040,6 @@ async def _show_planner_menu(
 
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Запланировать операцию", callback_data=BmCb(action="plan_new"))
-    kb.button(text="📅 Расписание рассылок", callback_data=BmCb(action="schedules"))
 
     if rows:
         lines = ["<b>⏱️ Планировщик операций</b>\n\n<b>Запланировано:</b>"]
@@ -3144,43 +3115,6 @@ async def cb_op_csv(
             f"Статус: {status_label(op['status'])} | {op['done_items']}/{op['total_items'] or '?'} шагов"
         ),
         parse_mode="HTML",
-    )
-
-
-# ── Schedules (bot picker → ScheduleCb) ──────────────────────────────────
-
-
-@router.callback_query(BmCb.filter(F.action == "schedules"))
-async def cb_schedules(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
-    await safe_answer(callback)
-    bots = await db.get_bots(pool, callback.from_user.id)
-
-    if not bots:
-        kb = InlineKeyboardBuilder()
-        kb.button(text="◀️ Назад", callback_data=BmCb(action="comms"))
-        await _edit(
-            callback,
-            "<b>📅 Расписание рассылок</b>\n\nУ вас нет ботов.\n"
-            "Добавьте бота через <b>🏗 Активы & Сети → 🤖 Мои боты</b>.",
-            no_bots_kb(back=BmCb(action="comms")),
-        )
-        return
-
-    kb = InlineKeyboardBuilder()
-    _shown = _cap(bots)
-    for bot in _shown:
-        name = html.escape(
-            bot.get("username") or bot.get("first_name") or f"id{bot['bot_id']}"
-        )
-        kb.button(
-            text=f"🤖 @{name}",
-            callback_data=ScheduleCb(action="menu", bot_id=bot["bot_id"]),
-        )
-    _cap_note(kb, bots, _shown, what="bot")
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="comms"))
-    kb.adjust(1)
-    await _edit(
-        callback, "<b>📅 Расписание рассылок</b>\n\nВыберите бота:", kb.as_markup()
     )
 
 

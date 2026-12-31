@@ -45,8 +45,12 @@ def test_the_picker_loads_the_list_itself():
     body = _picker(code_only=True)
     assert "Сначала загрузите боты" not in body, (
         "окно снова советует загрузить боты вместо того, чтобы загрузить их")
-    assert "/api/miniapp/bots?limit=5000" in body, (
+    # Число больше не пишется руками: все выпадашки ботов берут один
+    # BOT_PICK_LIMIT (круг 31). Проверяем и вызов, и само значение имени.
+    assert "/api/miniapp/bots?limit=' + BOT_PICK_LIMIT" in body, (
         "окно выбирает из страницы кэша: бот за её потолком отметить нечем")
+    assert "const BOT_PICK_LIMIT = 5000" in HTML, (
+        "BOT_PICK_LIMIT больше не равен потолку ручки (max_val=5000)")
     assert "async function openWfBotsModal" in HTML, (
         "загрузка без await — окно откроется раньше, чем приедет список")
 

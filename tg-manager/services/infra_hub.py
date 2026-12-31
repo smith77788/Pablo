@@ -284,6 +284,7 @@ ACTION_RU: dict[str, str] = {
     "bots_bulk_delete": "Массовое удаление ботов",
     "bots_cleanup_dead": "Очистка мёртвых ботов",
     "channel_remove": "Канал убран из управления",
+    "dm_campaign_delete": "Удалена DM-кампания",
     "channel_restore": "Канал возвращён в управление",
     "channel_reconnect": "Канал подключён повторно",
     "bot_restore": "Бот возвращён в работу",

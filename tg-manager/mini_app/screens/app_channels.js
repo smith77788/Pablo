@@ -466,7 +466,7 @@ function buildChDetail(d) {
         <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${esc(pinChannelId)}</div></div>
       </div>`:''}
       ${c.added_at?`<div class="row"><div class="row-ico" style="background:var(--bg-yellow-16)">📅</div>
-        <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(c.added_at).toLocaleDateString('ru-RU')}</div></div>
+        <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${dt(c.added_at,'d')}</div></div>
       </div>`:''}
     </div>
 
@@ -494,9 +494,10 @@ function buildChDetail(d) {
 async function pinLastPost(chId) {
   const exactId = typeof chId === 'string' ? chId : Number.isSafeInteger(chId) ? String(chId) : '';
   if (!/^-?[1-9]\d*$/.test(exactId)) return;
-  if (!await askConfirm(`Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`)) return;
   try {
-    const result = await api('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'});
+    const result = await launchWithPreview('/api/miniapp/channel/'+exactId+'/pin', {method:'POST', body:'{}'},
+      `Закрепить последний на момент выполнения пост канала #${exactId}? Нужны права администратора на закрепление.`);
+    if (!result) return;
     toast('📌 Закрепление поставлено в очередь');
     tg?.HapticFeedback?.impactOccurred('medium');
     if (result.op_id) pollOpResult(result.op_id, 'Закрепление поста');
@@ -654,6 +655,7 @@ async function loadMoreFuns() {
     FUN_ROWS = FUN_ROWS.concat(d.funnels||[]);
     FUN_PAGE = d.page||null;
     renderFuns();
+    funTimePut();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось подгрузить')); }
 }
 
@@ -678,6 +680,14 @@ function openBcastPick() {
     _bsel.addEventListener('change', () => loadBcastTagOptions());
   }
   loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
+  // Утро аудитории: у другого бота другая аудитория и другое утро, поэтому
+  // подсказка пересчитывается и при СМЕНЕ бота.
+  funTimeMount();
+  if (_bsel && !_bsel.dataset.timeHook) {
+    _bsel.dataset.timeHook = '1';
+    _bsel.addEventListener('change', () => updateBcastTime());
+  }
+  updateBcastTime();
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -918,31 +928,15 @@ function renderChBlocks(b) {
 function renderChFilterChips() {
   const box = document.getElementById('chFilterChips');
   if (!box) return;
-  // Счётчики приходят с сервера по ВСЕМ видимым каналам. Пока их нет (первый
-  // кадр), показываем загруженное — но как только приедут, цифра становится
-  // настоящей, а не «сколько успело загрузиться».
-  let by;
-  if (CH_COUNTS) {
-    by = {all:CH_COUNTS.all||0, channel:CH_COUNTS.channel||0, group:CH_COUNTS.group||0,
-          mine:CH_COUNTS.mine||0, foreign:CH_COUNTS.foreign||0};
-  } else {
-    by = {all:CUR_CHANNELS.length, channel:0, group:0, mine:0, foreign:0};
-    CUR_CHANNELS.forEach(c => {
-      if (c.type==='supergroup'||c.type==='group'||c.type==='chat') by.group++; else by.channel++;
-      if (c.role==='owner') by.mine++;
-      else if (c.role==='member') by.foreign++;
-    });
-  }
-  const defs = [['all','Все',by.all], ['mine','👑 Мои',by.mine],
-                ['channel','📡 Каналы',by.channel], ['group','💬 Группы',by.group],
-                ['foreign','👤 Чужие',by.foreign]];
-  // Активный срез показываем всегда, даже если в нём ноль: иначе чип, которым
-  // его снять, исчезает с экрана, и пустой список выглядит как «каналов нет».
-  const vis = defs.filter(([k,,n]) => k==='all' || n>0 || k===CH_FILTER);
+  const by = CH_COUNTS;
+  const defs = [['all','Все'], ['mine','👑 Мои'], ['channel','📡 Каналы'],
+                ['group','💬 Группы'], ['foreign','👤 Чужие']];
+  // Без подтверждённых счётчиков оставляем фильтры доступными, но без цифр.
+  const vis = defs.filter(([k]) => !by || k==='all' || by[k]>0 || k===CH_FILTER);
   if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
   box.style.display='flex';
-  box.innerHTML = vis.map(([k,lbl,n]) =>
-    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
+  box.innerHTML = vis.map(([k,lbl]) =>
+    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl}${Number.isInteger(by?.[k]) && by[k]>=0?' '+by[k]:''}</span>`).join('');
 }
 
 function updateChSelBar() {
@@ -999,7 +993,9 @@ async function loadBroadcasts() {
     renderCmps(cd.campaigns||[]);
     FUN_ROWS = fd.funnels||[];
     FUN_PAGE = fd.page||null;
+    FUN_HOURS = fd.recipient_time||null;
     renderFuns();
+    funTimePut();
   } catch(e) {
     txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
     txt('bcastChips',''); txt('bcastMore','');
@@ -1078,4 +1074,89 @@ function renderChLoadMore() {
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
+}
+
+// ── Время получателей ───────────────────────────────────────────
+
+function funTimeNote() {
+  // Чьё время мы знаем по его же сообщениям (services/subscriber_hours).
+  // Молчать о неизвестных нельзя: владелец решил бы, что ночью не пишем
+  // никому, а им шлём по языку клиента — для Владивостока это промах на 7 ч.
+  const h = FUN_HOURS;
+  if (!h || !h.seen) return '';
+  const known = Number(h.known||0), seen = Number(h.seen||0);
+  const unknown = Math.max(0, seen - known);
+  if (!known) return `<div class="hint" style="margin:0 0 8px">🕰 Время получателей пока набирается: пишем по языку клиента. Нужно около дюжины сообщений от человека.</div>`;
+  return `<div class="hint" style="margin:0 0 8px">🕰 Пишем по времени получателя: узнали у ${num(known)} из ${num(seen)}`
+    + (unknown ? ` · остальным ${num(unknown)} — по языку клиента, пока не написали достаточно` : '')
+    + `</div>`;
+}
+
+// Счётчик запросов живёт НА САМОМ ЭЛЕМЕНТЕ (data-seq), а не в переменной
+// модуля и не на функции. На функции (`updateBcastTime._t`) — ссылка-значение,
+// из-за неё ленивая нарезка держала всю функцию в странице первого открытия
+// (services/miniapp_lazy.py). В переменной модуля — код, исполняемый при
+// загрузке модуля, а это запрещено (tests/test_miniapp_app_modules_load_order.py).
+// Элемент как место хранения не стоит ни байта на открытии и живёт ровно
+// столько, сколько сама строка.
+async function updateBcastTime() {
+  // Рассылка в 23:00 по владельцу — это ночь получателя, и человек
+  // просыпается от неё с мыслью отписаться. Время получателей знаем по часам
+  // их собственных сообщений (services/subscriber_hours); про тех, чьё время
+  // ещё не набрали, говорим прямо, а не делаем вид, что посчитали всех.
+  const note = document.getElementById('bcastTimeNote');
+  const opt = document.getElementById('bcastBestOpt');
+  const botId = document.getElementById('bcastBot')?.value;
+  if (!note || !opt) return;
+  note.textContent = ''; opt.hidden = true; opt.value = '';
+  if (!botId) return;
+  const token = String((Number(note.dataset.seq || 0) || 0) + 1);
+  note.dataset.seq = token;
+  let d;
+  try {
+    d = await api('/api/miniapp/broadcast/best_time?bot_id='+encodeURIComponent(botId));
+  } catch(e) { note.textContent = 'Время аудитории посчитать не вышло: ' + errRu(e); return; }
+  if (token !== note.dataset.seq) return;  // устаревший ответ — бота уже сменили
+  const known = Number(d.known||0);
+  if (!known) {
+    note.textContent = 'Время получателей ещё набирается: нужно около дюжины сообщений от человека.';
+    return;
+  }
+  const awake = Number(d.awake_now||0), delay = Number(d.best_delay_hours||0);
+  const best = Number(d.best_covered||0);
+  if (!delay) {
+    note.textContent = `Сейчас день у ${num(awake)} из ${num(known)}, чьё время мы знаем — лучше момента в ближайшие сутки нет.`;
+    return;
+  }
+  opt.value = String(delay * 60);
+  opt.textContent = `🌅 Когда у большинства утро · через ${String(delay)} ч`;
+  opt.hidden = false;
+  note.textContent = `Сейчас день у ${num(awake)} из ${num(known)}, чьё время мы знаем; через ${String(delay)} ч — у ${num(best)}.`;
+}
+
+// Подсказку о времени получателей вставляет модуль, а не монолит: index.html
+// только худеет, и даже тернарник в двух местах выбивал его за потолок.
+function funTimePut() {
+  const el = document.getElementById('funList');
+  const html = funTimeNote();
+  if (el && html) el.insertAdjacentHTML('afterbegin', html);
+}
+
+// Пункт «утро аудитории» и подпись под выбором времени создаёт модуль:
+// монолит index.html только худеет (tests/test_miniapp_layer_budget.py), и
+// даже эта разметка выбивала его за потолок.
+function funTimeMount() {
+  const sc = document.getElementById('bcastSchedule');
+  if (!sc) return;
+  if (!document.getElementById('bcastBestOpt')) {
+    const opt = document.createElement('option');
+    opt.id = 'bcastBestOpt';
+    opt.hidden = true;
+    opt.value = '';
+    sc.appendChild(opt);
+  }
+  if (!document.getElementById('bcastTimeNote')) {
+    sc.insertAdjacentHTML('afterend',
+      '<div class="field-note" id="bcastTimeNote"></div>');
+  }
 }

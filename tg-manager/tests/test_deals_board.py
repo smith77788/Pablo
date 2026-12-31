@@ -146,7 +146,10 @@ def test_screen_is_loaded_has_a_door_and_moves_via_contact_crm():
     # Доска сделок — вкладка модуля «CRM» (SCREEN_MODULES.crm).
     assert "open: () => openDeals()" in html
     js = (ROOT / "mini_app" / "screens" / "deals_board.js").read_text(encoding="utf-8")
-    assert "async function openDeals()" in js
+    # Довод stale — открыть доску сразу с отбором «⏳ Без движения» из
+    # карточки «Сделки без движения» в «Итогах» (улучшение 24). Без довода
+    # вызов остаётся прежним и отбор снимается.
+    assert "async function openDeals(stale)" in js
     assert "/api/miniapp/crm/board" in js
     # Стадию двигает та же ручка, что у карточки клиента, — второй путь записи
     # стадии означал бы второй набор правил.

@@ -42,3 +42,24 @@ def test_no_screen_hardcodes_the_admin_menu_advice():
     src = miniapp_source()
     for bad in ("админ-меню «Ключи ИИ»", "не заданы ключи провайдеров ИИ"):
         assert bad not in src, f"экран снова советует владельцу недоступное: {bad}"
+
+
+def test_local_only_hint_is_role_aware_without_provider_discovery(monkeypatch):
+    from services import ai_gateway, ai_providers
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("local-only advice must not discover providers or readiness")
+
+    monkeypatch.setattr(ai_providers, "configured_providers", forbidden)
+    monkeypatch.setattr(ai_providers, "_key", forbidden)
+    monkeypatch.setattr(ai_gateway, "local_model_available", forbidden)
+    reason = "Локальная модель не подтверждена; внешняя передача запрещена."
+    owner = ai_missing_hint(reason, admin=False, local_only=True)
+    admin = ai_missing_hint(reason, admin=True, local_only=True)
+    for note in (owner, admin):
+        assert "внешняя передача запрещена" in note
+        assert "локальн" in note.lower()
+        assert "/admin" not in note and "AI-ключи" not in note
+        assert "всё заработает само" not in note
+    assert "администратор платформы" in owner
+    assert "Проверьте" in admin and owner != admin

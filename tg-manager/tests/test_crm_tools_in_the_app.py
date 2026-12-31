@@ -92,7 +92,7 @@ def test_every_route_needs_a_session(monkeypatch):
 
 def test_toggle_calls_the_same_switch_as_the_bot_button(monkeypatch):
     seen = []
-    from services import crm_aftercare, crm_sales_book, crm_weekly
+    from services import crm_aftercare, crm_mentor, crm_sales_book, crm_weekly
 
     def rec(name):
         async def f(pool, owner_id, on):
@@ -101,14 +101,16 @@ def test_toggle_calls_the_same_switch_as_the_bot_button(monkeypatch):
     monkeypatch.setattr(crm_weekly, "set_enabled", rec("weekly"))
     monkeypatch.setattr(crm_sales_book, "set_enabled", rec("book"))
     monkeypatch.setattr(crm_aftercare, "set_alert", rec("unhappy"))
+    monkeypatch.setattr(crm_mentor, "set_enabled", rec("mentor"))
 
     async def toggles(pool, uid):
         return {"weekly": False, "unhappy": True, "book": True}
     monkeypatch.setattr(T, "_toggles", toggles)
-    for key in ("weekly", "book", "unhappy"):
+    for key in ("weekly", "book", "unhappy", "mentor"):
         r = _call(monkeypatch, "POST", "/api/miniapp/crm/tools/toggle", {"key": key, "on": False})
         assert r.status == 200 and _json(r)["toggles"]["weekly"] is False
-    assert seen == [("weekly", UID, False), ("book", UID, False), ("unhappy", UID, False)]
+    assert seen == [("weekly", UID, False), ("book", UID, False), ("unhappy", UID, False),
+                    ("mentor", UID, False)]
     for bad in ({"key": "morning", "on": True}, {"key": "weekly", "on": "1"}, {}):
         assert _call(monkeypatch, "POST", "/api/miniapp/crm/tools/toggle", bad).status == 400
 
@@ -295,6 +297,7 @@ def test_the_module_reaches_every_route():
     for tail in ("", "/weekly", "/passport", "/passport.csv", "/qr", "/site", "/toggle", "/export.zip",
                  "/book.csv?month="):
         assert "'/api/miniapp/crm/tools" + tail + "'" in js, tail
+    assert "['mentor', 'Совет ИИ на неделю в сводке']" in js
     # Публикация сайта — только после явного «да».
     assert "askConfirm('Опубликовать страницу?" in js
     # Тексты сервера — данные: в разметку только через esc().
@@ -314,13 +317,19 @@ def test_toggles_read_back_what_the_switches_wrote():
             await pool.execute("DELETE FROM crm_settings WHERE owner_id = $1", UID)
             await pool.execute("DELETE FROM crm_weekly_digests WHERE owner_id = $1", UID)
             # Новый владелец: всё включено, как у бота по умолчанию.
-            assert await T._toggles(pool, UID) == {"weekly": True, "unhappy": True, "book": True}
+            on = {"weekly": True, "mentor": True, "unhappy": True, "book": True}
+            assert await T._toggles(pool, UID) == on
             await crm_weekly.set_enabled(pool, UID, False)
             await crm_sales_book.set_enabled(pool, UID, False)
-            assert await T._toggles(pool, UID) == {"weekly": False, "unhappy": True, "book": False}
+            assert await T._toggles(pool, UID) == {**on, "weekly": False, "book": False}
             await crm_aftercare.set_alert(pool, UID, False)
             await crm_weekly.set_enabled(pool, UID, True)
-            assert await T._toggles(pool, UID) == {"weekly": True, "unhappy": False, "book": False}
+            assert await T._toggles(pool, UID) == {**on, "unhappy": False, "book": False}
+            # «Без советов ИИ» — тот же выключатель, что кнопка под сводкой (services/crm_mentor).
+            from services import crm_mentor
+            await crm_mentor.set_enabled(pool, UID, False)
+            assert await T._toggles(pool, UID) == {**on, "mentor": False, "unhappy": False, "book": False}
+            assert await crm_mentor.enabled(pool, UID) is False
         finally:
             await pool.execute("DELETE FROM crm_settings WHERE owner_id = $1", UID)
             await pool.execute("DELETE FROM crm_weekly_digests WHERE owner_id = $1", UID)

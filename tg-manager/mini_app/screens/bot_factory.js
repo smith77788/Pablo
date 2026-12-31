@@ -198,7 +198,7 @@ async function _bfLoadRecent(generation) {
         <div class="row-ico" style="background:var(--bg-green-16)">${b.is_active?'🟢':'🔴'}</div>
         <div class="row-body">
           <div class="row-name">@${esc(b.username||b.first_name||b.bot_id)}</div>
-          <div class="row-val">${(b.added_at||b.created_at)?new Date(b.added_at||b.created_at).toLocaleDateString('ru-RU'):''}</div>
+          <div class="row-val">${(b.added_at||b.created_at)?dt(b.added_at||b.created_at,'d'):''}</div>
         </div>
         <span class="chev">›</span>
       </div>

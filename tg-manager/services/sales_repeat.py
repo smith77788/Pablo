@@ -45,12 +45,13 @@ async def opt_out(pool, bot_id: int, chat_id: int) -> None:
 
 
 async def due(pool, limit: int = 100) -> list[dict]:
+    from services import sales_points
     rows = await pool.fetch(
-        """SELECT o.id, o.bot_id, o.customer_chat_id, o.customer_name,
+        f"""SELECT o.id, o.bot_id, o.customer_chat_id, o.customer_name,
                   p.repeat_message, p.repeat_after_days, mb.token
              FROM bot_sales_orders o
              JOIN bot_sales_personas p ON p.id = o.persona_id AND p.is_active
-             JOIN managed_bots mb ON mb.bot_id = o.bot_id AND mb.is_active
+             JOIN {sales_points.SQL} mb ON mb.bot_id = o.bot_id AND mb.is_active
              JOIN bot_sales_dialogs d ON d.bot_id = o.bot_id
                                      AND d.customer_chat_id = o.customer_chat_id
             WHERE p.repeat_enabled AND COALESCE(p.repeat_message, '') <> ''
@@ -65,7 +66,7 @@ async def due(pool, limit: int = 100) -> list[dict]:
                                       OR o2.repeat_sent_at > now() - make_interval(
                                            days => GREATEST(p.repeat_after_days, 1))))
             ORDER BY o.updated_at LIMIT $1""", int(limit))
-    return [dict(r) for r in rows]
+    return [{**dict(r), "token": sales_points.token_of(r["bot_id"], r["token"])} for r in rows]
 
 
 async def sweep(pool, http) -> int:

@@ -33,6 +33,7 @@ KIND_ROLES = {
     "pact": frozenset({"admin", "manager"}),    # клиент подтвердил договорённость
     "blind": frozenset({"admin", "manager"}),   # тайная цена: сделка по цене клиента
     "agent": frozenset({"admin", "manager"}),   # сделка агента клиента через посредника
+    "group": frozenset({"admin", "manager"}),   # компания собралась (services/sales_group)
     "handoff": ALL,
     "message": ALL,
     "remind": ALL,
@@ -62,7 +63,10 @@ def pick_recipients(owner_id: int, members: list[dict], kind: str, *,
 
     members — [{user_id, role, on_shift}] команды этого владельца."""
     by_id = {int(m["user_id"]): m for m in members}
-    if kind == "message" and assigned_user_id:
+    # Заказ уходит названному человеку, когда его назвало правило владельца
+    # (services/word_rules, «Настройка словами»): без этого правило словами
+    # ничего бы не решало.
+    if kind in ("message", "order", "changed") and assigned_user_id:
         a = int(assigned_user_id)
         if a == int(owner_id) or a in by_id:
             return [a]
@@ -98,8 +102,9 @@ async def role_of(pool, owner_id: int, user_id: int) -> str | None:
 
 async def bot_owner_for(pool, actor_id: int, bot_id: int) -> int | None:
     """Владелец бота, если `actor_id` — он сам или человек из его команды."""
+    from services import sales_points
     return await pool.fetchval(
-        "SELECT mb.added_by FROM managed_bots mb WHERE mb.bot_id=$2 AND (mb.added_by=$1 "
+        f"SELECT mb.added_by FROM {sales_points.SQL} mb WHERE mb.bot_id=$2 AND (mb.added_by=$1 "
         "OR EXISTS (SELECT 1 FROM sales_team t WHERE t.owner_id=mb.added_by "
         "AND t.user_id=$1))", int(actor_id), int(bot_id))
 
