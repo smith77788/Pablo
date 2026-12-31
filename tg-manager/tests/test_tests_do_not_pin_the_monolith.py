@@ -42,7 +42,9 @@ TESTS = ROOT / "tests"
 # `_INTERNAL_ERROR` прямо в `services/mini_app_api.py` и ослепла бы при первом
 # же выносе ручки), и долг уменьшился сам — потолок опускается тем же
 # коммитом, иначе он перестанет сторожить рост.
-CEILING = 12
+# 31.12.2026: 12 -> 11. `test_the_list_shows_who_answers` переведён на
+# `api_function("dm_campaigns_list")` (#1470); потолок опущен тем же порядком.
+CEILING = 11
 
 # Имя файла КАК ЛИТЕРАЛ — в любом виде, которым его собирают в путь:
 # `"services/mini_app_api.py"`, `ROOT / "services" / "mini_app_api.py"`,
