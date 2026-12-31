@@ -2273,8 +2273,8 @@ async def get_bot_stats(pool: asyncpg.Pool, bot_id: int) -> dict:
             ("SELECT COUNT(*) FROM broadcasts WHERE bot_id=$1", (bot_id,)),
             ("SELECT COALESCE(SUM(sent_count), 0) FROM broadcasts WHERE bot_id=$1", (bot_id,)),
         ]
-        results = await run_queries_on_one_connection(pool, queries)
-        _v = lambda r: (r[0][0] if r else 0) or 0
+        results = await run_queries_on_one_connection(pool, queries, strict=True)
+        _v = lambda r: r[0][0]
     return {
         "relay_sessions": _v(results[0]),
         "msg_in": _v(results[1]),

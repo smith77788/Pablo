@@ -26,7 +26,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _is_admin, _json_resp, _list_limit,
-        _list_offset, _safe_fetchrow,
+        _list_offset, _owner_ru, _safe_fetchrow,
         int_field, log,
     )
     from services.security import validate_string
@@ -373,8 +373,15 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await sales_why.explain(pool, p, text, d.get("history") or [])
             return _json_resp({"ok": True, "reply": res["reply"], "why": res["why"]})
         except Exception as exc:
-            log.exception("sp_chat uid=%s pid=%s", uid, pid)
-            return _owner_reason.response(exc)
+            # Тест-чат может содержать приватную переписку и базу знаний.
+            # Классификатор возвращает фиксированную причину по типу ошибки;
+            # исходное исключение, traceback и идентификаторы в журнал не идут.
+            try:
+                reason = _owner_reason.classify(exc)
+            except Exception:
+                reason = _owner_reason.Reason(500, _owner_reason.GENERIC, "error")
+            log.error("sp_chat failed code=%s status=%d", reason.code, reason.status)
+            return _json_resp({"error": _owner_ru(reason.message, quiet=True), "code": reason.code}, reason.status)
 
     async def sp_faq_add(request):
         uid = _get_uid(request)

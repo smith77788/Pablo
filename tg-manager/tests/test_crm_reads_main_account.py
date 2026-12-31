@@ -48,6 +48,12 @@ class _InboxPool:
 
 
 def _plain(monkeypatch):
+    from services import contact_opt_out
+
+    async def known_not_opted_out(*_a):
+        return False
+
+    monkeypatch.setattr(contact_opt_out, "is_opted_out", known_not_opted_out)
     monkeypatch.setattr(unified_inbox, "_decrypt", lambda enc: enc or "")
 
 

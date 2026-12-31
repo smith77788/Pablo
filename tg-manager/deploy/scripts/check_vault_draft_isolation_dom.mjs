@@ -10,7 +10,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'infr-vault-'));
 let browser;
 try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
-    'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])', output]);
+    'from services.miniapp_lazy import build_dir; import os,sys; build_dir(os.environ.get("VAULT_DRAFT_SOURCE_DIR","mini_app"),sys.argv[1],lazy=os.environ.get("VAULT_DRAFT_FULL")!="1")', output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const [width, theme] of [[320,'dark'],[390,'light'],[1280,'dark']]) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
@@ -20,7 +20,7 @@ try {
 
 
     const releases = new Map(), entered = new Set(), writes = [];
-    let phase = '', older = 0;
+    let phase = '', older = 0, exports = 0;
     const wait = async key => {
       entered.add(key);
       await new Promise(resolve => releases.set(key, resolve));
@@ -34,7 +34,7 @@ try {
       },10);
     });
     const chat = cid=>({chat_id:cid,peer_name:cid===11?'Алиса':'Борис',total:3});
-    const msg = (value,has_more=false)=>({messages:[{msg_id:1,text:value,direction:'in'}],has_more});
+    const msg = (value,has_more=false)=>({messages:[{msg_id:1,text:value,direction:'in',media_label:'Файл',media_name:'fixture.txt',media_size:5,has_media:true}],has_more});
     await page.route('**/*', async route=>{
       const req=route.request(), url=new URL(req.url()), pathname=url.pathname;
       if (url.hostname!=='vault.test') return route.abort();
@@ -43,6 +43,8 @@ try {
         if (pathname.endsWith('/auth')) return route.fulfill({json:{token:'stub-a',user_id:1}});
         if (pathname.endsWith('/vault/status')) return route.fulfill({json:{connected:true,can_reply:true,owner_id:1,viewer_id:1}});
         if (pathname.endsWith('/vault/dialogs')) return route.fulfill({json:{chats:[chat(11),chat(22)],counts:{all:2}}});
+        if (pathname.includes('/vault/media/')) return route.fulfill({contentType:'application/octet-stream',body:'fixture-media'});
+        if (pathname.endsWith('/vault/export')) return ++exports===1 ? route.fulfill({status:401,json:{error:'Expired'}}) : route.fulfill({contentType:'text/html',body:'<p>Synthetic report</p>'});
         if (pathname.endsWith('/templates')) return route.fulfill({json:{templates:[{id:7,name:'Персональный',template:{text:'Для {username}'}}]}});
         const match=pathname.match(/chat\/(11|22)\/(messages|info|reply)$/);
         if(match){
@@ -75,6 +77,13 @@ try {
     await page.addInitScript(color => {
       if (window.top !== window.self) return;
       window.__lzNoIdle = true;
+      window.__vaultCacheModes=[];
+      const rawFetch=window.fetch;
+      window.fetch=function(input,options){
+        const url=String(input?.url||input);
+        if(url.includes('/vault/media/')||url.includes('/vault/export')) window.__vaultCacheModes.push(options?.cache||'default');
+        return rawFetch.call(this,input,options);
+      };
       const noop = () => {};
       const wa = {initData:'stub', initDataUnsafe:{user:{id:1, first_name:'Test'}}, colorScheme:color,
         themeParams:{}, platform:'android', version:'8.0', ready:noop, expand:noop, onEvent:noop, offEvent:noop,
@@ -161,6 +170,16 @@ try {
     assert.equal(await input.inputValue(),'Пока идёт предыдущий запрос');
     const visible=await page.locator('#s-vaultchat').evaluate(el=>el.scrollWidth <= el.clientWidth);
     assert.equal(visible,true);
+    await body.locator('.link-tap').first().click();
+    const overlay=page.locator('#vmediaOverlay');
+    await overlay.getByText('Файл готов к сохранению').waitFor();
+    await overlay.getByRole('button',{name:'Закрыть'}).click();
+    await page.locator('#vchat-head').click();
+    const exportButton=page.locator('#mo-vault-info').getByRole('button',{name:/Экспорт/});
+    const download=page.waitForEvent('download');await exportButton.click();
+    await (await download).delete();
+    assert.deepEqual(await page.evaluate(()=>window.__vaultCacheModes),['no-store','no-store','no-store']);
+    assert.equal(exports,2);
     assert.deepEqual(errors,[]);
     console.log(width,theme,{draftsSeparated:true,lateHistoryRejected:true,pagingRequests:older,lateTemplateRejected:true,lateReplySafe:true,failedReplyPreserved:true});
     await page.close();

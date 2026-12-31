@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.miniapp_source import js_function
+
 from services import customer_orders as co
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,30 +52,38 @@ def test_кнопка_появляется_только_при_неоплаче�
 
 
 def test_отправка_идёт_уже_существующей_дверью():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in body
     assert "method: 'POST'" in body
 
 
 def test_перед_отправкой_спрашивают():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     assert "askConfirm(" in body
     # Подтверждение обязано стоять ДО похода на сервер.
     assert body.index("askConfirm(") < body.index("api(")
 
 
 def test_отказ_сервера_возвращает_кнопку_и_говорит_словами():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     assert "errRu(e)" in body, "причину отказа читает человек, а не консоль"
     assert "btn.disabled = false" in body, "после отказа тап должен быть возможен"
 
 
 def test_экран_не_заводит_своих_предохранителей():
-    i = JS.index("async function inboxRemindPayment(")
-    body = JS[i:i + 1200]
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     # Сутки молчания, проверку оплаты и принадлежность заказа держит сервер.
     for forbidden in ("notify_dedup", "localStorage", "Date.now()"):
         assert forbidden not in body, forbidden

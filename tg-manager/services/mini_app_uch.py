@@ -1807,12 +1807,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def uch_crm_settings(request: web.Request) -> web.Response:
-        """GET — настройки CRM; POST — сохранить (services/crm_settings)."""
+        """GET/HEAD — настройки CRM; POST — сохранить (services/crm_settings)."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        # aiohttp add_get registers HEAD too: only POST may write or send.
+        if request.method not in ("GET", "HEAD", "POST"):
+            raise web.HTTPMethodNotAllowed(request.method, ("GET", "HEAD", "POST"))
         try:
             from services import crm_settings
-            if request.method == 'GET':
+            if request.method != 'POST':
                 out = await crm_settings.get(pool, uid)
                 # Польза подсказок по контрольной группе (services/crm_holdout).
                 try:
@@ -1950,15 +1953,18 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def uch_crm_wish_notify(request: web.Request) -> web.Response:
-        """GET: сколько ждут товар и черновик; POST {item, text}: написать им.
+        """GET/HEAD: сколько ждут товар и черновик; POST {item, text}: написать им.
 
         Только тем, кто сам попросил сообщить, только по нажатию владельца и
         только через его бота (services/crm_wish_notify)."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        # aiohttp add_get registers HEAD too: only POST may write or send.
+        if request.method not in ("GET", "HEAD", "POST"):
+            raise web.HTTPMethodNotAllowed(request.method, ("GET", "HEAD", "POST"))
         try:
             from services import crm_wish_notify
-            if request.method == 'GET':
+            if request.method != 'POST':
                 item = (request.query.get('item') or '').strip()[:200]
                 if not item:
                     return _err("Не указан товар", 400)

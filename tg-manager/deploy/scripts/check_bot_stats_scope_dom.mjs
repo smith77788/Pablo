@@ -45,6 +45,9 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
+    if(route==='/api/miniapp/bot/73201')return r.fulfill({json:{ok:true,
+      bot:{id:73201,bot_id:73201,username:'fixture_bot',is_active:true,is_owned:true},
+      active_subscribers:0,total_subscribers:0,active_funnels:0,auto_replies:0}});
     if(/^\/api\/miniapp\/bot\/[0-9]+\/stats$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
@@ -212,5 +215,38 @@ for(const width of [320,390]){
     await p.evaluate(()=>{push('s-botsubs');goTab('home');});
     assert.equal(await p.locator('#bstatsDetails').textContent(),'');
     assert.equal(await p.evaluate(()=>window._bstatsLast),null);
+  });
+}
+
+
+if(process.env.BOT_STATS_RECEIPT_FILE){
+  const receipts=JSON.parse(fs.readFileSync(process.env.BOT_STATS_RECEIPT_FILE,'utf8'));
+  for(const width of [320,390])test(width+' actual receipt: bot stats taps render counted growth and reject unavailable reads',async t=>{
+    const {p,next,writes}=await fixture(t,width,'normal');
+    await p.evaluate(()=>openBot(73201));
+    const stats=p.getByRole('group',{name:'Основные действия бота'}).getByRole('button',{name:/Статистика/});
+    await stats.tap();
+    const good=await next();
+    assert.match(good.u.pathname,/73201\/stats$/);
+    await good.reply(receipts.good.data,receipts.good.status);
+    const grid=p.locator('#bstatsGrid');
+    await grid.getByRole('button',{name:/11 Аудитория/}).waitFor();
+    await grid.getByRole('button',{name:/14 Рассылок/}).waitFor();
+    await grid.getByRole('button',{name:/15 Отправлено/}).waitFor();
+    await p.locator('#bstatsChart').getByText('24.12',{exact:true}).waitFor();
+    await p.locator('#bstatsChart').getByText('4',{exact:true}).waitFor();
+    await p.locator('#bstatsDetails button[onclick="botStatsCopy()"]').tap();
+    assert.equal(await p.evaluate(()=>copied.length),1);
+    await p.evaluate(()=>back());
+    await stats.tap();
+    const bad=await next();
+    await bad.reply(receipts.failed.data,receipts.failed.status);
+    await p.waitForFunction(()=>document.querySelector('#bstatsGrid .err-msg')!==null);
+    assert.equal(await p.locator('#bstatsChart').textContent(),'');
+    assert.equal(await p.locator('#bstatsDetails').textContent(),'');
+    assert.equal(await p.evaluate(()=>window._bstatsLast),null);
+    assert.equal(await grid.getByRole('button',{name:/Аудитория/}).count(),0);
+    assert.equal(await p.evaluate(()=>{botStatsCopy();return copied.length;}),1);
+    assert.deepEqual(writes,[]);
   });
 }

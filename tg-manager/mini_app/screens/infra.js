@@ -136,7 +136,7 @@ async function openInfra() {
         'Пул — группа аккаунтов под одну задачу: «Инвайт», «Прогрев», «Резерв». Откройте пул в списке аккаунтов, выберите «Весь срез» — и любое массовое действие пойдёт только по нему',
         {label: '➕ Создать пул', fn: 'infraPoolCreate()'}));
     } else {
-      txt('infraPools', actions + INFRA_POOLS.map(_infraPoolRow).join('')
+      txt('infraPools', actions + INFRA_POOLS.map((...a) => _infraPoolRow(...a)).join('')
         + (INFRA_UNPOOLED.total ? `<div class="row tap" onclick="healthGoAccounts('all','','__none__')" role="button" tabindex="0">
             <div class="row-ico" style="background:var(--sep)">⚪</div>
             <div class="row-body"><div class="row-name">Без пула</div>
