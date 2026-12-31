@@ -411,13 +411,15 @@ async def deleted_incoming_rows(pool, owner_id: int, chat_id: int,
 # ── Настройки уведомлений «ловца» ────────────────────────────────────────────
 
 async def get_notify_prefs(pool, owner_id: int, *, connection_id: str | None = None) -> dict:
+    """Distinguish observed prefs from disconnected defaults, even with no chat ID."""
     row = await pool.fetchrow(
         "SELECT user_chat_id, notify_deleted, notify_edited FROM business_connections "
         "WHERE owner_id=$1 AND is_enabled=TRUE AND ($2::text IS NULL OR connection_id=$2) "
         "ORDER BY updated_at DESC LIMIT 1", owner_id, connection_id)
     if not row:
-        return {"user_chat_id": None, "notify_deleted": False, "notify_edited": False}
-    return {"user_chat_id": row["user_chat_id"],
+        return {"active_connection": False, "user_chat_id": None,
+                "notify_deleted": False, "notify_edited": False}
+    return {"active_connection": True, "user_chat_id": row["user_chat_id"],
             "notify_deleted": bool(row["notify_deleted"]),
             "notify_edited": bool(row["notify_edited"])}
 
