@@ -194,6 +194,10 @@ function _udScreens() {
     sales_orders: () => (typeof spOrders === 'function') && spOrders(''),
     inbox_waiting: () => (typeof openInboxWaiting === 'function')
       ? openInboxWaiting() : ((typeof openInbox === 'function') && openInbox(true)),
+    // Отчёты, которые не дошли: ведём в ленту уведомлений — там же видно, чего
+    // именно владелец не получил и почему Telegram их не принял.
+    notifications: () => (typeof openNotificationsFeed === 'function')
+      && openNotificationsFeed(),
   };
 }
 
