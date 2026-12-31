@@ -62,6 +62,39 @@ def match_keywords(text: str | None, keywords: list[str]) -> str | None:
 
 # ── CRUD ─────────────────────────────────────────────────────────────────────
 
+class WatcherExists(ValueError):
+    """Этот чат уже под перехватом на этом аккаунте.
+
+    Не ошибка ввода, а развилка: владелец почти наверняка хотел добавить слова
+    к тому, что уже ловится. Поэтому несём с собой id и слова существующего
+    перехвата — экрану есть что предложить.
+    """
+
+    def __init__(self, watcher_id: int, keywords: list[str], chat_title: str = ""):
+        self.watcher_id = int(watcher_id)
+        self.keywords = list(keywords or [])
+        self.chat_title = chat_title or ""
+        super().__init__("Этот чат уже под перехватом на этом аккаунте")
+
+
+def chat_key(chat_ref: str) -> str:
+    """Один и тот же чат, записанный по-разному, — это один чат.
+
+    `@Чат`, `чат`, `https://t.me/чат` и `t.me/чат/` приходят из разных мест
+    экрана. Без приведения повтор создавал ВТОРОЙ перехват того же чата: те же
+    находки падали во «Входящие» дважды, а аккаунт читал чат двойным темпом —
+    лишний риск на ровном месте.
+    """
+    ref = (chat_ref or "").strip().lower()
+    for pref in ("https://", "http://"):
+        if ref.startswith(pref):
+            ref = ref[len(pref):]
+    for pref in ("t.me/", "telegram.me/", "telegram.dog/"):
+        if ref.startswith(pref):
+            ref = ref[len(pref):]
+    return ref.strip("/@ ")
+
+
 async def create_watcher(
     pool: asyncpg.Pool, owner_id: int, account_id: int, chat_ref: str,
     keywords, chat_title: str | None = None,
@@ -71,12 +104,34 @@ async def create_watcher(
         raise ValueError("не указан чат для перехвата")
     if not kws:
         raise ValueError("не указано ни одного ключевого слова")
-    return await pool.fetchval(
-        "INSERT INTO keyword_watchers(owner_id, account_id, chat_ref, chat_title, keywords) "
-        "VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id",
-        owner_id, int(account_id), chat_ref.strip(), chat_title,
-        json.dumps(kws),
-    )
+    ref = chat_ref.strip()
+    key = chat_key(ref)
+    async with pool.acquire() as conn, conn.transaction():
+        # Замок на (владелец, аккаунт, чат): два быстрых нажатия иначе
+        # разойдутся между проверкой и вставкой и заведут два перехвата.
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"kw_watch:{int(owner_id)}:{int(account_id)}:{key}")
+        same = await conn.fetchrow(
+            "SELECT id, keywords, chat_title FROM keyword_watchers "
+            # Статусы бывают только «ловит» и «пауза»: удаление здесь —
+            # настоящий DELETE. Поэтому дублем считаем любой живой перехват,
+            # в том числе стоящий на паузе.
+            "WHERE owner_id=$1 AND account_id=$2 "
+            "AND lower(btrim(regexp_replace(chat_ref, "
+            "'^(https?://)?(t\\.me|telegram\\.me|telegram\\.dog)/', ''), '/@ '))=$3",
+            int(owner_id), int(account_id), key)
+        if same:
+            kept = same["keywords"]
+            if isinstance(kept, str):
+                kept = json.loads(kept)
+            raise WatcherExists(same["id"], kept if isinstance(kept, list) else [],
+                                same["chat_title"] or "")
+        return await conn.fetchval(
+            "INSERT INTO keyword_watchers(owner_id, account_id, chat_ref, chat_title, keywords) "
+            "VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id",
+            owner_id, int(account_id), ref, chat_title, json.dumps(kws),
+        )
 
 
 async def list_watchers(pool: asyncpg.Pool, owner_id: int) -> list[dict]:

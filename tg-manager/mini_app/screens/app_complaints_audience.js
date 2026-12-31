@@ -1861,6 +1861,32 @@ async function submitKwWatcher() {
     toast('🎯 Перехват включён');
     loadKwWatchers();
   } catch (e) {
+    // 409 — не отказ, а развилка: этот чат уже ловится этим аккаунтом.
+    // Второй перехват того же чата давал бы двойные находки во «Входящих» и
+    // двойное чтение чата аккаунтом, поэтому предлагаем добавить слова туда.
+    if (e && e.status === 409 && e.body && e.body.watcher_id) {
+      const had = _kwParse(e.body.keywords);
+      const add = words.split(',').map(w => w.trim().toLowerCase()).filter(Boolean);
+      const fresh = add.filter(w => !had.some(h => String(h).toLowerCase() === w));
+      if (!fresh.length) {
+        err.textContent = 'Этот чат уже ловится этим аккаунтом с теми же словами';
+        return;
+      }
+      const yes = await askConfirm('Этот чат уже под перехватом на этом аккаунте.\n\nДобавить ' +
+        fresh.length + ' ' + plural(fresh.length, 'новое слово', 'новых слова', 'новых слов') +
+        ' в существующий перехват? Второй перехват того же чата читал бы его дважды.');
+      if (!yes) { err.textContent = 'Этот чат уже под перехватом на этом аккаунте'; return; }
+      try {
+        await api('/api/miniapp/keyword_watcher/' + Number(e.body.watcher_id) + '/keywords',
+          {method: 'POST', body: JSON.stringify({keywords: had.concat(fresh).join(', ')})});
+        closeKwModal();
+        toast('🎯 Слова добавлены в перехват');
+        loadKwWatchers();
+      } catch (e2) {
+        err.textContent = errRu(e2, 'Слова не добавились в существующий перехват');
+      }
+      return;
+    }
     err.textContent = errRu(e, 'Не удалось создать перехват');
   } finally {
     btn.disabled = false;

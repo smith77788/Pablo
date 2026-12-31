@@ -107,6 +107,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, account_id, chat_ref,
                 body.get("keywords"),
                 validate_string(body.get("chat_title"), max_len=160) or None)
+        except _kw.WatcherExists as exc:
+            # Не отказ, а развилка: отдаём существующий перехват и его слова,
+            # чтобы экран предложил добавить новые слова туда, а не заводить
+            # второй перехват того же чата тем же аккаунтом.
+            return _json_resp({"error": str(exc), "watcher_id": exc.watcher_id,
+                               "keywords": exc.keywords,
+                               "chat_title": exc.chat_title}, status=409)
         except ValueError as exc:
             # Движок сам проверяет чат и список ключей, и его сообщения уже
             # по-русски: своей второй проверки здесь не заводим.

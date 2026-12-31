@@ -11321,6 +11321,8 @@ async function _apiRaw(path, opts={}) {
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
     const error = new Error(msg);
     error.status = r.status;
+    // Тело отказа — экрану: в 409 бывает развилка, а не только текст.
+    error.body = (_j && typeof _j === 'object') ? _j : null;
     throw error;
   }
   if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();
