@@ -1134,15 +1134,13 @@ async function openOpClone(opId) {
   document.body.appendChild(bg);
   window._OPC_FIELDS = d.fields || [];
   window._OPC_RETARGET = d.retarget || null;
-  if (d.retarget && typeof targetScopeEcosystems === 'function') {
-    // Повторить на другой экосистеме (ТЗ 05): цели решает сервер общим
-    // выбором, число видно до запуска.
-    targetScopeEcosystems().then(ecos => {
-      const box = document.getElementById('opc-eco');
-      if (box) box.insertAdjacentHTML('beforeend', ecos.map(e =>
-        `<option value="${e.id}">Экосистема «${esc(e.name)}»</option>`).join(''));
-    }).catch(() => {});
-  }
+  // Повторить на другой экосистеме (ТЗ 05): цели решает сервер общим
+  // выбором, число видно до запуска.
+  if (d.retarget) api('/api/miniapp/ecosystems?limit=100').then(r => {
+    const box = document.getElementById('opc-eco');
+    if (box) box.insertAdjacentHTML('beforeend', (r.ecosystems || []).map(e =>
+      `<option value="${esc(String(e.id))}">Экосистема «${esc(e.name || '#' + e.id)}»</option>`).join(''));
+  }).catch(() => {});
 }
 
 async function opCloneEcoCount() {
@@ -1151,12 +1149,16 @@ async function opCloneEcoCount() {
   if (!note) return;
   if (!id) { note.textContent = ''; return; }
   note.textContent = 'Считаю цели…';
-  const r = await targetScopeCount({kind: window._OPC_RETARGET, ecosystem: id});
-  if (Number(document.getElementById('opc-eco')?.value || 0) !== id) return;
-  note.textContent = r.error ? r.error : 'Копия пойдёт по ' + num(r.count) + ' '
-    + (window._OPC_RETARGET === 'channel' ? plural(r.count, 'каналу', 'каналам', 'каналам')
-                                          : plural(r.count, 'аккаунту', 'аккаунтам', 'аккаунтам'))
-    + (r.sample.length ? ': ' + r.sample.join(', ') + (r.count > r.sample.length ? '…' : '') : '');
+  let t;
+  try {
+    const r = await api('/api/miniapp/targets/resolve', {method: 'POST',
+      body: JSON.stringify({select: {kind: window._OPC_RETARGET, ecosystem: id}})});
+    const n = +r.count || 0, sm = r.sample || [];
+    t = 'Копия пойдёт по ' + num(n) + ' '
+      + (window._OPC_RETARGET === 'channel' ? plural(n, 'каналу', 'каналам', 'каналам') : plural(n, 'аккаунту', 'аккаунтам', 'аккаунтам'))
+      + (sm.length ? ': ' + sm.join(', ') + (n > sm.length ? '…' : '') : '');
+  } catch (e) { t = errRu(e, 'Не удалось посчитать цели'); }
+  if (Number(document.getElementById('opc-eco')?.value || 0) === id) note.textContent = t;
 }
 
 async function submitOpClone(opId) {
