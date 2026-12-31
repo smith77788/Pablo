@@ -13556,6 +13556,7 @@ from services.op_drivers.channels import (  # noqa: E402,F401  (после вс�
     _forget_managed_channel,
     _record_stale_publication_target,
     _tg_blocked_channel_ids,
+    ranking_journal_row,
 )
 
 

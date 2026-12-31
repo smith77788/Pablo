@@ -548,6 +548,23 @@ async def _exec_bulk_create_channels_multi(
     }
 
 
+def ranking_journal_row(op_id: int, step: int, detail) -> tuple:
+    """Строка журнала по одному ключу замера позиций. ЧИСТАЯ.
+
+    detail — (ключ, username канала, позиция или None, поиск упал).
+    """
+    from services import channel_ranking
+    keyword, username, pos, failed = detail
+    kw = " ".join(str(keyword or "").split())[:80]
+    target = f"«{kw}» · @{username}" if username else f"«{kw}»"
+    if failed:
+        return (int(op_id), int(step), target, "error",
+                "поиск Telegram не ответил", _outcomes.ERROR)
+    msg = (f"место {pos} в выдаче" if pos is not None
+           else f"нет в первых {channel_ranking.SEARCH_LIMIT} результатах")
+    return (int(op_id), int(step), target, "ok", msg, _outcomes.OK)
+
+
 async def _exec_check_channel_rankings(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -564,6 +581,18 @@ async def _exec_check_channel_rankings(
         await _w._safe_execute(
             pool, "UPDATE operation_queue SET total_items=$1, done_items=$1 WHERE id=$2",
             _checked, op_id, log_ctx=f"[progress op={op_id}]")
+    _rows = [ranking_journal_row(op_id, i, d)
+             for i, d in enumerate(res.get("details") or [], 1)]
+    # Замер — снимок на один момент: повтор операции стирает прошлую выдачу и
+    # пишет свежую, иначе строки двух прогонов смешались бы.
+    await _w._safe_execute(pool, "DELETE FROM operation_log WHERE op_id=$1", op_id)
+    if _rows:
+        await _w._journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            _rows, log_ctx=f"[check_channel_rankings op={op_id}]",
+            where="check_channel_rankings")
     return {"status": "done",
             "checked": res.get("checked", 0), "found": res.get("found", 0),
             "summary": (f"Проверено ключей: {res.get('checked', 0)}, "
