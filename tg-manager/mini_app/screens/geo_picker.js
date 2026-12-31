@@ -246,7 +246,7 @@ async function gpGeoSelectCount(button) {
     const q=new URLSearchParams({cities:s.key,...s.filters,take:String(value)});
     const d=await api('/api/miniapp/geo_presets?'+q);
     if(seq!==s.sequence||revision!==s.selectionRevision||!gpGeoCanStage()||value>gpGeoLimit())return;
-    if(!Array.isArray(d.cities)||new Set(d.cities.map(gpCityKey)).size!==value)
+    if(!Array.isArray(d.cities)||new Set(d.cities.map((...a) => gpCityKey(...a))).size!==value)
       return toast('По этим фильтрам меньше '+value+' городов');
     s.selected=new Map(d.cities.map(c=>[gpCityKey(c),c]));
     s.selectedSearch=''; s.selectedPage=0;

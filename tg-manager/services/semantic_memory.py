@@ -165,6 +165,15 @@ async def _upsert_fact(pool: asyncpg.Pool, bot_id: int, user_id: int,
     return str(res or "").endswith(" 1")
 
 
+def _memory_error_code(exc: Exception) -> str:
+    """Только фиксированный код причины, без строки исключения или строки БД."""
+    try:
+        from services import owner_reason
+        return owner_reason.classify(exc).code
+    except Exception:
+        return "error"
+
+
 async def _persist_extracted(pool: asyncpg.Pool, bot_id: int, user_id: int,
                              facts: dict, confidence: float = CONF_EXTRACTED) -> int:
     n = 0
@@ -180,7 +189,7 @@ async def _persist_extracted(pool: asyncpg.Pool, bot_id: int, user_id: int,
                                   confidence):
                 n += 1
         except Exception as exc:
-            log.warning("semantic_memory: persist failed key=%s: %s", key_clean, exc)
+            log.warning("semantic_memory: persist failed reason=%s", _memory_error_code(exc))
     return n
 
 
@@ -302,7 +311,7 @@ async def remember_turn(pool: asyncpg.Pool, bot_id: int, user_id: int,
                                name=f"semantic_extract_{bot_id}")
         return True
     except Exception as exc:  # noqa: BLE001
-        log.warning("semantic_memory.remember_turn bot=%s: %s", bot_id, exc)
+        log.warning("semantic_memory.remember_turn failed reason=%s", _memory_error_code(exc))
         return False
 
 

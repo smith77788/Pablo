@@ -144,10 +144,13 @@ def setup_routes(app: web.Application, pool) -> None:
                "name": _cf.name_for(row.get("name")),
                "text": row.get("text_template") or "", "targets": []}
         if st["silent"]:
-            items = await _cf.targets(pool, uid, campaign_id)
+            # Потолок списка — свой, здесь же: молчавших больше MAX_TARGETS
+            # экран называет прямо, а не делает вид, что взял всех.
+            items = await _cf.targets(pool, uid, campaign_id, limit=_cf.MAX_TARGETS)
             if items is None:
                 return _err("Не удалось собрать список молчавших — попробуйте позже", 503)
             out["targets"] = items
+            out["targets_capped"] = int(st["silent"] or 0) > len(items)
         return _json_resp(out)
 
     async def dm_campaign_audience(request: web.Request) -> web.Response:
@@ -559,13 +562,17 @@ def setup_routes(app: web.Application, pool) -> None:
         if not own:
             return _err("Не найдено", 404)
         from services import campaign_replies as _cr
-        rows = await _cr.csv_for_campaign(pool, uid, campaign_id)
+        # Потолок файла — свой, здесь же; упёрлись — последняя строка говорит об этом.
+        rows = await _cr.csv_for_campaign(pool, uid, campaign_id, limit=_cr.CSV_LIMIT + 1)
         if rows is None:
             log.warning("dm_campaign_report_csv uid=%s cid=%s: не собрано",
                         uid, campaign_id)
             return _err("Не удалось собрать файл отчёта.", 500)
         if not rows:
             return _err("Отправок по этой кампании ещё не было: собирать нечего", 404)
+        if len(rows) > _cr.CSV_LIMIT:
+            rows = rows[:_cr.CSV_LIMIT] + [[f"… файл обрезан: показаны первые {_cr.CSV_LIMIT} строк"]
+                                           + [""] * (len(_cr.CSV_HEADER) - 1)]
         return _csv_resp(f"infragram-campaign-{campaign_id}.csv",
                          _cr.CSV_HEADER, rows)
 

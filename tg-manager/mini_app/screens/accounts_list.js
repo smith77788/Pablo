@@ -470,7 +470,7 @@ async function loadMoreAccounts() {
     ACC_OFFSET += ad.accounts.length;
     const listEl = document.getElementById('accList');
     if (hadRows && more.length && listEl && !fleetIsWide() && listEl.querySelector('.acc-row')) {
-      listEl.insertAdjacentHTML('beforeend', more.map(accRowHtml).join(''));
+      listEl.insertAdjacentHTML('beforeend', more.map((...a) => accRowHtml(...a)).join(''));
       _observeAccAvatars(listEl, state.editorScope);
     } else if (!hadRows || more.length) {
       renderAccounts(CUR_ACCS);
@@ -635,7 +635,7 @@ function renderAccounts(list) {
   _accToolsShown(true);
   // Широкий экран — плотная таблица с сортировкой по заголовкам (fleet_tools.js).
   if (fleetIsWide()) { el.innerHTML = accTableHtml(list); return; }
-  el.innerHTML = list.map(accRowHtml).join('');
+  el.innerHTML = list.map((...a) => accRowHtml(...a)).join('');
   _observeAccAvatars(el, _accListState?.editorScope);
 }
 

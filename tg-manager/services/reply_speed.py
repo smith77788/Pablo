@@ -16,8 +16,9 @@
 свою же пользу. Поэтому аккаунты флота в расчёт не входят вовсе, и продукт
 обязан это сказать там, где показывает число.
 
-Обращение без ответа дольше ANSWER_LIMIT_H в медиану не идёт: оно ещё не
-«медленно», а «не отвечено», и это другая беда — её считает инбокс.
+В медиану не входят обращения без ответа и ответы позднее ANSWER_LIMIT_H.
+Это разные состояния: новое ожидание, просроченное ожидание и уже
+полученный поздний ответ; отчёт не подменяет их одним «ждут ответа».
 """
 from __future__ import annotations
 
@@ -33,20 +34,22 @@ MIN_CASES = 5             # меньше — это не медиана, а па
 # уже не нам. Быстрее — продукту сказать нечего, и он молчит.
 SLOW_MEDIAN_MINUTES = 60
 
+# One gap of timing-only lookback lets LAG distinguish a continuation
+# across the lower window boundary. Only asks in WINDOW_DAYS are counted.
 _SQL = f"""
 WITH m AS (
     SELECT 'vault:' || v.chat_id::text AS conv, v.direction,
            COALESCE(v.msg_date, v.created_at) AS at
       FROM vault_messages v
      WHERE v.owner_id = $1 AND NOT v.is_deleted
-       AND COALESCE(v.msg_date, v.created_at) > now() - INTERVAL '{WINDOW_DAYS} days'
+       AND COALESCE(v.msg_date, v.created_at) > now() - INTERVAL '{WINDOW_DAYS} days' - INTERVAL '{GAP_MINUTES} minutes'
     UNION ALL
     SELECT 'relay:' || s.id::text AS conv, r.direction, r.created_at AS at
       FROM relay_messages r
       JOIN relay_sessions s ON s.id = r.session_id
       JOIN managed_bots b ON b.bot_id = s.bot_id
      WHERE b.added_by = $1
-       AND r.created_at > now() - INTERVAL '{WINDOW_DAYS} days'
+       AND r.created_at > now() - INTERVAL '{WINDOW_DAYS} days' - INTERVAL '{GAP_MINUTES} minutes'
 ), seq AS (
     SELECT conv, direction, at,
            LAG(at) OVER (PARTITION BY conv ORDER BY at) AS prev_at
@@ -55,10 +58,11 @@ WITH m AS (
     SELECT conv, at
       FROM seq
      WHERE direction = 'in'
+       AND at > now() - INTERVAL '{WINDOW_DAYS} days'
        AND (prev_at IS NULL
             OR at - prev_at > INTERVAL '{GAP_MINUTES} minutes')
 )
-SELECT a.conv, a.at,
+SELECT a.conv, a.at, now() AS observed_at,
        (SELECT MIN(x.at) FROM m x
          WHERE x.conv = a.conv AND x.direction = 'out' AND x.at > a.at) AS answered_at
   FROM asks a
@@ -72,6 +76,15 @@ def _minutes(a, b) -> float | None:
         return None
 
 
+def _waiting_age(at, observed_at) -> float | None:
+    """An impossible/future or missing time is not evidence of a fresh wait."""
+    try:
+        age = (observed_at - at).total_seconds() / 60.0
+    except Exception:
+        return None
+    return age if age >= 0 else None
+
+
 def summarize(rows) -> dict | None:
     """Строки «обращение → первый ответ» → медиана, доля быстрых, без ответа.
 
@@ -80,18 +93,27 @@ def summarize(rows) -> dict | None:
     Чистая функция.
     """
     waits: list[float] = []
-    unanswered = 0
+    unanswered = 0  # legacy count of all exclusions: no answer or very late answer
+    waiting_within_limit = waiting_overdue = late_answered = waiting_age_unknown = 0
     for r in rows or []:
         at, answered = r.get("at"), r.get("answered_at")
         if answered is None:
             unanswered += 1
+            age = _waiting_age(at, r.get("observed_at"))
+            if age is None:
+                waiting_age_unknown += 1
+            elif age > ANSWER_LIMIT_H * 60:
+                waiting_overdue += 1
+            else:
+                waiting_within_limit += 1
             continue
         mins = _minutes(at, answered)
         if mins is None:
             continue
         if mins > ANSWER_LIMIT_H * 60:
-            # Ответ через трое суток — это не скорость, это другая беда.
+            # A late answer has arrived; it is not a currently waiting client.
             unanswered += 1
+            late_answered += 1
             continue
         waits.append(mins)
     if len(waits) < MIN_CASES:
@@ -107,6 +129,10 @@ def summarize(rows) -> dict | None:
         "fast_share": round(fast * 100.0 / len(waits), 1),
         "slow": slow,
         "unanswered": unanswered,
+        "waiting_within_limit": waiting_within_limit,
+        "waiting_overdue": waiting_overdue,
+        "late_answered": late_answered,
+        "waiting_age_unknown": waiting_age_unknown,
     }
 
 
@@ -148,8 +174,21 @@ def note(stat: dict) -> str:
         return ""
     tail = ""
     if stat.get("unanswered"):
-        tail = (f" Ещё {stat['unanswered']} обращений остались без ответа "
-                f"дольше {ANSWER_LIMIT_H} часов — их считает «ждут ответа».")
+        # Older summaries carry only the combined exclusion count. Do not
+        # invent a waiting age or imply an already answered case is outstanding.
+        parts = (
+            ("waiting_within_limit", f"ещё ждут ответа до {ANSWER_LIMIT_H} ч"),
+            ("waiting_overdue", f"без ответа более {ANSWER_LIMIT_H} ч"),
+            ("late_answered", f"ответ уже получен позже {ANSWER_LIMIT_H} ч"),
+            ("waiting_age_unknown", "давность ожидания неизвестна"),
+        )
+        if (all(k in stat for k, _ in parts)
+                and sum(stat[k] for k, _ in parts) == stat["unanswered"]):
+            tail = " Вне медианы: " + "; ".join(
+                f"{label}: {stat[k]}" for k, label in parts if stat[k]) + "."
+        else:
+            tail = (f" Обращений вне медианы: {stat['unanswered']} "
+                    f"(без ответа либо с ответом позже {ANSWER_LIMIT_H} ч).")
     return (f"Медиана первого ответа — {human(stat['median_minutes'])} "
             f"по {stat['cases']} обращениям за {WINDOW_DAYS} дней; за 15 минут "
             f"отвечено {stat['fast_share']}%." + tail

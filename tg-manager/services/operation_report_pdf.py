@@ -120,6 +120,71 @@ class _Pages:
         return buf.getvalue()
 
 
+# Признаки частых причин сбоя в уже переведённом тексте журнала
+# (op_errors.russify_telegram_text): по ним совет называет, что чинить ДО повтора.
+_CAUSES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("session", ("войдите в аккаунт заново", "сессия", "вход в аккаунт отозван"),
+     "перезайдите в эти аккаунты — с мёртвой сессией повтор упадёт снова"),
+    ("network", ("прокси", "подключиться к Telegram", "соединение с Telegram", "не ответил вовремя"),
+     "проверьте прокси этих аккаунтов на экране «Прокси»"),
+    ("flood", ("подождать", "флуд", "слишком много запросов"),
+     "повторите позже: Telegram просил подождать"),
+    ("rights", ("права администратора", "запрещено писать", "закрыт"),
+     "выдайте аккаунтам права или уберите эти цели — без прав повтор не поможет"),
+)
+
+
+def _targets(n: int) -> str:
+    """«1 цель», «2 цели», «5 целей»."""
+    n10, n100 = n % 10, n % 100
+    word = "цель" if n10 == 1 and n100 != 11 else (
+        "цели" if 2 <= n10 <= 4 and not 12 <= n100 <= 14 else "целей")
+    return f"{n} {word}"
+
+
+def next_steps(events: Iterable[dict], *, finished: bool = True) -> list[str]:
+    """Что делать дальше — советом по итогу, а не перечнем (ТЗ 27.05, раздел 14).
+
+    Отчёт говорил, что произошло, что удалось, упало и пропущено, но не
+    подсказывал шаг. Здесь шаги выводятся из тех же записей по целям, что
+    идут в отчёт: сначала то, что мешает повтору, потом сам повтор.
+    """
+    counts: dict[str, int] = {}
+    causes: dict[str, int] = {}
+    for e in events:
+        st = e.get("state")
+        counts[st] = counts.get(st, 0) + 1
+        if st == "failed":
+            msg = str(e.get("message") or "").lower()
+            for key, marks, _ in _CAUSES:
+                if any(m.lower() in msg for m in marks):
+                    causes[key] = causes.get(key, 0) + 1
+                    break
+    out: list[str] = []
+    if not finished:
+        out.append("Операция ещё идёт: отчёт неполный. Скачайте его снова, когда она завершится.")
+    for key, _, advice in _CAUSES:
+        if causes.get(key):
+            out.append(f"Упавших по этой причине — {causes[key]}: {advice}.")
+    failed = counts.get("failed", 0)
+    if failed:
+        out.append(f"Повторите только упавшие ({failed}): «↺ Только упавшие» в «Очереди операций». "
+                   "Успешные цели второй раз не берутся.")
+    if counts.get("needs_check"):
+        out.append(f"Сверьте вручную {_targets(counts['needs_check'])}: Telegram не ответил, "
+                   "действие могло пройти. Повтор по ним может дать дубль.")
+    if counts.get("deferred") and finished:
+        out.append(f"Отложено {_targets(counts['deferred'])}: операция возьмёт их сама в своё окно.")
+    if counts.get("skipped") and not failed:
+        out.append(f"Пропущено {_targets(counts['skipped'])} сознательно, причины ниже. Повторять их не нужно, "
+                   "если причина вас устраивает.")
+    if finished and not out:
+        done = counts.get("done", 0)
+        out.append(f"Делать ничего не нужно: прошли все ({_targets(done)})." if done
+                   else "Записей по целям нет — проверьте карточку операции.")
+    return out
+
+
 def build(op: dict, breakdown: dict, events: Iterable[dict], *, generated_at=None) -> bytes:
     """PDF одной операции.
 
@@ -154,6 +219,12 @@ def build(op: dict, breakdown: dict, events: Iterable[dict], *, generated_at=Non
     p.rule()
 
     events = list(events)
+    steps = next_steps(events, finished=bool(op.get("finished", True)))
+    if steps:
+        p.text("Что делать дальше", p.bold)
+        for line in steps:
+            p.text(f"• {line}", p.small, gap=4, indent=8)
+        p.rule()
     groups = (
         ("failed", "Что не удалось — и почему"),
         ("needs_check", "Нужна сверка: ответ не пришёл"),

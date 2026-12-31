@@ -100,11 +100,39 @@ def test_карточка_crm_в_переписке_читается_с_базы
         await pool.execute(
             "INSERT INTO contact_crm VALUES($1,$2,'negotiation',1500,'EUR', "
             "now() + interval '1 day', 'перезвонить')", ME, cid)
-        got = await ui.get_thread(pool, ME, PEER, limit=10)
+        got = await ui.get_thread(pool, ME, PEER, limit=10, sources=())  # CRM-only fixture
         assert got["crm"]["stage"] == "negotiation"
         assert got["crm"]["deal_value"] == 1500 and got["crm"]["currency"] == "EUR"
         assert got["crm"]["next_reminder_text"] == "перезвонить"
         # Чужому владельцу карточки не видно вовсе.
-        other = await ui.get_thread(pool, OTHER, PEER, limit=10)
+        other = await ui.get_thread(pool, OTHER, PEER, limit=10, sources=())
         assert "crm" not in other
+    _run(_with_db(body))
+
+
+def test_thread_optout_receipt_on_isolated_postgres():
+    async def body(pool):
+        from services import unified_inbox as ui
+
+        await pool.execute(
+            "CREATE TABLE unified_contacts(id UUID PRIMARY KEY, owner_id BIGINT, "
+            "telegram_user_id BIGINT, display_name TEXT, first_name TEXT, username TEXT)")
+        await coo.add(pool, ME, str(PEER), reason="synthetic")
+        assert (await ui.get_thread(pool, ME, PEER, sources=()))["opted_out"] is True
+        assert (await ui.get_thread(pool, OTHER, PEER, sources=()))["opted_out"] is False
+
+        class UnavailableRegistry:
+            async def execute(self, q, *a):
+                return await pool.execute(q, *a)
+
+            async def fetchval(self, q, *a):
+                if "FROM contact_opt_out" in q:
+                    raise RuntimeError("synthetic private registry unavailable")
+                return await pool.fetchval(q, *a)
+
+        with pytest.raises(ui.ThreadReadUnavailable):
+            await ui.get_thread(UnavailableRegistry(), ME, PEER, sources=())
+        await coo.remove(pool, ME, str(PEER))
+        assert (await ui.get_thread(pool, ME, PEER, sources=()))["opted_out"] is False
+
     _run(_with_db(body))

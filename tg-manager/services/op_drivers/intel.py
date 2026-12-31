@@ -283,6 +283,9 @@ async def _exec_reg_check(
     try:
         info = await _rc.get_entity_full_info(pool, owner_id, target)
         if not info:
+            await _w._journal_error(pool, op_id, 1, target,
+                                    "нет данных: нет свободных аккаунтов или объект не найден",
+                                    where="reg_check")
             return {"status": "failed", "summary": f"⚠️ Не удалось получить данные для {target} (нет аккаунтов или объект не найден)"}
 
         await _rc.cache_result(pool, owner_id, info, info.get("name") or info.get("title"), info.get("username"))
@@ -308,6 +311,8 @@ async def _exec_reg_check(
                                if followed else "\n👀 Уже было под наблюдением")
             except _follows.FollowRefused as exc:
                 follow_note = f"\n⚠️ Под наблюдение не поставлено: {exc}"
+        await _w._journal_done(pool, op_id, 1, target,
+                               f"{entity_type}: дата регистрации {date_str}")
         return {
             "status": "done",
             "entity_type": entity_type,
@@ -320,6 +325,9 @@ async def _exec_reg_check(
         }
     except Exception as exc:
         _w.log.exception("_exec_reg_check op=%d target=%s", op_id, target)
+        await _w._journal_error(pool, op_id, 1, target,
+                                f"проверка не прошла: {str(exc)[:200] or type(exc).__name__}",
+                                where="reg_check")
         return {"status": "failed", "summary": f"⚠️ Ошибка проверки: {exc}"}
 
 
@@ -363,12 +371,18 @@ async def _exec_entity_analysis(
         data = await _ea.analyze_telegram_object(pool, owner_id, target)
     except Exception as exc:
         _w.log.exception("_exec_entity_analysis op=%d target=%s", op_id, target_raw)
+        await _w._journal_error(pool, op_id, 1, target_raw,
+                                f"разбор не удался: {str(exc)[:200] or type(exc).__name__}",
+                                where="entity_analysis")
         return {"status": "failed",
                 "summary": f"⚠️ Не удалось разобрать объект: {exc}"}
 
     if not isinstance(data, dict) or not data.get("entity_id"):
         # Разбор без свободного доверенного аккаунта отдаёт `_partial` без id:
         # честно говорим, чего не хватает, вместо пустого отчёта.
+        await _w._journal_error(pool, op_id, 1, target_raw,
+                                "разбор не удался: нет свободного доверенного аккаунта "
+                                "или объект не публичный", where="entity_analysis")
         return {"status": "failed", "summary": (
             "⚠️ Разбор не удался: нужен свободный доверенный аккаунт, а объект "
             "должен быть публичным. Проверьте флот и адрес объекта.")}
@@ -379,7 +393,13 @@ async def _exec_entity_analysis(
     # проверку отмены. Здесь цикл был по шести форматтерам в памяти, то есть
     # находка ложная, — но прятать её записью в реестр исключений хуже, чем
     # убрать цикл из исполнителя вовсе.
-    pages = _w._entity_report_pages(_ea, data)
+    # Часы в отчёте — по поясу владельца операции, как в боте.
+    from services import owner_time as _ot
+    _tok = _ot.set_zone(await _ot.owner_zone(pool, owner_id))
+    try:
+        pages = _w._entity_report_pages(_ea, data)
+    finally:
+        _ot.reset_zone(_tok)
 
     try:
         export = _w._plain_text(_ea.format_export(data))[:8000]
@@ -394,6 +414,9 @@ async def _exec_entity_analysis(
     etype = data.get("entity_type") or "объект"
     partial = bool(data.get("_partial"))
     head = "📋 Разбор" + (" (частичный)" if partial else "")
+    await _w._journal_done(pool, op_id, 1, target_raw,
+                           f"{etype}: {name} — страниц отчёта {len(pages)}"
+                           + (", частичный" if partial else ""))
     return {
         "status": "done",
         "entity_id": data.get("entity_id"),
