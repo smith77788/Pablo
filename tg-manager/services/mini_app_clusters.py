@@ -85,6 +85,72 @@ def setup_routes(app: web.Application, pool) -> None:
         # Повтор — не ошибка: имя уже есть и дальше всё работает так же.
         return _json_resp({"name": name, "created": bool(made)})
 
+    async def cluster_rename(request: web.Request) -> web.Response:
+        """Переименовать кластер: POST /api/miniapp/cluster/{name}/rename.
+
+        Кластер можно было только создать и убрать. Чтобы исправить опечатку
+        в имени, владелец заводил новое имя, вручную перевешивал каждого бота
+        и убирал старое — а до конца этой цепочки сетевые рассылки по старому
+        кластеру уже не брали ботов. Переименование идёт ОДНОЙ транзакцией:
+        имя и привязки ботов меняются вместе или не меняются вовсе.
+
+        Имя, которое уже занято, — это слияние двух кластеров, а не
+        переименование: молча сливать нельзя, поэтому нужен явный
+        `merge: true` от владельца.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        old = str(request.match_info.get("name") or "").strip()[:NAME_MAX]
+        if not old:
+            return _err("Не указан кластер", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            return _err("Ожидается объект с новым именем", 400)
+        new = str(body.get("name") or "").strip()[:NAME_MAX]
+        if not new:
+            return _err("Впишите новое имя кластера", 400)
+        if new == old:
+            return _err("Имя не изменилось", 400)
+        merge = body.get("merge") is True
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                taken = await conn.fetchval(
+                    "SELECT 1 FROM clusters WHERE owner_id=$1 AND name=$2",
+                    int(uid), new)
+                if taken and not merge:
+                    return _err(
+                        f"Кластер «{new}» уже есть: переименование слило бы два "
+                        "кластера в один. Подтвердите слияние или выберите "
+                        "другое имя.", 409)
+                moved = await conn.fetchval(
+                    "WITH upd AS (UPDATE managed_bots SET cluster=$3 "
+                    "WHERE added_by=$1 AND cluster=$2 RETURNING 1) "
+                    "SELECT COUNT(*) FROM upd", int(uid), old, new)
+                if taken:
+                    gone = await conn.fetchval(
+                        "DELETE FROM clusters WHERE owner_id=$1 AND name=$2 "
+                        "RETURNING 1", int(uid), old)
+                else:
+                    gone = await conn.fetchval(
+                        "UPDATE clusters SET name=$3 WHERE owner_id=$1 AND name=$2 "
+                        "RETURNING 1", int(uid), old, new)
+                if not gone and not moved:
+                    return _err("Такого кластера нет", 404)
+                # Отвечаем тем, что ЛЕЖИТ в базе: имя без ботов — это
+                # по-прежнему кластер, и владелец должен это видеть.
+                bots = await conn.fetchval(
+                    "SELECT COUNT(*) FROM managed_bots "
+                    "WHERE added_by=$1 AND cluster=$2", int(uid), new)
+        except Exception as exc:
+            log.exception("cluster_rename uid=%d", uid)
+            return _owner_reason.response(exc)
+        return _json_resp({"name": new, "was": old, "moved": int(moved or 0),
+                           "merged": bool(taken), "bots": int(bots or 0)})
+
     async def cluster_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -113,4 +179,5 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/clusters", clusters)
     app.router.add_post("/api/miniapp/cluster", cluster_create)
+    app.router.add_post("/api/miniapp/cluster/{name}/rename", cluster_rename)
     app.router.add_delete("/api/miniapp/cluster/{name}", cluster_delete)
