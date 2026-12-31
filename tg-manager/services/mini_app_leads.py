@@ -42,6 +42,7 @@ from __future__ import annotations
 from aiohttp import web
 
 from services import lead_desk as _ld
+from services import owner_reason as _owner_reason
 
 # Сколько последних лидов показывает обзор («стол менеджера»): у него нет
 # листания, это срез «что сейчас».
@@ -140,15 +141,20 @@ def setup_routes(app: web.Application, pool) -> None:
             " WHERE owner_id=$1 AND ($2::text = '' OR source_kind = $2)",
             uid, kind) or 0
         # Сводку считает движок — тем же запросом, которым её печатает бот.
+        summary_error = ""
         try:
             summary = await _ld.stats(pool, uid, days)
-        except Exception:
+        except Exception as exc:
+            # Пустая сводка рисовалась НУЛЯМИ: «0 за 7 дней, 0 запустили» —
+            # это не «никто не пришёл», это «мы не посчитали».
             log.warning("leads_list: сводка недоступна uid=%s", uid,
                         exc_info=True)
             summary = {}
+            summary_error = _owner_reason.classify(exc).message
         return _json_resp({
             "leads": [_lead_row(r) for r in rows],
             "total": int(total),
+            "summary_error": summary_error,
             "kinds": [{"key": k, "label": v} for k, v in _SOURCE_RU.items()],
             "days": days,
             "summary": summary.get("leads") or {},

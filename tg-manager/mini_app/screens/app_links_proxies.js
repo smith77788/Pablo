@@ -1820,9 +1820,14 @@ async function loadBroadcastSchedule() {
     const t = d.totals || {};
     const scheduled = all.filter(b=>b.status==='pending'||b.scheduled_at);
     const done = all.filter(b=>b.status==='done'||b.status==='completed');
-    const totalSent = (t.sent != null) ? t.sent : all.reduce((s,b)=>(s+(b.sent_count||0)),0);
-    const totalFailed = (t.failed != null) ? t.failed : all.reduce((s,b)=>(s+(b.failed_count||0)),0);
-    const delivery = (totalSent+totalFailed)>0 ? Math.round(totalSent/(totalSent+totalFailed)*100)+'%' : '—';
+    // Итог по ВСЕЙ истории считает сервер. Если он не посчитался, подмена
+    // суммой по странице вернула бы ровно ту ложь, ради которой это и
+    // переносили на сервер: «Доставка 94%» по последним тридцати рассылкам.
+    const aggFailed = !!d.totals_error;
+    const totalSent = (t.sent != null) ? t.sent : (aggFailed ? null : all.reduce((s,b)=>(s+(b.sent_count||0)),0));
+    const totalFailed = (t.failed != null) ? t.failed : (aggFailed ? null : all.reduce((s,b)=>(s+(b.failed_count||0)),0));
+    const delivery = (totalSent != null && totalFailed != null && (totalSent+totalFailed)>0)
+      ? Math.round(totalSent/(totalSent+totalFailed)*100)+'%' : '—';
     _bcSchedData = scheduled;
     txt('bs-pending', num(c.pending != null ? c.pending : scheduled.length));
     txt('bs-done', num((c.done != null || c.completed != null)
@@ -1831,7 +1836,11 @@ async function loadBroadcastSchedule() {
     // Если запланированных на сервере больше, чем доехало в страницу, список
     // ниже неполон — и это надо сказать, а не показать «вот всё, что есть».
     const schedNote = document.getElementById('bcSchedNote');
-    if (schedNote) schedNote.innerHTML =
+    if (schedNote && aggFailed) {
+      schedNote.innerHTML = '<div class="lst-more-note">⚠️ Итог по всей истории '
+        + 'не посчитался: ' + esc(d.totals_error) + '. Доставляемость показана '
+        + 'прочерком, а не суммой по этой странице.</div>';
+    } else if (schedNote) schedNote.innerHTML =
       (c.pending != null && c.pending > scheduled.length)
         ? `<div class="lst-more-note">Показаны ${String(scheduled.length)} из ${String(c.pending)} запланированных — остальные в истории рассылок.</div>`
         : '';

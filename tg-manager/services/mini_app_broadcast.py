@@ -1111,6 +1111,7 @@ def setup_routes(app: web.Application, pool) -> None:
         q = (request.query.get("q") or "").strip()[:100]
 
         counts: dict = {}
+        totals_error = ""
         try:
             agg = await pool.fetch(
                 "SELECT status, COUNT(*) AS n, "
@@ -1126,8 +1127,11 @@ def setup_routes(app: web.Application, pool) -> None:
             # странице в тридцать строк и показывал как общий процент.
             totals = {"sent": sent_all, "failed": failed_all}
         except Exception as exc:
+            # Без итога экран показывал доставляемость как ноль процентов —
+            # «ничего не дошло» вместо «мы не посчитали».
             log.warning("broadcasts uid=%d: агрегат недоступен: %s", uid, exc)
             totals = {}
+            totals_error = _owner_reason.classify(exc).message
         total = sum(counts.values()) if counts else await _safe_count(
             pool, "SELECT COUNT(*) FROM broadcasts WHERE created_by=$1", uid)
         # Неизвестный статус не отбрасываем молча: если его нет среди
@@ -1178,6 +1182,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "total": total,
             "counts": counts,
             "totals": totals,
+            "totals_error": totals_error,
             "status": status,
             "q": q,
             "found": shown_total if q else None,

@@ -13,6 +13,7 @@
 // прямо, а не делает вид, что кнопки просто нет.
 'use strict';
 
+let LD_SUM_ERR = '';
 let LD_ROWS = [], LD_TOTAL = 0, LD_KIND = '', LD_DAYS = 7, LD_SUM = null,
     LD_KINDS = [], LD_LOADING = false, LD_TAB = 'people',
     LD_FEED = [], LD_FEED_TOTAL = 0;
@@ -39,6 +40,7 @@ async function loadLeads(more) {
     LD_ROWS = more ? LD_ROWS.concat(rows) : rows;
     LD_TOTAL = totalOf(d, LD_ROWS);
     LD_SUM = d.summary || null;
+    LD_SUM_ERR = d.summary_error || '';
     LD_KINDS = listOf(d, 'kinds');
     ldRender();
   } catch (e) {
@@ -92,6 +94,13 @@ function ldRender() {
 // менялась бы от нажатия «показать ещё» и не отвечала бы на вопрос «сколько
 // людей пришло за неделю».
 function ldSummaryHtml() {
+  // Сбой подсчёта рисовался НУЛЯМИ: «0 за 7 дн., 0 запустили» читается как
+  // «никто не пришёл», а это «мы не посчитали».
+  if (LD_SUM_ERR) {
+    return '<div class="li-sub" style="white-space:normal;margin:0 16px 10px">'
+      + '⚠️ Сводку за период посчитать не удалось: ' + esc(LD_SUM_ERR)
+      + '. Сами люди ниже — это живой список.</div>';
+  }
   if (!LD_SUM) return '';
   const s = LD_SUM;
   const tile = (v, l, color) => '<div class="kpi-mini"><div class="kpi-mini-v"'

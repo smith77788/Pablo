@@ -129,7 +129,11 @@ async function openInfra() {
         <button class="mini-btn" onclick="infraPoolCreate()">➕ Новый пул</button>
         <button class="mini-btn" onclick="infraPoolRebalance()">⚖️ Разложить по здоровью</button>
       </div>`;
-    if (!INFRA_POOLS.length) {
+    if (d.pools_error) {
+      // «Пулов пока нет» на сбое чтения — это обещание, что их нет.
+      txt('infraPools', errHtml('Пулы не прочитались: ' + d.pools_error,
+        'openInfra()'));
+    } else if (!INFRA_POOLS.length) {
       // Пул — колонка аккаунта, а не отдельная сущность: «пустого пула» не
       // бывает. Поэтому создание = сразу назначить кого-то.
       txt('infraPools', actions + empty('📦', 'Пулов пока нет',
@@ -145,7 +149,11 @@ async function openInfra() {
           </div>` : ''));
     }
     const audit = d.audit || [];
-    txt('infraAudit', audit.length
+    if (d.audit_error) {
+      // «Записей пока нет» и «журнал не прочитался» — разные вещи.
+      txt('infraAudit', errHtml('Журнал действий не прочитался: ' + d.audit_error,
+        'openInfra()'));
+    } else txt('infraAudit', audit.length
       ? audit.map(a => infraAuditRowHtml(a)).join('')
         + `<div class="row tap" onclick="openInfraAudit()" role="button" tabindex="0"><div class="row-body"><div class="row-name" style="color:var(--blue)">Весь журнал с фильтрами ›</div></div></div>`
       : empty('📋', 'Записей пока нет', 'Здесь появятся последние действия над аккаунтами и операциями'));
