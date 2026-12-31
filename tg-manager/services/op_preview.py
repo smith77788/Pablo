@@ -59,6 +59,7 @@ PREVIEW_ROUTES: frozenset[str] = frozenset({
     "/api/miniapp/cb/community/{cid}/deploy",
     "/api/miniapp/cb/community/{cid}/club/{club}/invite",
     "/api/miniapp/direct_invites/run",
+    "/api/miniapp/op_template/{tpl_id}/launch",
 })
 
 _ACCOUNT_LISTS = ("account_ids", "acc_ids", "accounts")

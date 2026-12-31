@@ -1122,13 +1122,43 @@ async function openOpClone(opId) {
     + ((d.fields || []).length ? d.fields.map(field).join('')
        : '<div style="font-size:var(--fs-md);color:var(--hint);margin:0 0 10px">Править у этой операции нечего — копия пойдёт с теми же настройками.</div>')
     + (ctx ? '<div style="margin:6px 0 10px"><div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin-bottom:4px">Копируется как есть</div>' + ctx + '</div>' : '')
-    + '<div style="font-size:var(--fs-sm);color:var(--orange);margin:0 0 10px">Копия — новый полный прогон по тем же целям'
+    + '<div style="font-size:var(--fs-sm);color:var(--orange);margin:0 0 10px">Копия — новый полный прогон'
+    + (d.retarget ? ' по выбранным целям' : ' по тем же целям')
     + (d.total_items ? ' (' + num(d.total_items) + ')' : '') + '. Уже сделанное в исходной операции она не пропускает.</div>'
+    + (d.retarget ? '<div class="field"><label for="opc-eco">На какие цели</label>'
+       + '<select id="opc-eco" onchange="opCloneEcoCount()"><option value="">Те же, что в этой операции</option></select>'
+       + '<div id="opc-eco-note" class="field-note"></div></div>' : '')
     + '<div class="field-err" id="opc-err"></div>'
     + `<button class="btn btn-p" id="opc-go" style="width:100%" onclick="submitOpClone(${Number(opId)})">🚀 Запустить копию</button></div>`;
   bg.onclick = e => { if (e.target === bg) bg.remove(); };
   document.body.appendChild(bg);
   window._OPC_FIELDS = d.fields || [];
+  window._OPC_RETARGET = d.retarget || null;
+  // Повторить на другой экосистеме (ТЗ 05): цели решает сервер общим
+  // выбором, число видно до запуска.
+  if (d.retarget) api('/api/miniapp/ecosystems?limit=100').then(r => {
+    const box = document.getElementById('opc-eco');
+    if (box) box.insertAdjacentHTML('beforeend', (r.ecosystems || []).map(e =>
+      `<option value="${esc(String(e.id))}">Экосистема «${esc(e.name || '#' + e.id)}»</option>`).join(''));
+  }).catch(() => {});
+}
+
+async function opCloneEcoCount() {
+  const note = document.getElementById('opc-eco-note');
+  const id = Number(document.getElementById('opc-eco')?.value || 0);
+  if (!note) return;
+  if (!id) { note.textContent = ''; return; }
+  note.textContent = 'Считаю цели…';
+  let t;
+  try {
+    const r = await api('/api/miniapp/targets/resolve', {method: 'POST',
+      body: JSON.stringify({select: {kind: window._OPC_RETARGET, ecosystem: id}})});
+    const n = +r.count || 0, sm = r.sample || [];
+    t = 'Копия пойдёт по ' + num(n) + ' '
+      + (window._OPC_RETARGET === 'channel' ? plural(n, 'каналу', 'каналам', 'каналам') : plural(n, 'аккаунту', 'аккаунтам', 'аккаунтам'))
+      + (sm.length ? ': ' + sm.join(', ') + (n > sm.length ? '…' : '') : '');
+  } catch (e) { t = errRu(e, 'Не удалось посчитать цели'); }
+  if (Number(document.getElementById('opc-eco')?.value || 0) === id) note.textContent = t;
 }
 
 async function submitOpClone(opId) {
@@ -1142,7 +1172,10 @@ async function submitOpClone(opId) {
   const btn = document.getElementById('opc-go'), err = document.getElementById('opc-err');
   if (btn) { btn.disabled = true; btn.textContent = 'Запускаю…'; }
   try {
-    const r = await api('/api/miniapp/operation/' + Number(opId) + '/clone', {method: 'POST', body: JSON.stringify({changes})});
+    const body = {changes};
+    const eco = Number(document.getElementById('opc-eco')?.value || 0);
+    if (eco && window._OPC_RETARGET) body[window._OPC_RETARGET + '_select'] = {ecosystem: eco};
+    const r = await api('/api/miniapp/operation/' + Number(opId) + '/clone', {method: 'POST', body: JSON.stringify(body)});
     const m = document.getElementById('mo-op-clone'); if (m) m.remove();
     toast('✅ Копия запущена · операция #' + r.new_id);
     if (r.new_id) openOpDetail(r.new_id);
@@ -1151,6 +1184,61 @@ async function submitOpClone(opId) {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '🚀 Запустить копию'; }
   }
+}
+
+// ── Шаблоны операций (ТЗ 27.05, раздел 05: «save as template») ─────────
+// Удачную операцию сохраняют под именем и запускают снова: на тех же целях
+// или на другой экосистеме. Запуск — тот же предпросмотр и «Да», что у
+// любого массового запуска (launchWithPreview), число целей видно до него.
+async function opSaveTemplate(opId) {
+  const name = await askPrompt('Название шаблона', {placeholder: 'Например: прогрев новых RU'});
+  if (!name || !name.trim()) return;
+  try {
+    await api('/api/miniapp/operation/' + Number(opId) + '/save_template',
+      {method: 'POST', body: JSON.stringify({name: name.trim()})});
+    toast('✅ Шаблон «' + name.trim() + '» сохранён. Запуск — «Запустить из шаблона» в меню операции');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Шаблон не сохранился')); }
+}
+
+async function opLaunchFromTemplate() {
+  let list;
+  try { list = (await api('/api/miniapp/op_templates')).templates || []; }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Шаблоны не загрузились')); return; }
+  if (!list.length) { toast('Шаблонов пока нет: сохраните удачную операцию из её меню'); return; }
+  const id = await askChoice('Шаблон', list.map(t => ({value: t.id, label: t.name,
+    sub: t.title + (t.total_items ? ' · целей ' + num(t.total_items) : '')})));
+  if (!id) return;
+  const t = list.find(x => x.id === id);
+  const act = await askChoice('«' + t.name + '»', [
+    {value: 'run', label: '▶ Запустить'}, {value: 'del', label: '🗑 Удалить шаблон'}]);
+  if (act === 'del') {
+    if (!(await askConfirm('Удалить шаблон «' + t.name + '»? Операции, уже запущенные из него, останутся.'))) return;
+    try { await api('/api/miniapp/op_template/' + id, {method: 'DELETE'}); toast('Шаблон удалён'); }
+    catch (e) { toast('⚠️ ' + errRu(e, 'Не удалилось')); }
+    return;
+  }
+  if (act !== 'run') return;
+  const body = {};
+  let where = 'на тех же целях';
+  if (t.retarget) {
+    let ecos = [];
+    try { ecos = (await api('/api/miniapp/ecosystems?limit=100')).ecosystems || []; }
+    catch (e) { toast('⚠️ Экосистемы не загрузились, запуск пойдёт по тем же целям'); }
+    if (ecos.length) {
+      const pick = await askChoice('На какие цели', [{value: 'same', label: 'Те же, что в шаблоне'}]
+        .concat(ecos.map(e => ({value: String(e.id), label: 'Экосистема «' + e.name + '»'}))));
+      if (!pick) return;
+      if (pick !== 'same') {
+        body[t.retarget + '_select'] = {ecosystem: Number(pick)};
+        where = 'на экосистеме «' + (ecos.find(e => String(e.id) === pick) || {}).name + '»';
+      }
+    }
+  }
+  const r = await launchWithPreview('/api/miniapp/op_template/' + id + '/launch',
+    {method: 'POST', body: JSON.stringify(body)}, 'Запустить шаблон «' + t.name + '» ' + where + '?');
+  if (!r) return;
+  toast('✅ Запущено · операция #' + r.new_id);
+  if (r.new_id) openOpDetail(r.new_id);
 }
 
 // Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и
