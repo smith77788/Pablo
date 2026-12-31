@@ -468,6 +468,28 @@ def setup_routes(app: web.Application, pool) -> None:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    async def accounts_dropouts(request: web.Request) -> web.Response:
+        """Кто выбыл из флота за период. Только чтение.
+
+        РАЗРЫВ. Журнал выбытия существовал ради ОДНОГО сообщения в личку:
+        «аккаунт выбыл». Пропустил сообщение — и потери флота нигде не видны. А
+        это главный ответ на вопрос, не слишком ли быстро мы гоним аккаунты.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = max(1, min(365, int(request.query.get("days") or 30)))
+        except (TypeError, ValueError):
+            days = 30
+        from services import account_monitor as _am
+        try:
+            return _json_resp(await _am.dropouts(pool, uid, days=days))
+        except Exception as exc:
+            log.exception("accounts_dropouts uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать журнал выбытия.")
+
     async def accounts_tags(request: web.Request) -> web.Response:
         """Теги владельца с числом аккаунтов — для чипов фильтра и подсказок."""
         uid = _get_uid(request)
@@ -3226,6 +3248,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/accounts", accounts)
     app.router.add_get("/api/miniapp/accounts/export", accounts_export)
     app.router.add_get("/api/miniapp/accounts/tags", accounts_tags)
+    app.router.add_get("/api/miniapp/accounts/dropouts", accounts_dropouts)
     app.router.add_get("/api/miniapp/account/{acc_id}", account_detail)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/start", start_warmup)
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/pause", pause_warmup)

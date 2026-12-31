@@ -894,6 +894,7 @@ async function openInfraHealth(keep) {
     txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
     txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
     loadImmunity();
+    loadDropouts();
   }
   try {
     const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
@@ -1054,5 +1055,59 @@ async function loadImmunity(more) {
     // держит ТИП ОПЕРАЦИЙ, то есть ровно обратное тому, что человек увидит.
     txt('ihImmunity', errHtml(errRu(e, 'Не удалось узнать, что приостановлено'),
                               retryCall('loadImmunity')));
+  }
+}
+
+// Кто выбыл из флота.
+//
+// Журнал выбытия (account_dropouts) существовал ради ОДНОГО сообщения в личку:
+// «аккаунт выбыл». Пропустил сообщение — и потери флота нигде не видны. А это
+// главный ответ на вопрос, не слишком ли быстро мы гоним аккаунты: десять
+// выбывших за месяц с одной причиной — это не невезение, это режим работы.
+// Место под блок создаём здесь: index.html только худеет.
+async function loadDropouts(days) {
+  let box = document.getElementById('ihDropouts');
+  if (!box) {
+    const rec = document.getElementById('ihRecovery');
+    if (!rec) return;
+    box = document.createElement('div');
+    box.id = 'ihDropouts';
+    box.className = 'lst';
+    rec.parentNode.insertBefore(box, rec);
+  }
+  if (days) window._IHD_DAYS = Number(days) || 30;
+  box.innerHTML = _spinnerHtml;
+  try {
+    const d = await api('/api/miniapp/accounts/dropouts?days=' + (window._IHD_DAYS || 30));
+    const seg = UI.segmented([{value:'7',label:'7 дней'},{value:'30',label:'30 дней'},
+      {value:'90',label:'90 дней'}], String(d.days || 30), 'loadDropouts');
+    let h = '<div class="sec">⚰️ Кто выбыл из флота</div>' + seg;
+    if (!(d.rows || []).length) {
+      h += '<div class="lst-more-note">За ' + num(d.days) + ' дн. монитор не '
+        + 'записал ни одного выбытия. ' + esc(d.note || '') + '</div>';
+      box.innerHTML = h;
+      return;
+    }
+    h += '<div class="lst-more-note">Всего за ' + num(d.days) + ' дн.: '
+      + num(d.total) + '. ' + (d.by_reason || []).map(r => esc(r.reason) + ' — '
+      + num(r.count)).join(' · ') + '</div>';
+    h += (d.rows || []).map(r => {
+      const when = r.detected_at ? new Date(r.detected_at) : null;
+      const at = (when && !isNaN(when))
+        ? when.toLocaleString('ru-RU', {dateStyle:'short', timeStyle:'short'}) : '';
+      const go = r.gone ? '' : 'openAccount(' + Number(r.account_id) + ')';
+      return '<div class="row"' + (go ? ' onclick="' + go + '" role="button" tabindex="0" style="cursor:pointer"' : '')
+        + '><div class="row-ico" style="background:var(--bg-red-16)">⚰️</div>'
+        + '<div class="row-body"><div class="row-name">' + esc(r.label)
+        + (r.gone ? ' · карточки уже нет' : '') + '</div>'
+        + '<div class="row-val">' + esc(r.reason) + (at ? ' · ' + esc(at) : '')
+        + '</div></div>' + (go ? '<div class="row-right"><span class="chev">›</span></div>' : '')
+        + '</div>';
+    }).join('');
+    h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    box.innerHTML = h;
+  } catch(e) {
+    // Пустое место читается как «потерь нет» — поэтому говорим о сбое.
+    box.innerHTML = errHtml('Журнал выбытия не прочитался: ' + errRu(e), 'loadDropouts()');
   }
 }

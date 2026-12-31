@@ -111,6 +111,7 @@ GET /api/miniapp/account/{acc_id}/stories
 GET /api/miniapp/accounts
 GET /api/miniapp/accounts/business_bot
 GET /api/miniapp/accounts/cooled
+GET /api/miniapp/accounts/dropouts
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_xlsx
 GET /api/miniapp/accounts/health
@@ -774,6 +775,7 @@ HEAD /api/miniapp/account/{acc_id}/stories
 HEAD /api/miniapp/accounts
 HEAD /api/miniapp/accounts/business_bot
 HEAD /api/miniapp/accounts/cooled
+HEAD /api/miniapp/accounts/dropouts
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_xlsx
 HEAD /api/miniapp/accounts/health

@@ -78,7 +78,7 @@
   "screens/growth_plan.js": 8448,
   "screens/home_screen.js": 2968,
   "screens/host_market.js": 6761,
-  "screens/infra.js": 15509,
+  "screens/infra.js": 16277,
   "screens/instagram.js": 10126,
   "screens/instagram_campaigns.js": 5592,
   "screens/instagram_crm.js": 7272,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1337088
+ "total": 1337856
 }

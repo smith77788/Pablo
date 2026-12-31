@@ -9486,6 +9486,7 @@
     "s-infrahealth"
    ],
    "api": [
+    "/api/miniapp/accounts/dropouts",
     "/api/miniapp/immunity",
     "/api/miniapp/infra_health",
     "/api/miniapp/infra_health/anomaly",
