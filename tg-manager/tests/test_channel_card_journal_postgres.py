@@ -143,3 +143,90 @@ async def test_card_journal_outage_is_not_reported_as_empty(monkeypatch):
         assert body["recent_ops"] is None
         assert body["member_growth"]["points"] == 0
     pool.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value, expected", [(None, None), ({}, None), (False, None),
+                                            ("0", None), (-1, None), (0, 0), (12, 12)])
+async def test_card_publication_count_preserves_unknown(monkeypatch, value, expected):
+    _signed(monkeypatch)
+    from services import channel_service
+    pool = AsyncMock()
+    pool.fetchrow.return_value = {"channel_id": _A, "type": "channel", "member_count": 0}
+    pool.fetch.return_value = []
+    getter = AsyncMock(return_value={"posts_published": value})
+    monkeypatch.setattr(channel_service, "get_channel_stats", getter)
+    async with TestClient(TestServer(_app(pool))) as client:
+        r = await client.get(_PATH + str(_A), headers=_auth())
+        assert r.status == 200
+        assert (await r.json())["posts_published"] == expected
+    getter.assert_awaited_once_with(pool, _A, _OWNER)
+    pool.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("INFRAGRAM_TEST_DSN"), reason="migrated disposable PostgreSQL required")
+async def test_card_publications_only_confirmed_journal_types(monkeypatch):
+    _signed(monkeypatch)
+    conn = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        for uid in (_OWNER, _OTHER):
+            aid = await conn.fetchval(
+                "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
+                uid, f"+10000{uid}",
+            )
+            await conn.execute(
+                "INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type) VALUES($1,$2,$3,'fixture','channel')",
+                uid, aid, _A,
+            )
+        for uid, op_type, target, status in (
+            (_OWNER, "mass_publish", _A, "ok"),
+            (_OWNER, "quick_post", _A, "ok"),
+            (_OWNER, "bulk_post_chans", _A, "ok"),
+            (_OWNER, "bulk_chan_exec", _A, "ok"),
+            (_OWNER, "pin_last_post", _A, "ok"),
+            (_OWNER, "mass_publish", _A, "error"),
+            (_OWNER, "mass_publish", _B, "ok"),
+            (_OTHER, "mass_publish", _A, "ok"),
+        ):
+            op = await conn.fetchval("INSERT INTO operation_queue(owner_id,op_type) VALUES($1,$2) RETURNING id", uid, op_type)
+            await conn.execute("INSERT INTO operation_log(op_id,step_num,target,status) VALUES($1,1,$2,$3)",
+                               op, str(target), status)
+        async with TestClient(TestServer(_app(conn))) as client:
+            for uid, count in ((_OWNER, 3), (_OTHER, 1)):
+                r = await client.get(_PATH + str(_A), headers=_auth(uid))
+                assert r.status == 200
+                assert (await r.json())["posts_published"] == count
+            assert (await client.get(_PATH + str(_A))).status == 401
+            assert (await client.get(_PATH + str(_B), headers=_auth())).status == 404
+    finally:
+        await tx.rollback()
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_card_publication_count_failure_is_partial_not_zero(monkeypatch, caplog):
+    _signed(monkeypatch)
+    pool = AsyncMock()
+
+    async def read(q, *args):
+        if "COUNT(*)" in q:
+            raise OSError("fixture private journal error")
+        if "SELECT title, username, added_at" in q:
+            return {"title": "fixture", "username": None, "added_at": None}
+        return {"channel_id": _A, "type": "channel", "member_count": 0}
+
+    pool.fetchrow.side_effect = read
+    pool.fetch.return_value = []
+    async with TestClient(TestServer(_app(pool))) as client:
+        result = await client.get(_PATH + str(_A), headers=_auth())
+        assert result.status == 200
+        assert "fixture private journal error" not in await result.text()
+        data = await result.json()
+        assert data["channel"]["channel_id_text"] == str(_A)
+        assert data["posts_published"] is None
+        assert data["recent_ops"] == []
+    assert "fixture private journal error" not in caplog.text
+    pool.execute.assert_not_awaited()
