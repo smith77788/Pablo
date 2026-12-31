@@ -591,23 +591,26 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        if not isinstance(body, dict):
-            return _err("Неверный запрос", 400)
-        changes = {}
-        for k in ("pinned", "archived", "muted", "read", "handled", "purchased"):
-            if k in body and isinstance(body[k], bool):
-                changes[k] = body[k]
-        if isinstance(body.get("note"), str):
-            changes["note"] = body["note"]
-        if not changes:
-            return _err("Нечего менять", 400)
+        if (not -9_223_372_036_854_775_808 <= chat_id <= 9_223_372_036_854_775_807
+                or chat_id == 0):
+            return _err("Неверный идентификатор чата", 400)
         from services import vault_dialogs as _vd
         try:
+            changes = _vd.validate_state_changes(body)
+        except ValueError:
+            return _err("Некорректные поля состояния диалога", 400)
+        try:
             st = await _vd.set_state(pool, owner_id, chat_id, **changes)
+            if not _vd.state_confirms_changes(st, changes):
+                raise _vd.DialogStateUnknown("receipt_mismatch")
         except Exception as exc:
-            log.exception("vault_dialog_state uid=%s chat=%s", uid, chat_id)
-            return _owner_reason.response(
-                exc, fallback="Не удалось изменить состояние диалога.")
+            code = (exc.code if isinstance(exc, _vd.DialogStateUnknown)
+                    else _owner_reason.classify(exc).code)
+            log.warning("vault_dialog_state_unknown code=%s", code)
+            return _json_resp({
+                "error": "Изменение состояния не подтверждено. Обновите данные диалога перед новой попыткой.",
+                "code": "dialog_state_unknown",
+            }, 409)
         return _json_resp({"ok": True, "state": st})
 
     # «Хранилище» (Echo Vault)
