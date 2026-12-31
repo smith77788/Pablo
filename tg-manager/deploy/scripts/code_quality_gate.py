@@ -1,6 +1,6 @@
 """Архитектурные барьеры: заморозка монолитов и чистота нового кода.
 
-Две проверки, обе падают с ненулевым кодом выхода.
+Четыре проверки, каждая падает с ненулевым кодом выхода.
 
 1. МОНОЛИТЫ НЕ РАСТУТ. `database/db.py` и каждый файл `bot/handlers/**.py`
    больше 25 КБ записаны в `deploy/monolith_sizes.json` со своим размером в
@@ -17,6 +17,13 @@
      (`class Boom(Exception): pass`) — не заглушка и разрешено;
    * прямого `os.getenv` / `os.environ` вне `config.py`, тестов и
      `deploy/scripts/` — настройки читаются в одном месте.
+
+3. БЮДЖЕТ MINI APP — конфигурационные потолки total и index_html нельзя
+   повышать. Существующий перерасход остаётся долгом; отдельная проверка
+   фактически передаваемых байтов обязательна.
+
+4. ИМЕНОВАННЫЕ INLINE-ФУНКЦИИ — новые объявления уровня script уходят
+   в отдельные модули; проверяется сам index.html против Git-базы.
 
 Запуск:
     python deploy/scripts/code_quality_gate.py --base origin/<ветка>   # CI, pre-push
@@ -298,12 +305,126 @@ def _read_new_side(rel: str, staged: bool) -> str:
     return (PROJECT / rel).read_text(encoding="utf-8")
 
 
+# Не переписываем зафиксированный бюджет Mini App при каждом новом экране.
+# Старый перерасход — долг, а не новое разрешение на увеличение потолка.
+_MINI_BUDGET_PATH = "deploy/miniapp_budget.json"
+_OWNER_TOTAL = 1_281_024
+
+
+def _mini_limits(text: str) -> dict[str, int]:
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("бюджет должен быть объектом")
+    limits = {}
+    for key in ("total", "index_html"):
+        value = data.get(key)
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"{key}: ожидаются положительные целые байты")
+        limits[key] = value
+    if limits["index_html"] > limits["total"]:
+        raise ValueError("index_html превышает total")
+    return limits
+
+
+def _budget_text_at(ref: str) -> str | None:
+    if not _git("ls-tree", "--name-only", ref, "--", _MINI_BUDGET_PATH).strip():
+        return None
+    return _git("show", f"{ref}:./{_MINI_BUDGET_PATH}")
+
+
+def _is_ancestor(ancestor: str, ref: str) -> bool:
+    try:
+        _git("merge-base", "--is-ancestor", ancestor, ref)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            return False
+        raise
+    return True
+
+
+def _inherited_deploy_limit(refs: list[str], texts: list[str | None],
+                            key: str, value: int) -> bool:
+    # На push самого канона HEAD == deploy: рост сравнивается с before.
+    # При слиянии feature-ветки разрешено сохранить только новый чужой долг
+    # из канона, если ветка до merge сама не уменьшала этот потолок.
+    if len(refs) < 2 or texts[-1] is None:
+        return False
+    latest = _git("rev-parse", refs[-1]).strip()
+    if (latest == _git("rev-parse", "HEAD").strip()
+            or not _is_ancestor(latest, "HEAD") or _mini_limits(texts[-1])[key] != value):
+        return False
+    for earlier, text in zip(refs[:-1], texts[:-1]):
+        if text is None:
+            continue
+        old = _mini_limits(text)[key]
+        if old >= value:
+            continue
+        # Уже унаследованная вершина не является НОВЫМ чужим ростом.
+        if _is_ancestor(latest, earlier):
+            return False
+        common = _git("merge-base", latest, earlier).strip()
+        common_text = _budget_text_at(common)
+        if common_text is None or _mini_limits(common_text)[key] != old:
+            return False
+    return True
+
+
+def check_miniapp_budget_ratchet(bases: list[str | None], staged: bool) -> list[Violation]:
+    refs = ["HEAD"] if staged else [base or "HEAD" for base in bases]
+    texts = [_budget_text_at(ref) for ref in refs]
+    if staged:
+        exists = bool(_git("ls-files", "--stage", "--", _MINI_BUDGET_PATH).strip())
+    else:
+        exists = (PROJECT / _MINI_BUDGET_PATH).is_file()
+    if not exists:
+        if any(text is not None for text in texts):
+            return [Violation(_MINI_BUDGET_PATH, 0, "бюджет Mini App отсутствует",
+                              "Нельзя удалять существующие потолки.")]
+        return []
+    try:
+        now = _mini_limits(_read_new_side(_MINI_BUDGET_PATH, staged))
+        old = [_mini_limits(text) for text in texts if text is not None]
+    except (ValueError, TypeError) as exc:
+        return [Violation(_MINI_BUDGET_PATH, 0, "бюджет Mini App некорректен", str(exc))]
+    found = []
+    for key in ("total", "index_html"):
+        limit = min((previous[key] for previous in old),
+                    default=_OWNER_TOTAL if key == "total" else now[key])
+        # Цифра, уже пришедшая из канона без увеличения в этой ветке, не
+        # обвиняет её за чужой merge. Когда канон уменьшается, его новый
+        # потолок сразу входит в min и старую цифру вернуть нельзя.
+        if now[key] > limit and _inherited_deploy_limit(refs, texts, key, now[key]):
+            limit = now[key]
+        if now[key] > limit:
+            found.append(Violation(_MINI_BUDGET_PATH, 0, "бюджет Mini App растёт",
+                                   f"{key}: {limit} → {now[key]} Б; сокращайте код, не потолок."))
+    return found
+
+
+def check_miniapp_inline_ratchet(bases: list[str | None], staged: bool) -> list[Violation]:
+    # The CLI starts from deploy/scripts; the helper imports the existing
+    # service lexer by its real project path, never from the compared checkout.
+    source_root = str(Path(__file__).resolve().parents[2])
+    if source_root not in sys.path:
+        sys.path.insert(0, source_root)
+    from deploy.scripts.miniapp_inline_guard import INDEX, inline_growth
+
+    refs = [base or "HEAD" for base in bases]
+    try:
+        growth = inline_growth(PROJECT, _git, refs, staged)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return [Violation(INDEX, 0, "inline JS не разобран", str(exc))]
+    return [Violation(INDEX, 0, "новая inline-функция", text) for text in growth]
+
+
 def run(base: str | list[str] | None, staged: bool, sizes_only: bool) -> list[Violation]:
     found = check_sizes(tracked_sizes(PROJECT), load_baseline())
     if sizes_only:
         return found
     bases: list[str | None] = list(base) if isinstance(base, list) and base else [
         base if isinstance(base, str) else None]
+    found.extend(check_miniapp_budget_ratchet(bases, staged))
+    found.extend(check_miniapp_inline_ratchet(bases, staged))
     for rel, added in sorted(added_lines_against(bases, staged).items()):
         if rel.endswith(".py"):
             found.extend(check_new_code(rel, _read_new_side(rel, staged), added))
@@ -335,7 +456,10 @@ def main(argv: list[str] | None = None) -> int:
     if found:
         print(f"QUALITY GATE: нарушений {len(found)}", file=sys.stderr)
         return 1
-    print("OK: монолиты не выросли, в новом коде нет TODO, pass-заглушек и os.getenv")
+    if args.sizes_only:
+        print("OK: размеры монолитов; без базы потолки и inline-объявления Mini App не проверены")
+    else:
+        print("OK: монолиты, потолки и inline-объявления Mini App не выросли, в новом коде нет TODO, pass-заглушек и os.getenv")
     return 0
 
 
