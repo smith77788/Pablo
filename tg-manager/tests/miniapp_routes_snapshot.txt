@@ -2205,6 +2205,7 @@ POST /api/miniapp/uch/segment/media
 POST /api/miniapp/uch/segment/message
 POST /api/miniapp/uch/segment/preview
 POST /api/miniapp/uch/segments/save
+POST /api/miniapp/uch/segments/{seg_id}/update
 POST /api/miniapp/uch/smart-tags/apply
 POST /api/miniapp/uch/smart-tags/rules
 POST /api/miniapp/uch/sync

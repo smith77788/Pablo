@@ -934,6 +934,41 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_segment_save uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def uch_segment_update(request: web.Request) -> web.Response:
+        """Переименовать сегмент и/или переписать его отбор.
+
+        POST /api/miniapp/uch/segments/{seg_id}/update. Отвечает тем, что
+        лежит в базе ПОСЛЕ записи; пропавший сегмент — честный 404, а не
+        «сохранено».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            sid = int(request.match_info["seg_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор сегмента", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        name = body.get("name")
+        filters = (_segment_filters(body.get("filters"))
+                   if body.get("filters") is not None else None)
+        try:
+            from services.contacts_hub.repository import update_segment
+            saved = await update_segment(pool, uid, sid, name=name, filters=filters)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        except Exception as exc:
+            log.exception("uch_segment_update uid=%s seg=%s", uid, sid)
+            return _owner_reason.response(exc)
+        if saved is None:
+            return _err("Сегмент не найден — возможно, он удалён", 404)
+        from services.contacts_hub.segments import describe_filters
+        saved["filters_ru"] = describe_filters(saved.get("filters") or {})
+        return _json_resp({"ok": True, **saved})
+
     async def uch_segment_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -2954,6 +2989,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/segment/invite", uch_segment_invite)
     app.router.add_get("/api/miniapp/uch/segments", uch_segments_list)
     app.router.add_post("/api/miniapp/uch/segments/save", uch_segment_save)
+    app.router.add_post("/api/miniapp/uch/segments/{seg_id}/update",
+                        uch_segment_update)
     app.router.add_delete("/api/miniapp/uch/segments/{seg_id}", uch_segment_delete)
     app.router.add_get("/api/miniapp/uch/intent/rules", uch_intent_rules)
     app.router.add_post("/api/miniapp/uch/intent/rule", uch_intent_rule_create)

@@ -585,13 +585,54 @@ function _segmentBody(seg) {
 }
 
 // ── Сохранённые сегменты ────────────────────────────────────────
+// Сохранение среза предлагает ПЕРЕПИСАТЬ существующий сегмент, а не только
+// завести ещё один: отбор устаревает, и единственным способом его поправить
+// было «удалить и сохранить заново» — сегмент терялся везде, где на него уже
+// ссылались, а список обрастал одноимёнными копиями.
 async function saveCurrentSegment() {
+  const filters = _currentSegmentFilters();
+  let segs = [];
+  try { segs = (await api('/api/miniapp/uch/segments')).segments || []; }
+  catch(_) { segs = []; }
+  let target = null;
+  if (segs.length) {
+    const pick = await askChoice('Куда сохранить срез', [{value:'new', label:'➕ Новый сегмент'}]
+      .concat(segs.map(s=>({value:String(s.id), label:'🔄 ' + s.name,
+        sub:'Переписать отбор' + (s.count!=null ? ' · сейчас ' + num(s.count) + ' контактов' : '')}))));
+    if (!pick) return;
+    if (pick !== 'new') target = segs.find(s=>String(s.id) === pick) || null;
+  }
+  if (target) {
+    if (!await askConfirm('Переписать отбор сегмента «' + target.name + '»?\n\n'
+        + 'Контакты не трогаются, меняется только условие отбора. '
+        + 'Прежний отбор: ' + ((target.filters_ru && target.filters_ru.length)
+            ? target.filters_ru.join(' · ') : 'весь справочник'))) return;
+    try {
+      const d = await api('/api/miniapp/uch/segments/' + target.id + '/update',
+        {method:'POST', body: JSON.stringify({filters})});
+      toast('🔄 Отбор сегмента «' + d.name + '» обновлён');
+    } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+    return;
+  }
   const name = await askPrompt('Название сегмента');
   if (!name || !name.trim()) return;
   try {
     await api('/api/miniapp/uch/segments/save', {method:'POST',
-      body: JSON.stringify({name: name.trim(), filters: _currentSegmentFilters()})});
+      body: JSON.stringify({name: name.trim(), filters})});
     toast('💾 Сегмент сохранён');
+  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Переименование сегмента: опечатка в названии массовой аудитории — это
+// риск написать не тем, а исправить её было нечем.
+async function renameSavedSegment(id, current) {
+  const name = await askPrompt('Новое название сегмента', {value: current || ''});
+  if (!name || !name.trim() || name.trim() === (current || '')) return;
+  try {
+    const d = await api('/api/miniapp/uch/segments/' + id + '/update',
+      {method:'POST', body: JSON.stringify({name: name.trim()})});
+    toast('✏️ Теперь «' + d.name + '»');
+    openSavedSegments();
   } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
@@ -614,6 +655,7 @@ async function openSavedSegments() {
             (s.filters_ru && s.filters_ru.length)
               ? esc(s.filters_ru.join(' · '))
               : 'Весь справочник — без отбора'}</div></div>
+        <span class="icon-tap" style="font-size:var(--fs-base)" onclick="renameSavedSegment(${s.id}, '${escJs(s.name||'')}')" role="button" tabindex="0" aria-label="Переименовать">✏️</span>
         <span class="icon-tap" style="color:var(--red);font-size:var(--fs-base)" onclick="deleteSavedSegment(${s.id}, this)" role="button" tabindex="0" aria-label="Удалить">🗑</span>
       </div>
       <div style="display:flex;gap:6px">
