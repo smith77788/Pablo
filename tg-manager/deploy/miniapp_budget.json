@@ -26,7 +26,7 @@
   "screens/app_mesh_intel.js": 22622,
   "screens/app_operations.js": 21800,
   "screens/app_presence.js": 22413,
-  "screens/app_settings.js": 20401,
+  "screens/app_settings.js": 21133,
   "screens/app_shell.js": 19200,
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
@@ -102,7 +102,7 @@
   "screens/notify_routes.js": 5729,
   "screens/notify_topics.js": 4473,
   "screens/op_cleanup.js": 9045,
-  "screens/op_detail_kit.js": 6434,
+  "screens/op_detail_kit.js": 6528,
   "screens/op_live_bar.js": 2126,
   "screens/op_log_outcomes.js": 2300,
   "screens/osint_search.js": 3680,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1309090
+ "total": 1309915
 }

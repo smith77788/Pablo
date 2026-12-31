@@ -258,6 +258,8 @@ function _odkMenuItems(kind, i) {
     ['Перейти в проект', (o.review_project_id && typeof openNetworkBuilder === 'function') ? () => openNetworkBuilder(Number(o.review_project_id)) : null, 'Операция не привязана к проекту.'],
     ['Экспортировать журнал', () => exportCSV('/api/miniapp/operation/' + o.id + '/log.csv')],
     ['Отчёт PDF', () => exportCSV('/api/miniapp/operation/' + o.id + '/report.pdf')],
+    ['Сохранить как шаблон', typeof opSaveTemplate === 'function' ? () => opSaveTemplate(o.id) : null, 'Шаблоны недоступны.'],
+    ['Запустить из шаблона', typeof opLaunchFromTemplate === 'function' ? () => opLaunchFromTemplate() : null, 'Шаблоны недоступны.'],
     ['Обновить', () => openOpDetail(o.id)],
   ];
   if (kind === 'event') {

@@ -1186,6 +1186,61 @@ async function submitOpClone(opId) {
   }
 }
 
+// ── Шаблоны операций (ТЗ 27.05, раздел 05: «save as template») ─────────
+// Удачную операцию сохраняют под именем и запускают снова: на тех же целях
+// или на другой экосистеме. Запуск — тот же предпросмотр и «Да», что у
+// любого массового запуска (launchWithPreview), число целей видно до него.
+async function opSaveTemplate(opId) {
+  const name = await askPrompt('Название шаблона', {placeholder: 'Например: прогрев новых RU'});
+  if (!name || !name.trim()) return;
+  try {
+    await api('/api/miniapp/operation/' + Number(opId) + '/save_template',
+      {method: 'POST', body: JSON.stringify({name: name.trim()})});
+    toast('✅ Шаблон «' + name.trim() + '» сохранён. Запуск — «Запустить из шаблона» в меню операции');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Шаблон не сохранился')); }
+}
+
+async function opLaunchFromTemplate() {
+  let list;
+  try { list = (await api('/api/miniapp/op_templates')).templates || []; }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Шаблоны не загрузились')); return; }
+  if (!list.length) { toast('Шаблонов пока нет: сохраните удачную операцию из её меню'); return; }
+  const id = await askChoice('Шаблон', list.map(t => ({value: t.id, label: t.name,
+    sub: t.title + (t.total_items ? ' · целей ' + num(t.total_items) : '')})));
+  if (!id) return;
+  const t = list.find(x => x.id === id);
+  const act = await askChoice('«' + t.name + '»', [
+    {value: 'run', label: '▶ Запустить'}, {value: 'del', label: '🗑 Удалить шаблон'}]);
+  if (act === 'del') {
+    if (!(await askConfirm('Удалить шаблон «' + t.name + '»? Операции, уже запущенные из него, останутся.'))) return;
+    try { await api('/api/miniapp/op_template/' + id, {method: 'DELETE'}); toast('Шаблон удалён'); }
+    catch (e) { toast('⚠️ ' + errRu(e, 'Не удалилось')); }
+    return;
+  }
+  if (act !== 'run') return;
+  const body = {};
+  let where = 'на тех же целях';
+  if (t.retarget) {
+    let ecos = [];
+    try { ecos = (await api('/api/miniapp/ecosystems?limit=100')).ecosystems || []; }
+    catch (e) { toast('⚠️ Экосистемы не загрузились, запуск пойдёт по тем же целям'); }
+    if (ecos.length) {
+      const pick = await askChoice('На какие цели', [{value: 'same', label: 'Те же, что в шаблоне'}]
+        .concat(ecos.map(e => ({value: String(e.id), label: 'Экосистема «' + e.name + '»'}))));
+      if (!pick) return;
+      if (pick !== 'same') {
+        body[t.retarget + '_select'] = {ecosystem: Number(pick)};
+        where = 'на экосистеме «' + (ecos.find(e => String(e.id) === pick) || {}).name + '»';
+      }
+    }
+  }
+  const r = await launchWithPreview('/api/miniapp/op_template/' + id + '/launch',
+    {method: 'POST', body: JSON.stringify(body)}, 'Запустить шаблон «' + t.name + '» ' + where + '?');
+  if (!r) return;
+  toast('✅ Запущено · операция #' + r.new_id);
+  if (r.new_id) openOpDetail(r.new_id);
+}
+
 // Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и
 // отбор по ней не нашёл бы никого, кто в неё не попал.
 function admUsersSearch() {
