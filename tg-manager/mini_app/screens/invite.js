@@ -305,7 +305,8 @@ async function openMassInvite() {
         <div class="row-ico" style="background:var(--bg-blue-16)">📨</div>
         <div class="row-body">
           <div class="row-name">${esc(o.label||'mass_invite')}</div>
-          <div class="row-val"><span class="badge ${bc}">${bl}</span> · ${o.done_items||0}/${o.total_items||0}</div>
+          <div class="row-val"><span class="badge ${bc}">${bl}</span> · ${o.done_items||0}/${o.total_items||0}${_invRunTail(o)}</div>
+          ${_invRunErr(o)}
           ${o.status==='running'?`<div class="prog" style="margin-top:4px"><div class="prog-fill" style="width:${pct}%"></div></div>`:''}
         </div>
       </div>`;
@@ -315,6 +316,26 @@ async function openMassInvite() {
       errRu(opsD.reason, 'Проверьте связь и повторите'),
       {label:'↺ Повторить', fn:retryCall('openMassInvite')}));
   }
+}
+
+// Когда запуск был. История инвайтов показывала только «сделано из общего», и
+// вчерашний запуск нельзя было отличить от позавчерашнего: владелец решает по
+// ней, гнать ли ещё, а без времени это гадание. Время берём завершения, а пока
+// операция идёт — создания; нет ни того ни другого — молчим.
+function _invRunTail(o) {
+  const at = o.finished_at || o.created_at;
+  return at ? ' · ' + esc(dt(at)) : '';
+}
+
+// Сколько целей упало. Операция со статусом «готово» могла не добрать половину
+// приглашений, и такие запуски самые дорогие: выглядят законченными. Счётчик
+// приходит с сервера (err_cnt), экран его не считает и при null молчит, а не
+// печатает ноль.
+function _invRunErr(o) {
+  const n = Number(o.err_cnt || 0);
+  if (!(n > 0)) return '';
+  return '<div class="row-val" style="color:var(--danger)">⚠️ не прошло целей: '
+    + num(n) + ' · откройте, чтобы увидеть причины</div>';
 }
 
 // Темп, способ, режим объёма, лимиты и текст ссылки — с прошлого УДАЧНОГО
