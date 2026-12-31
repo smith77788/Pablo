@@ -5,22 +5,14 @@
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
 import pytest
 
 from services import campaign_replies as cr
+from tests.miniapp_source import api_function
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _func(path: Path, name: str) -> str:
-    src = path.read_text("utf-8")
-    for node in ast.walk(ast.parse(src)):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return "\n".join(src.splitlines()[node.lineno - 1:node.end_lineno])
-    raise AssertionError(name + " исчезла из " + path.name)
 
 
 def test_страница_списка_считается_одним_запросом():
@@ -49,7 +41,9 @@ async def test_сбой_запроса_не_ломает_список():
 
 
 def test_ручка_добавляет_долю_только_когда_она_посчитана():
-    body = _func(ROOT / "services" / "mini_app_api.py", "dm_campaigns_list")
+    # Источник — весь API-слой (tests.miniapp_source), а не файл монолита:
+    # вынос ручки в свой модуль не должен ослепить проверку.
+    body = api_function("dm_campaigns_list")
     assert "_cr.for_many(pool, uid, [r[\"id\"] for r in rows])" in body
     assert 'if _rr and _rr.get("share") is not None:' in body, (
         "ключ без доли экран прочитал бы как ноль процентов")
