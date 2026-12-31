@@ -42,7 +42,7 @@ TESTS = ROOT / "tests"
 # `_INTERNAL_ERROR` прямо в `services/mini_app_api.py` и ослепла бы при первом
 # же выносе ручки), и долг уменьшился сам — потолок опускается тем же
 # коммитом, иначе он перестанет сторожить рост.
-CEILING = 12
+CEILING = 11
 
 # Имя файла КАК ЛИТЕРАЛ — в любом виде, которым его собирают в путь:
 # `"services/mini_app_api.py"`, `ROOT / "services" / "mini_app_api.py"`,
