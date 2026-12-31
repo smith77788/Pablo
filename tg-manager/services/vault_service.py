@@ -713,8 +713,9 @@ async def fetch_media(pool, bot, owner_id: int, chat_id: int, msg_id: int) -> di
     except Exception as exc:
         # Файл мог протухнуть на стороне Telegram (особенно у давно удалённых
         # сообщений). Это не сбой сервера — объясняем причину, а не 500.
-        log.info("vault fetch_media owner=%s chat=%s msg=%s: %s",
-                 owner_id, chat_id, msg_id, exc)
+        from services.owner_reason import classify
+
+        log.info("vault fetch_media failed (%s)", classify(exc).code)
         return {"ok": False, "status": 410,
                 "error": "Telegram больше не отдаёт этот файл (мог быть удалён на его стороне)"}
     data = buf.read() if hasattr(buf, "read") else bytes(buf or b"")
