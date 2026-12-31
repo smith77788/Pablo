@@ -358,6 +358,36 @@ async def _create_dm_row(pool, owner_id: int, dm: dict) -> int:
     return row_id
 
 
+async def resolve_account_selects(pool, owner_id: int, spec: dict) -> dict:
+    """Ветка «чаты аккаунтов» может прийти общим выбором целей (account_select).
+
+    Например, «все живые аккаунты экосистемы». Раскрываем его в acc_ids тем же
+    target_sets.resolve, что и остальные запуски, ДО плана: план и ответ видят
+    уже конкретные аккаунты. Выбор отдельных чатов (chat_ids) так не задаётся.
+    """
+    if not isinstance(spec, dict):
+        return spec
+    chats = (spec.get("targets") or {}).get("chats")
+    if not isinstance(chats, dict) or chats.get("account_select") is None:
+        return spec
+    if "chat_ids" in chats or chats.get("acc_ids"):
+        raise CampaignSpecError("Аккаунты для чатов заданы дважды: выберите что-то одно")
+    from services import target_sets
+    sel = chats["account_select"]
+    if isinstance(sel, dict) and sel.get("kind", "account") != "account":
+        raise CampaignSpecError("Для рассылки по чатам нужен выбор аккаунтов")
+    try:
+        ids = await target_sets.resolve(
+            pool, owner_id, {**sel, "kind": "account"} if isinstance(sel, dict) else sel)
+    except target_sets.TargetSelectError as exc:
+        raise CampaignSpecError(str(exc)) from exc
+    if not ids:
+        raise CampaignSpecError("В выбранной экосистеме нет живых аккаунтов")
+    new_chats = {k: v for k, v in chats.items() if k != "account_select"}
+    new_chats["acc_ids"] = list(ids)
+    return {**spec, "targets": {**spec["targets"], "chats": new_chats}}
+
+
 async def launch_campaign(pool, owner_id: int, spec: dict) -> dict:
     """Запустить единую кампанию: создать группу и веером поставить дочерние операции.
 
@@ -366,6 +396,7 @@ async def launch_campaign(pool, owner_id: int, spec: dict) -> dict:
     остальные ресурсы запускаются, причина копится в errors (как в батч-импорте).
     Бросает CampaignSpecError только на негодном спеке (до создания группы).
     """
+    spec = await resolve_account_selects(pool, owner_id, spec)
     ops = plan_campaign(spec)  # валидация до любых записей
     from services import operation_bus as obus
 

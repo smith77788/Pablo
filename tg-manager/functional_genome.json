@@ -5946,6 +5946,13 @@
    "control": "select",
    "depth": 0
   },
+  "control:mpEco": {
+   "kind": "control",
+   "where": "js:mpEcoInit",
+   "control": "select",
+   "title": "Экосистема",
+   "depth": 1
+  },
   "control:mpEdCat": {
    "kind": "control",
    "where": "js:_mpStockPage",

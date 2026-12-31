@@ -1999,6 +1999,7 @@ POST /api/miniapp/spintax/generate
 POST /api/miniapp/stars/experiment
 POST /api/miniapp/stars/experiment/{exp_id}/evaluate
 POST /api/miniapp/strike/launch
+POST /api/miniapp/targets/resolve
 POST /api/miniapp/template
 POST /api/miniapp/transport/ipv6
 POST /api/miniapp/uch/ai
