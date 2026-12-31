@@ -1117,6 +1117,39 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
         return _json_resp({"ok": True, "items": items, "total": total})
 
+    async def channels_scheduled_problems(request: web.Request) -> web.Response:
+        """Посты, которые НЕ встали в отложенные: отказы и зависшие слоты.
+
+        Экран отложенных показывал только будущее, поэтому непоставленные
+        посты были не видны совсем. ?channel_id= — один канал, ?days= — окно.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ch_raw = request.query.get("channel_id") or ""
+        if ch_raw and not ch_raw.lstrip("-").isdigit():
+            return _err("Неверный идентификатор канала", 400)
+        try:
+            days = int(request.query.get("days") or 7)
+        except (TypeError, ValueError):
+            return _err("Неверное число дней", 400)
+        if not 1 <= days <= 365:
+            return _err("Окно — от 1 до 365 дней", 400)
+        limit = _list_limit(request, 20, 200)
+        offset = _list_offset(request)
+        from services import scheduled_fill
+        try:
+            data = await scheduled_fill.list_problems(
+                pool, uid, int(ch_raw) if ch_raw else None,
+                days=days, limit=limit, offset=offset)
+        except Exception as exc:
+            log.exception("channels_scheduled_problems uid=%d", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посмотреть непоставленные посты.")
+        return _json_resp({"ok": True, **data,
+                           **_page_meta(offset, limit,
+                                        len(data["items"]), data["total"])})
+
     async def channel_description_plan_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1983,6 +2016,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/channels/autoposts", channel_autoposts)
     app.router.add_post("/api/miniapp/channels/scheduled_fill", channels_scheduled_fill)
     app.router.add_get("/api/miniapp/channels/scheduled_posts", channels_scheduled_posts)
+    app.router.add_get("/api/miniapp/channels/scheduled_problems", channels_scheduled_problems)
     app.router.add_get("/api/miniapp/channels/removed", channels_removed)
     app.router.add_post("/api/miniapp/channel/{ch_id}/restore", channel_restore)
     app.router.add_post("/api/miniapp/channel/{ch_id}/replace", channel_replace)

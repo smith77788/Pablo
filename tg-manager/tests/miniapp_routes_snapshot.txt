@@ -254,6 +254,7 @@ GET /api/miniapp/channels/autoposts
 GET /api/miniapp/channels/export
 GET /api/miniapp/channels/removed
 GET /api/miniapp/channels/scheduled_posts
+GET /api/miniapp/channels/scheduled_problems
 GET /api/miniapp/channels/welcome
 GET /api/miniapp/chatlist_folders
 GET /api/miniapp/chatwarmup/accounts
@@ -919,6 +920,7 @@ HEAD /api/miniapp/channels/autoposts
 HEAD /api/miniapp/channels/export
 HEAD /api/miniapp/channels/removed
 HEAD /api/miniapp/channels/scheduled_posts
+HEAD /api/miniapp/channels/scheduled_problems
 HEAD /api/miniapp/channels/welcome
 HEAD /api/miniapp/chatlist_folders
 HEAD /api/miniapp/chatwarmup/accounts

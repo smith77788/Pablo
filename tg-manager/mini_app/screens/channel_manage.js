@@ -329,10 +329,77 @@ function openChScheduled(ids) {
     <div id="csTotal" style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px"></div>
     <div id="cschErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
     <button class="btn btn-p" id="csBtn" onclick="submitChScheduled()" style="width:100%;margin-top:8px">🗓 Поставить в отложенные</button>
-    <div id="csUpcoming" style="margin-top:12px"></div>`);
+    <div id="csUpcoming" style="margin-top:12px"></div>
+    <div id="csProblems" style="margin-top:4px"></div>`);
   showModal('mo-ch-sched');
   _csTotal();
   loadChScheduled(ids.length === 1 ? ids[0] : null, 'csUpcoming');
+  loadChSchedProblems(ids.length === 1 ? ids[0] : null, 7);
+}
+
+// Что НЕ встало в отложенные: отказы Telegram и зависшие слоты. Раньше экран
+// показывал только будущие посты, и непоставленные были не видны совсем —
+// тишина читалась как успех (GET /api/miniapp/channels/scheduled_problems).
+function csProbDays(days) { loadChSchedProblems(window._CSP_CH, parseInt(days, 10)); }
+
+async function loadChSchedProblems(chId, days) {
+  const box = document.getElementById('csProblems'); if (!box) return;
+  window._CSP_CH = chId;
+  days = Number.isSafeInteger(days) && days > 0 && days <= 365 ? days : 7;
+  box.innerHTML = _spinnerHtml;
+  let d;
+  try {
+    d = await api('/api/miniapp/channels/scheduled_problems?days=' + days
+      + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    if (d?.ok !== true || !Array.isArray(d.items) || !Number.isSafeInteger(d.total))
+      throw new Error('Непоставленные посты не загрузились');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Непоставленные посты не загрузились'),
+      retryCall('loadChSchedProblems', chId, days));
+    return;
+  }
+  window._CSP = {rows: d.items, total: d.total, days: d.days, note: d.note,
+                 failed: d.failed, stuck: d.stuck, stuck_after_min: d.stuck_after_min};
+  _csProbPaint();
+}
+
+async function csProbMore() {
+  const st = window._CSP, box = document.getElementById('csProblems');
+  if (!st || !box) return;
+  const chId = window._CSP_CH;
+  const d = await api('/api/miniapp/channels/scheduled_problems?days=' + st.days
+    + '&offset=' + st.rows.length + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''))
+    .catch(e => { toast('Не дочитал список: ' + errRu(e, 'ошибка')); throw e; });
+  if (d?.ok !== true || !Array.isArray(d.items)) { toast('Не дочитал список'); return; }
+  st.rows = st.rows.concat(d.items);
+  st.total = Number.isSafeInteger(d.total) ? d.total : st.total;
+  _csProbPaint();
+}
+
+function _csProbPaint() {
+  const st = window._CSP, box = document.getElementById('csProblems');
+  if (!st || !box) return;
+  const head = '<div class="sec">⚠️ Что не встало в отложенные</div>'
+    + UI.segmented([{value: '7', label: '7 дней'}, {value: '30', label: '30 дней'},
+                    {value: '90', label: '90 дней'}], String(st.days || 7), 'csProbDays');
+  if (!st.total) {
+    box.innerHTML = head + '<div class="lst-more-note">За ' + num(st.days)
+      + ' дн. непоставленных постов нет. Это не «всё вышло»: вышедшие посты Telegram '
+      + 'выпускает сам, здесь только отказы и зависшие слоты.</div>';
+    return;
+  }
+  const h = head
+    + '<div style="padding:2px 14px 6px;font-size:var(--fs-sm);color:var(--hint)">Отказов: '
+    + num(st.failed) + ' · зависших слотов: ' + num(st.stuck) + ' (дольше '
+    + num(st.stuck_after_min) + ' мин. без отправки)</div>'
+    + '<div class="lst">' + st.rows.map(r => `<div class="li">
+      <div class="ava ava-red">${r.status === 'failed' ? '✖' : '⏳'}</div>
+      <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
+      <div class="li-sub">${esc(r.title || '')} · ${esc(_cmWhen(r.slot_at))}</div>
+      <div class="li-sub">${esc(r.words || '')}</div></div></div>`).join('') + '</div>'
+    + UI.more({shown: st.rows.length, total: st.total, fn: 'csProbMore'})
+    + '<div class="lst-more-note">' + esc(st.note || '') + '</div>';
+  box.innerHTML = h;
 }
 
 function _csNum(id, d) { const v = parseInt((document.getElementById(id) || {}).value || '', 10); return Number.isFinite(v) ? v : d; }
