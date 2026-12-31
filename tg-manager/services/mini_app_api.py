@@ -6538,15 +6538,25 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid, pid, err = await _own_persona_id(request)
         if err is not None:
             return err
-        own = await pool.fetchval(
-            "SELECT 1 FROM persona_profiles WHERE id=$1 AND owner_id=$2", pid, uid)
-        if not own:
+        enabled = await pool.fetchval(
+            "SELECT memory_enabled FROM persona_profiles WHERE id=$1 AND owner_id=$2", pid, uid)
+        if enabled is None:
             return _err("Не найдено", 404)
+        if enabled is not True:
+            return _err("Память персоны отключена", 409)
         from services import persona_voice as _pv
-        facts = await _pv.consolidate(pool, pid, owner_id=uid)
-        return _json_resp({"ok": True, "self_facts": facts or "",
-                           "note": "" if facts else
-                           "Пока нечего сжимать: персона ещё не рассказывала о себе"})
+        result = await _pv.consolidate_detailed(pool, pid, owner_id=uid)
+        if result.state == "unavailable":
+            return _json_resp({"ok": False, "privacy_blocked": True,
+                               "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
+        if result.state == "not_found":
+            return _err("Не найдено", 404)
+        if result.state == "failed":
+            return _err("Пересборка памяти не подтверждена — попробуйте позже", 422)
+        return _json_resp({"ok": True, "self_facts": result.facts,
+                           "note": ("Пока нечего сжимать: персона ещё не рассказывала о себе"
+                                    if result.state == "no_material" else
+                                    "Новых фактов нет; прежние сохранены" if result.state == "no_facts" else "")})
 
     async def persona_apply_profile(request: web.Request) -> web.Response:
         """Оформить аккаунт персоны под неё: имя и описание из персоны.
