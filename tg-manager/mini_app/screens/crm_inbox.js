@@ -390,8 +390,7 @@ async function openInboxThread(i) {
       // Срок ложится в карточку клиента, и напоминание присылает тот же цикл,
       // что и по сделкам (services/crm_reminders).
       out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" '
-        + 'onclick="inboxRemindLater(\'' + esc(cid) + '\', ' + JSON.stringify(nm)
-        + ')">⏰ Вернуться позже</button>';
+        + 'onclick="inboxRemindLater(\'' + esc(cid) + '\')">⏰ Вернуться позже</button>';
     } else {
       // Без карточки разговор был тупиком: ни воронки, ни обещаний, ни
       // напоминаний — всё это ключуется по контакту. Заводим отсюда.
@@ -1022,8 +1021,11 @@ function _ibLaterAt(kind, now) {
 // разговор терялся: вернуться к нему было нечем, кроме памяти. Срок ложится в
 // карточку клиента уже существующей дверью, и напоминание присылает тот же
 // цикл, что и по сделкам (services/crm_reminders).
-async function inboxRemindLater(cid, nm) {
+async function inboxRemindLater(cid) {
   if (!cid) return;
+  // Имя берём у открытого разговора, а не из атрибута кнопки: апостроф в
+  // имени порвал бы разметку (tests/test_ui_no_json_in_onclick.py).
+  const t = _ibPeer, nm = t ? (t.name || (t.username ? '@' + t.username : '')) : '';
   const pick = await askChoice('Когда вернуться к разговору?', _ibLaterOptions());
   if (!pick) return;
   const at = _ibLaterAt(pick);

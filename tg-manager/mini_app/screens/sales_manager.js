@@ -1465,8 +1465,10 @@ function _spOrdQuery() {
 // показываются ДО отправки, а не после.
 // Переписка живёт в своём модуле, и он грузится позже этого: честнее сказать
 // «ещё не загрузилось», чем молча ничего не сделать по тапу.
-function spOrdChat(chatId, name) {
-  const id = Number(chatId || 0);
+function spOrdChat(orderId) {
+  // Имя — из загруженного заказа, не из атрибута кнопки.
+  const o = (SP_ORD_ROWS || []).find(x => Number(x.id) === Number(orderId));
+  const id = Number(o?.customer_chat_id || 0), name = String(o?.customer_name || '');
   if (!id) return;
   if (typeof openInboxWith !== 'function') {
     toast('⚠️ Переписки ещё не загрузились — попробуйте ещё раз');
@@ -1908,8 +1910,7 @@ async function spOrders(pid, keep) {
         // переписки в заказы) уже есть, а назад пути не было: оператор видел
         // «#412 · Пётр», и чтобы ответить, искал Петра в очереди глазами.
         (Number(o.customer_chat_id || 0)
-          ? '<button class="ui-btn" onclick="spOrdChat(' + Number(o.customer_chat_id)
-            + ',' + JSON.stringify(String(o.customer_name || '')) + ')">💬 Переписка</button>'
+          ? '<button class="ui-btn" onclick="spOrdChat(' + Number(o.id) + ')">💬 Переписка</button>'
           : '') +
         // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
         '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
