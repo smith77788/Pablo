@@ -400,7 +400,15 @@ function modTab(mod, key) {
     STACK.pop();
     document.getElementById(top)?.classList.remove('show');
   }
-  t.open();
+  // Вкладка может называть свою открывашку именем: функции модулей экранов
+  // на старте ещё нет, и реестр в index.html не вправе на неё ссылаться.
+  if (typeof t.open === 'string') {
+    const fn = window[t.open];
+    if (typeof fn !== 'function') { toast('Экран ещё не загрузился — повторите'); return; }
+    fn();
+  } else {
+    t.open();
+  }
   _markModTab(mod, key);
 }
 
@@ -416,7 +424,7 @@ async function openFactoryStudio(initial) {
   const current = () => screen === STACK.at(-1) && tab === CUR;
   if (document.querySelector('[data-factory-studio]')) return;
   try {
-    const {presentFactoryStudio} = await import('/miniapp/factory_studio.js');
+    const {presentFactoryStudio} = await import('../factory_studio.js');
     if (!current() || document.querySelector('[data-factory-studio]')) return;
     presentFactoryStudio({initial, trigger, close: id => closeModal(id),
       ordinary: {
@@ -1585,7 +1593,7 @@ function toggleFunnel(id,el) {
 function _loadChannelFactoryDraft() {
   if (window._cfDraft) return window._cfDraft;
   if (!_cfDraftLoad) {
-    const path='/miniapp/channel_factory_draft.js';
+    const path='../channel_factory_draft.js';
     // A failed module fetch can stay cached for its URL. Retrying is explicit.
     _cfDraftLoad=import(_cfDraftRetry ? path+'?retry='+_cfDraftRetry : path).then(
       module=>window._cfDraft=module, error=>{++_cfDraftRetry;throw error;}

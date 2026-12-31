@@ -1919,7 +1919,7 @@ async function swarmRole(botId, cluster) {
 }
 
 async function swarmWeights() {
-  try { (await import('/miniapp/network_routing.js')).openRoutingWeights(); }
+  try { (await import('../network_routing.js')).openRoutingWeights(); }
   catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
 }
 

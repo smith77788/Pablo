@@ -12515,7 +12515,11 @@ const SCREEN_MODULES = {
       {key:'bots',     label:'🤖 Позиции ботов',   sid:'s-ranking', open: () => openRanking()},
       {key:'channels', label:'📡 Позиции каналов', sid:'s-chranks', open: () => openChannelRanks()},
       {key:'serp',     label:'🌐 Выдача',          sid:'s-gsearch', open: () => openGlobalSearch()},
-      {key:'seo',      label:'✨ SEO',             sid:'s-seo',     open: () => openSeo()},
+      // openSeo живёт в screens/app_bot_tools.js, а этот реестр строится при
+      // загрузке главного скрипта: имя функции здесь ИМЕНЕМ, иначе реестр
+      // ссылается на то, чего на старте ещё нет
+      // (tests/test_miniapp_app_modules_load_order).
+      {key:'seo',      label:'✨ SEO',             sid:'s-seo',     open: 'openSeo'},
       {key:'top',      label:'🚀 Вывод в топ',     sid:'s-promo',   open: () => openPromo()},
     ],
   },
@@ -14318,7 +14322,7 @@ async function loadOps() {
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
-    import('/miniapp/queue_notifications_view.js').then(m => {
+    import(new URL('queue_notifications_view.js', document.baseURI)).then(m => {
       if (revision === OPS_LOAD_REVISION) m.renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:c?'Всего':'Показано'}, txt, num), m.renderWarmupSummary(revision);
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
@@ -14698,7 +14702,7 @@ function _opGeoCountersMount(id,run) {
     if (!details.open || !current()) return;
     details.removeEventListener('toggle',mount);
     try {
-      const {mountGeoPlanCounters} = await import('/miniapp/geo_plan_counters_view.js');
+      const {mountGeoPlanCounters} = await import(new URL('geo_plan_counters_view.js', document.baseURI));
       if (!current()) return;
       mountGeoPlanCounters(details,host,{current,read:async()=>{
         const r = await fetchT('/api/miniapp/operation/'+id+'/geo_counters',{
@@ -14939,7 +14943,7 @@ async function openOpDetail(opId) {
       const scoped = Boolean(OPLOG_Q || OPLOG_ACC);
       const reviewRev = OPLOG_REV, token = TK, panel = document.getElementById('opdetJournal');
       try {
-        const {renderOperationReview} = await import('/miniapp/operation_review.js');
+        const {renderOperationReview} = await import(new URL('operation_review.js', document.baseURI));
         if (!_opJournalRetained(run, panel) || token !== TK || reviewRev !== OPLOG_REV) return;
         renderOperationReview(document.getElementById('opdetReview'), {
           packet, error, scoped, terminalIssue: ['failed','partial'].includes(o.status),
@@ -18733,7 +18737,7 @@ async function loadCfRecent(keep) {
 }
 
 function loadFactoryLaunchGuard(){
-  return import('/miniapp/factory_confirm.js').then(m=>window._factoryGuard=m);
+  return import(new URL('factory_confirm.js', document.baseURI)).then(m=>window._factoryGuard=m);
 }
 function guardFactoryWrite(root,spec){
   if(window._factoryGuard) return window._factoryGuard.confirmFactoryWrite(root,message=>askConfirm(message),spec);

@@ -522,7 +522,7 @@ function renderBots() {
     return;
   }
   bindCatalogResourceActions(wrap, 'bot', () => BOTS);
-  import('/miniapp/bot_cards.js').then(m => {
+  import('../bot_cards.js').then(m => {
     if (_botListSession() !== scope || wrap.cardRevision !== revision) return;
     m.renderCompactBotCards(wrap, _list, {
       gradients: BOT_GRADS, selected: BOT_SEL, checked: BOT_CHECK,

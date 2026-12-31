@@ -117,7 +117,7 @@ function _resetOpsTiming() {
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = '';
-  import('/miniapp/operation_health_view.js').then(m => m.mount(section, '/api/miniapp/operations/health')).catch(() => {});
+  import('../operation_health_view.js').then(m => m.mount(section, '/api/miniapp/operations/health')).catch(() => {});
 }
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 // Обработчики висят на разметке (onchange/onclick), а не вешаются при старте:
@@ -148,7 +148,7 @@ async function _readOpsTiming(target) {
   button.disabled = true;
   message.textContent = 'Считаем время по журналу…';
   try {
-    const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
+    const { renderOwnerOperationTiming } = await import('../operation_timing_view.js');
     if (!current()) return;
     const params = target ? {start:target.start,end:target.end} : {days:String(days)};
     const r = await fetchT('/api/miniapp/operation_timing?' +
@@ -411,7 +411,7 @@ async function openOpLogRow(i) {
   const l = OPLOG_ROWS[i], run = OPDET_RUN;
   if (!l) return;
   try {
-    const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
+    const {showOperationLogRow} = await import('../operation_log_row.js');
     if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
   } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
 }

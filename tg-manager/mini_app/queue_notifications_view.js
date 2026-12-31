@@ -14,7 +14,7 @@ function notificationDoor(link) {
 function compactQueueStyles() {
   if (document.getElementById('compactQueueStyles')) return;
   const link = document.createElement('link');
-  Object.assign(link, {id:'compactQueueStyles', rel:'stylesheet', href:'/miniapp/compact_queue_views.css'});
+  Object.assign(link, {id:'compactQueueStyles', rel:'stylesheet', href:new URL('compact_queue_views.css', import.meta.url).href});
   document.head.append(link);
 }
 

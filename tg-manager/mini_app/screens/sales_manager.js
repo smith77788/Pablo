@@ -2233,7 +2233,7 @@ async function spCopy(step) {
 // ── Сеть магазинов по городам ────────────────────────────────────────────────────
 // ES-модуль mini_app/shop_network.js грузится по нажатию «🌐 Сеть магазинов».
 async function spNetwork(p) {
-  try { (await import('/miniapp/shop_network.js')).openNetwork(p && p.id ? p : null); }
+  try { (await import('../shop_network.js')).openNetwork(p && p.id ? p : null); }
   catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть экран')); }
 }
 
@@ -2245,14 +2245,14 @@ async function spHome(arg) {
     const to = arg.slice(3);
     if (to === 'inbox') return openInbox(true);
     // Диалоги, переданные человеку: взять, вернуть боту, ответить — ES-модуль sales_desk.js.
-    if (to === 'desk') return import('/miniapp/sales_desk.js').then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
+    if (to === 'desk') return import('../sales_desk.js').then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
     if (to === 'journal') return spAiJournal();
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
     if (to === 'market') return spMarket();
     if (to === 'network') return spNetwork();
-    if (to === 'infragram') return import('/miniapp/sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
+    if (to === 'infragram') return import('../sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
     if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);

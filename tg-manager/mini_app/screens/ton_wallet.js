@@ -61,7 +61,7 @@ function createTonWalletCore() {
     sdkPromise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       const timer = setTimeout(() => { script.remove(); reject(new Error('sdk')); }, 20000);
-      script.src = '/miniapp/vendor/tonconnect-ui-6.2.0.min.js';
+      script.src = new URL('vendor/tonconnect-ui-6.2.0.min.js', document.baseURI).href;
       script.onload = () => { clearTimeout(timer); window.TON_CONNECT_UI?.TonConnectUI ? resolve() : reject(new Error('sdk')); };
       script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('sdk')); };
       document.head.appendChild(script);
@@ -92,7 +92,7 @@ function createTonWalletCore() {
       if (!connector) {
         const provider = new window.TON_CONNECT_UI.TonConnect({
           manifestUrl: location.origin + '/tonconnect-manifest.json',
-          walletsListSource: location.origin + '/miniapp/vendor/ton-wallets/wallets-v2.json',
+          walletsListSource: new URL('vendor/ton-wallets/wallets-v2.json', document.baseURI).href,
           analytics: {mode:'off'}
         });
         connector = new window.TON_CONNECT_UI.TonConnectUI({connector:provider, language:'ru'});

@@ -545,7 +545,7 @@ function _fillTzSelect(cur) {
 
 async function exportMyData() {
   try {
-    const {downloadOwnerArchive} = await import('/miniapp/owner_archive.js');
+    const {downloadOwnerArchive} = await import('../owner_archive.js');
     if (STACK.at(-1) === 's-settings') downloadOwnerArchive('/api/miniapp/my_data/export');
   } catch (_) { toast('Не загрузилась выгрузка. Повторите.'); }
 }
