@@ -30,11 +30,20 @@ def setup_routes(app: web.Application, pool) -> None:
         rules = await _wr.load(pool, uid)
         checks = [await _wr.check(pool, uid, r) for r in rules]
         members = await _wr.members_of(pool, uid)
+        # Порядок правил — это приоритет: заказ забирает ПЕРВОЕ подошедшее
+        # (`route_order`). Поэтому экран обязан сказать и про порядок, и про
+        # правило, которое уже перекрыто вышестоящим и не сработает ни разу.
+        covered = _wr.shadows(rules)
         return {
             "rules": [{
                 "index": i,
                 "line": _wr.rule_line(r, c),
                 "to": int(r.get("user_id") or 0),
+                "can_up": i > 0,
+                "can_down": i < len(rules) - 1,
+                "shadowed_by": covered[i],
+                "shadow_words": (_wr.shadow_words(covered[i])
+                                 if covered[i] is not None else ""),
                 # «Поймало бы N из M прошлых заказов» — то же мерило, которым
                 # правило проверяется при добавлении: без него правило
                 # выглядит работающим, пока не придёт первый заказ.
@@ -42,6 +51,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "orders": int(c.get("total") or 0),
             } for i, (r, c) in enumerate(zip(rules, checks))],
             "max_rules": int(_wr.MAX_RULES),
+            "order_note": ("Заказ забирает первое подошедшее правило — "
+                           "порядок это приоритет."),
             "team": [{"user_id": int(m["user_id"]), "name": m.get("name") or ""}
                      for m in members],
         }
@@ -105,6 +116,33 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Правило не найдено", 404)
         return _json_resp({"ok": True, **await _state(uid)})
 
+    async def rules_move(request: web.Request) -> web.Response:
+        """Переставить правило на одно место вверх или вниз.
+
+        Обратимо тем же вызовом в другую сторону, поэтому подтверждения не
+        просим. Край списка — не ошибка: отвечаем 409 со словом «уже первое».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            index = int(request.match_info["index"])
+        except (KeyError, ValueError):
+            return _err("Неверный номер правила", 400)
+        up = str((await _body(request)).get("dir") or "up").lower() != "down"
+        try:
+            place = await _wr.move(pool, uid, index, up=up)
+        except Exception as exc:
+            log.exception("word rules move owner=%s index=%s", uid, index)
+            return _owner_reason.response(exc, fallback="Правило не переставилось.")
+        if place is None:
+            rules = await _wr.load(pool, uid)
+            if index < 0 or index >= len(rules):
+                return _err("Правило не найдено", 404)
+            return _err("Правило уже первое" if up else "Правило уже последнее", 409)
+        return _json_resp({"ok": True, "index": place, **await _state(uid)})
+
     app.router.add_get("/api/miniapp/word_rules", rules_get)
+    app.router.add_post("/api/miniapp/word_rules/{index}/move", rules_move)
     app.router.add_post("/api/miniapp/word_rules", rules_add)
     app.router.add_delete("/api/miniapp/word_rules/{index}", rules_delete)

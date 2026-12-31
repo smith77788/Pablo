@@ -257,10 +257,15 @@ def screen_text(rules: list[dict], checks: Optional[list[dict]] = None,
            "Каждое правило я проверяю на ваших прошлых заказах и показываю, "
            "сколько оно поймало бы.\n"]
     if rules:
-        out.append("<b>Ваши правила:</b>")
+        out.append("<b>Ваши правила</b> (заказ забирает первое подошедшее — "
+                   "порядок это приоритет):")
+        covered = shadows(rules)
         for i, rule in enumerate(rules):
-            out.append(rule_line(rule, (checks or [None] * len(rules))[i]
-                                 if checks and i < len(checks) else None))
+            out.append(f"{i + 1}. " + rule_line(
+                rule, (checks or [None] * len(rules))[i]
+                if checks and i < len(checks) else None))
+            if covered[i] is not None:
+                out.append("   ⚠️ " + escape(shadow_words(covered[i])))
     else:
         out.append("Правил пока нет.")
     for line in (skipped or []):
@@ -296,6 +301,87 @@ async def remove(pool, owner_id: int, index: int) -> Optional[dict]:
     gone = rules.pop(index)
     await save(pool, owner_id, rules)
     return gone
+
+
+# ── Порядок правил = приоритет ───────────────────────────────────────────────
+# `route_order` отдаёт заказ ПЕРВОМУ подошедшему правилу. Значит порядок — это
+# приоритет, и это меняет исход: широкое правило, записанное первым, забирает
+# себе всё, что должно было достаться следующим, более узким. Владелец этого
+# не видел и переставить правила не мог: только стереть все и набрать заново в
+# нужном порядке. Отсюда две вещи ниже — перестановка и честное слово о том,
+# какое правило уже перекрыто вышестоящим.
+
+
+def _amount_of(rule: dict) -> Optional[int]:
+    value = rule.get("min_cents")
+    return int(value) if value else None
+
+
+def covers(earlier: dict, later: dict) -> bool:
+    """Поймает ли `earlier` ВСЁ, что поймало бы `later`?
+
+    Утверждаем только доказуемое. «Крупные» — порог по данным владельца, он
+    плывёт, поэтому «крупные» и «от 5000» между собой НЕ сравниваем: сказать
+    «перекрыто», не зная порога, значило бы соврать.
+    """
+    if not (earlier.get("city") or earlier.get("big") or _amount_of(earlier)):
+        return False          # правило без условий не ловит ничего
+    city_a, city_b = str(earlier.get("city") or ""), str(later.get("city") or "")
+    if city_a and city_a[:4] != city_b[:4]:
+        return False          # другой город — пересечения может не быть вовсе
+    amount_a, amount_b = _amount_of(earlier), _amount_of(later)
+    big_a, big_b = bool(earlier.get("big")), bool(later.get("big"))
+    if amount_a is not None and amount_b is not None:
+        return amount_a <= amount_b
+    if amount_a is not None or big_a:
+        # У «earlier» порог есть, у «later» по сумме условия нет (или оно
+        # другого рода) — значит «later» ловит и то, что ниже порога.
+        return big_a and big_b
+    return True               # у earlier порога нет вовсе: он шире по сумме
+
+
+def shadows(rules: list[dict]) -> list[Optional[int]]:
+    """Для каждого правила — номер ВЫШЕСТОЯЩЕГО, которое его перекрывает.
+
+    None, когда правило работает само по себе. Перекрытие своим же получателем
+    не беда (заказ всё равно уйдёт тому же человеку) и находкой не считается.
+    """
+    out: list[Optional[int]] = []
+    for i, rule in enumerate(rules):
+        hit: Optional[int] = None
+        for j in range(i):
+            earlier = rules[j]
+            if int(earlier.get("user_id") or 0) == int(rule.get("user_id") or 0):
+                continue
+            if covers(earlier, rule):
+                hit = j
+                break
+        out.append(hit)
+    return out
+
+
+def shadow_words(place: int) -> str:
+    """Почему правило молчит — словами владельца, а не термином."""
+    return (f"Правило №{int(place) + 1} выше забирает такие заказы себе — "
+            f"это правило не сработает ни разу. Поднимите его выше или "
+            f"сузьте условие.")
+
+
+async def move(pool, owner_id: int, index: int, *, up: bool) -> Optional[int]:
+    """Переставить правило на одно место. Возвращает новое место или None.
+
+    None — когда номера нет или двигать некуда: край списка это не ошибка, а
+    «уже первое».
+    """
+    rules = await load(pool, owner_id)
+    if not isinstance(index, int) or index < 0 or index >= len(rules):
+        return None
+    target = index - 1 if up else index + 1
+    if target < 0 or target >= len(rules):
+        return None
+    rules[index], rules[target] = rules[target], rules[index]
+    await save(pool, owner_id, rules)
+    return target
 
 
 async def forget(pool, owner_id: int) -> int:

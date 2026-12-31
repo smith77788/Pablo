@@ -2918,12 +2918,31 @@ function spRulesHtml(data) {
       + 'Правил нет. Напишите фразой, кому передавать заказы: '
       + '«заказы из Киева — Оле, крупные — мне».</div></div></div>';
   } else {
-    h += rows.map(r =>
-      '<div class="row"><div class="row-ico">📜</div><div class="row-body">'
+    // Порядок = приоритет: заказ забирает ПЕРВОЕ подошедшее правило
+    // (services/word_rules.route_order). Сказать это надо до списка, иначе
+    // список читается как набор равных правил, и владелец не понимает,
+    // почему узкое правило молчит.
+    h += '<div class="row"><div class="row-body"><div class="row-val" '
+      + 'style="white-space:normal">' + esc(data.order_note
+        || 'Заказ забирает первое подошедшее правило — порядок это приоритет.')
+      + '</div></div></div>';
+    h += rows.map((r, place) =>
+      '<div class="row"><div class="row-ico">' + (place + 1) + '</div><div class="row-body">'
       + '<div class="row-val" style="white-space:normal">' + r.line + '</div>'
       + '<div class="row-val">на прошлых заказах поймало бы ' + num(r.hits)
       + ' из ' + num(r.orders) + '</div>'
-      + '<div>' + UI.button('Убрать', 'spRuleDel', r.index) + '</div>'
+      // Перекрытое правило не сработает НИ РАЗУ. Молчать об этом нельзя:
+      // владелец считает, что заказы из Киева уходят Оле, а их давно
+      // забирает вышестоящее правило.
+      + (r.shadowed_by !== null && r.shadowed_by !== undefined
+          ? '<div class="row-val" style="white-space:normal;color:var(--danger)">⚠️ '
+            + esc(r.shadow_words || '') + '</div>'
+          : '')
+      + '<div>'
+      + (r.can_up ? UI.button('↑ Выше', 'spRuleMove', r.index, 'up') : '')
+      + (r.can_down ? UI.button('↓ Ниже', 'spRuleMove', r.index, 'down') : '')
+      + UI.button('Убрать', 'spRuleDel', r.index)
+      + '</div>'
       + '</div></div>').join('');
   }
   if (rows.length < data.max_rules) {
@@ -2944,6 +2963,17 @@ async function spRuleAdd() {
     else toast('✅ Сохранено правил: ' + r.saved
                + ((r.skipped || []).length ? ' · не разобрано: ' + r.skipped.join('; ') : ''));
   } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не сохранилось')); }
+  spHome();
+}
+// Перестановка обратима тем же нажатием в другую сторону, поэтому без
+// подтверждения. Край списка сервер называет словом «уже первое» — это не
+// поломка, и красным его не показываем.
+async function spRuleMove(index, dir) {
+  try {
+    await api('/api/miniapp/word_rules/' + Number(index) + '/move',
+              {method: 'POST', body: JSON.stringify({dir: dir === 'down' ? 'down' : 'up'})});
+    toast(dir === 'down' ? '↓ Правило ниже' : '↑ Правило выше');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не переставилось')); }
   spHome();
 }
 async function spRuleDel(index) {
