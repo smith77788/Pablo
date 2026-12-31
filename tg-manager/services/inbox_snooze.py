@@ -90,6 +90,18 @@ def hide_snoozed(threads: list[dict], snoozed: dict, now: datetime | None = None
     return out
 
 
+def only_snoozed(threads: list[dict], snoozed: dict, now: datetime | None = None) -> list[dict]:
+    """Только отложенные с НЕ прошедшим сроком. ЧИСТАЯ.
+
+    Обратная сторона `hide_snoozed`: без неё отложенный разговор можно было
+    найти только пролистав весь ящик, то есть «отложил» значило «потерял из
+    виду».
+    """
+    base = now or datetime.now(timezone.utc)
+    hidden = {t.get("peer_user_id") for t in hide_snoozed(threads, snoozed, base)}
+    return [t for t in threads if t.get("peer_user_id") not in hidden]
+
+
 async def set_snooze(pool, owner_id: int, peer_user_id: int, until_at: datetime,
                      note: str = "") -> datetime:
     """Отложить разговор до срока. Повтор сдвигает срок, а не плодит строки."""

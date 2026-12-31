@@ -114,6 +114,16 @@ function openInboxWaiting() { return openInbox(true); }
 var _ibOverdayOnly = false;
 function inboxOverday(on) { _ibOverdayOnly = !!on; return openInbox(true); }
 
+// Срез отложенных. Без него отложенный разговор находился только
+// пролистыванием всего ящика: «отложил» значило «потерял из виду». Отбирает
+// СЕРВЕР по всему ящику, а не экран по загруженной сотне.
+var _ibSnoozedOnly = false;
+function inboxSnoozed(on) {
+  _ibSnoozedOnly = !!on;
+  if (_ibSnoozedOnly) { _ibOverdayOnly = false; _ibIntent = ''; }
+  return openInbox(_ibSnoozedOnly ? false : undefined);
+}
+
 async function openInbox(waiting) {
   _ibTpl = null;   // шаблоны могли поменять на своём экране
   const epoch = ++_ibListEpoch;
@@ -133,7 +143,11 @@ async function openInbox(waiting) {
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     if (!waitingOnly) _ibOverdayOnly = false;   // вне ждущих срок ожидания не считается
+    // Отложенные спрятаны из ждущих, поэтому срез живёт только на вкладке
+    // «все»: на вкладке ждущих он отобрал бы ноль и выглядел бы сломанным.
+    if (waitingOnly) _ibSnoozedOnly = false;
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
+      + (_ibSnoozedOnly ? '&snoozed=1' : '')
       + (waitingOnly && _ibOverdayOnly ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(_ibQuery)
@@ -171,6 +185,15 @@ async function openInbox(waiting) {
         + '<div class="chip' + (_ibOverdayOnly ? ' on' : '') + '" role="button" tabindex="0" '
         + 'onclick="inboxOverday(' + (_ibOverdayOnly ? 'false' : 'true') + ')">🔥 Дольше суток · '
         + num(d.overday || 0) + '</div></div>';
+    }
+    // Отложенные: чип появляется, только когда они есть (или когда срез уже
+    // включён), — кнопка, отбирающая ноль, выглядит сломанной.
+    if (Number(d.snoozed) > 0 || _ibSnoozedOnly) {
+      out += '<div class="filter-chips" style="margin:0 16px 8px">'
+        + '<div class="chip' + (_ibSnoozedOnly ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'aria-pressed="' + _ibSnoozedOnly + '" onclick="inboxSnoozed('
+        + (_ibSnoozedOnly ? 'false' : 'true') + ')">⏰ Отложенные · '
+        + num(d.snoozed || 0) + '</div></div>';
     }
     // Тип входящего стоял меткой на строке, но отобрать по нему было нечем:
     // владелец с сотней ждущих читал метки глазами. «Покажи тех, кто готов
@@ -225,6 +248,12 @@ async function openInbox(waiting) {
         {label: 'Показать всех ждущих', fn: "inboxIntent('" + _ibIntent + "')"});
       body.innerHTML = out;
       return;
+    }
+    if (!_ibRows.length && _ibSnoozedOnly) {
+      // Срок у всех прошёл — они уже вернулись в ждущие, и это надо сказать.
+      out += empty('⏰', 'Отложенных больше нет',
+        'Срок у всех прошёл — эти разговоры снова ждут ответа',
+        {label: 'Показать ждущих ответа', fn: 'inboxSnoozed(false)'});
     }
     if (!_ibRows.length && _ibOverdayOnly) {
       // Под срезом «пусто» — не «все ответили»: ждущие есть, просто моложе суток.
@@ -803,6 +832,7 @@ async function _ibSearchNow() {
   const epoch = _ibListEpoch, asked = _ibQuery;
   try {
     const d = await api('/api/miniapp/inbox?' + (_ibWaiting ? 'waiting=1' : '')
+      + (_ibSnoozedOnly ? '&snoozed=1' : '')
       + (_ibWaiting && _ibOverdayOnly ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(asked)

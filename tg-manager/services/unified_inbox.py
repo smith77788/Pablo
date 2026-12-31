@@ -453,7 +453,8 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        source: str | None = None,
                        query: str | None = None,
                        intent: str | None = None,
-                       unknown: bool = False) -> dict:
+                       unknown: bool = False,
+                       snoozed_only: bool = False) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -543,7 +544,11 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # временное, и прятать человека совсем нельзя.
     from services import inbox_snooze as _snz
     snoozed = await _snz.active(pool, uid)
-    if only_waiting and snoozed:
+    if snoozed_only:
+        # Срез «отложенные»: без него отложенный разговор находился только
+        # пролистыванием всего ящика, то есть «отложил» значило «потерял».
+        picked = _snz.only_snoozed(picked, snoozed)
+    elif only_waiting and snoozed:
         picked = _snz.hide_snoozed(picked, snoozed)
     # «Дольше суток» — срез внутри ждущих: у отвеченного разговора срок
     # ожидания не считается вовсе, поэтому вне вкладки ждущих отбора нет.
@@ -627,6 +632,9 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         "query": needle,
         "intent": want,
         "unknown": no_card,
+        # Экран должен знать, что сервер отбирал именно отложенных: иначе
+        # чип остался бы нажатым над полным ящиком.
+        "snoozed_only": bool(snoozed_only),
         # Сколько разговоров ещё не стали клиентами — точное число по всему
         # ящику: чип без числа не зовёт нажать, а число по странице врёт.
         "no_card": len(without_card([x for x in all_threads if x["waiting"]]
