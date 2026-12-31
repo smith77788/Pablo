@@ -23,7 +23,11 @@ _OWNER = 701
 
 
 def _stub(monkeypatch, name, **attrs):
-    mod = ModuleType(name)
+    return _register(monkeypatch, ModuleType(name), **attrs)
+
+
+def _register(monkeypatch, mod, **attrs):
+    name = mod.__name__
     mod.__dict__.update(attrs)
     monkeypatch.setitem(sys.modules, name, mod)
     parent, _, child = name.rpartition(".")
@@ -83,7 +87,7 @@ async def crm_client(monkeypatch):
     helpers = dict.fromkeys(("_list_limit", "_safe_count", "_safe_fetch",
                             "_safe_fetchrow", "_safe_fetchval", "alive_accounts",
                             "read_upload", "read_upload_text", "int_field"))
-    _stub(monkeypatch, "services.mini_app_api", **helpers,
+    _register(monkeypatch, ModuleType("services.mini_app_api"), **helpers,
           _err=lambda msg, status=400: web.json_response({"error": msg}, status=status),
           _get_uid=lambda req: _OWNER if req.headers.get("X-Synthetic-Owner") == "yes" else None,
           _json_resp=web.json_response, UploadTooLarge=ValueError,
