@@ -635,6 +635,7 @@ GET /api/miniapp/semantic_memory/{bot_id}
 GET /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 GET /api/miniapp/seo
 GET /api/miniapp/seo/history
+GET /api/miniapp/seo/list
 GET /api/miniapp/settings
 GET /api/miniapp/shield
 GET /api/miniapp/smm/panels
@@ -1288,6 +1289,7 @@ HEAD /api/miniapp/semantic_memory/{bot_id}
 HEAD /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 HEAD /api/miniapp/seo
 HEAD /api/miniapp/seo/history
+HEAD /api/miniapp/seo/list
 HEAD /api/miniapp/settings
 HEAD /api/miniapp/shield
 HEAD /api/miniapp/smm/panels

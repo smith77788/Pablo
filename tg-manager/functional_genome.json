@@ -9790,9 +9790,7 @@
     "s-seo"
    ],
    "api": [
-    "/api/miniapp/seo",
-    "/api/miniapp/seo/apply",
-    "/api/miniapp/seo/apply_bot"
+    "/api/miniapp/seo"
    ]
   },
   "tab:search.serp": {

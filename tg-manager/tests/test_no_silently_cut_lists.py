@@ -94,19 +94,21 @@ def test_seo_otdaet_itogi():
 
 def test_ekran_seo_govorit_chto_pokazano_ne_vse():
     js = (ROOT / "mini_app" / "screens" / "app_bot_tools.js").read_text("utf-8")
-    assert "function seoCutNote(" in js
-    assert "Показаны ' + num(shown) + ' из '" in js
-    # Все три списка проходят через примечание.
-    assert js.count("seoCutNote(") == 4, "примечание должно стоять у всех трёх списков"
+    fn = js.split("function seoRender(")[1].split("\n}")[0]
+    assert "UI.more(" in fn, "подпись и кнопка — через общую дверь UI.more"
+    assert "allLabel: L.all" in fn
+    # Все три списка рисуются этой одной рукой.
+    for kind in ("keywords", "suggestions", "bots"):
+        assert f"seoRender('{kind}')" in js, f"список {kind} мимо общей отрисовки"
 
 
 def test_primechanie_molchit_kogda_pokazano_vse():
-    """Если итог не больше показанного, примечания быть не должно: лишняя
-    строка «показаны 3 из 3» — это шум."""
+    """Пустому списку подпись не нужна: «показано 0» — это шум поверх
+    объяснения, почему пусто."""
     js = (ROOT / "mini_app" / "screens" / "app_bot_tools.js").read_text("utf-8")
-    fn = js.split("function seoCutNote(")[1].split("\n}")[0]
-    assert "n <= shown" in fn and "return ''" in fn
-    assert "!isFinite(n)" in fn, "без итога примечание тоже молчит"
+    fn = " ".join(js.split("function seoRender(")[1].split("\n}")[0].split())
+    assert "(rows.length ? UI.more(" in fn, (
+        "подпись должна стоять за проверкой непустого списка")
 
 
 def test_openseo_pereehal_iz_index_html():
