@@ -128,9 +128,54 @@ function _autopilotRender(d) {
   const shown = order.filter(k => !off.includes(k));
   body.innerHTML = (shown.length ? shown.map(k => parts[k]).join('')
     : '<div style="padding:12px">' + UI.ok('Все блоки скрыты — верните нужные ниже') + '</div>') +
+    '<div id="apAgentDeals"></div>' +
     '<div style="padding:4px 12px 14px;text-align:center"><span class="ui-link" role="button" tabindex="0" onclick="apScreenCfg()">⚙️ Настроить экран</span></div>' +
     '<div id="apScreenCfg" style="display:none"></div>';
+  loadAgentDeals(Number(window._AD_DAYS) || 30);
 }
+
+// ── Витрина для ИИ-помощников: отчёт ───────────────────────────────────────
+// Точка включала посредника и не узнавала о нём ничего: обращения агентов
+// ложились в базу, а экран не показывал ни одного числа — ни сколько агентов
+// приходило, ни сколько сделок сошлось, ни сколько людей дошло до бота.
+// GET /api/miniapp/sales/agent-deals
+async function loadAgentDeals(days) {
+  const box = document.getElementById('apAgentDeals'); if (!box) return;
+  days = Number.isSafeInteger(days) && days > 0 && days <= 365 ? days : 30;
+  window._AD_DAYS = days;
+  box.innerHTML = _spinnerHtml;
+  let d;
+  try {
+    d = await api('/api/miniapp/sales/agent-deals?days=' + days);
+    if (d?.ok !== true || !Number.isSafeInteger(d.asks))
+      throw new Error('Отчёт по сделкам с агентами не загрузился');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Отчёт по сделкам с агентами не загрузился'),
+                            retryCall('loadAgentDeals', days));
+    return;
+  }
+  let h = '<div class="sec">🤖 Сделки с ИИ-помощниками · ' + num(d.days) + ' дн.</div>'
+    + UI.segmented([{value: '7', label: '7 дней'}, {value: '30', label: '30 дней'},
+                    {value: '90', label: '90 дней'}], String(d.days), 'adDays');
+  if (!d.asks) {
+    h += '<div class="lst-more-note">За это окно помощники клиентов не приходили. '
+      + 'Это не «витрина не работает»: пока включён переключатель 🤖, адрес '
+      + 'представителя открыт, а обращений просто не было.</div>';
+    box.innerHTML = h; return;
+  }
+  h += '<div class="lst" style="margin:0 16px 6px"><div class="row"><div class="row-ico" '
+    + 'style="background:var(--bg-blue-16)">🤖</div><div class="row-body">'
+    + '<div class="row-name">' + esc(d.words || '') + '</div>'
+    + (d.by_status || []).map(s => '<div class="row-val">' + esc(s.status_ru)
+        + ' · ' + num(s.count) + '</div>').join('')
+    + (d.confirmed_money || []).map(m => '<div class="row-val">Подтверждено на '
+        + esc(m.sealed) + ' (по прайсу ' + esc(m.list) + ')</div>').join('')
+    + '</div></div></div>';
+  h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+  box.innerHTML = h;
+}
+
+function adDays(days) { loadAgentDeals(parseInt(days, 10)); }
 
 // Порядок блоков: сохранённый владельцем, новые блоки — в конце.
 function _apOrder(keys) {
