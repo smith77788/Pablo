@@ -2134,92 +2134,64 @@ function autoregProFilter(filter, el) {
   autoregProApplyFilter();
 }
 
-// Общий выбор целей в мини-аппе (ТЗ 27.05, разделы 05 и 19).
-//
-// Сервер принимает вместо списка id выбор целей: {channel_select: {ecosystem: N}}
-// или {account_select: {...}} (services/target_sets.py). Здесь — то, что видит
-// человек: список его экосистем и живое число целей, посчитанное тем же
-// решателем, который потом отдаст цели запуску (/api/miniapp/targets/resolve).
-// Разойтись числу в подтверждении и числу в операции негде.
-
-// Без кэша на уровне модуля: в модуле живут только функции (код вне функции
-// исполнился бы при загрузке), а свежий список заодно видит только что
-// созданную экосистему.
-async function targetScopeEcosystems() {
-  const d = await api('/api/miniapp/ecosystems?limit=100');
-  return (d.ecosystems || []).map(e => ({id: Number(e.id), name: e.name || ('Экосистема #' + e.id)}))
-    .filter(e => Number.isSafeInteger(e.id) && e.id > 0);
-}
-
-// Сколько целей возьмёт выбор: {count, sample} или null, если узнать не вышло.
-async function targetScopeCount(select) {
-  try {
-    const d = await api('/api/miniapp/targets/resolve', {method: 'POST', body: JSON.stringify({select})});
-    return {count: Number(d.count || 0), sample: d.sample || []};
-  } catch (e) { return {error: errRu(e, 'Не удалось посчитать цели')}; }
-}
-
-// «Массовая публикация»: вариант «Каналы экосистемы» рядом с «во все» и «вручную».
+// «Каналы экосистемы» в массовой публикации (ТЗ 27.05, раздел 05). Цели решает
+// сервер тем же выбором {kind:'channel', ecosystem:N}, что считает число здесь
+// (services/target_sets.py, /api/miniapp/targets/resolve): числу в подтверждении
+// и числу в операции разойтись негде.
 function mpEcoInit() {
   const sel = document.getElementById('mpScope');
-  if (!sel || document.getElementById('mpEcoOption')) return;
-  const opt = document.createElement('option');
-  opt.value = 'eco'; opt.id = 'mpEcoOption'; opt.textContent = 'Каналы и группы экосистемы';
-  sel.appendChild(opt);
-  const field = document.createElement('div');
-  field.className = 'field'; field.id = 'mpEcoWrap'; field.style.cssText = 'display:none;margin-bottom:12px';
-  field.innerHTML = '<label for="mpEco">Экосистема</label>'
-    + '<select id="mpEco" onchange="mpEcoCount()"></select>'
-    + '<div id="mpEcoNote" class="field-note"></div>';
-  sel.closest('.field').after(field);
+  if (!sel || sel.querySelector('[value=eco]')) return;
+  sel.add(new Option('Каналы и группы экосистемы', 'eco'));
+  sel.closest('.field').insertAdjacentHTML('afterend', '<div class="field" id="mpEcoWrap" style="display:none">'
+    + '<label for="mpEco">Экосистема</label><select id="mpEco" onchange="mpEcoCount()"></select><div id="mpEcoNote" class="field-note"></div></div>');
 }
 
 async function mpEcoToggle(scope) {
-  const wrap = document.getElementById('mpEcoWrap');
+  const wrap = document.getElementById('mpEcoWrap'), box = document.getElementById('mpEco');
   if (!wrap) return;
-  wrap.style.display = scope === 'eco' ? 'block' : 'none';
+  wrap.style.display = scope === 'eco' ? '' : 'none';
   if (scope !== 'eco') return;
-  const box = document.getElementById('mpEco');
-  if (box.options.length) return mpEcoCount();
-  let ecos;
-  try { ecos = await targetScopeEcosystems(); }
-  catch (e) { document.getElementById('mpEcoNote').textContent = errRu(e, 'Экосистемы не загрузились'); return; }
-  if (!ecos.length) {
-    document.getElementById('mpEcoNote').textContent = 'Экосистем пока нет. Создайте её в разделе «Экосистемы».';
-    return;
+  if (!box.options.length) {
+    try {
+      const d = await api('/api/miniapp/ecosystems?limit=100');
+      box.innerHTML = (d.ecosystems || []).map(e => `<option value="${Number(e.id)}">${esc(e.name || 'Экосистема #' + e.id)}</option>`).join('');
+    } catch (e) { mpEcoNote(errRu(e, 'Экосистемы не загрузились')); return; }
+    if (!box.options.length) return mpEcoNote('Экосистем пока нет. Создайте её в разделе «Экосистемы».');
   }
-  box.innerHTML = ecos.map(e => `<option value="${esc(String(e.id))}">${esc(e.name)}</option>`).join('');
   mpEcoCount();
 }
 
-function mpEcoSelect() {
-  const id = Number(document.getElementById('mpEco')?.value || 0);
-  return Number.isSafeInteger(id) && id > 0 ? {kind: 'channel', ecosystem: id} : null;
+function mpEcoNote(t) { const n = document.getElementById('mpEcoNote'); if (n) n.textContent = t; }
+
+// Сколько каналов возьмёт выбранная экосистема: {select, count, sample} или {error}.
+async function mpEcoResolve() {
+  const id = +document.getElementById('mpEco')?.value;
+  if (!(id > 0)) return {error: 'Выберите экосистему'};
+  const select = {kind: 'channel', ecosystem: id};
+  try {
+    const d = await api('/api/miniapp/targets/resolve', {method: 'POST', body: JSON.stringify({select})});
+    return {select, count: +d.count || 0, sample: d.sample || []};
+  } catch (e) { return {error: errRu(e, 'Не удалось посчитать цели')}; }
+}
+
+function mpEcoWords(r) {
+  return num(r.count) + ' ' + plural(r.count, 'канал', 'канала', 'каналов')
+    + (r.sample.length ? ': ' + r.sample.join(', ') + (r.count > r.sample.length ? '…' : '') : '');
 }
 
 async function mpEcoCount() {
-  const note = document.getElementById('mpEcoNote');
-  const select = mpEcoSelect();
-  if (!note || !select) return;
-  note.textContent = 'Считаю каналы…';
-  const r = await targetScopeCount(select);
-  if (mpEcoSelect()?.ecosystem !== select.ecosystem) return;   // человек уже выбрал другую
-  note.textContent = r.error ? r.error
-    : r.count ? 'Пост уйдёт в ' + num(r.count) + ' ' + plural(r.count, 'канал', 'канала', 'каналов')
-      + (r.sample.length ? ': ' + r.sample.join(', ') + (r.count > r.sample.length ? '…' : '') : '')
-    : 'В этой экосистеме нет ваших каналов и групп.';
+  const id = document.getElementById('mpEco')?.value;
+  mpEcoNote('Считаю каналы…');
+  const r = await mpEcoResolve();
+  if (document.getElementById('mpEco')?.value !== id) return;   // человек уже выбрал другую
+  mpEcoNote(r.error || (r.count ? 'Пост уйдёт в ' + mpEcoWords(r) : 'В этой экосистеме нет ваших каналов и групп.'));
 }
 
 // Подтверждение публикации в экосистему. Возвращает выбор для запроса или null.
 async function mpEcoConfirm(prefix, suffix) {
-  const select = mpEcoSelect();
-  if (!select) { toast('Выберите экосистему'); return null; }
-  const r = await targetScopeCount(select);
-  if (r.error) { toast('⚠️ ' + r.error); return null; }
-  if (!r.count) { toast('В этой экосистеме нет ваших каналов и групп'); return null; }
+  const r = await mpEcoResolve();
+  if (r.error || !r.count) { toast(r.error || 'В этой экосистеме нет ваших каналов и групп'); return null; }
   const name = document.getElementById('mpEco').selectedOptions[0]?.textContent || '';
-  const list = r.sample.map(s => '• ' + s).join('\n') + (r.count > r.sample.length ? '\n…' : '');
-  const ok = await askConfirm(prefix + 'Опубликовать в ' + num(r.count) + ' '
-    + plural(r.count, 'канал', 'канала', 'каналов') + ' экосистемы «' + name + '»?\n\n' + list + suffix);
-  return ok ? {ecosystem: select.ecosystem} : null;
+  return await askConfirm(prefix + 'Опубликовать в ' + mpEcoWords(r) + '\n\nЭкосистема «' + name + '».' + suffix)
+    ? r.select : null;
 }
