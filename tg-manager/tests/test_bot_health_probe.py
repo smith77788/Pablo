@@ -81,5 +81,9 @@ async def test_probe_records_network_exception_as_error(monkeypatch):
 
 def test_probe_is_wired_into_run_loop():
     import inspect
-    src = inspect.getsource(ar.run)
+    # Главный цикл опроса живёт в _run_poll_loop: run() только владеет
+    # фоновыми проходами и дожидается их при остановке.
+    src = inspect.getsource(ar._run_poll_loop)
     assert "probe_bot_health" in src, "проба живости не вызывается в главном цикле"
+    assert "await _run_poll_loop(" in inspect.getsource(ar.run), (
+        "run() не запускает главный цикл")

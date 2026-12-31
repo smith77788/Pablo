@@ -55,17 +55,22 @@ async def heard_owner(message: Message, pool=None) -> None:
     # Выключено — апдейт идёт дальше (SkipHandler), а не пропадает здесь.
     if pool is None or not await ov.enabled(pool, int(message.from_user.id)):
         raise SkipHandler
-    from services.sales_senses import SPEECH_UNAVAILABLE
+    from services.sales_senses import SPEECH_FAILED, SPEECH_UNAVAILABLE, speech_ready
     owner_id = int(message.from_user.id)
     voice = message.voice
-    if int(getattr(voice, "duration", 0) or 0) > ov.VOICE_MAX_SEC:
+    if not speech_ready():
         await message.answer(SPEECH_UNAVAILABLE + " Спросите текстом.", reply_markup=terminal_kb())
+        return
+    if int(getattr(voice, "duration", 0) or 0) > ov.VOICE_MAX_SEC:
+        await message.answer(f"Голосовое длиннее {ov.VOICE_MAX_SEC} секунд: спросите короче "
+                             "или текстом.", reply_markup=terminal_kb())
         return
     said = await ov.hear_owner(owner_id, voice.file_id,
                                int(getattr(voice, "file_size", 0) or 0),
                                int(getattr(voice, "duration", 0) or 0))
     if not said:
-        await message.answer(SPEECH_UNAVAILABLE + " Спросите текстом.", reply_markup=terminal_kb())
+        await message.answer(SPEECH_FAILED + " Спросите ещё раз или текстом.",
+                             reply_markup=terminal_kb())
         return
     topic = ov.topic_of(said)
     if not topic:

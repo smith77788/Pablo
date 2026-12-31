@@ -2072,6 +2072,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "id": op["id"], "title": title, "status_label": op_status.lifecycle_label(op),
             "created_at": op["created_at"], "started_at": op["started_at"],
             "finished_at": op["finished_at"],
+            "finished": lifecycle not in ("running", "pausing", "paused", "waiting", "stopping"),
             "note": ("Срок хранения журнала истёк: список целей не сохранился, "
                      "счётчики взяты из очереди." if op["journal_pruned"] else ""),
         }

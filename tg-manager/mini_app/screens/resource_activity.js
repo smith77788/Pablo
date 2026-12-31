@@ -39,7 +39,7 @@ async function loadResourceActivity() {
       { label: '▶️ Запустить', fn: 'openRactModal()' });
     return;
   }
-  box.innerHTML = RACT_ROWS.map(_ractRow).join('')
+  box.innerHTML = RACT_ROWS.map((...a) => _ractRow(...a)).join('')
     + moreBtn(RACT_ROWS.length, RACT_TOTAL, 'loadResourceActivity()');
 }
 
