@@ -840,6 +840,7 @@ async function openAdminStats() {
     html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
     html += '<div class="sec">⚙️ Моторы платформы</div><div id="admProcs"><div class="spin-wrap"><div class="spin"></div></div></div>';
     html += '<div class="sec">🗄 Копия базы</div><div id="admBackup"><div class="spin-wrap"><div class="spin"></div></div></div>';
+    html += '<div class="sec">📡 Радар Telegram</div><div id="admRadar"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
     // Своим запросом: он читает общую память лимитов (llm_cooldowns) и
     // поднимает её кэш принудительно, а сводка сервиса ходит по десятку
@@ -847,6 +848,7 @@ async function openAdminStats() {
     loadAdminLlmQuota();
     loadAdminBackup();
     loadAdminProcesses();
+    loadAdminRadar();
   } catch(e) { txt('adm-stats-body', errHtml(errRu(e), retryCall('openAdminStats'))); }
 }
 
@@ -988,6 +990,48 @@ async function loadAdminProcesses() {
     box.innerHTML = h;
   } catch(e) {
     box.innerHTML = errHtml(errRu(e), 'loadAdminProcesses()');
+  }
+}
+
+// Радар Telegram: сводки живут в своей таблице, и два исхода — «Telegram
+// отказал» и «ответа не было» — не видел никто: кнопки уходят админам в бот
+// одним сообщением на черновик, а сорвавшуюся публикацию не показывал ни один
+// экран. GET /api/miniapp/admin/radar
+async function loadAdminRadar() {
+  const box = document.getElementById('admRadar');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/admin/radar');
+    let h = '<div class="row"><div class="row-ico">'
+      + (!d.enabled ? '⚪' : (d.needs_attention ? '⚠️' : '✅'))
+      + '</div><div class="row-body"><div class="row-name">'
+      + esc(d.words || '') + '</div>'
+      + (d.enabled ? '<div class="row-val">сводка: '
+          + (d.kind === '24h' ? 'за сутки' : 'за неделю') + ', в '
+          + num(d.hour_msk) + ':00 МСК</div>' : '')
+      + '</div></div>';
+    if (d.pending) {
+      h += '<div class="lst-more-note">Ждут решения админов: ' + num(d.pending)
+        + '. Кнопки «Опубликовать / Перегенерировать / Отклонить» пришли в бот.</div>';
+    }
+    if (!(d.items || []).length) {
+      h += '<div class="lst-more-note">Сводок ещё не было. Это не «радар '
+        + 'работает молча»: пока он выключен или канал не задан, сводки не '
+        + 'готовятся вовсе.</div>';
+    }
+    h += (d.items || []).map(r => '<div class="row"><div class="row-ico">'
+      + (r.published ? '🟢' : (r.status === 'publish_failed'
+          || r.status === 'publish_unknown' ? '🔴' : '⚪'))
+      + '</div><div class="row-body"><div class="row-name">' + esc(r.period)
+      + '</div><div class="row-val">' + esc(r.status_ru) + '</div>'
+      + (r.error ? '<div class="row-val">' + esc(r.error) + '</div>' : '')
+      + '</div></div>').join('');
+    if (d.needs_attention) {
+      h += '<div class="lst-more-note">' + esc(d.note || '') + '</div>';
+    }
+    box.innerHTML = h;
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadAdminRadar()');
   }
 }
 

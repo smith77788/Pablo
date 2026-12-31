@@ -26,7 +26,7 @@
   "screens/app_mesh_intel.js": 23808,
   "screens/app_operations.js": 25472,
   "screens/app_presence.js": 22413,
-  "screens/app_settings.js": 21632,
+  "screens/app_settings.js": 22400,
   "screens/app_shell.js": 20224,
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1341440
+ "total": 1342208
 }

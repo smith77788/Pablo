@@ -204,6 +204,33 @@ def setup_routes(app: web.Application, pool) -> None:
                 exc, fallback="Не удалось прочитать список процессов.")
         return _json_resp(data)
 
+    async def admin_radar(request: web.Request) -> web.Response:
+        """Состояние радара Telegram (только для админов). Только чтение.
+
+        РАЗРЫВ. Сводки радара живут в telegram_radar_posts, и два исхода —
+        «Telegram отказал» и «ответа не было» — не видел никто: кнопки уходят
+        админам в бот одним сообщением на черновик, а сорвавшуюся публикацию не
+        показывал ни один экран. Радар мог молчать неделями, и это выглядело
+        как «нечего публиковать».
+        """
+        uid = _get_uid(request)
+        if not uid or not _is_admin(uid):
+            return _err("Раздел только для владельца платформы", 403)
+        try:
+            days = int(request.query.get("days") or 30)
+        except (TypeError, ValueError):
+            return _err("Неверное число дней", 400)
+        if not 1 <= days <= 365:
+            return _err("Окно — от 1 до 365 дней", 400)
+        from services import telegram_radar as _radar
+        try:
+            data = await _radar.overview(pool, days=days)
+        except Exception as exc:
+            log.exception("admin_radar uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние радара.")
+        return _json_resp({"ok": True, **data})
+
     async def admin_stats(request: web.Request) -> web.Response:
         """Системная статистика (только для админов)."""
         uid = _get_uid(request)
@@ -981,4 +1008,5 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/admin/audit", admin_audit)
     app.router.add_get("/api/miniapp/admin/backup", admin_backup)
     app.router.add_get("/api/miniapp/admin/processes", admin_processes)
+    app.router.add_get("/api/miniapp/admin/radar", admin_radar)
     app.router.add_get("/api/miniapp/admin/ops/stats", admin_ops_stats)

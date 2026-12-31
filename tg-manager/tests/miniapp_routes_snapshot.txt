@@ -137,6 +137,7 @@ GET /api/miniapp/admin/ops/stats
 GET /api/miniapp/admin/payments
 GET /api/miniapp/admin/payouts
 GET /api/miniapp/admin/processes
+GET /api/miniapp/admin/radar
 GET /api/miniapp/admin/reports
 GET /api/miniapp/admin/security
 GET /api/miniapp/admin/stats
@@ -807,6 +808,7 @@ HEAD /api/miniapp/admin/ops/stats
 HEAD /api/miniapp/admin/payments
 HEAD /api/miniapp/admin/payouts
 HEAD /api/miniapp/admin/processes
+HEAD /api/miniapp/admin/radar
 HEAD /api/miniapp/admin/reports
 HEAD /api/miniapp/admin/security
 HEAD /api/miniapp/admin/stats
