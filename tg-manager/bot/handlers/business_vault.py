@@ -533,16 +533,9 @@ async def on_vault_reply_text(message: Message, bot: Bot, pool: asyncpg.Pool,
     await state.clear()
     if not chat_id:
         return
-    res = await vault.send_reply(pool, bot, uid, int(chat_id), message.text or "")
-    if not res.get("ok"):
-        await message.answer(f"⚠️ {_esc(res.get('error') or 'Не отправлено')}",
-                             parse_mode="HTML", reply_markup=cancel_kb())
-        return
-    text, markup = await render_dialog_card(
-        pool, uid, int(chat_id), data.get("vault_folder") or "all",
-        int(data.get("vault_page") or 0))
-    await message.answer("✅ Отправлено.\n\n" + text, parse_mode="HTML",
-                         reply_markup=markup)
+    from bot.handlers.vault_reply_receipt import finish_vault_reply
+
+    await finish_vault_reply(message, bot, pool, uid, chat_id, data, render_dialog_card)
 
 
 async def _edit_or_send(cq: CallbackQuery, text: str, markup) -> None:
