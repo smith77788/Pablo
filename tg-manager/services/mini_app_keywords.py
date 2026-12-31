@@ -138,6 +138,31 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Перехват не найден", 404)
         return _json_resp({"ok": True, "status": status})
 
+    async def watcher_keywords(request: web.Request) -> web.Response:
+        """Поменять слова перехвата, не теряя его и пойманное."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            wid = int(request.match_info["watcher_id"])
+            body = await request.json()
+        except Exception as exc:
+            return bad_body_response(request, exc) or _err("Неверный запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
+        try:
+            kws = await _kw.update_keywords(pool, uid, wid, body.get("keywords"))
+        except ValueError as exc:
+            # Движок говорит по-русски сам: второй проверки здесь не заводим.
+            return _err(str(exc), 400)
+        except Exception as exc:
+            log.exception("watcher_keywords uid=%d w=%d", uid, wid)
+            return _owner_reason.response(
+                exc, fallback="Слова перехвата не изменены.")
+        if kws is None:
+            return _err("Перехват не найден — возможно, он удалён", 404)
+        return _json_resp({"ok": True, "keywords": kws})
+
     async def watcher_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -161,5 +186,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/keyword_watcher", watcher_create)
     app.router.add_post("/api/miniapp/keyword_watcher/{watcher_id}/status",
                         watcher_status)
+    app.router.add_post("/api/miniapp/keyword_watcher/{watcher_id}/keywords",
+                        watcher_keywords)
     app.router.add_delete("/api/miniapp/keyword_watcher/{watcher_id}",
                           watcher_delete)

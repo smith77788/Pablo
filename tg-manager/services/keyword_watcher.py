@@ -94,6 +94,25 @@ async def set_status(pool: asyncpg.Pool, owner_id: int, watcher_id: int, status:
     return res.endswith("1")
 
 
+async def update_keywords(pool: asyncpg.Pool, owner_id: int, watcher_id: int,
+                          keywords) -> list[str] | None:
+    """Поменять слова перехвата. None — такого перехвата у владельца нет.
+
+    Слова и были единственной настройкой, которую нельзя было поправить:
+    опечатка или новое слово означали «удалить и завести заново», а вместе с
+    перехватом владелец терял и связанные с ним пойманные упоминания. Чат и
+    аккаунт здесь не меняются: это другой перехват, и заводить его надо
+    отдельно, иначе пойманное раньше относилось бы к другому чату.
+    """
+    kws = normalize_keywords(keywords)
+    if not kws:
+        raise ValueError("не указано ни одного ключевого слова")
+    row = await pool.fetchrow(
+        "UPDATE keyword_watchers SET keywords=$3::jsonb WHERE id=$1 AND owner_id=$2 "
+        "RETURNING keywords", watcher_id, owner_id, json.dumps(kws))
+    return kws if row is not None else None
+
+
 async def delete_watcher(pool: asyncpg.Pool, owner_id: int, watcher_id: int) -> bool:
     res = await pool.execute(
         "DELETE FROM keyword_watchers WHERE id=$1 AND owner_id=$2", watcher_id, owner_id)

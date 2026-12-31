@@ -1746,6 +1746,8 @@ function _kwRender() {
       <div class="row-right" style="display:flex;gap:6px;align-items:center">
         <button class="btn ${paused ? 'btn-p' : 'btn-s'}" style="padding:5px 9px;font-size:var(--fs-sm)" aria-label="${paused ? 'Возобновить' : 'Приостановить'}"
           onclick="kwToggle(${Number(r.id)}, ${paused ? 1 : 0})">${paused ? '▶️' : '⏸'}</button>
+        <button class="btn btn-s" style="padding:5px 9px;font-size:var(--fs-sm)" aria-label="Изменить слова перехвата"
+          onclick="kwWords(${Number(r.id)}, '${escJs(kws.join(', '))}')">✏️</button>
         <button class="btn btn-s" style="padding:5px 9px;font-size:var(--fs-sm);color:var(--red)" aria-label="Удалить отслеживание"
           onclick="kwDelete(${Number(r.id)}, '${escJs(String(r.chat_title || r.chat_ref || ''))}')">🗑</button>
       </div>
@@ -1872,6 +1874,26 @@ async function kwToggle(id, turnOn) {
     toast(turnOn ? '🟢 Ловит' : '⏸ Пауза');
     loadKwWatchers();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить перехват')); }
+}
+
+// Слова были единственной настройкой перехвата, которую нельзя было поправить:
+// опечатка означала «удалить и завести заново», а вместе с перехватом терялись
+// и пойманные им упоминания. Чат и аккаунт тут не меняются — это другой
+// перехват, и его заводят отдельно.
+async function kwWords(id, current) {
+  const said = await askPrompt('Слова перехвата',
+    {value: current, multiline: true,
+     placeholder: 'ищу подрядчика, нужен бот'});
+  if (said === null || said === undefined) return;
+  const want = String(said).trim();
+  if (!want) { toast('⚠️ Нужно хотя бы одно слово'); return; }
+  if (want === String(current || '').trim()) return;   // ничего не поменялось
+  try {
+    const r = await api(`/api/miniapp/keyword_watcher/${Number(id)}/keywords`,
+      {method: 'POST', body: JSON.stringify({keywords: want})});
+    toast('✏️ Слов в перехвате: ' + num((r.keywords || []).length));
+    loadKwWatchers();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Слова не изменены')); }
 }
 
 async function kwDelete(id, name) {

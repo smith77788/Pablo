@@ -1873,6 +1873,7 @@ POST /api/miniapp/invite/optout/remove
 POST /api/miniapp/invite/parse_file
 POST /api/miniapp/invite/parse_list
 POST /api/miniapp/keyword_watcher
+POST /api/miniapp/keyword_watcher/{watcher_id}/keywords
 POST /api/miniapp/keyword_watcher/{watcher_id}/status
 POST /api/miniapp/lead/{lead_id}/crm
 POST /api/miniapp/lead/{lead_id}/favorite
