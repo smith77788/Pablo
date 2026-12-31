@@ -95,8 +95,15 @@ def setup_routes(app: web.Application, pool) -> None:
                    GROUP BY f.id, f.name, f.is_active, mb.username
                    ORDER BY active_subs DESC, f.id DESC
                    LIMIT $2 OFFSET $3""", uid, limit, offset)
+            # Чьё время мы уже знаем по его же сообщениям. Обещать «пишем по
+            # времени человека» и молчать о том, что у части подписчиков оно
+            # неизвестно, — та же неправда (services/subscriber_hours).
+            from services import subscriber_hours
+
+            hours = await subscriber_hours.coverage_for_owner(pool, uid)
             return _json_resp({
                 "funnels": [dict(r) for r in rows],
+                "recipient_time": hours,
                 "page": _page_meta(offset, limit, len(rows), total),
             })
         except Exception as e:

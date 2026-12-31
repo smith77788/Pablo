@@ -14,7 +14,7 @@
 'use strict';
 
 let GRD_CHATS = [], GRD_DEFAULTS = {}, GRD_OPEN = null, GRD_WARNS = null,
-    GRD_WARNS_TOTAL = 0, GRD_LOADING = false, GRD_TOTAL = 0;
+    GRD_WARNS_TOTAL = 0, GRD_LOADING = false, GRD_TOTAL = 0, GRD_WARN_RUN = 0, GRD_WARN_SCOPE = null;
 
 // Подписи настроек. Экран НЕ печатает ключи (`antiflood`, `warn_action`) —
 // это то же, что показать владельцу имя столбца.
@@ -195,7 +195,7 @@ function _guardDetail() {
   }
   html += '<div style="margin-top:12px"><button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px 6px" onclick="guardWarnings()">⚠️ Предупреждения в этом чате'
     + (c.warned ? ' (' + num(c.warned) + ')' : '') + '</button></div>'
-    + '<div id="guardWarnBox" style="margin-top:8px">' + (GRD_WARNS ? _guardWarnList() : '') + '</div>';
+    + '<div id="guardWarnBox" style="margin-top:8px">' + (GRD_WARNS && GRD_WARN_SCOPE === _editorAuth() ? _guardWarnList() : '') + '</div>';
   return html;
 }
 
@@ -256,23 +256,52 @@ function _guardWarnList() {
     + moreBtn(rows.length, GRD_WARNS_TOTAL, 'guardWarnings(1)');
 }
 
+// guard_warnings.updated_at is TIMESTAMPTZ; API emits datetime.isoformat() or null.
+function _guardWarningDate(v) {
+  if (v === null) return true;
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(v);
+  if (!m || m[0] !== v) return false;
+  const y = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  const leap = y%4===0 && (y%100!==0 || y%400===0);
+  return y>0 && day<=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31][month-1] && !!dtOf(v);
+}
+
 async function guardWarnings(more) {
   const c = _guardChat(GRD_OPEN);
   if (!c) return;
-  const box = document.getElementById('guardWarnBox');
-  const off = more ? (GRD_WARNS || []).length : 0;
+  const box = document.getElementById('guardWarnBox'), scope = _editorAuth(), rev = STACK_REV, run = ++GRD_WARN_RUN;
+  const current = () => run === GRD_WARN_RUN && !!box?.isConnected && rev === STACK_REV
+    && STACK.at(-1) === 's-chatguard' && _guardChat(GRD_OPEN) === c
+    && !!scope.token && scope.proof === _deviceProof && scope === _editorAuth();
+  if (!current()) return;
+  const off = more && GRD_WARN_SCOPE === scope ? (GRD_WARNS || []).length : 0;
+  if (!off) { GRD_WARNS = null; GRD_WARNS_TOTAL = 0; GRD_WARN_SCOPE = null; }
   if (box && !off) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api('/api/miniapp/guard/chat/' + c.chat_id
-      + '/warnings?limit=50&offset=' + off);
-    const rows = listOf(d, 'warnings');
-    GRD_WARNS = off ? (GRD_WARNS || []).concat(rows) : rows;
-    GRD_WARNS_TOTAL = totalOf(d, GRD_WARNS);
+      + '/warnings?limit=50&offset=' + off,{editorScope:scope,editorActive:current});
+    if (!current()) return;
+    const rows = d?.warnings, total = d?.total, page = d?.page;
+    if (!Array.isArray(rows) || !Number.isSafeInteger(total) || total < off || off && total !== GRD_WARNS_TOTAL
+      || rows.length !== Math.min(50,total-off) || page?.offset !== off || page.limit !== 50
+      || page.shown !== rows.length || page.total !== total || page.has_more !== (off+rows.length<total)
+      || !rows.every(w=>Number.isSafeInteger(w?.user_id) && w.user_id>0 && Number.isSafeInteger(w.warns) && w.warns>0
+        && _guardWarningDate(w.updated_at)))
+      throw Error('Предупреждения не подтверждены');
+    const merged = off ? (GRD_WARNS || []).concat(rows) : rows;
+    if (new Set(merged.map(w=>w.user_id)).size !== merged.length) throw Error('Предупреждения не подтверждены');
+    GRD_WARNS = merged;
+    GRD_WARNS_TOTAL = total;
+    GRD_WARN_SCOPE = scope;
   } catch (e) {
-    if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось получить предупреждения'), 'guardWarnings()');
+    if (current()) {
+      GRD_WARNS = null; GRD_WARNS_TOTAL = 0; GRD_WARN_SCOPE = null;
+      box.innerHTML = errHtml(errRu(e, 'Не удалось получить предупреждения'), 'guardWarnings()');
+    }
     return;
   }
-  if (box) box.innerHTML = _guardWarnList();
+  if (current()) box.innerHTML = _guardWarnList();
 }
 
 async function guardResetWarns(userId) {

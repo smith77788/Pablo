@@ -85,5 +85,50 @@ def test_doclab_failed_material_keeps_safe_error_not_exception_text(monkeypatch,
     assert asyncio.run(store.settle(pool, 991, 1)) == {"materials": 1, "entities": 0, "dropped": 0}
     assert "не удалось обработать" in pool.error and PRIVATE not in pool.error
     assert "doclab" in caplog.text
+    assert any(record.getMessage() == "doclab: материал не обработан" for record in caplog.records)
     assert PRIVATE not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
+
+@pytest.mark.parametrize(("kind", "expected"), [
+    ("unexpected", (500, "error")),
+    ("timeout", (503, "timeout")),
+    ("duplicate", (409, "duplicate")),
+])
+def test_doclab_signed_route_keeps_reason_without_private_metadata(monkeypatch, caplog, kind, expected):
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_doclab, owner_reason
+    from services.doclab import store
+    from services.mini_app_auth import make_token
+
+    owner = 869731987
+    key = "synthetic-doclab-signing-key"
+    exc = {"unexpected": RuntimeError, "timeout": TimeoutError,
+           "duplicate": asyncpg.UniqueViolationError}[kind](PRIVATE)
+    calls = []
+
+    async def broken(_pool, uid):
+        calls.append(uid)
+        raise exc
+
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: key)
+    monkeypatch.setattr(store, "list_projects", broken)
+
+    async def go():
+        app = web.Application()
+        mini_app_doclab.setup_routes(app, object())
+        async with TestClient(TestServer(app)) as client:
+            denied = await client.get("/api/miniapp/doclab")
+            assert denied.status == 401 and not calls
+            headers = {"Authorization": "Bearer " + make_token(owner, key)}
+            response = await client.get("/api/miniapp/doclab", headers=headers)
+            reason = owner_reason.classify(exc)
+            assert (response.status, reason.code) == expected
+            assert await response.json() == {"error": reason.message, "code": reason.code}
+    asyncio.run(go())
+    assert calls == [owner]
+    messages = [r.getMessage() for r in caplog.records if "doclab" in r.getMessage()]
+    assert messages == [f"doclab lab_list failed ({expected[1]})"]
+    assert PRIVATE not in caplog.text and str(owner) not in caplog.text
     assert not any(record.exc_info for record in caplog.records)

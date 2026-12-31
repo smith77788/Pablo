@@ -49,10 +49,12 @@ def test_web_role_gate_is_still_in_place_for_real_background_loops():
 
 def test_mini_app_admin_check_reads_that_cache():
     """Если источник прав в мини-аппе сменится, этот тест должен об этом узнать."""
-    api = _src(os.path.join("services", "mini_app_api.py"))
-    m = re.search(r"def _is_admin\(.*?\n(.*?)\n\ndef ", api, re.DOTALL)
-    assert m, "_is_admin не найден в mini_app_api"
-    body = m.group(1)
+    # Источник — весь API-слой (tests.miniapp_source), а не путь монолита:
+    # вынос _is_admin в модуль не должен ослепить проверку.
+    from tests.miniapp_source import api_function, api_source
+    api = api_source()
+    body = api_function("_is_admin")
+    assert body, "_is_admin не найден в API-слое мини-аппа"
     assert "_session_admins" in body, (
         "мини-апп больше не читает кэш админ-сессий — проверьте, что права "
         "в роли web вообще откуда-то берутся")

@@ -192,6 +192,10 @@ async def cb_voice(call: CallbackQuery, callback_data: SellerCb,
                "вы, придёт расшифровка, одна строка сути и черновик ответа. "
                "Клиенту черновик уйдёт только после вашего нажатия, а само "
                "голосовое придёт следом — если расшифровка соврёт.")
+        from services.sales_senses import SPEECH_UNAVAILABLE, speech_ready
+        if not speech_ready():
+            txt += "\n\nСейчас расшифровки не будет: " + SPEECH_UNAVAILABLE[0].lower() \
+                + SPEECH_UNAVAILABLE[1:] + " Пока придёт сам файл."
     else:
         txt = "🎧 Голосовые больше не расшифровываются: придёт сам файл, как раньше."
     await call.message.answer(txt, reply_markup=await _menu_kb(pool, call.from_user.id))

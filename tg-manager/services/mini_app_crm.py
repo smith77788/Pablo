@@ -28,6 +28,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
+        _csv_resp,
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
@@ -73,8 +74,24 @@ def setup_routes(app: web.Application, pool) -> None:
                                          intent=request.query.get("intent"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
-            from services.ai_inbox_assist import label_threads
+            from services.ai_inbox_assist import label_threads, money_first
             label_threads(out.get("threads") or [])
+            # Очередь ждущих: забытые, потом деньги, потом остальные. Метка
+            # типа ставится выше по этой же ручке, поэтому и порядок — здесь:
+            # в unified_inbox типов ещё нет.
+            if waiting:
+                out["threads"] = money_first(out.get("threads") or [])
+            # Просьба «больше не пишите» видна и в списке: очередь разбирают по
+            # нему, и отказ в ней ничем не отличался от вопроса о цене
+            # (services/refusal_words). В реестр ничего не пишем.
+            try:
+                from services import refusal_words as _rw
+                await _rw.mark_threads(pool, uid, out.get("threads") or [])
+            except Exception as opt_out_exc:
+                # Свою причину называем здесь же: owner_reason ниже — для
+                # сбоя всего списка, а этот сбой список не ломает.
+                log.warning("inbox_list: просьбы не писать не проверены: %s",
+                            opt_out_exc, exc_info=True)
             return _json_resp(out)
         except Exception as exc:
             log.exception("inbox_list uid=%s", uid)
@@ -100,6 +117,45 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("inbox_thread uid=%s", uid)
             return _owner_reason.response(
                 exc, fallback="Не удалось прочитать переписку.")
+
+    async def inbox_opt_out(request: web.Request) -> web.Response:
+        """«Не писать» прямо из переписки — там, где отказ и приходит.
+
+        Реестр (services/contact_opt_out) наполнялся из карточки контакта и из
+        результатов инвайта. Но человек пишет «не пишите мне» именно в ЛС, и
+        оператор, читающий этот отказ, не мог ничего с ним сделать, не уйдя с
+        экрана: отказ оставался словами в переписке, а следующая кампания шла
+        тому же человеку.
+
+        Тело {"on": false} возвращает человека в рассылки: отметить можно было
+        по ошибке, и снять её должно быть нечем иным, как тем же тапом.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        pid = _peer(request)
+        if not pid:
+            return _err("Неверный собеседник", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        on = (body or {}).get("on", True) is not False
+        try:
+            from services import contact_opt_out as _coo
+            if on:
+                got = await _coo.add(pool, int(uid), str(int(pid)),
+                                     reason="попросил не писать в переписке",
+                                     source="inbox")
+                if not got:
+                    return _err("Этого собеседника нечем записать в реестр", 400)
+            else:
+                await _coo.remove(pool, int(uid), str(int(pid)))
+            return _json_resp({"ok": True, "opted_out": on})
+        except Exception as exc:
+            log.exception("inbox_opt_out uid=%s peer=%s", uid, pid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось изменить реестр «не писать».")
 
     async def inbox_read(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -224,11 +280,48 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             days = 30
         try:
-            return _json_resp(await _mf.build(pool, uid, days))
+            out = await _mf.build(pool, uid, days)
+            # Доля мусора в заявках по ссылкам приглашения: рекламщик платит
+            # за подписчиков, а счётчик показывает мусор наравне с людьми.
+            # Падение этого блока не должно уносить воронку денег.
+            try:
+                from services import junk_filter as _jf
+                out["join_junk"] = await _jf.by_campaign(pool, uid, days)
+            except Exception as junk_exc:
+                # Причину называем здесь же: дальше owner_reason разбирает
+                # ошибку ВОРОНКИ, а эта к ней отношения не имеет.
+                log.exception("money_funnel join_junk uid=%s: %s", uid, junk_exc)
+            return _json_resp(out)
         except Exception as exc:
             log.exception("money_funnel uid=%s", uid)
             return _owner_reason.response(
                 exc, fallback="Не удалось посчитать воронку денег.")
+
+    async def join_junk_csv(request: web.Request) -> web.Response:
+        """Заявки по ссылкам файлом: показать рекламной площадке, вернуть деньги.
+
+        Срез берётся ТОТ ЖЕ, что на экране (junk_filter.by_campaign): вторая
+        сборка разошлась бы с первой, и спорить с площадкой пришлось бы
+        числами, которых владелец не видел.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = int(request.query.get("days") or 30)
+        except ValueError:
+            days = 30
+        try:
+            from services import junk_filter as _jf
+            d = await _jf.by_campaign(pool, uid, days)
+            rows = _jf.csv_rows(d.get("campaigns") or [])
+            if not rows:
+                return _err("Заявок за период нет: собирать нечего", 404)
+            return _csv_resp("infragram-join-requests.csv", _jf.CSV_HEADER, rows)
+        except Exception:
+            # Молчаливая пятисотка — поломка, о которой не узнает никто.
+            log.exception("join_junk_csv uid=%s", uid)
+            return _err("Не удалось собрать файл заявок.", 500)
 
     async def money_funnel_spend(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -314,10 +407,12 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/inbox", inbox_list)
     app.router.add_get("/api/miniapp/inbox/{peer_user_id}", inbox_thread)
+    app.router.add_post("/api/miniapp/inbox/{peer_user_id}/opt_out", inbox_opt_out)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/read", inbox_read)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/contact", inbox_make_contact)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/reply", inbox_reply)
     app.router.add_get("/api/miniapp/money_funnel", money_funnel_get)
+    app.router.add_get("/api/miniapp/join_junk.csv", join_junk_csv)
     app.router.add_post("/api/miniapp/money_funnel/spend", money_funnel_spend)
     app.router.add_get("/api/miniapp/cohorts", cohorts_get)
     app.router.add_get("/api/miniapp/money_settings", money_settings_get)
