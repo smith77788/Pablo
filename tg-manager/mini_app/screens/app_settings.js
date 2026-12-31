@@ -838,11 +838,13 @@ async function openAdminStats() {
     html += _admDiscoveryHtml(s.discovery_words);
     html += _admRarestHtml(s.feature_opens);
     html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
+    html += '<div class="sec">🗄 Копия базы</div><div id="admBackup"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
     // Своим запросом: он читает общую память лимитов (llm_cooldowns) и
     // поднимает её кэш принудительно, а сводка сервиса ходит по десятку
     // таблиц — складывать их в один ответ значит задерживать весь экран.
     loadAdminLlmQuota();
+    loadAdminBackup();
   } catch(e) { txt('adm-stats-body', errHtml(errRu(e), retryCall('openAdminStats'))); }
 }
 
@@ -906,6 +908,40 @@ async function loadAdminLlmQuota() {
       + '</div>';
   }
   box.innerHTML = html;
+}
+
+// Копия базы: три разных беды выглядели одинаково — никак.
+//
+// Единственным следом бэкапа была строка platform_settings, и читал её только
+// сам планировщик. Выключенные бэкапы, включённые «в никуда» и давно не
+// снимавшиеся выглядели на экране одинаково: пока ничего не видно, владелец
+// считает, что копия есть. Снять бэкап отсюда нельзя намеренно — дамп всей
+// базы уходит документом в чат, это не кнопка экрана.
+async function loadAdminBackup() {
+  const box = document.getElementById('admBackup');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/admin/backup');
+    const bad = !d.enabled || !d.destination || d.overdue || d.age_hours === null;
+    const row = (name, val) => '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + name + '</div></div>'
+      + '<div class="row-val">' + val + '</div></div>';
+    box.innerHTML = '<div class="row"><div class="row-ico">' + (bad ? '⚠️' : '✅')
+      + '</div><div class="row-body"><div class="row-name">' + esc(d.words || '')
+      + '</div></div></div>'
+      + row('Снимается раз в', num(d.interval_hours) + ' ч')
+      + row('Шифрование архива', d.encrypted ? 'включено' : 'выключено')
+      + row('Таблиц не попадает в копию', num(d.excluded_tables))
+      + (d.mark_error
+        ? '<div class="lst-more-note">Отметку о последнем бэкапе прочитать не '
+          + 'удалось: ' + esc(d.mark_error) + '. Это не «копии нет» — мы не '
+          + 'смогли посмотреть.</div>' : '')
+      + '<div class="hint" style="margin-top:6px">Снять копию по требованию — '
+      + 'командой /backup в боте: дамп всей базы уходит документом в чат, '
+      + 'поэтому кнопки на экране у него нет.</div>';
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e), 'loadAdminBackup()');
+  }
 }
 
 async function admOpsWindow(d) { ADM_OPS_DAYS = d; ADM_OPS_TYPE = ''; await openAdminOps(true); }

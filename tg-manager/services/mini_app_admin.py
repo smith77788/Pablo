@@ -160,6 +160,30 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("admin_users uid=%d", uid)
             return _owner_reason.response(exc)
 
+    async def admin_backup(request: web.Request) -> web.Response:
+        """Состояние бэкапов базы (только для админов). Только чтение.
+
+        РАЗРЫВ. Единственным следом бэкапа была строка platform_settings
+        ('db_backup_last_ok'), и читал её только сам планировщик. Целостность
+        данных — P0, а узнать, снимается ли копия, было негде: ни экрана, ни
+        ответа команды, только логи.
+
+        Снять бэкап отсюда НЕЛЬЗЯ намеренно: дамп всей базы уходит документом
+        в чат, это не кнопка экрана. Снимается он по расписанию, а по
+        требованию — командой бота у админа.
+        """
+        uid = _get_uid(request)
+        if not uid or not _is_admin(uid):
+            return _err("Раздел только для владельца платформы", 403)
+        from services import db_backup as _bk
+        try:
+            data = await _bk.health(pool)
+        except Exception as exc:
+            log.exception("admin_backup uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние бэкапов.")
+        return _json_resp(data)
+
     async def admin_stats(request: web.Request) -> web.Response:
         """Системная статистика (только для админов)."""
         uid = _get_uid(request)
@@ -935,4 +959,5 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/admin/user/{user_id}/ban", admin_user_ban)
     app.router.add_post("/api/miniapp/admin/user/{user_id}/unban", admin_user_unban)
     app.router.add_get("/api/miniapp/admin/audit", admin_audit)
+    app.router.add_get("/api/miniapp/admin/backup", admin_backup)
     app.router.add_get("/api/miniapp/admin/ops/stats", admin_ops_stats)
