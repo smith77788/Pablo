@@ -96,7 +96,8 @@ function _ldRender(d) {
   const tpls = (d.templates || []).map(t => `<div class="row" style="padding:8px 0;border-top:1px solid var(--sep);display:flex;gap:8px;align-items:flex-start">
       <div style="flex:1;min-width:0"><div class="row-name" style="font-size:var(--fs-base)">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:var(--fs-sm)">встроенный</span>'}</div>
       <div class="li-sub" style="white-space:pre-wrap">${esc(t.body)}</div></div>
-      ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
+      ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldEditTpl(${Number(t.id)},this)" aria-label="Изменить шаблон">✏️</button>
+      <button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
   _ldModal(`<div class="modal-title">👥 Новые пользователи</div>
     <p class="li-sub" style="white-space:normal">${mgr} <a href="#" onclick="_ldx('openLeadManager');return false">${m ? 'Сменить' : 'Назначить'}</a></p>
     <p class="li-sub" style="white-space:normal">${stats}</p>
@@ -137,6 +138,34 @@ async function _ldAddTpl() {
     await _ldLoad(view);
   } catch (e) {
     if (editorActive()) toast(errRu(e, 'Не удалось сохранить шаблон'));
+  } finally { view.busy = false; }
+}
+
+// Шаблон жил «только создать и удалить»: опечатку в тексте на четыре тысячи
+// знаков владелец правил, стирая шаблон и набирая его заново. Заголовок
+// остаётся прежним — он подпись кнопки, а не часть текста.
+async function _ldEditTpl(id, button) {
+  const view = _ldView;
+  if (!_ldActive(view) || !view.data || view.busy || !Number.isSafeInteger(id) || id <= 0) return;
+  const tpl = (view.data.templates || []).find(t => Number(t.id) === id);
+  if (!tpl) return;
+  const editorScope = view.scope, data = view.data;
+  const editorActive = () => _ldActive(view) && data === view.data &&
+    button?.isConnected && button.dataset.templateId === String(id);
+  const said = await askPrompt('Текст шаблона', {value: tpl.body, multiline: true});
+  if (said === null || said === undefined || !editorActive()) return;
+  const body = String(said).trim();
+  if (!body) { toast('Напишите текст шаблона'); return; }
+  if (body === String(tpl.body || '').trim()) return;   // ничего не поменялось
+  view.busy = true;
+  try {
+    await api('/api/miniapp/leads/templates/' + id, {method: 'POST',
+      body: JSON.stringify({body, title: tpl.title || ''}), editorScope, editorActive});
+    if (!editorActive()) return;
+    toast('Шаблон изменён');
+    await _ldLoad(view);
+  } catch (e) {
+    if (editorActive()) toast(errRu(e, 'Не удалось изменить шаблон'));
   } finally { view.busy = false; }
 }
 

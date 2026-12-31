@@ -501,6 +501,34 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(res.get("error") or "Шаблон не сохранён", 400)
         return _json_resp({"ok": True, "id": res["id"]})
 
+    async def lead_template_update(request: web.Request) -> web.Response:
+        """Поправить свой шаблон, не стирая и не набирая заново."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            tid = int(request.match_info["tpl_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор шаблона", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос: нужен текст шаблона", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос: нужен текст шаблона", 400)
+        try:
+            res = await _ld.update_template(pool, uid, tid,
+                                            str(body.get("body") or ""),
+                                            str(body.get("title") or ""))
+        except Exception:
+            log.exception("leads template update uid=%s", uid)
+            return _err("Не удалось изменить шаблон", 500)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Шаблон не изменён",
+                        res.get("status") or 400)
+        return _json_resp({"ok": True, "id": res["id"], "title": res["title"],
+                           "body": res["body"]})
+
     async def lead_template_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -522,6 +550,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/leads", leads_list)
     app.router.add_get("/api/miniapp/leads/desk", leads_desk)
     app.router.add_post("/api/miniapp/leads/templates", lead_template_add)
+    app.router.add_post("/api/miniapp/leads/templates/{tpl_id}", lead_template_update)
     app.router.add_delete("/api/miniapp/leads/templates/{tpl_id}", lead_template_delete)
     app.router.add_get("/api/miniapp/leads/actions", lead_actions_feed)
     app.router.add_get("/api/miniapp/leads/options", lead_remind_options)

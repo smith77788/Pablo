@@ -1882,6 +1882,7 @@ POST /api/miniapp/lead/{lead_id}/remind
 POST /api/miniapp/lead/{lead_id}/stage
 POST /api/miniapp/leads/manager
 POST /api/miniapp/leads/templates
+POST /api/miniapp/leads/templates/{tpl_id}
 POST /api/miniapp/leads/{lead_id}/crm
 POST /api/miniapp/leads/{lead_id}/favorite
 POST /api/miniapp/leads/{lead_id}/note
