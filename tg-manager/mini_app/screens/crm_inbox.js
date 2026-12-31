@@ -385,6 +385,13 @@ async function openInboxThread(i) {
     const cid = d.contact_id || t.contact_id;
     if (cid) {
       out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
+      // Ответить сейчас нельзя — у человека ночь, нет цены, ждём склад — и
+      // разговор просто терялся: вернуться к нему было нечем, кроме памяти.
+      // Срок ложится в карточку клиента, и напоминание присылает тот же цикл,
+      // что и по сделкам (services/crm_reminders).
+      out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" '
+        + 'onclick="inboxRemindLater(\'' + esc(cid) + '\', ' + JSON.stringify(nm)
+        + ')">⏰ Вернуться позже</button>';
     } else {
       // Без карточки разговор был тупиком: ни воронки, ни обещаний, ни
       // напоминаний — всё это ключуется по контакту. Заводим отсюда.
@@ -989,6 +996,52 @@ async function inboxOptOut(pid, on) {
 // из карточки про заказы бота не знает вовсе, и покупателю с неоплаченным
 // счётом отвечали как незнакомцу. Суммы приносит сервер уже по валютам
 // (services/customer_orders) — экран их не складывает.
+// Пресеты возврата к разговору. Точную дату владелец ставит в карточке
+// клиента; здесь нужны те сроки, ради которых разговор и откладывают.
+function _ibLaterOptions() {
+  return [{value: 'h2', label: 'Через 2 часа'},
+          {value: 'morning', label: 'Завтра утром', sub: 'в 9:00 по вашим часам'},
+          {value: 'd3', label: 'Через 3 дня'},
+          {value: 'w1', label: 'Через неделю'}];
+}
+
+// Срок считается по ЧАСАМ УСТРОЙСТВА владельца: мини-апп открыт у него, и
+// «завтра утром» означает утро у него, а не в UTC. Отправляем момент со
+// смещением, чтобы сервер не гадал.
+function _ibLaterAt(kind, now) {
+  const at = new Date(now ? now.getTime() : Date.now());
+  if (kind === 'h2') at.setTime(at.getTime() + 2 * 3600 * 1000);
+  else if (kind === 'morning') { at.setDate(at.getDate() + 1); at.setHours(9, 0, 0, 0); }
+  else if (kind === 'd3') { at.setDate(at.getDate() + 3); at.setHours(10, 0, 0, 0); }
+  else if (kind === 'w1') { at.setDate(at.getDate() + 7); at.setHours(10, 0, 0, 0); }
+  else return null;
+  return at;
+}
+
+// Ответить сейчас нельзя — у человека ночь, нет цены, ждём поставку, — и
+// разговор терялся: вернуться к нему было нечем, кроме памяти. Срок ложится в
+// карточку клиента уже существующей дверью, и напоминание присылает тот же
+// цикл, что и по сделкам (services/crm_reminders).
+async function inboxRemindLater(cid, nm) {
+  if (!cid) return;
+  const pick = await askChoice('Когда вернуться к разговору?', _ibLaterOptions());
+  if (!pick) return;
+  const at = _ibLaterAt(pick);
+  if (!at) return;
+  try {
+    await api('/api/miniapp/uch/contacts/' + encodeURIComponent(cid) + '/crm/reminder',
+      {method: 'POST', body: JSON.stringify({
+        remind_at: at.toISOString(),
+        text: 'Вернуться к разговору' + (nm ? ' с ' + nm : '')})});
+    toast('⏰ Напомним ' + dt(at.toISOString()));
+    // Срок виден в шапке переписки той же строкой, что и остальная карточка:
+    // поставленное напоминание обязано быть видно там же, где его ставили.
+    const idx = _ibPeer ? _ibRows.indexOf(_ibPeer) : -1;
+    if (idx >= 0) openInboxThread(idx);
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Напоминание не поставлено'));
+  }
+}
 // Напоминание об оплате уходит ЖИВОМУ человеку, поэтому сначала подтверждение
 // словами, а не сразу отправка. Дверь — уже существующая, та же, что на экране
 // заказов: своих предохранителей экран не заводит.
