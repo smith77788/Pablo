@@ -491,6 +491,7 @@ GET /api/miniapp/notary/{watch_id}
 GET /api/miniapp/notifications
 GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
+GET /api/miniapp/object/{kind}/{obj_id}/next
 GET /api/miniapp/onboarding
 GET /api/miniapp/operation/{op_id}
 GET /api/miniapp/operation/{op_id}/check_groups
@@ -1107,6 +1108,7 @@ HEAD /api/miniapp/notary/{watch_id}
 HEAD /api/miniapp/notifications
 HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
+HEAD /api/miniapp/object/{kind}/{obj_id}/next
 HEAD /api/miniapp/onboarding
 HEAD /api/miniapp/operation/{op_id}
 HEAD /api/miniapp/operation/{op_id}/check_groups
