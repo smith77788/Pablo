@@ -514,6 +514,7 @@ GET /api/miniapp/nodes
 GET /api/miniapp/notary
 GET /api/miniapp/notary/{watch_id}
 GET /api/miniapp/notifications
+GET /api/miniapp/notifications/waiting
 GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
 GET /api/miniapp/onboarding
@@ -1173,6 +1174,7 @@ HEAD /api/miniapp/nodes
 HEAD /api/miniapp/notary
 HEAD /api/miniapp/notary/{watch_id}
 HEAD /api/miniapp/notifications
+HEAD /api/miniapp/notifications/waiting
 HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
 HEAD /api/miniapp/onboarding

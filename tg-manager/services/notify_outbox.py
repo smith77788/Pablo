@@ -76,6 +76,67 @@ def backoff_for(attempts: int) -> int:
     return _BACKOFF_S[min(i, len(_BACKOFF_S) - 1)]
 
 
+def waiting_words(d: dict) -> str:
+    """Одна строка о задержанных отчётах. ЧИСТАЯ.
+
+    Ждущие отчёты и сдавшаяся очередь — разные вещи: первое пройдёт само,
+    второе значит, что отчёт потерян и его уже никто не принесёт.
+    """
+    n = int(d.get("waiting") or 0)
+    if not n:
+        return ""
+    hours = int((d.get("oldest_age_s") or 0) // 3600)
+    tail = (f" Самый старый ждёт {hours} ч — через "
+            f"{int(d.get('give_up_hours') or 0)} ч попытки прекратятся."
+            if hours else "")
+    return (f"Отчётов ждёт отправки: {n}. Telegram не принял их сразу, "
+            f"мы повторяем.{tail}")
+
+
+async def waiting_for(pool, user_id: int) -> dict:
+    """Сколько отчётов этого владельца ещё не доставлено. Только чтение.
+
+    РАЗРЫВ. Очередь недоставленных отчётов работала молча: доставленные
+    приходили, окончательно потерянные уходили в счётчик Prometheus, а
+    ждущие не были видны НИГДЕ. Владелец, не получив отчёт об операции,
+    не мог отличить «ещё летит» от «уже потерян».
+
+    Текстов сообщений тут нет: на экран уходит только тема, время и причина
+    последнего отказа.
+    """
+    uid = int(user_id)
+    row = await pool.fetchrow(
+        """SELECT COUNT(*) AS waiting,
+                  MAX(EXTRACT(EPOCH FROM (now() - created_at))) AS oldest_age_s,
+                  MIN(next_attempt_at) AS next_attempt_at,
+                  MAX(attempts) AS attempts
+             FROM notification_outbox WHERE user_id=$1""", uid)
+    rows = await pool.fetch(
+        """SELECT topic, project_title, attempts, last_error, created_at,
+                  next_attempt_at
+             FROM notification_outbox WHERE user_id=$1
+            ORDER BY created_at LIMIT 10""", uid)
+    out = {
+        "waiting": int((row and row["waiting"]) or 0),
+        "oldest_age_s": int(float((row and row["oldest_age_s"]) or 0)),
+        "next_attempt_at": (row["next_attempt_at"].isoformat()
+                            if row and row["next_attempt_at"] else None),
+        "attempts": int((row and row["attempts"]) or 0),
+        "give_up_hours": int(_MAX_AGE_S // 3600),
+        "rows": [{
+            "topic": r["topic"] or "",
+            "project_title": r["project_title"] or "",
+            "attempts": int(r["attempts"] or 0),
+            "last_error": (r["last_error"] or "")[:200],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "next_attempt_at": (r["next_attempt_at"].isoformat()
+                                if r["next_attempt_at"] else None),
+        } for r in rows],
+    }
+    out["words"] = waiting_words(out)
+    return out
+
+
 def _markup_to_text(markup) -> "str | None":
     if markup is None:
         return None

@@ -11187,6 +11187,9 @@
    "depth": 0,
    "screens": [
     "s-notifications"
+   ],
+   "api": [
+    "/api/miniapp/notifications/waiting"
    ]
   },
   "tile:Услуги и поставщики": {
