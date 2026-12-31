@@ -702,14 +702,19 @@ function vaultAnalyticsBound(view) {
     view.scope.token === TK && view.scope.proof &&
     view.scope.proof === _deviceProof && view.scope.proof === _editorProof();
 }
+// Элемент сводки запоминаем при первой проверке: подписки на focus/pageshow
+// срабатывают и на старте, а поиск #vaultAnalytics до открытия Хранилища
+// разворачивал бы его отложенную разметку на холодном старте.
+let _vaultAnalyticsEl = null;
 function vaultAnalyticsRetire() {
-  const el = document.getElementById('vaultAnalytics');
+  const el = _vaultAnalyticsEl;
   if (el && !vaultAnalyticsBound(el._vaultView)) {
     el._vaultView = null;
     el.innerHTML = '';
   }
 }
 function vaultAnalyticsCurrent(el, view) {
+  if (el) _vaultAnalyticsEl = el;
   return vaultAnalyticsBound(view) && el?._vaultView === view &&
     el === document.getElementById('vaultAnalytics') &&
     !!document.getElementById('s-vault')?.classList.contains('show');
