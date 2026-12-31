@@ -848,6 +848,7 @@ async function openAccount(accId) {
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
     const body = document.getElementById('acd-body');
+    import('/miniapp/object_next.js').then(m => m.default('account', id, document.getElementById('acdNext'), active)).catch(() => {});
     const toggle = body.querySelector(`button[onclick="toggleAccount(${id})"]`);
     const badges = body.querySelector('.profile-badges');
     if (toggle) {

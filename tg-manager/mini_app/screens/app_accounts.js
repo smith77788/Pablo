@@ -1467,6 +1467,7 @@ function buildAccDetail(d) {
     ${accClearanceHtml(d.clearance)}
     ${accBusinessBotHtml(d.business_bot, a.id)}
     ${transportRow}
+    <div id="acdNext"></div>
 
     <div class="ui-resource-actions" role="group" aria-label="Основные действия аккаунта">
       <button type="button" class="btn btn-p" onclick="checkAccount(${a.id})">🔍 Проверить</button>
