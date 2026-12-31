@@ -187,7 +187,8 @@ async def reminder_client(monkeypatch):
             _err=lambda msg, status=400: web.json_response({"error": msg}, status=status),
             _get_uid=lambda req: _OWNER if req.headers.get("X-Synthetic-Owner") == "yes" else None,
             _is_admin=lambda _: False, _json_resp=web.json_response,
-            _list_limit=None, _list_offset=None, _safe_fetchrow=owner_row,
+            _list_limit=None, _list_offset=None, _owner_ru=lambda msg: msg,
+            _safe_fetchrow=owner_row,
             int_field=None, log=logging.getLogger(__name__))
     class NoNetwork:
         async def __aenter__(self):
