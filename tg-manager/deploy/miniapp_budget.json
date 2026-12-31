@@ -145,5 +145,6 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1313536
+ "total": 1313536,
+ "owner_raise": {"total": 1313536, "date": "2026-12-31", "why": "Владелец 31.12.2026: поднять лимит под PR с новыми экранами (пакет #1489)"}
 }

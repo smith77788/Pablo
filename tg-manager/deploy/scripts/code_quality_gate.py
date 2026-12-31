@@ -369,6 +369,26 @@ def _inherited_deploy_limit(refs: list[str], texts: list[str | None],
     return True
 
 
+def _owner_raise(text: str) -> dict[str, int]:
+    """Потолки, которые владелец поднял сам, записью рядом с числами.
+
+    Рост потолка без владельца запрещён. Когда владелец решает поднять его,
+    решение пишется в бюджет: ``"owner_raise": {"total": <байты>,
+    "date": "ГГГГ-ММ-ДД", "why": "<что решил владелец>"}``. Запись видна в
+    диффе рядом с числом и разрешает ровно это значение, не больше.
+    """
+    data = json.loads(text)
+    raise_ = data.get("owner_raise") if isinstance(data, dict) else None
+    if not isinstance(raise_, dict):
+        return {}
+    date, why = raise_.get("date"), raise_.get("why")
+    if not (isinstance(date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
+            and isinstance(why, str) and why.strip()):
+        return {}
+    return {key: value for key in ("total", "index_html")
+            if type(value := raise_.get(key)) is int and value > 0}
+
+
 def check_miniapp_budget_ratchet(bases: list[str | None], staged: bool) -> list[Violation]:
     refs = ["HEAD"] if staged else [base or "HEAD" for base in bases]
     texts = [_budget_text_at(ref) for ref in refs]
@@ -386,6 +406,7 @@ def check_miniapp_budget_ratchet(bases: list[str | None], staged: bool) -> list[
         old = [_mini_limits(text) for text in texts if text is not None]
     except (ValueError, TypeError) as exc:
         return [Violation(_MINI_BUDGET_PATH, 0, "бюджет Mini App некорректен", str(exc))]
+    owner = _owner_raise(_read_new_side(_MINI_BUDGET_PATH, staged))
     found = []
     for key in ("total", "index_html"):
         limit = min((previous[key] for previous in old),
@@ -394,6 +415,8 @@ def check_miniapp_budget_ratchet(bases: list[str | None], staged: bool) -> list[
         # обвиняет её за чужой merge. Когда канон уменьшается, его новый
         # потолок сразу входит в min и старую цифру вернуть нельзя.
         if now[key] > limit and _inherited_deploy_limit(refs, texts, key, now[key]):
+            limit = now[key]
+        if now[key] > limit and owner.get(key) == now[key]:
             limit = now[key]
         if now[key] > limit:
             found.append(Violation(_MINI_BUDGET_PATH, 0, "бюджет Mini App растёт",
