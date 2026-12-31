@@ -1046,21 +1046,11 @@ async function inboxRemindLater(cid, nm) {
 // словами, а не сразу отправка. Дверь — уже существующая, та же, что на экране
 // заказов: своих предохранителей экран не заводит.
 async function inboxRemindPayment(oid) {
-  const id = Number(oid || 0);
-  if (!id) return;
-  if (!await askConfirm('Напомнить покупателю об оплате счёта? Бот напишет ему '
-      + 'сам. Чаще одного раза в сутки напоминание не уходит.')) return;
-  const btn = _ibEl('ibPayRemind');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
-  try {
-    await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
-      {method: 'POST'});
-    toast('💳 Напоминание отправлено');
-    if (btn) btn.textContent = '✅ Напоминание отправлено';
-  } catch (e) {
-    toast('⚠️ ' + errRu(e));
-    if (btn) { btn.disabled = false; btn.textContent = '💳 Напомнить об оплате'; }
-  }
+  const id = Number(oid || 0), btn = _ibEl('ibPayRemind');
+  const scope = _editorAuth(), epoch = _ibThreadEpoch, nav = STACK_REV;
+  return _spConfirmPaymentReminder(id, btn, scope, nav,
+    () => _ibThreadIsCurrent(epoch) && btn === _ibEl('ibPayRemind'),
+    'Напомнить покупателю об оплате счёта? Бот напишет ему сам.');
 }
 function _ibOrdersLine(o) {
   if (!o || !o.note) return '';
@@ -1076,16 +1066,15 @@ function _ibOrdersLine(o) {
     // свои предохранители (счёт не оплачен, заказ владельца, не чаще раза в
     // сутки), поэтому двойной тап не превращается в давление на человека.
     + (Number(o.waiting_order_id || 0) && !o.reminded_at && !o.remind_unknown
-        ? '<button class="btn btn-p" id="ibPayRemind" '
+        ? '<button class="btn btn-p" id="ibPayRemind" data-managed-disabled data-oid="' + Number(o.waiting_order_id) + '" '
           + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0;'
           + 'margin-right:6px" onclick="inboxRemindPayment('
           + Number(o.waiting_order_id) + ')">💳 Напомнить об оплате</button>'
         : '')
-    // Напоминание уже уходило сегодня: вместо живой кнопки — когда именно.
-    // Кнопка, которую сервер всё равно отклонит, это обещание, а не действие.
-    + (o.reminded_at
-        ? '<span style="font-size:var(--fs-sm);color:var(--hint);'
-          + 'margin-right:6px">✅ Напомнили ' + esc(dt(o.reminded_at)) + '</span>'
+    // Отметка — защита от повтора, а не квитанция отправки.
+    + (o.remind_unknown || o.reminded_at
+        ? '<span style="font-size:var(--fs-sm);color:var(--hint);margin-right:6px">'
+          + (o.remind_unknown ? 'Защита не проверена' : 'Защита от повтора · ' + esc(dt(o.reminded_at))) + '</span>'
         : '')
     + '<button class="btn btn-s" '
     + 'style="font-size:var(--fs-sm);padding:6px 10px;min-width:0" '

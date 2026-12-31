@@ -104,22 +104,25 @@ def test_переписка_прячет_кнопку_и_показывает_в
     i = INBOX.index("function _ibOrdersLine(o)")
     body = INBOX[i:i + 2200]
     assert "!o.reminded_at && !o.remind_unknown" in body
-    assert "✅ Напомнили" in body
+    assert "Защита от повтора" in body and "Защита не проверена" in body
+    assert "✅ Напомнили" not in body
 
 
 def test_список_заказов_прячет_кнопку_и_показывает_время():
-    assert "_spAwaitsPayment(o) && o.reminded_at" in SALES
-    assert "_spAwaitsPayment(o) && !o.reminded_at" in SALES
-    assert "✅ Напомнили об оплате" in SALES
+    assert "_spAwaitsPayment(o) && (o.remind_unknown || o.reminded_at)" in SALES
+    assert "_spAwaitsPayment(o) && !o.reminded_at && !o.remind_unknown" in SALES
+    assert "Защита от повтора" in SALES and "Защита не проверена" in SALES
+    assert "✅ Напомнили об оплате" not in SALES
 
 
-def test_список_заказов_читает_отметки_пачкой_и_молчит_при_сбое():
+def test_список_заказов_читает_отметки_пачкой_и_показывает_сбой():
     src = (ROOT / "services" / "mini_app_sales.py").read_text("utf-8")
     i = src.index("async def sp_orders(request)")
     body = src[i:i + 4000]
     assert "notify_dedup_seen" in body
     assert "REMIND_EVERY_S" in body
     assert "отметки напоминаний не прочитаны" in body
+    assert 'o["remind_unknown"] = True' in body
 
 
 def test_переписка_отдаёт_отметку_строкой():
