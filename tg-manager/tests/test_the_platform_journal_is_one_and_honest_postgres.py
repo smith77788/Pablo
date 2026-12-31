@@ -113,8 +113,8 @@ def _seed(pool):
                RETURNING id""", OTHER)
         # Три свежие строки и одна старая: окно обязано её отсекать.
         await pool.executemany(
-            """INSERT INTO operation_log(op_id, step_num, target, status, message)
-               VALUES($1,$2,$3,$4,$5)""",
+            """INSERT INTO operation_log(op_id, step_num, target, status, message, created_at)
+               VALUES($1,$2,$3,$4,$5,now() - interval '1 hour')""",
             [(SEEDED["publish"], 1, "@a", "ok", "ушло"),
              (SEEDED["publish"], 2, "@b", "error", "не ушло"),
              (SEEDED["join"], 1, "@c", "ok", "вступил")])
@@ -122,6 +122,18 @@ def _seed(pool):
             """INSERT INTO operation_log(op_id, step_num, target, status, message, created_at)
                VALUES($1,9,'@old','ok','давно', now() - interval '10 days')""",
             SEEDED["publish"])
+        # Чужая операция того же типа полностью вытесняет наши строки с
+        # первой страницы. Все 201 записи — только данные тестовой БД;
+        # _wipe удалит операцию вместе с прочими строками OTHER.
+        background = await pool.fetchval(
+            """INSERT INTO operation_queue(owner_id, op_type, status, label,
+                                           total_items, done_items, params)
+               VALUES($1,'mass_publish','done','Фон теста',201,201,'{}'::jsonb)
+               RETURNING id""", OTHER)
+        await pool.execute(
+            """INSERT INTO operation_log(op_id, step_num, target, status, message)
+               SELECT $1,i,'synthetic-background-'||i,'ok','fixture'
+               FROM generate_series(1,201) AS i""", background)
     _run(_mk())
 
 
@@ -172,6 +184,40 @@ def _mine(data: dict) -> list[dict]:
     return [r for r in data["audit"] if int(r["op_id"]) in ours]
 
 
+def _all_pages(pool, first: dict) -> list[dict]:
+    """Проверяем всё окно, не отбрасывая строки за первым LIMIT."""
+    rows = []
+    data = first
+    total = first["total"]
+    limit = first["page"]["limit"]
+    days = first["days"]
+    op_type = first["op_type"]
+    while True:
+        assert data["days"] == days
+        assert data["op_type"] == op_type
+        assert data["total"] == total
+        page = data["page"]
+        assert page["offset"] == len(rows)
+        assert page["limit"] == limit
+        assert page["shown"] == len(data["audit"])
+        assert page["total"] == total
+        assert len(data["audit"]) <= limit
+        if op_type:
+            assert all(row["op_type"] == op_type for row in data["audit"])
+        rows.extend(data["audit"])
+        assert len(rows) <= total
+        assert page["has_more"] == (len(rows) < total)
+        if not page["has_more"]:
+            assert len(rows) == total
+            return rows
+        # Пустая промежуточная страница не должна зациклить сам тест.
+        assert page["shown"] > 0
+        query = {"days": str(days), "limit": str(limit), "offset": str(len(rows))}
+        if op_type:
+            query["op_type"] = op_type
+        data = _ask(pool, query)
+
+
 def test_the_dead_duplicate_is_gone():
     """Копия ручки удалена — не осталась «на будущее»."""
     # Источник — весь слой ручек, а не файл монолита (ручки переезжают).
@@ -191,11 +237,14 @@ def test_the_window_is_the_same_one_the_screen_offers(pool):
     _seed(pool)
     day = _ask(pool, {"days": "1", "limit": "200", "offset": "0"})
     assert day["days"] == 1
-    assert {r["target"] for r in _mine(day)} == {"@a", "@b", "@c"}, (
-        "окно суток взяло не те строки")
+    assert len(day["audit"]) == 200 and day["page"]["has_more"]
+    assert not _mine(day), "фон должен вытеснить проверяемые строки с первой страницы"
+    assert sorted(r["target"] for r in _mine({"audit": _all_pages(pool, day)})) == [
+        "@a", "@b", "@c"], "окно суток взяло не те строки"
     month = _ask(pool, {"days": "30", "limit": "200", "offset": "0"})
     assert month["days"] == 30
-    assert "@old" in {r["target"] for r in _mine(month)}, (
+    assert sorted(r["target"] for r in _mine({"audit": _all_pages(pool, month)})) == [
+        "@a", "@b", "@c", "@old"], (
         "окно 30 дней не достаёт строку десятидневной давности — лента и "
         "сводка по типам снова показывают разные сроки")
 
@@ -241,10 +290,12 @@ def test_the_type_filter_is_counted_by_the_server(pool):
     data = _ask(pool, {"days": "1", "op_type": "mass_publish",
                        "limit": "200", "offset": "0"})
     assert data["op_type"] == "mass_publish"
-    rows = _mine(data)
-    assert {r["target"] for r in rows} == {"@a", "@b"}, (
+    assert not _mine(data), "тот же тип вытеснил проверяемые строки с первой страницы"
+    complete = _all_pages(pool, data)
+    rows = _mine({"audit": complete})
+    assert sorted(r["target"] for r in rows) == ["@a", "@b"], (
         "фильтр по типу взял не те строки — или он снова клиентский")
-    assert all(r["op_type"] == "mass_publish" for r in data["audit"]), (
+    assert all(r["op_type"] == "mass_publish" for r in complete), (
         "в срез попал чужой тип")
 
 

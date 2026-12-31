@@ -308,7 +308,7 @@ def test_bad_input_is_refused_in_words():
     _run(body)
 
 
-def test_one_strange_material_does_not_lock_the_project(monkeypatch):
+def test_one_strange_material_does_not_lock_the_project(monkeypatch, caplog):
     """Необъяснимый сбой на одном материале виден у него, а остальные результаты открываются."""
     from services.doclab import engine as en
 
@@ -319,7 +319,7 @@ def test_one_strange_material_does_not_lock_the_project(monkeypatch):
 
         def boom(schema, layer, answers=None, **kw):
             if any("Бомба" in c for g in layer["grids"] for r in g["rows"] for c in r):
-                raise ZeroDivisionError
+                raise ZeroDivisionError("synthetic-private-doc-marker-42")
             return real(schema, layer, answers, **kw)
         monkeypatch.setattr(en, "run", boom)
         await call("POST", f"/{pid}/material", {"origin": "own"}, file=("b.csv", _csv([("А-9", "Бомба", 5, 1), *ROWS]).encode()))
@@ -327,6 +327,8 @@ def test_one_strange_material_does_not_lock_the_project(monkeypatch):
         assert ["не удалось" in m["error"] for m in d["materials"]] == [False, True]
         assert (await call("GET", f"/{pid}/records"))["total"] == 8
     _run(body)
+    assert "doclab" in caplog.text
+    assert "synthetic-private-doc-marker-42" not in caplog.text
 
 
 def test_search_looks_at_values_the_way_people_write_them():

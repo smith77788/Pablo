@@ -83,14 +83,14 @@ root=$PWD
 PY=python3
 command -v python3.12 >/dev/null 2>&1 && PY=python3.12
 [ -x .venv/bin/python ] && PY=$root/.venv/bin/python
-if ! "$PY" -c "import aiogram, asyncpg, aiohttp, pytest_asyncio, Crypto, docx, openpyxl, jsonschema" >/dev/null 2>&1; then
+if ! "$PY" -c "import aiogram, asyncpg, aiohttp, pytest_asyncio, Crypto, docx, openpyxl, jsonschema, av" >/dev/null 2>&1; then
   if [ ! -x .venv/bin/python ] && [ -z "${CI:-}" ] && [ -z "${VIRTUAL_ENV:-}" ]; then
     "$PY" -m venv .venv >/dev/null 2>&1 && PY=$root/.venv/bin/python
   fi
   echo "....  installing the CI dependency set"
   if ! "$PY" -m pip install -q "aiogram==3.34.0" "asyncpg==0.29.0" "aiohttp==3.14.5" openai anthropic \
       python-dotenv openpyxl pypdf python-docx pycryptodome PySocks aiohttp-socks "qrcode[pil]" Brotli \
-      -r tg-manager/requirements-dev.txt >"$log" 2>&1; then
+      "av==19.1.0" -r tg-manager/requirements-dev.txt >"$log" 2>&1; then
     tail -n 15 "$log"
     echo "FAIL  dependencies could not be installed (is the package index reachable?)"
     exit 1
