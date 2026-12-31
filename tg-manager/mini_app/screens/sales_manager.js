@@ -209,6 +209,8 @@ async function openSalesManager(botId) {
     ]);
     _spBots = bots.bots || [];
     _spAccounts = pers.accounts || [];
+    window._spAccTotal = Number(pers.accounts_total || _spAccounts.length);
+    window._spAccMore = !!pers.accounts_has_more;
     const list = pers.personas || [];
     // Вход из карточки бота: если у бота уже есть менеджер — открыть его, иначе
     // создать нового с предвыбранным ботом.
@@ -339,11 +341,15 @@ async function openPersonaEditor(id) {
       // Вход в редактор мимо списка (из карточки бота): аккаунты ещё не читали.
       const pl = await api('/api/miniapp/sales/personas').catch(() => ({}));
       _spAccounts = pl.accounts || [];
+      window._spAccTotal = Number(pl.accounts_total || _spAccounts.length);
+      window._spAccMore = !!pl.accounts_has_more;
     }
     if (id) {
       const d = await api('/api/miniapp/sales/persona/' + id);
       persona = d.persona || {}; products = d.products || [];
       persona._targets = d.targets;
+      await _spAccNeed((d.targets || {}).account_ids ||
+        (persona.account_id ? [persona.account_id] : []));
       faqs = d.faqs || []; examples = d.examples || [];
       _spCurrent = persona;
       _spCurrent._delivery = d.delivery || [];
@@ -983,8 +989,12 @@ function _spAccountSection() {
       'с рабочей сессией. Подключите аккаунт в разделе «Аккаунты» — и менеджер сможет ' +
       'отвечать с него.</div>';
   }
+  const cut = window._spAccMore || window._spAccTotal > accs.length;
   h += '<div class="field"><label>Аккаунты менеджера</label>' +
-    _spPick('spAcc', accs.map(a => _spChk('spAcc', a.id, esc(a.label)))) +
+    _spPick('spAcc', accs.map(a => _spChk('spAcc', a.id, esc(a.label))),
+            cut ? 'spAccFind(this)' : '') +
+    (cut ? '<div class="field-note">Показано ' + num(accs.length) + ' из ' + num(window._spAccTotal) +
+      ' аккаунтов. Остальные ищите по имени, @нику или номеру — поиск идёт по всему парку.</div>' : '') +
     '<div class="field-note">Можно отметить несколько. Менеджер отвечает тем, кто написал ' +
     'первым, сам первым не пишет. Ответите клиенту сами — менеджер замолчит в этом чате. ' +
     'Настройки ниже общие для всех отмеченных аккаунтов.</div>' +
@@ -1006,16 +1016,65 @@ function _spChk(cls, id, label) {
     esc(String(id)) + '" onchange="spAccountToggle()"><span>' + label + '</span></label>';
 }
 // Свёрнутый список галочек: в строке — кто отмечен, по нажатию — список с поиском.
-function _spPick(cls, rows) {
+function _spPick(cls, rows, find) {
   return '<details class="inp" style="height:auto;padding:0 10px"><summary id="' + cls + 'Sum" ' +
-    'style="padding:9px 0;cursor:pointer">не выбраны</summary>' + (rows.length > 6
-    ? '<input class="inp" placeholder="Найти" style="margin:4px 0" oninput="spPickFind(this)">' : '') +
-    '<div style="max-height:260px;overflow:auto">' + rows.join('') + '</div></details>';
+    'style="padding:9px 0;cursor:pointer">не выбраны</summary>' + (find
+      ? '<input class="inp" placeholder="Найти по имени, @нику или номеру" style="margin:4px 0" ' +
+        'oninput="' + find + '">'
+      : rows.length > 6
+        ? '<input class="inp" placeholder="Найти" style="margin:4px 0" oninput="spPickFind(this)">' : '') +
+    '<div id="' + cls + 'Rows" style="max-height:260px;overflow:auto">' + rows.join('') + '</div></details>';
 }
 function spPickFind(inp) {
   const q = inp.value.trim().toLowerCase();
   inp.parentNode.querySelectorAll('label.chk-row').forEach(l => {
     l.style.display = l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+}
+// Поиск по всему парку аккаунтов, а не по загруженному окну: без него аккаунт
+// за краем окна (их бывают тысячи) назначить менеджеру было нельзя.
+function spAccFind(inp) {
+  const q = String(inp.value || '').trim();
+  clearTimeout(window._spAccFindT);
+  window._spAccFindT = setTimeout(() => spAccLoad(q), 300);
+}
+async function spAccLoad(q) {
+  const box = document.getElementById('spAccRows');
+  if (!box) return;
+  const on = _spChecked('spAcc');
+  let d;
+  try {
+    d = await api('/api/miniapp/sales/accounts?ids=' + on.join(',') +
+      '&q=' + encodeURIComponent(q || ''));
+  } catch (e) {
+    box.innerHTML = '<div class="field-note" style="padding:6px 2px">' +
+      esc(String((e && e.message) || 'Не удалось найти аккаунты')) + '</div>';
+    return;
+  }
+  const found = d.accounts || [];
+  // Найденные дополняют окно: отмеченные галочки не должны исчезнуть из списка.
+  const seen = new Set(found.map(a => a.id));
+  _spAccounts = found.concat((_spAccounts || []).filter(a => !seen.has(a.id) && on.includes(a.id)));
+  window._spAccTotal = Number(d.total || _spAccounts.length);
+  window._spAccMore = !!d.has_more;
+  box.innerHTML = found.length
+    ? _spAccounts.map(a => _spChk('spAcc', a.id, esc(a.label))).join('')
+    : '<div class="field-note" style="padding:6px 2px">Ничего не нашлось. ' +
+      'Проверьте написание или очистите поиск.</div>';
+  _spCheck('spAcc', on);
+  spAccountToggle();
+}
+// Уже привязанные аккаунты обязаны быть в списке, где бы они ни стояли в парке:
+// иначе форма открылась бы без их галочек и сохранение сняло бы привязку молча.
+async function _spAccNeed(ids) {
+  const want = (ids || []).map(Number).filter(Boolean);
+  const have = new Set((_spAccounts || []).map(a => Number(a.id)));
+  if (!want.some(i => !have.has(i))) return;
+  const d = await api('/api/miniapp/sales/accounts?ids=' + want.join(',')).catch(() => null);
+  if (!d) return;
+  const seen = new Set((d.accounts || []).map(a => a.id));
+  _spAccounts = (d.accounts || []).concat((_spAccounts || []).filter(a => !seen.has(a.id)));
+  window._spAccTotal = Number(d.total || window._spAccTotal || _spAccounts.length);
+  window._spAccMore = !!d.has_more;
 }
 function _spPickSum(cls) {
   const el = document.getElementById(cls + 'Sum');

@@ -304,27 +304,77 @@ def forget_account(account_id: int) -> None:
     _scope_cache.pop(int(account_id), None)
 
 
+_ACC_FIELDS = (
+    "a.id, a.phone, a.username, a.first_name, a.listener_enabled, "
+    "a.listener_state, a.listener_reason, a.listener_state_at, a.listener_connected_at, "
+    "bb.status AS business_status, bb.can_reply AS business_can_reply, "
+    "bb.reason AS business_reason, (bb.connection_id IS NOT NULL) AS business_linked"
+)
+# Аккаунт пригоден для менеджера: живой, с непустой сессией, не в бане.
+_ACC_WHERE = (
+    "a.owner_id=$1 AND a.is_active AND a.session_str IS NOT NULL "
+    "AND btrim(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '' "
+    "AND COALESCE(a.acc_status, 'active')='active'"
+)
+ACCOUNTS_PAGE = 200
+
+
+def _acc_item(row) -> dict:
+    from services.lead_desk import account_label
+    d = dict(row)
+    item = {"id": int(d["id"]), "label": account_label(d),
+            "listening": bool(d.get("listener_enabled")), **_reception(d)}
+    item["status_lines"] = status_lines(d)
+    return item
+
+
+async def accounts_page(pool, owner_id: int, *, search: str = "",
+                        limit: int = ACCOUNTS_PAGE, offset: int = 0,
+                        include_ids=()) -> dict:
+    """Страница аккаунтов, которым можно назначить менеджера, и сколько их всего.
+
+    Парк у владельца бывает в тысячи аккаунтов, а в форму влезает окно. Поэтому
+    отдаём окно ВМЕСТЕ с `total`: экран обязан сказать, что показано не всё, и
+    дать поиск по оставшимся — иначе аккаунт за краем окна назначить нельзя, и
+    владелец об этом даже не узнает.
+
+    `include_ids` — те, кто уже привязан к менеджеру. Они попадают в ответ
+    всегда, где бы ни стояли в общем порядке: иначе форма открылась бы без их
+    галочек и сохранение молча сняло бы привязку.
+    """
+    owner = int(owner_id)
+    limit = max(1, min(int(limit or ACCOUNTS_PAGE), 500))
+    offset = max(0, int(offset or 0))
+    q = (search or "").strip()[:100]
+    args: list = [owner]
+    where = _ACC_WHERE
+    if q:
+        args.append(f"%{q}%")
+        where += (f" AND (a.phone ILIKE ${len(args)} OR a.username ILIKE ${len(args)}"
+                  f" OR a.first_name ILIKE ${len(args)})")
+    total = int(await pool.fetchval(
+        f"SELECT COUNT(*) FROM tg_accounts a WHERE {where}", *args) or 0)
+    rows = await pool.fetch(
+        f"SELECT {_ACC_FIELDS} FROM tg_accounts a "
+        f"LEFT JOIN account_business_bot bb ON bb.account_id = a.id "
+        f"WHERE {where} ORDER BY a.id LIMIT {limit} OFFSET {offset}", *args)
+    items = [_acc_item(r) for r in rows or ()]
+    keep = [int(i) for i in (include_ids or ()) if str(i).lstrip("-").isdigit()]
+    missing = [i for i in keep if all(i != it["id"] for it in items)]
+    if missing:
+        extra = await pool.fetch(
+            f"SELECT {_ACC_FIELDS} FROM tg_accounts a "
+            f"LEFT JOIN account_business_bot bb ON bb.account_id = a.id "
+            f"WHERE a.owner_id=$1 AND a.id = ANY($2::bigint[]) ORDER BY a.id",
+            owner, missing[:200])
+        items = [_acc_item(r) for r in extra or ()] + items
+    return {"items": items, "total": total,
+            "has_more": offset + len(rows or ()) < total}
+
+
 async def accounts_for_owner(pool, owner_id: int) -> list[dict]:
     """Аккаунты владельца, которым можно назначить менеджера: активные, с сессией."""
-    rows = await pool.fetch(
-        "SELECT a.id, a.phone, a.username, a.first_name, a.listener_enabled, "
-        "a.listener_state, a.listener_reason, a.listener_state_at, a.listener_connected_at, "
-        "bb.status AS business_status, bb.can_reply AS business_can_reply, "
-        "bb.reason AS business_reason, (bb.connection_id IS NOT NULL) AS business_linked "
-        "FROM tg_accounts a LEFT JOIN account_business_bot bb ON bb.account_id = a.id "
-        "WHERE a.owner_id=$1 AND a.is_active AND a.session_str IS NOT NULL "
-        "AND btrim(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '' "
-        "AND COALESCE(a.acc_status, 'active')='active' ORDER BY a.id LIMIT 200",
-        int(owner_id))
-    from services.lead_desk import account_label
-    out = []
-    for r in rows or ():
-        d = dict(r)
-        item = {"id": int(d["id"]), "label": account_label(d),
-                "listening": bool(d.get("listener_enabled")), **_reception(d)}
-        item["status_lines"] = status_lines(d)
-        out.append(item)
-    return out
+    return (await accounts_page(pool, owner_id))["items"]
 
 
 def status_lines(row: dict) -> list[str]:

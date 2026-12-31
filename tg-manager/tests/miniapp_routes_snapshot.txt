@@ -602,6 +602,7 @@ GET /api/miniapp/restrictions/dead
 GET /api/miniapp/restrictions/journal
 GET /api/miniapp/restrictions/journal/summary
 GET /api/miniapp/restrictions/problems
+GET /api/miniapp/sales/accounts
 GET /api/miniapp/sales/agent-deals
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
@@ -1271,6 +1272,7 @@ HEAD /api/miniapp/restrictions/dead
 HEAD /api/miniapp/restrictions/journal
 HEAD /api/miniapp/restrictions/journal/summary
 HEAD /api/miniapp/restrictions/problems
+HEAD /api/miniapp/sales/accounts
 HEAD /api/miniapp/sales/agent-deals
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
