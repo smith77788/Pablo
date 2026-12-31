@@ -135,6 +135,90 @@ def setup_routes(app: web.Application, pool) -> None:
                 exc, fallback="Сохранённый вид не сохранён.")
         return _json_resp({"ok": True, "id": int(vid), "name": name, "params": params})
 
+    async def views_update(request: web.Request) -> web.Response:
+        """Переименовать вид или переписать его текущим срезом.
+
+        Раньше вид можно было только создать и удалить. Переименовать —
+        никак, а переписать — лишь набрав ПРЕЖНЕЕ имя точь-в-точь (сохранение
+        перетирает одноимённый). Владелец с десятком видов этого не помнит и
+        заводил второй вид рядом с первым.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            vid = int(request.match_info["view_id"])
+            if not 0 < vid < 2**63:
+                raise ValueError
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
+        name = None
+        if "name" in body:
+            raw_name = body.get("name")
+            if not isinstance(raw_name, str) or not (name := raw_name.strip()[:NAME_MAX]):
+                return _err("Назовите вид", 400)
+            try:
+                name.encode("utf-8")
+            except UnicodeError:
+                return _err("Неверное название вида", 400)
+            if "\0" in name:
+                return _err("Неверное название вида", 400)
+        params = None
+        if "params" in body:
+            params = clean_params(body.get("params"))
+            if params is None:
+                return _err("Неверные или слишком большие параметры вида", 400)
+        if name is None and params is None:
+            return _err("Нечего менять: ни имени, ни среза", 400)
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction(isolation="read_committed"):
+                    row = await conn.fetchrow(
+                        "SELECT kind, name FROM saved_views WHERE id=$1 AND owner_id=$2",
+                        vid, uid)
+                    if row is None:
+                        return _err("Вид не найден — возможно, он удалён", 404)
+                    kind = row["kind"]
+                    # Тот же замок, что и при сохранении: имя уникально в
+                    # пределах владельца и списка, и проверять его надо под ним.
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"saved_views:{uid}:{kind}",
+                    )
+                    if name is not None and name != row["name"]:
+                        taken = await conn.fetchval(
+                            "SELECT id FROM saved_views WHERE owner_id=$1 AND kind=$2 "
+                            "AND name=$3 AND id<>$4", uid, kind, name, vid)
+                        if taken is not None:
+                            return _err("Вид с таким именем уже есть", 409)
+                    updated = await conn.fetchrow(
+                        "UPDATE saved_views SET name=COALESCE($3, name), "
+                        "params=COALESCE($4::jsonb, params) "
+                        "WHERE id=$1 AND owner_id=$2 RETURNING id, name, params",
+                        vid, uid, name,
+                        None if params is None
+                        else json.dumps(params, ensure_ascii=False))
+        except Exception as exc:
+            log.exception("saved_views: не изменён uid=%s", uid)
+            return _owner_reason.response(
+                exc, fallback="Сохранённый вид не изменён.")
+        if updated is None:
+            return _err("Вид не найден — возможно, он удалён", 404)
+        kept = updated["params"]
+        # Колонка jsonb: битого JSON в ней не бывает, поэтому разбор без
+        # глушителя — пустота на сбое доехала бы до владельца как факт.
+        if isinstance(kept, str):
+            kept = json.loads(kept)
+        return _json_resp({"ok": True, "id": int(updated["id"]),
+                           "name": updated["name"],
+                           "params": kept if isinstance(kept, dict) else {}})
+
     async def views_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -158,4 +242,5 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/views", views_list)
     app.router.add_post("/api/miniapp/views", views_save)
+    app.router.add_post("/api/miniapp/views/{view_id}/update", views_update)
     app.router.add_delete("/api/miniapp/views/{view_id}", views_delete)

@@ -2229,6 +2229,7 @@ POST /api/miniapp/vault/chat/{chat_id}/state
 POST /api/miniapp/vault/chat/{chat_id}/telegram-compose
 POST /api/miniapp/vault/settings
 POST /api/miniapp/views
+POST /api/miniapp/views/{view_id}/update
 POST /api/miniapp/vlayer/entity/{entity_type}/{entity_id}/purchased
 POST /api/miniapp/vlayer/entity/{entity_type}/{entity_id}/stage
 POST /api/miniapp/vlayer/rules
