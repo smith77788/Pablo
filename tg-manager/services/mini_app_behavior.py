@@ -119,10 +119,17 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("behavior keywords uid=%d", uid)
             return _owner_reason.response(exc)
+        # Балл близости владельцу ничего не говорит, а дата последнего поиска
+        # до сих пор не показывалась вовсе. Слова считает сервер — тот же
+        # текст увидит и бот, если память поиска понадобится ему.
         return _json_resp({"keywords": [{
             "keyword": r["keyword"],
             "count": int(r["search_count"] or 0),
             "affinity": float(r["affinity_score"] or 0),
+            "affinity_words": _be.search_affinity_words(r["affinity_score"]),
+            "days_ago": _be.search_days_ago(r["last_searched"]),
+            "when_words": _be.search_when_words(
+                _be.search_days_ago(r["last_searched"])),
             "last_searched": (r["last_searched"].isoformat()
                               if r["last_searched"] else None),
         } for r in rows]})

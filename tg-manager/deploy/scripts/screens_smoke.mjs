@@ -18,6 +18,7 @@
  * Требует Playwright + Chromium (пути ищутся как в render_miniapp.mjs;
  * переопределяются PLAYWRIGHT_JS и CHROME_BIN).
  */
+import { startStaticServer } from './_static_server.mjs';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 // Найденный пакет импортируем по ПОЛНОМУ пути, а не по имени: require.resolve
@@ -71,9 +72,9 @@ await page.addInitScript(() => {
 
 const errors = [];
 // Настоящий сигнал — необработанное исключение. Ошибки консоли берём тоже, но
-// без сетевого шума самого стенда: страница открыта как file://, поэтому любой
-// запрос и EventSource честно ругаются на CORS — к качеству экрана это
-// отношения не имеет, а падающим экраном выглядит.
+// без сетевого шума самого стенда: запросы к API здесь никуда не идут, и
+// EventSource честно ругается — к качеству экрана это отношения не имеет, а
+// падающим экраном выглядит.
 const NOISE = /CORS|Failed to load resource|net::ERR_|ERR_FAILED|Access to resource/i;
 page.on('pageerror', e => errors.push(String(e && e.message || e)));
 page.on('console', m => {
@@ -82,8 +83,11 @@ page.on('console', m => {
   if (!NOISE.test(t)) errors.push('console: ' + t);
 });
 
-const root = path.resolve(process.cwd(), 'mini_app/index.html');
-await page.goto('file://' + root, { waitUntil: 'load', timeout: 30000 });
+// Приложение открываем ПО HTTP, а не файлом: под file:// динамический
+// `import()` отказывает по CORS, и каждый экран с ленивым куском числится
+// падающим не по своей вине. Боевой сервер тоже отдаёт его по HTTP.
+const site = await startStaticServer(path.resolve(process.cwd(), 'mini_app'));
+await page.goto(site.origin + '/index.html', { waitUntil: 'load', timeout: 30000 });
 await page.waitForTimeout(1200);
 
 // Экраны — функции без обязательных аргументов: openFoo(id) без id упал бы по
@@ -117,6 +121,7 @@ for (const fn of targets) {
 }
 
 await browser.close();
+await site.close();
 
 if (asJson) {
   console.log(JSON.stringify({ checked: targets.length, failures }, null, 2));

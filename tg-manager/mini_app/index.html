@@ -831,10 +831,15 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .b-pu{background:var(--bg-purple-16);color:var(--purple)}
 
 /* ─── Toggle ─────────────────────────────────────────────────── */
-.toggle{width:42px;height:24px;border-radius:12px;cursor:pointer;position:relative;flex-shrink:0;transition:background .25s var(--ease)}
-.toggle.on{background:var(--btn-solid)}
-.toggle.off{background:rgba(107,125,148,.3)}
-.toggle::after{content:'';position:absolute;top:2px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .25s var(--spring);box-shadow:0 1px 4px rgba(0,0,0,.3)}
+/* Зона нажатия у переключателя была 42×24 — меньше пальца (меряет
+   tests/test_miniapp_tap_targets_live.py, порог 30 пикселей). Сам переключатель
+   выглядит ровно так же: дорожка переехала в ::before, а элемент стал высотой в
+   палец. Отрицательные поля по вертикали не дают строкам разъехаться. */
+.toggle{width:42px;height:44px;margin:-10px 0;cursor:pointer;position:relative;flex-shrink:0;background:none}
+.toggle::before{content:'';position:absolute;left:0;top:10px;width:42px;height:24px;border-radius:12px;background:rgba(107,125,148,.3);transition:background .25s var(--ease)}
+.toggle.on::before{background:var(--btn-solid)}
+.toggle.off::before{background:rgba(107,125,148,.3)}
+.toggle::after{content:'';position:absolute;top:12px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .25s var(--spring);box-shadow:0 1px 4px rgba(0,0,0,.3)}
 .toggle.on::after{left:20px}
 .toggle.off::after{left:2px}
 

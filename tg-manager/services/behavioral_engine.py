@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Optional
 
 import asyncpg
 
@@ -724,6 +725,59 @@ async def label_entities(pool: asyncpg.Pool, owner_id: int,
             name = str(r["nm"] or "")
             out[(kind, int(r["k"]))] = (prefix + name) if name else ""
     return out
+
+
+# ── Память поиска: словами, а не баллом ──────────────────────────────────────
+# `affinity_score` растёт на 5 за повтор и упирается в 100 (`remember_search`).
+# Для владельца это число не значит НИЧЕГО: «близость 35» нельзя ни прочитать,
+# ни с чем сравнить. Экран обязан сказать словом, что это за запрос, и когда
+# его искали в последний раз — дата у нас есть и не показывалась вовсе.
+
+
+def search_affinity_words(score) -> str:
+    """Балл близости → слова владельца. Пустая строка, когда балла нет."""
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return ""
+    if value != value:              # NaN: читается человеком как поломка
+        return ""
+    if value >= 60:
+        return "ищете постоянно"
+    if value >= 30:
+        return "возвращаетесь к этому"
+    if value > 0:
+        return "искали несколько раз"
+    return "искали один раз"
+
+
+def search_days_ago(last_searched, now=None) -> Optional[int]:
+    """Сколько дней назад искали. None — даты нет, и выдумывать её нельзя."""
+    if not last_searched:
+        return None
+    try:
+        moment = last_searched
+        if isinstance(moment, str):
+            moment = datetime.fromisoformat(moment)
+        reference = now or datetime.now(moment.tzinfo)
+        return max(0, int((reference - moment).days))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def search_when_words(days) -> str:
+    """Когда искали — словами. Пустая строка, когда дня не знаем."""
+    if days is None:
+        return ""
+    if days == 0:
+        return "искали сегодня"
+    if days == 1:
+        return "искали вчера"
+    if days < 7:
+        return f"искали {int(days)} дн. назад"
+    if days < 30:
+        return f"искали {int(days) // 7} нед. назад"
+    return f"искали больше месяца назад"
 
 
 async def get_search_memory(

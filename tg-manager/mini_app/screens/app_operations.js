@@ -783,8 +783,10 @@ async function bhKeywords() {
     box.innerHTML = '<div class="sec">Память поиска</div>' + (rows.length
       ? rows.map(r => '<div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">🔍</div>'
         + '<div class="row-body"><div class="row-name">' + esc(r.keyword) + '</div>'
-        + '<div class="row-sub">искали ' + num(r.count) + ' раз · близость '
-        + Math.round(r.affinity) + '</div></div></div>').join('')
+        + '<div class="row-sub">' + [
+            'искали ' + num(r.count) + ' ' + plural(Number(r.count) || 0, 'раз', 'раза', 'раз'),
+            esc(r.affinity_words || ''), esc(r.when_words || '')
+          ].filter(Boolean).join(' · ') + '</div></div></div>').join('')
       : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
         + 'Поиском ещё не пользовались.</div>');
   } catch(e) {
