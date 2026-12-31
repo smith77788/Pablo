@@ -207,7 +207,7 @@ async def test_unconfirmed_receipt_keeps_claim_and_prevents_replay(reminder_clie
     client, calls, state = reminder_client
     headers = {"X-Synthetic-Owner": "yes"}
     first = await client.post(path, headers=headers, json={})
-    assert first.status == 502
+    assert first.status == 409
     assert state["claimed"] and calls["forget"] == 0 and calls["send"] == 1
     await client.post(path, headers=headers, json={})
     assert calls["send"] == 1
@@ -289,7 +289,7 @@ async def test_bulk_stops_after_unknown_and_reports_confirmed_partial(reminder_c
     state["rows"] = [_ORDER, {**_ORDER, "id": 902}, {**_ORDER, "id": 903}]
     state["outcomes"] = {901: "ok", 902: "unknown", 903: "ok"}
     response = await client.post(_BULK, headers={"X-Synthetic-Owner": "yes"}, json={})
-    assert response.status == 502
+    assert response.status == 409
     error = (await response.json())["error"]
     assert "Подтверждено отправок: 1" in error and "Остальные не начинали: 1" in error
     assert calls["send"] == 2 and calls["forget"] == 0
@@ -314,7 +314,7 @@ async def test_retained_marker_is_protection_not_success_receipt(reminder_client
     state["outcome"] = outcome
     headers = {"X-Synthetic-Owner": "yes"}
     first = await client.post(_BULK, headers=headers, json={})
-    assert first.status == (502 if outcome == "unknown" else 429)
+    assert first.status == (409 if outcome == "unknown" else 429)
     preview = await client.get(_BULK, headers=headers)
     data = await preview.json()
     assert data["protected_today"] == data["reminded_today"] == 1

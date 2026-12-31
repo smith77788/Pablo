@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.miniapp_source import js_function
+
 ROOT = Path(__file__).resolve().parents[1]
 INBOX = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text("utf-8")
 SALES = (ROOT / "mini_app" / "screens" / "sales_manager.js").read_text("utf-8")
@@ -101,8 +103,9 @@ async def test_в_переписке_отметку_показывают_вре�
 
 
 def test_переписка_прячет_кнопку_и_показывает_время():
-    i = INBOX.index("function _ibOrdersLine(o)")
-    body = INBOX[i:i + 2200]
+    # Границы самой функции, а не окно фиксированной длины.
+    body = js_function("_ibOrdersLine")
+    assert body
     assert "!o.reminded_at && !o.remind_unknown" in body
     assert "Защита от повтора" in body and "Защита не проверена" in body
     assert "✅ Напомнили" not in body

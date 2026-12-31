@@ -694,7 +694,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.warning("sp_order_payment_reminder: нет квитанции uid=%d oid=%d", uid, oid)
             # Unknown is not a proven rejection. Keep the existing day claim.
-            return _err("Результат отправки не подтверждён. Защита от повтора сохранена в текущем суточном окне.", 502)
+            # 409, не 502: шлюзовой статус фронт заменяет общей фразой и повторяет
+            # чтение, а здесь человек должен прочитать, что повтор недоступен.
+            return _err("Результат отправки не подтверждён. Защита от повтора сохранена в текущем суточном окне.", 409)
         if not sent:
             # Отметку снимаем: неотправленное напоминание не должно занимать
             # сутки молчания.
@@ -788,7 +790,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     log.warning("sp_payment_reminders: нет квитанции uid=%d oid=%s", uid, o["id"])
                     return _err(f"Подтверждено отправок: {sent}. Отказов: {failed}. "
                                 "Одна отправка не подтверждена; защита от повтора сохранена на текущее суточное окно. "
-                                f"Остальные не начинали: {len(fresh) - idx - 1}.", 502)
+                                f"Остальные не начинали: {len(fresh) - idx - 1}.", 409)
                 if ok:
                     sent += 1
                 else:
