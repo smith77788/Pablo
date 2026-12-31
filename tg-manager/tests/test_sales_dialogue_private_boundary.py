@@ -99,7 +99,7 @@ def test_future_local_quality_and_memory_still_require_local_only(monkeypatch):
         calls.append("complete")
         return None
     async def persona(*args):
-        return PERSONA
+        return {**PERSONA, "id": 1}
     async def replay(*args, **kwargs):
         assert await kwargs["customer"]([{"role": "user", "content": SECRET}]) == ""
         return None
@@ -109,6 +109,9 @@ def test_future_local_quality_and_memory_still_require_local_only(monkeypatch):
     monkeypatch.setattr(bsp, "get_persona", persona)
     monkeypatch.setattr(sales_replay, "replay", replay)
     class Pool:
+        async def fetchval(self, sql, *_):
+            assert sql.startswith("SELECT")
+            return 2  # scoped proposed candidate; no result is written
         async def execute(self, *_):
             raise AssertionError("unreviewed replay must not be persisted")
     hist = [{"role": "user", "content": SECRET}, {"role": "assistant", "content": SECRET}]

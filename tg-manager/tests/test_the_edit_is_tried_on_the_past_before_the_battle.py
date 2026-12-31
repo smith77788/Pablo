@@ -89,20 +89,19 @@ def test_экран_говорит_что_знает_и_чего_не_знает
     assert "не вышел" in broken and "нет провайдеров" in broken
 
 
-def test_прогон_молчащей_модели_не_выдумывает_ответ():
-    from services import bot_sales_persona as bsp
+def test_прогон_молчащей_модели_не_выдумывает_ответ(monkeypatch):
+    from services import ai_gateway, bot_sales_persona as bsp
 
-    async def _silent(persona, messages):
-        return None, {"errors": ["ключ не задан"], "provider": None, "model": None}
+    async def _silent(persona, messages, *, force_local=False):
+        assert force_local is True
+        return None, {"errors": ["synthetic private detail"], "provider": None, "model": None}
 
-    was = bsp._run_completion
-    bsp._run_completion = _silent
-    try:
-        res = _run(sb.run_trial({"name": "Оля"},
-                                [{"question": "Сколько стоит?", "was": "500 грн"}]))
-    finally:
-        bsp._run_completion = was
-    assert res["pairs"] == [] and "ключ не задан" in res["error"]
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
+    monkeypatch.setattr(bsp, "_run_completion", _silent)
+    res = _run(sb.run_trial({"name": "Оля"},
+                            [{"question": "Сколько стоит?", "was": "500 грн"}]))
+    assert res["pairs"] == [] and "не вернула подтверждённый ответ" in res["error"]
+    assert "synthetic private detail" not in res["error"]
 
 
 def test_кнопки_и_разбор():

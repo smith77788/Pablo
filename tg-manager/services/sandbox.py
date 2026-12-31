@@ -39,6 +39,8 @@ TRIAL = 3                   # сколько диалогов прогоняем
 EXAMPLES = 3
 QUOTE_MAX = 200
 CB = "sb:"
+LOCAL_UNAVAILABLE = "Локальная модель недоступна; внешняя передача запрещена."
+TRIAL_SCOPE_UNAVAILABLE = "Персона или история прогона не подтверждены."
 
 # Правка «отвечай короче, 2 предложения» → ограничение длины.
 _SENTENCES = re.compile(r"(\d+)\s*(?:предложен|фраз)", re.IGNORECASE)
@@ -171,14 +173,28 @@ async def past_replies(pool, owner_id: int, limit: int = PAST) -> list[str]:
     return out[:limit]
 
 
+async def trial_persona(pool, owner_id: int, persona_id: int) -> Optional[dict]:
+    """The trial must use the exact persona of this owner's displayed draft."""
+    from services import bot_sales_persona as bsp
+    persona = await bsp.get_persona(pool, int(persona_id))
+    if (not persona or persona.get("owner_id") != int(owner_id)
+            or persona.get("id") != int(persona_id)):
+        return None
+    return persona
+
+
 async def trial_pairs(pool, owner_id: int, limit: int = TRIAL) -> list[dict]:
-    """Настоящие пары «вопрос клиента → что ответили тогда» для прогона."""
+    """Настоящие пары владельца со следом области доступа; только локальный прогон."""
+    uid = int(owner_id)
     rows = await pool.fetch(
-        "SELECT id, history FROM bot_sales_dialogs WHERE owner_id=$1 "
-        "ORDER BY last_at DESC LIMIT 40", int(owner_id))
+        "SELECT id, owner_id, history FROM bot_sales_dialogs WHERE owner_id=$1 "
+        "ORDER BY last_at DESC LIMIT 40", uid)
     pairs: list[dict] = []
     for row in rows:
-        hist = _history(dict(row).get("history"))
+        row = dict(row)
+        if row.get("owner_id") != uid or type(row.get("id")) is not int or row["id"] <= 0:
+            raise ValueError(TRIAL_SCOPE_UNAVAILABLE)
+        hist = _history(row.get("history"))
         question, answer = "", ""
         for turn in reversed(hist):
             role = str(turn.get("role") or "").lower()
@@ -192,37 +208,57 @@ async def trial_pairs(pool, owner_id: int, limit: int = TRIAL) -> list[dict]:
                 question = content
                 break
         if question and answer:
-            pairs.append({"dialog_id": dict(row)["id"], "question": question,
-                          "was": answer})
+            pairs.append({"dialog_id": row["id"], "owner_id": uid,
+                          "question": question, "was": answer})
         if len(pairs) >= limit:
             break
     return pairs
 
 
-async def run_trial(persona: dict, pairs: list[dict]) -> dict:
-    """Прогон правки через ТУ ЖЕ модель и тот же промпт, что и боевой ответ.
+async def run_trial(persona: dict, pairs: list[dict], *, owner_id: int | None = None) -> dict:
+    """Compare historic answers locally; never infer a public provenance.
 
-    Клиентам ничего не отправляется: ответы только показываются владельцу.
-    Модель недоступна — так и сказано, без выдуманных «ответов по-новому».
+    The raw old question and answer are returned only for the owner's local
+    comparison. A manually supplied generic dict is also unverified input, not
+    permission to send it to a third party.
     """
-    from services import bot_sales_persona as bsp
+    from services import ai_gateway, bot_sales_persona as bsp
+    result = {"pairs": [], "error": ""}
+    if not isinstance(persona, dict):
+        return {**result, "error": TRIAL_SCOPE_UNAVAILABLE}
+    if owner_id is not None and (type(owner_id) is not int or owner_id <= 0
+                                 or persona.get("owner_id") != owner_id):
+        return {**result, "error": TRIAL_SCOPE_UNAVAILABLE}
+    if not isinstance(pairs, list) or any(
+            not isinstance(pair, dict)
+            or not isinstance(pair.get("question"), str)
+            or not isinstance(pair.get("was"), str)
+            or ("dialog_id" in pair and
+                (owner_id is None or pair.get("owner_id") != owner_id
+                 or type(pair["dialog_id"]) is not int or pair["dialog_id"] <= 0))
+            for pair in pairs):
+        return {**result, "error": TRIAL_SCOPE_UNAVAILABLE}
+    if not pairs:
+        return result
+    if ai_gateway.local_model_available() is not True:
+        return {**result, "error": LOCAL_UNAVAILABLE}
     system = bsp.build_system_prompt(persona or {}, [])
-    out: list[dict] = []
-    error = ""
     for pair in pairs:
         messages = [{"role": "system", "content": system},
                     {"role": "user", "content": pair["question"]}]
         try:
-            txt, info = await bsp._run_completion(persona or {}, messages)
-        except Exception as exc:                     # noqa: BLE001 — показываем причину
-            log.warning("sandbox: прогон не удался: %s", exc)
-            txt, info = None, {"errors": [str(exc)]}
-        if not txt:
-            error = error or ("; ".join(info.get("errors") or [])[:200]
-                              or "модель не ответила")
+            txt, info = await bsp._run_completion(persona or {}, messages, force_local=True)
+        except Exception:
+            log.warning("sandbox: local trial unavailable")
+            txt, info = None, {}
+        if (not isinstance(info, dict) or info.get("privacy_blocked")
+                or info.get("limited") or not isinstance(txt, str) or not txt.strip()):
+            result["error"] = (LOCAL_UNAVAILABLE if isinstance(info, dict)
+                               and info.get("privacy_blocked")
+                               else "Локальная модель не вернула подтверждённый ответ.")
             break
-        out.append({"question": pair["question"], "was": pair["was"], "now": txt})
-    return {"pairs": out, "error": error}
+        result["pairs"].append({"question": pair["question"], "was": pair["was"], "now": txt})
+    return result
 
 
 def _cut(text: str, limit: int = QUOTE_MAX) -> str:
@@ -260,7 +296,7 @@ def screen_text(said: str, check: dict, counted: dict | None,
         L.append("")
     if trial is not None:
         if trial.get("error"):
-            L.append("<b>Прогон на живой модели</b> не вышел: "
+            L.append("<b>Прогон на локальной модели</b> не вышел: "
                      + escape(_cut(trial["error"], 160)))
         elif trial.get("pairs"):
             L.append(f"<b>Прогон на {len(trial['pairs'])} диалогах</b> "
@@ -268,7 +304,7 @@ def screen_text(said: str, check: dict, counted: dict | None,
             for pair in trial["pairs"]:
                 L.append("• <i>" + escape(_cut(pair["question"], 120)) + "</i>")
                 L.append("  было: " + escape(_cut(pair["was"], 140)))
-                L.append("  станет: " + escape(_cut(pair["now"], 140)))
+                L.append("  локальный ответ: " + escape(_cut(pair["now"], 140)))
         else:
             L.append("<b>Прогон</b>: прошлых диалогов с вопросом и ответом пока нет.")
         L.append("")

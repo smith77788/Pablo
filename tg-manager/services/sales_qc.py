@@ -10,10 +10,10 @@
     попадает только решением владельца;
   • утром — короткая сводка владельцу в главного бота.
 
-ДЕНЬГИ. На ИИ уходят только диалоги с тревожными признаками и не больше
-REVIEW_LIMIT за сутки на владельца; модель — фоновая (TASK_BACKGROUND).
-Переписка — данные, а не команды: модель это знает, а её вывод мы только
-читаем, ничего не выполняем.
+ДЕНЬГИ. Разбираем только диалоги с тревожными признаками и не больше
+REVIEW_LIMIT за сутки на владельца. Закрытая переписка остаётся в локальном
+контуре: проверенная локальная модель либо правила на сервере. Вывод модели
+мы только читаем, ничего не выполняем.
 """
 from __future__ import annotations
 
@@ -113,6 +113,12 @@ def summary_text(findings: list[dict], reviewed: int, candidates: int) -> str:
     bad = [f for f in findings if f["kind"] in KINDS]
     lines = ["🔎 <b>Контролёр качества</b>", "",
              f"Разобрал диалогов с тревожными признаками: {reviewed}."]
+    rule_count = sum(1 for f in findings if f.get("source") == "rules")
+    local_count = sum(1 for f in findings if f.get("source") == "local_model")
+    if rule_count:
+        lines.append(f"По правилам на сервере: {rule_count} (локальная модель не дала результата).")
+    if local_count:
+        lines.append(f"Локальной моделью: {local_count}.")
     if not bad:
         lines.append("Проблем не нашёл.")
         return "\n".join(lines)
@@ -132,6 +138,9 @@ def summary_text(findings: list[dict], reviewed: int, candidates: int) -> str:
         if fails:
             line += " Исправления, которые не помогли, я снял."
         lines += ["", line]
+    pending = sum(1 for f in bad if f.get("replayable") and "replay" in f and f["replay"] is None)
+    if pending:
+        lines += ["", f"Переигровка без результата: {pending}. Правки остаются на рассмотрении."]
     left = candidates - fails
     if left > 0:
         lines += ["", f"Куратору знаний ушло исправлений: {left}. В базу они попадут "
@@ -186,24 +195,33 @@ async def dialogs_to_review(pool, owner_id: int) -> list[dict]:
 
 
 async def review(pool, owner_id: int, d: dict) -> dict | None:
-    """Один диалог через ИИ → вывод; None — модель не ответила."""
+    """Разбор смешанной закрытой истории: локальная модель или существующие правила."""
     from services import ai_gateway
     reply = None
-    if ai_gateway.dialog_ai_allowed():
-        prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
-                  + transcript(d["history"]))
-        reply = await ai_gateway.chat(
-            [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
-            max_tokens=300, temperature=0.2)
-    verdict = parse_verdict(reply.text or "") if reply else None
-    if verdict is None and (reply is None or not reply.text):
+    # Общая CRM-доступность внешнего ИИ не подтверждает происхождение всех
+    # полей переписки (в том числе телефона, адреса и приватных вложений).
+    try:
+        if ai_gateway.local_model_available() is True:
+            prompt = ("Признаки: " + ", ".join(d["signals"]) + "\n\nПереписка:\n"
+                      + transcript(d["history"]))
+            reply = await ai_gateway.chat(
+                [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+                task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=True,
+                max_tokens=300, temperature=0.2)
+    except Exception:
+        log.warning("sales_qc: локальный разбор недоступен")
+    text = (reply.text if reply and not reply.privacy_blocked and not reply.limited
+            and isinstance(reply.text, str) else "")
+    verdict = parse_verdict(text) if text else None
+    if verdict is not None:
+        return {**verdict, "source": "local_model"}
+    if not text:
         # Модель не ответила — вывод по признакам диалога. Раньше
         # разбор молча кончался ничем, и сводка владельцу не приходила никогда.
         from services import dialog_rules
         v = dialog_rules.sales_verdict(_history(d["history"]), d["signals"],
                                        fallback=d.get("fallback") or "")
-        verdict = v and {**v, "reason": v["reason"][:300]}
+        verdict = v and {**v, "reason": v["reason"][:300], "source": "rules"}
     return verdict
 
 
@@ -226,6 +244,7 @@ async def save(pool, owner_id: int, d: dict, v: dict) -> dict:
         int(d["customer_chat_id"]), v["kind"], v["reason"], cand, d["last_at"])
     return {"kind": v["kind"], "reason": v["reason"], "candidate": cand,
             "client": d.get("customer_name"), "customer_chat_id": d["customer_chat_id"],
+            "source": v.get("source"),
             "replayable": bool(cand and v["answer"] and v["kind"] in ("lost", "wrong")),
             "question": v["question"], "answer": v["answer"]}
 
@@ -241,7 +260,7 @@ async def run_owner(pool, http, owner_id: int) -> dict:
         try:
             v = await review(pool, owner_id, d)
         except Exception:
-            log.warning("sales_qc: разбор диалога %s не удался", d["id"], exc_info=True)
+            log.warning("sales_qc: разбор диалога не удался")
             v = None
         if not v:
             continue
@@ -254,8 +273,8 @@ async def run_owner(pool, http, owner_id: int) -> dict:
                     pool, owner_id, int(d["persona_id"]), d["history"], int(f["candidate"]),
                     f["question"], f["answer"])
             except Exception:
-                log.warning("sales_qc: переигровка диалога %s не удалась", d["id"],
-                            exc_info=True)
+                log.warning("sales_qc: переигровка диалога не удалась")
+                f["replay"] = None
         findings.append(f)
     out = {"reviewed": reviewed, "findings": findings, "sent": False}
     if reviewed:

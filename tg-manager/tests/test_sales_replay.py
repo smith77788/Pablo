@@ -40,6 +40,7 @@ def _run(customer_answers):
     answers = iter(customer_answers)
 
     async def customer(msgs):
+        seen["calls"] = seen.get("calls", 0) + 1
         seen["roles"] = [m["role"] for m in msgs]
         return next(answers)
 
@@ -69,10 +70,20 @@ def test_ии_молчит_переигровки_нет():
     assert res is None
 
 
-def test_ходов_не_больше_лимита():
-    res, _ = _run([json.dumps({"say": "А ещё?", "outcome": "continue"})] * sr.ROUNDS)
-    assert res["verdict"] == "fail"
-    assert sum(1 for t in res["dialog"] if t["role"] == "assistant") == sr.ROUNDS + 1  # +1 до поломки
+def test_ходов_не_больше_лимита_неозначает_отказ():
+    res, seen = _run([json.dumps({"say": "А ещё?", "outcome": "continue"})] * sr.ROUNDS)
+    assert res is None and seen["calls"] == sr.ROUNDS
+
+
+def test_продолжение_без_реплики_неозначает_отказ():
+    res, seen = _run([json.dumps({"say": "", "outcome": "continue"})])
+    assert res is None and seen["calls"] == 1
+
+
+def test_явный_исход_без_реплики_остаётся_исходом():
+    for outcome, verdict in (("buy", "win"), ("leave", "fail")):
+        res, seen = _run([json.dumps({"say": "", "outcome": outcome})])
+        assert res["verdict"] == verdict and seen["calls"] == 1
 
 
 def test_правка_становится_вопросом_ответом_с_приоритетом():

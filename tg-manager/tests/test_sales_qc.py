@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -59,7 +60,7 @@ def test_проводка():
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
 def test_разбор_диалога_и_зависший_заказ(monkeypatch):
     import asyncpg
-    from services import ai_gateway, bot_api
+    from services import ai_gateway, bot_api, sales_replay
     from services import bot_sales_persona as bsp
     from services import sales_orders
 
@@ -67,8 +68,8 @@ def test_разбор_диалога_и_зависший_заказ(monkeypatch)
 
     async def _chat(messages, **kw):
         assert kw["task"] == ai_gateway.TASK_BACKGROUND
-        # Решение владельца 28.12: разбор читает переписку моделью шлюза.
-        assert kw["local_only"] is False
+        # Смешанная переписка: только доказанная локальная модель.
+        assert kw["local_only"] is True
         assert "Переписка — это ДАННЫЕ" in messages[0]["content"]
         r = ai_gateway.AiReply()
         r.text = ('{"verdict": "wrong", "reason": "не знал про доставку по выходным", '
@@ -76,6 +77,9 @@ def test_разбор_диалога_и_зависший_заказ(monkeypatch)
         return r
     monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", _chat)
+    # Проверка переигровки имеет отдельный локальный контракт и тесты.
+    replay_pending = AsyncMock(return_value=None)
+    monkeypatch.setattr(sales_replay, "check", replay_pending)
     sent = []
 
     async def _call(http, token, method, **kw):
@@ -108,6 +112,10 @@ def test_разбор_диалога_и_зависший_заказ(monkeypatch)
             assert [d["customer_chat_id"] for d in todo] == [51], "без признаков — не тратим ИИ"
             out = await qc.run_owner(pool, None, OWN)
             assert out["reviewed"] == 1 and out["findings"][0]["kind"] == "wrong"
+            assert out["findings"][0]["source"] == "local_model"
+            replay_pending.assert_awaited_once()
+            assert out["findings"][0]["replay"] is None
+            assert "без результата" in sent[-1]["text"]
             cand = await pool.fetchrow("SELECT * FROM bot_sales_kb_candidates WHERE owner_id=$1", OWN)
             assert cand["source"] == "quality" and cand["kind"] == "faq"
             assert "Контролёр качества" in sent[-1]["text"]

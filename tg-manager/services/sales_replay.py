@@ -97,7 +97,7 @@ def extra_faq(question: str, answer: str) -> dict:
 
 
 async def replay(history, question: str, *, manager, customer) -> dict | None:
-    """Переиграть диалог с места поломки. None — переиграть нечего или ИИ молчит.
+    """Переиграть диалог с места поломки. None — нет подтверждённого исхода.
 
     manager(text, history) -> str: ответ менеджера с правкой.
     customer(transcript) -> str: сырой ответ модели-клиента (JSON).
@@ -132,44 +132,74 @@ async def replay(history, question: str, *, manager, customer) -> dict | None:
             return {"verdict": "win" if nxt["outcome"] == "buy" else "fail",
                     "before": before[:600], "after": after[:600], "dialog": hist}
         if not nxt["say"]:
-            break
+            return None
         text = nxt["say"]
-    return {"verdict": "fail", "before": before[:600], "after": after[:600], "dialog": hist}
+    # Лимит ходов или незавершённый ответ — не уход клиента. Правка ещё не проверена.
+    return None
 
 
 async def check(pool, owner_id: int, persona_id: int, history, cand_id: int,
                 question: str, answer: str) -> str | None:
     """Переиграть диалог с правкой-кандидатом и записать итог. → win|fail|None."""
     from services import ai_gateway
-    if not ai_gateway.dialog_ai_allowed():
-        return None  # проверка не проводилась; предложение остаётся в прежнем состоянии
+    try:
+        ready = ai_gateway.local_model_available() is True
+    except Exception:
+        ready = False
+    if not ready:
+        return None  # частный диалог не передаём наружу; правка остаётся на рассмотрении
+    if any(type(n) is not int or n <= 0 for n in (owner_id, persona_id, cand_id)):
+        return None
     from services import bot_sales_persona as bsp
-    persona = await bsp.get_persona(pool, int(persona_id))
-    if not persona:
+    try:
+        persona = await bsp.get_persona(pool, persona_id)
+        if (not persona or type(persona.get("id")) is not int or persona["id"] != persona_id
+                or type(persona.get("owner_id")) is not int or persona["owner_id"] != owner_id):
+            return None
+        pending = await pool.fetchval(
+            "SELECT c.id FROM bot_sales_kb_candidates c JOIN bot_sales_personas p "
+            "ON p.id=c.persona_id AND p.owner_id=c.owner_id "
+            "WHERE c.id=$1 AND c.owner_id=$2 AND c.persona_id=$3 "
+            "AND c.status='proposed' AND c.replay IS NULL",
+            cand_id, owner_id, persona_id)
+    except Exception:
+        log.warning("sales_replay: private candidate scope unavailable")
+        return None
+    if type(pending) is not int or pending != cand_id:
         return None
     fix = [extra_faq(question, answer)]
 
     async def manager(text, hist):
-        return await bsp.sandbox_reply(pool, persona, text, hist, extra_faqs=fix)
+        return await bsp.sandbox_reply(pool, persona, text, hist, extra_faqs=fix, force_local=True)
 
     async def customer(msgs):
-        r = await ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
+        r = await ai_gateway.chat(msgs, task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, local_only=True,
                                   max_tokens=200, temperature=0.4)
-        return r.text or ""
+        return r.text if not r.privacy_blocked and not r.limited and isinstance(r.text, str) else ""
 
     res = await replay(history, question, manager=manager, customer=customer)
-    if not res:
+    if not res or res.get("verdict") not in ("win", "fail"):
         return None
-    if res["verdict"] == "win":
-        await pool.execute(
-            "UPDATE bot_sales_kb_candidates SET replay='win', replay_before=$2, "
-            "replay_after=$3 WHERE id=$1 AND status='proposed'",
-            int(cand_id), res["before"], res["after"])
-    else:
-        # с правкой клиент всё равно ушёл: владельцу её не несём
-        await pool.execute(
-            "UPDATE bot_sales_kb_candidates SET replay='fail', replay_before=$2, "
-            "replay_after=$3, status='rejected', decided_at=now() "
-            "WHERE id=$1 AND status='proposed'",
-            int(cand_id), res["before"], res["after"])
-    return res["verdict"]
+    # У владельца могло измениться решение, пока модель считала. Записываем
+    # результат только на прежнего владельца/персону и ещё не проверенную правку.
+    where = (" WHERE c.id=$1 AND c.owner_id=$4 AND c.persona_id=$5 "
+             "AND c.status='proposed' AND c.replay IS NULL "
+             "AND EXISTS (SELECT 1 FROM bot_sales_personas p "
+             "WHERE p.id=c.persona_id AND p.owner_id=c.owner_id) RETURNING c.id")
+    try:
+        if res["verdict"] == "win":
+            written = await pool.fetchval(
+                "UPDATE bot_sales_kb_candidates AS c SET replay='win', replay_before=$2, "
+                "replay_after=$3" + where,
+                cand_id, res["before"], res["after"], owner_id, persona_id)
+        else:
+            # Подтверждённый исход симуляции: клиент всё равно ушёл.
+            written = await pool.fetchval(
+                "UPDATE bot_sales_kb_candidates AS c SET replay='fail', replay_before=$2, "
+                "replay_after=$3, status='rejected', decided_at=now()" + where,
+                cand_id, res["before"], res["after"], owner_id, persona_id)
+    except Exception:
+        # Не повторяем запись с неизвестным результатом и не выдаём её за успех.
+        log.warning("sales_replay: candidate result not confirmed")
+        return None
+    return res["verdict"] if type(written) is int and written == cand_id else None
