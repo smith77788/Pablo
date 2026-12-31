@@ -22,7 +22,7 @@ FOREIGN = "fixture-vault-reply-foreign"
     ("outgoing_only", None), ("foreign_only", None), ("provider_denied", OLD),
 ])
 async def test_reply_binds_authorized_dialog_and_connection(case, expected):
-    send = AsyncMock(return_value=N(message_id=20))
+    send = AsyncMock(return_value=N(message_id=20, chat=N(id=PEER)))
     if case == "provider_denied":
         send.side_effect = RuntimeError("fixture provider denial")
     bot = N(send_message=send)

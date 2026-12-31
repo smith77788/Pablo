@@ -114,7 +114,7 @@ async def test_vault_inline_callback_with_no_message_denies_before_lookup(monkey
 
 @pytest.mark.asyncio
 async def test_private_reply_fsm_remains_owner_scoped(monkeypatch):
-    send = AsyncMock(return_value={"ok": True})
+    send = AsyncMock(return_value={"ok": True, "message_id": 4})
     render = AsyncMock(return_value=("fixture body", None))
     monkeypatch.setattr(v.vault, "send_reply", send)
     monkeypatch.setattr(v, "render_dialog_card", render)
@@ -207,3 +207,82 @@ async def test_denied_variants_do_not_access_archive_or_fsm(monkeypatch,surface)
     state.get_data.assert_not_awaited()
     state.clear.assert_not_awaited()
     message.answer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_reply_without_archive_receipt_does_not_invite_retry(monkeypatch):
+    send = AsyncMock(return_value={"ok": True, "message_id": 4, "archive_recorded": False})
+    render = AsyncMock()
+    monkeypatch.setattr(v.vault, "send_reply", send)
+    monkeypatch.setattr(v, "render_dialog_card", render)
+    state = N(get_data=AsyncMock(return_value={"vault_chat": 7}), clear=AsyncMock())
+    message = msg("private", 101)
+    await v.on_vault_reply_text(message, object(), object(), state)
+    send.assert_awaited_once()
+    render.assert_not_awaited()
+    message.answer.assert_awaited_once()
+    assert "подтвердил отправку" in message.answer.await_args.args[0]
+    assert "не отправляйте" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_reply_with_failed_card_keeps_sent_receipt(monkeypatch, caplog):
+    send = AsyncMock(return_value={"ok": True, "message_id": 4})
+    render = AsyncMock(side_effect=RuntimeError("private-fixture-marker"))
+    monkeypatch.setattr(v.vault, "send_reply", send)
+    monkeypatch.setattr(v, "render_dialog_card", render)
+    state = N(get_data=AsyncMock(return_value={"vault_chat": 7}), clear=AsyncMock())
+    message = msg("private", 101)
+    await v.on_vault_reply_text(message, object(), object(), state)
+    send.assert_awaited_once()
+    render.assert_awaited_once()
+    message.answer.assert_awaited_once()
+    assert "подтвердил отправку" in message.answer.await_args.args[0]
+    assert "не отправляйте" in message.answer.await_args.args[0]
+    assert "private-fixture-marker" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unknown_reply_exception_is_not_a_retry_instruction(monkeypatch, caplog):
+    send = AsyncMock(side_effect=RuntimeError("private-fixture-marker"))
+    monkeypatch.setattr(v.vault, "send_reply", send)
+    state = N(get_data=AsyncMock(return_value={"vault_chat": 7}), clear=AsyncMock())
+    message = msg("private", 101)
+    await v.on_vault_reply_text(message, object(), object(), state)
+    send.assert_awaited_once()
+    message.answer.assert_awaited_once()
+    assert "не подтверждена" in message.answer.await_args.args[0]
+    assert "не повторяйте" in message.answer.await_args.args[0]
+    assert "private-fixture-marker" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_extracted_reply_receipt_rechecks_private_destination(monkeypatch):
+    from bot.handlers.vault_reply_receipt import finish_vault_reply
+
+    send = AsyncMock()
+    render = AsyncMock()
+    monkeypatch.setattr(v.vault, "send_reply", send)
+    message = msg("group", -12)
+    await finish_vault_reply(message, object(), object(), 101, 7, {}, render)
+    await finish_vault_reply(message, object(), object(), None, 7, {}, render)
+    one = msg("private", 1)
+    one.from_user.id = 1
+    await finish_vault_reply(one, object(), object(), True, 7, {}, render)
+    one.answer.assert_not_awaited()
+    send.assert_not_awaited()
+    render.assert_not_awaited()
+    message.answer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id", ["invalid", True, 1.5])
+async def test_malformed_fsm_chat_never_dispatches(monkeypatch, chat_id):
+    send = AsyncMock()
+    monkeypatch.setattr(v.vault, "send_reply", send)
+    state = N(get_data=AsyncMock(return_value={"vault_chat": chat_id}), clear=AsyncMock())
+    message = msg("private", 101)
+    await v.on_vault_reply_text(message, object(), object(), state)
+    send.assert_not_awaited()
+    message.answer.assert_awaited_once()
+    assert "не отправлялся" in message.answer.await_args.args[0]
