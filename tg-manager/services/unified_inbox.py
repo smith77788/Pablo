@@ -625,6 +625,23 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     }
 
 
+class ThreadReadUnavailable(ConnectionError):
+    """A requested message source could not confirm its read."""
+
+
+async def _thread_read(pool, q, *a):
+    """A private thread is complete only if each selected source responds."""
+    try:
+        rows = await pool.fetch(q, *a)
+        if not isinstance(rows, list):
+            raise ValueError("Invalid fetch receipt")
+        return [dict(r) for r in rows]
+    except Exception:
+        # DB failures can contain message contents. Do not retain raw diagnostics.
+        log.warning("unified_inbox: переписка недоступна")
+        raise ThreadReadUnavailable("Переписка временно недоступна.") from None
+
+
 async def _none(*_a) -> list:
     return []
 
@@ -642,11 +659,11 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
     def want(src):
         return sources is None or src in sources
 
-    fleet = await (_safe if want(SRC_FLEET) else _none)(pool,
+    fleet = await (_thread_read if want(SRC_FLEET) else _none)(pool,
         """SELECT account_id, msg_date, text_enc, peer_name, peer_username
              FROM inbox_messages WHERE owner_id=$1 AND peer_user_id=$2
             ORDER BY msg_date DESC LIMIT 200""", uid, pid)
-    vault = await (_safe if want(SRC_VAULT) else _none)(pool,
+    vault = await (_thread_read if want(SRC_VAULT) else _none)(pool,
         """SELECT direction, COALESCE(msg_date, created_at) AS msg_date, text_enc,
                   peer_name, peer_username, media_type
              FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted
@@ -672,13 +689,13 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         log.warning("unified_inbox: ночь собеседника не посчитана", exc_info=True)
     for r in fleet + vault:
         r["text"] = _decrypt(r.pop("text_enc", None))
-    bots = await (_safe if want(SRC_BOT) else _none)(pool,
+    bots = await (_thread_read if want(SRC_BOT) else _none)(pool,
         """SELECT d.bot_id, b.username AS bot_username, d.history, d.last_at
              FROM bot_sales_dialogs d LEFT JOIN managed_bots b ON b.bot_id = d.bot_id
             WHERE d.owner_id=$1 AND d.customer_chat_id=$2""", uid, pid)
     for r in bots:
         r["history"] = _as_list(r.get("history"))
-    relay = await (_safe if want(SRC_RELAY) else _none)(pool,
+    relay = await (_thread_read if want(SRC_RELAY) else _none)(pool,
         """SELECT m.direction, m.text, m.created_at, s.bot_id, b.username AS bot_username,
                   s.first_name AS peer_name, s.username AS peer_username
              FROM relay_messages m
