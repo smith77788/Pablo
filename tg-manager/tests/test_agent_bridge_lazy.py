@@ -14,9 +14,15 @@ def test_agent_bridge_open_is_deferred():
     html = mm.minify_html(read("index.html"))
     page = lz.split_page(html, read,
                          lambda text, _label: mm.strip_js(text), boot=lz.read_boot(str(root)))
+    # Экраны интеграций живут в своих модулях screens/*.js, которые грузятся
+    # только при открытии экрана. Функция обязана быть либо в таком модуле,
+    # либо в ленивом куске страницы, но не в первом открытии.
+    screens = {p.name: p.read_text(encoding="utf-8") for p in (root / "screens").glob("*.js")}
     for name in ("openAgentBridge", "openWebhook", "_igRenderWebhook"):
         assert name not in page.kept, page.kept.get(name)
-        assert any(name in chunk.names for chunk in page.chunks)
+        in_module = any(f"function {name}(" in text for text in screens.values())
+        assert in_module or any(name in chunk.names for chunk in page.chunks), name
+        assert f"function {name}(" not in page.html, name
     assert "/api/miniapp/agent-bridge/config" not in page.html
     # Реальный HTTP-путь наносит метки версий перед сжатием ленивой страницы.
     stamped = ma.stamp_versions(page.html, ma.versions_for(str(root), html))
