@@ -34,11 +34,12 @@ def test_непрогруженный_модуль_честно_называет
         "молчаливый тап по кнопке читается как поломка")
 
 
-def test_имя_покупателя_передаётся_как_строка():
-    i = SALES.index("spOrdChat(' + Number(o.customer_chat_id)")
-    body = SALES[i:i + 240]
-    assert "JSON.stringify(String(o.customer_name || ''))" in body, (
+def test_имя_покупателя_берётся_из_заказа_а_не_из_разметки():
+    i = SALES.index("spOrdChat(' + Number(o.id) + ')")
+    assert "JSON.stringify" not in SALES[i:i + 120], (
         "имя с кавычкой или апострофом иначе ломает разметку кнопки")
+    body = SALES[SALES.index("function spOrdChat("):][:600]
+    assert "SP_ORD_ROWS" in body and "String(o?.customer_name || '')" in body
 
 
 def test_в_переписке_заказ_этого_человека_тоже_виден():
