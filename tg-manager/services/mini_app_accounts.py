@@ -1886,6 +1886,28 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_toggle uid=%d acc=%d", uid, acc_id)
             return _owner_reason.response(exc)
 
+    async def account_delete_preview(request: web.Request) -> web.Response:
+        """Что потеряется при удалении аккаунта. Ничего не меняет.
+
+        Подтверждение без последствий — не подтверждение: владелец соглашался
+        «удалить аккаунт», а останавливались перехваты, менеджеры и прогрев, и
+        узнать об этом было неоткуда.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            acc_id = int(request.match_info["acc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор аккаунта", 400)
+        own = await _safe_fetchval(pool,
+            "SELECT phone FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid)
+        if own is None:
+            return _err("Аккаунт не найден", 404)
+        from services import account_teardown as _td
+        out = await _td.preview(pool, uid, acc_id)
+        return _json_resp({"ok": True, **out})
+
     async def account_delete(request: web.Request) -> web.Response:
         """Удалить аккаунт."""
         uid = _get_uid(request)
@@ -1900,18 +1922,26 @@ def setup_routes(app: web.Application, pool) -> None:
         if gate is not None:
             return gate
         try:
+            from services import account_teardown as _td
             phone = await _safe_fetchval(pool,
                 "SELECT phone FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid)
-            res = await pool.execute(
-                "DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid)
-            if str(res).endswith(" 0"):
-                return _err("Аккаунт не найден", 404)
+            # Уборка и удаление — одной транзакцией. Иначе при обрыве между
+            # ними остались бы «активные» перехваты и менеджеры, указывающие
+            # на аккаунт, которого уже нет: зелёный статус без работы.
+            async with pool.acquire() as conn, conn.transaction():
+                res = await conn.execute(
+                    "DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid)
+                if str(res).endswith(" 0"):
+                    return _err("Аккаунт не найден", 404)
+                stopped = await _td.teardown(conn, uid, acc_id)
             from database.db import record_manual_action
 
             await record_manual_action(
                 pool, uid, "account_delete", target=str(acc_id))
             alert_owner_drain(pool, uid, "account_delete", phone or f"#{acc_id}")
-            return _json_resp({"ok": True})
+            # Отчёт по действию: что именно остановилось вместе с аккаунтом.
+            return _json_resp({"ok": True, "stopped": stopped,
+                               "lines": _td.lines(stopped)})
         except Exception as exc:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
             return _owner_reason.response(exc)
@@ -3464,6 +3494,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/proxy", account_set_proxy)
     app.router.add_post("/api/miniapp/account/{acc_id}/note", account_set_note)
     app.router.add_post("/api/miniapp/account/{acc_id}/meta", account_set_meta)
+    app.router.add_get("/api/miniapp/account/{acc_id}/delete_preview",
+                      account_delete_preview)
     app.router.add_delete("/api/miniapp/account/{acc_id}", account_delete)
     app.router.add_get("/api/miniapp/accounts/health", accounts_health)
     app.router.add_get("/api/miniapp/accounts/survival", accounts_survival)
