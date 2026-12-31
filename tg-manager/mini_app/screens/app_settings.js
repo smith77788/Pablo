@@ -1220,9 +1220,9 @@ async function opLaunchFromTemplate() {
   if (act !== 'run') return;
   const body = {};
   let where = 'на тех же целях';
-  if (t.retarget && typeof targetScopeEcosystems === 'function') {
+  if (t.retarget) {
     let ecos = [];
-    try { ecos = await targetScopeEcosystems(); } catch (_) {}
+    try { ecos = (await api('/api/miniapp/ecosystems?limit=100')).ecosystems || []; } catch (_) {}
     if (ecos.length) {
       const pick = await askChoice('На какие цели', [{value: 'same', label: 'Те же, что в шаблоне'}]
         .concat(ecos.map(e => ({value: String(e.id), label: 'Экосистема «' + e.name + '»'}))));
