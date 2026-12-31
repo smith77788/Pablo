@@ -86,7 +86,9 @@ def from_config(cfg_raw: dict[str, Any], base: dict[str, Any] | None = None, *, 
         "group": {"title": cfg["group"]["title"], "description": cfg["group"]["description"],
                   "avatar_mode": av["mode"], "avatar_url": av["url"]},
         "rules": {"text": cfg["rules"], "pin": cfg["pin_rules"]},
-        "welcome": cfg["welcome"], "guard": cfg["moderation"], "access": cfg["permissions"],
+        "welcome": {**cfg["welcome"], "buttons": [f"{b['text']}|{b['target']}"
+                                                  for b in cfg["welcome"].get("buttons") or []]},
+        "guard": cfg["moderation"], "access": cfg["permissions"],
         "nav": cfg["navigation"], "commands": {"enabled": cfg["commands"]},
     }
     for t, vals in singles.items():
@@ -137,7 +139,7 @@ def to_config(space: dict[str, Any], facts: dict[str, dict[str, Any]] | None = N
                   "avatar": {"mode": n["group"]["avatar_mode"], "url": n["group"]["avatar_url"]}},
         "permissions": {k: n["access"][k] for k in ct.PERMISSION_KEYS},
         "rules": r(n["rules"]["text"]), "pin_rules": n["rules"]["pin"], "commands": n["commands"]["enabled"],
-        "welcome": {"enabled": n["welcome"]["enabled"], "text": r(n["welcome"]["text"]), "ttl": n["welcome"]["ttl"]},
+        "welcome": _welcome_out(n["welcome"], r),
         "moderation": {k: n["guard"][k] for k in _GUARD_KEYS},
         "navigation": {k: n["nav"][k] for k in ("enabled", "pin", "title")},
         "lang": space["meta"]["lang"], "sections": secs,
@@ -156,3 +158,14 @@ def pull(base: dict[str, Any], synced_cfg: dict[str, Any], live_cfg: dict[str, A
     was = from_config(synced_cfg, base)
     now = from_config(live_cfg, was)
     return md.apply(base, md.diff(was, now))
+
+
+def _welcome_out(w: dict[str, Any], r: Any) -> dict[str, Any]:
+    """Приветствие узла → конфигурация (services/community_welcome.normalize)."""
+    buttons = []
+    for line in w.get("buttons") or []:
+        text, _, target = str(line).partition("|")
+        buttons.append({"text": text.strip(), "target": target.strip()})
+    return {"enabled": w["enabled"], "text": r(w["text"]), "steps_title": r(w.get("steps_title") or ""),
+            "steps": [r(x) for x in w.get("steps") or []], "footer": r(w.get("footer") or ""),
+            "buttons": buttons, "ttl": w["ttl"]}

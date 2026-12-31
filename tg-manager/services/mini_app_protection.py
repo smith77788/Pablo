@@ -1195,15 +1195,21 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import abuse_report
             lim = _list_limit(request, 30, 100)
+            off = _list_offset(request)
             q = (request.rel_url.query.get("q") or "").strip() or None
             status = (request.rel_url.query.get("status") or "").strip() or None
-            rows = await abuse_report.history(pool, uid, limit=lim, q=q, status=status)
-            # Честный итог: список урезан потолком — говорим, сколько всего, чтобы
-            # экран не выдал первые N за всю историю (храповик «потолок назван»).
-            total = await _safe_count(
+            rows = await abuse_report.history(
+                pool, uid, limit=lim, q=q, status=status, offset=off)
+            # Честный итог: число СРЕЗА, а не всех дел подряд. Раньше под
+            # поиском рядом с тремя найденными стояло «из 212» — число не о
+            # том, что видно, и догрузить остальное было нечем.
+            total = await abuse_report.history_total(pool, uid, q=q, status=status)
+            all_total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM abuse_reports WHERE owner_id=$1", uid)
             return _json_resp({"ok": True, "email": rows, "total": int(total or 0),
-                               "has_more": int(total or 0) > len(rows),
+                               "all_total": int(all_total or 0),
+                               "offset": off,
+                               "has_more": off + len(rows) < int(total or 0),
                                "filtered": bool(q or status)})
         except Exception:
             log.exception("complaint_history uid=%d", uid)

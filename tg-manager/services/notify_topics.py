@@ -35,6 +35,8 @@ import logging
 import time
 from dataclasses import dataclass
 
+from services import notify_topic_icons as icons
+
 log = logging.getLogger(__name__)
 
 # Вид → (название темы, цвет значка). Цвета — из шести, что разрешает Telegram.
@@ -67,6 +69,9 @@ PREF_CATEGORY: dict[str, str] = {
     "op_complete": "ops", "op_started": "ops", "op_done": "ops",
     "restriction": "alerts", "flood_warning": "alerts",
     "reports": "stats", "position_change": "stats", "digest": "stats",
+    # Дневная сводка по флоту — отчёт, а не сбой: без этой строки она падала
+    # бы в «Сервис» и терялась среди служебных сообщений.
+    "fleet_daily": "stats",
     "advice": "advice",
     "deploy": "system", "subscription": "system",
     "follow_change": "stats",
@@ -440,11 +445,13 @@ async def _rename_if_needed(pool, bot, owner_id: int, chat_id: int, key: str,
     if not (key.startswith("p:") and project):
         return
     name, _color = topic_name(key, project)
-    if await _get_thread_title(pool, owner_id, chat_id, key) in ("", name):
+    if await _get_thread_title(pool, owner_id, chat_id, key) in ("", name, icons.bare_name(name)):
         return
     edit = getattr(bot, "edit_forum_topic", None)
     if edit is None:
         return
+    if await icons.icon_for(bot, name):
+        name = icons.bare_name(name)   # значок уже стоит — эмодзи в названии не нужен
     try:
         await edit(chat_id=int(chat_id), message_thread_id=int(thread_id), name=name)
         await pool.execute(
@@ -455,12 +462,32 @@ async def _rename_if_needed(pool, bot, owner_id: int, chat_id: int, key: str,
         log.debug("notify_topics: ветка проекта не переименована", exc_info=True)
 
 
+async def _add_icon_if_missing(pool, bot, owner_id: int, chat_id: int, key: str,
+                               thread_id: int, project: dict | None) -> None:
+    """Тема создана до значков (название ещё с эмодзи) — ставим значок один раз. Best effort."""
+    name, _color = topic_name(key, project)
+    edit = getattr(bot, "edit_forum_topic", None)
+    icon = await icons.icon_for(bot, name) if edit is not None else ""
+    if not icon or await _get_thread_title(pool, owner_id, chat_id, key) != name:
+        return
+    try:
+        await edit(chat_id=int(chat_id), message_thread_id=int(thread_id),
+                   name=icons.bare_name(name), icon_custom_emoji_id=icon)
+        await pool.execute(
+            "UPDATE notification_topic_threads SET title=$4 "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3",
+            int(owner_id), int(chat_id), key, icons.bare_name(name))
+    except Exception:
+        log.debug("notify_topics: значок темы не поставлен", exc_info=True)
+
+
 async def ensure_thread(pool, bot, owner_id: int, chat_id: int, key: str,
                         project: dict | None = None) -> int:
     """id темы: из памяти или новая. Бросает, если Telegram тему не создал."""
     found = await _get_thread(pool, owner_id, chat_id, key)
     if found:
         await _rename_if_needed(pool, bot, owner_id, chat_id, key, found, project)
+        await _add_icon_if_missing(pool, bot, owner_id, chat_id, key, found, project)
         return found
     lock_key = (int(owner_id), int(chat_id), key)
     if len(_topic_locks) > 5000:
@@ -471,7 +498,13 @@ async def ensure_thread(pool, bot, owner_id: int, chat_id: int, key: str,
         if found:
             return found
         name, color = topic_name(key, project)
-        topic = await bot.create_forum_topic(chat_id=int(chat_id), name=name, icon_color=color)
+        icon = await icons.icon_for(bot, name)
+        if icon:
+            name = icons.bare_name(name)
+            topic = await bot.create_forum_topic(chat_id=int(chat_id), name=name, icon_color=color,
+                                                 icon_custom_emoji_id=icon)
+        else:
+            topic = await bot.create_forum_topic(chat_id=int(chat_id), name=name, icon_color=color)
         thread_id = int(getattr(topic, "message_thread_id", 0) or 0)
         if not thread_id:
             raise RuntimeError("Telegram не вернул номер темы")
@@ -720,9 +753,11 @@ class ApiBot:
             raise TopicApiError(str((r or {}).get("description") or "ошибка Telegram"))
         return r.get("result") or {}
 
-    async def create_forum_topic(self, chat_id, name, icon_color=None):
+    async def create_forum_topic(self, chat_id, name, icon_color=None, icon_custom_emoji_id=None):
         from types import SimpleNamespace
-        res = await self._ok("createForumTopic", chat_id=chat_id, name=name, icon_color=icon_color)
+        extra = {"icon_custom_emoji_id": icon_custom_emoji_id} if icon_custom_emoji_id else {}
+        res = await self._ok("createForumTopic", chat_id=chat_id, name=name, icon_color=icon_color,
+                             **extra)
         return SimpleNamespace(message_thread_id=int(res.get("message_thread_id") or 0))
 
     async def reopen_forum_topic(self, chat_id, message_thread_id):
@@ -733,9 +768,14 @@ class ApiBot:
         return await self._ok("pinChatMessage", chat_id=chat_id, message_id=message_id,
                               disable_notification=disable_notification)
 
-    async def edit_forum_topic(self, chat_id, message_thread_id, name=None):
-        return await self._ok("editForumTopic", chat_id=chat_id,
-                              message_thread_id=message_thread_id, name=name)
+    async def edit_forum_topic(self, chat_id, message_thread_id, name=None, icon_custom_emoji_id=None):
+        extra = {"icon_custom_emoji_id": icon_custom_emoji_id} if icon_custom_emoji_id else {}
+        return await self._ok("editForumTopic", chat_id=chat_id, message_thread_id=message_thread_id,
+                              name=name, **extra)
+
+    async def get_forum_topic_icon_stickers(self):
+        r = await self._call("getForumTopicIconStickers")
+        return (r or {}).get("result") or [] if (r or {}).get("ok") else []
 
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None,
                            message_thread_id=None, disable_web_page_preview=None, **_):

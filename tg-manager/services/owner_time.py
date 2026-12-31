@@ -33,7 +33,9 @@ async def owner_zone(pool, owner_id: int) -> ZoneInfo:
             "SELECT tz FROM notification_settings WHERE user_id=$1", int(owner_id))
     except Exception:
         log.debug("owner_time: пояс владельца не прочитан uid=%s", owner_id, exc_info=True)
-    return tz_or_default(name)
+    # В колонке может лежать что угодно (чужая запись, заглушка в тесте):
+    # tz_or_default зовёт .strip(), и не-строка роняла бы тревогу целиком.
+    return tz_or_default(name if isinstance(name, str) else None)
 
 
 def zone_name(zone: ZoneInfo) -> str:
@@ -124,6 +126,24 @@ def when(dt: Optional[datetime], fmt: str = "%d.%m %H:%M") -> str:
     if dt is None:
         return "—"
     return _aware_utc(dt).astimezone(_ZONE.get() or timezone.utc).strftime(fmt)
+
+
+def hour_label(hour: int) -> str:
+    """Час из базы (UTC) по часам владельца текущего апдейта: 14 → «16:00».
+
+    Вне апдейта пояс неизвестен — «14:00 UTC» с пометкой, чтобы час не врал.
+    Пояс с получасом (Индия) даёт «19:30»."""
+    zone = _ZONE.get()
+    at = datetime.now(timezone.utc).replace(hour=int(hour) % 24, minute=0,
+                                            second=0, microsecond=0)
+    if zone is None:
+        return at.strftime("%H:%M UTC")
+    return at.astimezone(zone).strftime("%H:%M")
+
+
+def zone_is_known() -> bool:
+    """Есть ли пояс владельца у текущего апдейта (для подписей «(UTC)»)."""
+    return _ZONE.get() is not None
 
 
 def when_y(dt: Optional[datetime]) -> str:

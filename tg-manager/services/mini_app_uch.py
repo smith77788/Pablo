@@ -1777,7 +1777,7 @@ def setup_routes(app: web.Application, pool) -> None:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
                 return _bad
-            log.exception("uch_crm_next_step uid=%s", uid)
+            log.warning("uch_crm_next_step: unavailable")
             return _owner_reason.response(exc)
 
     async def uch_crm_next_step_used(request: web.Request) -> web.Response:
@@ -1807,12 +1807,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def uch_crm_settings(request: web.Request) -> web.Response:
-        """GET — настройки CRM; POST — сохранить (services/crm_settings)."""
+        """GET/HEAD — настройки CRM; POST — сохранить (services/crm_settings)."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        # aiohttp add_get registers HEAD too: only POST may write or send.
+        if request.method not in ("GET", "HEAD", "POST"):
+            raise web.HTTPMethodNotAllowed(request.method, ("GET", "HEAD", "POST"))
         try:
             from services import crm_settings
-            if request.method == 'GET':
+            if request.method != 'POST':
                 out = await crm_settings.get(pool, uid)
                 # Польза подсказок по контрольной группе (services/crm_holdout).
                 try:
@@ -1873,6 +1876,45 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_crm_promise_add uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def uch_crm_wish_add(request: web.Request) -> web.Response:
+        """POST: желание руками — {item, kind, want_price, notify}.
+
+        До этого желания появлялись только разбором переписки: товар,
+        названный в звонке или на встрече, записать было негде.
+        """
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            cid = request.match_info['contact_id']
+            data = await request.json()
+            from services import crm_promises
+            if not await crm_promises._contact_exists(pool, uid, cid):
+                return _err("Контакт не найден", 404)
+            item = (validate_string(data.get('item'), max_len=crm_promises.WISH_ITEM_MAX) or '').strip()
+            if len(item) < 2:
+                return _err("Напишите, что просил клиент", 400)
+            kind = str(data.get('kind') or 'other')
+            if kind not in crm_promises.WISH_KINDS:
+                return _err("Укажите, почему не продали", 400)
+            price = None
+            if data.get('want_price') not in (None, ''):
+                try:
+                    price = float(data['want_price'])
+                except (TypeError, ValueError):
+                    return _err("Введите сумму числом", 400)
+                if not 0 < price < 1e9:
+                    return _err("Введите сумму числом", 400)
+            wid, fresh = await crm_promises.add_wish(
+                pool, uid, cid, item, kind=kind, want_price=price,
+                notify=data.get('notify') is True)
+            return _json_resp({'ok': True, 'id': wid, 'duplicate': not fresh})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_wish_add uid=%s", uid)
+            return _owner_reason.response(exc)
+
     async def uch_crm_promise_scan(request: web.Request) -> web.Response:
         """POST: найти обещания в переписке клиента сейчас (тратит ИИ)."""
         uid = _get_uid(request)
@@ -1911,15 +1953,18 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def uch_crm_wish_notify(request: web.Request) -> web.Response:
-        """GET: сколько ждут товар и черновик; POST {item, text}: написать им.
+        """GET/HEAD: сколько ждут товар и черновик; POST {item, text}: написать им.
 
         Только тем, кто сам попросил сообщить, только по нажатию владельца и
         только через его бота (services/crm_wish_notify)."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        # aiohttp add_get registers HEAD too: only POST may write or send.
+        if request.method not in ("GET", "HEAD", "POST"):
+            raise web.HTTPMethodNotAllowed(request.method, ("GET", "HEAD", "POST"))
         try:
             from services import crm_wish_notify
-            if request.method == 'GET':
+            if request.method != 'POST':
                 item = (request.query.get('item') or '').strip()[:200]
                 if not item:
                     return _err("Не указан товар", 400)
@@ -2016,7 +2061,17 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await request.json()
             from services.contacts_hub.crm_engine import ContactNotFound, upsert_crm
             crm = await upsert_crm(pool, uid, cid, data)
-            return _json_resp({'ok': True, 'crm': crm})
+            # Причина проигрыша — отдельным шагом ПОСЛЕ смены стадии: запрос
+            # требует stage='lost', иначе он молча не нашёл бы строку.
+            # Необязательна: отказ отвечать не должен мешать закрыть сделку.
+            reason_saved = False
+            if str(data.get('stage') or '') == 'lost' and str(data.get('reason') or '').strip():
+                from services import crm_loss_reasons as _loss
+                row_id = (crm or {}).get('id')
+                if row_id:
+                    reason_saved = await _loss.save(
+                        pool, uid, 'c', int(row_id), data.get('reason'))
+            return _json_resp({'ok': True, 'crm': crm, 'reason_saved': reason_saved})
         except ContactNotFound as nf:
             return _err(str(nf), 404)
         except ValueError as ve:
@@ -2033,6 +2088,32 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _bad
             log.exception("uch_crm_upsert uid=%s", uid)
             return _owner_reason.response(exc, fallback="Не удалось сохранить CRM")
+
+    async def uch_crm_lost_reason(request: web.Request) -> web.Response:
+        """Причина проигрыша по карточке воронки — вторым запросом.
+
+        Карточку уже перетащили в «Проиграно», вопрос появляется следом, и
+        отказ отвечать не должен её возвращать. Пишем только проигранной.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            cid = request.match_info['contact_id']
+            data = await request.json()
+            reason = str(data.get('reason') or '')
+        except Exception:
+            return _err("Неверный запрос", 400)
+        from services import crm_loss_reasons as _loss
+        if not _loss.normalize(reason):
+            return _err("Напишите причину или пропустите вопрос", 400)
+        try:
+            if not await _loss.save_for_contact(pool, uid, cid, reason):
+                return _err("Карточка не найдена или сделка не проиграна", 404)
+        except Exception:
+            log.exception("uch_crm_lost_reason uid=%s", uid)
+            return _err("Не удалось сохранить причину: попробуйте ещё раз", 500)
+        return _json_resp({'ok': True, 'reason': _loss.normalize(reason)})
 
     async def uch_crm_activity(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2859,6 +2940,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_get)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_upsert)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/activity", uch_crm_activity)
+    app.router.add_put("/api/miniapp/uch/contacts/{contact_id}/crm/lost_reason",
+                       uch_crm_lost_reason)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/reminder", uch_crm_reminder)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step/used", uch_crm_next_step_used)
@@ -2868,6 +2951,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
     app.router.add_get("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
     app.router.add_post("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/wishes", uch_crm_wish_add)
     app.router.add_post("/api/miniapp/uch/crm/wishes/{wish_id}", uch_crm_wish_status)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.

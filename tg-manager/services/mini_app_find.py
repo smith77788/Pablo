@@ -28,6 +28,20 @@ PER_GROUP = 5
 
 # (ключ, подпись, SQL совпадений, SQL счёта). $1 — владелец, $2 — шаблон ILIKE,
 # $3 — сколько строк. В каждом запросе id — добивочный ключ сортировки.
+def _mp_status_case() -> str:
+    """Состояние заказа по-русски. Слова берутся из services/mp_shop, чтобы
+    своя копия не разошлась с ним при первом же новом состоянии."""
+    from services.mp_shop import STATUS_RU
+
+    whens = " ".join(
+        "WHEN '{}' THEN '{}'".format(k.replace("'", "''"), v.replace("'", "''"))
+        for k, v in STATUS_RU.items())
+    return "CASE status " + whens + " ELSE status END"
+
+
+_MP_STATUS_CASE = _mp_status_case()
+
+
 _GROUPS = (
     ("contacts", "👤 Контакты",
      "SELECT id::text AS id, COALESCE(NULLIF(display_name,''), "
@@ -88,6 +102,15 @@ _GROUPS = (
      "SELECT id::text AS id, name AS title, NULL AS sub FROM bot_sales_personas "
      "WHERE owner_id=$1 AND name ILIKE $2 ESCAPE '\\' ORDER BY id DESC LIMIT $3",
      "SELECT COUNT(*) FROM bot_sales_personas WHERE owner_id=$1 AND name ILIKE $2 ESCAPE '\\'"),
+    # Заказы площадки. Дверь для них в строке каталога была объявлена
+    # (`mp` в _FM_OPEN), а группы не было: кнопка вела туда, откуда никто не
+    # приходит. Состояние — по-русски, список слов один на всё приложение.
+    ("mp", "🛒 Заказы на площадке",
+     "SELECT 'o'||id AS id, COALESCE(NULLIF(title,''), 'Заказ #'||id) AS title, "
+     "CONCAT_WS(' · ', 'Заказ #'||id, " + _MP_STATUS_CASE + ") AS sub "
+     "FROM mp_orders WHERE buyer_id=$1 AND title ILIKE $2 ESCAPE '\\' "
+     "ORDER BY id DESC LIMIT $3",
+     "SELECT COUNT(*) FROM mp_orders WHERE buyer_id=$1 AND title ILIKE $2 ESCAPE '\\'"),
     ("operations", "⚙️ Операции",
      "SELECT id::text AS id, COALESCE(NULLIF(label,''), op_type) AS title, status AS sub "
      "FROM operation_queue WHERE owner_id=$1 AND label ILIKE $2 ESCAPE '\\' "

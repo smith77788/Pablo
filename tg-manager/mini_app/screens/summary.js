@@ -110,7 +110,9 @@ async function sumAct(idx) {
   const a = it && it.action;
   if (!a) return;
   if (a.screen) {
-    const go = (typeof _UD_SCREENS === 'object') && _UD_SCREENS[a.screen];
+    // Через window: голая ссылка на имя вернула бы карту открывашек в первое
+    // открытие мини-аппа, а она живёт в ленивом куске «Итогов».
+    const go = (typeof window._udScreens === 'function') && window._udScreens()[a.screen];
     if (go) go(); else toast('⚠️ Раздел недоступен');
     return;
   }

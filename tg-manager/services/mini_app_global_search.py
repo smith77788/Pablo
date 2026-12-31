@@ -51,6 +51,19 @@ def like(q: str) -> str:
     return f"%{s}%"
 
 
+# Состояние заказа площадки печатается ПО-РУССКИ, и список русских слов —
+# один на всё приложение (services/mp_shop.STATUS_RU). Своя копия здесь
+# разошлась бы с ним при первом же новом состоянии, и владелец увидел бы на
+# экране «awaiting_payment».
+def _mp_status_case() -> str:
+    from services.mp_shop import STATUS_RU
+
+    whens = " ".join(
+        "WHEN '{}' THEN '{}'".format(k.replace("'", "''"), v.replace("'", "''"))
+        for k, v in STATUS_RU.items())
+    return "CASE status " + whens + " ELSE status END"
+
+
 # Группа: (ключ, подпись, значок, SQL, функция открытия).
 # SQL отдаёт поля с именами title/subtitle/arg — сборка одна на все группы.
 _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
@@ -160,6 +173,21 @@ _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
                 OR target_url ILIKE $2 ESCAPE '\\' OR tags ILIKE $2 ESCAPE '\\')
          ORDER BY created_at DESC LIMIT $3
     """, "openLinkSearch"),
+    # Заказы на площадке. В строке каталога дверь для них была объявлена
+    # (`mp` в `_FM_OPEN`), а группы, которая бы их отдавала, не было ни в
+    # одном поиске: дверь вела туда, откуда никто не приходит. Владелец ищет
+    # «тот заказ» по названию товара — теперь находит.
+    ("mp", "Заказы на площадке", "🛒", """
+        SELECT 'o'||id AS arg,
+               COALESCE(NULLIF(title,''), 'Заказ #'||id) AS title,
+               CONCAT_WS(' · ', 'Заказ #'||id,
+                         TRIM(TO_CHAR(total_cents / 100.0, 'FM999999999990.00'))
+                           || ' ' || COALESCE(NULLIF(currency,''), 'USD'),
+                         NULLIF(""" + _mp_status_case() + """, '')) AS subtitle
+          FROM mp_orders
+         WHERE buyer_id = $1 AND title ILIKE $2 ESCAPE '\\'
+         ORDER BY id DESC LIMIT $3
+    """, "mpOpenLink"),
     ("operations", "Операции", "⚙️", """
         SELECT id AS arg,
                COALESCE(NULLIF(label,''), op_type) AS title,

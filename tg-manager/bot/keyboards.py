@@ -18,26 +18,21 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.callbacks import (
     AboutCb,
+    FunnelCb,
+    TemplateCb,
     VaultCb,
     BotCb,
     EditCb,
     AudCb,
-    WebhookCb,
     BroadcastCb,
     BulkCb,
     CommandsCb,
-    TemplateCb,
-    ScheduleCb,
-    MultigeoCb,
     AutoReplyCb,
     RelayCb,
-    FunnelCb,
-    StatsCb,
     NoteCb,
     SwarmCb,
     CrmCb,
     AutoCb,
-    ExperimentCb,
     DeepLinkCb,
     EngageCb,
     SeoCb,
@@ -277,15 +272,25 @@ def bots_list(bots: list, page: int = 0) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
+def _app_door(kb, text: str, route: str) -> bool:
+    from bot.utils.app_door import app_door
+    return app_door(kb, text, route)
+
+
 def bot_menu(bot_id: int, username: str | None = None, *, show_note: bool = True) -> InlineKeyboardMarkup:
+    """Карточка бота в боте — быстрые действия с телефона.
+
+    Расписание, вебхук, статистика, мультигео и A/B-тесты живут только в
+    мини-аппе: кнопка «Бот в приложении» открывает его карточку там.
+    """
     kb = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if _app_door(kb, "🌐 Бот в приложении: расписание, A/B, вебхук, статистика", f"obj:bots.{bot_id}"):
+        rows.append(1)
     kb.button(text="✏️ Профиль", callback_data=EditCb(action="menu", bot_id=bot_id))
     kb.button(text="👥 Аудитория", callback_data=AudCb(action="menu", bot_id=bot_id))
     kb.button(
         text="📢 Рассылка", callback_data=BroadcastCb(action="menu", bot_id=bot_id)
-    )
-    kb.button(
-        text="⏰ Расписание", callback_data=ScheduleCb(action="menu", bot_id=bot_id)
     )
     kb.button(text="🤖 Команды", callback_data=CommandsCb(action="menu", bot_id=bot_id))
     kb.button(text="📝 Шаблоны", callback_data=TemplateCb(action="list", bot_id=bot_id))
@@ -294,16 +299,13 @@ def bot_menu(bot_id: int, username: str | None = None, *, show_note: bool = True
     )
     kb.button(text="💬 Диалоги", callback_data=RelayCb(action="menu", bot_id=bot_id))
     kb.button(text="🔗 Цепочки", callback_data=FunnelCb(action="list", bot_id=bot_id))
-    kb.button(text="🌐 Вебхук", callback_data=WebhookCb(action="menu", bot_id=bot_id))
     kb.button(text="⚖️ Сравнить", callback_data=AudCb(action="compare", bot_id=bot_id))
-    kb.button(text="📊 Статистика", callback_data=StatsCb(action="menu", bot_id=bot_id))
     kb.button(text="🏷 CRM", callback_data=CrmCb(action="menu", bot_id=bot_id))
+    n = 10
     if show_note:
         kb.button(text="📝 Заметка", callback_data=NoteCb(action="edit", bot_id=bot_id))
+        n += 1
     kb.button(text="🧬 Рой", callback_data=SwarmCb(action="menu", bot_id=bot_id))
-    kb.button(
-        text="🧪 A/B Тесты", callback_data=ExperimentCb(action="list", bot_id=bot_id)
-    )
     kb.button(
         text="🔗 Диплинки", callback_data=DeepLinkCb(action="menu", bot_id=bot_id)
     )
@@ -318,12 +320,14 @@ def bot_menu(bot_id: int, username: str | None = None, *, show_note: bool = True
     )
     kb.button(text="📦 Шаблон бота", callback_data=BotCb(action="pset_list", bot_id=bot_id))
     kb.button(text="🗑 Удалить", callback_data=BotCb(action="delete", bot_id=bot_id))
+    n += 8
     kb.button(text="◀️ К списку", callback_data=BotCb(action="list", page=0))
+    rows += [2] * (n // 2) + ([1] if n % 2 else []) + [1]
     if username:
         kb.row(
             InlineKeyboardButton(text="🔗 Открыть бота", url=f"https://t.me/{username}")
         )
-    kb.adjust(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1)
+    kb.adjust(*rows)
     return kb.as_markup()
 
 
@@ -334,9 +338,8 @@ def edit_menu(bot_id: int) -> InlineKeyboardMarkup:
     kb.button(
         text="📃 Краткое описание", callback_data=EditCb(action="short", bot_id=bot_id)
     )
-    kb.button(
-        text="🌍 Мультигео", callback_data=MultigeoCb(action="menu", bot_id=bot_id)
-    )
+    # Мультигео (переводы имени и описаний) — в карточке бота в мини-аппе.
+    door = _app_door(kb, "🌍 Мультигео", f"obj:bots.{bot_id}")
     kb.button(text="🖼 Фото", callback_data=EditCb(action="photo", bot_id=bot_id))
     kb.button(
         text="🗑 Удалить фото", callback_data=EditCb(action="del_photo", bot_id=bot_id)
@@ -349,7 +352,7 @@ def edit_menu(bot_id: int) -> InlineKeyboardMarkup:
         text="💡 Проверить бота", callback_data=EditCb(action="health", bot_id=bot_id)
     )
     kb.button(text="◀️ Назад", callback_data=BotCb(action="select", bot_id=bot_id))
-    kb.adjust(2, 2, 2, 2, 1)
+    kb.adjust(*((2, 2, 2, 2, 1) if door else (2, 2, 2, 1, 1)))
     return kb.as_markup()
 
 
@@ -386,21 +389,6 @@ def audience_menu(bot_id: int) -> InlineKeyboardMarkup:
     kb.button(text="⚖️ Сравнить", callback_data=AudCb(action="compare", bot_id=bot_id))
     kb.button(text="◀️ Назад", callback_data=BotCb(action="select", bot_id=bot_id))
     kb.adjust(2, 2, 2, 2, 1, 1)
-    return kb.as_markup()
-
-
-def webhook_menu(bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text="📋 Получить информацию",
-        callback_data=WebhookCb(action="info", bot_id=bot_id),
-    )
-    kb.button(
-        text="🔌 Удалить вебхук",
-        callback_data=WebhookCb(action="disable", bot_id=bot_id),
-    )
-    kb.button(text="◀️ Назад", callback_data=BotCb(action="select", bot_id=bot_id))
-    kb.adjust(1)
     return kb.as_markup()
 
 
@@ -497,20 +485,20 @@ def broadcast_from_template(bot_id: int, templates: list) -> InlineKeyboardMarku
     return kb.as_markup()
 
 
-def broadcast_confirm(bot_id: int) -> InlineKeyboardMarkup:
+def broadcast_confirm(bot_id: int, preview_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(
-        text="🚀 Запустить", callback_data=BroadcastCb(action="confirm", bot_id=bot_id)
+        text="🚀 Запустить", callback_data=BroadcastCb(action="confirm", bot_id=bot_id, broadcast_id=preview_id)
     )
     kb.button(
-        text="📩 Тест себе", callback_data=BroadcastCb(action="test", bot_id=bot_id)
+        text="📩 Тест себе", callback_data=BroadcastCb(action="test", bot_id=bot_id, broadcast_id=preview_id)
     )
     kb.button(
         text="🔗 Добавить кнопку",
-        callback_data=BroadcastCb(action="add_button", bot_id=bot_id),
+        callback_data=BroadcastCb(action="add_button", bot_id=bot_id, broadcast_id=preview_id),
     )
     kb.button(
-        text="❌ Отмена", callback_data=BroadcastCb(action="cancel", bot_id=bot_id)
+        text="❌ Отмена", callback_data=BroadcastCb(action="cancel", bot_id=bot_id, broadcast_id=preview_id)
     )
     kb.adjust(2, 1, 1)
     return kb.as_markup()
@@ -576,112 +564,6 @@ def commands_menu(bot_id: int) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def templates_list(templates: list, bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    for tpl in templates[:10]:
-        kb.button(
-            text=f"📝 {tpl['name'][:28]}",
-            callback_data=TemplateCb(
-                action="view", template_id=tpl["id"], bot_id=bot_id
-            ),
-        )
-    kb.adjust(1)
-    kb.row(
-        InlineKeyboardButton(
-            text="➕ Новый шаблон",
-            callback_data=TemplateCb(action="add", bot_id=bot_id).pack(),
-        ),
-        InlineKeyboardButton(
-            text="✨ AI-текст",
-            callback_data=TemplateCb(action="ai_gen", bot_id=bot_id).pack(),
-        ),
-    )
-    if bot_id:
-        kb.row(
-            InlineKeyboardButton(
-                text="◀️ Назад",
-                callback_data=BotCb(action="select", bot_id=bot_id).pack(),
-            )
-        )
-    else:
-        kb.row(
-            InlineKeyboardButton(
-                text="◀️ Главное меню",
-                callback_data=BotCb(action="main").pack(),
-            )
-        )
-    return kb.as_markup()
-
-
-def template_actions(template_id: int, bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    if bot_id:
-        kb.button(
-            text="📢 Использовать для рассылки",
-            callback_data=TemplateCb(
-                action="use", template_id=template_id, bot_id=bot_id
-            ),
-        )
-    kb.button(
-        text="✏️ Редактировать",
-        callback_data=TemplateCb(
-            action="edit", template_id=template_id, bot_id=bot_id
-        ),
-    )
-    kb.button(
-        text="🗑 Удалить шаблон",
-        callback_data=TemplateCb(
-            action="delete", template_id=template_id, bot_id=bot_id
-        ),
-    )
-    kb.button(
-        text="◀️ К шаблонам",
-        callback_data=TemplateCb(action="list", bot_id=bot_id),
-    )
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def schedule_menu(bot_id: int, schedules: list | None = None) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text="➕ Запланировать рассылку",
-        callback_data=ScheduleCb(action="create", bot_id=bot_id),
-    )
-    kb.button(
-        text="📋 Из шаблона",
-        callback_data=ScheduleCb(action="from_template", bot_id=bot_id),
-    )
-    if schedules:
-        for s in schedules:
-            if s["status"] == "pending":
-                dt = s["execute_at"].strftime("%d.%m %H:%M")
-                preview = s["message_text"][:20].replace("\n", " ")
-                kb.button(
-                    text=f"❌ Отменить {dt} — {preview}…",
-                    callback_data=ScheduleCb(
-                        action="cancel", bot_id=bot_id, schedule_id=s["id"]
-                    ),
-                )
-    kb.button(text="◀️ Назад", callback_data=BotCb(action="select", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def schedule_template_list(bot_id: int, templates: list) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    for t in templates[:8]:
-        kb.button(
-            text=f"📋 {t['name']}",
-            callback_data=ScheduleCb(
-                action="use_template", bot_id=bot_id, schedule_id=t["id"]
-            ),
-        )
-    kb.button(text="◀️ Назад", callback_data=ScheduleCb(action="menu", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
 def bots_pick(bots: list, exclude_bot_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     _shown = _cap(bots)
@@ -714,42 +596,6 @@ def confirm_delete(bot_id: int) -> InlineKeyboardMarkup:
 def back_to_bot(bot_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="◀️ К боту", callback_data=BotCb(action="select", bot_id=bot_id))
-    return kb.as_markup()
-
-
-def multigeo_menu(bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text="📝 Мультигео имена",
-        callback_data=MultigeoCb(action="names", bot_id=bot_id),
-    )
-    kb.button(
-        text="📋 Мультигео: «о себе»",
-        callback_data=MultigeoCb(action="short", bot_id=bot_id),
-    )
-    kb.button(
-        text="📄 Мультигео: описание",
-        callback_data=MultigeoCb(action="desc", bot_id=bot_id),
-    )
-    kb.button(text="◀️ Назад", callback_data=EditCb(action="menu", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def multigeo_field(bot_id: int, field: str, lang_vals: dict) -> InlineKeyboardMarkup:
-    # field: "name", "short", "desc"
-    # lang_vals: {"ru": "current value or ''", ...}
-    kb = InlineKeyboardBuilder()
-    action = f"lang_{field}"
-    for code, flag, name in LANGUAGES:
-        val = lang_vals.get(code, "")
-        display = (val[:15] + "…") if len(val) > 15 else (val or "—")
-        kb.button(
-            text=f"{flag} {name}: {display}",
-            callback_data=MultigeoCb(action=action, bot_id=bot_id, lang=code),
-        )
-    kb.button(text="◀️ Назад", callback_data=MultigeoCb(action="menu", bot_id=bot_id))
-    kb.adjust(1)
     return kb.as_markup()
 
 
@@ -895,120 +741,6 @@ def auto_reply_view(
         ),
     )
     kb.button(text="◀️ Назад", callback_data=AutoReplyCb(action="menu", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def funnels_list(
-    bot_id: int, funnels: list, subscriber_counts: dict | None = None
-) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    for f in funnels[:8]:
-        icon = "✅" if f["is_active"] else "❌"
-        if f["trigger_type"] == "start":
-            trigger = "/start"
-        elif f["trigger_type"] == "join":
-            trigger = "👤новый"
-        else:
-            trigger = f"🔑{f['keyword']}"
-        subs = ""
-        if subscriber_counts is not None:
-            cnt = subscriber_counts.get(f["id"], 0)
-            subs = f" 👥{cnt}"
-        kb.button(
-            text=f"{icon} {f['name']} [{trigger}]{subs}",
-            callback_data=FunnelCb(action="view", bot_id=bot_id, funnel_id=f["id"]),
-        )
-    kb.adjust(1)
-    kb.row(
-        InlineKeyboardButton(
-            text="➕ Создать",
-            callback_data=FunnelCb(action="create", bot_id=bot_id).pack(),
-        ),
-        InlineKeyboardButton(
-            text="📋 Скопировать из другого",
-            callback_data=FunnelCb(action="copy_from", bot_id=bot_id).pack(),
-        ),
-    )
-    kb.row(
-        InlineKeyboardButton(
-            text="◀️ Назад",
-            callback_data=BotCb(action="select", bot_id=bot_id).pack(),
-        )
-    )
-    return kb.as_markup()
-
-
-def funnel_copy_target(bot_id: int, bots: list) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    for b in bots[:8]:
-        label = f"@{b['username']}" if b["username"] else b["first_name"]
-        kb.button(
-            text=f"🤖 {label}",
-            callback_data=FunnelCb(
-                action="copy_confirm", bot_id=bot_id, target_bot_id=b["bot_id"]
-            ),
-        )
-    kb.button(text="◀️ Назад", callback_data=FunnelCb(action="list", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def funnel_view(
-    bot_id: int, funnel_id: int, is_active: bool, step_count: int
-) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    toggle = "❌ Отключить" if is_active else "✅ Включить"
-    kb.button(
-        text=toggle,
-        callback_data=FunnelCb(action="toggle", bot_id=bot_id, funnel_id=funnel_id),
-    )
-    kb.button(
-        text="➕ Добавить шаг",
-        callback_data=FunnelCb(
-            action="add_step", bot_id=bot_id, funnel_id=funnel_id, step=step_count
-        ),
-    )
-    if step_count > 0:
-        kb.button(
-            text="📝 Управление шагами",
-            callback_data=FunnelCb(
-                action="steps_manage", bot_id=bot_id, funnel_id=funnel_id
-            ),
-        )
-    kb.button(
-        text="📢 Написать подписчикам",
-        callback_data=FunnelCb(action="broadcast", bot_id=bot_id, funnel_id=funnel_id),
-    )
-    kb.button(
-        text="📋 Копировать воронку",
-        callback_data=FunnelCb(
-            action="copy_single", bot_id=bot_id, funnel_id=funnel_id
-        ),
-    )
-    kb.button(
-        text="🗑 Удалить",
-        callback_data=FunnelCb(action="delete", bot_id=bot_id, funnel_id=funnel_id),
-    )
-    kb.button(text="◀️ К цепочкам", callback_data=FunnelCb(action="list", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def funnel_trigger_menu(bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text="▶️ /start", callback_data=FunnelCb(action="trig_start", bot_id=bot_id)
-    )
-    kb.button(
-        text="👤 Новый пользователь",
-        callback_data=FunnelCb(action="trig_join", bot_id=bot_id),
-    )
-    kb.button(
-        text="🔑 Ключевое слово",
-        callback_data=FunnelCb(action="trig_keyword", bot_id=bot_id),
-    )
-    kb.button(text="◀️ Отмена", callback_data=FunnelCb(action="list", bot_id=bot_id))
     kb.adjust(1)
     return kb.as_markup()
 
@@ -1161,101 +893,6 @@ def automation_funnel_select(bot_id: int, funnels: list) -> InlineKeyboardMarkup
     return kb.as_markup()
 
 
-def experiments_menu(bot_id: int, experiments: list) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    status_emoji = {"draft": "📝", "active": "🟢", "paused": "⏸", "completed": "✅"}
-    for e in experiments[:8]:
-        emoji = status_emoji.get(e["status"], "❓")
-        kb.button(
-            text=f"{emoji} {e['name']} [{e['experiment_type']}]",
-            callback_data=ExperimentCb(action="view", bot_id=bot_id, exp_id=e["id"]),
-        )
-    kb.button(
-        text="➕ Новый эксперимент",
-        callback_data=ExperimentCb(action="create", bot_id=bot_id),
-    )
-    kb.button(text="◀️ Назад", callback_data=BotCb(action="select", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def experiment_view_menu(bot_id: int, exp_id: int, status: str) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    if status == "draft":
-        kb.button(
-            text="➕ Добавить вариант",
-            callback_data=ExperimentCb(
-                action="add_variant", bot_id=bot_id, exp_id=exp_id
-            ),
-        )
-        kb.button(
-            text="▶️ Запустить",
-            callback_data=ExperimentCb(action="start", bot_id=bot_id, exp_id=exp_id),
-        )
-    elif status == "active":
-        kb.button(
-            text="⏸ Пауза",
-            callback_data=ExperimentCb(action="pause", bot_id=bot_id, exp_id=exp_id),
-        )
-        kb.button(
-            text="🏆 Выбрать победителя вручную",
-            callback_data=ExperimentCb(
-                action="pick_winner", bot_id=bot_id, exp_id=exp_id
-            ),
-        )
-    elif status == "paused":
-        kb.button(
-            text="▶️ Возобновить",
-            callback_data=ExperimentCb(action="resume", bot_id=bot_id, exp_id=exp_id),
-        )
-    kb.button(
-        text="🗑 Удалить",
-        callback_data=ExperimentCb(action="delete", bot_id=bot_id, exp_id=exp_id),
-    )
-    kb.button(
-        text="◀️ К списку", callback_data=ExperimentCb(action="list", bot_id=bot_id)
-    )
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def experiment_type_menu(bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text="▶️ /start сообщение",
-        callback_data=ExperimentCb(action="type_start", bot_id=bot_id),
-    )
-    kb.button(
-        text="💬 Авто-ответ",
-        callback_data=ExperimentCb(action="type_reply", bot_id=bot_id),
-    )
-    kb.button(text="◀️ Отмена", callback_data=ExperimentCb(action="list", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-def variant_pick_menu(bot_id: int, exp_id: int, variants: list) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    for v in variants:
-        ctr = (
-            round(v["conversions"] / v["impressions"] * 100, 1)
-            if v["impressions"]
-            else 0
-        )
-        kb.button(
-            text=f"🏆 {v['name']} (CTR: {ctr}%)",
-            callback_data=ExperimentCb(
-                action="set_winner", bot_id=bot_id, exp_id=exp_id, variant_id=v["id"]
-            ),
-        )
-    kb.button(
-        text="◀️ Назад",
-        callback_data=ExperimentCb(action="view", bot_id=bot_id, exp_id=exp_id),
-    )
-    kb.adjust(1)
-    return kb.as_markup()
-
-
 def deeplinks_menu(bot_id: int, links: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for lnk in links[:10]:
@@ -1326,43 +963,7 @@ def engagement_menu(bot_id: int, segs: dict) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def seo_menu(bot_id: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(
-        text="📊 SEO-скор профиля (0–100)",
-        callback_data=SeoCb(action="analyze", bot_id=bot_id),
-    )
-    kb.button(
-        text="🔑 Ключевые слова пользователей",
-        callback_data=SeoCb(action="keywords", bot_id=bot_id),
-    )
-    kb.button(
-        text="💡 SEO-советы для Telegram",
-        callback_data=SeoCb(action="tips", bot_id=bot_id),
-    )
-    kb.button(text="◀️ Назад", callback_data=BotCb(action="select", bot_id=bot_id))
-    kb.adjust(1)
-    return kb.as_markup()
-
-
 # ── Network Management Keyboards ─────────────────────────────────────────────
-
-
-def network_menu() -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(text="📊 Аналитика сети", callback_data=NetworkCb(action="analytics"))
-    kb.button(text="🌐 Кластеры", callback_data=NetworkCb(action="clusters"))
-    kb.button(text="🏆 Рейтинг ботов", callback_data=NetworkCb(action="ranking"))
-    kb.button(text="⚖️ Веса роутинга", callback_data=NetworkCb(action="routing"))
-    kb.button(text="❤️ Здоровье сети", callback_data=NetworkCb(action="health"))
-    kb.button(text="📢 Сетевая рассылка", callback_data=NetworkCb(action="broadcast"))
-    kb.button(text="🔄 Клонировать настройки", callback_data=NetworkCb(action="clone"))
-    kb.button(
-        text="👥 Пересечение аудиторий", callback_data=NetworkCb(action="overlap")
-    )
-    kb.button(text="🏠 Главное меню", callback_data=BotCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 1)
-    return kb.as_markup()
 
 
 def network_clusters_menu(clusters: list) -> InlineKeyboardMarkup:
@@ -1477,4 +1078,184 @@ def network_broadcast_confirm() -> InlineKeyboardMarkup:
     )
     kb.button(text="❌ Отмена", callback_data=NetworkCb(action="broadcast_cancel"))
     kb.adjust(2)
+    return kb.as_markup()
+
+
+def templates_list(templates: list, bot_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for tpl in templates[:10]:
+        kb.button(
+            text=f"📝 {tpl['name'][:28]}",
+            callback_data=TemplateCb(
+                action="view", template_id=tpl["id"], bot_id=bot_id
+            ),
+        )
+    kb.adjust(1)
+    kb.row(
+        InlineKeyboardButton(
+            text="➕ Новый шаблон",
+            callback_data=TemplateCb(action="add", bot_id=bot_id).pack(),
+        ),
+        InlineKeyboardButton(
+            text="✨ AI-текст",
+            callback_data=TemplateCb(action="ai_gen", bot_id=bot_id).pack(),
+        ),
+    )
+    if bot_id:
+        kb.row(
+            InlineKeyboardButton(
+                text="◀️ Назад",
+                callback_data=BotCb(action="select", bot_id=bot_id).pack(),
+            )
+        )
+    else:
+        kb.row(
+            InlineKeyboardButton(
+                text="◀️ Главное меню",
+                callback_data=BotCb(action="main").pack(),
+            )
+        )
+    return kb.as_markup()
+
+
+def template_actions(template_id: int, bot_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    if bot_id:
+        kb.button(
+            text="📢 Использовать для рассылки",
+            callback_data=TemplateCb(
+                action="use", template_id=template_id, bot_id=bot_id
+            ),
+        )
+    kb.button(
+        text="✏️ Редактировать",
+        callback_data=TemplateCb(
+            action="edit", template_id=template_id, bot_id=bot_id
+        ),
+    )
+    kb.button(
+        text="🗑 Удалить шаблон",
+        callback_data=TemplateCb(
+            action="delete", template_id=template_id, bot_id=bot_id
+        ),
+    )
+    kb.button(
+        text="◀️ К шаблонам",
+        callback_data=TemplateCb(action="list", bot_id=bot_id),
+    )
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def funnels_list(
+    bot_id: int, funnels: list, subscriber_counts: dict | None = None
+) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for f in funnels[:8]:
+        icon = "✅" if f["is_active"] else "❌"
+        if f["trigger_type"] == "start":
+            trigger = "/start"
+        elif f["trigger_type"] == "join":
+            trigger = "👤новый"
+        else:
+            trigger = f"🔑{f['keyword']}"
+        subs = ""
+        if subscriber_counts is not None:
+            cnt = subscriber_counts.get(f["id"], 0)
+            subs = f" 👥{cnt}"
+        kb.button(
+            text=f"{icon} {f['name']} [{trigger}]{subs}",
+            callback_data=FunnelCb(action="view", bot_id=bot_id, funnel_id=f["id"]),
+        )
+    kb.adjust(1)
+    kb.row(
+        InlineKeyboardButton(
+            text="➕ Создать",
+            callback_data=FunnelCb(action="create", bot_id=bot_id).pack(),
+        ),
+        InlineKeyboardButton(
+            text="📋 Скопировать из другого",
+            callback_data=FunnelCb(action="copy_from", bot_id=bot_id).pack(),
+        ),
+    )
+    kb.row(
+        InlineKeyboardButton(
+            text="◀️ Назад",
+            callback_data=BotCb(action="select", bot_id=bot_id).pack(),
+        )
+    )
+    return kb.as_markup()
+
+
+def funnel_copy_target(bot_id: int, bots: list) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for b in bots[:8]:
+        label = f"@{b['username']}" if b["username"] else b["first_name"]
+        kb.button(
+            text=f"🤖 {label}",
+            callback_data=FunnelCb(
+                action="copy_confirm", bot_id=bot_id, target_bot_id=b["bot_id"]
+            ),
+        )
+    kb.button(text="◀️ Назад", callback_data=FunnelCb(action="list", bot_id=bot_id))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def funnel_view(
+    bot_id: int, funnel_id: int, is_active: bool, step_count: int
+) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    toggle = "❌ Отключить" if is_active else "✅ Включить"
+    kb.button(
+        text=toggle,
+        callback_data=FunnelCb(action="toggle", bot_id=bot_id, funnel_id=funnel_id),
+    )
+    kb.button(
+        text="➕ Добавить шаг",
+        callback_data=FunnelCb(
+            action="add_step", bot_id=bot_id, funnel_id=funnel_id, step=step_count
+        ),
+    )
+    if step_count > 0:
+        kb.button(
+            text="📝 Управление шагами",
+            callback_data=FunnelCb(
+                action="steps_manage", bot_id=bot_id, funnel_id=funnel_id
+            ),
+        )
+    kb.button(
+        text="📢 Написать подписчикам",
+        callback_data=FunnelCb(action="broadcast", bot_id=bot_id, funnel_id=funnel_id),
+    )
+    kb.button(
+        text="📋 Копировать воронку",
+        callback_data=FunnelCb(
+            action="copy_single", bot_id=bot_id, funnel_id=funnel_id
+        ),
+    )
+    kb.button(
+        text="🗑 Удалить",
+        callback_data=FunnelCb(action="delete", bot_id=bot_id, funnel_id=funnel_id),
+    )
+    kb.button(text="◀️ К цепочкам", callback_data=FunnelCb(action="list", bot_id=bot_id))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def funnel_trigger_menu(bot_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(
+        text="▶️ /start", callback_data=FunnelCb(action="trig_start", bot_id=bot_id)
+    )
+    kb.button(
+        text="👤 Новый пользователь",
+        callback_data=FunnelCb(action="trig_join", bot_id=bot_id),
+    )
+    kb.button(
+        text="🔑 Ключевое слово",
+        callback_data=FunnelCb(action="trig_keyword", bot_id=bot_id),
+    )
+    kb.button(text="◀️ Отмена", callback_data=FunnelCb(action="list", bot_id=bot_id))
+    kb.adjust(1)
     return kb.as_markup()

@@ -48,6 +48,12 @@ class _InboxPool:
 
 
 def _plain(monkeypatch):
+    from services import contact_opt_out
+
+    async def known_not_opted_out(*_a):
+        return False
+
+    monkeypatch.setattr(contact_opt_out, "is_opted_out", known_not_opted_out)
     monkeypatch.setattr(unified_inbox, "_decrypt", lambda enc: enc or "")
 
 
@@ -66,7 +72,11 @@ def test_own_sources_do_not_even_query_the_fleet_inbox(monkeypatch):
     _plain(monkeypatch)
     pool = _InboxPool()
     asyncio.run(unified_inbox.get_thread(pool, 1, 42, sources=("vault",)))
-    assert not any("inbox_messages" in q for q in pool.queries)
+    # Лента: ни одного запроса за СООБЩЕНИЯМИ флота. Часы собеседника
+    # (services/peer_night) читают из той же таблицы только даты, и лентой это
+    # не является: ночь человека от выбора источников не зависит.
+    feed = [q for q in pool.queries if "inbox_messages" in q and "text_enc" in q]
+    assert not feed, feed
     assert any("vault_messages" in q for q in pool.queries)
 
 
@@ -130,9 +140,12 @@ def test_card_says_what_it_read(monkeypatch):
     monkeypatch.setattr(crm_repeat, "for_contact", none)
     monkeypatch.setattr(crm_aftercare, "for_contact", none)
     async def chat(messages, **kw):          # шлюз: system + user → AiReply
+        # Решение владельца 27.12: переписку читает модель шлюза.
+        assert kw.get("local_only") is False
         text = await model(messages[-1]["content"], system=messages[0]["content"], **kw)
         return ai_gateway.AiReply(text=text, providers=["test"])
 
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
     monkeypatch.setattr(ns, "_cache", {})
     out = asyncio.run(ns.suggest(Pool(), 1, "00000000-0000-0000-0000-000000000001", now=NOW))

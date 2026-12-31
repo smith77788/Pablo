@@ -676,9 +676,10 @@ function openSpaces(what, arg) {
     deploy(v) { return openCbCommunity(Number(v), 'deploy'); },
     async birth() {
       const acc = $('spcAcc').value;
-      if (!await askConfirm('Создать новую группу в Telegram вашим аккаунтом и развернуть в ней этот проект? Создание группы нельзя отменить.')) return null;
       const t = await post(P('/template'));
-      await api('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({template_key: t.key, lang: t.lang, account_id: acc || null})});
+      const r = await launchWithPreview('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({template_key: t.key, lang: t.lang, account_id: acc || null})},
+        'Создать новую группу в Telegram вашим аккаунтом и развернуть в ней этот проект? Создание группы нельзя отменить.');
+      if (!r) return null;
       return done({}, '🚀 Создаём группу');
     },
     async template() {

@@ -42,6 +42,10 @@ async def _clean(pool):
         "DELETE FROM tg_accounts WHERE owner_id = ANY($1::bigint[])",
         "DELETE FROM crm_deals WHERE owner_id = ANY($1::bigint[])",
         "DELETE FROM short_links WHERE owner_id = ANY($1::bigint[])",
+        "DELETE FROM mp_orders WHERE buyer_id = ANY($1::bigint[])",
+        "DELETE FROM mp_services WHERE provider_id IN "
+        "(SELECT id FROM mp_providers WHERE owner_id = ANY($1::bigint[]))",
+        "DELETE FROM mp_providers WHERE owner_id = ANY($1::bigint[])",
         "DELETE FROM bot_sales_personas WHERE owner_id = ANY($1::bigint[])",
     ):
         await pool.execute(sql, ids)
@@ -90,6 +94,16 @@ async def _seed(pool):
     await pool.execute(
         "INSERT INTO short_links(code, owner_id, target_url, title, clicks) "
         "VALUES('vega1',$1,'https://example.com/landing','Лендинг Вега',7)", OWNER)
+    # Заказ на площадке: дверь для него была, а группы не было ни в одном поиске.
+    prov = await pool.fetchval(
+        "INSERT INTO mp_providers(owner_id, slug, name) VALUES($1,'vega-prov','Вега') "
+        "RETURNING id", OWNER)
+    svc = await pool.fetchval(
+        "INSERT INTO mp_services(provider_id, title) VALUES($1,'Прокси Вега') RETURNING id", prov)
+    await pool.execute(
+        "INSERT INTO mp_orders(buyer_id, service_id, provider_id, title, total_cents, "
+        "currency, status, pay_ref) VALUES($1,$2,$3,'Прокси Вега',5000,'USD','paid','ref-vega')",
+        OWNER, svc, prov)
     # Ловушка на джокеры: строка с процентом не должна находиться по «_».
     await pool.execute(
         "INSERT INTO tg_accounts(owner_id, phone, session_str, is_active, first_name) "
@@ -119,7 +133,7 @@ def test_one_query_finds_every_kind_and_only_mine():
     assert not mine["failed"], mine["failed"]
     kinds = {g["key"]: g["items"] for g in mine["groups"]}
     assert set(kinds) == {"projects", "accounts", "bots", "channels", "contacts",
-                          "broadcasts", "operations", "deals", "personas", "links"}, sorted(kinds)
+                          "broadcasts", "operations", "deals", "personas", "links", "mp"}, sorted(kinds)
     assert kinds["projects"][0]["title"] == "Проект Вега"
     assert kinds["projects"][0]["fn"] == "openNetworkBuilder"
     assert kinds["accounts"][0]["title"] == "Вега Иванова"
@@ -139,6 +153,13 @@ def test_one_query_finds_every_kind_and_only_mine():
     link = kinds["links"][0]
     assert link["title"] == "Лендинг Вега" and link["fn"] == "openLinkSearch"
     assert link["arg"] == "vega1" and "7 переходов" in link["subtitle"], link
+
+    # Заказ площадки: состояние по-русски, а не «paid».
+    order = kinds["mp"][0]
+    assert order["title"] == "Прокси Вега" and order["fn"] == "mpOpenLink"
+    assert str(order["arg"]).startswith("o"), order
+    assert "оплачен" in order["subtitle"] and "paid" not in order["subtitle"], order["subtitle"]
+    assert "50.00 USD" in order["subtitle"], order["subtitle"]
 
     # У рассылки своего экрана нет: находка несёт ЗАПРОС, а не id строки.
     assert kinds["broadcasts"][0]["fn"] == "openBroadcastSearch"

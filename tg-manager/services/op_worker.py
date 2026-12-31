@@ -918,7 +918,10 @@ def _shareable_locked(aid: int, op_id: "int | None") -> bool:
     if op_id is None or aid not in _accounts_in_use or aid in _daily_provisional_leases:
         return False
     n = _op_shares.get(aid, 0)
-    if n <= 0 or n >= _MAX_SHARED_OPS:
+    # Слушатель входящих — пассивная доля: он не шлёт запросов и место
+    # операции не занимает (иначе на слушающем аккаунте шли бы только две).
+    busy = n - (1 if aid in _listener_shares else 0)
+    if n <= 0 or busy >= _MAX_SHARED_OPS:
         return False
     return aid not in _operation_account_locks.get(op_id, set())
 
@@ -2910,6 +2913,7 @@ async def release_accounts(acc_ids: list[int]) -> None:
                 watched[aid] = _quick_health_release_waiters.pop(aid)
             confirmed_freed.append(aid)
             _op_shares.pop(aid, None)
+            _listener_shares.discard(aid)
             for locked_acc_ids in _operation_account_locks.values():
                 locked_acc_ids.discard(aid)
         _guard_daily_admission_during_release_locked(confirmed_freed)
@@ -3358,6 +3362,62 @@ async def try_claim_account(acc_id: int) -> bool:
     """
     claimed = await try_claim_accounts([int(acc_id)])
     return bool(claimed)
+
+
+# Аккаунты, которые слушатель входящих держит ДОЛЕЙ (режим совместной работы).
+# Слушатель держит сессию часами; пока он держал её исключительно, ни одна
+# операция владельца не получала аккаунт (операция #2794: «Не допущены к
+# проверке: 31 из 32», ферма: 74 отказа за прогон). Долей он держит то же
+# общее подключение (services/shared_sessions), а операции присоединяются к
+# аккаунту, как к аккаунту другой операции: аренда в БД одна на процесс.
+_listener_shares: set[int] = set()
+
+
+async def claim_listener_share(acc_id: int, owner_id: "int | None" = None) -> bool:
+    """Взять аккаунт под слушатель входящих. True — взят.
+
+    В режиме совместной работы слушатель — совладелец: присоединяется к
+    аккаунту, который держат операции, а взятый свободным аккаунт сразу
+    отдаёт операциям в общее пользование. Без режима — исключительный захват,
+    как раньше. Отпускать через release_listener_share.
+    """
+    aid = int(acc_id)
+    shared = shared_ops_mode(owner_id)
+    if shared:
+        async with _accounts_lock:
+            if aid in _listener_shares:
+                return True
+            if (aid in _accounts_in_use and aid not in _daily_provisional_leases
+                    and _op_shares.get(aid, 0) > 0):
+                _op_shares[aid] += 1
+                _listener_shares.add(aid)
+                return True
+    if not await try_claim_account(aid):
+        return False
+    if shared:
+        async with _accounts_lock:
+            if (aid in _accounts_in_use and aid not in _daily_provisional_leases
+                    and _op_shares.get(aid, 0) == 0):
+                _op_shares[aid] = 1
+                _listener_shares.add(aid)
+    return True
+
+
+async def release_listener_share(acc_id: int) -> None:
+    """Отпустить аккаунт слушателя: долю — с сохранением аренды для операций."""
+    aid = int(acc_id)
+    freed: list[int] = []
+    async with _accounts_lock:
+        shared = aid in _listener_shares
+        if shared:
+            _listener_shares.discard(aid)
+            if _drop_share_locked(aid):
+                freed.append(aid)
+            _guard_daily_admission_during_release_locked(freed)
+    if not shared:
+        await release_accounts([aid])
+        return
+    await _finish_daily_guarded_release(freed)
 
 
 async def claim_account_for_op(op_id: int, acc_id: int) -> bool:
@@ -6121,6 +6181,7 @@ async def shutdown(
         held = _abandon_provisionals_and_drain_confirmed_locked()
         _operation_account_locks.clear()
         _op_shares.clear()
+        _listener_shares.clear()
         _guard_daily_admission_during_release_locked(held)
     if held:
         await _finish_daily_guarded_release(held)
@@ -9286,8 +9347,26 @@ def _community_hooks(pool: asyncpg.Pool, op_id: int):
     async def _pause(sec: float):
         return await cancellable_pause(pool, op_id, sec, where="community")
 
+    async def _item(step: int, target: str, status: str, note: str) -> None:
+        # Журнал целей операции: вкладка «Цели» видит каждый элемент сообщества.
+        if status == "error":
+            await _journal_error(pool, op_id, step, target, note or "ошибка",
+                                 where="community")
+        elif status == "ok":
+            await _journal_done(pool, op_id, step, target, note or None)
+        else:
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                int(op_id), int(step), target, status, note or None,
+                # «без изменений» — уже сделано прошлым развёртыванием;
+                # «прервано» — Telegram мог успеть, исход неизвестен.
+                (_outcomes.SKIPPED_DEDUP if status == "skip" else _outcomes.OUTCOME_UNKNOWN),
+                log_ctx=f"[community_journal op={op_id}]", where="community")
+
     return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
-                    declare_total=_total, pause=_pause)
+                    declare_total=_total, pause=_pause, item=_item)
 
 
 async def _community_tg():
@@ -10083,6 +10162,13 @@ async def _exec_mass_invite(
     from services import mass_rollout as _rollout
     _bulk_api, _bulk_reason = await _rollout.bulk_invite_decision(
         pool, op_id, owner_id, _bulk_api)
+    # Владелец ЯВНО задал размер батча на экране → это осознанный выбор
+    # «добавлять пакетом, как в клиенте Telegram». Авто-предохранитель пакета
+    # (откат на поштучный путь после серии флудов) его молча не отменяет —
+    # иначе владелец видит «указал батч, а приглашает по одному» (жалоба
+    # 16.12.2026). Жёсткие гейты (kill-выключатель, обычный чат) и живые флуды
+    # остаются. Обход действует, только когда пакет вообще разрешён операции.
+    _bulk_breaker_bypass = bool(_batch_explicit and _bulk_api)
     # Необязательный текст сообщения для метода «ссылка в ЛС» ({link} — плейсхолдер) —
     # используется и самим методом «link», и финальным фолбэком ниже.
     _link_msg = params.get("link_message") or None
@@ -11796,6 +11882,9 @@ async def _exec_mass_invite(
                     # Выключатель канарейки — на каждом батче, а не только на
                     # старте: откат доходит до идущей операции за полминуты.
                     bulk=(_bulk_api and not await _rollout.bulk_killed(pool)),
+                    # Явно заданный владельцем батч обходит АВТО-предохранитель
+                    # (но не kill-выключатель и не обычный чат — см. invite_batch).
+                    bulk_breaker_bypass=_bulk_breaker_bypass,
                     on_attempt=_premark_batch)
             except Exception as exc:  # не BaseException: отмену операции пропускаем наверх
                 return exc
@@ -13406,6 +13495,7 @@ from services.op_drivers.profile import (  # noqa: E402,F401  (после все
     _warmup_day_now,
     account_outcome_row,
     account_target,
+    import_outcome_message,
 )
 
 
@@ -13491,6 +13581,7 @@ from services.op_drivers.bots import (  # noqa: E402,F401  (после всех 
     _exec_enable_bot_settings_b2b,
     _exec_enable_bot_to_bot,
     _exec_scan_owned_bots,
+    _journal_bot_target,
 )
 
 
@@ -13548,8 +13639,10 @@ from services.op_drivers.community import (  # noqa: E402,F401  (после вс
     _exec_crosspost_run,
     _exec_deploy_network,
     _exec_promote_all_admins,
+    _journal_crosspost,
     _node_members_already,
     _select_reconcile_admin_targets,
+    crosspost_target,
 )
 
 
@@ -13562,6 +13655,8 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
     _exec_contacts_push,
     _exec_contacts_sync,
     _fleet_ids_with_session,
+    _sync_acc,
+    _sync_message,
 )
 
 

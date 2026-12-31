@@ -809,6 +809,7 @@ async def invite_batch(
     pace_mult: float = 1.0,
     bulk: bool | None = None,
     *,
+    bulk_breaker_bypass: bool = False,
     on_attempt=None,
 ) -> dict[str, Any]:
     """Добавить список пользователей (ID или @username) в группу.
@@ -894,7 +895,14 @@ async def invite_batch(
             # только по одному) идут поштучно — цели не теряются, и пауз между
             # людьми батча нет и там. Крупный батч НЕ режется: он уходит кусками
             # по `bulk_max_batch()` подряд (см. _try_bulk_invite).
-            if _rollout.bulk_breaker_open():
+            if _rollout.bulk_breaker_open() and not bulk_breaker_bypass:
+                # Авто-предохранитель — это защита ПО УМОЛЧАНИЮ. Когда владелец
+                # ЯВНО задал размер батча (экран инвайта), это его осознанный
+                # выбор «добавлять пакетом, как в клиенте Telegram», и авто-откат
+                # на поштучный путь его молча не отменяет (жалоба 16.12.2026:
+                # «указал батч, а приглашает по одному»). Жёсткие гейты — kill-
+                # выключатель (выше, в вызывающем) и обычный чат (ниже) — остаются,
+                # и живые флуды всё так же тормозят аккаунт поимённо.
                 _use_bulk = False
                 _metrics.inc("infragram_invite_bulk_skipped_total", {"reason": "breaker"})
             elif _is_basic_chat(group):

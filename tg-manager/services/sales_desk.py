@@ -27,6 +27,8 @@ import html
 import json
 import logging
 
+from services import sales_points
+
 log = logging.getLogger(__name__)
 
 # Значения по умолчанию, согласованные с владельцем 19.12.2026.
@@ -41,8 +43,12 @@ KIND_HEAD = {
     "remind": "⏰ Клиент ждёт ответа",
     "pact": "🤝 Клиент подтвердил договорённость",
     "blind": "🤝 Тайная цена: клиент согласен",
+    "group": "👥 Компания собралась",
     "agent": "🤖 ИИ-помощник клиента договорился, клиент подтвердил",
     "stuck": "⏳ Заказ ждёт отправки",
+    "changed": "✏️ Клиент изменил заказ",
+    "cancelled": "✖️ Клиент отменил заказ",
+    "media": "📎 Клиент прислал файл",
 }
 
 
@@ -64,6 +70,17 @@ def _handoff_note(by: str) -> str:
         from services import sales_topics
         return sales_topics.note(by[6:])
     return AI_DOWN_NOTE.get(by, "")
+
+
+def order_event(res: dict) -> str | None:
+    """Что случилось с заказом за ход: order | changed | cancelled | None. ЧИСТАЯ."""
+    if not res.get("order_id"):
+        return None
+    for key, kind in (("order_cancelled", "cancelled"), ("order_confirmed", "order"),
+                      ("order_changed", "changed")):
+        if res.get(key):
+            return kind
+    return None
 
 
 def who(from_user: dict | None, chat_id: int) -> str:
@@ -117,7 +134,8 @@ def order_buttons(order_id: int) -> list[dict]:
                           ("cancelled", "✖️ Отменить"))]
 
 
-def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) -> dict:
+def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None,
+           quick: list[dict] | None = None) -> dict:
     """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту».
     У заказа — ещё ряд статусов."""
     from bot.callbacks import DealMsgCb, SalesDeskCb, SalesOrderCb
@@ -132,7 +150,11 @@ def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) ->
                     "callback_data": SalesDeskCb(action="take", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
     rows = [row]
-    if kind in ("order", "stuck") and order_id:
+    # Три ответа под пальцем (services/quick_replies): готовые ответы к последней
+    # реплике клиента; текст собирается в момент нажатия, а не сейчас.
+    if quick:
+        rows.append(list(quick))
+    if kind in ("order", "stuck", "changed", "media") and order_id:
         rows.append(order_buttons(order_id))
         # Счёт файлом (services/crm_invoice): готовит CRM, отправляет человек.
         rows.append([{"text": "📄 Счёт", "callback_data": SalesOrderCb(action="inv", o=int(order_id)).pack()}])
@@ -169,6 +191,12 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
     u = from_user or {}
     body = build_text(kind, client=who(u, chat_id), bot=bot_label(bot_row, bot_id),
                       chat_id=chat_id, text=text, summary=summary, passport=passport)
+    quick = []
+    if kind in ("handoff", "message", "remind"):
+        from services import quick_replies
+        quick = await quick_replies.rows_for(pool, bot_id=int(bot_id),
+                                             chat_id=int(chat_id),
+                                             owner_id=int(owner_id))
     people = await sales_team.recipients(pool, int(owner_id), kind,
                                          assigned_user_id=assigned_user_id)
     sid = None
@@ -185,7 +213,7 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
             data = await bot_api._call(http, token, "sendMessage", **where,
                                        text=body, parse_mode="HTML",
                                        reply_markup=markup(bot_id, chat_id, kind,
-                                                           order_id))
+                                                           order_id, quick))
         except Exception:
             log.warning("sales_desk: уведомление не отправлено person=%s", person)
             continue
@@ -195,6 +223,11 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
             continue
         delivered += 1
         msg_id = ((data.get("result") or {}).get("message_id"))
+        if sales_points.is_shop(bot_id):
+            await pool.execute("INSERT INTO sales_shop_notes(person_id, message_id, bot_id, customer_chat_id) "
+                               "VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", int(person), int(msg_id or 0),
+                               int(bot_id), int(chat_id))
+            continue
         try:
             if sid is None:
                 sid = await db.get_or_create_relay_session(
@@ -244,11 +277,30 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
                                text=text, bot_row=bot_row,
                                summary=note,
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
-        if res.get("order_confirmed") and res.get("order_id"):
+        kind = order_event(res)
+        if kind == "cancelled":
+            await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
+                               kind=kind, from_user=from_user, bot_row=bot_row,
+                               summary=res.get("order_summary") or "")
+        elif kind:
+            # Настройка словами (services/word_rules): правило владельца
+            # выбирает, кому первому уйдёт уведомление о заказе.
+            routed = None
+            try:
+                from services import word_rules as _wr
+                order_row = await pool.fetchrow(
+                    "SELECT id, total_cents, currency, contact, note"
+                    "  FROM bot_sales_orders WHERE id=$1", int(res["order_id"]))
+                if order_row:
+                    routed = await _wr.route_order(pool, int(owner_id), dict(order_row))
+            except Exception:
+                log.warning("sales_desk: правила словами не применились owner=%s",
+                            owner_id, exc_info=True)
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
-                               chat_id=chat_id, kind="order", from_user=from_user,
+                               chat_id=chat_id, kind=kind, from_user=from_user,
                                summary=res.get("order_summary") or "", bot_row=bot_row,
-                               order_id=int(res["order_id"]))
+                               order_id=int(res["order_id"]),
+                               assigned_user_id=routed)
             await order_to_crm(pool, owner_id, int(res["order_id"]))
     except Exception:
         log.warning("sales_desk: ход продавца не дошёл до людей bot=%s", bot_id,
@@ -275,7 +327,7 @@ _CAN_ACT = ("(mb.added_by=$1 OR EXISTS (SELECT 1 FROM sales_team t "
 async def can_act(pool, actor_id: int, bot_id: int) -> bool:
     """Владелец бота или человек из его команды продаж."""
     return bool(await pool.fetchval(
-        "SELECT 1 FROM managed_bots mb WHERE mb.bot_id=$2 AND " + _CAN_ACT,
+        f"SELECT 1 FROM {sales_points.SQL} mb WHERE mb.bot_id=$2 AND " + _CAN_ACT,
         int(actor_id), int(bot_id)))
 
 
@@ -295,7 +347,7 @@ async def return_to_bot(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
     row = await pool.fetchrow(
         "UPDATE bot_sales_dialogs d SET handed_off=FALSE, handed_off_at=NULL, "
         "handoff_reminded_at=NULL, assigned_user_id=NULL, stage='consult' "
-        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
+        f"FROM {sales_points.SQL} mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 AND d.handed_off RETURNING d.id",
         int(actor_id), int(bot_id), int(chat_id))
     return row is not None
@@ -320,7 +372,7 @@ async def take_dialog(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
         "handed_off_at=COALESCE(d.handed_off_at, now()), "
         "handoff_reminded_at=COALESCE(d.handoff_reminded_at, now()), last_at=now(), "
         "assigned_user_id=$1, stage='handoff' "
-        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
+        f"FROM {sales_points.SQL} mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 RETURNING d.id",
         int(actor_id), int(bot_id), int(chat_id))
     return row is not None
@@ -452,9 +504,9 @@ async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, custom
     if int(bot_id) > 0:
         from database import db
         row = await pool.fetchrow(
-            "SELECT bot_id, token FROM managed_bots WHERE bot_id=$1 AND added_by=$2",
+            f"SELECT mb.bot_id, mb.token FROM {sales_points.SQL} mb WHERE mb.bot_id=$1 AND mb.added_by=$2",
             int(bot_id), int(owner_id))
-        token = db._dec_bot_rows([row])[0].get("token") if row else None
+        token = sales_points.token_of(bot_id, db._dec_bot_rows([row])[0].get("token")) if row else None
         if not token:
             return "Бот этого диалога не найден среди ваших ботов."
         from services import bot_api, channel_dm
@@ -504,7 +556,8 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
     await sales_curator.from_staff_reply(pool, bot_id, chat_id, text)
     try:
         row = await pool.fetchrow(
-            "SELECT id, history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+            "SELECT id, history, owner_id FROM bot_sales_dialogs"
+            " WHERE bot_id=$1 AND customer_chat_id=$2",
             int(bot_id), int(chat_id))
         if not row:
             return
@@ -523,16 +576,27 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
             row["id"], json.dumps(hist), int(replier_id) if replier_id else None)
     except Exception:
         log.warning("sales_desk: ответ человека не записан в диалог bot=%s", bot_id)
+        return
+    # Сторож от увода клиентов (изобретение №32): ответ уже ушёл, сторож ничего
+    # не блокирует — он только показывает владельцу чужой контакт в сводке.
+    try:
+        from services import leak_guard
+        await leak_guard.scan(pool, owner_id=int(dict(row).get("owner_id") or 0),
+                              actor_id=int(replier_id or 0), client=int(chat_id),
+                              text=text)
+    except Exception:
+        log.debug("sales_desk: сторож увода не отработал bot=%s", bot_id,
+                  exc_info=True)
 
 
 async def due_reminders(pool, *, minutes: int = REMIND_MINUTES, limit: int = 100) -> list[dict]:
     """Переданные диалоги, где за `minutes` никто не ответил и напоминания не было."""
     rows = await pool.fetch(
-        """SELECT d.id, d.bot_id, d.customer_chat_id, d.owner_id, d.history,
+        f"""SELECT d.id, d.bot_id, d.customer_chat_id, d.owner_id, d.history,
                   d.assigned_user_id,
                   mb.username, mb.first_name
              FROM bot_sales_dialogs d
-             JOIN managed_bots mb ON mb.bot_id = d.bot_id
+             JOIN {sales_points.SQL} mb ON mb.bot_id = d.bot_id
             WHERE d.handed_off AND d.handed_off_at IS NOT NULL
               AND d.handoff_reminded_at IS NULL
               AND d.handed_off_at < now() - ($1 * INTERVAL '1 minute')

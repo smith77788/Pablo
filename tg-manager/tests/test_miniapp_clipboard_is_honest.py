@@ -110,18 +110,22 @@ Object.defineProperty(globalThis, 'navigator', {
   value: { %(clipboard)s }, configurable: true, writable: true,
 });
 const copied = [];
+const attached = new Set(), created = [];
 Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: {
   execCommand: function (cmd) { %(exec)s },
   createElement: function () {
-    return { style: {}, setAttribute() {}, select() {}, setSelectionRange() {},
-             set value(v) { this._v = v; copied.push(v); }, get value() { return this._v; } };
+    const el = { style: {}, setAttribute() {}, select() { %(select)s },
+      setSelectionRange() {}, remove() { attached.delete(this); },
+      set value(v) { this._v = v; copied.push(v); }, get value() { return this._v; } };
+    created.push(el);
+    return el;
   },
-  body: { appendChild() {}, removeChild() {} },
+  body: { appendChild(el) { attached.add(el); %(append)s }, removeChild(el) { attached.delete(el); } },
 }});
 
 (async () => {
   const ok = await copyToClipboard('секрет-сессии', 'СКОПИРОВАНО');
-  console.log(JSON.stringify({ ok, toasts }));
+  console.log(JSON.stringify({ ok, toasts, attached: attached.size, values: created.map(x=>x.value) }));
 })();
 """
 
@@ -131,9 +135,9 @@ _CLIPBOARD_THROWS = ("clipboard: { writeText: async function () "
                      "{ throw new Error('нет разрешения'); } }")
 
 
-def _run(clipboard: str, exec_body: str) -> dict:
+def _run(clipboard: str, exec_body: str, select_body: str = "", append_body: str = "") -> dict:
     script = _RUNNER % {"helper": _fn_source("copyToClipboard"),
-                        "clipboard": clipboard, "exec": exec_body}
+                        "clipboard": clipboard, "exec": exec_body, "select": select_body, "append": append_body}
     with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False,
                                      encoding="utf-8") as fh:
         fh.write(script)
@@ -177,7 +181,7 @@ def test_admits_failure_when_nothing_works():
 @pytest.mark.skipif(not shutil.which("node"), reason="нет node")
 def test_empty_text_is_refused():
     script = _RUNNER % {"helper": _fn_source("copyToClipboard"),
-                        "clipboard": _CLIPBOARD_OK, "exec": "return true;"}
+                        "clipboard": _CLIPBOARD_OK, "exec": "return true;", "select": "", "append": ""}
     script = script.replace("copyToClipboard('секрет-сессии', 'СКОПИРОВАНО')",
                             "copyToClipboard('', 'СКОПИРОВАНО')")
     with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False,
@@ -195,3 +199,18 @@ def test_empty_text_is_refused():
     assert len(out["toasts"]) == 1, out["toasts"]
     assert "Нечего копировать" in out["toasts"][0], out["toasts"]
     assert "СКОПИРОВАНО" not in out["toasts"][0]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нет node")
+@pytest.mark.parametrize(("exec_body", "select_body", "append_body", "expected"), [
+    ("throw new Error('denied');", "", "", False),
+    ("return true;", "throw new Error('select denied');", "", False),
+    ("return true;", "", "throw new Error('append denied');", False),
+    ("return false;", "", "", False),
+    ("return true;", "", "", True),
+])
+def test_fallback_does_not_retain_private_value(exec_body, select_body, append_body, expected):
+    out = _run(_CLIPBOARD_MISSING, exec_body, select_body, append_body)
+    assert out["ok"] is expected
+    assert out["attached"] == 0
+    assert out["values"] == [""], "временное поле сохранило приватное значение"

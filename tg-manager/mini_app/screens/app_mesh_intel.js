@@ -1161,7 +1161,7 @@ async function openExpModal() {
   const el = document.getElementById('ec-bot');
   el.innerHTML = '<option value="">Загрузка…</option>';
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = d.bots || d || [];
     el.innerHTML = bots.length
       ? bots.map(b=>`<option value="${b.bot_id}">@${esc(b.username||b.first_name)}</option>`).join('')

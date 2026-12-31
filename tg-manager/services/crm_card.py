@@ -96,6 +96,20 @@ async def _currency(pool, uid, crm):
     return {"currency_default": await _owner_currency(pool, uid)}
 
 
+async def _showcase(pool, uid, cid):
+    """Личная витрина клиента (crm_site, Д2): ссылка, только если сайт опубликован."""
+    try:
+        from services import crm_site
+        from services.mini_app_crm_tools import site_base
+        slug, published = await crm_site.state(pool, uid)
+        param = crm_site.showcase_param(slug, cid) if slug and published else None
+        base = site_base()
+        return {"showcase_url": f"{crm_site.page_url(base, slug)}?for={param}" if param and base else None}
+    except Exception:
+        log.warning("uch_crm_get: витрина недоступна", exc_info=True)
+        return {"showcase_url": None}
+
+
 async def card(pool, uid: int, cid: str) -> dict:
     """Ответ карточки. Сбой сделки, ленты или валюты — исключение, как раньше."""
     from services.contacts_hub.crm_engine import get_crm_data, get_crm_activity
@@ -110,6 +124,7 @@ async def card(pool, uid: int, cid: str) -> dict:
         _economics(pool, uid, cid),
         _from_chat(pool, uid, cid, crm),
         _currency(pool, uid, crm),
+        _showcase(pool, uid, cid),
     )
     out = {"crm": crm, "activity": activity}
     for p in parts:

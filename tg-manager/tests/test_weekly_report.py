@@ -100,6 +100,14 @@ def _patch(monkeypatch, *, dismissed=(), dedup=True):
     async def _sales(pool, owner_id):
         return []
 
+    # Пояс владельца (круг 35, улучшение 23): окно отчёта считается по его
+    # часам, а пул в этих тестах — заглушка, из которой пояс не прочитать.
+    # Здесь важно само окно, поэтому пояс берём нулевой, и MONDAY_9 остаётся
+    # девятью утра владельца.
+    async def _zone(pool, owner_id):
+        return datetime.timezone.utc
+
+    monkeypatch.setattr(wr, "owner_zone", _zone)
     monkeypatch.setattr(spine, "state_get", _state_get)
     monkeypatch.setattr(db, "notify_dedup_ok", _dedup)
     monkeypatch.setattr(db, "notify_dedup_forget", _forget)
@@ -227,3 +235,21 @@ def test_scenarios_query_runs_on_real_schema():
     rows = asyncio.new_event_loop().run_until_complete(go())
     assert [(r["name"], r["started"], r["goals"], r["completed"], r["failed"])
             for r in rows] == [("Дожим", 2, 1, 1, 1)]
+
+
+class TelegramForbiddenError(Exception):
+    """Имя как у aiogram: исполнитель узнаёт отказ по имени класса."""
+
+
+class _Blocked(_Bot):
+    async def send_message(self, chat_id, text, **kw):
+        raise TelegramForbiddenError("Telegram server says - Forbidden: bot was blocked by the user")
+
+
+def test_blocked_owner_is_not_retried_every_tick(monkeypatch):
+    """Прод 28.12.2026: владельцам, заблокировавшим бота, отчёт пытались
+    отправить 38 раз до 11 утра — отметку недели снимали и при отказе, который
+    повтор не исправит."""
+    forgot = _patch(monkeypatch)
+    assert _send(_Blocked()) is False
+    assert forgot == [], "заблокировавшему бота отчёт собирали бы и слали каждый такт"

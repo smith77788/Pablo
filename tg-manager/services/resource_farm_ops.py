@@ -609,8 +609,9 @@ async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
                                             share=llm_share.FARM)
         except Exception:
             txt = None
-        if txt and len(txt.strip()) >= rf.FARM_POST_MIN_CHARS:
-            return txt.strip()[:3900], "ai"
+        txt = rf.fit_ai_post(txt or "")
+        if len(txt) >= rf.FARM_POST_MIN_CHARS:
+            return txt, "ai"
         if not templates:
             return "", ""
     body = rng.choice(templates)
@@ -1033,47 +1034,56 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                                why.get(acc_id, no_one)[1]) if acc_id else no_one,
                     issues)
             return
+
+        async def defer_busy(left: list[dict]) -> None:
+            """Создатель занят прямо сейчас: сдвинуть срок оставшихся постов."""
+            blockers["lease_denied"] += len(left)
+            # Аккаунт-создатель занят другой операцией прямо сейчас. Не
+            # оставляем ресурсы «просроченными» (next_post_at <= now()):
+            # иначе планировщик каждый такт (15 минут) создаёт ещё одну
+            # пустую операцию отлёжки, пока аккаунт занят. Сдвигаем срок на
+            # 20–40 минут вперёд — следующий такт подхватит их, когда
+            # аккаунт освободится; это НЕ снимает слот и ничего не публикует.
+            items = left
+            snapshot = tuple([r[field] for r in items] for field in (
+                "id", "next_post_at", "updated_at", "kind", "status", "tg_id",
+                "creator_acc_id", "backup_acc_id",
+            ))
+            await pool.execute(
+                """UPDATE farm_resources AS r
+                      SET next_post_at = now() + make_interval(secs => $1)
+                     FROM unnest($4::bigint[], $5::timestamptz[], $6::timestamptz[],
+                                 $7::text[], $8::text[], $9::bigint[], $10::bigint[],
+                                 $11::bigint[])
+                          AS seen(id, slot, version, kind, status, target, creator, backup)
+                    WHERE r.id = seen.id AND r.owner_id = $2
+                      AND r.next_post_at <= now() AND r.next_post_at = seen.slot
+                      AND r.updated_at = seen.version AND r.kind = seen.kind
+                      AND r.status = seen.status AND r.tg_id = seen.target
+                      AND r.creator_acc_id IS NOT DISTINCT FROM seen.creator
+                      AND r.backup_acc_id IS NOT DISTINCT FROM seen.backup
+                      AND EXISTS (SELECT 1 FROM operation_queue q
+                                   WHERE q.id = $3 AND q.owner_id = $2
+                                     AND q.op_type = 'farm_tend' AND q.status = 'running'
+                                     AND q.pause_requested IS NOT TRUE
+                                     AND q.requires_approval IS NOT TRUE)""",
+                float(rng.randint(1200, 2400)), owner_id, op_id, *snapshot,
+            )
+
         async with sem:
-            if not await try_claim_account(acc_id):
-                blockers["lease_denied"] += len(items)
-                # Аккаунт-создатель занят другой операцией прямо сейчас. Не
-                # оставляем ресурсы «просроченными» (next_post_at <= now()):
-                # иначе планировщик каждый такт (15 минут) создаёт ещё одну
-                # пустую операцию отлёжки, пока аккаунт занят. Сдвигаем срок на
-                # 20–40 минут вперёд — следующий такт подхватит их, когда
-                # аккаунт освободится; это НЕ снимает слот и ничего не публикует.
-                snapshot = tuple([r[field] for r in items] for field in (
-                    "id", "next_post_at", "updated_at", "kind", "status", "tg_id",
-                    "creator_acc_id", "backup_acc_id",
-                ))
-                await pool.execute(
-                    """UPDATE farm_resources AS r
-                          SET next_post_at = now() + make_interval(secs => $1)
-                         FROM unnest($4::bigint[], $5::timestamptz[], $6::timestamptz[],
-                                     $7::text[], $8::text[], $9::bigint[], $10::bigint[],
-                                     $11::bigint[])
-                              AS seen(id, slot, version, kind, status, target, creator, backup)
-                        WHERE r.id = seen.id AND r.owner_id = $2
-                          AND r.next_post_at <= now() AND r.next_post_at = seen.slot
-                          AND r.updated_at = seen.version AND r.kind = seen.kind
-                          AND r.status = seen.status AND r.tg_id = seen.target
-                          AND r.creator_acc_id IS NOT DISTINCT FROM seen.creator
-                          AND r.backup_acc_id IS NOT DISTINCT FROM seen.backup
-                          AND EXISTS (SELECT 1 FROM operation_queue q
-                                       WHERE q.id = $3 AND q.owner_id = $2
-                                         AND q.op_type = 'farm_tend' AND q.status = 'running'
-                                         AND q.pause_requested IS NOT TRUE
-                                         AND q.requires_approval IS NOT TRUE)""",
-                    float(rng.randint(1200, 2400)), owner_id, op_id, *snapshot,
-                )
-                return
-            try:
-                for r in items:
-                    if await _is_cancelled(pool, op_id):
-                        cancelled["v"] = True
-                        return
-                    if time.monotonic() - t0 > _TEND_BUDGET_S:
-                        return
+            # Аккаунт берётся только на время одной публикации и сразу
+            # отпускается: пауза между постами (15–60 с) идёт без аренды, и
+            # другие задачи владельца работают с аккаунтом в это время.
+            for pos, r in enumerate(items):
+                if await _is_cancelled(pool, op_id):
+                    cancelled["v"] = True
+                    return
+                if time.monotonic() - t0 > _TEND_BUDGET_S:
+                    return
+                if not await try_claim_account(acc_id):
+                    await defer_busy(items[pos:])
+                    return
+                try:
                     prof = await effective(pool, owner_id, r, await profile_of(r["profile_id"]))
                     if prof.get("purpose") == "archive":
                         # Ресурс на хранении не публикует; срок сдвигаем, чтобы такт не заводился впустую.
@@ -1084,30 +1094,29 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                         out = await _schedule_ahead(pool, owner_id, acc, r, prof, rng)
                     else:
                         out = await _post_one(pool, owner_id, acc, r, prof, rng)
-                    journal_steps[0] += 1
-                    await _journal_post(pool, op_id, journal_steps[0], r, acc_id, out)
-                    if out.startswith("sched:"):
-                        counters["scheduled"] += int(out.split(":")[1])
-                        await pool.execute(
-                            "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                    elif out == "ahead":
-                        pass
-                    elif out == "ok":
-                        counters["posts"] += 1
-                        # Прогресс для сторожа застоя и экрана очереди.
-                        await pool.execute(
-                            "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                    elif out in ("notext", "dup"):
-                        blockers[out] += 1
-                    elif out == "fail" or out.startswith("flood:"):
-                        counters["post_fail"] += 1
-                        if out.startswith("flood:"):
-                            # Пауза Telegram у аккаунта — остальные его посты ждут, круг идёт дальше.
-                            await _note_flood_penalty(pool, acc_id, int(out.split(":")[1]), "farm_post", op_id)
-                            return
+                finally:
+                    await release_accounts([acc_id])
+                journal_steps[0] += 1
+                await _journal_post(pool, op_id, journal_steps[0], r, acc_id, out)
+                if out.startswith("sched:"):
+                    counters["scheduled"] += int(out.split(":")[1])
+                    await pool.execute(
+                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                elif out == "ok":
+                    counters["posts"] += 1
+                    # Прогресс для сторожа застоя и экрана очереди.
+                    await pool.execute(
+                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                elif out in ("notext", "dup"):
+                    blockers[out] += 1
+                elif out == "fail" or out.startswith("flood:"):
+                    counters["post_fail"] += 1
+                    if out.startswith("flood:"):
+                        # Пауза Telegram у аккаунта — остальные его посты ждут, круг идёт дальше.
+                        await _note_flood_penalty(pool, acc_id, int(out.split(":")[1]), "farm_post", op_id)
+                        return
+                if pos < len(items) - 1:
                     await cancellable_pause(pool, op_id, rng.uniform(15, 60), "farm_post_gap")
-            finally:
-                await release_accounts([acc_id])
 
     by_backup: dict[int, list[dict]] = {}
     await asyncio.gather(*(run_acc(a, items) for a, items in by_acc.items()))

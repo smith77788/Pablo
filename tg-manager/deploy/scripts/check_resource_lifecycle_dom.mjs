@@ -30,7 +30,7 @@ const FIELDS=[field('topic','Тема','text'),field('public','Публичны�
 const setting=(key,label,text,value)=>({field:key,label,text,value,layer:'Профиль',own:false,editable:true,shadowed:[],since:null});
 
 function backend() {
-  const s={writes:[],reads:[],topic:'космос',rev:4,request:null,conflict:false,
+  const s={writes:[],reads:[],passportFault:null,topic:'космос',rev:4,request:null,conflict:false,
     draft:{id:'5',ref:'1',resource:EVIL,status:'draft',status_label:'Черновик',version:1,body:'Текст о телескопах',proofs:{}}};
   const item=(ref,title,verdict,first)=>({key:'farm:'+ref,origin:'farm',ref,kind:'channel',title,verdict,label:VERDICTS[verdict],met:4,of:5,first});
   const draft=()=>({...s.draft,editable:s.draft.status==='draft',purpose:'Публикации',topic:s.topic,language:'Русский',
@@ -52,16 +52,20 @@ function backend() {
       case 'overview': return {ok:true,origin:'farm',origins:ORIGINS,labels:VERDICTS,total:90,shown:2,counts:{ready:0,not_ready:1,unknown:1},
         causes:[{title:'Название не совпадает',why:EVIL,severity:'not_ready',resources:['farm:1']}],single_points:[{account:7,resources:['farm:1']}],
         items:[item('1',EVIL,'not_ready','Название: не то'),item('2',LONG,'unknown','Нет сверки')]};
-      case 'resources/farm/1': return {ok:true,fields:FIELDS,passport:{key:'farm:1',origin:'farm',origin_label:'Ферма',ref:'1',kind:'channel',
+      case 'resources/channel/1':
+      case 'resources/farm/1': { const receipt={ok:true,fields:FIELDS,passport:{key:'farm:1',origin:'farm',origin_label:'Ферма',ref:'1',kind:'channel',
         title:EVIL,address:'@space',status_label:'Отлёживается',created_at:AT,can_verify:true,can_repair:true,rev:s.rev,conflicts:[],events:[],
         assessment:{verdict:'not_ready',label:VERDICTS.not_ready,met:4,total:5,probes:[],requirements:[{key:'title',title:'Название',ok:false,why:'Задано другое',fix:'repair'}]},
         facts:[{field:'title',label:'Название',state:'confirmed',state_label:'Подтверждено',reason:'',want:EVIL,have:LONG,matches:false,source:'Telegram',at:AT}],
         config:[setting('topic','Тема',s.topic,s.topic),setting('public','Публичный адрес','да',true)],
         requests:s.request?[s.request]:[],revisions:[{rev:s.rev,note:'Правка',at:AT,changes:[]}]}};
+        if (at==='lifecycle/resources/channel/1') Object.assign(receipt.passport,{key:'channel:1',origin:'channel',origin_label:'Каналы и чаты'});
+        return s.passportFault?s.passportFault(receipt):receipt; }
       case 'resources/farm/1/settings': s.topic=body.changes.topic; s.rev++; return {ok:true,rev:s.rev};
       case 'resources/farm/1/repair': s.request={id:'9',kind:'repair',status:'pending',note:'',at:AT}; return {ok:true,queued:true,started:true};
       case 'verify': return {ok:true,queued:1,asked:1,started:false};
       case 'drafts/plan': return {ok:true,created:body.bodies.length};
+      case 'drafts/suggest': return s.suggestion||{ok:true,suggestion:'Новые знания'};
       case 'lab/outage': return {ok:true,shown:2,total:9,accounts:[{id:7,name:'space_admin_with_long_name',resources:2,alone:1},{id:8,name:'',resources:1,alone:0}],
         result:body.accounts.length?{labels:VERDICTS,before:{ready:2,not_ready:0,unknown:0},after:{ready:1,not_ready:1,unknown:0},
           stopped:[{origin:'farm',ref:'1',title:EVIL,by:null}],kept:[{origin:'farm',ref:'2',title:LONG,by:8}]}:null};
@@ -185,6 +189,7 @@ for (const width of [320,390,430]) {
     await press('#s-lab-draft','Сохранить черновик');
     assert.equal(s.writes.at(-1)[0],'lab/outage','без даты план не отправляется');
     await p.fill('#lab-after','2027-01-10T10:00');
+    await p.selectOption('#lab-ref','1');
     await p.fill('#lab-step','2');
     await fits();
     await press('#s-lab-draft','Сохранить черновик');
@@ -243,5 +248,297 @@ test('ответ прежнего владельца не попадает на 
   await p.evaluate(()=>{ TK='другой владелец'; release(); });
   await p.waitForTimeout(300);
   assert.equal(await p.locator('#rl-list').count(),0);
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px passport receipt must match selected resource',async t=>{
+  const {p,s,fits,clean}=await open(t,width), card=p.locator('#s-rl-card-body');
+  const bad=[
+    d=>({...d,passport:{...d.passport,ref:'2',key:'channel:2',title:'WRONG_REF'}}),
+    d=>({...d,passport:{...d.passport,origin:'farm',key:'farm:1',title:'WRONG_ORIGIN'}}),
+    d=>({...d,passport:{...d.passport,key:'channel:2',title:'WRONG_KEY'}}),
+    d=>({...d,ok:false,passport:{...d.passport,title:'UNCONFIRMED'}}),
+  ];
+  for (const fault of bad) {
+    s.passportFault=fault;
+    await p.evaluate(()=>openResourcePassport('channel','1'));
+    await card.getByText(/Повторить|WRONG_|UNCONFIRMED/).first().waitFor();
+    assert.doesNotMatch(await card.innerText(),/WRONG_|UNCONFIRMED/);
+    assert.equal(await card.locator('.rl-row').count(),0);
+    assert.equal(await card.getByRole('button',{name:'Сверить с Telegram'}).count(),0);
+    await fits();
+    s.passportFault=null;
+    await card.getByText(/Повторить/).click();
+    await card.getByText('Не совпадает с заданным',{exact:true}).waitFor();
+    await card.getByRole('button',{name:'Сверить с Telegram'}).waitFor();
+    await fits();
+  }
+  assert.deepEqual(s.writes,[]);
+  assert.equal(s.reads.filter(r=>r[0]==='resources/channel/1').length,8);
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px: ручной план в контенте Фермы сначала показывается, затем сохраняется',async t=>{
+  const {p,s,press,fits,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-text').waitFor();
+  await p.fill('#lab-text','Первый текст\n---\nВторой текст');
+  await p.fill('#lab-after','2027-01-10T10:00');
+  await p.fill('#lab-step','2');
+  assert.equal(await p.inputValue('#lab-ref'),'','ресурс не выбирается за владельца');
+  await press('#s-lab-draft','Сохранить черновик');
+  assert.deepEqual(s.writes,[]);
+  await p.selectOption('#lab-ref','2');
+  for (const bad of ['Первый текст\n---\n \n---\nВторой текст','Один текст\n---\nОдин текст']) {
+    await p.fill('#lab-text',bad);
+    await p.locator('#lab-plan',{hasText:'Проверьте план'}).waitFor();
+    await press('#s-lab-draft','Сохранить черновик');
+    assert.deepEqual(s.writes,[],'некорректный план не отправляется');
+  }
+  await p.fill('#lab-text','Первый текст\n---\nВторой текст\n---\nТретий текст');
+  await p.fill('#lab-step','31');
+  await p.locator('#lab-plan',{hasText:'Проверьте план'}).waitFor();
+  await press('#s-lab-draft','Сохранить черновик');
+  assert.deepEqual(s.writes,[]);
+  await p.fill('#lab-step','2');
+  const plan=p.locator('#lab-plan');
+  await plan.filter({hasText:'3 черновиков · 4 дн.'}).waitFor();
+  assert.match(await plan.innerText(),/2027-01-10T10:00/);
+  assert.match(await plan.innerText(),/2027-01-14T10:00/);
+  assert.match(await p.locator('#s-lab-draft').innerText(),/не расписание Telegram/);
+  assert.deepEqual(s.writes,[],'ввод и предпросмотр не создают черновики');
+  await p.fill('#lab-step','3');
+  await plan.filter({hasText:'3 черновиков · 6 дн.'}).waitFor();
+  assert.match(await plan.innerText(),/2027-01-16T10:00/);
+  await fits();
+  await press('#s-lab-draft','Сохранить черновик');
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  assert.equal(s.writes.length,1);
+  const [route,body]=s.writes[0];
+  assert.equal(route,'drafts/plan');
+  assert.deepEqual(body,{ref:'2',bodies:['Первый текст','Второй текст','Третий текст'],start:await p.evaluate(()=>new Date('2027-01-10T10:00').toISOString()),every_days:3});
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px: запоздалое сохранение не уничтожает новый ручной план',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-text').waitFor();
+  await p.selectOption('#lab-ref','1');
+  await p.fill('#lab-text','Старый первый\n---\nСтарый второй');
+  await p.fill('#lab-after','2027-01-10T10:00');
+  let arrive,release;
+  const sent=new Promise(resolve=>{arrive=resolve;}), held=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/drafts/plan',async route=>{
+    const reply=s.api(new URL(route.request().url()),route.request());
+    if(s.writes.length===1){arrive();await held;}
+    await route.fulfill({json:reply});
+  });
+  await p.evaluate(()=>{const real=toast;window.planToasts=[];toast=(msg,...args)=>{planToasts.push(String(msg));return real(msg,...args);};});
+  await press('#s-lab-draft','Сохранить черновик');
+  await sent;
+  assert.equal(s.writes.length,1);
+  await p.evaluate(()=>back());
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ref').waitFor();
+  await p.selectOption('#lab-ref','2');
+  const body='Новый первый\n---\nНовый второй';
+  await p.fill('#lab-text',body);
+  await p.fill('#lab-after','2027-02-10T10:00');
+  await p.fill('#lab-step','3');
+  await press('#s-lab-draft','Сохранить черновик');
+  assert.equal(s.writes.length,1,'старый pending POST сохраняет блокировку');
+  release();
+  await p.waitForFunction(()=>!document.getElementById('s-lab-draft-body')?.dataset.busy);
+  assert.equal(await p.evaluate(()=>STACK.at(-1)),'s-lab-draft','старый receipt не возвращает новый экран назад');
+  assert.equal(await p.inputValue('#lab-text'),body);
+  assert.equal(await p.inputValue('#lab-ref'),'2');
+  assert.equal(await p.inputValue('#lab-step'),'3');
+  assert.deepEqual(await p.evaluate(()=>planToasts.filter(x=>x.includes('План создан'))),[]);
+  await press('#s-lab-draft','Сохранить черновик');
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  assert.equal(s.writes.length,2);
+  assert.deepEqual(s.writes[1][1].bodies,['Новый первый','Новый второй']);
+  assert.equal(s.writes[1][1].ref,'2');
+  assert.equal(await p.evaluate(()=>planToasts.filter(x=>x.includes('План создан')).length),1);
+  await clean();
+});
+
+for (const width of [320,390]) test(width+'px: запись паспорта сохраняет ошибку, старый scope не получает успех',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourcePassport('farm','1'));
+  await p.locator('#rl-set-topic').waitFor();
+  await press('#rl-set-topic','Изменить');
+  await p.fill('#rl-value','Черновая настройка');
+  let arrive,release;
+  const sent=new Promise(resolve=>{arrive=resolve;}), held=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/resources/farm/1/settings',async route=>{
+    if(s.writes.length===0) {
+      s.writes.push(['resources/farm/1/settings',route.request().postDataJSON()]);
+      return route.fulfill({json:{ok:false}});
+    }
+    const reply=s.api(new URL(route.request().url()),route.request());
+    arrive();await held;
+    await route.fulfill({json:reply});
+  });
+  await p.evaluate(()=>{const real=toast;window.receiptToasts=[];toast=(msg,...args)=>{receiptToasts.push(String(msg));return real(msg,...args);};});
+  await press('#rl-set-topic','Сохранить');
+  await p.waitForFunction(()=>receiptToasts.some(x=>x.includes('Результат не подтверждён')));
+  assert.equal(await p.inputValue('#rl-value'),'Черновая настройка');
+  assert.equal(s.writes.length,1);
+  await p.fill('#rl-value','Другая настройка');
+  await press('#rl-set-topic','Сохранить');
+  await sent;
+  const before=await p.evaluate(()=>[...receiptToasts]);
+  await p.evaluate(()=>{TK='fixture-other-owner';});
+  release();
+  await p.waitForFunction(()=>!document.getElementById('s-rl-card-body')?.dataset.busy);
+  assert.deepEqual(await p.evaluate(()=>receiptToasts),before);
+  assert.equal(await p.inputValue('#rl-value'),'Другая настройка');
+  assert.equal(s.writes.length,2);
+  await clean();
+});
+
+for (const width of [320,390,430]) test(width+'px: только явный запрос короткого ИИ черновика и отдельная вставка',async t=>{
+  const {p,s,press,fits,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  assert.deepEqual(s.writes,[]);
+  const request=p.getByRole('button',{name:'Запросить',exact:true}), insert=p.getByRole('button',{name:'Вставить',exact:true});
+  await request.click();
+  assert.deepEqual(s.writes,[],'ресурс явно не выбран');
+  await p.selectOption('#lab-ref','2');
+  await p.fill('#lab-text','PRIVATE_FIXTURE ');
+  await p.selectOption('#lab-ai-theme','learning');
+  const result=p.locator('#lab-ai-result');
+  await fits();
+  assert.deepEqual(s.writes,[]);
+  await request.click();
+  await result.filter({hasText:'Новые знания'}).waitFor();
+  assert.equal(s.writes.length,1);
+  const [route,body]=s.writes[0];
+  assert.equal(route,'drafts/suggest');
+  assert.deepEqual(Object.keys(body).sort(),['request_id','theme']);
+  assert.equal(body.theme,'learning');
+  assert.match(body.request_id,/^[0-9a-f]{32}$/);
+  assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE ');
+  assert.ok(await insert.isEnabled());
+  await p.evaluate(()=>{const f=document.getElementById('lab-text');f.setSelectionRange(f.value.length,f.value.length);});
+  await insert.click();
+  assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE Новые знания');
+  assert.ok(await insert.isDisabled());
+  assert.equal(s.writes.length,1,'вставка не сохраняет и не одобряет черновик');
+  for(const malformed of [{ok:false,suggestion:'Новые знания'},{ok:true,suggestion:'Один'},{ok:true,suggestion:'Раз два три четыре пять шесть'},{ok:true,suggestion:'<b>Новые знания</b>'}]){
+    s.suggestion=malformed;
+    await request.click();
+    await result.filter({hasText:'Черновик недоступен.'}).waitFor();
+    assert.ok(await insert.isDisabled());
+    assert.equal(await p.inputValue('#lab-text'),'PRIVATE_FIXTURE Новые знания');
+  }
+  assert.equal(s.writes.length,5);
+  assert.equal(new Set(s.writes.map(x=>x[1].request_id)).size,5);
+  await clean();
+});
+
+for (const width of [320,390,430]) test(width+'px: ИИ запрос pending, новый экран и 401/429 без повтора',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  await p.selectOption('#lab-ref','1');
+  await p.fill('#lab-text','OLD_PRIVATE');
+  let arrive,release;
+  const sent=new Promise(resolve=>{arrive=resolve;}), held=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  let status=200;
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/drafts/suggest',async route=>{
+    assert.equal(route.request().headers()['authorization'],'Bearer offline-owner');
+    const reply=s.api(new URL(route.request().url()),route.request());
+    if(s.writes.length===1){arrive();await held;}
+    await route.fulfill({status,json:status===200?reply:status===503?{starting:true}:status===403?{need_pin:true}:{ok:false}});
+  });
+  await p.evaluate(()=>{const b=document.getElementById('lab-ai-request');b.click();b.click();});
+  await sent;
+  assert.equal(s.writes.length,1);
+  assert.ok(await p.locator('#lab-ai-request').isDisabled());
+  await p.evaluate(()=>back());
+  await p.waitForFunction(()=>STACK.at(-1)==='s-farm');
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  await p.selectOption('#lab-ref','2');
+  await p.fill('#lab-text','NEW_PRIVATE');
+  await p.locator('#lab-ai-request').click();
+  assert.equal(s.writes.length,1);
+  release();
+  await p.waitForFunction(()=>LAB_KIT.ai.pending===null);
+  assert.equal(await p.locator('#lab-ai-result').innerText(),'');
+  assert.equal(await p.inputValue('#lab-text'),'NEW_PRIVATE');
+  assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  const authToken=await p.evaluate(()=>TK);
+  let authRequests=0;p.on('request',r=>{if(new URL(r.url()).pathname==='/api/miniapp/auth')authRequests++;});
+  for(const failure of [401,403,409,429,503]){
+    status=failure;
+    await p.locator('#lab-ai-request').click();
+    await p.locator('#lab-ai-result',{hasText:failure===429?'Лимит ИИ исчерпан.':'Черновик недоступен.'}).waitFor();
+    assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  }
+  assert.equal(await p.evaluate(()=>TK),authToken);
+  assert.equal(authRequests,0);
+  assert.deepEqual(await p.evaluate(()=>confirms),[]);
+  assert.equal(s.writes.length,6,'401/403/PIN/409/429/boot503 не повторяются');
+  status=200;
+  await p.locator('#lab-ai-request').click();
+  await p.locator('#lab-ai-result',{hasText:'Новые знания'}).waitFor();
+  await p.evaluate(()=>{TK='fixture-other-owner';});
+  await p.locator('#lab-ai-insert').click();
+  assert.equal(await p.inputValue('#lab-text'),'NEW_PRIVATE','старый scope не вставляет текст');
+  assert.equal(s.writes.length,7);
+  await p.locator('#lab-ai-result',{hasText:'Сеанс изменился'}).waitFor();
+  assert.ok(await p.locator('#lab-ai-request').isDisabled());
+  await clean();
+});
+
+for (const width of [320,390,430]) test(width+'px: поздний ИИ результат не переживает смену типа или proof',async t=>{
+  const {p,s,press,clean}=await open(t,width);
+  await p.evaluate(()=>openResourceFarm('content'));
+  await press('#farm-body','Ручной план без ИИ');
+  await p.locator('#lab-ai summary').click();
+  await p.selectOption('#lab-ref','1');
+  await p.fill('#lab-text','UNCHANGED_PRIVATE');
+  let arrivals=[], releases=[];
+  const sent=[0,1].map(i=>new Promise(resolve=>arrivals[i]=resolve));
+  const holds=[0,1].map(i=>new Promise(resolve=>releases[i]=resolve));
+  t.after(()=>releases.forEach(f=>f()));
+  await p.route('https://infragram-fixture.invalid/api/miniapp/lifecycle/drafts/suggest',async route=>{
+    const reply=s.api(new URL(route.request().url()),route.request()), i=s.writes.length-1;
+    arrivals[i](); await holds[i];
+    await route.fulfill({json:reply});
+  });
+  await p.selectOption('#lab-ai-theme','learning');
+  await p.locator('#lab-ai-request').click();
+  await sent[0];
+  await p.selectOption('#lab-ai-theme','nature');
+  assert.equal(s.writes.length,1);
+  releases[0]();
+  await p.waitForFunction(()=>LAB_KIT.ai.pending===null);
+  assert.equal(await p.locator('#lab-ai-result').innerText(),'');
+  assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  await p.locator('#lab-ai-request').click();
+  await sent[1];
+  assert.deepEqual(s.writes.map(x=>x[1].theme),['learning','nature']);
+  assert.notEqual(s.writes[0][1].request_id,s.writes[1][1].request_id);
+  await p.evaluate(()=>{TK='fixture-other-owner';});
+  releases[1]();
+  await p.locator('#lab-ai-result',{hasText:'Сеанс изменился'}).waitFor();
+  assert.ok(await p.locator('#lab-ai-insert').isDisabled());
+  assert.ok(await p.locator('#lab-ai-request').isDisabled());
+  assert.equal(await p.inputValue('#lab-text'),'UNCHANGED_PRIVATE');
+  assert.equal(s.writes.length,2);
   await clean();
 });

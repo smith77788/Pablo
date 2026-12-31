@@ -44,7 +44,6 @@ class Broadcast(StatesGroup):
     waiting_placeholders = State()
 
 
-
 class BulkEdit(StatesGroup):
     waiting_name = State()
     waiting_name_lang = State()
@@ -65,28 +64,6 @@ class SetCommands(StatesGroup):
     waiting_commands = State()
 
 
-class MultigeoEdit(StatesGroup):
-    waiting_name = State()
-    waiting_short = State()
-    waiting_desc = State()
-
-
-class AddTemplate(StatesGroup):
-    waiting_name = State()
-    waiting_text = State()
-
-
-class EditTemplate(StatesGroup):
-    waiting_name = State()
-    waiting_text = State()
-
-
-class ScheduleBroadcast(StatesGroup):
-    waiting_message = State()
-    waiting_datetime = State()
-    waiting_repeat = State()
-
-
 class ImportBots(StatesGroup):
     waiting_tokens = State()
 
@@ -97,24 +74,12 @@ class AddAutoReply(StatesGroup):
     waiting_text = State()
 
 
-class CreateFunnel(StatesGroup):
-    waiting_name = State()
-    waiting_trigger = State()
-    waiting_keyword = State()
-    waiting_step_text = State()
-    waiting_step_delay = State()
-
-
 class UpdateToken(StatesGroup):
     waiting_token = State()
 
 
 class SendToUser(StatesGroup):
     waiting_user_id = State()
-    waiting_message = State()
-
-
-class FunnelBroadcast(StatesGroup):
     waiting_message = State()
 
 
@@ -362,11 +327,6 @@ class EditChannelBulkFSM(StatesGroup):
     confirming = State()
 
 
-class AddCompetitorFSM(StatesGroup):
-    waiting_username = State()
-    waiting_label = State()
-
-
 class AddKeywordFSM(StatesGroup):
     choosing_bot = State()
     waiting_keyword = State()
@@ -413,14 +373,6 @@ class OpBuilderFSM(StatesGroup):
     confirming = State()  # финальное подтверждение перед записью в operation_queue
 
 
-class QuickPostFSM(StatesGroup):
-    writing_text = State()      # шаг 1: ввод текста поста
-    picking_channels = State()  # шаг 2: выбор каналов
-    uploading_media = State()   # шаг 3: прикрепить медиа (фото/видео/документ) или пропустить
-    picking_timing = State()    # шаг 4: задержка между постами
-    confirming = State()        # шаг 5: предпросмотр и подтверждение
-
-
 class GlobalPresenceFSM(StatesGroup):
     choosing_asset_type = State()
     choosing_structure = State()      # какие тематики создаём в каждом городе
@@ -438,14 +390,6 @@ class GlobalPresenceFSM(StatesGroup):
     confirming = State()
 
 
-class DmCampaignFSM(StatesGroup):
-    waiting_name = State()          # название кампании
-    waiting_text = State()          # текст с spintax
-    choosing_target = State()       # выбор типа аудитории
-    choosing_bot = State()          # выбор бота (для bot_users / cohort)
-    waiting_import_text = State()   # вставить список @username / user_id
-
-
 class PresencePackFSM(StatesGroup):
     entering_name = State()
     entering_description = State()
@@ -460,11 +404,6 @@ class WorkspaceFSM(StatesGroup):
     entering_name = State()
     entering_description = State()
     entering_invite_code = State()
-
-
-class AiTemplateGenFSM(StatesGroup):
-    waiting_prompt = State()  # user describes desired template
-    waiting_name = State()  # user enters name after preview
 
 
 class MiniStrikeFSM(StatesGroup):
@@ -560,7 +499,6 @@ class PromoTransferFSM(StatesGroup):
     new_owner = State()         # @username нового владельца бота
 
 
-
 class BotTplCustomizeFSM(StatesGroup):
     company_name = State()   # название компании / сервиса
     working_hours = State()  # часы работы (или /skip)
@@ -578,11 +516,6 @@ class InfragramChannelFSM(StatesGroup):
 BotMotherChannelFSM = InfragramChannelFSM
 
 
-class GhostConfigFSM(StatesGroup):
-    waiting_hours = State()   # ввод окна активности "HH-HH" (напр. "09-23")
-    waiting_cap = State()     # ввод суточного лимита действий (1-50)
-
-
 class ContentMeshFSM(StatesGroup):
     waiting_name = State()           # название новой сетки
     waiting_source_channel = State() # @username или ID канала-источника
@@ -591,56 +524,12 @@ class ContentMeshFSM(StatesGroup):
     waiting_delay = State()          # задержка + CTA суффикс
 
 
-class CloneAdaptFSM(StatesGroup):
-    waiting_suffix = State()   # необязательный суффикс к имени (напр. " [RU]")
-
-
-class AutoFunnelFSM(StatesGroup):
-    waiting_name        = State()  # название воронки
-    picking_bot         = State()  # выбор бота (button-based)
-    waiting_step_delay  = State()  # задержка шага в часах
-    waiting_step_text   = State()  # текст сообщения шага
-    waiting_step_button = State()  # текст|URL кнопки (опционально)
-
-
-class ApiKeyFSM(StatesGroup):
-    waiting_name = State()  # название нового API-ключа
-
-
-class GrowthAgentFSM(StatesGroup):
-    waiting_niche      = State()  # ниша/тематика (куда ищем аудиторию)
-    waiting_geo        = State()  # опциональный город/регион для локального таргетинга
-    waiting_promo_text = State()  # рекламный текст для постинга в чужих группах
-    waiting_acc_count  = State()  # сколько аккаунтов задействовать (0 = все доступные)
-    confirming         = State()  # подтверждение запуска
-
-
 class StarsExperimentFSM(StatesGroup):
     choosing_bot    = State()  # выбор бота
     waiting_name    = State()  # название эксперимента
     waiting_ctype   = State()  # тип контента
     waiting_price_a = State()  # цена варианта A
     waiting_price_b = State()  # цена варианта B
-
-
-class NarrativeFSM(StatesGroup):
-    waiting_topic        = State()  # тема кампании
-    waiting_core_message = State()  # ключевое сообщение
-    choosing_channels    = State()  # выбор каналов (multi-select через callbacks)
-    choosing_type        = State()  # тип кампании: trend/launch/awareness/counter
-    choosing_spread      = State()  # интервал распространения (часы)
-    previewing           = State()  # предпросмотр сгенерированных постов
-    confirming           = State()  # финальное подтверждение
-
-
-class PersonaCreateFSM(StatesGroup):
-    entering_name = State()        # шаг 1: имя персоны
-    entering_bio = State()         # шаг 2: биография
-    entering_interests = State()   # шаг 3: интересы (через запятую)
-    entering_niche = State()       # шаг 4: ниша
-    entering_speech_style = State()  # шаг 5: стиль речи (кнопки)
-    entering_backstory = State()   # шаг 6: предыстория (опционально)
-    confirming = State()           # шаг 7: подтверждение
 
 
 class NodesAddFSM(StatesGroup):
@@ -661,12 +550,6 @@ class NodesBulkFSM(StatesGroup):
 
 class NodesBroadcastFSM(StatesGroup):
     waiting_message = State()       # текст алерта
-
-
-class SpinFlow(StatesGroup):
-    waiting_script = State()   # ждём обычный текст сценария для авто-спина
-    waiting_expand = State()   # ждём готовый spintax-шаблон для раскрытия
-    showing = State()          # показан результат; храним шаблоны для быстрой перегенерации
 
 
 class HostOfferingFSM(StatesGroup):
@@ -705,3 +588,36 @@ class SellerCheckFSM(StatesGroup):
     """Проверка продавца пересылкой (bot/handlers/seller_check.py)."""
 
     waiting = State()
+
+
+class BuyerErrandFSM(StatesGroup):
+    """Поручение покупателя: ждём, что человек ищет (bot/handlers/buyer_errand.py)."""
+
+    waiting = State()
+
+
+class AddTemplate(StatesGroup):
+    waiting_name = State()
+    waiting_text = State()
+
+
+class EditTemplate(StatesGroup):
+    waiting_name = State()
+    waiting_text = State()
+
+
+class CreateFunnel(StatesGroup):
+    waiting_name = State()
+    waiting_trigger = State()
+    waiting_keyword = State()
+    waiting_step_text = State()
+    waiting_step_delay = State()
+
+
+class FunnelBroadcast(StatesGroup):
+    waiting_message = State()
+
+
+class AiTemplateGenFSM(StatesGroup):
+    waiting_prompt = State()  # user describes desired template
+    waiting_name = State()  # user enters name after preview

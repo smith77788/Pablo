@@ -27,6 +27,7 @@ from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
 from services.op_owner_controls import request_pause, request_run_now, resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
+from services import farm_standing_op
 from services import outcome_codes as _outcomes
 
 # Фоновые движки S1 в очереди, чьи чистые плановые прогоны список прячет.
@@ -461,6 +462,12 @@ def setup_routes(app: web.Application, pool) -> None:
                        " AND oq.params @> '{\"scheduled\":true}'::jsonb"
                        " AND NOT EXISTS (SELECT 1 FROM operation_log ql"
                        " WHERE ql.op_id=oq.id AND ql.status <> 'ok'))")
+        # Ферма: одна строка на отлёжку, задание и заказ. Прошлые проходы,
+        # накопленные до единой операции, видны по фильтру своего типа.
+        _farm_types = [t for t in farm_standing_op.KEYS if t not in op_type_filter]
+        if _farm_types:
+            _args.append(_farm_types)
+            _scope += farm_standing_op.hide_superseded_sql(f"${len(_args)}")
         # Тап по сводной строке сессии — ходы этой сессии.
         _sid_raw = (request.query.get("session_id") or "").strip()
         if _sid_raw:
@@ -525,6 +532,14 @@ def setup_routes(app: web.Application, pool) -> None:
         # типов отвечает «не поддержано», — тот же тупик, только с тапом.
         for r in rows:
             r["retry_targets_ok"] = _obus.supports_retry_failed(str(r["op_type"]))
+        # Постоянная отлёжка: вместо «—» — что ферма сделала за сутки.
+        # Подпись вспомогательна: её сбой не прячет список.
+        tend = next((r for r in rows if r["op_type"] == "farm_tend"), None)
+        if tend is not None:
+            try:
+                tend["farm_note"] = await farm_standing_op.day_note(pool, uid)
+            except Exception as exc:
+                log.warning("operations: farm day note unavailable (%s)", type(exc).__name__)
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
@@ -935,7 +950,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import op_screen as _osc
             _psc = (_prm_raw if isinstance(_prm_raw, dict)
                     else _json_sc.loads(_prm_raw or "{}"))
-            d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {}, executor_result=_res)
+            from services.owner_time import owner_zone as _oz
+            d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {}, executor_result=_res,
+                                      zone=await _oz(pool, uid))
         except Exception as _e:
             log.debug("operation_status screen op=%s: %s", op_id, _e)
             d["screen"] = None
@@ -1199,6 +1216,11 @@ def setup_routes(app: web.Application, pool) -> None:
             row.pop("id")
             row.pop("target_key")
             row["target"] = labels.get(target_id) or row["target"]
+            service = _obus.SERVICE_TARGET_LABELS.get((row["target"] or "").strip())
+            if service:
+                # Строка о работе (флуд аккаунта, сверка), а не о человеке:
+                # target остаётся служебным именем, подпись — отдельно.
+                row["target_label"], row["service"] = service, True
             acc_id = row["acc_id"]
             row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None
             receipt = publication_evidence(entry.get("op_type"), row["status"], row["message"])
@@ -1971,8 +1993,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if owns["journal_pruned"]:
             return _err("Срок хранения журнала истёк. CSV недоступен.", 410)
         rows = [row for row in exported if row["entry_id"] is not None]
-        st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
-                 "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
+        # Слова итогов — из того же словаря, которым подписан журнал действий
+        # на экране (services/infra_hub.RESULT_RU). Свой набор здесь говорил
+        # то же самое ровно до первой правки одного из двух: выгрузка CSV и
+        # экран начали бы называть один и тот же итог по-разному, а владелец
+        # сверяет их глазами. Короткие формы и «запрос подготовлен» в общем
+        # словаре не живут — они только здесь.
+        from services.infra_hub import RESULT_RU as _result_ru
+
+        st_ru = {**_result_ru, "fail": _result_ru["failed"],
+                 "skip": _result_ru["skipped"], "started": "Запрос подготовлен"}
         header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время", "Итог", "Код итога"]
         geo = owns.get("op_type") in GEO_CHANNEL_OPERATIONS
         if geo:
@@ -1995,6 +2025,68 @@ def setup_routes(app: web.Application, pool) -> None:
                          "", ""] + (["", "", ""] if geo else []))
         name = f"operation_{op_id}_{'errors' if only_errors else 'log'}.csv"
         return _csv_resp(name, header, data)
+
+    async def operation_report_pdf(request: web.Request) -> web.Response:
+        """Отчёт по одной операции документом PDF (замысел, пункт 7).
+
+        Итог наверху, счётчики целей — те же, что на карточке операции, затем
+        неудачи и пропуски с причинами и список выполненного. Журнал целиком
+        остаётся в CSV; PDF — чтобы отчёт можно было переслать и распечатать.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
+            return _err("Неверный идентификатор операции", 400)
+        from services import operation_report_pdf as _pdf
+        from services.operation_bus import OP_REGISTRY as _reg
+        cap = 20000
+        try:
+            op = await pool.fetchrow(
+                "SELECT id, op_type, label, status, result, pause_requested, total_items, done_items, "
+                "created_at, started_at, finished_at, journal_pruned FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2", op_id, uid)
+            if not op:
+                return _err("Операция не найдена", 404)
+            events = [] if op["journal_pruned"] else await pool.fetch(
+                "SELECT DISTINCT ON (target) target, status, message, created_at FROM operation_log "
+                "WHERE op_id=$1 AND target IS NOT NULL AND lower(status) <> 'info' "
+                "ORDER BY target, id DESC LIMIT $2", op_id, cap)
+        except Exception as exc:
+            log.exception("operation_report_pdf op=%s", op_id)
+            return _owner_reason.response(exc)
+        latest: dict[str, int] = {}
+        for e in events:
+            key = (e["status"] or "").lower()
+            latest[key] = latest.get(key, 0) + 1
+        lifecycle = op_status.lifecycle_state(op)
+        breakdown = op_status.target_breakdown(latest, op["total_items"], op["status"],
+                                               op["done_items"] or 0, lifecycle=lifecycle)
+        to_state = op_status._LOG_TO_TARGET
+        rows = [{"target": safe_diagnostic_text(e["target"]),
+                 "state": to_state.get((e["status"] or "").lower(), "other"),
+                 "message": safe_diagnostic_text(e["message"] or "")} for e in events]
+        title = (op["label"] or (_reg.get(op["op_type"]) or {}).get("description") or op["op_type"])
+        card = {
+            "id": op["id"], "title": title, "status_label": op_status.lifecycle_label(op),
+            "created_at": op["created_at"], "started_at": op["started_at"],
+            "finished_at": op["finished_at"],
+            "finished": lifecycle not in ("running", "pausing", "paused", "waiting", "stopping"),
+            "note": ("Срок хранения журнала истёк: список целей не сохранился, "
+                     "счётчики взяты из очереди." if op["journal_pruned"] else ""),
+        }
+        try:
+            # Рисование страниц — работа процессора: не держим ею цикл событий.
+            import asyncio as _asyncio
+            body = await _asyncio.get_running_loop().run_in_executor(
+                None, _pdf.build, card, breakdown, rows)
+        except _pdf.FontMissing:
+            log.error("operation_report_pdf: нет шрифта с кириллицей в образе")
+            return _err("PDF сейчас недоступен. Журнал можно выгрузить в CSV.", 503)
+        return web.Response(
+            body=body, content_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="operation_{op_id}_report.pdf"'})
 
     async def operation_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2248,6 +2340,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)
     app.router.add_get("/api/miniapp/operation/{op_id}/log.csv", operation_log_export)
+    app.router.add_get("/api/miniapp/operation/{op_id}/report.pdf", operation_report_pdf)
     app.router.add_post("/api/miniapp/operation/{op_id}/cancel", cancel_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/pause", pause_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/resume", resume_operation)
@@ -2348,6 +2441,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                "fields": fields, "context": context,
                                "editable_keys": sorted(editable_keys),
                                "total_items": int(row["total_items"] or 0),
+                               "retarget": (_opv.retarget_field(params) or (None, None))[1],
                                "can_clone": can, "why": why})
         except Exception as exc:
             log.exception("operation_editable")
@@ -2383,6 +2477,27 @@ def setup_routes(app: web.Application, pool) -> None:
                                            (data or {}).get("changes"))
             except ValueError as exc:
                 return _err(str(exc), 400)
+            total = int(row["total_items"] or 0)
+            # Другие цели: мини-апп шлёт общий выбор (channel_select /
+            # account_select), middleware services/mini_app_targets.py уже
+            # превратил его в список id владельца. Копия идёт по нему.
+            new_targets = [k for k, _ in _opv.RETARGET_FIELDS if k in (data or {})]
+            if new_targets:
+                rt = _opv.retarget_field(params)
+                if rt is None or new_targets != [rt[0]]:
+                    return _err("У этой операции цели задаются по-другому — на другие цели её не повторить", 400)
+                old_ids = params[rt[0]]
+                # Копия идёт мимо экрана запуска, а у экранов свои потолки
+                # (каналов в плане, аккаунтов в волне). Шире исходной операции
+                # копия не растёт сверх RETARGET_GROWTH_FLOOR: больше — с экрана.
+                if len(data[rt[0]]) > max(len(old_ids), _opv.RETARGET_GROWTH_FLOOR):
+                    return _err(f"Целей {len(data[rt[0]])} — больше, чем шло в этой операции "
+                                f"({len(old_ids)}). Запустите с экрана действия: там свои ограничения", 400)
+                params[rt[0]] = data[rt[0]]
+                # Число целей пересчитываем, только если список и был целями
+                # (у части операций account_ids — исполнители, а не цели).
+                if total == len(old_ids):
+                    total = len(data[rt[0]])
             # Ссылка на источник — чтобы вторая копия видела, что первая ещё идёт.
             # Журнал она НЕ связывает (это не retry_of_op): копия — полный прогон.
             params["cloned_from_op"] = op_id
@@ -2390,8 +2505,7 @@ def setup_routes(app: web.Application, pool) -> None:
             label = (label[:80] + " · " if label else "") + f"копия #{op_id}"
             try:
                 new_id = await _obus.submit(pool, uid, row["op_type"], params,
-                                            total_items=int(row["total_items"] or 0),
-                                            label=label)
+                                            total_items=total, label=label)
             except (_obus.ProjectPublishReviewRequired,
                     _obus.DeadLetterReceiptPending) as exc:
                 log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)

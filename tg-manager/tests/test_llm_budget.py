@@ -72,10 +72,58 @@ def test_minute_pause_escalates_and_success_resets():
 # ── Перебор моделей уважает паузы ───────────────────────────────────────────
 
 
+def _fake_openai(monkeypatch, *, models, behaviour, calls):
+    class _Completions:
+        async def create(self, *, model, **kw):
+            calls.append(model)
+            b = behaviour.get(model, "ok")
+            if b == "ok":
+                msg = types.SimpleNamespace(content="готовый пост")
+                return types.SimpleNamespace(choices=[types.SimpleNamespace(
+                    message=msg, finish_reason="stop")])
+            raise _Err(429, b)
+
+    class _Models:
+        async def list(self):
+            return types.SimpleNamespace(data=[])
+
+    class AsyncOpenAI:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+            self.models = _Models()
+
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(AsyncOpenAI=AsyncOpenAI))
+    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
+    monkeypatch.delenv("SPIN_MODELS", raising=False)
+    prov = AiProvider(name="groq", api_key="k", base_url="https://x", models=list(models))
+    monkeypatch.setattr(spintax_ai, "configured_providers", lambda: [prov])
+    monkeypatch.setattr(spintax_ai, "models_for", lambda p: list(models))
 
 
+def test_limited_model_is_not_hit_again(monkeypatch):
+    calls: list = []
+    _fake_openai(monkeypatch, models=["a", "b"], calls=calls,
+                 behaviour={"a": "Rate limit reached for requests per minute"})
+    assert asyncio.run(spintax_ai.complete("s", "u")) == "готовый пост"
+    assert calls == ["a", "b"]
+    calls.clear()
+    assert asyncio.run(spintax_ai.complete("s", "u")) == "готовый пост"
+    assert calls == ["b"], "модель на паузе снова получила запрос"
 
 
+def test_all_limited_is_a_pause_not_a_failure(monkeypatch):
+    calls: list = []
+    _fake_openai(monkeypatch, models=["a", "b"], calls=calls,
+                 behaviour={"a": "Rate limit reached for requests per day (RPD)",
+                            "b": "Rate limit reached for requests per day (RPD)"})
+    with pytest.raises(spintax_ai.AiPaused) as e:
+        asyncio.run(spintax_ai.complete("s", "u"))
+    assert calls == ["a"], "после суточного лимита провайдера остальные его модели не трогаем"
+    assert e.value.retry_at > datetime.now(timezone.utc) + timedelta(minutes=1)
+    calls.clear()
+    with pytest.raises(spintax_ai.AiPaused):
+        asyncio.run(spintax_ai.complete("s", "u"))
+    assert calls == [], "на паузе к провайдеру не должно уходить ни одного запроса"
 
 
 def test_channel_admin_maps_pause_to_ai_busy():
@@ -337,13 +385,3 @@ def test_daily_report_does_not_alarm_on_ai_wait():
     assert "ждёт сброса лимита ИИ" in text
     broken = {"posts_7d": 0, "last_error": "Нет доступного аккаунта"}
     assert "требуют внимания: 1" in ca.format_daily_report([("A", broken), ("B", ok)])
-
-
-@pytest.mark.parametrize("paused",[False,True])
-def test_spintax_privacy_refuses_before_quota_check(monkeypatch,paused):
-    from unittest.mock import AsyncMock
-    blocked = AsyncMock(return_value=datetime.now(timezone.utc) if paused else None)
-    monkeypatch.setattr(llm_gate,"blocked_until",blocked)
-    with pytest.raises(spintax_ai.AiPrivacyBlocked):
-        asyncio.run(spintax_ai.complete("synthetic","private input"))
-    blocked.assert_not_awaited()

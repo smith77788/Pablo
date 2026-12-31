@@ -247,6 +247,10 @@ def join_event(cjr: dict) -> dict:
         "crm_native_peer": _native_human_id(user),
         "bio": html.escape((cjr.get("bio") or "").strip()[:120]),
         "link": html.escape((link.get("name") or "").strip()[:40]),
+        # Приметы накрутки кладёт в заявку тот, кто их посчитал
+        # (services/junk_filter). Решение одобрить или отклонить принимает
+        # владелец, и принимать его вслепую он больше не обязан.
+        "junk_marks": [str(x)[:40] for x in (cjr.get("junk_marks") or [])][:3],
     }
 
 
@@ -316,11 +320,23 @@ def join_note(chat: dict | None, batch: list[dict], via_bot: str = "") -> str:
             text += f"\nО себе: {e['bio']}"
         if e.get("link"):
             text += f"\nПо ссылке: {e['link']}"
+        from services.junk_filter import note_text as _junk_note
+        note = _junk_note(e.get("junk_marks"))
+        if note:
+            # Примета — не вина человека и не повод отклонить: продукт этого
+            # не советует, он только называет то, что видит.
+            text += f"\n{html.escape(note)}"
         return text + tail
     names = _names(batch)
     more = f" и ещё {len(batch) - NAMES_MAX}" if len(batch) > NAMES_MAX else ""
+    # В волне заявок приметы каждой читать некогда: говорим, скольких из них
+    # стоит посмотреть глазами.
+    from services.junk_filter import is_junk as _is_junk
+    suspect = sum(1 for e in batch if _is_junk(e.get("junk_marks")))
+    warn = (f"⚠️ Похоже на накрутку: {suspect} из {len(batch)}\n"
+            if suspect else "")
     return (f"📨 <b>{len(batch)} {_plural(len(batch), 'заявка', 'заявки', 'заявок')}"
-            f" на вступление</b> в {where} за минуту\n{names}{more}\n"
+            f" на вступление</b> в {where} за минуту\n{names}{more}\n{warn}"
             f"Одобрить можно в Telegram: «Управление» → «Заявки на вступление».{tail}")
 
 

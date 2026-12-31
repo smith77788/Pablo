@@ -222,3 +222,29 @@ assert.equal(opSummaryHtml('<b onclick=alert(1)>', 'strike'),
 assert.equal(opSummaryHtml('<b>Данные</b>', 'mass_publish'), '&lt;b&gt;Данные&lt;/b&gt;');
 """
     subprocess.run(["node", "-"], input=js, text=True, check=True)
+
+
+def test_the_csv_and_the_screen_call_an_outcome_the_same():
+    """Выгрузка журнала и экран подписывают итог одними словами.
+
+    У выгрузки CSV был свой набор слов. Совпадал он со словарём журнала
+    действий (`infra_hub.RESULT_RU`) ровно до первой правки одного из двух:
+    владелец сверяет файл с экраном глазами, и «Ошибка» против «Сбой» в двух
+    местах — это вопрос «это одно и то же или разное?».
+    """
+    import re
+    from pathlib import Path
+
+    from services.infra_hub import RESULT_RU
+
+    src = (Path(__file__).resolve().parents[1] / "services"
+           / "mini_app_operations.py").read_text(encoding="utf-8")
+    assert "from services.infra_hub import RESULT_RU" in src, (
+        "выгрузка снова держит свой набор слов для итогов")
+    m = re.search(r"st_ru = \{(.*?)\}\n", src, re.S)
+    assert m, "сборка подписей итогов не найдена"
+    own = set(re.findall(r'"(\w+)":\s*"([^"]+)"', m.group(1)))
+    for code, word in own:
+        if code in RESULT_RU:
+            assert word == RESULT_RU[code], (
+                f"«{code}» подписан «{word}», а в словаре «{RESULT_RU[code]}»")

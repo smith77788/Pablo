@@ -269,6 +269,46 @@ def setup_routes(app: web.Application, pool) -> None:
             int(bot_id), *_seg_args)
         return _json_resp({"count": int(total or 0), "segment": segment})
 
+    async def broadcast_best_time(request: web.Request) -> web.Response:
+        """Когда у аудитории этого бота утро.
+
+        Рассылка в 23:00 по владельцу — это ночь получателя, и человек
+        просыпается от неё с мыслью отписаться. Считаем по тем, чьё время мы
+        узнали по их же сообщениям (services/subscriber_hours), и честно
+        говорим, скольких ещё не знаем: обещать «попадём в день всем» на
+        четверти аудитории нельзя.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        bot_id = tg_id(request.rel_url.query.get("bot_id"), positive=True)
+        if not bot_id:
+            return _err("Нужен идентификатор бота", 400)
+        owns = await _safe_fetchrow(
+            pool, "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 "
+                  "AND is_active=TRUE", int(bot_id), uid)
+        if not owns:
+            return _err("Бот не найден", 404)
+        try:
+            from datetime import datetime, timezone
+
+            from services import subscriber_hours
+
+            offsets = await subscriber_hours.audience_offsets(pool, int(bot_id))
+            hour = datetime.now(timezone.utc).hour
+            delay, covered, known = subscriber_hours.best_delay_hours(hour, offsets)
+            return _json_resp({
+                "known": known,
+                "awake_now": subscriber_hours.awake_count(hour, offsets),
+                "best_delay_hours": delay,
+                "best_covered": covered,
+                "day_from": subscriber_hours.DAY_FROM,
+                "day_to": subscriber_hours.DAY_TO,
+            })
+        except Exception:
+            log.exception("broadcast_best_time uid=%d bot=%s", uid, bot_id)
+            return _err("Не удалось посчитать время аудитории", 500)
+
     async def broadcast_resend(request: web.Request) -> web.Response:
         """Повторная отправка рассылки только НЕдоставленным получателям."""
         uid = _get_uid(request)
@@ -501,6 +541,10 @@ def setup_routes(app: web.Application, pool) -> None:
             deal_id = int(request.match_info["deal_id"])
             body = await request.json()
             stage = str(body.get("stage", "")).strip()
+            # Причина проигрыша необязательна: отказ отвечать не должен мешать
+            # закрыть сделку. Пустая строка — «не указана», это отдельная
+            # строка разбора, а не дыра в нём.
+            reason = str(body.get("reason") or "")
         except Exception:
             return _err("Неверный запрос", 400)
         valid_stages = ("lead", "contact", "proposal", "negotiation", "won", "lost")
@@ -513,8 +557,20 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("update_crm_deal_stage uid=%d deal=%d", uid, deal_id)
             return _owner_reason.response(exc)
-        await _deal_note(uid, deal_id, f"Стадия изменена на «{_DEAL_STAGE_LABELS[stage]}»")
-        return _json_resp({"ok": True})
+        note = f"Стадия изменена на «{_DEAL_STAGE_LABELS[stage]}»"
+        saved = False
+        if stage == "lost" and reason.strip():
+            # Причина пишется ПОСЛЕ смены стадии: запрос требует stage='lost',
+            # иначе он молча не нашёл бы строку.
+            try:
+                from services import crm_loss_reasons as _loss
+                saved = await _loss.save(pool, uid, "d", deal_id, reason)
+                if saved:
+                    note += f". Причина: {_loss.normalize(reason)}"
+            except Exception:
+                log.exception("update_crm_deal_stage: причина uid=%d deal=%d", uid, deal_id)
+        await _deal_note(uid, deal_id, note)
+        return _json_resp({"ok": True, "reason_saved": saved})
 
     # Правка сделки. Опечатка в сумме или названии лечилась только удалением
     # и созданием заново: сделка теряла дату и историю стадий. Стадия здесь не
@@ -563,6 +619,126 @@ def setup_routes(app: web.Application, pool) -> None:
         if res == "UPDATE 0":
             return _err("Не найдено", 404)
         return _json_resp({"ok": True})
+
+    async def crm_deal_lost_reason(request: web.Request) -> web.Response:
+        """Записать причину проигрыша отдельной дверью.
+
+        Стадию меняет своя ручка, и спрашивать причину в тот же миг нельзя:
+        карточку уже перетащили, а вопрос появляется следом. Поэтому причина
+        приходит вторым запросом — и только проигранной сделке.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            deal_id = int(request.match_info["deal_id"])
+            body = await request.json()
+            reason = str(body.get("reason") or "")
+        except Exception:
+            return _err("Неверный запрос", 400)
+        from services import crm_loss_reasons as _loss
+        if not _loss.normalize(reason):
+            return _err("Напишите причину или пропустите вопрос", 400)
+        try:
+            if not await _loss.save(pool, uid, "d", deal_id, reason):
+                return _err("Сделка не найдена или она не проиграна", 404)
+        except Exception:
+            log.exception("crm_deal_lost_reason uid=%d deal=%d", uid, deal_id)
+            return _err("Не удалось сохранить причину: попробуйте ещё раз", 500)
+        await _deal_note(uid, deal_id, f"Причина проигрыша: {_loss.normalize(reason)}")
+        return _json_resp({"ok": True, "reason": _loss.normalize(reason)})
+
+    async def crm_loss_reasons(request: web.Request) -> web.Response:
+        """Разбор «почему проигрываем» за период — по обеим системам сделок.
+
+        Доска говорила «3 из 10», и на этом знание кончалось. Почему ушли
+        семеро — самое дорогое, что есть у продавца: «дорого» лечится
+        рассрочкой, «выбрали другого» — сравнением, «не сейчас» — возвратом
+        через месяц. Считаем и простые сделки, и карточки воронки: закрывают
+        их одним действием, и разбор по одной из них врал бы.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            days = int(request.rel_url.query.get("days") or 90)
+        except (TypeError, ValueError):
+            days = 90
+        try:
+            from services import crm_loss_reasons as _loss
+            data = await _loss.breakdown(pool, uid, days)
+            data["presets"] = list(_loss.PRESETS)
+            return _json_resp(data)
+        except Exception:
+            log.exception("crm_loss_reasons uid=%d", uid)
+            return _err("Не удалось собрать разбор причин: попробуйте ещё раз", 500)
+
+    async def crm_deal_reminder(request: web.Request) -> web.Response:
+        """Напомнить об этой сделке в срок — и правда прислать сообщение.
+
+        Доска показывала «⏳ 21 дн. без движения» и давала написать, но
+        назначить возврат к сделке было нечем: напоминание жило только у
+        карточки клиента, а у простой сделки карточки может не быть вовсе.
+        Срок ложится в ``crm_deals.next_reminder_at``, и тот же цикл
+        ``services/crm_reminders.py`` присылает владельцу сообщение.
+
+        Пустой срок снимает напоминание: отменять поставленное надо чем-то.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        deal_id = _deal_id(request)
+        if deal_id is None:
+            return _err("Неверный идентификатор сделки", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        # TIMESTAMPTZ биндится asyncpg без каста и требует datetime: строка с
+        # фронта роняла бы запрос. Разбираем на границе; время без пояса
+        # (старый клиент) считаем UTC, чтобы не сдвинуть срок на часовой пояс.
+        import datetime as _dtm
+
+        raw = (body or {}).get("remind_at")
+        remind_dt = None
+        if raw:
+            try:
+                remind_dt = _dtm.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return _err("Некорректная дата напоминания", 400)
+            if remind_dt.tzinfo is None:
+                remind_dt = remind_dt.replace(tzinfo=_dtm.timezone.utc)
+            # Напоминание в прошлом цикл доставки не отправит (у него порог в
+            # двое суток), поэтому молча принять его значило бы соврать.
+            if remind_dt <= _dtm.datetime.now(_dtm.timezone.utc):
+                return _err("Этот срок уже прошёл: выберите будущее время", 400)
+        text = str((body or {}).get("text") or "").strip()[:300]
+        try:
+            res = await pool.execute(
+                "UPDATE crm_deals SET next_reminder_at=$3, next_reminder_text=$4, "
+                # Перенос срока «взводит» напоминание заново: отметку отправки
+                # снимаем здесь, иначе перенесённое не придёт никогда.
+                "reminder_sent_at=NULL WHERE id=$1 AND owner_id=$2",
+                deal_id, int(uid), remind_dt, text or None)
+        except Exception as exc:
+            log.exception("crm_deal_reminder uid=%s deal=%s", uid, deal_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось поставить напоминание по сделке.")
+        if res == "UPDATE 0":
+            return _err("Не найдено", 404)
+        # Срок владелец выбирал в своих часах, и журнал обязан назвать тот же
+        # час, а не его UTC-двойника (services/owner_time.py).
+        if remind_dt is None:
+            _note = "Напоминание снято"
+        else:
+            from services import owner_time as _ot
+            _zone = await _ot.owner_zone(pool, int(uid))
+            _note = ("Напоминание на " + _ot.fmt_local(remind_dt, _zone)
+                     + " " + _ot.zone_hint(_zone)
+                     + (": " + text if text else ""))
+        await _deal_note(int(uid), deal_id, _note)
+        return _json_resp({"ok": True, "next_reminder_at":
+                           remind_dt.isoformat() if remind_dt else None})
 
     # История сделки (таблица crm_activity): та же, что ведёт бот. Создание
     # и смена стадии пишут строку теми же словами, что и бот, поэтому история
@@ -705,7 +881,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                       crm_cold=crm_cold,
                                       crm_promises=crm_promises, crm_wishes=crm_wishes,
                                       sort_by=sort_by, limit=50, offset=offset,
-                                      with_crm=True)
+                                      with_crm=True, crm_people=True)
         except Exception as exc:
             log.exception("crm_contacts uid=%d", uid)
             return _owner_reason.response(exc)
@@ -1191,6 +1367,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/campaign/plan", campaign_plan)
     app.router.add_post("/api/miniapp/broadcast", create_broadcast)
     app.router.add_get("/api/miniapp/broadcast/recipients", broadcast_recipients)
+    app.router.add_get("/api/miniapp/broadcast/best_time", broadcast_best_time)
     app.router.add_post("/api/miniapp/broadcast/{bc_id}/resend", broadcast_resend)
     app.router.add_post("/api/miniapp/broadcast/ab_test", broadcast_ab_test)
     app.router.add_get("/api/miniapp/broadcast/{bc_id}/analytics", broadcast_analytics)
@@ -1206,6 +1383,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/crm/deal/{deal_id}", delete_crm_deal)
     app.router.add_get("/api/miniapp/crm/deal/{deal_id}/activity", crm_deal_activity)
     app.router.add_post("/api/miniapp/crm/deal/{deal_id}/note", crm_deal_add_note)
+    app.router.add_put("/api/miniapp/crm/deal/{deal_id}/reminder", crm_deal_reminder)
+    app.router.add_get("/api/miniapp/crm/loss_reasons", crm_loss_reasons)
+    app.router.add_put("/api/miniapp/crm/deal/{deal_id}/lost_reason",
+                       crm_deal_lost_reason)
     # До /campaign/{campaign_id}: иначе «chats» уйдёт туда как номер кампании.
     app.router.add_get("/api/miniapp/campaign/chats", campaign_chats)
     app.router.add_post("/api/miniapp/campaign/launch", campaign_launch)

@@ -151,10 +151,12 @@ try {
     if (!baseline) {
       assert.equal(ops.rows,1);
       assert.equal(ops.overflow,false);
-      assert.ok(ops.h<=52 && inbox<=50 && item<=58);
-      const cat=page.getByRole('combobox',{name:'Категория уведомлений'});
-      await cat.selectOption('reports');
-      await page.waitForFunction(()=>document.querySelector('#nfCategory')?.value==='reports');
+      assert.ok(ops.h<=52 && inbox<=50 && item<=58, JSON.stringify({width,ops,inbox,item}));
+      // Категории — чипы (26.12.2026): выбранный отмечен aria-pressed.
+      const chip=key=>page.locator(`#nfChips [data-nf-kind="${key}"]`);
+      const pressed=key=>document.querySelector(`#nfChips [data-nf-kind="${key}"]`)?.getAttribute('aria-pressed')==='true';
+      await chip('reports').click();
+      await page.waitForFunction(pressed,'reports');
       // Значение в списке меняется сразу, а запрос ленты уходит следом: читать
       // последний запрос до его прихода — гонка (красная часть 2 в CI #957).
       for (let i=0; i<50 && filters.at(-1)?.pref!=='reports'; i++) await page.waitForTimeout(100);
@@ -165,8 +167,8 @@ try {
       await page.keyboard.press('Enter');
       await page.getByText('Последняя строка.',{exact:false}).waitFor();
       await page.waitForFunction(id=>{
-        const secondary=document.getElementById('nf-summary-'+id)?.querySelector('.li-sub')?.textContent;
-        return typeof secondary==='string'&&!secondary.includes('Новое');
+        const row=document.getElementById('nf-summary-'+id);
+        return !!row&&!row.querySelector('.nf-dot')&&!row.textContent.includes('Новое');
       },exactId);
       assert.deepEqual(reads,[{ids:[exactId]}]);
       assert.equal(await page.locator('details[open]').count(),1);
@@ -182,8 +184,8 @@ try {
       await reset.click();
       await summary.waitFor();
       assert.deepEqual(filters.at(-1),{pref:null,unreadOnly:false});
-      assert.equal(await cat.inputValue(),'');
-      await cat.selectOption('advice');
+      await page.waitForFunction(pressed,'');
+      await chip('advice').click();
       await reset.waitFor();
       assert.deepEqual(filters.at(-1),{pref:'advice',unreadOnly:false});
       await reset.click();

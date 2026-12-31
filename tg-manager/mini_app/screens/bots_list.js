@@ -28,7 +28,8 @@ function _botListSession() {
     _botListBusy = BOT_LOADING = false;
     _botListSort = null;
     clearTimeout(_botSearchT);
-    BOT_SEARCH = ''; BOT_FILTER = 'all';
+    BOT_SEARCH = BOT_SEARCH_SERVER = ''; BOT_FILTER = 'all';
+    BOT_COUNTS = null;
     const search = document.getElementById('botSearch');
     if (search) search.value = '';
     BOTS = [];
@@ -121,8 +122,10 @@ async function loadBots() {
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
     BOTS = d.bots||[];
+    BOT_SEARCH_SERVER = '';
     BOT_OFFSET = BOTS.length;
     BOT_TOTAL = (d.total!=null?d.total:BOTS.length);
+    BOT_COUNTS = d.counts || null;
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
@@ -181,6 +184,7 @@ async function loadMoreBots(wasFocused = false) {
       BOT_OFFSET += more.length;
       if (d.total!=null) BOT_TOTAL = d.total;
     }
+    if (d.counts) BOT_COUNTS = d.counts;
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
@@ -229,10 +233,11 @@ function handleBotSearch(v) {
     // поэтому оговорка «среди загруженных» в renderBotLoadMore остаётся: она
     // честна ровно тогда, когда на сервер мы не ходили.
     if (_botListBusy || BOT_LOADING) return;
+    const gen = _botListGen;
     try {
       const d = await api('/api/miniapp/bots?limit=200&q=' + encodeURIComponent(needle),
                           {editorScope:scope});
-      if (BOT_SEARCH !== needle || _botListSession() !== scope) return;
+      if (BOT_SEARCH !== needle || _botListSession() !== scope || gen !== _botListGen) return;
       BOT_SEARCH_SERVER = needle;
       const known = new Set(BOTS.map(b => String(b.bot_id)));
       let added = 0;
@@ -263,8 +268,18 @@ function renderBotFilterChips() {
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.botFilter : null;
   const by = {ok:0, problem:0, off:0};
   BOTS.forEach(b => { const st=_botState(b); if (st==='ok') by.ok++; else if (st==='off') by.off++; else by.problem++; });
+  // Числа на чипах — ПО ВСЕМУ парку (сервер считает их отдельным запросом и
+  // тем же bot_health.describe). Раньше считалось по загруженной странице в
+  // 500 ботов: число врало, а чип с нулём среди загруженных вообще не
+  // показывался — бот с отозванным токеном за границей страницы оставался и
+  // непосчитанным, и недостижимым. Под серверным поиском агрегат не про то,
+  // что на экране, поэтому там честно считаем найденное.
+  const searching = !!(BOT_SEARCH && BOT_SEARCH_SERVER === BOT_SEARCH);
+  const park = (!searching && BOT_COUNTS && BOT_COUNTS.total != null) ? BOT_COUNTS : null;
+  const all = park ? park.total : BOTS.length;
+  if (park) { by.ok = park.ok||0; by.problem = park.problem||0; by.off = park.off||0; }
   // Пустой срез не показываем: чип, за которым никого нет, — обещание без содержания.
-  const defs = [['all','Все',BOTS.length], ['problem','⚠️ Проблема',by.problem],
+  const defs = [['all','Все',all], ['problem','⚠️ Проблема',by.problem],
                 ['ok','🟢 Работают',by.ok], ['off','⏸ Выключены',by.off]];
   const vis = defs.filter(([k,,n]) => k==='all' || n>0);
   // Активный срез мог опустеть после перезагрузки — иначе список остался бы
@@ -279,7 +294,7 @@ function renderBotFilterChips() {
   box.innerHTML = vis.map(([k,lbl,n]) =>
     `<span class="lf-chip${BOT_FILTER===k?' on':''}" data-bot-filter="${k}" role="button" tabindex="0" aria-pressed="${BOT_FILTER===k}" onclick="filterBots('${k}')">${lbl} ${n}</span>`).join('');
   if (focused) {
-    // The list was redrawn; hand keyboard focus back only if it was in the filter group.
+    // Список перерисован: возвращаем фокус клавиатуры, только если он был в группе чипов.
     const chips = [...box.children];
     (chips.find(chip => chip.dataset.botFilter === focused) || chips[0])?.focus({preventScroll:true});
   }

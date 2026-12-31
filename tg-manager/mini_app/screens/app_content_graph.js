@@ -101,7 +101,7 @@ function openTgLink(url) {
 
 async function openVaPosts(more) {
   if (!more) { VAP_ROWS = []; push('s-va-posts'); txt('vaPostsCnt',''); }
-  if (!more) txt('vaPostsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!more) txt('vaPostsList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/va/posts?limit=50&offset='+VAP_ROWS.length);
     VAP_ROWS = VAP_ROWS.concat(listOf(d,'posts'));
@@ -154,8 +154,8 @@ async function openGraphOverlapsMore() {
 
 async function openGraph() {
   push('s-graph');
-  txt('graphStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('graphOverlaps','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('graphStats',_spinnerHtml);
+  txt('graphOverlaps',_spinnerHtml);
   try {
     const [st, ov] = await Promise.all([
       api('/api/miniapp/graph'),
@@ -213,8 +213,8 @@ async function openCompliance() {
   push('s-compliance');
   COMP_GROUP = ''; COMP_ROWS = []; COMP_TOTAL = 0;
   document.querySelectorAll('#comp-seg .seg-opt').forEach((o,n)=>o.classList.toggle('on', n===0));
-  txt('complianceStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceStats',_spinnerHtml);
+  txt('complianceList',_spinnerHtml);
   txt('complianceMore','');
   await loadCompliance(false);
 }
@@ -225,7 +225,7 @@ function complianceFilter(group, btn) {
   document.querySelectorAll('#comp-seg .seg-opt').forEach(x=>x.classList.remove('on'));
   if (btn) btn.classList.add('on');
   COMP_ROWS = [];
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceList',_spinnerHtml);
   txt('complianceMore','');
   loadCompliance(false);
 }
@@ -238,7 +238,7 @@ function compGo(group) {
     o.classList.toggle('on', (o.getAttribute('onclick')||'').indexOf(want) === 0);
   });
   COMP_ROWS = [];
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceList',_spinnerHtml);
   txt('complianceMore','');
   loadCompliance(false);
 }
@@ -498,7 +498,7 @@ async function mgRunTranslate() {
     const r = await api(`/api/miniapp/bot/${botId}/multigeo/translate`, {method:'POST', body:JSON.stringify({
       source_lang: src, target_langs: targets, translate_name: document.getElementById('mgt-name').checked})});
     MG_DRAFTS = Object.entries(r.drafts||{}).map(([lang,f])=>({lang, ...f}));
-    const failed = (r.failed||[]).map(mgLangLabel);
+    const failed = (r.failed||[]).map((...a) => mgLangLabel(...a));
     mgRenderDrafts(failed);
   } catch(e) { err.textContent = errRu(e); }
   finally { btn.disabled = false; btn.textContent='🪄 Подготовить черновики'; }
@@ -781,7 +781,7 @@ async function openMeshDetail(meshId, status) {
 
 async function loadMeshDetail(meshId, status) {
   const st = ['pending','sent','error'].includes(status) ? status : '';
-  txt('mdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mdBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/content_mesh/${meshId}`
       + (st ? '?status=' + encodeURIComponent(st) : ''));
@@ -933,7 +933,7 @@ function openMeshTargets(meshId, meshName) {
 
 async function loadMeshTargets() {
   const el = document.getElementById('mt-list');
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const d = await api(`/api/miniapp/content_mesh/${MT_MESH_ID}/targets`);
     const t = d.targets||[];
@@ -1015,7 +1015,7 @@ async function openNarrativeMore() { NARR_OFFSET = NARR_ROWS.length; await openN
 
 async function openNarrative(keep) {
   if (!keep) { NARR_ROWS = []; NARR_OFFSET = 0; push('s-narrative'); }
-  if (!keep) txt('narrativeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('narrativeList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/narrative?limit=30&offset='+NARR_OFFSET);
     const _page = listOf(d,'items');
@@ -1044,7 +1044,7 @@ async function openNarrative(keep) {
 async function openNarrativeDetail(cid, topic) {
   push('s-narrativedetail');
   document.getElementById('narr-name').textContent = topic||'Кампания';
-  txt('narr-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('narr-body', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/narrative/${cid}?limit=50&offset=0`);
     const c = d.campaign;
@@ -1127,7 +1127,7 @@ async function resumeNarrative(cid) {
 async function openNarrativeModal() {
   NC_CHANNELS_SELECTED = new Set();
   txt('nc-selcount', 'Выбрано: 0 каналов');
-  txt('nc-channels', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('nc-channels', _spinnerHtml);
   showModal('mo-narrative');
   try {
     const d = await api('/api/miniapp/channels');
@@ -1438,7 +1438,7 @@ async function openSemFacts(botId, botName, keep) {
     push('s-semfacts');
     document.getElementById('semfacts-name').textContent = botName + ' — память';
     const qEl = document.getElementById('semQ'); if (qEl) qEl.value = '';
-    txt('semfactsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('semfactsList', _spinnerHtml);
   }
   renderSemSettings(botId);
   const q = ((document.getElementById('semQ')||{}).value || '').trim();
@@ -1503,7 +1503,7 @@ async function openSemPerson(userId, inPlace) {
   SEMP_USER = Number(userId);
   if (!inPlace) {
     push('s-semperson');
-    txt('sempersonBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('sempersonBody', _spinnerHtml);
   }
   try {
     const d = await api(`/api/miniapp/semantic_memory/${botId}/user/${SEMP_USER}?limit=60`);
@@ -1612,7 +1612,7 @@ function _renderDnaProfile(d) {
   const risk = d.churn_risk_pct||0;
   const riskE = risk>40?'🔴':risk>20?'🟡':'🟢';
   const hours = (d.peak_hours||[]);
-  const peaksH = hours.map(h=>h+':00').join(', ')||'нет данных';
+  const peaksH = (d.peak_local||hours.map(h=>h+':00 UTC')).join(', ')||'нет данных';
   const peaksD = (d.peak_days||[]).join(', ')||'нет данных';
   const topics = (d.top_topics||[]);
   const types = (d.best_content_types||[]).join(', ')||'нет данных';
@@ -1620,7 +1620,7 @@ function _renderDnaProfile(d) {
   const bid = Number(d.bot_id||_dnaDetailBotId||0);
   // Раньше это была стена фактов без единого действия. Теперь каждая строка,
   // из которой есть что сделать, — кнопка.
-  let h = `<div class="li${hours.length?' tap':''}"${hours.length?` onclick="dnaBcastAtPeak(${hours[0]})" role="button" tabindex="0"`:''}>
+  let h = `<div class="li${hours.length?' tap':''}"${hours.length?` onclick="dnaBcastAtPeak(${hours[0]},'${escJs((d.peak_local||[])[0]||'')}')" role="button" tabindex="0"`:''}>
       <div class="li-body"><div class="li-name">⏰ Пик активности: ${esc(peaksH)}</div>
         <div class="li-sub wrap">${esc(peaksD)}${hours.length?' · нажмите, чтобы запланировать рассылку на пиковый час':''}</div></div>${hours.length?'<span class="chev">›</span>':''}</div>
     <div class="li${risk>0?' tap':''}"${risk>0?' onclick="dnaReactivate()" role="button" tabindex="0"':''}>
@@ -1644,7 +1644,7 @@ function _renderDnaProfile(d) {
 
 // Рассылка в пиковый час: в форме есть только фиксированные «через N часов»,
 // поэтому нужную задержку досыпаем отдельным пунктом и выбираем её.
-function dnaBcastAtPeak(hour) {
+function dnaBcastAtPeak(hour, local) {
   const now = new Date();
   let mins = Math.round((hour - now.getUTCHours()) * 60 - now.getUTCMinutes());
   while (mins <= 0) mins += 1440;
@@ -1652,7 +1652,7 @@ function dnaBcastAtPeak(hour) {
   const sc = document.getElementById('bcastSchedule');
   if (sc) {
     const hrs = Math.floor(mins/60), rest = mins%60;
-    const label = `⏰ В пик активности (${hour}:00 UTC, через ${hrs} ч ${rest} мин)`;
+    const label = `⏰ В пик активности (${local||hour+':00 UTC'}, через ${hrs} ч ${rest} мин)`;
     let opt = document.getElementById('bcastSchedulePeak');
     if (!opt) { opt = document.createElement('option'); opt.id = 'bcastSchedulePeak'; sc.appendChild(opt); }
     opt.value = String(mins); opt.textContent = label;
@@ -1674,7 +1674,7 @@ async function openDnaDetail(botId, botName) {
   _dnaBotName = botName || '';
   push('s-dna-detail');
   document.getElementById('dnaDetail-name').textContent = '🧬 ' + botName;
-  txt('dnaDetailBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaDetailBody', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/audience_dna/${botId}/profile`);
     txt('dnaDetailBody', _renderDnaProfile(d));
@@ -1687,7 +1687,7 @@ async function recomputeDna() {
   if (!_dnaDetailBotId) return;
   const btn = document.getElementById('dnaRecomputeBtn');
   btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ Считаю…';
-  txt('dnaDetailBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaDetailBody', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/audience_dna/${_dnaDetailBotId}/compute`, {method:'POST'});
     txt('dnaDetailBody', _renderDnaProfile(d));
@@ -1705,7 +1705,7 @@ async function submitGlobalSearch(){
   const q=(document.getElementById('gsQuery').value||'').trim();
   const el=document.getElementById('gsResults');
   if(!q){ el.innerHTML='<div class="hint" style="padding:12px">Введите запрос</div>'; return; }
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML=_spinnerHtml;
   try{
     const d=await api('/api/miniapp/global_search',{method:'POST',body:JSON.stringify({query:q,limit:30})});
     const rows=d.results||[];
@@ -1768,7 +1768,7 @@ function openFunnelPeople(kind, fid, title, qs) {
 async function loadFunnelPeople(limit) {
   if (!_FPPL) return;
   const cap = Math.max(1, Math.min(Number(limit)||100, 500));
-  txt('fpplBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fpplBody',_spinnerHtml);
   const base = _FPPL.kind === 'auto'
     ? `/api/miniapp/auto_funnel/${_FPPL.fid}/people`
     : `/api/miniapp/funnel/${_FPPL.fid}/people`;
@@ -1816,7 +1816,7 @@ async function openFunnelSteps(fid, fname) {
   push('s-afsteps');
   _AF_CUR = fid;
   document.getElementById('afsteps-name').textContent = fname||'Воронка';
-  txt('afsteps-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('afsteps-body', _spinnerHtml);
   try {
     const d = await api(`/api/miniapp/auto_funnel/${fid}`);
     const f = d.funnel;
@@ -1966,7 +1966,7 @@ async function openAutofunnelModal() {
   sel.innerHTML='<option value="">Загрузка…</option>';
   showModal('mo-autofunnel');
   try {
-    const bots = await api('/api/miniapp/bots');
+    const bots = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const list = bots.bots||bots||[];
     sel.innerHTML=list.length?list.map(b=>`<option value="${b.bot_id}">@${esc(b.username||'')} ${esc(b.first_name||'')}</option>`).join(''):'<option value="">Нет ботов</option>';
   } catch(e) { sel.innerHTML='<option value="">Ошибка загрузки</option>'; }

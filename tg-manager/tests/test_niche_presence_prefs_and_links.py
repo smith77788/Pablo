@@ -49,7 +49,9 @@ def test_presence_settings_round_trip():
 
 
 def test_wired_into_catalog_and_launch():
-    assert "_nrCopyBtn() + items.map(_nrAssetRow)" in SRC
+    assert "_nrCopyBtn() + items.map((...a) => _nrAssetRow(...a))" in SRC
     assert "NR.assetItems = (NR.assetItems || []).concat(items);" in SRC
     launch = _fn("nrPresence")
-    assert launch.index("_nrSavePresencePrefs(") > launch.index("askConfirm(")
+    # Выбор запоминается только после «Да» в предпросмотре (launchWithPreview).
+    assert launch.index("_nrSavePresencePrefs(") > launch.index("launchWithPreview(")
+    assert launch.index("_nrSavePresencePrefs(") > launch.index("if (!d) return;")

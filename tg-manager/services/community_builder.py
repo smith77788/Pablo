@@ -39,6 +39,8 @@ from typing import Any, Awaitable, Callable, Optional
 import asyncpg
 
 from services import community_i18n as ci
+from services import community_post_format as _pf
+from services import community_emoji
 from services import community_templates as ct
 
 log = logging.getLogger(__name__)
@@ -172,6 +174,12 @@ def _community_out(r: Any) -> dict[str, Any]:
     d = dict(r)
     for k in ("config", "ai_settings", "chat_info", "last_result"):
         d[k] = _jsonb(d.get(k))
+    if isinstance(d.get("config"), dict) and "welcome" in d["config"]:
+        # Старое приветствие одним полем → поля конструктора (вступление,
+        # требования, подвал): экран показывает их раздельно, а развёртывание
+        # отправляет требования выделенными.
+        from services import community_welcome as cw
+        d["config"] = {**d["config"], "welcome": cw.normalize(d["config"]["welcome"])}
     for k in ("created_at", "updated_at", "last_deploy_at"):
         if d.get(k) is not None:
             d[k] = d[k].isoformat()
@@ -358,7 +366,8 @@ def build_items(cfg: dict[str, Any], avatar_digest: str = "") -> list[Item]:
     for s in _sections(cfg):
         title = ct.topic_title(s)
         items.append(Item(f"topic:{s['key']}", "topic", "topics", f"Раздел {title}",
-                          _hash(title, s.get("emoji"), s.get("icon_color"), s.get("general")),
+                          _hash(title, s.get("emoji"), s.get("icon_color"), s.get("general"),
+                                ct.TOPIC_ICONS_VERSION),
                           {"section": s}))
         items.append(Item(f"topic_state:{s['key']}", "topic_state", "topics",
                           f"{title}: {'только админы пишут' if s.get('closed') else 'открыт для участников'}",
@@ -366,15 +375,15 @@ def build_items(cfg: dict[str, Any], avatar_digest: str = "") -> list[Item]:
     for s in _sections(cfg):
         intro = ct.section_intro(s, ci.section_lang(cfg, s))
         items.append(Item(f"intro:{s['key']}", "message", "content", f"Описание раздела {ct.topic_title(s)}",
-                          _hash(intro), {"section": s, "text": intro, "pin": True}))
+                          _hash(intro, _MSG_FMT), {"section": s, "text": intro, "pin": True}))
         for p in s.get("posts") or []:
             items.append(Item(f"post:{s['key']}:{p['key']}", "message", "content",
                               f"{ct.topic_title(s)}: {p.get('title') or p['key']}",
-                              _hash(p["body"]), {"section": s, "text": p["body"], "pin": bool(p.get("pin"))}))
+                              _hash(p["body"], _MSG_FMT), {"section": s, "text": p["body"], "pin": bool(p.get("pin"))}))
     anchor = _anchor_section(cfg)
     if cfg.get("rules") and anchor:
         items.append(Item("rules", "message", "rules", "Правила сообщества",
-                          _hash(cfg["rules"]), {"section": anchor, "text": cfg["rules"],
+                          _hash(cfg["rules"], _MSG_FMT), {"section": anchor, "text": cfg["rules"],
                                                 "pin": bool(cfg.get("pin_rules", True))}))
     nav = cfg.get("navigation") or {}
     if nav.get("enabled") and _sections(cfg):
@@ -404,7 +413,12 @@ def _commands_hash(langs: list[str]) -> str:
 
 def _nav_hash(cfg: dict[str, Any], threads: dict[str, Optional[int]]) -> str:
     return _hash(cfg.get("navigation"), [(s["key"], ct.topic_title(s), threads.get(s["key"]))
-                                         for s in _sections(cfg)])
+                                         for s in _sections(cfg)], _MSG_FMT)
+
+
+# Вид служебных сообщений (community_post_format.BUILDER_FORMAT) входит в
+# отпечаток: смена оформления — повод обновить уже опубликованные сообщения.
+_MSG_FMT = "fmt:" + _pf.BUILDER_FORMAT
 
 
 def plan(cfg: dict[str, Any], ledger: dict[str, dict[str, Any]], *,
@@ -452,11 +466,14 @@ def plan(cfg: dict[str, Any], ledger: dict[str, dict[str, Any]], *,
 # ── Telegram ────────────────────────────────────────────────────────────────
 
 class TgError(Exception):
-    def __init__(self, description: str, code: int = 0, retry_after: int | None = None):
+    def __init__(self, description: str, code: int = 0, retry_after: int | None = None,
+                 *, outcome_unknown: bool = False):
         super().__init__(description)
         self.description = description
         self.code = code
         self.retry_after = retry_after
+        # Сеть оборвалась после отправки: Telegram мог создать сообщение.
+        self.outcome_unknown = outcome_unknown
 
 
 class BotApiTelegram:
@@ -469,11 +486,16 @@ class BotApiTelegram:
         self._session = session
         self._token = token
 
-    async def call(self, method: str, **params: Any) -> Any:
+    async def call(self, method: str, *, publication_send: bool = False, **params: Any) -> Any:
         from services import bot_api
-        data = await bot_api._call(self._session, self._token, method, **params)
+        # Публикация не идемпотентна: повтор POST после обрыва может выложить
+        # пост дважды, поэтому сетевые повторы для неё выключены.
+        options = {"retry_ambiguous": False} if publication_send else {}
+        data = await bot_api._call(self._session, self._token, method, **options, **params)
         if data.get("ok"):
             return data.get("result")
+        if publication_send and data.get("outcome_unknown") is True:
+            raise TgError("Неизвестен итог отправки Telegram", outcome_unknown=True)
         raise TgError(str(data.get("description") or "ошибка Telegram"),
                       int(data.get("error_code") or 0), bot_api.retry_after_of(data))
 
@@ -511,7 +533,22 @@ def describe_tg_error(desc: str) -> str:
         return "без изменений"
     if "photo" in d and ("invalid" in d or "crop" in d):
         return "Telegram не принял картинку аватара"
-    return desc[:200] if desc else "ошибка Telegram"
+    # The Bot API's description can contain private input, URLs or credentials.
+    # Preserve known local explanations verbatim; never reflect unknown text.
+    if desc in (
+        "Неизвестен итог отправки Telegram",
+        "ссылка на загруженный аватар неверна — загрузите картинку заново",
+        "загруженный аватар больше не хранится — загрузите картинку заново",
+        "раздел ещё не создан",
+        "раздел для навигации ещё не создан",
+        "раздел уже создаётся другим прогоном или создание было прервано",
+        "сообщение уже публикуется другим прогоном или публикация была прервана",
+        "нет вариантов отправки",
+        "не удалось поставить аватар",
+        "Настройки охраны недоступны для этого сообщества",
+    ):
+        return desc
+    return "Telegram вернул ошибку без доступного безопасного описания" if desc else "ошибка Telegram"
 
 
 async def inspect_chat(tg, chat_id: int | str, bot_id: int) -> dict[str, Any]:
@@ -558,6 +595,26 @@ class Hooks:
     progress: Callable[[int], Awaitable[None]]
     declare_total: Callable[[int], Awaitable[None]]
     pause: Callable[[float], Awaitable[Any]]
+    # Строка журнала операции по элементу: (шаг, цель, итог, пояснение).
+    # Итог — 'ok' | 'skip' | 'partial' | 'error'. Нет крючка — не пишем.
+    item: Optional[Callable[[int, str, str, str], Awaitable[None]]] = None
+
+
+# Итог элемента развёртывания → статус строки журнала операции.
+_ITEM_JOURNAL = {"create": "ok", "update": "ok", "skip": "skip",
+                 "blocked": "partial", "failed": "error"}
+
+
+async def _note_item(hooks: "Hooks", step: int, target: str, result: str, note: Any) -> None:
+    """Отдать итог элемента в журнал операции. Сбой журнала прогон не роняет."""
+    if hooks.item is None:
+        return
+    try:
+        await hooks.item(int(step), str(target)[:200],
+                         _ITEM_JOURNAL.get(result, result), str(note or "")[:300])
+    except Exception:  # noqa: BLE001 - журнал не важнее самого развёртывания
+        log.warning("community journal step=%s target=%s: запись не прошла", step, target,
+                    exc_info=True)
 
 
 async def _claim(pool, community_id: int, it: Item, op_id: int) -> bool:
@@ -659,11 +716,12 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
     threads = await section_threads(pool, community_id)
     cancelled = False
 
-    for it in items:
+    for _step, it in enumerate(items, 1):
         p = preview[it.key]
         if p["action"] in ("skip", "blocked"):
             skipped += 1
             report.append({"key": it.key, "label": it.label, "result": p["action"], "note": p["reason"]})
+            await _note_item(hooks, _step, it.label or it.key, p["action"], p["reason"])
             continue
         if await hooks.is_cancelled():
             cancelled = True
@@ -677,6 +735,8 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
                 note, icons = note
             done += 1
             report.append({"key": it.key, "label": it.label, "result": p["action"], "note": note})
+            await _note_item(hooks, _step, it.label or it.key, p["action"],
+                             note or ("создано" if p["action"] == "create" else "обновлено"))
         except TgError as e:
             failed += 1
             msg = describe_tg_error(e.description)
@@ -685,11 +745,14 @@ async def run_deploy(pool: asyncpg.Pool, tg, *, owner_id: int, community_id: int
                           status="failed", error=msg[:300], op_id=op_id,
                           thread_id=row.get("tg_thread_id"), message_id=row.get("tg_message_id"))
             report.append({"key": it.key, "label": it.label, "result": "failed", "note": msg})
+            await _note_item(hooks, _step, it.label or it.key, "failed", msg)
             log.warning("community_deploy op=%s item=%s: %s", op_id, it.key, e.description)
         except Exception as e:  # noqa: BLE001 - один элемент не роняет весь прогон
             failed += 1
             report.append({"key": it.key, "label": it.label, "result": "failed",
                            "note": "внутренняя ошибка: " + type(e).__name__})
+            await _note_item(hooks, _step, it.label or it.key, "failed",
+                             "внутренняя ошибка: " + type(e).__name__)
             log.exception("community_deploy op=%s item=%s", op_id, it.key)
         await hooks.progress(done + failed)
         await hooks.pause(random.uniform(*_PAUSE))
@@ -727,6 +790,8 @@ async def _tg(tg, hooks: Hooks, method: str, **params: Any) -> Any:
     except TgError as e:
         if e.retry_after and e.retry_after <= _MAX_RETRY_AFTER:
             await hooks.pause(float(e.retry_after) + 1)
+            if params.get("publication_send") is True and await hooks.is_cancelled():
+                raise
             return await tg.call(method, **params)
         raise
 
@@ -741,7 +806,7 @@ async def _topic_icon(tg, hooks: Hooks, icons: dict[str, str] | None, emoji: str
                     icons.setdefault(e, st["custom_emoji_id"])
         except TgError:
             pass
-    return icons.get((emoji or "").replace("️", ""), ""), icons
+    return next((icons[e] for e in ct.topic_icon_candidates(emoji) if e in icons), ""), icons
 
 
 async def _apply_item(pool, tg, it: Item, *, com, cfg, chat_id: int, ledger, threads,
@@ -821,7 +886,7 @@ async def _apply_item(pool, tg, it: Item, *, com, cfg, chat_id: int, ledger, thr
                                     thread_id=threads[s["key"]], pin=it.data.get("pin"), row=row,
                                     op_id=op_id, hooks=hooks, markup={"inline_keyboard": buttons[:40]})
     if it.kind == "moderation":
-        await apply_moderation(pool, owner_id, chat_id, cfg, title=cfg["group"]["title"])
+        await apply_moderation(pool, owner_id, chat_id, cfg, community_id=cid, title=cfg["group"]["title"])
         await _record(pool, cid, it.key, it.kind, h=it.hash, op_id=op_id)
         return "приветствие и модерация включены в «Охране чатов»"
     if it.kind == "commands":
@@ -896,12 +961,16 @@ async def _apply_topic(pool, tg, it: Item, *, cid, chat_id, row, threads, op_id,
 
 async def _apply_message(pool, tg, *, cid, chat_id, key, h, text, thread_id, pin, row,
                          op_id, hooks, markup=None) -> str:
-    base: dict[str, Any] = {"chat_id": chat_id}
+    # Служебные сообщения выходят с выделениями (заголовок, метки, разделы):
+    # текст экранирован, разметку ставит только community_post_format.
+    from services import community_post_format as pf
+    text = pf.builder_html(text, nav=key == "navigation")[:ct.MAX_MESSAGE]
+    base: dict[str, Any] = {"chat_id": chat_id, "parse_mode": "HTML"}
     if row and row.get("tg_message_id"):
         mid = int(row["tg_message_id"])
         try:
             await _tg(tg, hooks, "editMessageText", chat_id=chat_id, message_id=mid, text=text,
-                      reply_markup=markup, link_preview_options={"is_disabled": True})
+                      parse_mode="HTML", reply_markup=markup, link_preview_options={"is_disabled": True})
             await _record(pool, cid, key, "message", h=h, thread_id=thread_id, message_id=mid, op_id=op_id)
             return "сообщение обновлено"
         except TgError as e:
@@ -936,21 +1005,67 @@ async def _apply_message(pool, tg, *, cid, chat_id, key, h, text, thread_id, pin
     return "опубликовано"
 
 
-async def apply_moderation(pool, owner_id: int, chat_id: int, cfg: dict[str, Any], *, title: str = "") -> dict:
-    """Приветствие и модерация → настройки «Охраны чатов» этой группы."""
-    from services import chat_guard
-    await chat_guard.register_chat(pool, owner_id, chat_id, title=title or "")
-    w = cfg.get("welcome") or {}
-    settings = None
-    if w.get("enabled") and w.get("text"):
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", w["text"])
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_ttl", int(w.get("ttl") or 0))
-    else:
-        settings = await chat_guard.set_setting(pool, chat_id, "welcome_text", None)
-    for k, v in (cfg.get("moderation") or {}).items():
-        if k in chat_guard.DEFAULT_SETTINGS:
-            settings = await chat_guard.set_setting(pool, chat_id, k, v)
-    return settings or {}
+class ModerationScopeDenied(TgError):
+    def __init__(self):
+        super().__init__("Настройки охраны недоступны для этого сообщества")
+
+
+async def _apply_moderation_connection(conn, owner_id: int, community_id: int, chat_id: int,
+                                       cfg: dict[str, Any], *, title: str) -> dict:
+    """Resolve links and update the guard only within the exact owned community."""
+    from services import chat_guard, community_welcome as cw
+    com = await conn.fetchrow(
+        "SELECT id, chat_info FROM cb_communities WHERE id=$1 AND owner_id=$2 "
+        "AND tg_chat_id=$3 AND status<>'archived' FOR UPDATE", community_id, owner_id, chat_id)
+    if not com:
+        raise ModerationScopeDenied()
+    w = cw.normalize(cfg.get("welcome") or {})
+    html_text = cw.render_html(w) if w["enabled"] else ""
+    changes = {"welcome_text": html_text or None, "welcome_buttons": []}
+    if html_text:
+        threads = await section_threads(conn, community_id)
+        username = (_jsonb(com["chat_info"]) or {}).get("username") or ""
+        changes["welcome_buttons"] = cw.resolve_buttons(w, chat_id=chat_id, threads=threads, username=username,
+                                                        commands=bool(cfg.get("commands", True)))
+        changes["welcome_ttl"] = int(w.get("ttl") or 0)
+    changes.update({k: v for k, v in (cfg.get("moderation") or {}).items()
+                    if k in ct.MODERATION_KEYS and k in chat_guard.DEFAULT_SETTINGS})
+    # The guard is globally unique by chat_id. The owner predicate must be in
+    # the conflict UPDATE itself, not a prior check that can race an insertion.
+    # Patch individual keys atomically rather than overwriting another writer's
+    # complete settings snapshot. Nothing is changed on a foreign conflict.
+    result = await conn.fetchrow(
+        """INSERT INTO guard_chats(owner_id, chat_id, title, username, is_active, settings)
+           VALUES($1,$2,$3,'',TRUE,$4::jsonb || $5::jsonb)
+           ON CONFLICT(chat_id) DO UPDATE SET
+             is_active=TRUE,
+             title=COALESCE(NULLIF(EXCLUDED.title,''), guard_chats.title),
+             settings=$4::jsonb || CASE WHEN jsonb_typeof(guard_chats.settings)='object'
+                                        THEN guard_chats.settings ELSE '{}'::jsonb END || $5::jsonb,
+             updated_at=now()
+           WHERE guard_chats.owner_id=EXCLUDED.owner_id
+           RETURNING settings""",
+        owner_id, chat_id, title or "", json.dumps(chat_guard.DEFAULT_SETTINGS),
+        json.dumps(changes, ensure_ascii=False))
+    if not result:
+        raise ModerationScopeDenied()
+    return chat_guard.merge_settings(result["settings"])
+
+
+async def apply_moderation(pool, owner_id: int, chat_id: int, cfg: dict[str, Any],
+                           *, community_id: int, title: str = "") -> dict:
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            return await _apply_moderation_connection(conn, owner_id, community_id, chat_id, cfg, title=title)
+
+
+async def save_and_apply_moderation(pool, owner_id: int, community_id: int, chat_id: int,
+                                    cfg: dict[str, Any], *, title: str = "") -> dict:
+    """A refused guard write also rolls back the corresponding config change."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            cfg = await save_config(conn, owner_id, community_id, cfg)
+            return await _apply_moderation_connection(conn, owner_id, community_id, chat_id, cfg, title=title)
 
 
 # ── Публикации сообщества (операция community_publish) ──────────────────────
@@ -1074,7 +1189,7 @@ async def _send_formatted(tg, hooks: Hooks, base: dict[str, Any],
     сообщение → HTML → простой текст. Следующий — только после явного отказа."""
     for i, (method, kind, params) in enumerate(attempts):
         try:
-            return await _tg(tg, hooks, method, **base, **params), kind
+            return await _tg(tg, hooks, method, **base, **params, publication_send=True), kind
         except TgError as e:
             if i == len(attempts) - 1 or not _format_refused(e):
                 raise
@@ -1135,7 +1250,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                     "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
-        formatted = _post_attempts(com, row["title"] or "", row["body"] or "")
+        formatted = _post_attempts(com, *community_emoji.ensure_emoji(
+            row["title"] or "", row["body"] or "", community_emoji.section_emoji(cfg, row["section_key"])))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_ai_drafts", f"«{row['title'][:60]}»"
     elif target == "listing":
@@ -1196,13 +1312,21 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             opts = row["options"]
             opts = json.loads(opts) if isinstance(opts, str) else list(opts or [])
             msg = await _tg(tg, hooks, "sendPoll", **base, question=row["title"][:300],
-                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False)
+                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False,
+                            publication_send=True)
         elif formatted:
+            if table in ("cb_ai_drafts", "cb_kb_articles"):
+                formatted = community_emoji.with_custom_emoji(formatted, await community_emoji.emoji_map(tg))
             msg, used = await _send_formatted(tg, hooks, base, formatted)
         else:
             msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
-                            link_preview_options={"is_disabled": True})
+                            link_preview_options={"is_disabled": True}, publication_send=True)
     except TgError as e:
+        if e.outcome_unknown:
+            # Пост мог уйти: занятость материала не снимаем, повтор не запускаем.
+            return {"status": "partial", "ok": 0, "skipped": 1,
+                    "community_publication_unconfirmed": True,
+                    "summary": "Итог отправки не подтверждён. Повтор не запускался"}
         return await _fail(describe_tg_error(e.description))
     mid = msg.get("message_id") if isinstance(msg, dict) else None
     if type(mid) is not int or not 0 < mid < (1 << 63):
@@ -1212,11 +1336,31 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         return {"status": "partial", "ok": 0, "skipped": 1,
                 "community_publication_unconfirmed": True,
                 "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
-    await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
+    receipt_sql = {
+        "cb_ai_drafts": "UPDATE cb_ai_drafts SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_listings": "UPDATE cb_listings SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_events": "UPDATE cb_events SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_kb_articles": "UPDATE cb_kb_articles SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+    }[table]
+    try:
+        saved = await pool.execute(receipt_sql, obj_id, mid, community_id)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        # Telegram returned an ID but the write could have committed before
+        # losing the acknowledgement. Do not clear the claim or resend.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но сохранение подтверждения не проверено"}
+    if saved != "UPDATE 1":
+        # The provider accepted the send, but the material (e.g. deleted
+        # during the request) did not persist that receipt. Never replay it.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но в материале нет записи о публикации"}
     await hooks.progress(1)
     note = ""
-    if formatted and used != formatted[0][1]:
-        note = (" обычной разметкой: Telegram не принял журнальное оформление" if used == "html"
+    # «+emoji» — тот же вид, только со своими эмодзи Infragram.
+    if formatted and used.split("+")[0] != formatted[0][1].split("+")[0]:
+        note = (" обычной разметкой: Telegram не принял журнальное оформление" if used.startswith("html")
                 else " простым текстом: Telegram не принял оформление")
     return {"status": "done", "summary": f"📣 Опубликовано {what}{note}", "ok": 1, "message_id": mid}
 
@@ -1242,7 +1386,8 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
     members = [m for m in await soc.club_eligible_members(pool, community_id, club_id) if not m.get("invite_link")]
     await hooks.declare_total(len(members))
     made = delivered = failed = 0
-    for m in members:
+    for _step, m in enumerate(members, 1):
+        _who = (f"@{m['username']}" if m.get("username") else f"id {m['tg_user_id']}")
         if await hooks.is_cancelled():
             break
         # Дверь: строка приглашения занимается ДО создания ссылки.
@@ -1259,6 +1404,8 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
                                club_id, m["tg_user_id"])
             failed += 1
             log.warning("club invite club=%s user=%s: %s", club_id, m["tg_user_id"], e.description)
+            await _note_item(hooks, _step, _who, "failed",
+                             "ссылка не создана: " + describe_tg_error(e.description))
             continue
         url = link.get("invite_link") or ""
         await pool.execute("UPDATE cb_club_invites SET invite_link=$3 WHERE club_id=$1 AND tg_user_id=$2",
@@ -1268,8 +1415,10 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
             await _tg(tg, hooks, "sendMessage", chat_id=m["tg_user_id"],
                       text=f"🔐 Вам открыт доступ в закрытый клуб «{club['title']}». Персональная ссылка: {url}")
             delivered += 1
+            await _note_item(hooks, _step, _who, "create", "ссылка создана и отправлена в ЛС")
         except TgError:
-            pass
+            await _note_item(hooks, _step, _who, "create",
+                             "ссылка создана, в ЛС не дошла — выдайте её из экрана клуба")
         await soc.mod_log(pool, community_id, "owner", "club_invite", m["tg_user_id"], club["title"])
         await hooks.progress(made + failed)
         await hooks.pause(random.uniform(*_PAUSE))

@@ -43,13 +43,137 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты кампаний личных сообщений на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _err, _get_uid, _json, _json_resp, _list_limit,
+        _csv_resp, _err, _get_uid, _json, _json_resp, _list_limit,
         _list_offset, _obus, _page_meta, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
     from services.security import (
         is_safe_public_url, validate_string,
     )
+
+    async def dm_campaign_keep_winner(request: web.Request) -> web.Response:
+        """Оставить победивший вариант текста для ОСТАВШЕЙСЯ аудитории.
+
+        body: {"off": true} — вернуть обычное чередование вариантов.
+
+        Текст кампании при этом не переписывается: меняется только номер
+        варианта, которым пишут всем. Перепиши мы сам текст — номера в журнале
+        отправок поменяли бы смысл, и отчёт смешал бы старый B с новым A.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        off = bool(body.get("off"))
+        row = await _safe_fetchrow(
+            pool, "SELECT id, text_template, params FROM dm_campaigns "
+            "WHERE id=$1 AND owner_id=$2", campaign_id, uid)
+        if not row:
+            return _err("Не найдено", 404)
+        from services import campaign_replies as _cr
+        from services import dm_variants as _dv
+        if off:
+            try:
+                await pool.execute(
+                    "UPDATE dm_campaigns SET params = COALESCE(params,'{}'::jsonb) "
+                    "- 'force_variant' WHERE id=$1 AND owner_id=$2",
+                    campaign_id, uid)
+            except Exception as exc:
+                log.exception("dm_campaign_keep_winner off uid=%d cid=%d", uid, campaign_id)
+                return _owner_reason.response(
+                    exc, fallback="Не удалось вернуть чередование вариантов.")
+            return _json_resp({"ok": True, "forced": None})
+        texts_n = len(_dv.texts(row.get("text_template") or "", row.get("params") or {}))
+        if texts_n < 2:
+            return _err("У кампании один текст — оставлять нечего", 409)
+        rows = await _cr.by_variant(pool, uid, campaign_id)
+        items = _dv.compare(rows) if rows else []
+        win = _dv.winner(items)
+        if win is None:
+            # Назвать победителем шум — хуже, чем не назвать никого.
+            return _err(_dv.verdict(items)
+                        or "Победителя ещё нет: данных слишком мало", 409)
+        try:
+            await pool.execute(
+                "UPDATE dm_campaigns SET params = "
+                "COALESCE(params,'{}'::jsonb) || jsonb_build_object('force_variant', $3::int) "
+                "WHERE id=$1 AND owner_id=$2", campaign_id, uid, int(win))
+        except Exception as exc:
+            log.exception("dm_campaign_keep_winner uid=%d cid=%d", uid, campaign_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось закрепить победивший вариант.")
+        return _json_resp({"ok": True, "forced": int(win),
+                           "label": _dv.label(int(win))})
+
+    async def dm_campaign_followup(request: web.Request) -> web.Response:
+        """Дожим по молчавшим: кого дожимать и с каким текстом.
+
+        Отдаёт счёт, объяснение и готовый список получателей в форме
+        ``import_list``. САМУ кампанию эта ручка не создаёт: создаёт её одна
+        дверь на весь продукт — ``POST /api/miniapp/dm_campaigns`` (ратчет
+        ``tests/test_dm_campaign_single_create_route.py``), и экран зовёт её с
+        этим списком. Так дожим проходит ту же проверку текста, тот же разбор
+        списка и тот же счёт получателей, что любая другая кампания.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        row = await _safe_fetchrow(
+            pool, "SELECT id, name, text_template FROM dm_campaigns "
+            "WHERE id=$1 AND owner_id=$2", campaign_id, uid)
+        if not row:
+            return _err("Не найдено", 404)
+        from services import campaign_followup as _cf
+        st = await _cf.stat(pool, uid, campaign_id)
+        if st is None:
+            return _err("Не удалось посчитать молчавших — попробуйте позже", 503)
+        out = {"ok": True, **st, "note": _cf.note(st),
+               "name": _cf.name_for(row.get("name")),
+               "text": row.get("text_template") or "", "targets": []}
+        if st["silent"]:
+            # Потолок списка — свой, здесь же: молчавших больше MAX_TARGETS
+            # экран называет прямо, а не делает вид, что взял всех.
+            items = await _cf.targets(pool, uid, campaign_id, limit=_cf.MAX_TARGETS)
+            if items is None:
+                return _err("Не удалось собрать список молчавших — попробуйте позже", 503)
+            out["targets"] = items
+            out["targets_capped"] = int(st["silent"] or 0) > len(items)
+        return _json_resp(out)
+
+    async def dm_campaign_audience(request: web.Request) -> web.Response:
+        """Кого тронет запуск: получатели, отказы, прошлые прогоны, срок."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            from services import dm_audience as _da
+            got = await _da.preview(pool, uid, campaign_id)
+        except Exception as exc:
+            log.exception("dm_campaign_audience uid=%d cid=%d", uid, campaign_id)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать аудиторию кампании.")
+        if got is None:
+            # Ноль на этом месте читался бы как «рассылка никого не тронет».
+            return _json_resp({"ok": False,
+                               "reason": "Аудиторию посчитать не удалось"})
+        return _json_resp({"ok": True, **got})
 
     async def dm_campaign_launch(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -89,6 +213,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 "dm_campaign_launch: кампания %d висела в 'running' без операции — перезапускаем",
                 campaign_id,
             )
+        # Тот же предохранитель, что в боте: под высоким риском бана или без
+        # живых аккаунтов кампанию не запускаем, а говорим почему. Раньше
+        # мини-апп его пропускал, и запуск отсюда шёл в обход.
+        from services import infra_orchestrator as _infra
+        _ready, _why = await _infra.is_ready_for_op(pool, uid, "dm_campaign")
+        if not _ready:
+            return _err(_why or "Сейчас запускать кампанию небезопасно", 409)
         try:
             label = f"DM-кампания: {row['name']}"
             op_id = await _obus.submit(
@@ -201,6 +332,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 _p["media_url"] = media_url
             else:
                 _p.pop("media_url", None)
+            _params_touched = True
+
+        # A/B-варианты текста: дополнительные тексты рядом с основным
+        # (services/dm_variants.py). Пустой список убирает их совсем.
+        if "variants" in body:
+            from services import dm_variants as _dv
+            _vs = _dv.clean(body.get("variants"))
+            if _vs:
+                _p["variants"] = _vs
+            else:
+                _p.pop("variants", None)
             _params_touched = True
 
         if "name_fallback" in body:
@@ -341,8 +483,45 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT COUNT(*) FROM dm_campaign_log WHERE campaign_id=$1 "
                 "AND tg_user_id=0 AND username IS NULL", campaign_id):
             legacy_note = LEGACY_LOG_NOTE
+        # Ответили ли вообще: ради ответов рассылку и запускают, а отчёт знал
+        # только судьбу отправки (services/campaign_replies.py). Сбой расчёта
+        # отчёт не роняет — ключа просто нет, и экран о нём молчит.
+        from services import campaign_replies as _cr
+        replies = await _cr.for_campaign(pool, uid, campaign_id)
+        # Сравнение вариантов — только когда вариантов больше одного: иначе это
+        # одна и та же строка дважды.
+        variants = None
+        _rows = await _cr.by_variant(pool, uid, campaign_id)
+        if _rows and len(_rows) > 1:
+            from services import dm_variants as _dv
+            _cmp = _dv.compare(_rows)
+            _texts_n = len(_dv.texts(row.get("text_template") or "",
+                                     row.get("params") or {}))
+            # Деньги по вариантам: продают не ответы (services/campaign_money).
+            _money = _cm = None
+            try:
+                from services import campaign_money as _cm
+                _money = await _cm.by_variant(pool, uid, campaign_id)
+            except Exception:
+                log.warning("dm_campaign_report: деньги по вариантам", exc_info=True)
+            if _money:
+                _by_var = {int(m["variant"]): m for m in _money}
+                for _it in _cmp:
+                    _m = _by_var.get(int(_it["variant"]))
+                    if _m and (_m.get("buyers") or _m.get("revenue")):
+                        _it["buyers"] = _m["buyers"]
+                        _it["revenue"] = _m["revenue"]
+            variants = {"items": _cmp, "winner": _dv.winner(_cmp),
+                        "verdict": _dv.verdict(_cmp),
+                        **({"money_verdict": _cm.verdict(_money)}
+                           if _cm and _money and _cm.verdict(_money) else {}),
+                        **({"forced": _dv.forced(row.get("params") or {}, _texts_n)}
+                           if _dv.forced(row.get("params") or {}, _texts_n) is not None
+                           else {})}
         return _json_resp({
             "legacy_note": legacy_note,
+            **({"replies": replies} if replies else {}),
+            **({"variants": variants} if variants else {}),
             "campaign": dict(row),
             "by_status": by_status,
             "by_account": by_account,
@@ -361,6 +540,72 @@ def setup_routes(app: web.Application, pool) -> None:
             "recent_page": _page_meta(
                 recent_offset, recent_limit, len(recent or []), recent_total),
         })
+
+    async def dm_campaign_report_csv(request: web.Request) -> web.Response:
+        """Отчёт кампании файлом: по строке на получателя (замысел 7).
+
+        На экране отчёт листают, а работают с ним в таблице: вычистить
+        мёртвые контакты, отдать коллеге, сверить с площадкой. Столбец
+        «Ответил» честный: «неизвестно» там, где входящие аккаунта не
+        собираются, а не пустая клетка, которую прочтут как «нет».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT name FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
+            campaign_id, uid)
+        if not own:
+            return _err("Не найдено", 404)
+        from services import campaign_replies as _cr
+        # Потолок файла — свой, здесь же; упёрлись — последняя строка говорит об этом.
+        rows = await _cr.csv_for_campaign(pool, uid, campaign_id, limit=_cr.CSV_LIMIT + 1)
+        if rows is None:
+            log.warning("dm_campaign_report_csv uid=%s cid=%s: не собрано",
+                        uid, campaign_id)
+            return _err("Не удалось собрать файл отчёта.", 500)
+        if not rows:
+            return _err("Отправок по этой кампании ещё не было: собирать нечего", 404)
+        if len(rows) > _cr.CSV_LIMIT:
+            rows = rows[:_cr.CSV_LIMIT] + [[f"… файл обрезан: показаны первые {_cr.CSV_LIMIT} строк"]
+                                           + [""] * (len(_cr.CSV_HEADER) - 1)]
+        return _csv_resp(f"infragram-campaign-{campaign_id}.csv",
+                         _cr.CSV_HEADER, rows)
+
+    async def dm_campaign_replies(request: web.Request) -> web.Response:
+        """Кто именно ответил на рассылку — с переходом в саму переписку.
+
+        Доля отвечает «сколько», а разговор ведут с людьми: из отчёта надо
+        попадать в переписку, иначе ответы остаются числом (замысел 8).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            campaign_id = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT name FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
+            campaign_id, uid)
+        if not own:
+            return _err("Не найдено", 404)
+        limit = _list_limit(request, 100, 500)
+        offset = _list_offset(request)
+        from services import campaign_replies as _cr
+        items = await _cr.who_replied(pool, uid, campaign_id,
+                                      limit=limit, offset=offset)
+        if items is None:
+            log.warning("dm_campaign_replies uid=%s cid=%s: не посчитано",
+                        uid, campaign_id)
+            return _err("Не удалось собрать ответивших: попробуйте ещё раз", 500)
+        _label_unknown_recipients(items)
+        return _json_resp({"items": items, "shown": len(items),
+                           "page": _page_meta(offset, limit, len(items), None)})
 
     async def dm_campaign_log_list(request: web.Request) -> web.Response:
         """Кому именно не дошло — список получателей с фильтром по исходу/причине.
@@ -490,18 +735,28 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор кампании", 400)
         try:
-            await pool.execute(
-                "DELETE FROM dm_campaigns WHERE id=$1 AND owner_id=$2", campaign_id, uid
-            )
+            from services.dm_campaign_delete import MISSING_REFUSAL, delete_campaign
+            refusal = await delete_campaign(pool, uid, campaign_id)
+            if refusal:
+                return _err(refusal, 404 if refusal == MISSING_REFUSAL else 409)
             return _json_resp({"ok": True})
         except Exception as exc:
             log.exception("dm_campaign_delete uid=%d cid=%d", uid, campaign_id)
             return _owner_reason.response(
                 exc, fallback="Кампания не удалена.")
 
+    app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/keep_winner",
+                        dm_campaign_keep_winner)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/followup",
+                       dm_campaign_followup)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/audience",
+                       dm_campaign_audience)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/launch", dm_campaign_launch)
     app.router.add_post("/api/miniapp/dm_campaign/{campaign_id}/pause", dm_campaign_pause)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report", dm_campaign_report)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/report.csv",
+                       dm_campaign_report_csv)
+    app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/replies", dm_campaign_replies)
     app.router.add_get("/api/miniapp/dm_campaign/{campaign_id}/log", dm_campaign_log_list)
     app.router.add_patch("/api/miniapp/dm_campaign/{campaign_id}", dm_campaign_update)
     app.router.add_delete("/api/miniapp/dm_campaign/{campaign_id}", dm_campaign_delete)

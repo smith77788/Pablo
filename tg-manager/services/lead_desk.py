@@ -263,8 +263,10 @@ async def _live_phone(pool, owner_id, lead_id, ident, *, chat_id=0):
             if live is not None:
                 # Менеджер держит живое соединение (слушает ответы): второй
                 # коннект той же сессии убил бы ключ — спрашиваем его клиентом.
+                from services.owner_time import owner_zone
                 r = await asyncio.wait_for(account_console.profile_via_client(
-                    live, uid, None, deep, ident.get("username") or None),
+                    live, uid, None, deep, ident.get("username") or None,
+                    await owner_zone(pool, int(owner_id))),
                     timeout=LIVE_TIMEOUT_S)
             else:
                 acc = await db.get_account_for_telethon(pool, acc_id, int(owner_id))
@@ -636,7 +638,9 @@ async def set_manager(pool, owner_id: int, account_id: int) -> bool:
         await pool.execute(
             "UPDATE tg_accounts SET listener_enabled = FALSE WHERE id = $1 AND owner_id = $2 "
             "AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p WHERE p.account_id = $1 "
-            "AND p.owner_id = $2)",
+            "AND p.owner_id = $2) "
+            "AND NOT EXISTS (SELECT 1 FROM sales_persona_extra e WHERE e.kind = 'account' "
+            "AND e.target_id = $1 AND e.owner_id = $2)",
             int(prev), int(owner_id))
     return True
 

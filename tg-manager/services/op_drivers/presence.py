@@ -868,8 +868,24 @@ async def _exec_global_presence_channel(
                                   "region": target.get("region") or "",
                                   "index": 1}
                         from services.infra_generator import render_text as _rt
-                        _post_text = _rt(_gp_first_post, _geo_i,
-                                         random.Random(f"gpfp:{channel_id}")) or _gp_first_post
+                        _fp_tpl = _gp_first_post
+                        if "{{BOT_LINK}}" in _fp_tpl:
+                            # Канал города ведёт в бота Гео-сети того же города, по
+                            # ссылке с меткой города (services/geo_shop_network.py).
+                            # Бота для города нет — строка со ссылкой не публикуется.
+                            from services import geo_shop_network as _gsn
+                            _fp_link = ""
+                            try:
+                                _fp_link = await _gsn.city_bot_link(
+                                    pool, owner_id, target.get("city_slug") or "",
+                                    target.get("city") or "")
+                            except Exception:
+                                _w.log_exc_swallow(
+                                    _w.log, f"gp_channel: ссылка на бота города не собрана ch={channel_id}")
+                            _fp_tpl = _gsn.fill_bot_link(_fp_tpl, _fp_link) or (
+                                f"{'👥' if is_group else '📢'} {title}")
+                        _post_text = _rt(_fp_tpl, _geo_i,
+                                         random.Random(f"gpfp:{channel_id}")) or _fp_tpl
                     else:
                         _post_text = f"{'👥' if is_group else '📢'} {title}"
                         if _geo_label:

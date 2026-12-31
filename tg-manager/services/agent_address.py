@@ -1009,6 +1009,13 @@ async def on_callback(pool, http, token: str, bot_id: int, cbq: dict) -> bool:
     m = re.match(rf"^{re.escape(VISITOR_CB)}rep:(\d{{1,18}})$", data)
     user_id = int((cbq.get("from") or {}).get("id") or 0)
     chat_id = int(((cbq.get("message") or {}).get("chat") or {}).get("id") or 0)
+    if not chat_id and cbq.get("inline_message_id"):
+        # Bot API 10.5: при callback_query_mode «auto»/«inline» нажатие под
+        # сообщением самого бота приходит без message, только с
+        # inline_message_id. Кнопка «Пожаловаться» стоит лишь в личке
+        # посетителя, а там id чата равен id нажавшего. Привязка адреса ниже
+        # всё равно сверяется по agent_address_chats.
+        chat_id = user_id
     note = ""
     if m and user_id and chat_id:
         # Пожаловаться можно только на адрес, с которым этот человек говорит.

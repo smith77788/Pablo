@@ -46,5 +46,6 @@ def test_openai_selectable_in_admin_and_loaded_from_db():
     assert "from services.ai_keys import PROVIDERS as _AI_PROVIDERS" in admin
     assert '"OPENAI_API_KEY"' in keys and "ai_openai_key" in keys
     m = open(_os.path.join(root, "main.py"), encoding="utf-8").read()
-    # и ключ из БД грузится в оверрайды на старте
-    assert '"OPENAI_API_KEY", "ai_openai_key"' in m
+    # и ключ из БД грузится в оверрайды на старте — по той же таблице ai_keys
+    assert "from services.ai_keys import PROVIDERS as _AI_KEY_PROVIDERS" in m
+    assert "for _pid, _label, _skey, _env_name in _AI_KEY_PROVIDERS:" in m

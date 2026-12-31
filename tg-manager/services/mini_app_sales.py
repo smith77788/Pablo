@@ -26,10 +26,16 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _err, _get_uid, _is_admin, _json_resp, _list_limit,
-        _list_offset,
+        _list_offset, _owner_ru, _safe_fetchrow,
         int_field, log,
     )
     from services.security import validate_string
+
+    def _with_photo_urls(products):
+        """У каждого товара — photo_url: то фото, что видит покупатель, или ''."""
+        from services import sales_photos
+        base = sales_photos.server_base()
+        return [{**p, "photo_url": sales_photos.buyer_url(p, base)} for p in products or []]
 
     def _with_platform(uid, out):
         """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
@@ -94,8 +100,10 @@ def setup_routes(app: web.Application, pool) -> None:
         p = await _sp_owned(uid, pid)
         if not p:
             return _err("Не найдено", 404)
+        from services import persona_targets
         return _json_resp({"persona": p,
-                           "products": await _bsp.list_products(pool, pid),
+                           "targets": await persona_targets.targets(pool, pid),
+                           "products": _with_photo_urls(await _bsp.list_products(pool, pid)),
                            "faqs": await _bsp.list_faq(pool, pid),
                            "examples": await _bsp.list_examples(pool, pid),
                            "delivery": await _bsp.list_delivery(pool, pid),
@@ -178,29 +186,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не найден, выключен или без сессии", 403)
         _acs.forget_account(account_id)
         return _json_resp({"ok": True, "persona": r})
-
-    async def sp_unassign(request):
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            pid = int(request.match_info["pid"])
-        except (KeyError, ValueError):
-            return _err("Неверный идентификатор", 400)
-        try:
-            d = await request.json()
-        except Exception:
-            d = {}
-        if isinstance(d, dict) and d.get("target") == "account":
-            from services import account_sales as _acs
-            p = await _sp_owned(uid, pid)
-            if not p:
-                return _err("Не найдено", 404)
-            ok = await _bsp.unassign_from_account(pool, pid, uid)
-            if p.get("account_id"):
-                _acs.forget_account(int(p["account_id"]))
-            return _json_resp({"ok": ok})
-        return _json_resp({"ok": await _bsp.unassign_from_bot(pool, pid, uid)})
 
     async def sp_product_add(request):
         uid = _get_uid(request)
@@ -304,7 +289,29 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
         if why:
             return _err(why, 404 if why == "Товар не найден" else 400)
-        return _json_resp({"ok": True})
+        return _json_resp({"ok": True, "photo_url": sales_photos.buyer_url(
+            {"id": prid, "attributes": {"photo": sales_photos.UPLOADED, "photo_v": sales_photos.version_of(data)}},
+            sales_photos.server_base())})
+
+    async def sales_photo_public(request):
+        """GET /media/p/{prid}/{sig}: фото товара для покупателя, без входа."""
+        from services import sales_photos
+        try:
+            prid = int(request.match_info["prid"])
+        except (KeyError, ValueError):
+            return web.Response(status=404, text="not found")
+        got = await sales_photos.load_public(pool, prid, request.match_info.get("sig", ""))
+        if not got:
+            return web.Response(status=404, text="not found")
+        mime, data = got
+        return web.Response(body=data, headers={
+            "Content-Type": mime,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=300",
+            "Referrer-Policy": "no-referrer",
+        })
 
     async def sp_product_delete(request):
         uid = _get_uid(request)
@@ -366,8 +373,15 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await sales_why.explain(pool, p, text, d.get("history") or [])
             return _json_resp({"ok": True, "reply": res["reply"], "why": res["why"]})
         except Exception as exc:
-            log.exception("sp_chat uid=%s pid=%s", uid, pid)
-            return _owner_reason.response(exc)
+            # Тест-чат может содержать приватную переписку и базу знаний.
+            # Классификатор возвращает фиксированную причину по типу ошибки;
+            # исходное исключение, traceback и идентификаторы в журнал не идут.
+            try:
+                reason = _owner_reason.classify(exc)
+            except Exception:
+                reason = _owner_reason.Reason(500, _owner_reason.GENERIC, "error")
+            log.error("sp_chat failed code=%s status=%d", reason.code, reason.status)
+            return _json_resp({"error": _owner_ru(reason.message, quiet=True), "code": reason.code}, reason.status)
 
     async def sp_faq_add(request):
         uid = _get_uid(request)
@@ -601,6 +615,25 @@ def setup_routes(app: web.Application, pool) -> None:
         # машинное слово всему, чего в ней не было.
         for o in orders:
             o["status_ru"] = _bsp.order_status_ru(o.get("status"))
+        # Напоминание об оплате уже уходило сегодня? Строка без этой отметки
+        # выглядела как нетронутая, владелец жал ещё раз и узнавал об отказе
+        # только после тапа — то есть продукт делал вид, что действие доступно.
+        try:
+            from database import db as _db_rem
+            from services import sales_orders as _so_rem
+
+            _keys = {f"pay_remind:{int(o['id'])}": int(o["id"]) for o in orders
+                     if o.get("id") is not None}
+            _seen = await _db_rem.notify_dedup_seen(
+                pool, uid, list(_keys), _so_rem.REMIND_EVERY_S)
+            if _seen:
+                _by_id = {_keys[k]: v for k, v in _seen.items() if k in _keys}
+                for o in orders:
+                    _when = _by_id.get(int(o["id"])) if o.get("id") is not None else None
+                    if _when is not None:
+                        o["reminded_at"] = _when.isoformat()
+        except Exception:
+            log.warning("sp_orders: отметки напоминаний не прочитаны", exc_info=True)
         return _json_resp({"orders": orders, "total": total, "q": _q,
                            "status_counts": await _bsp.order_status_counts(
                                pool, uid, bot_id=bid, search=_q),
@@ -609,6 +642,140 @@ def setup_routes(app: web.Application, pool) -> None:
                            "statuses": _bsp.ORDER_STATUSES,
                            "page": {"limit": lim, "offset": off,
                                     "has_more": off + len(orders) < total}})
+
+    async def sp_order_payment_reminder(request):
+        """Одно напоминание об оплате по выставленному и неоплаченному счёту.
+
+        Напоминание уходит ЧЕЛОВЕКУ, поэтому у двери три предохранителя: счёт
+        должен существовать и быть неоплаченным, заказ — принадлежать
+        владельцу, и чаще одного раза в сутки напоминание не уходит. Иначе
+        один двойной тап превращает напоминание в давление.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            oid = int(request.match_info["oid"])
+        except (KeyError, ValueError):
+            return _err("Неверный запрос", 400)
+        row = await _safe_fetchrow(
+            pool,
+            "SELECT id, owner_id, bot_id, customer_chat_id, status, total_cents, "
+            "currency, invoice_amount, invoice_currency, invoice_sent_at, paid_at "
+            "FROM bot_sales_orders WHERE id=$1 AND owner_id=$2", oid, uid)
+        if not row:
+            return _err("Заказ не найден", 404)
+        order = dict(row)
+        from services import sales_orders
+        if not sales_orders.payment_reminder_text(order):
+            return _err("Напоминать не о чем: счёт не выставлен, уже оплачен "
+                        "или заказ закрыт", 409)
+        from database import db
+        key = f"pay_remind:{oid}"
+        if not await db.notify_dedup_ok(pool, uid, key,
+                                        sales_orders.REMIND_EVERY_S):
+            return _err("Напоминание по этому заказу уже уходило сегодня", 429)
+        try:
+            import aiohttp as _aio
+            async with _aio.ClientSession() as _http:
+                sent = bool(await sales_orders.remind_payment(pool, _http, order))
+        except Exception as exc:
+            log.exception("sp_order_payment_reminder uid=%d oid=%d", uid, oid)
+            try:
+                await db.notify_dedup_forget(pool, uid, key)
+            except Exception:
+                log.warning("sp_order_payment_reminder: отметка не снята oid=%d", oid)
+            return _owner_reason.response(
+                exc, fallback="Напоминание не ушло — попробуйте ещё раз.")
+        if not sent:
+            # Отметку снимаем: неотправленное напоминание не должно занимать
+            # сутки молчания.
+            try:
+                await db.notify_dedup_forget(pool, uid, key)
+            except Exception:
+                log.warning("sp_order_payment_reminder: отметка не снята oid=%d", oid)
+            return _err("Бот не смог написать покупателю — проверьте, что бот "
+                        "подключён и покупатель его не заблокировал", 502)
+        return _json_resp({"ok": True, "sent": True})
+
+
+    # Потолок на один тап. Напоминания уходят ЖИВЫМ людям, и сотня сообщений
+    # с одного нажатия — это уже не напоминание, а рассылка. Остальные уйдут
+    # следующим тапом, и экран скажет, сколько осталось.
+    _REMIND_BATCH = 50
+
+    async def sp_payment_reminders(request):
+        """Напомнить об оплате сразу по всем забытым счетам.
+
+        GET/HEAD — только посмотреть: сколько счетов ждёт, скольким сегодня уже
+        напоминали, скольким уйдёт сейчас. POST — отправить.
+
+        Те же предохранители, что у одиночного напоминания, на каждом заказе:
+        счёт выставлен и не оплачен, заказ принадлежит владельцу, чаще раза в
+        сутки одному человеку не пишем. Реестр отказов здесь НЕ смотрим: это
+        не рассылка, а счёт по собственному заказу человека, и молчать о нём —
+        значит потерять деньги обеим сторонам.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        # aiohttp add_get also registers HEAD. Only an explicit POST may
+        # cross the delivery boundary; safe methods are read-only.
+        if request.method not in ("GET", "HEAD", "POST"):
+            raise web.HTTPMethodNotAllowed(request.method, ("GET", "HEAD", "POST"))
+        from database import db
+
+        from services import sales_orders
+        from services import unpaid_invoices as _ui
+        rows = await _ui.unpaid_rows(pool, uid, limit=_REMIND_BATCH * 4)
+        if rows is None:
+            return _err("Не удалось прочитать счета — попробуйте позже", 503)
+        due = [o for o in rows if sales_orders.payment_reminder_text(o)]
+        fresh, recent = [], 0
+        for o in due:
+            key = f"pay_remind:{o['id']}"
+            if await db.notify_dedup_peek(pool, uid, key,
+                                          sales_orders.REMIND_EVERY_S):
+                recent += 1
+            else:
+                fresh.append(o)
+        batch = fresh[:_REMIND_BATCH]
+        if request.method != "POST":
+            return _json_resp({"ok": True, "waiting": len(due),
+                               "reminded_today": recent, "will_send": len(batch),
+                               "left": max(0, len(fresh) - len(batch))})
+        if not batch:
+            return _err(
+                "Напоминать сейчас некому: по этим счетам уже напоминали сегодня"
+                if recent else "Счетов без оплаты нет", 409)
+        sent = failed = 0
+        import aiohttp as _aio
+        async with _aio.ClientSession() as _http:
+            for o in batch:
+                key = f"pay_remind:{o['id']}"
+                if not await db.notify_dedup_ok(pool, uid, key,
+                                                sales_orders.REMIND_EVERY_S):
+                    # Между предпросмотром и отправкой кто-то успел напомнить.
+                    recent += 1
+                    continue
+                try:
+                    ok = bool(await sales_orders.remind_payment(pool, _http, o))
+                except Exception:
+                    log.exception("sp_payment_reminders uid=%d oid=%s", uid, o["id"])
+                    ok = False
+                if ok:
+                    sent += 1
+                else:
+                    failed += 1
+                    # Неотправленное напоминание не должно занимать сутки.
+                    try:
+                        await db.notify_dedup_forget(pool, uid, key)
+                    except Exception:
+                        log.warning("sp_payment_reminders: отметка не снята oid=%s",
+                                    o["id"])
+        return _json_resp({"ok": True, "sent": sent, "failed": failed,
+                           "reminded_today": recent,
+                           "left": max(0, len(fresh) - len(batch))})
 
     async def sp_order_update(request):
         uid = _get_uid(request)
@@ -741,6 +908,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Неверный запрос", 400)
         try:
+            if (d or {}).get("field"):
+                return _json_resp(_with_platform(uid, await sales_autopilot.set_field(
+                    pool, uid, str(d["field"]), d.get("value"))))
             return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
                 pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
         except ValueError as e:
@@ -830,11 +1000,11 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_patch("/api/miniapp/sales/persona/{pid}", sp_update)
     app.router.add_delete("/api/miniapp/sales/persona/{pid}", sp_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/assign", sp_assign)
-    app.router.add_post("/api/miniapp/sales/persona/{pid}/unassign", sp_unassign)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/product", sp_product_add)
     app.router.add_patch("/api/miniapp/sales/product/{prid}", sp_product_update)
     app.router.add_delete("/api/miniapp/sales/product/{prid}", sp_product_delete)
     app.router.add_post("/api/miniapp/sales/product/{prid}/photo", sp_product_photo)
+    app.router.add_get("/media/p/{prid}/{sig}", sales_photo_public)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/test", sp_test)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/stats", sp_stats)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/chat", sp_chat)
@@ -851,11 +1021,25 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/sales/promo/{prid}", sp_promo_delete)
     app.router.add_get("/api/miniapp/sales/orders", sp_orders)
     app.router.add_patch("/api/miniapp/sales/order/{oid}", sp_order_update)
+    app.router.add_post("/api/miniapp/sales/order/{oid}/payment_reminder",
+                        sp_order_payment_reminder)
+    app.router.add_get("/api/miniapp/sales/orders/payment_reminders",
+                       sp_payment_reminders)
+    app.router.add_post("/api/miniapp/sales/orders/payment_reminders",
+                        sp_payment_reminders)
     # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
     from services import mini_app_sales_setup
     mini_app_sales_setup.setup_routes(app, pool)
+    # Сеть магазинов по городам Гео-сети: экран сети, подписи городов, посты со ссылкой.
+    from services import mini_app_shop_network
+    mini_app_shop_network.setup_routes(app, pool)
     from services import mini_app_sales_home
     mini_app_sales_home.setup_routes(app, pool)
+    # «Сеть Infragram»: показ в поиске, открытая история, заявки-лиды.
+    from services import mini_app_sales_network
+    mini_app_sales_network.setup_routes(app, pool)
+    from services import mini_app_sales_targets
+    mini_app_sales_targets.setup_routes(app, pool)
     # Открытый адрес посредника сделки для ИИ-агентов покупателей.
     from services import deal_mediator_http
     deal_mediator_http.setup_routes(app, pool)

@@ -323,19 +323,39 @@ _CONTENT_TYPE_LABELS: dict[str, str] = {
 }
 
 
+def local_hours(hours, zone=None) -> list[str]:
+    """Часы пика (в базе они UTC) по часам владельца: [14] → ["16:00"] для Киева.
+
+    Мини-апп показывал «Пик активности: 14:00» без пометки, и владелец в Киеве
+    ставил пост на 14:00 своего времени, на два часа раньше пика. Пояс с
+    получасом (Индия) даёт «19:30». Без пояса — UTC, как в базе. ЧИСТАЯ."""
+    out: list[str] = []
+    base = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    for h in hours or []:
+        try:
+            at = base.replace(hour=int(h) % 24)
+        except (TypeError, ValueError):
+            continue
+        out.append((at.astimezone(zone) if zone else at).strftime("%H:%M"))
+    return out
+
+
 def generate_recommendations(
     dna: AudienceDNA,
     ai_provider: Any = None,
+    zone: Any = None,
 ) -> list[str]:
     """Return list of human-readable Russian recommendations based on DNA."""
     recs: list[str] = []
+    # Пояс владельца: без него часы честно в UTC с пометкой.
+    tz_mark = "" if zone else " UTC"
 
     # Peak time
     if dna.peak_hours:
-        hours_str = ", ".join(f"{h}:00" for h in sorted(dna.peak_hours))
+        hours_str = ", ".join(local_hours(sorted(dna.peak_hours), zone))
         days_str = " и ".join(dna.peak_days) if dna.peak_days else "рабочие дни"
         recs.append(
-            f"📅 <b>Лучшее время публикации:</b> {hours_str} UTC в {days_str}"
+            f"📅 <b>Лучшее время публикации:</b> {hours_str}{tz_mark} в {days_str}"
         )
     else:
         recs.append(
@@ -397,10 +417,10 @@ def generate_recommendations(
     # Actionable tip based on peak hours
     if dna.peak_hours and dna.best_content_types:
         top_ct = _CONTENT_TYPE_LABELS.get(dna.best_content_types[0], dna.best_content_types[0])
-        top_hour = dna.peak_hours[0]
+        top_hour = (local_hours(dna.peak_hours[:1], zone) or ["—"])[0]
         top_day = dna.peak_days[0] if dna.peak_days else "любой день"
         recs.append(
-            f"🎯 <b>Главный совет:</b> публикуйте {top_ct} в {top_hour}:00 UTC по {top_day} — "
+            f"🎯 <b>Главный совет:</b> публикуйте {top_ct} в {top_hour}{tz_mark} по {top_day} — "
             f"максимальный охват вашей аудитории"
         )
 

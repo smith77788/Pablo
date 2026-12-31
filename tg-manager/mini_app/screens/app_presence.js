@@ -21,7 +21,7 @@ async function openPpDetail(packId, packName) {
   try {
     const [pack, botsD, chD] = await Promise.all([
       api(`/api/miniapp/presence_pack/${packId}`),
-      api('/api/miniapp/bots'),
+      api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT),
       api('/api/miniapp/channels'),
     ]);
     PP_BOT_SEL = pack.bot_id || null;
@@ -86,7 +86,9 @@ async function seedPresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/seed`,{method:'POST'},
+      'Засеять посты в каналы пакета? Публикации появятся в Telegram.');
+    if (!r) return;
     toast(`⏳ Посев поставлен в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -95,7 +97,9 @@ async function promotePresencePack() {
   if (!PP_DETAIL_ID) return;
   txt('ppDetailErr','');
   try {
-    const r = await api(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'});
+    const r = await launchWithPreview(`/api/miniapp/presence_pack/${PP_DETAIL_ID}/promote`,{method:'POST'},
+      'Назначить бота пакета администратором во всех его каналах и группах?');
+    if (!r) return;
     toast(`⏳ Назначение бота поставлено в очередь (#${r.op_id})`);
   } catch(e) { document.getElementById('ppDetailErr').textContent = errRu(e); }
 }
@@ -611,6 +615,8 @@ async function submitDmAdhoc() {
   if (!usernames.length) { errEl.textContent = 'Укажите хотя бы один @username'; return; }
   if (!text) { errEl.textContent = 'Введите текст сообщения'; return; }
   const accIds = [...document.querySelectorAll('.mj-acc-cb:checked')].map(cb=>+cb.value);
+  const E = accPickerEco('mjAccounts');
+  if (E.err) { errEl.textContent = E.err; return; }
   // Уникальных — столько же посчитает сервер (дубли схлопываются): показывать
   // до подтверждения нужно честное число и честный срок. Отправка идёт
   // последовательно, поэтому число аккаунтов срок не сокращает.
@@ -639,10 +645,10 @@ async function submitDmAdhoc() {
       `Задержка: ${delay}с · займёт около ${humanDur(willSend*delay)}.`+
       dupNote + capNote + sampleNote + sameNote)) return;
   try {
-    const r = await api('/api/miniapp/dm/adhoc_send', {method:'POST', body:JSON.stringify({
-      usernames, text, delay, account_ids: accIds,
+    const r = await api('/api/miniapp/dm/adhoc_send', {method:'POST', body:JSON.stringify(Object.assign({
+      usernames, text, delay,
       per_account_cap: perAccCap || null,
-    })});
+    }, accPickerPayload('mjAccounts', accIds)))});
     toast(`✉️ Рассылка запущена · ${r.recipients} получателей × ${r.accounts} акк. · ~${humanDur(r.eta_seconds||0)} · #${r.op_id}`);
     if (r.op_id) pollOpResult(r.op_id, 'Рассылка в ЛС');
     // Подтверждение честно предупреждало «за раз уйдёт только первая 1000 из
@@ -840,6 +846,7 @@ async function chooseChannelCatalogImport() {
 
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
+    {value: 'welcome', label: '👋 Изменить приветствие', sub: 'Приветствие новым подписчикам в одном или нескольких каналах'},
     {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
     {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
     {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
@@ -850,6 +857,7 @@ async function chMoreActions() {
     {value: 'export', label: '📤 Экспорт своих каналов', sub: 'Файл или список ссылок на каналы, где вы владелец или админ'},
     {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
+  if (v === 'welcome') return openChWelcome();
   if (v === 'imp_ch') return importAllResources('channels');
   if (v === 'imp_gr') return importAllResources('groups');
   if (v === 'refresh') return refreshChannelsMeta();
@@ -929,12 +937,14 @@ async function submitMassMembership(kind) {
   const targets = raw.split(/[\s,;]+/).map(s=>s.trim()).filter(Boolean);
   if (!targets.length) { errEl.textContent = 'Укажите хотя бы один канал/группу'; return; }
   const accIds = [...document.querySelectorAll('.mj-acc-cb:checked')].map(cb=>+cb.value);
-  if (!accIds.length) { errEl.textContent = 'Выберите хотя бы один аккаунт'; return; }
+  // Экосистема в выборе над списком: сервер возьмёт все её живые аккаунты.
+  const E = accPickerEco('mjAccounts'), nAcc = E.eco ? E.n : accIds.length;
+  if (E.err || !nAcc) { errEl.textContent = E.err || 'Выберите хотя бы один аккаунт'; return; }
   const delay = document.getElementById('mjDelay')?.value || 'smart';
   const isJoin = kind === 'join';
   const word = isJoin ? 'вступить в' : 'выйти из';
   // Действие затрагивает реальные аккаунты и обратимо только вручную → подтверждаем.
-  if (!await askConfirm(`Массово ${word} ${targets.length} ${plural(targets.length,'чате','чатах','чатах')} с ${accIds.length} ${plural(accIds.length,'аккаунта','аккаунтов','аккаунтов')}?\n\nТемп: ${document.getElementById('mjDelay').selectedOptions[0].textContent}\nВсего действий: ${targets.length*accIds.length}`)) return;
+  if (!await askConfirm(`Массово ${word} ${targets.length} ${plural(targets.length,'чате','чатах','чатах')} с ${nAcc} ${plural(nAcc,'аккаунта','аккаунтов','аккаунтов')}?\n\nТемп: ${document.getElementById('mjDelay').selectedOptions[0].textContent}\nВсего действий: ${targets.length*nAcc}`)) return;
   try {
     // URL пишем целиком, а не склейкой: статические гейты (мёртвые роуты)
     // не умеют разрешать динамические пути, да и грепается так честнее.
@@ -942,7 +952,7 @@ async function submitMassMembership(kind) {
                        : '/api/miniapp/channels/bulk_leave';
     const r = await api(url, {
       method:'POST',
-      body: JSON.stringify({ targets, account_ids: accIds, delay_mode: delay }),
+      body: JSON.stringify(Object.assign({ targets, delay_mode: delay }, accPickerPayload('mjAccounts', accIds))),
     });
     toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, isJoin ? 'Массовое вступление' : 'Массовый выход');

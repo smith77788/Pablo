@@ -37,3 +37,20 @@ def test_имя_товара_экранируется():
               "shop": "S", "bot_username": "b", "city": ""}]
     text, _ = ns.render({"words": ["x"], "max_price": None}, items, "m")
     assert "<script>" not in text
+
+
+def test_сравнение_по_цене_с_разницей_и_проверенностью():
+    q = ns.parse("@bot сравни пуховик")
+    assert ns.wants_compare("@bot сравни пуховик") and q["words"] == ["пуховик"]
+    items = [{"id": 1, "owner_id": 10, "name": "Пуховик А", "price_cents": 500000,
+              "currency": "UAH", "shop": "Дом", "city": "Киев"},
+             {"id": 2, "owner_id": 20, "name": "Пуховик Б", "price_cents": 400000,
+              "currency": "UAH", "shop": "Склад", "city": ""}]
+    t = ns.compare_text(q, items, {20: 37})
+    assert t.index("Пуховик Б") < t.index("Пуховик А")
+    assert "дешевле всех" in t and "+25%" in t
+    assert "✅ 37 выполненных заказов" in t and "история не открыта" in t
+
+
+def test_без_сравни_обычный_поиск():
+    assert not ns.wants_compare("@bot пуховик до 5000")

@@ -2,23 +2,48 @@
 #opsKpi b,#opsKpi small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #opsKpi b{font-size:15px;font-variant-numeric:tabular-nums}
 #opsKpi small{font-size:10px;color:var(--hint)}
-#nfChips{display:flex;gap:6px;margin:0 16px 8px}
-#nfChips select{flex:1;min-width:0;padding:0 8px}
-#nfChips>*{min-height:44px}
-#nfRefresh{min-width:44px}
+/* Лента уведомлений (26.12.2026, «режет глаза»): одна спокойная строка на
+   событие — значок категории в мягком круге, заголовок, под ним исход и
+   категория, справа время и точка «новое». Отбор — строка чипов. */
+#nfChips,#nfList,#nfMore{width:min(calc(100% - 32px),780px);margin-inline:auto}
+#nfChips{display:flex;align-items:center;gap:6px;margin-bottom:10px}
+#nfChips .nf-chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0;padding:2px 0}
+#nfChips .nf-chips::-webkit-scrollbar{display:none}
+.nf-chip{flex:0 0 auto;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--border-strong);background:transparent;color:var(--text);font:inherit;font-size:var(--fs-md);cursor:pointer;white-space:nowrap}
+.nf-chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--btn-text)}
+.nf-chip small{margin-inline-start:5px;opacity:.75;font-size:var(--fs-sm)}
+.nf-chip-sep{flex:0 0 1px;align-self:stretch;margin:6px 2px;background:var(--border-strong)}
+#nfRefresh{flex:0 0 44px;width:44px;min-height:44px;border-radius:22px;padding:0;color:var(--hint-strong)}
+#nfList{margin:0 auto}
+#nfList .nav-cat{padding:14px 16px 6px;color:var(--hint-strong)}
 #nfList details{border-bottom:1px solid var(--sep)}
-#nfList summary{display:flex;align-items:center;gap:8px;list-style:none;padding:6px 10px;min-height:44px;cursor:pointer}
+#nfList details:last-child{border-bottom:0}
+#nfList summary{display:flex;align-items:center;gap:12px;list-style:none;padding:8px 14px;min-height:50px;cursor:pointer}
 #nfList summary::-webkit-details-marker{display:none}
 #nfList summary::before{content:none}
-#nfList summary .li-name{font-size:13px}
-#nfList details[open] .li-name{display:block}
-#nfList .nf-extra{padding:0 10px 8px 32px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
-#nfList{margin:0 16px}
-#nfMore{margin:10px 16px}
-#nfChips,#nfList,#nfMore{width:min(calc(100% - 32px),780px);margin-inline:auto}
-#nfUnread[aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
-#nfList details[open] summary>span:last-child{transform:rotate(180deg)}
 #nfList summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.nf-ico{flex:0 0 34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:16px;line-height:1;background:rgba(var(--fg-rgb),.06)}
+.nf-k-notify_ops{background:var(--bg-blue-16)}
+.nf-k-notify_error{background:var(--bg-red-16)}
+.nf-k-notify_newuser,.nf-k-notify_position{background:var(--bg-green-16)}
+.nf-k-notify_leads{background:var(--bg-purple-16)}
+.nf-k-notify_reports{background:var(--bg-violet-16)}
+.nf-k-notify_advice{background:var(--bg-yellow-16)}
+.nf-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.nf-title{font-size:var(--fs-lg);line-height:1.3;color:var(--text);overflow:hidden;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.nf-new .nf-title{font-weight:600}
+.nf-meta{font-size:var(--fs-md);line-height:1.3;color:var(--hint-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nf-st{font-weight:500}
+.nf-ok{color:var(--green)}.nf-warn{color:var(--orange)}.nf-bad{color:var(--red)}.nf-info{color:var(--accent)}.nf-muted{color:var(--hint-strong)}
+.nf-side{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;font-size:var(--fs-sm);color:var(--hint);font-variant-numeric:tabular-nums}
+.nf-dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.nf-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+#nfList details[open] .nf-title{display:block}
+#nfList .nf-extra{padding:0 14px 14px 60px;font-size:var(--fs-base);line-height:1.45;color:var(--hint-strong);white-space:pre-wrap;overflow-wrap:anywhere}
+.nf-hist{margin:8px 0 0;padding:0;list-style:none;font-size:var(--fs-md);color:var(--hint)}
+.nf-hist li{padding:2px 0}
+#nfList .nf-extra .btn{margin-top:10px}
+#nfMore{margin-top:10px}
 #s-ops .ops-header{display:flex;align-items:center;gap:6px}
 #s-ops .ops-filters{display:flex;gap:8px;margin:8px 16px;flex-wrap:wrap}
 #opsType,#opsDays{min-width:0;flex:1 1 105px}

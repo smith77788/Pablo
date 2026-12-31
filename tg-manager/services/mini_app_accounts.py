@@ -75,6 +75,123 @@ def _console_error_ru(exc: BaseException) -> str:
         return "⚠️ Ошибка аккаунта — проверьте сессию и прокси"
 
 
+def _norm_tag(raw) -> str:
+    """Тег: без решётки и крайних пробелов, нижний регистр, до 32 символов."""
+    t = str(raw or "").strip().lstrip("#").strip().lower()
+    t = re.sub(r"\s+", " ", t)
+    return t[:32]
+
+
+def _accounts_where(uid: int, flt: str, stage: str, q: str, admin: bool = False,
+                    acc_pool: str = "", geo: str = "", tag: str = "") -> tuple[str, list]:
+    """Собрать WHERE + args для списка аккаунтов из фильтра здоровья, CRM-статуса
+    и поиска. Возвращает (sql_where, args). Серверная фильтрация снимает
+    100-лимит клиента: срез считается по ВСЕЙ таблице, не по загруженной странице.
+    admin=True — межтенантный просмотр (все аккаунты платформы, без owner-скоупа).
+
+    На уровне модуля, а не внутри setup_routes: тот же срез берёт общий выбор
+    целей (services/target_sets.py), чтобы «весь срез» у списка аккаунтов и у
+    любого массового запуска значил одно и то же."""
+    from services.mini_app_api import (
+        _FLOODED_SQL, _FOREIGN_SQL, _LOW_TRUST_SQL, _NO2FA_SQL, ACCOUNT_STAGES, ACTIVE_ACC_SQL,
+    )
+    if admin:
+        clauses = ["TRUE"]
+        args: list = []
+    else:
+        clauses = ["owner_id=$1"]
+        args = [uid]
+    if flt == "active":
+        # Честный «активный» = тот, кого реально возьмёт операция. Список и
+        # счётчик обязаны показывать ОДИН набор: клик по чипу «Активные N»
+        # открывает ровно тех, кого обещал счётчик, и масс-операция по этому
+        # срезу идёт ровно по ним. Условие — общее (ACTIVE_ACC_SQL).
+        clauses.append(ACTIVE_ACC_SQL)
+    elif flt == "cooldown":
+        clauses.append("cooldown_until IS NOT NULL AND cooldown_until > now()")
+    elif flt == "banned":
+        clauses.append("COALESCE(acc_status,'ok') = 'banned'")
+    elif flt == "spamblock":
+        clauses.append("COALESCE(acc_status,'ok') = 'spamblock'")
+    elif flt == "proxy_down":
+        # Аккаунты, простаивающие ИЗ-ЗА ПРОКСИ, а не по своей вине: сами они
+        # целы, но каждая их операция падает по сети. Без этого среза мёртвый
+        # прокси нельзя было ни увидеть списком, ни починить оптом.
+        # Строго is_alive=FALSE: непроверенный прокси (NULL) — не мёртвый.
+        # Текст условия совпадает с _PROXY_DOWN_SQL, которым считает плитку
+        # экран «Здоровье»; здесь он выписан, потому что его сторожит
+        # tests/test_fleet_proxy_visibility.py.
+        clauses.append(
+            "proxy_id IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM user_proxies p WHERE p.id = tg_accounts.proxy_id "
+            "AND p.is_alive IS FALSE)")
+    elif flt == "attention":
+        # Ровно то, что считает значок вкладки «Аккаунты»: условие берём
+        # ИЗ НЕГО, а не переписываем рядом — иначе значок и список начнут
+        # расходиться, и число на вкладке станет необъяснимым.
+        from services.mini_app_badges import ACCOUNTS_ATTENTION_SQL
+        clauses.append(ACCOUNTS_ATTENTION_SQL)
+    elif flt == "low_trust":
+        # Тот же порог, что у плитки «Низкий траст» на экране «Здоровье».
+        clauses.append(_LOW_TRUST_SQL)
+    elif flt == "flooded":
+        # Ловили флуд-ожидание за 7 дней — плитка «Флуд 7д» на «Здоровье».
+        clauses.append(_FLOODED_SQL)
+    elif flt == "foreign":
+        # Чужие сеансы — плитка «Чужие сеансы» на «Здоровье».
+        clauses.append(_FOREIGN_SQL)
+    elif flt == "no2fa":
+        # Без пароля 2FA — плитка «Без 2FA» на «Здоровье».
+        clauses.append(_NO2FA_SQL)
+    elif flt == "dead":
+        # Невоскрешаемые: забанен / удалён-деактивирован / сессия отозвана.
+        # Именно их массово удаляют «в один тап». Конфликт двух IP (cooldown)
+        # СЮДА не входит — он лечится перезаливом, а не удалением.
+        clauses.append("COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')")
+    if stage in ACCOUNT_STAGES:
+        args.append(stage)
+        if stage == "new":
+            # «Новый» в разбивке включает аккаунты без проставленной стадии
+            # (stage IS NULL трактуется как 'new'). Фильтр обязан показывать
+            # ровно тех, кого считает чип, иначе клик по «Новый N» открыл бы
+            # меньше, чем обещал счётчик.
+            clauses.append(f"(stage = ${len(args)} OR stage IS NULL)")
+        else:
+            clauses.append(f"stage = ${len(args)}")
+    if q:
+        args.append(f"%{q}%")
+        n = len(args)
+        clauses.append(f"(phone ILIKE ${n} OR first_name ILIKE ${n} OR username ILIKE ${n})")
+    # Пул — то, чем владелец делит флот на группы. На экране «Инфраструктура»
+    # он был виден числом («Пул europe — 42 акк») и ничем больше: открыть
+    # эти 42 аккаунта было нечем, среза под пул не существовало.
+    if acc_pool == UNPOOLED:
+        # «Без пула» — отдельный срез: строка «Без пула» на экране пулов
+        # открывала ВЕСЬ флот (пустой пул = нет фильтра).
+        clauses.append("(pool IS NULL OR pool = '')")
+    elif acc_pool:
+        args.append(acc_pool)
+        clauses.append(f"pool = ${len(args)}")
+    # Страна аккаунта = страна его прокси (так же считает geo_router). На
+    # карте присутствия страна была видна столбиком и числом, и ничем
+    # больше: открыть «эти 42 аккаунта в Германии» было нечем.
+    if geo:
+        args.append(geo)
+        clauses.append(
+            "COALESCE((SELECT UPPER(p.geo_country) FROM user_proxies p "
+            "WHERE p.id = tg_accounts.proxy_id), 'UNKNOWN') = ${}".format(len(args)))
+    # Метка (schema_v424): ОДИН источник правды — массив tg_accounts.tags.
+    # Раньше срез читал таблицу account_tags, а дверь выбора аккаунтов для
+    # операций (flood_engine) — массив: метка из приложения для операций не
+    # существовала. Форма `tags @> ARRAY[$n]` берёт тот же индекс, что и
+    # дверь выбора, то есть срез на экране и срез операции — один набор.
+    if tag:
+        args.append(tag)
+        clauses.append(
+            "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
+    return " AND ".join(clauses), args
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
@@ -95,113 +212,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # Читаем при каждом вызове: тест подменяет потолок на маленький.
         return MASS_CAP
 
-    def _norm_tag(raw) -> str:
-        """Тег: без решётки и крайних пробелов, нижний регистр, до 32 символов."""
-        t = str(raw or "").strip().lstrip("#").strip().lower()
-        t = re.sub(r"\s+", " ", t)
-        return t[:32]
 
-    def _accounts_where(uid: int, flt: str, stage: str, q: str, admin: bool = False,
-                        acc_pool: str = "", geo: str = "", tag: str = "") -> tuple[str, list]:
-        """Собрать WHERE + args для списка аккаунтов из фильтра здоровья, CRM-статуса
-        и поиска. Возвращает (sql_where, args). Серверная фильтрация снимает
-        100-лимит клиента: срез считается по ВСЕЙ таблице, не по загруженной странице.
-        admin=True — межтенантный просмотр (все аккаунты платформы, без owner-скоупа)."""
-        if admin:
-            clauses = ["TRUE"]
-            args: list = []
-        else:
-            clauses = ["owner_id=$1"]
-            args = [uid]
-        if flt == "active":
-            # Честный «активный» = тот, кого реально возьмёт операция. Список и
-            # счётчик обязаны показывать ОДИН набор: клик по чипу «Активные N»
-            # открывает ровно тех, кого обещал счётчик, и масс-операция по этому
-            # срезу идёт ровно по ним. Условие — общее (ACTIVE_ACC_SQL).
-            clauses.append(ACTIVE_ACC_SQL)
-        elif flt == "cooldown":
-            clauses.append("cooldown_until IS NOT NULL AND cooldown_until > now()")
-        elif flt == "banned":
-            clauses.append("COALESCE(acc_status,'ok') = 'banned'")
-        elif flt == "spamblock":
-            clauses.append("COALESCE(acc_status,'ok') = 'spamblock'")
-        elif flt == "proxy_down":
-            # Аккаунты, простаивающие ИЗ-ЗА ПРОКСИ, а не по своей вине: сами они
-            # целы, но каждая их операция падает по сети. Без этого среза мёртвый
-            # прокси нельзя было ни увидеть списком, ни починить оптом.
-            # Строго is_alive=FALSE: непроверенный прокси (NULL) — не мёртвый.
-            # Текст условия совпадает с _PROXY_DOWN_SQL, которым считает плитку
-            # экран «Здоровье»; здесь он выписан, потому что его сторожит
-            # tests/test_fleet_proxy_visibility.py.
-            clauses.append(
-                "proxy_id IS NOT NULL AND EXISTS ("
-                "SELECT 1 FROM user_proxies p WHERE p.id = tg_accounts.proxy_id "
-                "AND p.is_alive IS FALSE)")
-        elif flt == "attention":
-            # Ровно то, что считает значок вкладки «Аккаунты»: условие берём
-            # ИЗ НЕГО, а не переписываем рядом — иначе значок и список начнут
-            # расходиться, и число на вкладке станет необъяснимым.
-            from services.mini_app_badges import ACCOUNTS_ATTENTION_SQL
-            clauses.append(ACCOUNTS_ATTENTION_SQL)
-        elif flt == "low_trust":
-            # Тот же порог, что у плитки «Низкий траст» на экране «Здоровье».
-            clauses.append(_LOW_TRUST_SQL)
-        elif flt == "flooded":
-            # Ловили флуд-ожидание за 7 дней — плитка «Флуд 7д» на «Здоровье».
-            clauses.append(_FLOODED_SQL)
-        elif flt == "foreign":
-            # Чужие сеансы — плитка «Чужие сеансы» на «Здоровье».
-            clauses.append(_FOREIGN_SQL)
-        elif flt == "no2fa":
-            # Без пароля 2FA — плитка «Без 2FA» на «Здоровье».
-            clauses.append(_NO2FA_SQL)
-        elif flt == "dead":
-            # Невоскрешаемые: забанен / удалён-деактивирован / сессия отозвана.
-            # Именно их массово удаляют «в один тап». Конфликт двух IP (cooldown)
-            # СЮДА не входит — он лечится перезаливом, а не удалением.
-            clauses.append("COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')")
-        if stage in ACCOUNT_STAGES:
-            args.append(stage)
-            if stage == "new":
-                # «Новый» в разбивке включает аккаунты без проставленной стадии
-                # (stage IS NULL трактуется как 'new'). Фильтр обязан показывать
-                # ровно тех, кого считает чип, иначе клик по «Новый N» открыл бы
-                # меньше, чем обещал счётчик.
-                clauses.append(f"(stage = ${len(args)} OR stage IS NULL)")
-            else:
-                clauses.append(f"stage = ${len(args)}")
-        if q:
-            args.append(f"%{q}%")
-            n = len(args)
-            clauses.append(f"(phone ILIKE ${n} OR first_name ILIKE ${n} OR username ILIKE ${n})")
-        # Пул — то, чем владелец делит флот на группы. На экране «Инфраструктура»
-        # он был виден числом («Пул europe — 42 акк») и ничем больше: открыть
-        # эти 42 аккаунта было нечем, среза под пул не существовало.
-        if acc_pool == UNPOOLED:
-            # «Без пула» — отдельный срез: строка «Без пула» на экране пулов
-            # открывала ВЕСЬ флот (пустой пул = нет фильтра).
-            clauses.append("(pool IS NULL OR pool = '')")
-        elif acc_pool:
-            args.append(acc_pool)
-            clauses.append(f"pool = ${len(args)}")
-        # Страна аккаунта = страна его прокси (так же считает geo_router). На
-        # карте присутствия страна была видна столбиком и числом, и ничем
-        # больше: открыть «эти 42 аккаунта в Германии» было нечем.
-        if geo:
-            args.append(geo)
-            clauses.append(
-                "COALESCE((SELECT UPPER(p.geo_country) FROM user_proxies p "
-                "WHERE p.id = tg_accounts.proxy_id), 'UNKNOWN') = ${}".format(len(args)))
-        # Метка (schema_v424): ОДИН источник правды — массив tg_accounts.tags.
-        # Раньше срез читал таблицу account_tags, а дверь выбора аккаунтов для
-        # операций (flood_engine) — массив: метка из приложения для операций не
-        # существовала. Форма `tags @> ARRAY[$n]` берёт тот же индекс, что и
-        # дверь выбора, то есть срез на экране и срез операции — один набор.
-        if tag:
-            args.append(tag)
-            clauses.append(
-                "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
-        return " AND ".join(clauses), args
 
     def _platform_read_requested(request: web.Request) -> bool:
         return (request.rel_url.query.get("scope") or "").strip().lower() in ("all", "platform")
@@ -1130,6 +1141,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 changed = int(result.split()[-1])
                 return _json_resp({"ok": True, "count": changed, "stage": target_stage,
                                    "capped": capped})
+            if op == "keep_online":
+                # «Держать в сети» выбранным аккаунтам или всему срезу —
+                # чистое DB-действие, сам держатель — services/keep_online.
+                from services import keep_online as _ko
+                if admin:
+                    return _err("Режим «в сети» ставится только своим аккаунтам", 400)
+                modes = _ko.normalize_modes(body.get("modes"))
+                if modes is None or "modes" not in body:
+                    return _err("Выберите режимы: круглосуточно, днём, вечером или смешанный", 400)
+                changed = await _ko.set_modes(pool, uid, ids, modes)
+                return _json_resp({"ok": True, "count": changed, "selected": n,
+                                   "label": _ko.modes_label(modes), "capped": capped})
             if op == "detach_proxy":
                 # Снять прокси у выбранных аккаунтов — чтобы работать БЕЗ прокси
                 # (прямое соединение). Чистое DB-действие. После этого аккаунт
@@ -1571,14 +1594,22 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import session_watch as _sw
             res = await asyncio.wait_for(
                 pse.list_sessions(acc["session_str"], {**dict(acc), "_low_risk": True}), timeout=30)
-            if not res.get("ok"):
+            if not isinstance(res, dict):
+                return _err("Список сеансов не подтверждён", 503)
+            if res.get("ok") is not True:
                 return _err(res.get("error") or "Не удалось получить список сеансов", 400)
+            rows, own_created = res.get("sessions"), res.get("own_created")
+            if not isinstance(rows, list) or type(own_created) is not int or own_created <= 0:
+                return _err("Список сеансов не подтверждён", 503)
             trusted = {int(h) for h in (acc.get("trusted_session_hashes") or ()) if h is not None}
-            own_created = int(res.get("own_created") or 0)
             old_enough = _sw.session_old_enough(own_created)
-            out = []
-            for s in res.get("sessions") or []:
-                h = int(s.get("hash") or 0)
+            out, seen = [], set()
+            for s in rows:
+                h = s.get("hash") if isinstance(s, dict) else None
+                if (type(h) is not int or not -(1 << 63) <= h < (1 << 63) or not h
+                        or h in seen or type(s.get("official")) is not bool):
+                    return _err("Список сеансов не подтверждён", 503)
+                seen.add(h)
                 # Отпечаток сеанса — int64, а JSON-число в браузере — double:
                 # всё, что больше 2^53, приходит в экран округлённым. Экран
                 # отправлял назад ДРУГОЙ отпечаток, «это я» ложилось на сеанс,
@@ -1592,7 +1623,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except asyncio.TimeoutError:
             return _err("Аккаунт не ответил за 30с — проверьте прокси/сессию", 400)
         except Exception:
-            log.exception("account_sessions uid=%d acc=%d", uid, acc_id)
+            log.warning("account_sessions: unavailable")
             return _err("Ошибка получения сеансов", 400)
 
     async def account_session_close(request: web.Request) -> web.Response:

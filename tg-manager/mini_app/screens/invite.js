@@ -280,7 +280,7 @@ async function openMassInvite() {
   const accsWrapEl = document.getElementById('massInviteAccsWrap');
   if (accsWrapEl) accsWrapEl.innerHTML =
     '<div style="font-size:var(--fs-sm);color:var(--hint)" id="massInviteAccsLoad">Загрузка аккаунтов…</div>';
-  accPickerSearchBox('massInviteAccsWrap', _invLoadAccs);
+  accPickerScoped('massInviteAccsWrap', _invLoadAccs);
   // Аккаунты и история по-прежнему грузятся параллельно: загрузку аккаунтов
   // запускаем, но не ждём — свои ошибки она разбирает сама.
   _invLoadAccs('');
@@ -630,6 +630,13 @@ async function loadInviteAudienceSize() {
       if (b.opted_out) drop.push(`в реестре «не приглашать»: ${num(b.opted_out)}`);
       if (b.repeats) drop.push(`повторы в списке: ${num(b.repeats)}`);
       if (drop.length) html += ` · пойдёт в прогон: <b>${num(fresh)}</b><div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Отсеются — ${drop.join(', ')}</div>`;
+      // Просил не писать, но в реестре его нет: реестр наполняет тап оператора,
+      // а просьба осталась словами в переписке. Инвайт — самая баноопасная
+      // операция, и приглашение такому человеку кончается жалобой. Запрета
+      // нет: решает владелец, но знать он должен ДО запуска.
+      if (b.asked_stop_note) {
+        html += `<div style="color:var(--orange);margin-top:4px">⚠️ ${esc(b.asked_stop_note)}</div>`;
+      }
       if (!fresh) {
         html += `<div style="color:var(--orange);margin-top:4px">⚠️ Новых для этого канала нет — все уже приглашались или стоят в реестре «не приглашать». Соберите свежую аудиторию.</div>`;
       }
@@ -797,7 +804,12 @@ async function submitMassInvite() {
     }
   }
   const checked = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')].map(c=>parseInt(c.value));
-  if (checked.length) body.account_ids = checked;
+  // Над списком можно выбрать всю экосистему: тогда сервер берёт все её живые
+  // аккаунты (account_select), а отметки ниже не учитываются.
+  const E = accPickerEco('massInviteAccsWrap'), _ecoN = E.eco ? E.n : -1;
+  if (E.err) { errEl.textContent = E.err; return; }
+  if (_ecoN > 0) Object.assign(body, accPickerPayload('massInviteAccsWrap', checked));
+  else if (checked.length) body.account_ids = checked;
   body.pace = document.getElementById('massInvitePace').value;
   const _b = document.getElementById('massInviteBatch').value.trim();
   const _m = document.getElementById('massInviteMax').value.trim();
@@ -866,9 +878,10 @@ async function submitMassInvite() {
   // Без отметок инвайтит ВЕСЬ подходящий флот — его размер знает сервер
   // (INV_ACC_TOTAL), а не чекбоксы на экране: их не больше одной страницы.
   const _allBoxes = document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]');
-  const _accN = checked.length || INV_ACC_TOTAL || _allBoxes.length;
+  const _accN = _ecoN > 0 ? _ecoN : (checked.length || INV_ACC_TOTAL || _allBoxes.length);
   const _accLine = _accN
-    ? '\nАккаунтов-инвайтеров: '+_accN+(checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
+    ? '\nАккаунтов-инвайтеров: '+_accN+(_ecoN > 0 ? ' (все живые аккаунты экосистемы)'
+        : checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
     : '';
   if (!(await askConfirm('Запустить массовый инвайт в «'+group+'»?\nТемп: '+_paceLbl+'.'+_tgtLine+_accLine+_warn+_opWarn+invPrelaunchConfirmLine()+'\n\nСовет: начните с малого лимита на аккаунт, проверьте результат в истории, затем масштабируйте.'))) return;
   const btn = document.getElementById('massInviteBtn');
@@ -996,6 +1009,21 @@ let INV_OPTOUT = [], INV_OPTOUT_TOTAL = 0;
 // Отдельной функцией, а не setTimeout прямо в onclick: сторож
 // tests/test_no_dead_onclick_handlers требует именованную открывашку, и он
 // прав — по имени видно, что делает кнопка.
+// Дверь в реестр ОТТУДА, где отказ и ставят. Реестр живёт раскрывашкой на
+// экране массового инвайта, и это было его единственное место: экран лидов
+// обещал «снять отметку можно в разделе отказов», а раздела, который можно
+// открыть, не было вовсе — оператор искал его глазами по восьмидесяти
+// разделам. Отказ же ставят из переписки, из доски и из лидов.
+async function openOptOutRegistry() {
+  await openMassInvite();
+  const box = document.getElementById('invOptoutList');
+  const det = box && box.closest('details');
+  if (!det) { toast('⚠️ Реестр отказов не найден на экране инвайта'); return; }
+  det.open = true;
+  loadInviteOptout();
+  det.scrollIntoView({block: 'center'});
+}
+
 function invOptoutOpen() {
   setTimeout(loadInviteOptout, 0);
 }
@@ -1016,7 +1044,9 @@ async function loadInviteOptout(more) {
   txt('invOptoutCnt', INV_OPTOUT_TOTAL ? num(INV_OPTOUT_TOTAL) + ' '
       + plural(INV_OPTOUT_TOTAL, 'цель', 'цели', 'целей') : 'пуст');
   if (!INV_OPTOUT.length) {
-    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — никого не исключаем.</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — '
+      + 'никого не исключаем.</div><div id="invOptoutCand"></div>';
+    loadOptoutCandidates();
     return;
   }
   box.innerHTML = '<div class="lst">' + INV_OPTOUT.map(r =>
@@ -1026,7 +1056,73 @@ async function loadInviteOptout(more) {
     + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
     + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);padding:6px 10px" '
     + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\', this)">✖️ Убрать</button></div>').join('')
-    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
+    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)')
+    + '<div id="invOptoutCand"></div>';
+  loadOptoutCandidates();
+}
+
+// Просьбу «больше не пишите» продукт уже замечает в переписке и считает перед
+// запуском, но внести человека в реестр можно было, только открыв его
+// разговор. Здесь они списком, рядом с самим реестром: тап — и он в реестре.
+// Пустой список не молчит: говорит, сколько разговоров осмотрено.
+async function loadOptoutCandidates() {
+  const box = document.getElementById('invOptoutCand');
+  if (!box) return;
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">'
+    + 'Смотрю, кто просил не писать…</div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/invite/optout/candidates');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Не посмотрели, кто просил не писать'),
+                            'loadOptoutCandidates()');
+    return;
+  }
+  const items = listOf(d, 'items');
+  const scanned = Number(d.scanned || 0);
+  if (!items.length) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">'
+      + 'Среди последних ' + num(scanned) + ' '
+      + plural(scanned, 'разговора', 'разговоров', 'разговоров')
+      + ' просьб «больше не пишите» не нашлось.</div>';
+    return;
+  }
+  box.innerHTML = '<div class="sec" style="margin-top:10px">Похоже, просили не писать</div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 4px 6px">Осмотрены '
+    + 'последние ' + num(scanned) + ' разговоров, по последней реплике. В реестре их '
+    + 'нет — значит, рассылки и приглашения к ним пойдут.</div>'
+    + '<div class="lst">' + items.map(function (r, i) {
+      // Номера может не быть вовсе (разговор без него приходит из старых
+      // записей): «ID undefined» человек читает как поломку, а не как
+      // безымянного собеседника.
+      const pid = Number(r.peer_user_id || 0);
+      const nm = r.name || (r.username ? '@' + r.username
+                : (pid ? 'ID ' + pid : 'Без имени'));
+      return '<div class="row" id="invCand' + i + '"><div class="row-body">'
+        + '<div class="row-name">' + esc(nm) + '</div>'
+        + '<div class="row-val wrap" style="color:var(--hint)">«'
+        + esc(String(r.last_text || '')) + '»</div></div>'
+        + '<button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);'
+        + 'padding:6px 10px" onclick="optoutCandidate(' + Number(r.peer_user_id)
+        + ',' + i + ')">🚫 В реестр</button></div>';
+    }).join('') + '</div>';
+}
+
+async function optoutCandidate(pid, i) {
+  const row = document.getElementById('invCand' + i);
+  const btn = row && row.querySelector('button');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+  try {
+    // Та же дверь, что у ручного ввода: отдельной её заводить незачем.
+    await api('/api/miniapp/invite/optout/add', {method: 'POST',
+      body: JSON.stringify({targets: String(Number(pid)),
+                            reason: 'просил не писать в переписке'})});
+    toast('🚫 Внесён в реестр — рассылки и приглашения его обойдут');
+    loadInviteOptout();
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🚫 В реестр'; }
+    toast('⚠️ ' + errRu(e, 'Не удалось внести в реестр'));
+  }
 }
 
 async function addInviteOptout() {
@@ -1114,7 +1210,7 @@ async function invConsent(act) {
     const sel = $('invConsentBot');
     if (sel && !sel.options.length) {
       try {
-        const b = await api('/api/miniapp/bots');
+        const b = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
         sel.innerHTML = listOf(b, 'bots').map(x => '<option value="' + x.bot_id + '">@' + esc(x.username || x.bot_id) + '</option>').join('');
       } catch (e) { /* без списка ботов сводка всё равно полезна */ }
     }

@@ -7,7 +7,9 @@
 в личку: главное одной строкой, ключевые числа с изменением к прошлому отчёту,
 заказы и выручка бота-продавца, три самых важных действия.
 
-КОГДА. Окно — понедельник 06:00–12:00 UTC (09:00–15:00 МСК): сердцебиение
+КОГДА. Окно — понедельник 09:00–12:00 ПО ЧАСАМ ВЛАДЕЛЬЦА (пояс берётся той же
+дверью, что везде, — services/owner_time.py; без пояса остаётся UTC, как
+раньше). Ключ повтора — по местной дате и местной неделе: сердцебиение
 организма идёт раз в 15 минут, окно с запасом переживает рестарт. Повтор держит
 `db.notify_dedup_ok` с ключом недели — переживает рестарт и не шлёт второй
 отчёт за ту же неделю.
@@ -35,7 +37,12 @@ log = logging.getLogger(__name__)
 
 REPORT_ID = "weekly_report"
 _STATE_KEY = "digest_metrics_weekly"
-_WINDOW_HOURS = (6, 12)
+# Окно 09:00–12:00 ПО ЧАСАМ ВЛАДЕЛЬЦА. Раньше это было 06:00–12:00 UTC, то
+# есть «утро» по Москве (09:00–15:00 МСК) и обед или вечер у всех остальных.
+# Девять утра — то же начало, что у утреннего плана продавца
+# (services/crm_morning_plan.py): два утренних сообщения не должны приходить в
+# разное утро.
+_WINDOW_HOURS = (9, 12)
 _DEDUP_S = 6 * 86400
 
 DAILY_ID = "daily_report"          # ключ включателя в organism_state
@@ -76,24 +83,60 @@ _SCENARIOS_SQL = """
 _CUR_SIGN = {"USD": "$", "RUB": "₽", "EUR": "€", "UAH": "₴", "KZT": "₸"}
 
 
-def in_window(now: datetime) -> bool:
-    """Понедельник, утро по UTC. ЧИСТАЯ."""
-    return now.weekday() == 0 and _WINDOW_HOURS[0] <= now.hour < _WINDOW_HOURS[1]
+def local_now(now: datetime, zone=None) -> datetime:
+    """Время владельца. Без пояса — как раньше, по UTC. ЧИСТАЯ.
+
+    Окно отчёта считалось по UTC, то есть «утро понедельника» было утром в
+    Лондоне: владельцу в Киеве отчёт приходил к обеду, а в Алматы — вечером.
+    Остальной продукт давно живёт по часам владельца (services/owner_time.py).
+    """
+    if zone is None:
+        return now
+    try:
+        return now.astimezone(zone)
+    except Exception:
+        log.warning("weekly_report: пояс владельца не применён", exc_info=True)
+        return now
 
 
-def in_daily_window(now: datetime) -> bool:
+def in_window(now: datetime, zone=None) -> bool:
+    """Понедельник, утро по часам владельца. ЧИСТАЯ."""
+    local = local_now(now, zone)
+    return local.weekday() == 0 and _WINDOW_HOURS[0] <= local.hour < _WINDOW_HOURS[1]
+
+
+def in_daily_window(now: datetime, zone=None) -> bool:
     """Утро любого дня, кроме понедельника (тогда приходит недельный). ЧИСТАЯ."""
-    return now.weekday() != 0 and _WINDOW_HOURS[0] <= now.hour < _WINDOW_HOURS[1]
+    local = local_now(now, zone)
+    return local.weekday() != 0 and _WINDOW_HOURS[0] <= local.hour < _WINDOW_HOURS[1]
 
 
 def window_end_hour() -> int:
     return _WINDOW_HOURS[1]
 
 
-async def morning_report_on(pool, owner_id: int, now: datetime) -> bool:
+async def owner_zone(pool, owner_id: int):
+    """Пояс владельца или None, если его не прочитать. Сбой — не повод молчать."""
+    try:
+        from services import owner_time
+        return await owner_time.owner_zone(pool, owner_id)
+    except Exception:
+        log.warning("weekly_report: пояс владельца не прочитан owner=%s", owner_id,
+                    exc_info=True)
+        return None
+
+
+async def morning_report_pending(pool, owner_id: int, now: datetime) -> bool:
+    """Утренний отчёт сегодня ещё впереди — по часам ВЛАДЕЛЬЦА."""
+    zone = await owner_zone(pool, owner_id)
+    return (local_now(now, zone).hour < window_end_hour()
+            and await morning_report_on(pool, owner_id, now, zone=zone))
+
+
+async def morning_report_on(pool, owner_id: int, now: datetime, zone=None) -> bool:
     """Придёт ли сегодня утренний отчёт: в понедельник — недельный (если не
     отключён), в остальные дни — за день (если включён)."""
-    if now.weekday() == 0:
+    if local_now(now, zone).weekday() == 0:
         from services.organism import spine
         dismissed = await spine.state_get(pool, owner_id, "dismissed", []) or []
         return REPORT_ID not in dismissed
@@ -121,12 +164,14 @@ async def _mark_held(pool, owner_id: int, max_id, now: datetime) -> None:
         log.warning("weekly_report: сводка не отмечена owner=%s", owner_id, exc_info=True)
 
 
-def day_key(now: datetime) -> str:
-    return f"{DAILY_ID}:{now.date().isoformat()}"
+def day_key(now: datetime, zone=None) -> str:
+    # Ключ повтора — по МЕСТНОЙ дате: по UTC «сегодня» владельца в Алматы
+    # кончается в шесть вечера, и вторая сводка ушла бы в тот же его день.
+    return f"{DAILY_ID}:{local_now(now, zone).date().isoformat()}"
 
 
-def week_key(now: datetime) -> str:
-    iso = now.isocalendar()
+def week_key(now: datetime, zone=None) -> str:
+    iso = local_now(now, zone).isocalendar()
     return f"{REPORT_ID}:{iso[0]}-W{iso[1]:02d}"
 
 
@@ -150,8 +195,24 @@ def _delta(trend: dict | None) -> str:
     return f" {mark} {'+' if d > 0 else '−'}{abs(d)}"
 
 
+def speed_block(speed: dict | None) -> list[str]:
+    """Блок «скорость первого ответа» отчёта. ЧИСТАЯ.
+
+    Пустой список — считать не по чему (services/reply_speed.summarize вернул
+    None): отчёт промолчит, а не покажет «медиана 0 минут». Оговорку про то,
+    чего мы не видим (ответы аккаунтами флота уходят из самого Telegram),
+    несёт сам модуль: разойтись двум формулировкам нельзя.
+    """
+    if not speed:
+        return []
+    from services import reply_speed as _rs
+    return ["", "⏱ <b>Скорость первого ответа</b>",
+            escape(_rs.note(speed))]
+
+
 def format_report(digest: dict, sales: list[dict] | None = None,
-                  scenarios: list[dict] | None = None, *, daily: bool = False) -> str:
+                  scenarios: list[dict] | None = None, *, daily: bool = False,
+                  speed: dict | None = None) -> str:
     """Отчёт в HTML для Telegram. ЧИСТАЯ: на входе дайджест и строки продаж.
 
     daily=True — сводка за день: те же блоки, сравнение со вчера."""
@@ -171,6 +232,10 @@ def format_report(digest: dict, sales: list[dict] | None = None,
             lines.append(
                 f"Заказов: <b>{int(row.get('orders') or 0)}</b>, оплачено: "
                 f"<b>{int(row.get('paid') or 0)}</b>, выручка: <b>{money_text(rev, cur)}</b>{trend}")
+
+    # Насколько быстро отвечают людям — то, что решает сделку раньше любого
+    # сценария, поэтому блок стоит сразу за деньгами.
+    lines += speed_block(speed)
 
     if scenarios:
         tot = {k: sum(int(r.get(k) or 0) for r in scenarios)
@@ -258,7 +323,12 @@ async def set_daily(pool, owner_id: int, on: bool) -> None:
 
 
 async def build_daily(pool, owner_id: int) -> str:
-    """Текст сводки за день (для утренней рассылки и /summary)."""
+    """Текст сводки за день (для утренней рассылки и /summary).
+
+    Скорость первого ответа сюда НЕ идёт сознательно: окно у неё 14 дней
+    (services/reply_speed.WINDOW_DAYS), и в ежедневной сводке одна и та же
+    медиана повторялась бы каждое утро, приучая её пролистывать.
+    """
     from services.organism import digest
 
     report = await digest.build(pool, owner_id, state_key=_DAILY_STATE_KEY)
@@ -271,11 +341,12 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
     from database import db
 
     now = now or datetime.now(UTC)
-    if not in_daily_window(now):
+    zone = await owner_zone(pool, owner_id)
+    if not in_daily_window(now, zone):
         return False
     if not await daily_enabled(pool, owner_id):
         return False
-    key = day_key(now)
+    key = day_key(now, zone)
     if not await db.notify_dedup_ok(pool, owner_id, key, _DAILY_DEDUP_S):
         return False
     try:
@@ -283,7 +354,10 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
         from services import notify_topics  # тема «Статистика», если владелец включил темы
         await notify_topics.send(pool, bot, owner_id, "reports", text, parse_mode="HTML",
                                  reply_markup=_kb(True), disable_web_page_preview=True)
-    except Exception:
+    except Exception as exc:
+        if _unreachable(exc):
+            log.info("weekly_report: owner=%s недоступен боту, сводку за день не повторяем", owner_id)
+            return False
         log.warning("weekly_report: сводка за день не отправлена owner=%s", owner_id,
                     exc_info=True)
         try:
@@ -295,6 +369,19 @@ async def maybe_send_daily(pool, bot, owner_id: int, *, now: datetime | None = N
     return True
 
 
+def _unreachable(exc: BaseException) -> bool:
+    """Получатель недоступен боту насовсем: заблокировал, не запускал, удалился. ЧИСТАЯ.
+
+    Такой отказ повтор не исправит. Отметку недели снимали и при нём, и каждый
+    такт окна заново собирал отчёт и снова получал отказ: в прод 28.12.2026 —
+    38 попыток до 11 утра для владельцев, заблокировавших бота."""
+    if type(exc).__name__ == "TelegramForbiddenError":
+        return True
+    text = str(exc).lower()
+    return any(m in text for m in ("bot was blocked by the user", "user is deactivated",
+                                    "bot can't initiate conversation"))
+
+
 async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -> bool:
     """Отправить отчёт недели, если пора и ещё не отправлен. True — отправлен."""
     from database import db
@@ -302,7 +389,8 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
     from services.organism import digest, spine
 
     now = now or datetime.now(UTC)
-    if not in_window(now):
+    zone = await owner_zone(pool, owner_id)
+    if not in_window(now, zone):
         return False
     try:
         dismissed = await spine.state_get(pool, owner_id, "dismissed", []) or []
@@ -310,13 +398,19 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
         dismissed = []
     if REPORT_ID in dismissed:
         return False
-    key = week_key(now)
+    key = week_key(now, zone)
     if not await db.notify_dedup_ok(pool, owner_id, key, _DEDUP_S):
         return False
     try:
         report = await digest.build(pool, owner_id, state_key=_STATE_KEY)
+        speed = None
+        try:
+            from services import reply_speed as _rs
+            speed = await _rs.measure(pool, owner_id)
+        except Exception:
+            log.debug("weekly_report: скорость ответа недоступна", exc_info=True)
         text = format_report(report, await sales_week(pool, owner_id),
-                             await scenarios_week(pool, owner_id))
+                             await scenarios_week(pool, owner_id), speed=speed)
         from services import sales_director  # цифры продавца и шаги роста, без ИИ
         text += await sales_director.section(pool, owner_id)
         text, held_id = await _with_held(pool, owner_id, text, now)
@@ -324,7 +418,11 @@ async def maybe_send(pool, bot, owner_id: int, *, now: datetime | None = None) -
         await notify_topics.send(pool, bot, owner_id, "reports", text, parse_mode="HTML",
                                  reply_markup=_kb(await daily_enabled(pool, owner_id)),
                                  disable_web_page_preview=True)
-    except Exception:
+    except Exception as exc:
+        if _unreachable(exc):
+            # Отметка недели остаётся: до следующей недели повторять незачем.
+            log.info("weekly_report: owner=%s недоступен боту, отчёт недели не повторяем", owner_id)
+            return False
         log.warning("weekly_report: не отправлен owner=%s", owner_id, exc_info=True)
         # Отметку недели снимаем: следующий такт в том же окне попробует снова.
         try:

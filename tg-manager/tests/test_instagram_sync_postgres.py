@@ -483,9 +483,10 @@ async def test_real_bus_two_http_requests_durable_alias_and_single_connection_po
 async def test_global_deadline_retains_pending_and_next_operation_continues(pool, monkeypatch):
     aid = await account(pool)
     original_limits = sync.sync_limits
-    monkeypatch.setattr(sync, 'sync_limits', lambda: {'conversations': 5, 'messages': 20, 'seconds': 0.05})
+    # Срок должен истечь именно на сообщении: 50 мс загруженная машина тратит ещё до списка диалогов.
+    monkeypatch.setattr(sync, 'sync_limits', lambda: {'conversations': 5, 'messages': 20, 'seconds': 1.0})
     async def stall(item):
-        await asyncio.sleep(1)
+        await asyncio.sleep(30)
     graph(monkeypatch, detail_hook=stall)
     result = await execute(pool, aid, await operation(pool, aid))
     assert result['imported'] == 0

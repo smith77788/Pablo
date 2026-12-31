@@ -1,4 +1,5 @@
 'use strict';
+const _spinnerHtml = '<div class="spin-wrap"><div class="spin"></div></div>';
 /* Оболочка приложения: помощники ошибок и API, поиск по функциям, боковое меню, модули из нескольких экранов, главная, обслуживание флота, подсказки «что дальше», черновики форм, список ботов и автоответы.
 
    Вынесено из главного <script> index.html (разбор монолита). Классический
@@ -88,8 +89,10 @@ function filterMore(q) {
   // не читал — модуль был недостижим по смысловому запросу.
   more.querySelectorAll('.mgmt-tile').forEach(tile => {
     const lbl = (tile.querySelector('.mgmt-tile-lbl')?.textContent || '').trim();
+    // + слова, которыми люди уже находили эту плитку (screens/discovery_words.js).
+    const learned = typeof discoveryWordsFor === 'function' ? discoveryWordsFor(tile) : '';
     const hay = (lbl + ' ' + (MODULE_DESCS[lbl] || '') + ' '
-                 + (MODULE_KEYWORDS[lbl] || '')).toLowerCase();
+                 + (MODULE_KEYWORDS[lbl] || '') + ' ' + learned).toLowerCase();
     const match = !query || hay.includes(query);
     tile.style.display = match ? '' : 'none';
     if (match) anyVisible = true;
@@ -107,6 +110,10 @@ function filterMore(q) {
   });
   const nr = document.getElementById('moreNoResult');
   if (nr) nr.style.display = (query && !anyVisible) ? 'block' : 'none';
+  if (query && typeof discoveryEnsureWords === 'function') {
+    discoveryEnsureWords();
+    discoveryNoteSearch(query, anyVisible);
+  }
 }
 
 // ── Боковая навигация (drawer) ──────────────────────────────────
@@ -317,10 +324,25 @@ function syncSelBarGap(wrapId) {
   // Лишний отступ у непрокручиваемого контейнера ничего не портит: он просто
   // кончается ниже последней строки.
   const boxes = [scrolled, holder].filter((el, i, a) => el && a.indexOf(el) === i);
-  // Свой запас сначала снимаем: иначе базовый отступ прочитается вместе с ним
-  // и сложится сам с собой на каждом переключении.
-  for (const b of boxes) b.style.paddingBottom = '';
-  if (!open) return;
+  // Базовый отступ ящика запоминаем ОДИН раз, пока запаса ещё нет. Раньше
+  // на каждом расчёте запас снимался (`paddingBottom = ''`), чтобы прочитать
+  // базу заново, — и это само по себе ломало прокрутку: без запаса ящик
+  // становится короче, браузер прижимает scrollTop к новому пределу, а когда
+  // запас возвращается, прокрутка остаётся прижатой. Наблюдатель за размером
+  // полосы срабатывает и после того, как список докручен до упора, поэтому
+  // содержимое съезжало обратно под полосу — обход в режиме сбоя видел под
+  // ней пустое состояние пула прокси и кнопку «➕ Добавить» даже с запасом в
+  // 190 точек (26.12.2026).
+  for (const b of boxes) {
+    if (b._selGapBase === undefined) {
+      b.style.paddingBottom = '';
+      b._selGapBase = getComputedStyle(b).paddingBottom || '0px';
+    }
+  }
+  if (!open) {
+    for (const b of boxes) b.style.paddingBottom = '';
+    return;
+  }
   // Запас — это НЕ высота полосы. Полоса прибита на `bottom:60px`, то есть
   // между ней и низом ящика есть ещё зазор, и его тоже надо отыграть: иначе
   // при докрученной до упора прокрутке последняя строка встаёт ровно под
@@ -351,8 +373,11 @@ function syncSelBarGap(wrapId) {
     const rect = b.getBoundingClientRect();
     const bottom = Math.min(rect.bottom, window.innerHeight);
     const h = Math.max(0, Math.round(bottom - barTop)) + twelve;
-    const base = getComputedStyle(b).paddingBottom || '0px';
-    b.style.paddingBottom = `calc(${base} + ${h}px)`;
+    const want = `calc(${b._selGapBase} + ${h}px)`;
+    // Пишем, только если значение ДРУГОЕ: запись той же строки всё равно
+    // пересчитывает раскладку, наблюдатель срабатывает снова, и расчёт
+    // гоняет сам себя, сбивая прокрутку на каждом круге.
+    if (b.style.paddingBottom !== want) b.style.paddingBottom = want;
   }
 }
 
@@ -438,14 +463,20 @@ function openBotNet(tab) { modTab('botnet', tab || 'bots'); }
 // ── Обслуживание флота «всё разом» ──────────────────────────────
 // Единый проход по ботам+аккаунтам+каналам параллельно (ручка fleet/sweep).
 // «Мёртвое» = бот с отозванным токеном + аккаунт с терминальным статусом;
-// «не ответившие» не удаляются. Каналам живой проверки пока нет — только счёт.
+// «не ответившие» не удаляются. Каналам живой проверки пока нет — счёт и
+// отметки блокировок Telegram, которые ставит сторож ограничений.
 function _fleetSweepHtml(d, cleaned) {
   const b = d.bots||{}, a = d.accounts||{}, c = d.channels||{};
   const del = (x) => (cleaned && x.deleted!=null) ? ` · 🗑 удалено ${x.deleted}` : '';
   return [
     `🤖 Боты: всего ${b.total||0} · 🔴 мёртвых ${b.dead||0} · ⚪ не ответили ${b.unknown||0}${del(b)}${b.changed_since_check ? ` · изменились за время проверки: ${b.changed_since_check}` : ''}`,
     `📱 Аккаунты: 🔴 мёртвых ${a.dead||0}${del(a)}`,
-    `📡 Каналы: ${c.total||0} · проверка доступности скоро`,
+    // Заблокированные Telegram каналы проход УЖЕ знает (их метит сторож
+    // ограничений), и молчать о них рядом со словом «скоро» было неправдой:
+    // такой канал не участвует ни в автопостинге, ни в рассылках. Очистка их
+    // не трогает — отметка снимается сама, если Telegram снимет блокировку.
+    // null — это «не знаю» (нет колонки), а не «ноль».
+    `📡 Каналы: ${c.total||0}${c.blocked ? ` · ⛔️ заблокировано Telegram ${c.blocked} — не в работе, очистка их не трогает` : (c.blocked === 0 ? ' · ⛔️ заблокированных нет' : '')} · живой проверки доступности пока нет`,
   ].map(r=>`<div>${r}</div>`).join('');
 }
 
@@ -500,7 +531,7 @@ function onboardStep(kind, param) {
 }
 
 async function onboardFirstAction() {
-  const fname = await askChoice('С чего начать?', _ONBOARD_FIRST);
+  const fname = await askChoice('С чего начать?', _onboardFirstList());
   if (!fname) return;
   const f = window[fname];
   if (typeof f !== 'function') { toast('⚠️ Раздел не открывается — сообщите нам'); return; }
@@ -558,7 +589,7 @@ function pulseActionLabel(a) {
 async function openDigest() {
   push('s-digest');
   const el = document.getElementById('digestBody');
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   loadDigestWeek();
   try {
     const d = await api('/api/miniapp/organism/digest');
@@ -568,7 +599,7 @@ async function openDigest() {
     if (!d.has_prev) h += `<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:8px;opacity:.7">Тренды появятся со следующего отчёта.</div>`;
     h += '</div>';
     (d.sections||[]).forEach(sec=>{
-      const stats = (sec.stats||[]).map(_digStat).join('');
+      const stats = (sec.stats||[]).map((...a) => _digStat(...a)).join('');
       // Последний сбой приходит структурой: тип операции переводим здесь —
       // раньше в отчёт уходило сырое «mass_invite».
       const f = sec.fail;
@@ -820,7 +851,7 @@ function cwOpenDetail(id){ CW_DETAIL_ID=id; push('s-cwdetail'); cwDetailLoad(); 
 
 async function cwDetailLoad(more){
   const el=document.getElementById('cwDetailBody'); if(!el||!CW_DETAIL_ID) return;
-  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>'; }
+  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML=_spinnerHtml; }
   try{
     const _off = more ? CW_LOG.length : 0;
     const r=await api(`/api/miniapp/chatwarmup/session/${CW_DETAIL_ID}?limit=60&offset=${_off}`);
@@ -853,7 +884,7 @@ async function cwDetailLoad(more){
       html+='<div class="sec">Почему молчит сейчас</div>';
       html+='<div style="font-size:var(--fs-sm);line-height:1.6;padding:10px 12px;margin-bottom:10px;border-radius:var(--radius);background:rgba(var(--fg-rgb),.06)">';
       (dg.global||[]).forEach(g=>{ html+=`⚠️ ${esc(g)}<br>`; });
-      html+=`Готовы к ходу: <b>${dg.ready||0}</b> из ${(dg.accounts||[]).length}`;
+      if(dg.accounts?.length&&Number.isInteger(dg.ready)) html+=`Аккаунты без явных помех: <b>${dg.ready}</b> из ${dg.accounts.length}`;
       if(notReady.length) html+='<br>'+notReady.slice(0,12).map(a=>`• ${esc(a.label)} — ${esc(a.reason)}`).join('<br>');
       html+='</div>';
     }
@@ -906,7 +937,7 @@ async function fleetDoctorLoad(){
   const request = el.fleetDoctorRequest = {};
   const current = () => el.fleetDoctorRequest === request &&
     document.getElementById('s-fleetdoctor')?.classList.contains('show');
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML=_spinnerHtml;
   try{
     const d=await api('/api/miniapp/fleet/diagnose');
     if(!current()) return;
@@ -998,7 +1029,7 @@ async function fdBlocked(step){
   const current=()=>el.isConnected && el.fdbRequest===request &&
     STACK_REV===visit && STACK.at(-1)==='s-fdblocked' && scope===_editorAuth();
   txt('fdb-title', FD_STEP_TITLE[step]||'');
-  txt('fdbBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fdbBody',_spinnerHtml);
   try{
     const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step),
       {editorScope:scope,editorActive:current});
@@ -1242,7 +1273,9 @@ async function submitQuickChannel() {
   if(!link){ errEl.textContent='Введите ссылку на канал'; return; }
   if(!link.startsWith('http') && !link.startsWith('@')){ errEl.textContent='Формат: https://t.me/channel или @username'; return; }
   try {
-    const r=await api('/api/miniapp/channel/add',{method:'POST',body:JSON.stringify({channel_identifier:link})});
+    const r=await launchWithPreview('/api/miniapp/channel/add',{method:'POST',body:JSON.stringify({channel_identifier:link})},
+      'Взять канал '+link+' под управление? Аккаунт флота вступит в него.');
+    if(!r) return;
     toast(`⏳ Поставлено в очередь (#${r.op_id}) — вступаем в ${link}…`);
     document.getElementById('quickChLink').value='';
     if(r.op_id) pollOpResult(r.op_id, 'Вступление в канал');
@@ -1253,7 +1286,7 @@ async function submitQuickChannel() {
 async function openArScreen() {
   if (!CUR_BOT) return;
   txt('ar-name', 'Авто-ответы · '+esc(CUR_BOT.name));
-  txt('arList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('arList', _spinnerHtml);
   push('s-autoreplies');
   loadAiStatus();
   await loadArList();

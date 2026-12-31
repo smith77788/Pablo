@@ -71,7 +71,7 @@ async function openCloneAdapt(keep, stay) {
       if (!byKey[key]) { byKey[key] = {key, op_id: r.op_id, rows: []}; groups.push(byKey[key]); }
       byKey[key].rows.push(r);
     });
-    txt('caHistory', groups.map(claGroupHtml).join('') + moreBtn(rows.length, total, 'openCloneAdaptMore()'));
+    txt('caHistory', groups.map((...a) => claGroupHtml(...a)).join('') + moreBtn(rows.length, total, 'openCloneAdaptMore()'));
   } catch (e) { txt('caHistory', errHtml(errRu(e), 'openCloneAdapt()')); }
 }
 
@@ -101,7 +101,7 @@ function claGroupHtml(g) {
     <div class="row-name">${esc(src)} → ${num(g.rows.length)} ${plural(g.rows.length, 'бот', 'бота', 'ботов')}</div>
     <div class="row-val" style="color:var(--hint)">${ago(first.created_at)} · ${esc(first.fields_label || '—')}${adapt.length ? ' · ' + adapt.join(' · ') : ''}</div>
     <div class="row-val">${parts.join(' · ')}</div>
-    <div class="lst" style="margin-top:6px">${g.rows.map(claRowHtml).join('')}</div>
+    <div class="lst" style="margin-top:6px">${g.rows.map((...a) => claRowHtml(...a)).join('')}</div>
     ${btns.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${btns.join('')}</div>` : ''}
   </div>`;
 }
@@ -170,7 +170,7 @@ async function openCloneModal(prefill) {
     // Берём список ЦЕЛИКОМ (потолок ручки 5000): выбор целей и поиск по ним
     // идут по загруженному, а ручка отдаёт по 500 — бот за потолком страницы
     // не был бы целью вовсе, и «Никого не нашлось» было бы неправдой.
-    const d = await api('/api/miniapp/bots?limit=5000');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     CLA.bots = (d.bots || d || []).filter(b => b.bot_id);
     if (CLA.bots.length < 2) {
       srcEl.innerHTML = '<option value="">Нужно минимум два бота</option>';

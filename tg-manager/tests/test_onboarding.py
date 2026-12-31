@@ -218,9 +218,15 @@ def test_unknown_goal_falls_back_to_original_path():
 def test_seller_path_has_no_accounts_or_proxy():
     d = onboarding.build_checklist(accounts=0, plan_paid=False, goal="sell_bot")
     assert d["needs_goal"] is False and d["goal"] == "sell_bot"
+    # Свой бот больше не первый шаг: магазин открывается без него и без подписки.
+    assert _ids(d) == ["shop", "first_result"]
+    assert d["next_step"] == "shop" and d["activated"] is False
+    assert d["steps"][0]["action"] == {"kind": "open_shop"}
+    d = onboarding.build_checklist(accounts=0, goal="sell_bot", shops=1, sales_orders=1)
+    assert d["activated"] is True and "заказ" in d["first_result"]["title"]
+    # У кого бот уже есть, идёт прежним путём.
+    d = onboarding.build_checklist(accounts=0, plan_paid=False, goal="sell_bot", bots=1)
     assert _ids(d) == ["bot", "persona", "plan", "first_result"]
-    assert d["next_step"] == "bot" and d["activated"] is False
-    assert d["steps"][0]["action"] == {"kind": "add_bot"}
 
 
 def test_seller_path_progress_and_result():

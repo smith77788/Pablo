@@ -1387,6 +1387,8 @@ _CHAN_EXEC_OPS = {
     "chan_about": "📄 Описание",
     "chan_title": "📛 Название",
     "chan_avatar": "🖼 Аватар",
+    "chan_welcome": "👋 Приветствие",
+    "chan_welcome_off": "👋 Приветствие выключено",
     "chan_delete": "💥 Удаление каналов в Telegram",
     "chan_clear": "🧹 Очистка постов",
     "chan_leave": "🚪 Выход из каналов",
@@ -1743,6 +1745,34 @@ async def _exec_bulk_chan_exec(
                             err_list.append(
                                 f"❌ {chan_title}: "
                                 f"{_html.escape(_w.redact_secrets(_perr)[:60])}")
+
+                elif op in ("chan_welcome", "chan_welcome_off"):
+                    # Родное приветствие Telegram (services/channel_welcome.py).
+                    # Спинтакс — свой вариант на канал, как у постов.
+                    from services import channel_welcome as _cw
+                    _kw = {"acc": acc, "access_hash": _pair_hash, "username": _pair_uname}
+                    if op == "chan_welcome":
+                        from services.dm_engine import expand_spintax as _spin
+                        _html_text, _werr = _cw.prepare(_spin(value))
+                        if not _werr:
+                            _werr = await _cw.set_welcome(
+                                acc["session_str"], ch_id, _html_text, **_kw)
+                    else:
+                        _werr = await _cw.clear_welcome(acc["session_str"], ch_id, **_kw)
+                    if _werr:
+                        err_list.append(f"❌ {chan_title}: {_html.escape(_w.redact_secrets(_werr)[:120])}")
+                    else:
+                        ok_list.append(f"✅ {chan_title}")
+                        try:
+                            await _cw.save_state(pool, owner_id, ch_id,
+                                                 value if op == "chan_welcome" else None)
+                        except Exception as e:
+                            _w.log_exc_swallow(_w.log, f"bulk_chan_exec: welcome state ch={ch_id}: {e}")
+                    if _werr == _cw.NEED_UPDATE:
+                        # Без новой схемы Telegram ни один канал не выйдет —
+                        # не гоняем аккаунты впустую по остальным.
+                        return {"status": "failed", "ok": prior_ok + len(ok_list),
+                                "fail": len(err_list), "summary": _werr}
 
                 elif op in ("chan_delete", "chan_clear", "chan_leave"):
                     ok, line = await _w._chan_destructive_step(
@@ -2128,20 +2158,29 @@ async def _exec_channel_import_all(
                 # иначе список «Мои каналы» распухает чужими подписками.
                 channels = [d for d in typed if d.get("is_admin") or d.get("is_creator")]
                 total_foreign += len(typed) - len(channels)
+                _imp = 0
                 if channels:
                     # add_managed_channels — НЕ upsert_managed_channels(): get_dialogs(limit=200)
                     # отдаёт максимум 200 ДИАЛОГОВ (не 200 каналов), поэтому channels — частичный
                     # срез при >200 диалогов у аккаунта. upsert_managed_channels() удалила бы
                     # ВСЕ ранее сохранённые каналы аккаунта перед вставкой этого среза.
                     imported = await add_managed_channels(pool, owner_id, acc["id"], channels)
+                    _imp = imported
                     total_imported += imported
                     total_disabled += len(channels) - imported
+                await _w._journal_account_outcome(
+                    pool, op_id, idx + 1, acc, ok=True,
+                    message=_w.import_outcome_message("каналов", _imp, len(channels),
+                                                      len(typed) - len(channels)))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 _w.log.warning("_exec_channel_import_all acc=%s: %s", acc.get("id"), exc)
                 acc_label = acc.get("first_name") or acc.get("phone") or str(acc["id"])
                 errors.append(f"• {acc_label}: {str(exc)[:60]}")
+                await _w._journal_account_outcome(
+                    pool, op_id, idx + 1, acc, ok=False,
+                    message=f"каналы не прочитаны: {str(exc)[:200] or type(exc).__name__}")
 
             await _w._safe_execute(
                     pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -2185,6 +2224,8 @@ async def _exec_channel_add(
     try:
         res = await account_manager.join_channel(acc["session_str"], link, _acc=acc)
         if "error" in res:
+            await _w._journal_error(pool, op_id, 1, link, str(res["error"]),
+                                    where="channel_add", acc_id=int(acc["id"]))
             return {"status": "failed", "summary": f"❌ {res['error']}"}
         title = res.get("title") or link
         # Явное подключение снимает отметку отключения в той же транзакции.
@@ -2197,6 +2238,8 @@ async def _exec_channel_add(
                 "type": res.get("type") or "channel", "members": res.get("members") or 0,
             }], reconnect=True,
         )
+        await _w._journal_done(pool, op_id, 1, link, f"добавлен в управление: {title}",
+                               acc_id=int(acc["id"]))
         return {
             "status": "done",
             "channel_id": res["channel_id"],
