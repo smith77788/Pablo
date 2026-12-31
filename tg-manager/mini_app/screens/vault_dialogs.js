@@ -656,3 +656,41 @@ async function sendVaultReply() {
     }
   }
 }
+
+function fmtBytes(n) {
+  n = Number(n)||0;
+  if (n < 1024) return n + ' Б';
+  if (n < 1024*1024) return Math.round(n/1024) + ' КБ';
+  return (n/1024/1024).toFixed(1).replace('.',',') + ' МБ';
+}
+
+// Файл тянем авторизованным запросом и показываем прямо в приложении: прямая
+// ссылка Telegram содержит токен бота, а наш эндпоинт требует Bearer — простой
+// ссылкой его не открыть. Картинки/видео/голосовые смотрим на месте, остальное
+// отдаём файлом.
+// Строка вложения вынесена из vaultBubble: та должна оставаться компактной,
+// иначе теряется из виду экранирование текста сообщения. Вложение теперь
+// кликабельно — раньше была только подпись «📷 Фото», а файла не отдавал ни
+// один экран, и для удалённых собеседником сообщений хранилище было пустым.
+function vaultMediaLine(m) {
+  if (!m.media_label) return '';
+  const size = m.media_size ? ' · ' + fmtBytes(m.media_size) : '';
+  const label = esc(m.media_label) + (m.media_name ? ' · ' + esc(m.media_name) : '') + size;
+  return m.has_media
+    ? `<div class="tap link-tap" onclick="openVaultMedia(${m.msg_id})" style="opacity:.95;font-size:var(--fs-sm);margin-bottom:2px;text-decoration:underline">${label} ↗</div>`
+    : `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${label}</div>`;
+}
+
+function vaultBubble(m) {
+  const out = m.direction === 'out';
+  const media = vaultMediaLine(m);
+  const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word${m.deleted?';text-decoration:line-through;opacity:.6':''}">${esc(m.text)}</div>` : '';
+  const time = m.date ? dt(m.date, {hour:'2-digit', minute:'2-digit'}) : '';
+  const marks = [m.edited?'✏️ изменено':'', m.deleted?'🗑 удалено':''].filter(Boolean).join(' · ');
+  const markHtml = marks ? `<div style="font-size:var(--fs-xs);color:${m.deleted?'var(--red)':'var(--hint)'};margin-top:2px">${marks}</div>` : '';
+  return `<div style="display:flex;${out?'justify-content:flex-end':''}">
+    <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
+      ${media}${text||(m.media_label?'':'<i style="opacity:.5">пустое</i>')}${markHtml}
+      <div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${m.edited?'изм. ':''}${time}${out?' ✓':''}</div>
+    </div></div>`;
+}
