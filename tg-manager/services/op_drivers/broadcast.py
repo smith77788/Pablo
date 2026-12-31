@@ -1349,6 +1349,49 @@ def group_announce_cap(raw) -> int:
     return min(n, _w.GROUP_ANNOUNCE_DAILY_CAP_MAX)
 
 
+def announce_plan(total: int, cap: int, sent_today: int,
+                  gap_s: tuple[float, float] | None = None) -> dict:
+    """Что на самом деле произойдёт с объявлением: сегодня, завтра, сколько ждать.
+
+    РАЗРЫВ, который это закрывает: исполнитель держит суточный потолок на
+    аккаунт и продолжает назавтра, а экран говорил «Объявление запущено ·
+    групп: 100» — то есть обещал сотню там, где сегодня уйдёт тридцать.
+    """
+    total = max(0, int(total or 0))
+    cap = max(1, int(cap or 1))
+    sent_today = max(0, int(sent_today or 0))
+    left_today = max(0, cap - sent_today)
+    today = min(total, left_today)
+    rest = total - today
+    # Дни считаем по полным суткам потолка: остаток идёт следующими сутками.
+    days = 1 + (rest + cap - 1) // cap if rest else (1 if today else 0)
+    lo, hi = gap_s or _w.GROUP_ANNOUNCE_GAP_S
+    mid = (float(lo) + float(hi)) / 2
+    minutes_today = int(round(today * mid / 60)) if today else 0
+    return {"total": total, "cap": cap, "sent_today": sent_today,
+            "today": today, "rest": rest, "days": days,
+            "minutes_today": minutes_today,
+            "gap_s": [int(lo), int(hi)]}
+
+
+def announce_plan_words(plan: dict) -> str:
+    """План объявления словами владельца — без обещаний, которых не будет."""
+    total = int(plan.get("total") or 0)
+    if not total:
+        return "групп нет — отправлять некуда"
+    today = int(plan.get("today") or 0)
+    if not today:
+        return (f"сегодня с этого аккаунта уже ушло {int(plan.get('sent_today') or 0)} "
+                f"объявлений — потолок суток исчерпан, отправка начнётся завтра")
+    bits = [f"сегодня уйдёт в {today} из {total}"]
+    if plan.get("rest"):
+        bits.append(f"остальные {int(plan['rest'])} — следующими сутками "
+                    f"(всего {int(plan.get('days') or 1)} дн.)")
+    bits.append(f"сегодняшняя часть займёт около {int(plan.get('minutes_today') or 0)} мин. "
+                f"(пауза {plan['gap_s'][0]}–{plan['gap_s'][1]} с между группами)")
+    return "; ".join(bits)
+
+
 async def _group_announces_today(pool, owner_id: int, acc_id: int) -> int:
     """Сколько объявлений этот аккаунт уже отправил в группы за сутки (по часам
     базы), всеми рассылками владельца. Бросает на сбое: без счёта потолок не

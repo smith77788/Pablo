@@ -777,6 +777,21 @@ async function submitBulkEdit() {
 }
 
 // Объявление во все группы аккаунта — операция group_announce, как в боте.
+// Потолок суток на аккаунт владелец задаёт сам (поле рядом с текстом); сервер
+// всё равно не пустит выше своего предела.
+// Потолок суток на аккаунт: спрашиваем ТОЛЬКО когда он решает дело — групп
+// больше, чем можно отправить сегодня. Поле в разметку не добавляем: страница
+// первого открытия может только сокращаться.
+async function _gaAskPerDay(plan) {
+  if (!plan || !plan.rest) return plan.cap || 0;
+  const v = await askPrompt('Групп в сутки с этого аккаунта (1–'
+    + (plan.cap_max || 80) + '). Больше — выше риск флуда и бана в группах.',
+    {value: String(plan.cap || 30)});
+  if (v === null) return null;
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, plan.cap_max || 80) : (plan.cap || 0);
+}
+
 async function submitGroupAnnounce() {
   const errEl = document.getElementById('gaErr');
   errEl.textContent = '';
@@ -792,14 +807,39 @@ async function submitGroupAnnounce() {
     return;
   }
   const gaWho = (gaT && gaT.sample.length) ? '\n\n' + _mpChList(gaT.sample, 5) : '';
+  // Исполнитель держит суточный потолок на аккаунт и продолжает назавтра:
+  // обещать все группы «сегодня» нельзя. Спрашиваем план ДО подтверждения.
+  let plan = null;
+  try {
+    plan = await api('/api/miniapp/groups/announce/preview', {method:'POST',
+      body: JSON.stringify({acc_id: +accId})});
+  } catch (e) { errEl.textContent = errRu(e, 'Не удалось посчитать темп'); return; }
+  if (plan && plan.account_ready === false) {
+    errEl.textContent = 'Аккаунт неактивен или без сессии — выберите другой';
+    return;
+  }
+  let perDay = plan ? (plan.cap || 0) : 0;
+  if (plan && plan.rest) {
+    const chosen = await _gaAskPerDay(plan);
+    if (chosen === null) return;
+    if (chosen !== plan.cap) {
+      try {
+        plan = await api('/api/miniapp/groups/announce/preview', {method:'POST',
+          body: JSON.stringify({acc_id: +accId, per_day: chosen})});
+      } catch (e) { errEl.textContent = errRu(e, 'Не удалось посчитать темп'); return; }
+    }
+    perDay = chosen;
+  }
+  const gaPlan = plan && plan.words ? '\n\n' + plan.words + '.' : '';
   if (!await askConfirm('Разослать объявление во все группы этого аккаунта'
-      + massScale(gaT, 'группа', 'группы', 'групп') + '?' + gaWho
+      + massScale(gaT, 'группа', 'группы', 'групп') + '?' + gaWho + gaPlan
       + '\n\nСообщения уйдут реальным людям — отменить отправку нельзя.')) return;
   try {
     const r = await api('/api/miniapp/groups/announce', {method:'POST', body:JSON.stringify({
-      acc_id: +accId, text,
+      acc_id: +accId, text, per_day: perDay,
     })});
-    toast(`📣 Объявление запущено · групп: ${r.groups} · операция #${r.op_id}`);
+    toast('📣 Объявление поставлено · ' + (r.words || ('групп: ' + r.groups))
+      + ' · операция #' + r.op_id);
     if (r.op_id) pollOpResult(r.op_id, 'Объявление в группы');
     document.getElementById('gaText').value = '';
     openMassOps();

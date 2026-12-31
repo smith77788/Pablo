@@ -5965,20 +5965,89 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not cnt:
             return _err("У этого аккаунта нет групп — сначала импортируйте их", 400)
 
+        # Потолок суток задаёт владелец, но не выше серверного: иначе экран
+        # пообещал бы темп, которого исполнитель не допустит.
+        from services.op_drivers import broadcast as _bc
+        cap = _bc.group_announce_cap(data.get("per_day"))
+        try:
+            sent_today = await _bc._group_announces_today(pool, uid, int(acc_id))
+        except Exception:
+            log.exception("groups_announce quota uid=%d acc=%s", uid, acc_id)
+            return _err("Не удалось прочитать, сколько объявлений уже ушло "
+                        "сегодня. Повторите через минуту.", 503)
+        plan = _bc.announce_plan(int(cnt), cap, sent_today)
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
                 pool, uid, "group_announce",
-                {"acc_id": int(acc_id), "text": text},
+                {"acc_id": int(acc_id), "text": text, "per_day": cap},
                 total_items=int(cnt),
                 label=f"Объявление · групп: {cnt} · аккаунт #{acc_id}",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "groups": int(cnt)})
+            return _json_resp({"ok": True, "op_id": op_id, "groups": int(cnt),
+                               **plan, "words": _bc.announce_plan_words(plan)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception as exc:
             log.exception("groups_announce uid=%d", uid)
             return _owner_reason.response(exc)
+
+    async def groups_announce_preview(request: web.Request) -> web.Response:
+        """Предпросмотр объявления: куда уйдёт, сколько сегодня и сколько ждать.
+
+        POST /api/miniapp/groups/announce/preview {acc_id, per_day?}. Ничего не
+        отправляет и ничего не ставит в очередь.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            data = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        acc_id = validate_integer(data.get("acc_id"), min_val=1)
+        if not acc_id:
+            return _err("Выберите аккаунт", 400)
+        # Саму сессию здесь не читаем: предпросмотр в Telegram не ходит, а
+        # своя выборка session_str — это заготовка для входа мимо
+        # db.get_account_for_telethon (tests/test_no_new_adhoc_account_selects).
+        acc = await _safe_fetchrow(
+            pool,
+            "SELECT id, is_active, session_str IS NOT NULL AS has_session "
+            "FROM tg_accounts WHERE id=$1 AND owner_id=$2",
+            int(acc_id), uid)
+        if not acc:
+            return _err("Аккаунт не найден", 404)
+        rows = await _safe_fetch(
+            pool,
+            "SELECT title, username, type FROM managed_channels "
+            "WHERE owner_id=$1 AND acc_id=$2 "
+            "AND type IN ('megagroup','supergroup','group','chat') "
+            "ORDER BY title LIMIT 10", uid, int(acc_id))
+        total = await _safe_count(
+            pool,
+            "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1 AND acc_id=$2 "
+            "AND type IN ('megagroup','supergroup','group','chat')",
+            uid, int(acc_id))
+        from services.op_drivers import broadcast as _bc
+        cap = _bc.group_announce_cap(data.get("per_day"))
+        try:
+            sent_today = await _bc._group_announces_today(pool, uid, int(acc_id))
+        except Exception:
+            # Счёт за сутки не прочитался — врать «потолок свободен» нельзя.
+            log.exception("groups_announce_preview uid=%d acc=%s", uid, acc_id)
+            return _err("Не удалось прочитать, сколько объявлений уже ушло "
+                        "сегодня. Повторите через минуту.", 503)
+        plan = _bc.announce_plan(int(total or 0), cap, sent_today)
+        return _json_resp({
+            "ok": True,
+            "account_ready": bool(acc["is_active"] and acc["has_session"]),
+            "sample": [{"title": r["title"] or "", "username": r["username"] or "",
+                        "type": r["type"] or ""} for r in (rows or [])],
+            "cap_max": _bc._w.GROUP_ANNOUNCE_DAILY_CAP_MAX,
+            **plan,
+            "words": _bc.announce_plan_words(plan),
+        })
 
     async def channels_import_all(request: web.Request) -> web.Response:
         return await _import_all_op(request, "channels")
@@ -12035,6 +12104,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_post("/api/miniapp/groups/import_all", groups_import_all)
     app.router.add_get("/api/miniapp/mass_targets", mass_targets)
     app.router.add_post("/api/miniapp/groups/announce", groups_announce)
+    app.router.add_post("/api/miniapp/groups/announce/preview", groups_announce_preview)
     app.router.add_get("/api/miniapp/onboarding", onboarding_status)
     app.router.add_post("/api/miniapp/onboarding/goal", onboarding_set_goal)
     app.router.add_post("/api/miniapp/dm/preview", dm_preview)
