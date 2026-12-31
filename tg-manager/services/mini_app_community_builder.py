@@ -21,7 +21,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
-    from services.mini_app_api import _err, _get_uid, _json_resp, _safe_fetchval, log
+    from services.mini_app_api import (_err, _get_uid, _json_resp, _list_limit,
+                                       _list_offset, _page_meta, _safe_fetchval,
+                                       log)
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
@@ -545,7 +547,11 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        return _json_resp({"items": await soc.list_companies(pool, cid, request.query.get("q", ""))})
+        limit, offset = _list_limit(request, 50, 200), _list_offset(request)
+        data = await soc.list_companies(pool, cid, request.query.get("q", ""),
+                                        limit=limit, offset=offset)
+        return _json_resp({**data, **_page_meta(offset, limit,
+                                                len(data["items"]), data["total"])})
 
     async def cb_company_save(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -834,8 +840,12 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        return _json_resp({"items": await soc.kb_list(pool, cid, q=request.query.get("q", ""),
-                                                      status=request.query.get("status", ""))})
+        limit, offset = _list_limit(request, 50, 200), _list_offset(request)
+        data = await soc.kb_list(pool, cid, q=request.query.get("q", ""),
+                                 status=request.query.get("status", ""),
+                                 limit=limit, offset=offset)
+        return _json_resp({**data, **_page_meta(offset, limit,
+                                                len(data["items"]), data["total"])})
 
     async def cb_kb_save(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1265,7 +1275,10 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        return _json_resp({"items": await soc.event_list(pool, cid)})
+        limit, offset = _list_limit(request, 50, 200), _list_offset(request)
+        data = await soc.event_list(pool, cid, limit=limit, offset=offset)
+        return _json_resp({**data, **_page_meta(offset, limit,
+                                                len(data["items"]), data["total"])})
 
     async def cb_event_save(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)

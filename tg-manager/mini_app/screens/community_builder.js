@@ -1110,8 +1110,22 @@ async function cbDraftReject(id) {
 }
 function cbRefreshPane() { if (CB.tab === 'ai') cbPaneAi(); else cbPaneContent(); }
 
+// Списки сообщества просят РОВНО столько строк, сколько уже показано: раньше
+// выборка молча обрывалась (база знаний на 300, мероприятия на 200, компании на
+// 300), и владелец считал обрезок полным списком.
+function _cbShown(key) { return Math.max(50, Math.min(Number(CB[key]) || 50, 200)); }
+function _cbMore(key) {
+  CB[key] = Math.min(_cbShown(key) + 50, 200);
+  // Компании живут на панели участников, база знаний и мероприятия — на
+  // содержимом: обновляем ту панель, где список и стоит.
+  if (key === 'coShown') cbPaneMembers(); else cbRefreshPane();
+}
+function cbKbMore() { _cbMore('kbShown'); }
+function cbEventsMore() { _cbMore('evShown'); }
+function cbCompaniesMore() { _cbMore('coShown'); }
+
 async function _cbKbHtml() {
-  const d = await api(_cbPath('/kb'));
+  const d = await api(_cbPath('/kb?limit=' + _cbShown('kbShown')));
   CB.kb = d.items || [];
   let h = _cbCard('<div style="font-weight:600">Материал базы знаний</div>' +
     '<input type="hidden" id="cb-kb-id">Заголовок<input id="cb-kb-title" class="inp">Текст<textarea id="cb-kb-body" class="inp" rows="7"></textarea>' +
@@ -1120,6 +1134,7 @@ async function _cbKbHtml() {
   h += '<div class="lst">' + (CB.kb.length ? CB.kb.map((a, i) =>
     `<div class="row"><div class="row-body"><div class="row-title">${esc(a.title)}${a.stale ? ' <span style="color:var(--orange)">· проверить</span>' : ''}${a.status !== 'active' ? ' · ' + esc(a.status === 'outdated' ? 'устарел' : 'в архиве') : ''}</div>` +
     `<div class="row-sub">${esc(a.body.slice(0, 160))}…</div><div>${UI.button('Править', 'cbKbEdit', i)} ${a.tg_message_id ? '' : UI.button('📣 В раздел', 'cbKbPublish', a.id)} ${UI.button('🤖 Актуализировать', 'cbKbRefresh', a.id)} ${UI.button('🗑', 'cbKbDelete', a.id)}</div></div></div>`).join('') : '<div class="empty">База пуста</div>') + '</div>';
+  h += UI.more({shown: CB.kb.length, total: d.total, fn: 'cbKbMore'});
   return h;
 }
 function cbKbEdit(i) {
@@ -1155,7 +1170,7 @@ async function cbKbRefresh(id) {
 }
 
 async function _cbEventsHtml() {
-  const d = await api(_cbPath('/events'));
+  const d = await api(_cbPath('/events?limit=' + _cbShown('evShown')));
   let h = _cbCard('<div style="font-weight:600">Новый опрос или мероприятие</div>' +
     '<select id="cb-ev-kind" class="inp"><option value="poll">📊 Опрос</option><option value="event">📅 Мероприятие</option></select>' +
     `Раздел<select id="cb-ev-sec" class="inp">${_cbSecOptions('announcements', true)}</select>` +
@@ -1168,6 +1183,7 @@ async function _cbEventsHtml() {
     `<div class="row-sub">${esc({draft: 'черновик', scheduled: 'запланировано', published: 'опубликовано', failed: 'ошибка', cancelled: 'отменено'}[e.status] || e.status)} · ${esc(_cbSecLabel(e.section_key))}` +
     (e.kind === 'poll' ? '<br>' + (e.options || []).map(esc).join(' / ') : '') + '</div>' +
     (['draft', 'failed'].includes(e.status) ? `<div>${UI.button('📣 Опубликовать', 'cbEventPublish', e.id)}</div>` : '') + '</div></div>').join('') : '<div class="empty">Пока нет</div>') + '</div>';
+  h += UI.more({shown: (d.items || []).length, total: d.total, fn: 'cbEventsMore'});
   return h;
 }
 async function cbEventCreate() {
@@ -1243,7 +1259,7 @@ async function cbPlanDraft(i) {
 async function cbPaneMembers() {
   let d, co;
   const q = encodeURIComponent(CB.membersQ || '');
-  try { [d, co] = await Promise.all([api(_cbPath('/members?q=' + q + '&sort=' + (CB.membersSort || 'activity'))), api(_cbPath('/companies'))]); }
+  try { [d, co] = await Promise.all([api(_cbPath('/members?q=' + q + '&sort=' + (CB.membersSort || 'activity'))), api(_cbPath('/companies?limit=' + _cbShown('coShown')))]); }
   catch (e) { _cbPane(_cbErr(e)); return; }
   CB.members = d.items || []; CB.roles = d.roles || {};
   let h = '<div style="padding:0 16px"><input class="inp" placeholder="Поиск: имя, специализация, компания, интересы" value="' + esc(CB.membersQ || '') + '" onchange="cbMembersSearch(this.value)"></div>' +
@@ -1269,6 +1285,7 @@ async function cbPaneMembers() {
     '<label class="chk-row"><input type="checkbox" id="cb-co-ver"> проверенная компания</label><br>' + _cbBtn('💾 Сохранить компанию', 'cbCompanySave()'));
   h += '<div class="lst">' + ((co.items || []).length ? co.items.map(c =>
     `<div class="row"><div class="row-body"><div class="row-title">${esc(c.name)} ${c.verified ? '✅' : ''}</div><div class="row-sub">${esc(c.category)}${c.website ? ' · ' + esc(c.website) : ''}<br>${esc(c.description)}</div><div>${UI.button('🗑', 'cbCompanyDel', c.id)}</div></div></div>`).join('') : '<div class="empty">Компаний пока нет</div>') + '</div>';
+  h += UI.more({shown: (co.items || []).length, total: co.total, fn: 'cbCompaniesMore'});
   _cbPane(h);
 }
 function cbMembersSearch(v) { CB.membersQ = v; cbPaneMembers(); }
