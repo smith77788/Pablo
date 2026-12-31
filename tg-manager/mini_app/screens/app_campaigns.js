@@ -57,7 +57,7 @@ function ucKindToggle() {
   show('ucAccWrap', on('ucKChats') && !chatPick);
   show('ucChatPickWrap', on('ucKChats') && chatPick);
   if (on('ucKChats') && !chatPick) {
-    accPickerSearchBox('ucAccounts', _ucLoadAccs);
+    accPickerScoped('ucAccounts', _ucLoadAccs);
     _ucLoadAccs('');
   }
   if (on('ucKChats') && chatPick) _ucLoadChats();
@@ -216,7 +216,8 @@ function _ucSpec() {
       const picked = _ucPickedChats();
       targets.chats = {enabled: true, acc_ids: Object.keys(picked).map(Number), chat_ids: picked};
     } else {
-      targets.chats = {enabled: true, acc_ids: [...UC_ACC_SEL]};
+      const eco = accPickerEco('ucAccounts').eco;
+      targets.chats = eco ? {enabled: true, account_select: accPickerSelect(eco)} : {enabled: true, acc_ids: [...UC_ACC_SEL]};
     }
   }
   if (on('ucKBots')) {
@@ -245,6 +246,8 @@ function _ucSummary(spec) {
   }
   if (t.chats) out.push(t.chats.chat_ids
     ? `чаты: ${UC_CHAT_SEL.size} выбрано (с ${t.chats.acc_ids.length} акк.)`
+    : t.chats.account_select
+    ? `чаты всех живых аккаунтов экосистемы: ${accPickerEco('ucAccounts').n ?? '…'} (по операции на аккаунт)`
     : `чаты аккаунтов: ${t.chats.acc_ids.length} (по операции на аккаунт)`);
   if (t.bots) out.push(t.bots.selected_bot_ids
     ? `подписчики выбранных ботов: ${t.bots.selected_bot_ids.length}`
@@ -263,7 +266,10 @@ async function launchUniCampaign() {
   const kinds = Object.keys(spec.targets);
   if (!kinds.length) return fail('Отметьте хотя бы один ресурс: каналы, чаты, боты или ЛС');
   if (spec.targets.chats && spec.targets.chats.chat_ids && !spec.targets.chats.acc_ids.length) return fail('Отметьте группы или выберите «Во все группы выбранных аккаунтов»');
-  if (spec.targets.chats && !spec.targets.chats.acc_ids.length) return fail('Для рассылки по чатам выберите хотя бы один аккаунт');
+  if (spec.targets.chats && spec.targets.chats.account_select) {
+    const E = accPickerEco('ucAccounts');
+    if (E.err) return fail(E.err);
+  } else if (spec.targets.chats && !spec.targets.chats.acc_ids.length) return fail('Для рассылки по чатам выберите хотя бы один аккаунт');
   if (spec.targets.channels && spec.targets.channels.channel_ids && !spec.targets.channels.channel_ids.length) return fail('Отметьте каналы или выберите «Во все мои каналы»');
   if (spec.targets.bots && spec.targets.bots.selected_bot_ids && !spec.targets.bots.selected_bot_ids.length) return fail('Отметьте ботов или выберите «Все подписчики каждого бота»');
 
@@ -1506,7 +1512,7 @@ async function openWarmupModal() {
   document.getElementById('warmupDays').value='';
   applyFormPrefs('warmup', {plan:'warmupPlan', profile:'warmupProfile', niche:'warmupNiche', daily:'warmupDaily', days:'warmupDays'});
   document.getElementById('warmupMbg').classList.add('show');
-  accPickerSearchBox('warmupAccSel', _warmupLoadAccs);
+  accPickerScoped('warmupAccSel', _warmupLoadAccs);
   _warmupLoadAccs('');
 }
 
@@ -1581,15 +1587,19 @@ async function submitWarmup() {
     return;
   }
   const ids = [...document.getElementById('warmupAccSel').selectedOptions].map(o=>parseInt(o.value)).filter(Boolean);
-  if (!ids.length) { errEl.textContent='Выберите аккаунт'; return; }
+  // Над списком можно выбрать всю экосистему: число её живых аккаунтов
+  // считает сервер, и запуск уходит с account_select.
+  const E = accPickerEco('warmupAccSel'), eco = E.eco, nAcc = eco ? E.n : ids.length;
+  if (E.err || !nAcc) { errEl.textContent = E.err || 'Выберите аккаунт'; return; }
   // Сервер (`_WARMUP_MANY_MAX`) отбивает ВЕСЬ запрос, если выбрано больше:
   // без этой проверки владелец узнавал о пределе уже после отбора.
-  if (ids.length > WARMUP_MANY_MAX) {
+  if (nAcc > WARMUP_MANY_MAX) {
     errEl.textContent = 'За раз — не больше ' + num(WARMUP_MANY_MAX)
-      + ' аккаунтов. Сейчас их ' + num(ids.length) + '.';
+      + ' аккаунтов. Сейчас их ' + num(nAcc) + '.';
     return;
   }
-  const payload = ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
+  const payload = eco ? accPickerPayload('warmupAccSel', ids)
+    : ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
   Object.assign(payload, {plan_type, profile_type, niche});
   if (custom_channels) payload.custom_channels = custom_channels;
   if (dailyRaw) payload.daily_actions = parseInt(dailyRaw);
@@ -1598,12 +1608,12 @@ async function submitWarmup() {
   btn.disabled=true; btn.textContent='Запускаю…';
   try {
     const r = await api('/api/miniapp/warmup',{method:'POST',body:JSON.stringify(payload)});
-    if (ids.length===1) {
+    if (!eco && ids.length===1) {
       const chNote = r.custom_channels ? `, ${r.custom_channels} своих каналов` : '';
       toast(`🌱 Прогрев запущен (#${r.op_id}): ${r.daily_actions} действ./день${chNote}`);
     } else {
       const ref = r.refused||[];
-      let msg = `🌱 Прогрев запущен: ${r.started} из ${ids.length}`;
+      let msg = `🌱 Прогрев запущен: ${r.started} из ${nAcc}`;
       if (ref.length) msg += ` · не запущено ${ref.length}: ${ref[0].reason}`;
       toast(msg);
       if (!r.started) { errEl.textContent = ref.length ? ref[0].reason : 'Ни один аккаунт не подошёл'; return; }

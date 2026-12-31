@@ -23,7 +23,11 @@ _OWNER = 701
 
 
 def _module(monkeypatch, name, **attrs):
-    mod = ModuleType(name)
+    return _register(monkeypatch, ModuleType(name), **attrs)
+
+
+def _register(monkeypatch, mod, **attrs):
+    name = mod.__name__
     mod.__dict__.update(attrs)
     monkeypatch.setitem(sys.modules, name, mod)
     parent, _, child = name.rpartition(".")
@@ -76,7 +80,7 @@ async def reminder_client(monkeypatch):
                  "mini_app_sales_network", "mini_app_sales_targets", "deal_mediator_http"):
         _module(monkeypatch, f"services.{name}", setup_routes=lambda *_: None)
     _module(monkeypatch, "services.security", validate_string=lambda x, *_a, **_kw: x)
-    _module(monkeypatch, "services.mini_app_api",
+    _register(monkeypatch, ModuleType("services.mini_app_api"),
             _err=lambda message, status=400: web.json_response({"error": message}, status=status),
             _get_uid=lambda req: _OWNER if req.headers.get("X-Synthetic-Owner") == "yes" else None,
             _is_admin=lambda _: False, _json_resp=web.json_response,

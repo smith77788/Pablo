@@ -26,6 +26,7 @@ from database import db
 from bot.utils.subscription import locked_text, require_plan
 from bot.utils.op_helpers import safe_answer
 from bot.utils.op_helpers import cancel_kb
+from bot.utils import broadcast_preview as bp
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -293,13 +294,9 @@ async def cb_template_use(
     # Detect placeholders
     placeholders = list_placeholders(template_text)
     if placeholders:
-        await state.set_state(Broadcast.waiting_placeholders)
-        await state.update_data(
-            bot_id=bot_id,
-            template_id=callback_data.template_id,
-            template_text=template_text,
-            placeholders=placeholders,
-        )
+        await bp.fresh(state, {"bot_id": bot_id, "template_id": callback_data.template_id,
+                               "template_text": template_text, "placeholders": placeholders},
+                       Broadcast.waiting_placeholders)
         ph_list = "\n".join(f"  • <code>{{{{{p}}}}}</code>" for p in placeholders)
         kb = InlineKeyboardBuilder()
         kb.button(
@@ -321,17 +318,14 @@ async def cb_template_use(
     # No placeholders — go directly to confirm
     count = await db.get_audience_count(pool, bot_id)
     preview = template_text[:600] + ("…" if len(template_text) > 600 else "")
-
-    await state.set_state(Broadcast.confirming)
-    await state.update_data(bot_id=bot_id, text=template_text)
-
+    pid = await bp.fresh_preview(state, bot_id=bot_id, text=template_text)
     await callback.message.edit_text(
         f"📢 <b>Рассылка по шаблону «{_html.escape(tpl['name'])}»</b>\n\n"
         f"{preview}\n\n"
         f"Получателей: <b>{count}</b> чел.\n\n"
         "Запустить рассылку?",
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(bot_id),
+        reply_markup=broadcast_confirm(bot_id, pid),
     )
 
 
@@ -378,17 +372,14 @@ async def msg_placeholders(
         extra = "\n\n⚠️ Остались незаполненные: " + ", ".join(
             f"<code>{{{{{p}}}}}</code>" for p in unfilled
         )
-
-    await state.set_state(Broadcast.confirming)
-    await state.update_data(text=rendered, bot_id=bot_id)
-
+    pid = await bp.fresh_preview(state, bot_id=bot_id, text=rendered)
     await message.answer(
         f"📢 <b>Рассылка — проверка</b>\n\n"
         f"{preview}{extra}\n\n"
         f"Получателей: <b>{count}</b> чел.\n\n"
         "Запустить рассылку?",
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(bot_id),
+        reply_markup=broadcast_confirm(bot_id, pid),
     )
 
 

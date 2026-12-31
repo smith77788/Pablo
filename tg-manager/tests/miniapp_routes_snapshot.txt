@@ -52,6 +52,7 @@ DELETE /api/miniapp/networks/nodes/{node_id}
 DELETE /api/miniapp/node/{node_id}
 DELETE /api/miniapp/notary/{watch_id}
 DELETE /api/miniapp/notify_routes/{route_id}
+DELETE /api/miniapp/op_template/{tpl_id}
 DELETE /api/miniapp/persona/{persona_id}
 DELETE /api/miniapp/persona/{persona_id}/memory
 DELETE /api/miniapp/persona/{persona_id}/peer/{peer_id}
@@ -492,6 +493,7 @@ GET /api/miniapp/notifications
 GET /api/miniapp/notify_routes
 GET /api/miniapp/notify_topics
 GET /api/miniapp/onboarding
+GET /api/miniapp/op_templates
 GET /api/miniapp/operation/{op_id}
 GET /api/miniapp/operation/{op_id}/check_groups
 GET /api/miniapp/operation/{op_id}/editable
@@ -1108,6 +1110,7 @@ HEAD /api/miniapp/notifications
 HEAD /api/miniapp/notify_routes
 HEAD /api/miniapp/notify_topics
 HEAD /api/miniapp/onboarding
+HEAD /api/miniapp/op_templates
 HEAD /api/miniapp/operation/{op_id}
 HEAD /api/miniapp/operation/{op_id}/check_groups
 HEAD /api/miniapp/operation/{op_id}/editable
@@ -1838,6 +1841,7 @@ POST /api/miniapp/notify_topics/check
 POST /api/miniapp/notify_topics/reset
 POST /api/miniapp/onboarding/goal
 POST /api/miniapp/op_chain/launch
+POST /api/miniapp/op_template/{tpl_id}/launch
 POST /api/miniapp/operation/{op_id}/cancel
 POST /api/miniapp/operation/{op_id}/clone
 POST /api/miniapp/operation/{op_id}/pause
@@ -1845,6 +1849,7 @@ POST /api/miniapp/operation/{op_id}/resume
 POST /api/miniapp/operation/{op_id}/retry
 POST /api/miniapp/operation/{op_id}/retry_targets
 POST /api/miniapp/operation/{op_id}/run_now
+POST /api/miniapp/operation/{op_id}/save_template
 POST /api/miniapp/operation/{op_id}/stop_accounts
 POST /api/miniapp/operations/clear
 POST /api/miniapp/operations/pause
@@ -1999,6 +2004,7 @@ POST /api/miniapp/spintax/generate
 POST /api/miniapp/stars/experiment
 POST /api/miniapp/stars/experiment/{exp_id}/evaluate
 POST /api/miniapp/strike/launch
+POST /api/miniapp/targets/resolve
 POST /api/miniapp/template
 POST /api/miniapp/transport/ipv6
 POST /api/miniapp/uch/ai

@@ -2472,6 +2472,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                "fields": fields, "context": context,
                                "editable_keys": sorted(editable_keys),
                                "total_items": int(row["total_items"] or 0),
+                               "retarget": (_opv.retarget_field(params) or (None, None))[1],
                                "can_clone": can, "why": why})
         except Exception as exc:
             log.exception("operation_editable")
@@ -2507,6 +2508,27 @@ def setup_routes(app: web.Application, pool) -> None:
                                            (data or {}).get("changes"))
             except ValueError as exc:
                 return _err(str(exc), 400)
+            total = int(row["total_items"] or 0)
+            # Другие цели: мини-апп шлёт общий выбор (channel_select /
+            # account_select), middleware services/mini_app_targets.py уже
+            # превратил его в список id владельца. Копия идёт по нему.
+            new_targets = [k for k, _ in _opv.RETARGET_FIELDS if k in (data or {})]
+            if new_targets:
+                rt = _opv.retarget_field(params)
+                if rt is None or new_targets != [rt[0]]:
+                    return _err("У этой операции цели задаются по-другому — на другие цели её не повторить", 400)
+                old_ids = params[rt[0]]
+                # Копия идёт мимо экрана запуска, а у экранов свои потолки
+                # (каналов в плане, аккаунтов в волне). Шире исходной операции
+                # копия не растёт сверх RETARGET_GROWTH_FLOOR: больше — с экрана.
+                if len(data[rt[0]]) > max(len(old_ids), _opv.RETARGET_GROWTH_FLOOR):
+                    return _err(f"Целей {len(data[rt[0]])} — больше, чем шло в этой операции "
+                                f"({len(old_ids)}). Запустите с экрана действия: там свои ограничения", 400)
+                params[rt[0]] = data[rt[0]]
+                # Число целей пересчитываем, только если список и был целями
+                # (у части операций account_ids — исполнители, а не цели).
+                if total == len(old_ids):
+                    total = len(data[rt[0]])
             # Ссылка на источник — чтобы вторая копия видела, что первая ещё идёт.
             # Журнал она НЕ связывает (это не retry_of_op): копия — полный прогон.
             params["cloned_from_op"] = op_id
@@ -2514,8 +2536,7 @@ def setup_routes(app: web.Application, pool) -> None:
             label = (label[:80] + " · " if label else "") + f"копия #{op_id}"
             try:
                 new_id = await _obus.submit(pool, uid, row["op_type"], params,
-                                            total_items=int(row["total_items"] or 0),
-                                            label=label)
+                                            total_items=total, label=label)
             except (_obus.ProjectPublishReviewRequired,
                     _obus.DeadLetterReceiptPending) as exc:
                 log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)

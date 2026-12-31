@@ -40,18 +40,33 @@ def _run(coro):
     return _LOOP.run_until_complete(coro)
 
 
+async def _wipe(conn, data):
+    """Убрать синтетику радара. Она датирована 2031 годом (END), то есть она
+    НОВЕЕ всего в базе: оставленная после модуля, она занимала первые страницы
+    любых сквозных лент «сначала свежие» у следующих тестов той же базы —
+    журнал платформы (tests/test_the_platform_journal_is_one_and_honest_postgres.py)
+    видел в окне суток только 25 тысяч строк радара и ни одной своей."""
+    ids = [a["id"] for a in data["tg_accounts"]]
+    ops = [q["id"] for q in data["operation_queue"]]
+    await conn.execute("DELETE FROM telegram_radar_posts WHERE period_end >= $1::timestamptz - interval '40 days'", END)
+    await conn.execute("DELETE FROM operation_log WHERE op_id = ANY($1::int[])", ops)
+    await conn.execute("DELETE FROM operation_queue WHERE id = ANY($1::int[])", ops)
+    await conn.execute("DELETE FROM account_flood_log WHERE account_id = ANY($1::bigint[])", ids)
+    await conn.execute("DELETE FROM account_status_events WHERE acc_id = ANY($1::bigint[])", ids)
+    await conn.execute("DELETE FROM tg_accounts WHERE id = ANY($1::bigint[])", ids)
+
+
+async def _unseed(pool):
+    from tests import telegram_radar_synthetic as syn
+    async with pool.acquire() as conn:
+        await _wipe(conn, syn.generate(END))
+
+
 async def _seed(pool):
     from tests import telegram_radar_synthetic as syn
     data = syn.generate(END)
-    ids = [a["id"] for a in data["tg_accounts"]]
-    ops = [q["id"] for q in data["operation_queue"]]
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM telegram_radar_posts WHERE period_end >= $1::timestamptz - interval '40 days'", END)
-        await conn.execute("DELETE FROM operation_log WHERE op_id = ANY($1::int[])", ops)
-        await conn.execute("DELETE FROM operation_queue WHERE id = ANY($1::int[])", ops)
-        await conn.execute("DELETE FROM account_flood_log WHERE account_id = ANY($1::bigint[])", ids)
-        await conn.execute("DELETE FROM account_status_events WHERE acc_id = ANY($1::bigint[])", ids)
-        await conn.execute("DELETE FROM tg_accounts WHERE id = ANY($1::bigint[])", ids)
+        await _wipe(conn, data)
         await conn.executemany(
             "INSERT INTO tg_accounts(id, owner_id, phone, session_str, tg_user_id, warmup_level) "
             "VALUES ($1, $2, $3, 'synthetic', $4, $5)",
@@ -98,6 +113,9 @@ def pool():
                 await conn.execute(open(f, encoding="utf-8").read())
             except Exception:
                 pass
+        # Получатели сводки — ADMIN_IDS и живые сессии админки из БД. Сессию,
+        # оставленную другим тестом той же базы, сводка не должна получать.
+        await conn.execute("DELETE FROM platform_admin_sessions")
         await conn.close()
         p = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
         await _seed(p)
@@ -105,6 +123,7 @@ def pool():
 
     p = _run(_boot())
     yield p
+    _run(_unseed(p))
     _run(p.close())
 
 
