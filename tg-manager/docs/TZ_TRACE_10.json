@@ -4,7 +4,7 @@
  "checked_on": "2026-12-30",
  "untraced_sections": {},
  "floor": {
-  "done": 14,
+  "done": 16,
   "partial": 11
  },
  "items": [
@@ -254,19 +254,27 @@
   {
    "section": "User-facing concepts",
    "requirement": "Execution Forecast",
-   "status": "missing",
+   "status": "done",
    "ru": "Прогноз исполнения",
-   "open_pr": [
-    1323
+   "note": "Предпросмотр запуска даёт прогноз длительности и доли невыхода.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
    ]
   },
   {
    "section": "User-facing concepts",
    "requirement": "Estimated Completion",
-   "status": "missing",
+   "status": "done",
    "ru": "Когда закончится",
-   "open_pr": [
-    1323
+   "note": "Предпросмотр говорит, сколько займёт операция.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
    ]
   },
   {

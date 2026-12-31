@@ -4,7 +4,7 @@
  "checked_on": "2026-12-30",
  "untraced_sections": {},
  "floor": {
-  "done": 23,
+  "done": 25,
   "partial": 13
  },
  "items": [
@@ -225,11 +225,14 @@
   {
    "section": "Reports",
    "requirement": "what to do next",
-   "status": "missing",
+   "status": "done",
    "ru": "Что делать дальше",
-   "note": "Отчёт перечисляет итог, но не советует следующий шаг.",
-   "open_pr": [
-    1456
+   "note": "Отчёт по операции советует следующий шаг по итогу.",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "p.text(\"Что делать дальше\", p.bold)"
+    }
    ]
   },
   {
@@ -521,11 +524,14 @@
   {
    "section": "User guidance rule",
    "requirement": "whether it can be undone",
-   "status": "missing",
+   "status": "done",
    "ru": "Можно ли отменить",
-   "note": "Подтверждения не говорят, обратимо ли действие.",
-   "open_pr": [
-    1370
+   "note": "Подтверждение запуска прямо говорит, можно ли отменить действие.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "\"line\": \"Отменить нельзя: что уйдёт в Telegram, увидят люди. \""
+    }
    ]
   },
   {
