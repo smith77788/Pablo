@@ -187,6 +187,19 @@ def setup_routes(app: web.Application, pool) -> None:
                     for b in bot_suggestions
                 ],
                 "keywords": [dict(k) for k in keywords],
+                # Три списка обрываются на двадцатой строке. «Двадцать
+                # предложений» и «двадцать из восьмидесяти» выглядели
+                # одинаково: экран показывал обрывок как весь список.
+                "suggestions_total": int(await _safe_count(
+                    pool, "SELECT COUNT(*) FROM seo_ai_suggestions"
+                          " WHERE owner_id=$1", uid) or 0),
+                "bot_suggestions_total": int(await _safe_count(
+                    pool, "SELECT COUNT(*) FROM bot_seo_suggestions"
+                          " WHERE owner_id=$1", uid) or 0),
+                "keywords_total": int(await _safe_count(
+                    pool, "SELECT COUNT(*) FROM search_memory"
+                          " WHERE owner_id=$1", uid) or 0),
+                "page_limit": 20,
             })
         except Exception as exc:
             log.exception("seo_overview uid=%d", uid)

@@ -2036,3 +2036,66 @@ function _setterPickedLine() {
   return 'Выбрано: ' + num(SETTER_PICKED.size) + ' из ' + num(shown)
     + (total > shown ? ' · показаны первые ' + num(shown) + ' из ' + num(total) : '');
 }
+
+
+// ── SEO: ключевые слова, предложения по каналам и по ботам ──────────────────
+// Переехало сюда из index.html целиком: там место на счету, а здесь видно, что
+// ВСЕ ТРИ списка обрываются на двадцатой строке. Раньше обрывок показывался
+// как весь список: «двадцать предложений» и «двадцать из восьмидесяти»
+// выглядели одинаково. Итоги считает сервер.
+function seoCutNote(shown, total, what) {
+  const n = Number(total);
+  if (!isFinite(n) || !shown || n <= shown) return '';
+  return '<div class="lst-more-note">Показаны ' + num(shown) + ' из ' + num(n)
+    + ' ' + what + ' — остальные откроются, когда список научится листаться.</div>';
+}
+
+async function openSeo() {
+  push('s-seo');
+  txt('seoKeywords','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('seoSuggestions','');
+  try {
+    const d = await api('/api/miniapp/seo');
+    const kws = d.keywords||[];
+    txt('seoKeywords', (kws.length ? kws.map(k=>`
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-green-16)">🔍</div>
+        <div class="row-body"><div class="row-name">${esc(k.keyword)}</div></div>
+        <div class="row-right" style="color:var(--hint)">${k.search_count||0} ${plural(k.search_count||0,'поиск','поиска','поисков')}</div>
+      </div>
+    `).join('') : empty('🔍','Нет ключевых слов','Добавьте слово во вкладке «Позиции ботов»',{label:'🤖 К позициям ботов', fn:'openRanking()'}))
+      + seoCutNote(kws.length, d.keywords_total, 'ключевых слов'));
+    const sug = d.suggestions||[];
+    SEO_SUG_N = sug.length;
+    // Сколько каналов затронет «Применить всем» — считает СЕРВЕР тем же
+    // условием, которым пойдёт операция. Лента показывает последние двадцать
+    // предложений, и её длина отвечала на другой вопрос: предложений могло
+    // быть больше, чем влезло, или двадцать штук на три канала.
+    SEO_APPLY_N = Number(d.apply_all_channels || 0);
+    txt('seoSuggestions', (sug.length ? sug.map(s=>`
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-purple-16)">✨</div>
+        <div class="row-body">
+          <div class="row-name">${esc(s.channel_title||s.channel_username||s.chan_id)}</div>
+          <div class="row-val">${s.title?'Название: '+esc(s.title.slice(0,40)):''} ${s.username?'@'+esc(s.username):''}</div>
+        </div>
+        <button class="btn btn-p" style="flex:0 0 auto;padding:6px 12px;font-size:var(--fs-sm)" onclick="applySeo(${s.chan_id}, this)">Применить</button>
+      </div>
+    `).join('') : empty('✨','Нет SEO-предложений','Запустите SEO-анализ в боте'))
+      + seoCutNote(sug.length, d.suggestions_total, 'предложений'));
+    const bsug = d.bot_suggestions||[];
+    txt('seoBotSuggestions', (bsug.length ? bsug.map(b=>`
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-blue-16)">🤖</div>
+        <div class="row-body">
+          <div class="row-name">${esc(b.bot_username?'@'+b.bot_username:('Бот '+b.bot_id))}</div>
+          <div class="row-val">${b.name?'Имя: '+esc(b.name.slice(0,42)):''}${b.applied_at?' · ✅ применено':''}</div>
+        </div>
+        <button class="btn btn-p" style="flex:0 0 auto;padding:6px 12px;font-size:var(--fs-sm)" onclick="applyBotSeo(${b.bot_id}, this)">Применить</button>
+      </div>
+    `).join('') : empty('🤖','Нет рекомендаций для ботов','Включите авто-переоптимизацию — рекомендации появятся при падении позиций'))
+      + seoCutNote(bsug.length, d.bot_suggestions_total, 'рекомендаций'));
+  } catch(e) {
+    txt('seoKeywords', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openSeo')}));
+  }
+}

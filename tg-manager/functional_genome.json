@@ -9101,7 +9101,6 @@
     "/api/miniapp/referral/detail",
     "/api/miniapp/self_promo",
     "/api/miniapp/semantic_memory",
-    "/api/miniapp/seo",
     "/api/miniapp/shield",
     "/api/miniapp/strike/status",
     "/api/miniapp/subscription",
