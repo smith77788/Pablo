@@ -435,6 +435,14 @@ async def _abort_stalled(client) -> None:
     sender = getattr(client, "_sender", None)
     abort = getattr(sender, "_disconnect", None)
     if abort is not None:
+        # Прерывание идёт мимо обёртки disconnect, а Telethon снимает
+        # is_connected() раньше, чем закрывает сокет: без метки мьютекс сессии
+        # счёл бы её свободной, пока сокет ещё открыт. Метку снимет обёртка
+        # disconnect в `_close_client` ниже, вместе с мьютексом.
+        try:
+            client._infragram_closing = True
+        except Exception:
+            pass
         try:
             res = abort(error=ConnectionError(
                 "Telegram не отвечает: общее подключение аккаунта зависло, "
@@ -445,6 +453,10 @@ async def _abort_stalled(client) -> None:
             log.debug("shared_sessions: прерывание зависшего подключения", exc_info=True)
     _metric("infragram_shared_session_closes_total", 1, reason="stalled")
     await _close_client(client)
+    try:
+        client._infragram_closing = False
+    except Exception:
+        pass
 
 
 def _schedule_idle_close(entry: _Entry) -> None:
@@ -668,6 +680,7 @@ async def close_all() -> int:
 _OWN = frozenset({
     "_sc_key", "_sc_account_id", "_sc_connect", "_sc_detached_factory",
     "_sc_entry", "_sc_detached", "_sc_pending", "_sc_handlers", "_sc_finalizer",
+    "_sc_last",
 })
 
 
@@ -693,12 +706,29 @@ class SharedClient:
         object.__setattr__(self, "_sc_pending", {})
         object.__setattr__(self, "_sc_handlers", [])
         object.__setattr__(self, "_sc_finalizer", None)
+        object.__setattr__(self, "_sc_last", None)
 
     # -- внутреннее --
     def _sc_target(self):
         entry = object.__getattribute__(self, "_sc_entry")
-        if entry is not None and entry.client is not None:
-            return entry.client
+        if entry is not None:
+            if entry.client is not None:
+                object.__setattr__(self, "_sc_last", entry.client)
+                return entry.client
+            # Держатель подключён, но общее подключение прямо сейчас
+            # переподключается (сеть оборвалась, клиента под ним меняют). Раньше
+            # держатель здесь уходил в «отдельный» режим: строил СВОЙ клиент на
+            # ту же сессию, дальше работал только с ним, а свою долю общего
+            # подключения не отдавал до сборки мусора — подключение не
+            # закрывалось, мьютекс сессии держался. Нашёл перебор порядков
+            # событий (tests/session_model.py). Теперь отвечает прежний клиент:
+            # он отключён, и запрос получает честное «нет связи», после
+            # которого вызывающий переподключается через connect().
+            last = object.__getattribute__(self, "_sc_last")
+            if last is not None:
+                return last
+            raise ConnectionError(
+                "общее подключение аккаунта переподключается — повтор позже")
         det = object.__getattribute__(self, "_sc_detached")
         if det is None:
             det = object.__getattribute__(self, "_sc_detached_factory")()
@@ -730,6 +760,7 @@ class SharedClient:
                               object.__getattribute__(self, "_sc_account_id"),
                               object.__getattribute__(self, "_sc_connect"))
         object.__setattr__(self, "_sc_entry", entry)
+        object.__setattr__(self, "_sc_last", entry.client)
         pending = object.__getattribute__(self, "_sc_pending")
         for k_, v_ in list(pending.items()):
             try:
@@ -745,12 +776,22 @@ class SharedClient:
     async def disconnect(self, *a, **k):
         det = object.__getattribute__(self, "_sc_detached")
         if det is not None:
+            if object.__getattribute__(self, "_sc_entry") is not None:
+                # Не бывает после правки _sc_target, но доля общего
+                # подключения не должна теряться ни при каком пути.
+                await SharedClient._sc_release_entry(self)
             r = det.disconnect(*a, **k)
             return (await r) if inspect.isawaitable(r) else r
+        await SharedClient._sc_release_entry(self)
+        return None
+
+    async def _sc_release_entry(self) -> None:
+        """Отдать свою долю общего подключения (без «отдельного» клиента)."""
         entry = object.__getattribute__(self, "_sc_entry")
         if entry is None:
             return None
         object.__setattr__(self, "_sc_entry", None)
+        object.__setattr__(self, "_sc_last", None)
         handlers = object.__getattribute__(self, "_sc_handlers")
         if entry.client is not None:
             for cb, ev in handlers:
