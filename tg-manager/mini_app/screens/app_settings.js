@@ -638,6 +638,27 @@ function pickTier(key) {
   renderBillingPlans();
 }
 
+// Остаток бесплатных операций месяца. Владелец видел квоту только как отказ
+// «бесплатные N операций исчерпаны» — уже после тапа по работе. Узел строится
+// из JS: страница первого открытия не растёт. Нет числа с сервера — нет и
+// строки: выдуманный остаток хуже молчания.
+function _billingQuota(sub) {
+  const host = document.getElementById('billingExpires');
+  if (!host || !host.parentNode) return;
+  let box = document.getElementById('billingQuota');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'billingQuota';
+    box.className = 'field-note';
+    box.style.marginTop = '4px';
+    host.parentNode.insertBefore(box, host.nextSibling);
+  }
+  const words = sub && sub.free_ops_words;
+  box.textContent = words ? ('Квота: ' + words) : '';
+  box.style.color = (sub && Number(sub.free_ops_left) === 0)
+    ? 'var(--red)' : 'var(--hint)';
+}
+
 async function openBilling() {
   push('s-billing');
   txt('billingHistory','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -675,6 +696,7 @@ async function openBilling() {
       }
     }
     document.getElementById('m-billing-val').textContent = nameMap[plan]||plan;
+    _billingQuota(sub);
     let feats = _planLines(plan);
     // Лимит аккаунтов — свойство тарифа, а не уровня доступа: у «paid» в
     // матрице стоит ∞, а у тарифа «Старт» — 10. Показываем лимит своего тарифа.

@@ -92,3 +92,33 @@ async def remaining(pool, owner_id: int, *, now: datetime | None = None) -> int:
     except Exception:
         return 0
     return max(0, limit - int(used or 0))
+
+
+_MONTHS_RU = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+              "августа", "сентября", "октября", "ноября", "декабря")
+
+
+def next_reset(now: datetime | None = None) -> date:
+    """Когда счётчик обнулится: первое число следующего месяца."""
+    start = month_start(now)
+    return (date(start.year + 1, 1, 1) if start.month == 12
+            else date(start.year, start.month + 1, 1))
+
+
+def words(left: int, now: datetime | None = None) -> str:
+    """Строка для экрана тарифа — по-русски и без машинных слов.
+
+    Квота была видна владельцу ТОЛЬКО как отказ «бесплатные N операций в
+    этом месяце исчерпаны»: сколько осталось и когда обнулится, узнать было
+    негде, хотя `remaining` написана именно для экрана.
+    """
+    limit = monthly_limit()
+    if limit <= 0:
+        return "бесплатных операций нет — нужен платный тариф"
+    reset = next_reset(now)
+    when = f"{reset.day} {_MONTHS_RU[reset.month - 1]}"
+    if left <= 0:
+        return (f"бесплатные {limit} операций в этом месяце исчерпаны; "
+                f"счётчик обнулится {when}")
+    return (f"осталось {left} из {limit} бесплатных операций в этом месяце; "
+            f"счётчик обнулится {when}; прогрев аккаунтов в квоту не входит")

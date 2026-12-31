@@ -10642,6 +10642,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import tiers as _tiers
         _t = _tiers.coerce_tier(sub_tier) if plan != "free" else None
         _cap = _tiers.account_cap(_t) if _t else None
+        # Месячная квота бесплатного тарифа была видна владельцу ТОЛЬКО как
+        # отказ «бесплатные N операций исчерпаны»: сколько осталось и когда
+        # обнулится, узнать было негде. Считает её та же дверь, что и гейт
+        # постановки (services/free_quota).
+        free_ops: dict = {}
+        if plan == "free":
+            from services import free_quota as _fq
+            try:
+                _left = await _fq.remaining(pool, uid)
+                free_ops = {"free_ops_left": int(_left),
+                            "free_ops_limit": _fq.monthly_limit(),
+                            "free_ops_reset": str(_fq.next_reset()),
+                            "free_ops_words": _fq.words(_left)}
+            except Exception:
+                # Молчание лучше выдуманного остатка: обещать операции,
+                # которых может не быть, нельзя.
+                log.debug("subscription: квота бесплатного тарифа недоступна",
+                          exc_info=True)
         return _json_resp({
             "plan": plan,
             "expires_at": expires,
@@ -10650,6 +10668,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "tier_name": _tiers.name(_t) if _t else None,
             "account_cap": (None if _cap is None or _cap >= _tiers.tariffs.UNLIMITED
                             else int(_cap)),
+            **free_ops,
         })
 
     async def user_settings_get(request: web.Request) -> web.Response:
